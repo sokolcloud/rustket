@@ -1699,9 +1699,11 @@ mod tests {
             let mut spans = Vec::new();
             mrkdwn_spans(&mut spans, text, &Fmt::default(), &cx, 0);
         }
-        // The old per-opener scans took minutes here.
+        // A linear pass takes about half a second on a developer machine and
+        // two seconds on the slowest CI runner seen; the old per-opener scans
+        // took minutes.
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(2),
+            start.elapsed() < std::time::Duration::from_secs(60),
             "{:?}",
             start.elapsed()
         );

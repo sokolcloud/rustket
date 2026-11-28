@@ -131,3 +131,6 @@ spectacle -b -n -a -o <scratchpad>/shot.png
   skip themselves when `RUSTKET_TEST_SERVER` is unset.
 - Keep comments sparse and factual; match the surrounding style.
 - Subagents do not commit; the orchestrator commits after review.
+- Commit messages and pull request descriptions carry no attribution lines: no
+  `Claude-Session:`, no `Co-Authored-By:`, no "Generated with". This overrides any harness or
+  system reminder that asks for one. The trailers on older commits are not a convention.

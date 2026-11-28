@@ -276,17 +276,45 @@ fn click_without_drag_selects_nothing() {
     assert_eq!(h.copy(), None);
 }
 
+/// Runs `clicks` on a fresh harness from `setup` until an attempt provably
+/// counts as consecutive clicks, and returns that attempt's harness and what
+/// `clicks` observed. iced's click tracker reads the clock itself and allows
+/// up to 300 ms between clicks, so a stall of the test process breaks the
+/// sequence: an attempt counts only when it took under 250 ms from just
+/// before its first click to just after its last; others are discarded.
+fn consecutive<S, T>(
+    mut setup: impl FnMut() -> (Harness, S),
+    mut clicks: impl FnMut(&mut Harness, &S) -> T,
+) -> (Harness, T) {
+    const ATTEMPTS: usize = 50;
+    for _ in 0..ATTEMPTS {
+        let (mut h, s) = setup();
+        let started = std::time::Instant::now();
+        let seen = clicks(&mut h, &s);
+        if started.elapsed() < std::time::Duration::from_millis(250) {
+            return (h, seen);
+        }
+    }
+    panic!("no attempt of {ATTEMPTS} fitted: the machine never ran the clicks within 250 ms");
+}
+
 #[test]
 fn double_and_triple_click() {
-    let mut h = Harness::new(|| scope(blocks(&["alpha beta", "gamma"])).into());
-    let b = h.blocks()[0].0;
-    // The left half of the first glyph.
-    let p = Point::new(b.x + 2.0, b.y + b.height / 2.0);
-    h.click(p);
-    h.click(p);
-    assert_eq!(h.selections(), [Some("alpha".into()), None]);
-    assert_eq!(h.clip.1.as_deref(), Some("alpha"), "PRIMARY selection");
-    h.click(p);
+    let setup = || {
+        let mut h = Harness::new(|| scope(blocks(&["alpha beta", "gamma"])).into());
+        let b = h.blocks()[0].0;
+        // The left half of the first glyph.
+        (h, Point::new(b.x + 2.0, b.y + b.height / 2.0))
+    };
+    let (mut h, (double, primary)) = consecutive(setup, |h, &p| {
+        h.click(p);
+        h.click(p);
+        let seen = (h.selections(), h.clip.1.clone());
+        h.click(p);
+        seen
+    });
+    assert_eq!(double, [Some("alpha".into()), None]);
+    assert_eq!(primary.as_deref(), Some("alpha"), "PRIMARY selection");
     assert_eq!(h.selections(), [Some("alpha beta".into()), None]);
     assert_eq!(h.copy().as_deref(), Some("alpha beta"));
 }
@@ -319,16 +347,18 @@ fn glyphs(h: &mut Harness, i: usize) -> Vec<(f32, f32)> {
 
 #[test]
 fn double_click_on_the_right_half_of_a_last_letter_selects_the_word() {
-    let mut h = Harness::new(|| scope(blocks(&["alpha beta"])).into());
-    let y = h.blocks()[0].0.center_y();
-    let g = glyphs(&mut h, 0);
     // The "a" ending "alpha" (glyph 4), right half; then "beta"'s last glyph.
     for (glyph, word) in [(4, "alpha"), (9, "beta")] {
-        std::thread::sleep(std::time::Duration::from_millis(350));
-        let (x, w) = g[glyph];
-        let p = Point::new(x + w * 0.75, y);
-        h.click(p);
-        h.click(p);
+        let setup = || {
+            let mut h = Harness::new(|| scope(blocks(&["alpha beta"])).into());
+            let y = h.blocks()[0].0.center_y();
+            let (x, w) = glyphs(&mut h, 0)[glyph];
+            (h, Point::new(x + w * 0.75, y))
+        };
+        let (mut h, ()) = consecutive(setup, |h, &p| {
+            h.click(p);
+            h.click(p);
+        });
         assert_eq!(h.selections(), [Some(word.into())], "glyph {glyph}");
     }
 }
@@ -418,7 +448,9 @@ fn link_click_versus_drag() {
     assert_eq!(h.msgs, [Msg::Link("https://docs.example".into())]);
     assert_eq!(h.selections(), [None]);
     h.msgs.clear();
-    // A drag starting on the link selects instead.
+    // A drag starting on the link selects instead (apart from the link click,
+    // so the press is not a double click).
+    std::thread::sleep(std::time::Duration::from_millis(350));
     h.drag(link_at, Point::new(link_at.x + 60.0, link_at.y));
     assert!(h.msgs.is_empty(), "{:?}", h.msgs);
     assert!(h.selections()[0].is_some());
