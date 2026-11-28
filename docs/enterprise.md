@@ -706,29 +706,30 @@ by the user until then; Rustket's keys stay locked while the policy is in force.
 ## 8. What has been verified
 
 "Automated test" means a test that runs in this project's continuous integration on a
-real machine of that system; "added, first run pending" means such a test exists but
-has not yet passed there. "Unit test" means the logic was tested with simulated
-inputs. Nothing below has been checked by an administrator on a managed fleet yet.
+real machine of that system. "Unit test" means the logic was tested with simulated
+inputs. "Checked by hand" means one check on one machine. Nothing below has been
+checked by an administrator on a managed fleet yet.
 
 | What | State |
 |---|---|
 | Templates match what the readers accept (ADMX, profile, Intune plist, Jamf schema, Linux schema and example) | unit test |
-| Windows registry reader: reading `HKLM` and `HKCU` | automated test in CI on Windows (x64 and ARM64), read-only: added, first run pending |
-| Windows registry reader: values written under `HKCU` (DWORD, string, multi-string, list subkey) and read back | automated test in CI on Windows (x64 and ARM64): added, first run pending |
+| Windows registry reader: reading `HKLM` and `HKCU` | automated test in CI on Windows (x64 and ARM64), read-only |
+| Windows registry reader: values written under `HKCU` (DWORD, string, multi-string, list subkey) and read back | automated test in CI on Windows (x64 and ARM64) |
 | Loading the templates into the Group Policy editor | not yet verified on a real system |
 | Intune "Import ADMX" and the custom OMA-URI profile | not yet verified on a real system |
 | A new template revision through the custom OMA-URI profile | not yet verified on a real system |
 | The PowerShell fallback script of section 2 | not yet verified on a real system |
 | The installer run as SYSTEM (`/ALLUSERS`, upgrade while Rustket runs in a user session, uninstall) | not yet verified on a real system |
 | The computer startup script of section 2 | not yet verified on a real system |
-| macOS managed-preferences reader | automated test in CI on macOS, read-only, outside an app bundle (where it sees no profile): added, first run pending |
+| macOS managed-preferences reader | automated test in CI on macOS, read-only, outside an app bundle (where it sees no profile) |
+| `--dump-policy` in the signed and notarized disk image build on a managed Mac without a Rustket profile: the source is read without an error, and preferences set with `defaults write` are not taken as policy | checked by hand (macOS 27) |
 | A profile on a managed Mac, disk image build | not yet verified on a real system |
 | A profile on a managed Mac, Mac App Store build | not yet verified on a real system |
 | `--dump-policy` in the Mac App Store build | not yet verified on a real system |
-| Linux: a root-owned file in `/etc/rustket/policies/managed` read with full trust | automated test in CI on Ubuntu: added, first run pending |
+| Linux: a root-owned file in `/etc/rustket/policies/managed` read with full trust | automated test in CI on Ubuntu |
 | Linux: trust checks, merging, broken files | unit test |
 | Linux: the deb and rpm packages own the empty directory | packaging tests |
 | Ansible, Samba and Intune recipes of section 4 | not yet verified on a real system |
-| `rustket-policy-check.sh` | unit test with a simulated Rustket (Linux reading with `python3`; the macOS reading with `osascript` runs in CI on macOS: added, first run pending) |
+| `rustket-policy-check.sh` | unit test with a simulated Rustket (Linux reading with `python3`; the macOS reading with `osascript` runs in CI on macOS) |
 | `rustket-policy-check.ps1` | not yet verified on a real system |
 | Sign-in through an identity provider with conditional access | not yet verified on a real system |
