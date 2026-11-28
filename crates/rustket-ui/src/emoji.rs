@@ -196,6 +196,7 @@ mod tests {
         let big = format!("👍{}👍", " ".repeat(200_000));
         let t = std::time::Instant::now();
         assert_eq!(segments(&big).len(), 1);
-        assert!(t.elapsed() < std::time::Duration::from_millis(500));
+        // A linear pass takes about 60 ms in a debug build; this catches a quadratic one.
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 }

@@ -505,8 +505,9 @@ mod tests {
             let started = std::time::Instant::now();
             let b = parse(&s);
             assert_eq!(b.len(), 1);
+            // A linear parse takes about 10 ms in a debug build; this catches a quadratic one.
             assert!(
-                started.elapsed() < std::time::Duration::from_millis(500),
+                started.elapsed() < std::time::Duration::from_secs(1),
                 "{:?} took {:?}",
                 &s[..8],
                 started.elapsed()

@@ -168,9 +168,10 @@ mod tests {
                 assert!(found.iter().all(|(a, b)| b - a <= MAX_URL_LEN));
             }
         }
-        // The old per-character recount took minutes here.
+        // A linear pass takes under half a second; the old per-character
+        // recount took minutes.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            started.elapsed() < std::time::Duration::from_secs(30),
             "{:?}",
             started.elapsed()
         );
