@@ -22,6 +22,9 @@ use rocketchat::session::RoomWatch;
 use rocketchat::{RestClient, ServerUrl};
 use rust_i18n::t;
 use rustket_core::config::UiPrefs;
+pub use rustket_core::permissions::preview_blocked;
+pub(crate) use rustket_core::reads::mark_clears;
+use rustket_core::reads::newest_from_others;
 use rustket_core::timeline::PageTicket;
 use rustket_core::workspace::Changes;
 use rustket_core::{ServerId, Workspace};
@@ -114,35 +117,6 @@ impl UpdateCtx<'_> {
             map,
         )
     }
-}
-
-/// A room the user has not joined whose history the server does not show to
-/// non-members (`preview-c-room`).
-pub fn preview_blocked(ws: &Workspace, rid: &str) -> bool {
-    ws.subscription(rid).is_none()
-        && ws.room(rid).is_some()
-        && ws.permission_roles("preview-c-room").is_some()
-        && !rustket_core::permissions::has_permission(ws, "preview-c-room", None)
-}
-
-/// `ts` (ms) of the newest message from someone else in the room timeline
-/// (own and pending messages never make a room unread; like the web's read
-/// state manager).
-fn newest_from_others(ws: &Workspace, rid: &str) -> Option<i64> {
-    let me = ws.user_id();
-    ws.timeline(rid)?
-        .iter()
-        .rev()
-        .filter(|i| !i.is_pending() && me != Some(i.message.u.id.as_str()))
-        .find_map(|i| i.message.ts)
-        .map(|d| d.timestamp_millis())
-}
-
-/// Whether a read mark (without threads) clears anything: the room is
-/// unread, or only the alert is set without unread threads (the web's
-/// `attemptMarkAsRead` sends nothing otherwise).
-pub(crate) fn mark_clears(sub: &rocketchat::models::Subscription) -> bool {
-    sub.unread > 0 || (sub.alert && !sub.has_unread_threads())
 }
 
 /// Results for a room view that is gone (room switched or closed): uploads

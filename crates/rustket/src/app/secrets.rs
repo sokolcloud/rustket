@@ -5,14 +5,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use iced::Task;
-use rocketchat::Credentials;
 use rust_i18n::t;
 use rustket_core::ServerId;
+use rustket_core::accounts::{Restore, drop_signed_out, read_tokens, restore};
 use rustket_core::e2e::E2E_SECRET_PREFIX;
 use rustket_core::policy::LockedPref;
 use rustket_core::secrets::{
     self, FilePolicy, MemoryStore, SecretBackend, SecretNotice, SecretStore, SwitchableStore,
-    secret_key,
 };
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
@@ -73,21 +72,7 @@ impl App {
         // A token of a signed-out account (its delete did not reach this
         // store) is not a login. Decided now: the purge below may clear the
         // pending deletion before the accounts start.
-        let tokens = s
-            .tokens
-            .into_iter()
-            .map(|(sid, token)| {
-                let signed_out = self
-                    .config
-                    .server(&sid)
-                    .and_then(|e| e.user_id.as_deref())
-                    .is_some_and(|uid| {
-                        self.config
-                            .is_secret_deletion_pending(&secret_key(&sid, uid))
-                    });
-                (sid, token.filter(|_| !signed_out))
-            })
-            .collect();
+        let tokens = drop_signed_out(&self.config, s.tokens);
         self.boot_tokens = Some(tokens);
         if moving {
             tasks.push(self.apply_secrets_file_policy(self.config.ui.secrets_memory_only, false));
@@ -152,20 +137,19 @@ impl App {
                 continue;
             }
             let uid = self.config.server(&sid).and_then(|e| e.user_id.clone());
-            let token = tokens.get(&sid).cloned().flatten();
-            match (uid, token) {
-                (Some(uid), Some(token)) => {
+            match restore(uid, &tokens, &sid) {
+                Restore::SignIn(credentials) => {
                     if let Some(st) = self.servers.get_mut(&sid) {
                         st.restoring = false;
-                        st.credentials = Some(Credentials::new(uid, token));
+                        st.credentials = Some(credentials);
                         st.workspace.apply_connection(ConnectionState::Connecting);
                     }
                 }
                 // Not read at start (suspended then): read it now.
-                (Some(uid), None) if !tokens.contains_key(&sid) => {
+                Restore::ReadToken(uid) => {
                     tasks.push(self.read_server_token(sid, uid));
                 }
-                _ => tasks.push(self.show_login(&sid, None)),
+                Restore::ShowLogin => tasks.push(self.show_login(&sid, None)),
             }
         }
         // Servers added before the accounts ran (a refresh over the terms
@@ -394,16 +378,7 @@ pub(super) fn open_secrets(
             (store, notices.iter().map(notice_text).collect())
         }
     };
-    let tokens = wanted
-        .into_iter()
-        .map(|(sid, uid)| {
-            let token = store.get(&secret_key(&sid, &uid)).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "cannot read token");
-                None
-            });
-            (sid, token)
-        })
-        .collect();
+    let tokens = read_tokens(&store, wanted);
     SecretsReady {
         store: Arc::new(store),
         tokens,

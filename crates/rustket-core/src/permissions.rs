@@ -491,6 +491,15 @@ pub fn can_upload(ws: &Workspace, rid: &str) -> bool {
     ws.settings().file_upload_enabled() && can_post(ws, rid)
 }
 
+/// A room the user has not joined whose history the server does not show to
+/// non-members (`preview-c-room`).
+pub fn preview_blocked(ws: &Workspace, rid: &str) -> bool {
+    ws.subscription(rid).is_none()
+        && ws.room(rid).is_some()
+        && ws.permission_roles("preview-c-room").is_some()
+        && !has_permission(ws, "preview-c-room", None)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

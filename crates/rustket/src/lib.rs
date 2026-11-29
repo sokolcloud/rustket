@@ -28,7 +28,7 @@ pub mod cache;
 pub mod cli;
 pub mod component;
 pub mod config_writer;
-pub mod deeplink;
+pub use rustket_core::deeplink;
 pub mod desktop;
 pub mod dialogs;
 pub mod drafts;

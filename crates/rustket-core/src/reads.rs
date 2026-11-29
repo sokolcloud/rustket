@@ -7,9 +7,14 @@
 //! The queue is pure: the app sends what [`ReadQueue::next`] hands out and
 //! reports the result with [`ReadQueue::finish`]. Callers tag requests with
 //! an origin `O` and get it back in [`Done`].
+//!
+//! The read-state rules the app applies before queueing: [`newest_from_others`]
+//! and [`mark_clears`].
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+
+use crate::Workspace;
 
 /// Time between two DDP read marks (under 10 per 10 s).
 pub const DDP_INTERVAL: Duration = Duration::from_millis(1200);
@@ -278,6 +283,26 @@ fn done<O>(item: Item<O>, ok: bool) -> Done<O> {
         origins: item.origins,
         ok,
     }
+}
+
+/// `ts` (ms) of the newest message from someone else in the room timeline
+/// (own and pending messages never make a room unread; like the web's read
+/// state manager).
+pub fn newest_from_others(ws: &Workspace, rid: &str) -> Option<i64> {
+    let me = ws.user_id();
+    ws.timeline(rid)?
+        .iter()
+        .rev()
+        .filter(|i| !i.is_pending() && me != Some(i.message.u.id.as_str()))
+        .find_map(|i| i.message.ts)
+        .map(|d| d.timestamp_millis())
+}
+
+/// Whether a read mark (without threads) clears anything: the room is
+/// unread, or only the alert is set without unread threads (the web's
+/// `attemptMarkAsRead` sends nothing otherwise).
+pub fn mark_clears(sub: &rocketchat::models::Subscription) -> bool {
+    sub.unread > 0 || (sub.alert && !sub.has_unread_threads())
 }
 
 #[cfg(test)]
