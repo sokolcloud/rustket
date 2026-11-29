@@ -50,7 +50,7 @@
 //! The backends do blocking I/O: call these methods from a blocking context
 //! (`tokio::task::spawn_blocking`), not from an async task.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1006,6 +1006,16 @@ pub struct SwitchableStore {
     current: RwLock<Current>,
     /// Directory of the file store; `None`: no file backend possible.
     dir: Option<PathBuf>,
+    /// Held by the one [`Self::retry_keyring`] that may run at a time.
+    retrying: Mutex<()>,
+    /// Keys deleted (and not set again) while in memory: the keyring may still
+    /// hold them, from before the memory phase or from an unfinished retry, so
+    /// [`Self::retry_keyring`] deletes them there before it switches. Changed
+    /// together with the memory store, under the read lock of `current`;
+    /// [`Self::apply_policy`] replaces the memory store without touching it.
+    /// Stale entries are harmless: every reader ignores recorded keys that
+    /// memory holds.
+    deleted: Mutex<BTreeSet<String>>,
 }
 
 impl std::fmt::Debug for SwitchableStore {
@@ -1033,6 +1043,8 @@ impl SwitchableStore {
         Self {
             current: RwLock::new(Current { store, backend }),
             dir,
+            retrying: Mutex::new(()),
+            deleted: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -1156,20 +1168,122 @@ impl SwitchableStore {
     /// kept in memory meanwhile into it. For mobile hosts, whose keychain or
     /// keystore may be unreadable at a background launch: call it when the app
     /// comes to the foreground or protected data becomes available.
-    /// `Ok(false)`: the store is not in memory (keyring or file), nothing done.
-    /// A failure leaves the memory store in use.
+    /// `Ok(false)`: the store was not in memory (keyring or file) when the call
+    /// started, or the backend left memory during the call (then copies of this
+    /// call may remain in `store`).
+    /// A failure (memory entries that kept changing for [`RETRY_ROUNDS`]
+    /// rounds, or an error of `store`) leaves the memory store in use. A call
+    /// that finds another one running fails and changes nothing itself; the
+    /// running call may still switch.
+    ///
+    /// The `retrying` mutex is held for the whole call, which is harmless
+    /// because it is only ever try-locked; no lock that another operation waits
+    /// on is held across a call into `store` (on mobile it calls into the host,
+    /// which may call back into this store). Each round brings `store` from
+    /// what earlier rounds of this call wrote to the memory entries: it deletes
+    /// what memory no longer holds and every key deleted while in memory (the
+    /// keyring may still hold it from before the memory phase or from an
+    /// earlier unfinished call), and writes what differs. Then it takes the
+    /// write lock and switches only if the memory holds exactly what `store`
+    /// got and every key deleted meanwhile is gone from `store`; otherwise it
+    /// releases the lock and runs another round. So an entry set or deleted
+    /// while this process stays in memory is neither lost nor brought back,
+    /// also across failed calls; the contents comparison also covers a memory
+    /// store replaced meanwhile. The record of deleted keys lives in this
+    /// process only: a keyring entry deleted in memory comes back when the
+    /// process ends before a retry succeeds. On failure other than
+    /// [`SecretError::Timeout`], the copied or deleted keys memory does not
+    /// hold are deleted from `store` at once (best effort, see
+    /// [`Self::forget_copied`]).
     pub fn retry_keyring(&self, store: KeyringStore) -> Result<bool> {
         if !self.backend().is_memory() {
             return Ok(false);
         }
+        // Serialises retries: an older round of a second call could otherwise
+        // overwrite a newer value in the keyring after the first call switched.
+        let _retrying = match self.retrying.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(SecretError::Keyring(
+                    "a keyring retry is already running".into(),
+                ));
+            }
+        };
         store.probe_store()?;
-        let mut cur = self.write();
+        let mut copy = KeyringCopy::default();
+        for _ in 0..RETRY_ROUNDS {
+            let Some((entries, deleted)) = self.memory_entries()? else {
+                return Ok(false);
+            };
+            if let Err(e) = copy.apply(&store, &entries, &deleted) {
+                // A hung keyring would make every delete wait the full timeout.
+                if !matches!(e, SecretError::Timeout) {
+                    self.forget_copied(&store, &copy.written);
+                }
+                return Err(e);
+            }
+            let mut cur = self.write();
+            if !cur.backend.is_memory() {
+                return Ok(false);
+            }
+            if !copy.matches(
+                &cur.store.list_entries()?.unwrap_or_default(),
+                &self.deleted_keys(),
+            ) {
+                continue;
+            }
+            self.switch_to_keyring(&mut cur, store);
+            self.deleted_keys().clear();
+            return Ok(true);
+        }
+        self.forget_copied(&store, &copy.written);
+        Err(SecretError::Keyring(
+            "the memory entries kept changing while they were copied into the keyring".into(),
+        ))
+    }
+
+    fn deleted_keys(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.deleted.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The entries of the memory store and the keys deleted while in memory,
+    /// `None` when the store is not in memory.
+    fn memory_entries(&self) -> Result<Option<MemorySnapshot>> {
+        let cur = self.read();
         if !cur.backend.is_memory() {
-            return Ok(false);
+            return Ok(None);
         }
-        for (k, v) in &cur.store.list_entries()?.unwrap_or_default() {
-            store.set(k, v)?;
+        let deleted = self.deleted_keys();
+        let entries = cur.store.list_entries()?.unwrap_or_default();
+        Ok(Some((entries, deleted.clone())))
+    }
+
+    /// After a failed [`Self::retry_keyring`]: deletes from `store` the keys
+    /// memory does not hold that it got from `written` or that were deleted
+    /// while in memory, so the keyring does not keep them should the process
+    /// end before a retry succeeds. Stops at the first delete that fails, so a
+    /// stuck keyring costs one timeout, not one per key; the error is only
+    /// logged. Correctness does not depend on it: every key it targets is in
+    /// the `deleted` record or is rewritten by the next successful retry.
+    fn forget_copied(&self, store: &KeyringStore, written: &BTreeMap<String, String>) {
+        let Ok(Some((entries, deleted))) = self.memory_entries() else {
+            return;
+        };
+        let gone: BTreeSet<&String> = written
+            .keys()
+            .chain(&deleted)
+            .filter(|k| !entries.contains_key(*k))
+            .collect();
+        if let Some(e) = gone.into_iter().find_map(|k| store.delete(k).err()) {
+            tracing::warn!(
+                error = %e,
+                "cannot delete entries from the keyring after a failed retry"
+            );
         }
+    }
+
+    fn switch_to_keyring(&self, cur: &mut Current, store: KeyringStore) {
         cur.store = match &self.dir {
             Some(dir) => {
                 write_backend_record(dir, SecretBackend::Keyring);
@@ -1182,7 +1296,66 @@ impl SwitchableStore {
         };
         cur.backend = SecretBackend::Keyring;
         tracing::info!("the keyring became usable; secrets moved from memory into it");
-        Ok(true)
+    }
+}
+
+/// The memory entries and the keys deleted while in memory.
+type MemorySnapshot = (BTreeMap<String, String>, BTreeSet<String>);
+
+/// Rounds of [`SwitchableStore::retry_keyring`] before it gives up on memory
+/// entries that keep changing.
+const RETRY_ROUNDS: usize = 4;
+
+/// What one [`SwitchableStore::retry_keyring`] call did to the keyring.
+#[derive(Default)]
+struct KeyringCopy {
+    /// Entries written. A failed write or delete ends the call, so this is not
+    /// corrected after a failure.
+    written: BTreeMap<String, String>,
+    /// Keys deleted, as far as no later write of the key was attempted.
+    cleared: BTreeSet<String>,
+}
+
+impl KeyringCopy {
+    /// Brings `store` from what earlier rounds did to `entries`, and deletes
+    /// the `deleted` keys not yet cleared; the record follows every call that
+    /// succeeded.
+    fn apply(
+        &mut self,
+        store: &dyn SecretStore,
+        entries: &BTreeMap<String, String>,
+        deleted: &BTreeSet<String>,
+    ) -> Result<()> {
+        let gone: BTreeSet<String> = self
+            .written
+            .keys()
+            .chain(deleted.iter().filter(|k| !self.cleared.contains(*k)))
+            .filter(|k| !entries.contains_key(*k))
+            .cloned()
+            .collect();
+        for k in gone {
+            store.delete(&k)?;
+            self.written.remove(&k);
+            self.cleared.insert(k);
+        }
+        for (k, v) in entries {
+            if self.written.get(k) != Some(v) {
+                // A failed write may still have stored something.
+                self.cleared.remove(k);
+                store.set(k, v)?;
+                self.written.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the keyring now holds exactly `entries` as far as this process
+    /// knows: every entry written and every `deleted` key it lacks cleared.
+    fn matches(&self, entries: &BTreeMap<String, String>, deleted: &BTreeSet<String>) -> bool {
+        *entries == self.written
+            && deleted
+                .iter()
+                .all(|k| entries.contains_key(k) || self.cleared.contains(k))
     }
 }
 
@@ -1219,10 +1392,26 @@ impl SecretStore for SwitchableStore {
         self.read().store.get(key)
     }
     fn set(&self, key: &str, value: &str) -> Result<()> {
-        self.read().store.set(key, value)
+        let cur = self.read();
+        if !cur.backend.is_memory() {
+            return cur.store.set(key, value);
+        }
+        // Held across the memory write (no host call) so that the two change
+        // together for [`Self::retry_keyring`].
+        let mut deleted = self.deleted_keys();
+        cur.store.set(key, value)?;
+        deleted.remove(key);
+        Ok(())
     }
     fn delete(&self, key: &str) -> Result<()> {
-        self.read().store.delete(key)
+        let cur = self.read();
+        if !cur.backend.is_memory() {
+            return cur.store.delete(key);
+        }
+        let mut deleted = self.deleted_keys();
+        cur.store.delete(key)?;
+        deleted.insert(key.to_owned());
+        Ok(())
     }
     fn list_entries(&self) -> Result<Option<BTreeMap<String, String>>> {
         self.read().store.list_entries()
@@ -2072,6 +2261,357 @@ mod tests {
             Some(&b"T".to_vec())
         );
         assert_eq!(sw.get("rustket:a:u").unwrap().as_deref(), Some("T"));
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    type Hook = Box<dyn FnMut() -> bool + Send>;
+
+    /// Host storage whose `set` of a non-probe key runs `hook` first, until the
+    /// hook returns false (a host that calls back into the core), and then
+    /// fails once for the key `fail_once`. Deletes of non-probe keys are
+    /// counted in `deletes` and fail while `fail_deletes` is set.
+    struct Hooked {
+        inner: MemorySecrets,
+        hook: Mutex<Option<Hook>>,
+        fail_once: Mutex<Option<String>>,
+        fail_deletes: AtomicBool,
+        deletes: AtomicUsize,
+    }
+
+    impl Hooked {
+        fn new(hook: impl FnMut() -> bool + Send + 'static) -> Arc<Self> {
+            Arc::new(Self {
+                inner: MemorySecrets::default(),
+                hook: Mutex::new(Some(Box::new(hook))),
+                fail_once: Mutex::new(None),
+                fail_deletes: AtomicBool::new(false),
+                deletes: AtomicUsize::new(0),
+            })
+        }
+
+        fn failing_once(self: Arc<Self>, key: &str) -> Arc<Self> {
+            *self.fail_once.lock().unwrap() = Some(key.to_owned());
+            self
+        }
+
+        fn keyring(self: &Arc<Self>) -> KeyringStore {
+            KeyringStore::with_store(
+                HostStore::credential_store(self.clone() as Arc<dyn HostSecrets>),
+                HashMap::new(),
+            )
+        }
+
+        fn stored(&self) -> BTreeMap<String, String> {
+            self.inner
+                .map
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|((_, k), v)| (k.clone(), String::from_utf8(v.clone()).unwrap()))
+                .collect()
+        }
+    }
+
+    impl HostSecrets for Hooked {
+        fn get(&self, service: &str, user: &str) -> Result<Option<Vec<u8>>, HostSecretError> {
+            self.inner.get(service, user)
+        }
+        fn set(&self, service: &str, user: &str, value: &[u8]) -> Result<(), HostSecretError> {
+            if !user.starts_with("rustket:probe") {
+                // Taken out while it runs: the hook may reach this store again.
+                let hook = self.hook.lock().unwrap().take();
+                if let Some(mut hook) = hook
+                    && hook()
+                {
+                    *self.hook.lock().unwrap() = Some(hook);
+                }
+                let mut fail = self.fail_once.lock().unwrap();
+                if fail.as_deref() == Some(user) {
+                    *fail = None;
+                    return Err(HostSecretError::Unavailable("transient".into()));
+                }
+            }
+            self.inner.set(service, user, value)
+        }
+        fn delete(&self, service: &str, user: &str) -> Result<bool, HostSecretError> {
+            if !user.starts_with("rustket:probe") {
+                self.deletes.fetch_add(1, Ordering::SeqCst);
+                if self.fail_deletes.load(Ordering::SeqCst) {
+                    return Err(HostSecretError::Unavailable("stuck".into()));
+                }
+            }
+            self.inner.delete(service, user)
+        }
+    }
+
+    fn already_running(r: &Result<bool>) -> bool {
+        matches!(r, Err(SecretError::Keyring(m)) if m.contains("already running"))
+    }
+
+    fn memory_switchable() -> Arc<SwitchableStore> {
+        let sw = Arc::new(SwitchableStore::new(
+            Box::new(MemoryStore::new()),
+            SecretBackend::MemoryForced,
+            None,
+        ));
+        sw.set("rustket:a:u", "A").unwrap();
+        sw.set("rustket:b:u", "B").unwrap();
+        sw
+    }
+
+    fn entries(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn retry_keyring_survives_a_host_calling_back() {
+        let sw = memory_switchable();
+        let back = Arc::downgrade(&sw);
+        let host = Hooked::new(move || {
+            let sw = back.upgrade().unwrap();
+            assert_eq!(sw.get("rustket:a:u").unwrap().as_deref(), Some("A"));
+            sw.set("rustket:a:u", "A2").unwrap();
+            sw.set("rustket:c:u", "C").unwrap();
+            sw.delete("rustket:b:u").unwrap();
+            // A retry from inside the host fails instead of waiting.
+            let r = sw.retry_keyring(KeyringStore::with_store(
+                HostStore::credential_store(Arc::new(MemorySecrets::default())),
+                HashMap::new(),
+            ));
+            assert!(already_running(&r), "{r:?}");
+            false
+        });
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        let want = entries(&[("rustket:a:u", "A2"), ("rustket:c:u", "C")]);
+        assert_eq!(host.stored(), want);
+        assert_eq!(sw.get("rustket:a:u").unwrap().as_deref(), Some("A2"));
+        assert_eq!(sw.get("rustket:b:u").unwrap(), None);
+        assert_eq!(sw.get("rustket:c:u").unwrap().as_deref(), Some("C"));
+    }
+
+    #[test]
+    fn retry_keyring_fails_at_once_for_a_call_from_another_thread() {
+        let sw = memory_switchable();
+        let other = sw.clone();
+        let seen = Arc::new(Mutex::new(None));
+        let seen_in_hook = seen.clone();
+        let host = Hooked::new(move || {
+            let sw = other.clone();
+            let r = std::thread::spawn(move || {
+                sw.retry_keyring(KeyringStore::with_store(
+                    HostStore::credential_store(Arc::new(MemorySecrets::default())),
+                    HashMap::new(),
+                ))
+            })
+            .join()
+            .unwrap();
+            *seen_in_hook.lock().unwrap() = Some(r);
+            false
+        });
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        let r = seen.lock().unwrap().take().unwrap();
+        assert!(already_running(&r), "{r:?}");
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        assert_eq!(
+            host.stored(),
+            entries(&[("rustket:a:u", "A"), ("rustket:b:u", "B")])
+        );
+    }
+
+    #[test]
+    fn retry_keyring_copies_an_entry_written_during_the_copy() {
+        let sw = memory_switchable();
+        let other = sw.clone();
+        let host = Hooked::new(move || {
+            let sw = other.clone();
+            std::thread::spawn(move || sw.set("rustket:new:u", "N").unwrap())
+                .join()
+                .unwrap();
+            false
+        });
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(
+            host.stored(),
+            entries(&[
+                ("rustket:a:u", "A"),
+                ("rustket:b:u", "B"),
+                ("rustket:new:u", "N")
+            ])
+        );
+        assert_eq!(sw.get("rustket:new:u").unwrap().as_deref(), Some("N"));
+    }
+
+    #[test]
+    fn retry_keyring_does_not_bring_back_an_entry_deleted_during_the_copy() {
+        let sw = memory_switchable();
+        let other = sw.clone();
+        let mut calls = 0;
+        let host = Hooked::new(move || {
+            // The second set: "rustket:a:u" is already in the keyring.
+            calls += 1;
+            if calls < 2 {
+                return true;
+            }
+            let sw = other.clone();
+            std::thread::spawn(move || sw.delete("rustket:a:u").unwrap())
+                .join()
+                .unwrap();
+            false
+        });
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(host.stored(), entries(&[("rustket:b:u", "B")]));
+        assert_eq!(sw.get("rustket:a:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_deletes_an_older_entry_deleted_during_the_copy() {
+        let sw = memory_switchable();
+        let back = Arc::downgrade(&sw);
+        let host = Hooked::new(move || {
+            // A key this call never wrote: only the record of deleted keys has it.
+            back.upgrade().unwrap().delete("rustket:old:u").unwrap();
+            false
+        });
+        // In the keyring from an earlier run, unreadable at this start.
+        host.inner.set(SERVICE, "rustket:old:u", b"O").unwrap();
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        assert_eq!(
+            host.stored(),
+            entries(&[("rustket:a:u", "A"), ("rustket:b:u", "B")])
+        );
+        assert_eq!(sw.get("rustket:old:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_gives_up_on_entries_that_keep_changing() {
+        let sw = memory_switchable();
+        let other = Arc::downgrade(&sw);
+        let mut n = 0;
+        let host = Hooked::new(move || {
+            n += 1;
+            let sw = other.upgrade().unwrap();
+            sw.set("rustket:a:u", &format!("A{n}")).unwrap();
+            sw.delete("rustket:b:u").unwrap();
+            true
+        });
+        assert!(sw.retry_keyring(host.keyring()).is_err());
+        assert_eq!(sw.backend(), SecretBackend::MemoryForced);
+        // A later round's `KeyringCopy::apply` deleted what memory no longer holds.
+        assert!(!host.stored().contains_key("rustket:b:u"));
+        assert_eq!(sw.get("rustket:b:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_forgets_copies_after_a_failed_write() {
+        let sw = memory_switchable();
+        let other = Arc::downgrade(&sw);
+        let mut calls = 0;
+        // The set of "rustket:b:u" deletes "rustket:a:u" (already copied) from
+        // memory, then fails.
+        let host = Hooked::new(move || {
+            calls += 1;
+            if calls < 2 {
+                return true;
+            }
+            other.upgrade().unwrap().delete("rustket:a:u").unwrap();
+            false
+        })
+        .failing_once("rustket:b:u");
+        assert!(sw.retry_keyring(host.keyring()).is_err());
+        assert_eq!(sw.backend(), SecretBackend::MemoryForced);
+        assert!(host.stored().is_empty(), "{:?}", host.stored().keys());
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(host.stored(), entries(&[("rustket:b:u", "B")]));
+        assert_eq!(sw.get("rustket:a:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_stops_forgetting_copies_at_the_first_failed_delete() {
+        let sw = memory_switchable();
+        let other = Arc::downgrade(&sw);
+        let mut calls = 0;
+        // The set of "rustket:b:u" deletes "rustket:a:u" (already copied) and
+        // "rustket:z:u" from memory, then fails; every delete fails too.
+        let host = Hooked::new(move || {
+            calls += 1;
+            if calls < 2 {
+                return true;
+            }
+            let sw = other.upgrade().unwrap();
+            sw.delete("rustket:a:u").unwrap();
+            sw.delete("rustket:z:u").unwrap();
+            false
+        })
+        .failing_once("rustket:b:u");
+        host.fail_deletes.store(true, Ordering::SeqCst);
+        assert!(sw.retry_keyring(host.keyring()).is_err());
+        assert_eq!(sw.backend(), SecretBackend::MemoryForced);
+        // `forget_copied` had two keys to delete and gave up after the first.
+        assert_eq!(host.deletes.load(Ordering::SeqCst), 1);
+        assert_eq!(host.stored(), entries(&[("rustket:a:u", "A")]));
+        host.fail_deletes.store(false, Ordering::SeqCst);
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(host.stored(), entries(&[("rustket:b:u", "B")]));
+        assert_eq!(sw.get("rustket:a:u").unwrap(), None);
+        assert_eq!(sw.get("rustket:z:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_does_not_bring_back_an_entry_deleted_after_a_failed_retry() {
+        let sw = memory_switchable();
+        let host = Hooked::new(|| false).failing_once("rustket:b:u");
+        assert!(sw.retry_keyring(host.keyring()).is_err());
+        // Memory still holds it, so the failed retry left it in the keyring.
+        assert_eq!(host.stored(), entries(&[("rustket:a:u", "A")]));
+        sw.delete("rustket:a:u").unwrap();
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        assert_eq!(host.stored(), entries(&[("rustket:b:u", "B")]));
+        assert_eq!(sw.get("rustket:a:u").unwrap(), None);
+    }
+
+    #[test]
+    fn retry_keyring_deletes_an_older_entry_deleted_in_memory() {
+        let host = Hooked::new(|| false);
+        // In the keyring from an earlier run, unreadable at this start.
+        host.keyring().set("rustket:old:u", "O").unwrap();
+        host.keyring().set("rustket:kept:u", "K").unwrap();
+        let sw = memory_switchable();
+        sw.delete("rustket:old:u").unwrap();
+        sw.set("rustket:b:u", "B2").unwrap();
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(
+            host.stored(),
+            entries(&[
+                ("rustket:a:u", "A"),
+                ("rustket:b:u", "B2"),
+                ("rustket:kept:u", "K")
+            ])
+        );
+        assert_eq!(sw.get("rustket:old:u").unwrap(), None);
+        // The switch empties the record, and deletes now reach the keyring.
+        assert!(sw.deleted_keys().is_empty());
+        sw.delete("rustket:kept:u").unwrap();
+        assert!(!host.stored().contains_key("rustket:kept:u"));
+    }
+
+    #[test]
+    fn deleted_keys_set_again_are_copied() {
+        let sw = memory_switchable();
+        sw.delete("rustket:a:u").unwrap();
+        sw.set("rustket:a:u", "A3").unwrap();
+        let host = Hooked::new(|| false);
+        assert!(sw.retry_keyring(host.keyring()).unwrap());
+        assert_eq!(
+            host.stored(),
+            entries(&[("rustket:a:u", "A3"), ("rustket:b:u", "B")])
+        );
     }
 
     /// Talks to the real Secret Service; opt-in because it may prompt to unlock.
