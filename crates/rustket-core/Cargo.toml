@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 chrono = "0.4.45"
+futures = "0.3.34"
 keyring-core = "1.0.1"
 regex = "1"
 rocketchat = { version = "0.4.0", path = "../rocketchat" }
@@ -36,5 +37,6 @@ workspace = true
 [dev-dependencies]
 meteor-ddp = { path = "../meteor-ddp" }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "test-util"] }
+tokio-tungstenite = "0.30.0"
 url = "2.5.8"

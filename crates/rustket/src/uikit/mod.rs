@@ -31,10 +31,12 @@ use iced::Element;
 use iced::widget::text_editor;
 use rocketchat::ServerUrl;
 use rocketchat::models::{ActionButton, AppLanguages, Banner, Message as RcMessage};
-use rocketchat::uikit::{Confirm, LayoutBlock, ServerInteraction, Surface};
+use rocketchat::uikit::{Confirm, LayoutBlock, Surface};
 use rustket_core::Workspace;
 use rustket_core::uikit::InteractionResult;
-pub use rustket_core::uikit::{ActionRequest, Scratch, Suggestion, SurfaceKey};
+pub use rustket_core::uikit::{
+    ActionRequest, Scratch, SessionHook, Suggestion, SurfaceKey, apps_event,
+};
 
 use crate::error::Res;
 use crate::images::Images;
@@ -167,23 +169,6 @@ pub enum Msg {
     Buttons(Res<Vec<ActionButton>>),
     Banners(Res<Vec<Banner>>),
     Languages(Res<Vec<AppLanguages>>),
-}
-
-/// What the session dispatcher hands to the UIKit glue.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SessionHook {
-    /// `{uid}/uiInteraction` push.
-    Interaction(Box<ServerInteraction>),
-    /// A `stream-apps` event.
-    Apps(Box<rocketchat::models::AppsStreamEvent>),
-    /// `{uid}/banners` / `banner-changed`: refetch the banners.
-    Banners,
-}
-
-/// The `stream-apps` event carried by a session event, if any.
-pub fn apps_event(ev: &rocketchat::session::SessionEvent) -> Option<SessionHook> {
-    rocketchat::models::AppsStreamEvent::from_session_event(ev)
-        .map(|e| SessionHook::Apps(Box::new(e)))
 }
 
 /// Per-server UI state that cannot live in the workspace (iced types).

@@ -20,9 +20,9 @@
 
 use std::time::{Duration, Instant};
 
+use crate::ServerId;
 use rocketchat::auth::{AuthDeepLink, DeepLink};
 use rocketchat::{Credentials, ServerUrl};
-use rustket_core::ServerId;
 
 /// How long a pending browser login waits for its deep link.
 pub const PENDING_TTL: Duration = Duration::from_secs(15 * 60);
