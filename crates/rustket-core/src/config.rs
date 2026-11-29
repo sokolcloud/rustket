@@ -905,7 +905,9 @@ fn migrate(doc: &mut toml::Table) {
 }
 
 impl AppConfig {
-    /// `$XDG_CONFIG_HOME/rustket` (platform equivalent elsewhere).
+    /// `$XDG_CONFIG_HOME/rustket` (platform equivalent elsewhere). Not on
+    /// mobile, where the host passes its directories.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn default_dir() -> Result<PathBuf, ConfigError> {
         directories::ProjectDirs::from("", "", "rustket")
             .map(|d| d.config_dir().to_owned())

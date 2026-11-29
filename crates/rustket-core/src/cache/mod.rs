@@ -71,7 +71,9 @@ pub enum CacheError {
 pub type Result<T> = std::result::Result<T, CacheError>;
 
 /// `$XDG_DATA_HOME/rustket` (platform equivalent elsewhere): the base of
-/// every server's cache directory.
+/// every server's cache directory. Not on mobile, where the host passes its
+/// directories.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn default_base() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "rustket").map(|d| d.data_dir().to_owned())
 }

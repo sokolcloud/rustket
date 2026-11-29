@@ -32,7 +32,11 @@ pub(crate) const REPEATED_NAME: &str = "repeated name";
 /// The release source: [`MANAGED_DIR`], files and directory owned by root.
 /// Only on Linux and the other free unixes, where this directory is the
 /// policy channel; Windows and macOS have their own readers.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
 pub fn read_managed_dir() -> Vec<Snapshot> {
     read_policy_dir(Path::new(MANAGED_DIR), Some(0))
 }
@@ -954,7 +958,10 @@ mod tests {
     /// Opt-in: the release source reads the file that the Linux CI job
     /// installs as root (`.github/workflows/ci.yml`, from
     /// `tests/fixtures/policy/ci-managed.json`) with full trust.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
     #[test]
     fn managed_dir_round_trip() {
         const ENV: &str = "RUSTKET_TEST_POLICY_ETC";

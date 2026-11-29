@@ -18,7 +18,11 @@ mod value;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
 pub use dir::read_managed_dir;
 pub use dir::{MANAGED_DIR, MAX_FILE_BYTES, read_policy_dir};
 pub use dump::{DUMP_FORMAT, dump_json};

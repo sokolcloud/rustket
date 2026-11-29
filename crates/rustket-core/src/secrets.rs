@@ -1,8 +1,18 @@
 //! Secret storage for auth tokens and E2E secrets (the decrypted private key and
 //! a generated E2E password not confirmed yet, see `crate::e2e::store`).
 //!
-//! The OS keyring (Secret Service on Linux, Keychain, Windows Credential Manager)
-//! is preferred. When it is unavailable, [`FilePolicy`] decides:
+//! The keyring is preferred. [`KeyringStore`] takes its entries from one of two
+//! sources, both through `keyring-core`:
+//!
+//! - Desktop: the platform store of the `keyring` crate (Secret Service on
+//!   Linux, Keychain, Windows Credential Manager), opened by [`open_default`].
+//! - Every platform: a credential store supplied by the host
+//!   ([`KeyringStore::with_store`], opened by [`open_report_with`]): the iOS
+//!   protected data store, or a [`HostStore`] over the host's [`HostSecrets`]
+//!   (the Android Keystore). Mobile hosts pass no file directory and
+//!   [`FilePolicy::Forbidden`]: there is no file fallback there.
+//!
+//! When the keyring is unavailable, [`FilePolicy`] decides:
 //!
 //! - [`FilePolicy::Allowed`] (the default): [`open_default`] falls back to an
 //!   unencrypted JSON file in the XDG data directory (mode 0600 on Unix only) and
@@ -40,7 +50,7 @@
 //! The backends do blocking I/O: call these methods from a blocking context
 //! (`tokio::task::spawn_blocking`), not from an async task.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,6 +59,14 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use crate::config::ServerId;
+
+mod host;
+#[cfg(target_os = "ios")]
+mod ios;
+
+pub use host::{HostSecretError, HostSecrets, HostStore};
+#[cfg(target_os = "ios")]
+pub use ios::protected_keyring;
 
 /// Keyring service name.
 pub const SERVICE: &str = "rustket";
@@ -228,101 +246,178 @@ fn on_worker<T: Send + 'static>(
     }
 }
 
-fn kr_err(e: keyring::Error) -> SecretError {
+fn kr_err(e: keyring_core::Error) -> SecretError {
     match e {
-        keyring::Error::NoStorageAccess(_) => SecretError::NoStorageAccess(e.to_string()),
+        keyring_core::Error::NoStorageAccess(_) => SecretError::NoStorageAccess(e.to_string()),
         e => SecretError::Keyring(e.to_string()),
     }
-}
-
-fn entry(key: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, key).map_err(kr_err)
 }
 
 /// Windows Credential Manager holds at most 2560 bytes per credential and the
 /// password API stores UTF-16, which an E2E private key (JWK) exceeds: values
 /// are stored as UTF-8 bytes there.
-fn kr_set(entry: &keyring::Entry, value: &str) -> keyring::Result<()> {
+fn kr_set(entry: &keyring_core::Entry, value: &str) -> keyring_core::Result<()> {
     #[cfg(windows)]
     return entry.set_secret(value.as_bytes());
     #[cfg(not(windows))]
     entry.set_password(value)
 }
 
-fn kr_get(entry: &keyring::Entry) -> keyring::Result<String> {
+fn kr_get(entry: &keyring_core::Entry) -> keyring_core::Result<String> {
     #[cfg(windows)]
     return entry.get_secret().and_then(|bytes| {
-        String::from_utf8(bytes).map_err(|e| keyring::Error::BadEncoding(e.into_bytes()))
+        String::from_utf8(bytes).map_err(|e| keyring_core::Error::BadEncoding(e.into_bytes()))
     });
     #[cfg(not(windows))]
     entry.get_password()
 }
 
-/// OS keyring through the `keyring` 4 crate (`v1` API), with a time limit per call.
+/// Where a [`KeyringStore`] takes its entries from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// The platform store of the `keyring` crate (`v1` API).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    Platform,
+    /// A credential store supplied by the caller, with the modifiers passed to
+    /// every `build`.
+    Supplied {
+        store: Arc<keyring_core::CredentialStore>,
+        modifiers: HashMap<String, String>,
+    },
+}
+
+impl Source {
+    fn entry(&self, key: &str) -> Result<keyring_core::Entry> {
+        match self {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Self::Platform => keyring::Entry::new(SERVICE, key)
+                .map(|e| e.inner)
+                .map_err(kr_err),
+            Self::Supplied { store, modifiers } => {
+                let modifiers: HashMap<&str, &str> = modifiers
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                store
+                    .build(SERVICE, key, (!modifiers.is_empty()).then_some(&modifiers))
+                    .map_err(kr_err)
+            }
+        }
+    }
+
+    /// The probe entry's key. A supplied store may be shared with another
+    /// process (the iOS app and its notification extension use one keychain
+    /// access group), so each of its probes uses a key of its own; the platform
+    /// store keeps the fixed `rustket:probe`.
+    fn probe_key(&self, value: &str) -> String {
+        match self {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Self::Platform => format!("{SERVICE}:probe"),
+            Self::Supplied { .. } => format!("{SERVICE}:probe:{value}"),
+        }
+    }
+
+    /// Writes, reads back and deletes a probe entry (on the keyring thread).
+    fn probe(&self) -> Result<()> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if matches!(self, Self::Platform)
+            && let Err(e) = keyring::Entry::store_status()
+        {
+            return Err(SecretError::Keyring(e.to_string()));
+        }
+        let value = rocketchat::ids::random_id();
+        let probe = self.entry(&self.probe_key(&value))?;
+        kr_set(&probe, &value).map_err(kr_err)?;
+        let read = kr_get(&probe).map_err(kr_err);
+        let _ = probe.delete_credential();
+        if read? != value {
+            return Err(SecretError::Keyring(
+                "probe value did not round-trip".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Keyring entries through `keyring-core`, with a time limit per call: the
+/// platform store of the `keyring` 4 crate on desktop, or a credential store
+/// supplied by the caller ([`Self::with_store`], every platform).
 #[derive(Debug, Clone)]
 pub struct KeyringStore {
     timeout: Duration,
+    source: Source,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Default for KeyringStore {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl KeyringStore {
     pub fn new() -> Self {
         Self::with_timeout(KEYRING_TIMEOUT)
     }
 
     pub fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            source: Source::Platform,
+        }
     }
 
     /// Whether the platform store can actually store a secret: writes, reads back
     /// and deletes a probe entry (this may show an unlock prompt).
     pub fn probe() -> Result<()> {
-        on_worker(KEYRING_PROBE_TIMEOUT, || {
-            if let Err(e) = keyring::Entry::store_status() {
-                return Err(SecretError::Keyring(e.to_string()));
-            }
-            let probe = entry(&format!("{SERVICE}:probe"))?;
-            let value = rocketchat::ids::random_id();
-            kr_set(&probe, &value).map_err(kr_err)?;
-            let read = kr_get(&probe).map_err(kr_err);
-            let _ = probe.delete_credential();
-            if read? != value {
-                return Err(SecretError::Keyring(
-                    "probe value did not round-trip".into(),
-                ));
-            }
-            Ok(())
-        })
+        Self::new().probe_store()
+    }
+}
+
+impl KeyringStore {
+    /// Entries built by `store`, with `modifiers` passed to every `build`
+    /// (`None` when empty). Nothing process-global is set.
+    pub fn with_store(
+        store: Arc<keyring_core::CredentialStore>,
+        modifiers: HashMap<String, String>,
+    ) -> Self {
+        Self {
+            timeout: KEYRING_TIMEOUT,
+            source: Source::Supplied { store, modifiers },
+        }
+    }
+
+    /// Whether this store can actually store a secret: writes, reads back and
+    /// deletes a probe entry (`rustket:probe:<random>` for a supplied store).
+    pub fn probe_store(&self) -> Result<()> {
+        let source = self.source.clone();
+        on_worker(KEYRING_PROBE_TIMEOUT, move || source.probe())
     }
 }
 
 impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>> {
-        let key = key.to_owned();
-        on_worker(self.timeout, move || match kr_get(&entry(&key)?) {
+        let (source, key) = (self.source.clone(), key.to_owned());
+        on_worker(self.timeout, move || match kr_get(&source.entry(&key)?) {
             Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(kr_err(e)),
         })
     }
 
     fn set(&self, key: &str, value: &str) -> Result<()> {
-        let (key, value) = (key.to_owned(), value.to_owned());
+        let (source, key, value) = (self.source.clone(), key.to_owned(), value.to_owned());
         on_worker(self.timeout, move || {
-            kr_set(&entry(&key)?, &value).map_err(kr_err)
+            kr_set(&source.entry(&key)?, &value).map_err(kr_err)
         })
     }
 
     fn delete(&self, key: &str) -> Result<()> {
-        let key = key.to_owned();
+        let (source, key) = (self.source.clone(), key.to_owned());
         on_worker(self.timeout, move || {
-            match entry(&key)?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            match source.entry(&key)?.delete_credential() {
+                Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
                 Err(e) => Err(kr_err(e)),
             }
         })
@@ -349,7 +444,8 @@ impl FileStore {
         }
     }
 
-    /// `$XDG_DATA_HOME/rustket` (platform equivalent elsewhere).
+    /// `$XDG_DATA_HOME/rustket` (platform equivalent elsewhere). Not on mobile.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn default_dir() -> Option<PathBuf> {
         directories::ProjectDirs::from("", "", "rustket").map(|d| d.data_dir().to_owned())
     }
@@ -658,11 +754,13 @@ pub enum SecretNotice {
     FileRecovered { moved_to: PathBuf },
 }
 
-/// Result of [`open_default_report`].
+/// Result of [`open_default_report`] and [`open_report_with`].
 pub struct OpenedSecrets {
     pub store: Box<dyn SecretStore>,
     pub backend: SecretBackend,
     pub notices: Vec<SecretNotice>,
+    /// The file store directory the selection was given.
+    pub dir: Option<PathBuf>,
 }
 
 fn read_backend_record(dir: &Path) -> Option<String> {
@@ -719,6 +817,7 @@ fn select(
     policy: FilePolicy,
 ) -> OpenedSecrets {
     let mut notices = Vec::new();
+    let opened_dir = dir.clone();
     let previous = dir.as_deref().and_then(read_backend_record);
     match keyring {
         Ok(keyring) => {
@@ -727,6 +826,7 @@ fn select(
                     store: keyring,
                     backend: SecretBackend::Keyring,
                     notices,
+                    dir: opened_dir,
                 };
             };
             let file = FileStore::new(&dir);
@@ -751,6 +851,7 @@ fn select(
                 store: Box::new(KeyringWithLegacyFile { keyring, file }),
                 backend: SecretBackend::Keyring,
                 notices,
+                dir: opened_dir,
             }
         }
         Err(e) if policy != FilePolicy::Allowed => {
@@ -773,6 +874,7 @@ fn select(
                 store: Box::new(memory),
                 backend,
                 notices,
+                dir: opened_dir,
             }
         }
         Err(e) => {
@@ -798,6 +900,7 @@ fn select(
                             store: Box::new(store),
                             backend: SecretBackend::File,
                             notices,
+                            dir: opened_dir,
                         };
                     }
                     Err(e) => {
@@ -809,6 +912,7 @@ fn select(
                 store: Box::new(MemoryStore::new()),
                 backend: SecretBackend::Memory,
                 notices,
+                dir: opened_dir,
             }
         }
     }
@@ -855,6 +959,7 @@ fn leftover_files(dir: &Path) -> Vec<PathBuf> {
 /// Probes the OS keyring and, by `policy`, falls back to the file store or to
 /// memory (then to memory when the directory is unusable), migrating file
 /// secrets into a working keyring. Blocking: call from `spawn_blocking`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn open_default_report(policy: FilePolicy) -> OpenedSecrets {
     let keyring =
         KeyringStore::probe().map(|()| Box::new(KeyringStore::new()) as Box<dyn SecretStore>);
@@ -862,9 +967,29 @@ pub fn open_default_report(policy: FilePolicy) -> OpenedSecrets {
 }
 
 /// [`open_default_report`] without the notices.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn open_default(policy: FilePolicy) -> (Box<dyn SecretStore>, SecretBackend) {
     let o = open_default_report(policy);
     (o.store, o.backend)
+}
+
+/// Probes `store` and, by `policy`, falls back to the file store in `dir` or to
+/// memory, as [`open_default_report`] does with the platform store. Mobile hosts
+/// pass `dir: None` and [`FilePolicy::Forbidden`], so a secret never lands in a
+/// plaintext file. A failed probe keeps the process in memory until
+/// [`SwitchableStore::retry_keyring`] succeeds. A consumer that only reads
+/// (the notification extension) can skip the probe and wrap the store directly:
+/// `SwitchableStore::new(Box::new(store), SecretBackend::Keyring, None)`.
+/// Blocking: call from `spawn_blocking`.
+pub fn open_report_with(
+    store: KeyringStore,
+    dir: Option<PathBuf>,
+    policy: FilePolicy,
+) -> OpenedSecrets {
+    let keyring = store
+        .probe_store()
+        .map(|()| Box::new(store) as Box<dyn SecretStore>);
+    select(dir, keyring, policy)
 }
 
 // --- switchable ---------------------------------------------------------------------
@@ -911,13 +1036,10 @@ impl SwitchableStore {
         }
     }
 
-    /// The result of [`open_default_report`] (whose file directory is
-    /// [`FileStore::default_dir`]).
+    /// The result of [`open_default_report`] or [`open_report_with`], with the
+    /// file directory the selection was given.
     pub fn opened(o: OpenedSecrets) -> (Self, Vec<SecretNotice>) {
-        (
-            Self::new(o.store, o.backend, FileStore::default_dir()),
-            o.notices,
-        )
+        (Self::new(o.store, o.backend, o.dir), o.notices)
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Current> {
@@ -943,7 +1065,8 @@ impl SwitchableStore {
     ///   are moved into the keyring again (the file goes once empty).
     /// - `Allowed` while in memory by policy: the entries are written to the
     ///   file store (probed first), which then takes over. A keyring that became
-    ///   usable meanwhile is only picked up at the next start.
+    ///   usable meanwhile is only picked up at the next start
+    ///   ([`Self::retry_keyring`] acts only while the store is still in memory).
     ///
     /// A failure before the swap leaves everything as it was.
     pub fn apply_policy(&self, policy: FilePolicy) -> PolicySwitch {
@@ -1025,6 +1148,41 @@ impl SwitchableStore {
             backend: cur.backend,
             error,
         }
+    }
+
+    /// Switches from memory (any backend for which
+    /// [`SecretBackend::is_memory`] holds, after a keyring that failed its
+    /// startup probe) to `store` once it passes the probe, writing the entries
+    /// kept in memory meanwhile into it. For mobile hosts, whose keychain or
+    /// keystore may be unreadable at a background launch: call it when the app
+    /// comes to the foreground or protected data becomes available.
+    /// `Ok(false)`: the store is not in memory (keyring or file), nothing done.
+    /// A failure leaves the memory store in use.
+    pub fn retry_keyring(&self, store: KeyringStore) -> Result<bool> {
+        if !self.backend().is_memory() {
+            return Ok(false);
+        }
+        store.probe_store()?;
+        let mut cur = self.write();
+        if !cur.backend.is_memory() {
+            return Ok(false);
+        }
+        for (k, v) in &cur.store.list_entries()?.unwrap_or_default() {
+            store.set(k, v)?;
+        }
+        cur.store = match &self.dir {
+            Some(dir) => {
+                write_backend_record(dir, SecretBackend::Keyring);
+                Box::new(KeyringWithLegacyFile {
+                    keyring: Box::new(store),
+                    file: FileStore::new(dir),
+                })
+            }
+            None => Box::new(store),
+        };
+        cur.backend = SecretBackend::Keyring;
+        tracing::info!("the keyring became usable; secrets moved from memory into it");
+        Ok(true)
     }
 }
 
@@ -1592,7 +1750,332 @@ mod tests {
         assert_eq!(on_worker(Duration::from_secs(5), || Ok(7)).unwrap(), 7);
     }
 
+    use host::tests::MemorySecrets;
+
+    fn host_keyring(secrets: &Arc<MemorySecrets>) -> KeyringStore {
+        KeyringStore::with_store(
+            HostStore::credential_store(secrets.clone() as Arc<dyn HostSecrets>),
+            HashMap::new(),
+        )
+    }
+
+    #[test]
+    fn keyring_store_over_a_host_store() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let store = host_keyring(&secrets);
+        exercise(&store);
+        store.set("rustket:a:u", "T").unwrap();
+        assert_eq!(store.get("rustket:a:u").unwrap().as_deref(), Some("T"));
+        assert_eq!(
+            secrets
+                .map
+                .lock()
+                .unwrap()
+                .get(&(SERVICE.to_owned(), "rustket:a:u".to_owned())),
+            Some(&b"T".to_vec())
+        );
+        store.delete("rustket:a:u").unwrap();
+        store.delete("rustket:a:u").unwrap();
+        assert_eq!(store.get("rustket:a:u").unwrap(), None);
+        store.probe_store().unwrap();
+        assert!(secrets.map.lock().unwrap().is_empty(), "probe left nothing");
+    }
+
+    #[test]
+    fn unavailable_host_store() {
+        let secrets = Arc::new(MemorySecrets::failing(HostSecretError::Unavailable(
+            "locked".into(),
+        )));
+        let store = host_keyring(&secrets);
+        assert!(matches!(
+            store.get("k"),
+            Err(SecretError::NoStorageAccess(_))
+        ));
+        assert!(matches!(
+            store.set("k", "v"),
+            Err(SecretError::NoStorageAccess(_))
+        ));
+        assert!(store.probe_store().is_err());
+    }
+
+    /// Records the modifiers each `build` was given; entries come from a host store.
+    struct RecordingStore {
+        inner: Arc<keyring_core::CredentialStore>,
+        seen: Mutex<Vec<Option<BTreeMap<String, String>>>>,
+    }
+
+    impl keyring_core::api::CredentialStoreApi for RecordingStore {
+        fn vendor(&self) -> String {
+            "recording".into()
+        }
+        fn id(&self) -> String {
+            "recording".into()
+        }
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<keyring_core::Entry> {
+            self.seen.lock().unwrap().push(modifiers.map(|m| {
+                m.iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect()
+            }));
+            self.inner.build(service, user, None)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn modifiers_reach_build() {
+        let recording = Arc::new(RecordingStore {
+            inner: HostStore::credential_store(Arc::new(MemorySecrets::default())),
+            seen: Mutex::new(Vec::new()),
+        });
+        let mods = HashMap::from([("access-policy".to_owned(), "p".to_owned())]);
+        let store = KeyringStore::with_store(recording.clone(), mods);
+        store.set("k", "v").unwrap();
+        let empty = KeyringStore::with_store(recording.clone(), HashMap::new());
+        assert_eq!(empty.get("k").unwrap().as_deref(), Some("v"));
+        let seen = recording.seen.lock().unwrap();
+        let expected = BTreeMap::from([("access-policy".to_owned(), "p".to_owned())]);
+        assert_eq!(*seen, [Some(expected), None]);
+    }
+
+    #[test]
+    fn open_report_with_a_supplied_store() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let o = open_report_with(host_keyring(&secrets), None, FilePolicy::Forbidden);
+        assert_eq!(o.backend, SecretBackend::Keyring);
+        assert!(o.notices.is_empty(), "{:?}", o.notices);
+        assert_eq!(o.dir, None);
+        o.store.set("rustket:a:u", "T").unwrap();
+        assert_eq!(secrets.map.lock().unwrap().len(), 1);
+        // A failing store: memory, reported, nothing written.
+        let broken = Arc::new(MemorySecrets::failing(HostSecretError::Failure(
+            "no keystore".into(),
+        )));
+        let o = open_report_with(host_keyring(&broken), None, FilePolicy::Forbidden);
+        assert_eq!(o.backend, SecretBackend::MemoryForced);
+        assert!(
+            matches!(o.notices.as_slice(), [SecretNotice::KeyringUnavailable(_)]),
+            "{:?}",
+            o.notices
+        );
+        assert_eq!(o.dir, None);
+        // The directory given reaches the switchable store.
+        let dir = tempfile::tempdir().unwrap();
+        let o = open_report_with(
+            host_keyring(&secrets),
+            Some(dir.path().to_owned()),
+            FilePolicy::Forbidden,
+        );
+        assert_eq!(o.dir.as_deref(), Some(dir.path()));
+        let (sw, notices) = SwitchableStore::opened(o);
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(sw.dir(), Some(dir.path()));
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+    }
+
+    /// The directory `select` was given reaches the switchable store in the
+    /// branches the desktop relies on for `apply_policy`.
+    #[test]
+    fn opened_store_keeps_the_directory_of_select() {
+        let k = "rustket:a:u";
+        // Keyring unavailable, file allowed: memory only must delete the file.
+        let dir = tempfile::tempdir().unwrap();
+        let o = select(
+            Some(dir.path().to_owned()),
+            no_keyring(),
+            FilePolicy::Allowed,
+        );
+        assert_eq!(o.backend, SecretBackend::File);
+        assert_eq!(o.dir.as_deref(), Some(dir.path()));
+        let (sw, _) = SwitchableStore::opened(o);
+        sw.set(k, "T").unwrap();
+        assert!(dir.path().join(SECRETS_FILE).exists());
+        let r = sw.apply_policy(FilePolicy::Never);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        assert_eq!(r.backend, SecretBackend::MemoryByPolicy);
+        assert!(!dir.path().join(SECRETS_FILE).exists());
+        assert_eq!(sw.get(k).unwrap().as_deref(), Some("T"));
+        // Keyring unavailable, memory only: allowing the file creates it.
+        let dir = tempfile::tempdir().unwrap();
+        let o = select(Some(dir.path().to_owned()), no_keyring(), FilePolicy::Never);
+        assert_eq!(o.backend, SecretBackend::MemoryByPolicy);
+        assert_eq!(o.dir.as_deref(), Some(dir.path()));
+        let (sw, _) = SwitchableStore::opened(o);
+        sw.set(k, "T").unwrap();
+        let r = sw.apply_policy(FilePolicy::Allowed);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        assert_eq!(sw.backend(), SecretBackend::File);
+        assert!(dir.path().join(SECRETS_FILE).exists());
+        assert_eq!(
+            FileStore::new(dir.path()).get(k).unwrap().as_deref(),
+            Some("T")
+        );
+        // Working keyring.
+        let dir = tempfile::tempdir().unwrap();
+        let kr = Arc::new(MemoryStore::new());
+        let o = select(
+            Some(dir.path().to_owned()),
+            keyring(&kr),
+            FilePolicy::Allowed,
+        );
+        assert_eq!(o.dir.as_deref(), Some(dir.path()));
+        let (sw, _) = SwitchableStore::opened(o);
+        assert_eq!(sw.dir(), Some(dir.path()));
+    }
+
+    /// Another process probing the same store with the fixed key between this
+    /// probe's write and read (as the iOS app and its extension can).
+    struct Interfering {
+        inner: Arc<MemorySecrets>,
+        probe_keys: Mutex<Vec<String>>,
+    }
+
+    impl HostSecrets for Interfering {
+        fn get(&self, service: &str, user: &str) -> Result<Option<Vec<u8>>, HostSecretError> {
+            if user.starts_with("rustket:probe") {
+                self.probe_keys.lock().unwrap().push(user.to_owned());
+                self.inner.set(service, "rustket:probe", b"other")?;
+                self.inner.delete(service, "rustket:probe")?;
+            }
+            self.inner.get(service, user)
+        }
+        fn set(&self, service: &str, user: &str, value: &[u8]) -> Result<(), HostSecretError> {
+            self.inner.set(service, user, value)
+        }
+        fn delete(&self, service: &str, user: &str) -> Result<bool, HostSecretError> {
+            self.inner.delete(service, user)
+        }
+    }
+
+    #[test]
+    fn supplied_store_probe_survives_a_concurrent_probe() {
+        let secrets = Arc::new(Interfering {
+            inner: Arc::new(MemorySecrets::default()),
+            probe_keys: Mutex::new(Vec::new()),
+        });
+        let store = KeyringStore::with_store(
+            HostStore::credential_store(secrets.clone() as Arc<dyn HostSecrets>),
+            HashMap::new(),
+        );
+        store.probe_store().unwrap();
+        store.probe_store().unwrap();
+        let keys = secrets.probe_keys.lock().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1], "each probe uses a key of its own");
+        assert!(keys[0].starts_with("rustket:probe:"), "{}", keys[0]);
+        assert!(
+            secrets.inner.map.lock().unwrap().is_empty(),
+            "probe left nothing"
+        );
+    }
+
+    /// Host storage that is unavailable until `up` is set (a locked device).
+    #[derive(Default)]
+    struct Locked {
+        inner: MemorySecrets,
+        up: std::sync::atomic::AtomicBool,
+    }
+
+    impl Locked {
+        fn check(&self) -> Result<(), HostSecretError> {
+            if self.up.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(HostSecretError::Unavailable("locked".into()))
+            }
+        }
+    }
+
+    impl HostSecrets for Locked {
+        fn get(&self, service: &str, user: &str) -> Result<Option<Vec<u8>>, HostSecretError> {
+            self.check()?;
+            self.inner.get(service, user)
+        }
+        fn set(&self, service: &str, user: &str, value: &[u8]) -> Result<(), HostSecretError> {
+            self.check()?;
+            self.inner.set(service, user, value)
+        }
+        fn delete(&self, service: &str, user: &str) -> Result<bool, HostSecretError> {
+            self.check()?;
+            self.inner.delete(service, user)
+        }
+    }
+
+    #[test]
+    fn retry_keyring_leaves_memory_once_the_store_works() {
+        let locked = Arc::new(Locked::default());
+        let keyring = || {
+            KeyringStore::with_store(
+                HostStore::credential_store(locked.clone() as Arc<dyn HostSecrets>),
+                HashMap::new(),
+            )
+        };
+        let o = open_report_with(keyring(), None, FilePolicy::Forbidden);
+        assert_eq!(o.backend, SecretBackend::MemoryForced);
+        let (sw, _) = SwitchableStore::opened(o);
+        sw.set("rustket:a:u", "T").unwrap();
+        // Still locked: nothing changes.
+        assert!(sw.retry_keyring(keyring()).is_err());
+        assert_eq!(sw.backend(), SecretBackend::MemoryForced);
+        // Unlocked: the memory entries move into the store, which takes over.
+        locked.up.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(sw.retry_keyring(keyring()).unwrap());
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        assert_eq!(
+            locked
+                .inner
+                .map
+                .lock()
+                .unwrap()
+                .get(&(SERVICE.to_owned(), "rustket:a:u".to_owned())),
+            Some(&b"T".to_vec())
+        );
+        assert_eq!(sw.get("rustket:a:u").unwrap().as_deref(), Some("T"));
+        // Already on the keyring: nothing to do.
+        assert!(!sw.retry_keyring(keyring()).unwrap());
+    }
+
+    #[test]
+    fn retry_keyring_leaves_plain_memory_once_the_store_works() {
+        let locked = Arc::new(Locked::default());
+        let keyring = || {
+            KeyringStore::with_store(
+                HostStore::credential_store(locked.clone() as Arc<dyn HostSecrets>),
+                HashMap::new(),
+            )
+        };
+        // No directory under `Allowed`: the fallback is plain memory.
+        let o = open_report_with(keyring(), None, FilePolicy::Allowed);
+        assert_eq!(o.backend, SecretBackend::Memory);
+        let (sw, _) = SwitchableStore::opened(o);
+        sw.set("rustket:a:u", "T").unwrap();
+        assert!(sw.retry_keyring(keyring()).is_err());
+        assert_eq!(sw.backend(), SecretBackend::Memory);
+        assert!(locked.inner.map.lock().unwrap().is_empty());
+        locked.up.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(sw.retry_keyring(keyring()).unwrap());
+        assert_eq!(sw.backend(), SecretBackend::Keyring);
+        assert_eq!(
+            locked
+                .inner
+                .map
+                .lock()
+                .unwrap()
+                .get(&(SERVICE.to_owned(), "rustket:a:u".to_owned())),
+            Some(&b"T".to_vec())
+        );
+        assert_eq!(sw.get("rustket:a:u").unwrap().as_deref(), Some("T"));
+    }
+
     /// Talks to the real Secret Service; opt-in because it may prompt to unlock.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     #[ignore]
     fn keyring_store() {

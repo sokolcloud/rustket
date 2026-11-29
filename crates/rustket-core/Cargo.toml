@@ -8,8 +8,7 @@ license.workspace = true
 
 [dependencies]
 chrono = "0.4.45"
-directories = "6.0.0"
-keyring = "4.2.0"
+keyring-core = "1.0.1"
 regex = "1"
 rocketchat = { version = "0.4.0", path = "../rocketchat" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
@@ -23,6 +22,13 @@ url = "2.5.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+directories = "6.0.0"
+keyring = "4.2.0"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1.0.2", features = ["protected"] }
 
 [lints]
 workspace = true

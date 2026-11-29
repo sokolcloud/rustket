@@ -5187,9 +5187,11 @@ dependencies = [
 name = "rustket-core"
 version = "0.4.0"
 dependencies = [
+ "apple-native-keyring-store",
  "chrono",
  "directories",
  "keyring",
+ "keyring-core",
  "libc",
  "meteor-ddp",
  "regex",
