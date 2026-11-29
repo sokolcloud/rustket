@@ -2,16 +2,13 @@
 //! (OAuth legacy/modern, SAML, CAS), "sign in with browser", personal access
 //! token. Strings: `locales/login.yml`.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::task::Handle;
 use iced::widget::{button, column, container, row, rule, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task, Theme};
-use rocketchat::auth::{
-    OAuthOptions, TwoFactorCode, browser_login_url, cas_login, modern_oauth_url, oauth_login,
-    saml_login,
-};
-use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo, User};
+use rocketchat::auth::{TwoFactorCode, browser_login_url};
+use rocketchat::models::{LoginServiceConfig, ServerInfo, User};
 use rocketchat::rest::{LdapLogin, LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{
@@ -32,7 +29,8 @@ use rustket_ui::widget::{
 use crate::deeplink::{PendingKind, PendingLogin};
 use crate::error::{Failure, Res};
 use rustket_core::config::TokenKind;
-pub use rustket_core::login::{LoginMeta, ServerProbe, fetch_meta};
+use rustket_core::login::StartError;
+pub use rustket_core::login::{LoginMeta, POLL_LIMIT, ServerProbe, fetch_meta};
 
 /// What the enterprise policy lets the screen offer (docs/policy.md
 /// section 9.4): it shapes the client only, the server still accepts every
@@ -82,9 +80,6 @@ fn sends_password(request: &LoginRequest) -> bool {
         LoginRequest::Password { .. } | LoginRequest::Ldap(_)
     )
 }
-
-/// How long SAML/CAS logins are polled.
-pub const POLL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone)]
 pub enum ProbeError {
@@ -817,74 +812,25 @@ impl Login {
 
     fn start_service(&mut self, service: &LoginServiceConfig) -> (Task<Message>, Out) {
         let label = service.button_label();
-        let modern = self.meta.as_ref().is_some_and(|m| m.modern_oauth);
-        match service.kind() {
-            LoginServiceKind::Saml => {
-                let provider = service
-                    .client_config
-                    .as_ref()
-                    .and_then(|c| c.provider.clone())
-                    .unwrap_or_else(|| service.service_name().to_owned());
-                let bl = saml_login(&self.server, &provider);
-                let token = bl.credential_token.clone().unwrap_or_default();
-                let out = self.start_pending(
-                    PendingKind::Saml {
-                        credential_token: token.clone(),
-                    },
-                    label,
-                    bl.url,
-                );
-                let poll = self.start_poll(LoginRequest::Saml {
-                    credential_token: token,
-                });
+        let Some(meta) = self.meta.as_ref() else {
+            return (Task::none(), Out::None);
+        };
+        match rustket_core::login::start_service(&self.server, meta, service) {
+            Ok(start) => {
+                let out = self.start_pending(start.kind, label, start.url);
+                let poll = match start.poll {
+                    Some(request) => self.start_poll(request),
+                    None => Task::none(),
+                };
                 (poll, out)
             }
-            LoginServiceKind::Cas => {
-                let Some(cas_url) = service
-                    .login_url
-                    .clone()
-                    .or_else(|| self.meta.as_ref().and_then(|m| m.cas_login_url.clone()))
-                else {
-                    self.error = Some(t!("login.service_unavailable").into_owned());
-                    return (Task::none(), Out::None);
-                };
-                let bl = cas_login(&self.server, &cas_url);
-                let token = bl.credential_token.clone().unwrap_or_default();
-                let out = self.start_pending(
-                    PendingKind::Cas {
-                        credential_token: token.clone(),
-                    },
-                    label,
-                    bl.url,
-                );
-                let poll = self.start_poll(LoginRequest::Cas {
-                    credential_token: token,
-                });
-                (poll, out)
+            Err(StartError::Unavailable) => {
+                self.error = Some(t!("login.service_unavailable").into_owned());
+                (Task::none(), Out::None)
             }
-            LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth if modern => {
-                let url = modern_oauth_url(&self.server, service.service_name());
-                (
-                    Task::none(),
-                    self.start_pending(PendingKind::ModernOAuth, label, url),
-                )
-            }
-            LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth => {
-                let opts = OAuthOptions {
-                    gitlab_url: self.meta.as_ref().and_then(|m| m.gitlab_url.clone()),
-                };
-                match oauth_login(service, &self.server, &opts) {
-                    Ok(bl) => {
-                        let kind = PendingKind::OAuth {
-                            credential_token: bl.credential_token.clone().unwrap_or_default(),
-                        };
-                        (Task::none(), self.start_pending(kind, label, bl.url))
-                    }
-                    Err(e) => {
-                        self.error = Some(crate::error::user_text(&e));
-                        (Task::none(), Out::None)
-                    }
-                }
+            Err(StartError::Rc(e)) => {
+                self.error = Some(crate::error::user_text(&e));
+                (Task::none(), Out::None)
             }
         }
     }
@@ -1184,21 +1130,9 @@ fn meta_task(rest: RestClient) -> Task<Message> {
 
 /// Polls a SAML/CAS login until it succeeds, needs 2FA, or [`POLL_LIMIT`] passes.
 async fn poll_login(rest: RestClient, request: LoginRequest) -> Res<LoginResult> {
-    let started = Instant::now();
-    let mut delay = Duration::from_secs(2);
-    loop {
-        tokio::time::sleep(delay).await;
-        match rest.login(&request, None).await {
-            Ok(r) => return Ok(r),
-            Err(e @ RcError::TwoFactorRequired(_)) => return Err(e.into()),
-            Err(e) if e.is_certificate_error() => return Err(e.into()),
-            Err(e) => tracing::debug!(error = %e, "login poll: not finished yet"),
-        }
-        if started.elapsed() >= POLL_LIMIT {
-            return Err(RcError::Timeout("browser login").into());
-        }
-        delay = (delay.mul_f32(1.5)).min(Duration::from_secs(10));
-    }
+    rustket_core::login::poll_login(&rest, request)
+        .await
+        .map_err(Failure::from)
 }
 
 fn or_divider<'a>() -> Element<'a, Message> {
