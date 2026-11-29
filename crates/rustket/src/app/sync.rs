@@ -169,6 +169,10 @@ impl App {
             ServerEvent::Ready(handle) => {
                 s.session = Some(handle);
                 s.start_error = None;
+                // A sync still running belongs to an older session (a sync
+                // needs a session, and a session is ready once): its result
+                // is dropped as stale and never finishes the driver.
+                s.drive_sync(driver::SyncDriver::restart);
                 // Room views opened before the session existed: watch + history.
                 self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx))
             }

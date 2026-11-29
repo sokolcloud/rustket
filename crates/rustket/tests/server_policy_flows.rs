@@ -2238,3 +2238,74 @@ async fn blocked_at_start_starts_nothing() {
         );
     }
 }
+
+// --- sync across Retry connection ----------------------------------------------------
+
+/// The first load the session's `Ready` starts, from what `task` produced.
+async fn initial_load_of(task: iced::Task<Message>, sid: &ServerId) -> Option<(u64, Message)> {
+    run_out(task).await.into_iter().find_map(|m| match &m {
+        Message::InitialLoaded(s, epoch, _) if s == sid => Some((*epoch, m)),
+        _ => None,
+    })
+}
+
+/// A session ends while its initial load runs and Retry connection starts
+/// a new one before the load returns: the late result is dropped as stale,
+/// and the new session still runs its own initial load (it is not queued
+/// behind the dropped one for ever).
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_connection_during_a_sync_lets_the_next_session_sync() {
+    use rocketchat::SessionEvent;
+    use rocketchat::models::User;
+    use rustket::session::ServerEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockServer::start().await;
+    let ids = write_config(dir.path(), &[("https://chat.corp.example", Some("U1"))]);
+    let sid = &ids[0];
+    let mut a = app(dir.path(), Arc::default());
+    boot(&mut a, &store_with(&[(sid, "U1")]));
+    assert!(signed_in(&a, sid));
+    let ready = |a: &mut App| {
+        let generation = a.servers[sid].generation;
+        let me = User {
+            id: "U1".into(),
+            username: Some("u1".into()),
+            ..Default::default()
+        };
+        a.update(Message::Server(
+            sid.clone(),
+            generation,
+            ServerEvent::Event(Box::new(SessionEvent::Ready { me: Box::new(me) })),
+        ))
+    };
+
+    // The first session is ready; its initial load is in flight.
+    let _events = go_live(&mut a, sid, &mock).await;
+    let task = ready(&mut a);
+    let old = a.servers[sid].generation;
+    assert!(a.servers[sid].syncing, "the first load did not start");
+    let (epoch, late) = initial_load_of(task, sid).await.expect("no first load");
+    assert_eq!(epoch, old);
+
+    // The session ends; Retry connection starts a new one.
+    let _ = a.update(Message::Server(sid.clone(), old, ServerEvent::Ended));
+    let _ = a.update(Message::RetryConnection(sid.clone()));
+    assert_eq!(a.servers[sid].generation, old + 1);
+
+    // The first load returns now: dropped, it belonged to the old session.
+    let _ = a.update(late);
+
+    // The new session is ready: its own initial load starts and is applied.
+    let _events2 = go_live(&mut a, sid, &mock).await;
+    let task = ready(&mut a);
+    let s = &a.servers[sid];
+    assert!(s.syncing, "no sync for the new session");
+    assert!(!s.resync_pending, "the load was only queued");
+    let (epoch, result) = initial_load_of(task, sid)
+        .await
+        .expect("no initial load was started for the new session");
+    assert_eq!(epoch, old + 1);
+    let _ = a.update(result);
+    let s = &a.servers[sid];
+    assert!(!s.syncing, "the new load was not applied");
+}
