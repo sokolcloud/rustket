@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Backups are off for now: stored secrets are encrypted with a device-only Keystore
+         key and would be useless after a restore on another device. allowBackup and
+         fullBackupContent cover Android 8-11, dataExtractionRules Android 12+.
+         No usesCleartextTraffic: the network security config of the rustls-platform-verifier
+         AAR overrides it, and the Rust core's sockets do not consult either. Whether http://
+         servers are refused is decided in the core (docs/mobile.md, open items). -->
+    <application
+        android:name=".RustketApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Rustket">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Browser-based logins (OAuth, SAML, CAS) return through rocketchat:// URLs. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rocketchat" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
