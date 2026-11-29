@@ -13,7 +13,7 @@ pub mod titlebar;
 
 use std::collections::HashMap;
 
-use rocketchat::tls::{Fingerprint, parse_fingerprint};
+use rocketchat::tls::Fingerprint;
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::config::ServerEntry;
 use rustket_core::{ServerId, Workspace};
@@ -187,17 +187,7 @@ impl ServerState {
     ) -> Result<Self, rocketchat::Error> {
         let url = ServerUrl::parse(&entry.url)?;
         let pins_allowed = crate::policy::servers::pins_allowed(policy, &url);
-        let pins: Vec<(String, Fingerprint)> = entry
-            .pinned_certificates
-            .iter()
-            .filter_map(|p| match parse_fingerprint(&p.sha256) {
-                Ok(fp) => Some((p.host.clone(), fp)),
-                Err(e) => {
-                    tracing::warn!(host = %p.host, error = %e, "ignoring invalid certificate pin");
-                    None
-                }
-            })
-            .collect();
+        let pins = rustket_core::session::parse_pins(&entry.pinned_certificates);
         let in_effect = if pins_allowed {
             pins.clone()
         } else {

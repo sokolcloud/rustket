@@ -1,11 +1,13 @@
 //! UI-agnostic client state for Rustket: configuration, secrets, the per-server
-//! [`Workspace`](workspace::Workspace) store and its reducers, derived views (room
-//! list, timelines, typing labels), permission checks, emoji tables, notification
-//! filtering and REST-based sync.
+//! [`Workspace`](workspace::Workspace) store and its reducers, derived views
+//! (room list, timelines, typing labels), permission checks, emoji tables,
+//! notification filtering, REST-based sync, and the session handle, runner and
+//! realtime-event dispatcher.
 //!
-//! Everything except [`sync`] and [`secrets::open_default`] is synchronous, pure
-//! state. Realtime events are applied through fine-grained `Workspace::apply_*`
-//! methods that take `rocketchat` model types.
+//! Everything except [`sync`], [`session::runner`] and
+//! [`secrets::open_default`] is synchronous, pure state. Realtime events are
+//! applied by [`session::apply_event`] through fine-grained
+//! `Workspace::apply_*` methods that take `rocketchat` model types.
 
 pub mod admin;
 pub mod bookmarks;
@@ -35,6 +37,7 @@ pub mod scheduled;
 pub mod search;
 pub mod secrets;
 pub mod service_sync;
+pub mod session;
 pub mod settings;
 pub mod sidebar_layout;
 pub mod sync;

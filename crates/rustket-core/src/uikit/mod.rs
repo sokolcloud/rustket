@@ -202,6 +202,23 @@ pub fn close_decision(kind: OriginKind, handled: Option<&str>, outcome: HttpOutc
     }
 }
 
+/// What the session dispatcher hands to the UIKit glue.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionHook {
+    /// `{uid}/uiInteraction` push.
+    Interaction(Box<ServerInteraction>),
+    /// A `stream-apps` event.
+    Apps(Box<rocketchat::models::AppsStreamEvent>),
+    /// `{uid}/banners` / `banner-changed`: refetch the banners.
+    Banners,
+}
+
+/// The `stream-apps` event carried by a session event, if any.
+pub fn apps_event(ev: &rocketchat::session::SessionEvent) -> Option<SessionHook> {
+    rocketchat::models::AppsStreamEvent::from_session_event(ev)
+        .map(|e| SessionHook::Apps(Box::new(e)))
+}
+
 /// What the app should refetch after a `stream-apps` event (§6.5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AppsFollowup {
