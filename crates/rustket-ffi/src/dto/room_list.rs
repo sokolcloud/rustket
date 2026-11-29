@@ -1,0 +1,694 @@
+//! The room list: sections of rooms, each row with its indicator and preview,
+//! computed by `rustket_core::room_list::compute` and converted here.
+
+use rocketchat::ServerUrl;
+use rustket_core::config::{SidebarSort, UiPrefs};
+use rustket_core::indicators::IndicatorScheme;
+use rustket_core::room_list::{
+    self as core, Avatar, Badge, BadgeVariant as CoreVariant, Preview, PreviewKind as CorePreview,
+    RoomKind as CoreKind, RoomListItem, Section, SectionKind as CoreSection,
+};
+
+use super::account::PresenceStatus;
+use super::text::{LocalizedText, TextLabel, TextValue, sanitize_bidi};
+
+/// Avatar size asked of the server, in pixels: room-list avatars are drawn at
+/// about 40 points on screens of up to three pixels per point.
+pub(crate) const AVATAR_PX: u32 = 128;
+
+/// Mobile-only key: the `text` argument as it is (a message preview without
+/// "You:" or an author). Not in the desktop locales; the mobile generator adds it.
+pub(crate) const KEY_VERBATIM: &str = "mobile.text";
+/// Mobile-only key: an attachment kind with its name, `"%{label}: %{name}"`
+/// (the desktop composes the same line without a key).
+pub(crate) const KEY_NAMED: &str = "mobile.preview.named";
+
+/// The room-list settings shared with the desktop (`UiPrefs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RoomListPrefs {
+    /// Sections per room type; otherwise one "Conversations" section.
+    pub group_by_type: bool,
+    /// An "Unread" section first.
+    pub unread_on_top: bool,
+    pub sort: RoomSort,
+    /// Show real names instead of user names; `None` follows the server.
+    pub real_names: Option<bool>,
+}
+
+impl From<&UiPrefs> for RoomListPrefs {
+    fn from(ui: &UiPrefs) -> Self {
+        Self {
+            group_by_type: ui.group_by_type,
+            unread_on_top: ui.unread_on_top,
+            sort: ui.sidebar_sort.into(),
+            real_names: ui.use_real_names,
+        }
+    }
+}
+
+impl RoomListPrefs {
+    /// Writes these settings into the shared `UiPrefs` fields.
+    pub(crate) fn apply(&self, ui: &mut UiPrefs) {
+        ui.group_by_type = self.group_by_type;
+        ui.unread_on_top = self.unread_on_top;
+        ui.sidebar_sort = self.sort.into();
+        ui.use_real_names = self.real_names;
+    }
+}
+
+/// The order of rooms inside a section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoomSort {
+    /// Newest activity first.
+    Activity,
+    /// Oldest activity first.
+    ActivityAsc,
+    Alphabetical,
+}
+
+impl From<SidebarSort> for RoomSort {
+    fn from(s: SidebarSort) -> Self {
+        match s {
+            SidebarSort::Activity => Self::Activity,
+            SidebarSort::ActivityAsc => Self::ActivityAsc,
+            SidebarSort::Alphabetical => Self::Alphabetical,
+        }
+    }
+}
+
+impl From<RoomSort> for SidebarSort {
+    fn from(s: RoomSort) -> Self {
+        match s {
+            RoomSort::Activity => Self::Activity,
+            RoomSort::ActivityAsc => Self::ActivityAsc,
+            RoomSort::Alphabetical => Self::Alphabetical,
+        }
+    }
+}
+
+/// The whole room list, published on every change while an observer is set.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoomListSnapshot {
+    /// Grows with every snapshot of this account.
+    pub revision: u64,
+    /// The filter it was computed with (`Account.set_room_filter`).
+    pub filter: String,
+    pub sections: Vec<RoomSection>,
+}
+
+impl RoomListSnapshot {
+    pub(crate) fn empty() -> Self {
+        Self {
+            revision: 0,
+            filter: String::new(),
+            sections: Vec::new(),
+        }
+    }
+}
+
+/// A section of the room list with its title.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoomSection {
+    /// Stable: `unread`, `favorites`, `channels`, …, `group:<id>`.
+    pub id: String,
+    /// `None` for a user-defined group.
+    pub kind: Option<SectionKind>,
+    pub title: TextLabel,
+    pub rooms: Vec<RoomRow>,
+}
+
+/// The built-in sections (the host may draw an icon per kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SectionKind {
+    Unread,
+    Favorites,
+    Threads,
+    Teams,
+    Discussions,
+    Channels,
+    PrivateGroups,
+    DirectMessages,
+    Conversations,
+    Omnichannel,
+}
+
+impl From<CoreSection> for SectionKind {
+    fn from(k: CoreSection) -> Self {
+        match k {
+            CoreSection::Unread => Self::Unread,
+            CoreSection::Favorites => Self::Favorites,
+            CoreSection::Threads => Self::Threads,
+            CoreSection::Teams => Self::Teams,
+            CoreSection::Discussions => Self::Discussions,
+            CoreSection::Channels => Self::Channels,
+            CoreSection::PrivateGroups => Self::PrivateGroups,
+            CoreSection::DirectMessages => Self::DirectMessages,
+            CoreSection::Conversations => Self::Conversations,
+            CoreSection::Omnichannel => Self::Omnichannel,
+        }
+    }
+}
+
+/// One room of the list. `rid` is the stable row id.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoomRow {
+    pub rid: String,
+    pub kind: RoomKind,
+    /// The display name (real or user name as configured).
+    pub name: String,
+    /// Same-origin; needs the account's credentials (`Account.fetch_asset`,
+    /// slice S4).
+    pub avatar_url: String,
+    pub indicator: Indicator,
+    pub favorite: bool,
+    /// Notifications are off.
+    pub muted: bool,
+    pub read_only: bool,
+    pub encrypted: bool,
+    /// An invitation is pending.
+    pub invited: bool,
+    pub has_draft: bool,
+    /// Presence of the other user of a one-to-one conversation.
+    pub dm_status: Option<PresenceStatus>,
+    pub last_activity_ms: Option<i64>,
+    pub preview: Option<RoomPreview>,
+}
+
+/// What kind of room a row is (the host draws its icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoomKind {
+    Channel,
+    Private,
+    Direct,
+    GroupDirect,
+    Discussion,
+    Team { private: bool },
+    Omnichannel,
+}
+
+impl From<CoreKind> for RoomKind {
+    fn from(k: CoreKind) -> Self {
+        match k {
+            CoreKind::Channel => Self::Channel,
+            CoreKind::Private => Self::Private,
+            CoreKind::Direct => Self::Direct,
+            CoreKind::GroupDirect => Self::GroupDirect,
+            CoreKind::Discussion => Self::Discussion,
+            CoreKind::Team { private } => Self::Team { private },
+            CoreKind::Omnichannel => Self::Omnichannel,
+        }
+    }
+}
+
+/// What a row shows of its unread state, for the configured indicator scheme
+/// (the host draws this one shape for both).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct Indicator {
+    /// The number on the badge; 0: no badge.
+    pub count: u64,
+    /// The badge colour; `None` without a badge or dot.
+    pub variant: Option<BadgeVariant>,
+    /// A dot without a number (the Rustket scheme only).
+    pub dot: bool,
+    /// The name is drawn bold.
+    pub highlighted: bool,
+    /// The row counts as unread (unread-first ordering, totals).
+    pub marked: bool,
+}
+
+/// What a badge means, weakest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BadgeVariant {
+    /// Notifications are off.
+    Muted,
+    /// Unread thread replies only.
+    Thread,
+    Unread,
+    /// `@all` or `@here`.
+    GroupMention,
+    /// A direct mention (or an unread direct message).
+    Mention,
+}
+
+impl From<CoreVariant> for BadgeVariant {
+    fn from(v: CoreVariant) -> Self {
+        match v {
+            CoreVariant::Muted => Self::Muted,
+            CoreVariant::Thread => Self::Thread,
+            CoreVariant::Unread => Self::Unread,
+            CoreVariant::GroupMention => Self::GroupMention,
+            CoreVariant::Mention => Self::Mention,
+        }
+    }
+}
+
+impl Indicator {
+    fn of(item: &RoomListItem, scheme: IndicatorScheme) -> Self {
+        match scheme {
+            IndicatorScheme::Rustket => {
+                let b: &Badge = &item.badge;
+                Self {
+                    count: b.count,
+                    variant: b.kind().map(Into::into),
+                    dot: b.dot && b.count == 0,
+                    highlighted: b.highlighted,
+                    marked: item.marked(scheme),
+                }
+            }
+            IndicatorScheme::RocketChat => Self {
+                count: item.rc.count,
+                variant: item.rc.kind().map(Into::into),
+                dot: false,
+                highlighted: item.rc.highlighted,
+                marked: item.rc.marked,
+            },
+        }
+    }
+}
+
+/// The last message of a room as one line.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RoomPreview {
+    pub kind: PreviewKind,
+    /// `preview.you` / `preview.author` around the body, or the body alone.
+    pub text: LocalizedText,
+    pub ts_ms: Option<i64>,
+}
+
+/// What the last message of a room is (the host may draw an icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewKind {
+    Text,
+    System,
+    Image,
+    Video,
+    Audio,
+    File,
+    /// Another attachment (a quote, an integration).
+    Attachment,
+    Encrypted,
+}
+
+impl From<CorePreview> for PreviewKind {
+    fn from(k: CorePreview) -> Self {
+        match k {
+            CorePreview::Text => Self::Text,
+            CorePreview::System => Self::System,
+            CorePreview::Image => Self::Image,
+            CorePreview::Video => Self::Video,
+            CorePreview::Audio => Self::Audio,
+            CorePreview::File => Self::File,
+            CorePreview::Attachment => Self::Attachment,
+            CorePreview::Encrypted => Self::Encrypted,
+        }
+    }
+}
+
+impl RoomPreview {
+    /// The line the desktop's `preview_text` builds, as keys and arguments.
+    fn of(p: &Preview) -> Self {
+        let text = |s: &str| TextValue::Text {
+            value: sanitize_bidi(s).into_owned(),
+        };
+        let body = match p.kind {
+            CorePreview::Text => text(p.text.as_deref().unwrap_or_default()),
+            // Always with `text`, empty when the message has none (a cleared
+            // topic): the locale strings of these keys expect it.
+            CorePreview::System => TextValue::Localized {
+                value: LocalizedText::new(&p.i18n_key)
+                    .arg("text", text(p.text.as_deref().unwrap_or_default())),
+            },
+            _ => {
+                let label = LocalizedText::new(&p.i18n_key);
+                let value = match p.text.as_deref().filter(|n| !n.is_empty()) {
+                    Some(name) => LocalizedText::new(KEY_NAMED)
+                        .localized("label", label)
+                        .arg("name", text(name)),
+                    None => label,
+                };
+                TextValue::Localized { value }
+            }
+        };
+        let line = if p.own {
+            LocalizedText::new("preview.you").arg("text", body)
+        } else if let Some(author) = &p.author {
+            LocalizedText::new("preview.author")
+                .arg("author", text(author))
+                .arg("text", body)
+        } else {
+            match body {
+                TextValue::Localized { value } => value,
+                other => LocalizedText::new(KEY_VERBATIM).arg("text", other),
+            }
+        };
+        Self {
+            kind: p.kind.into(),
+            text: line,
+            ts_ms: p.ts.map(|t| t.timestamp_millis()),
+        }
+    }
+}
+
+fn avatar_url(server: &ServerUrl, avatar: &Avatar) -> String {
+    match avatar {
+        Avatar::User { username } => server.avatar_user(username, Some(AVATAR_PX)),
+        Avatar::UserId { uid } => server.avatar_user_id(uid, Some(AVATAR_PX)),
+        Avatar::Room { rid, etag } => {
+            let mut url = server.avatar_room(rid, Some(AVATAR_PX));
+            if let Some(etag) = etag.as_deref().filter(|e| !e.is_empty()) {
+                url.push_str("&etag=");
+                url.push_str(&encode_query(etag));
+            }
+            url
+        }
+    }
+}
+
+/// Percent-encodes everything but the unreserved characters.
+fn encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+impl RoomRow {
+    fn of(item: &RoomListItem, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
+        Self {
+            rid: item.rid.clone(),
+            kind: item.kind.into(),
+            name: sanitize_bidi(&item.display_name).into_owned(),
+            avatar_url: avatar_url(server, &item.avatar),
+            indicator: Indicator::of(item, scheme),
+            favorite: item.favorite,
+            muted: item.muted,
+            read_only: item.read_only,
+            encrypted: item.encrypted,
+            invited: item.invited,
+            has_draft: item.has_draft,
+            dm_status: item.dm_status.map(Into::into),
+            last_activity_ms: item.last_activity.map(|t| t.timestamp_millis()),
+            preview: item.preview.as_ref().map(RoomPreview::of),
+        }
+    }
+}
+
+impl RoomSection {
+    fn of(s: &Section, server: &ServerUrl, scheme: IndicatorScheme) -> Self {
+        let title = match (&s.title, s.id.i18n_key()) {
+            (Some(t), _) => TextLabel::verbatim(t),
+            (None, Some(key)) => TextLabel::key(key),
+            (None, None) => TextLabel::verbatim(&s.id.as_config_str()),
+        };
+        Self {
+            id: s.id.as_config_str(),
+            kind: s.kind().map(Into::into),
+            title,
+            rooms: s
+                .items
+                .iter()
+                .map(|i| RoomRow::of(i, server, scheme))
+                .collect(),
+        }
+    }
+}
+
+/// Converts computed sections; sections without rooms (thread rows only) are
+/// left out.
+pub(crate) fn sections(
+    computed: &[Section],
+    server: &ServerUrl,
+    scheme: IndicatorScheme,
+) -> Vec<RoomSection> {
+    computed
+        .iter()
+        .filter(|s| !s.items.is_empty())
+        .map(|s| RoomSection::of(s, server, scheme))
+        .collect()
+}
+
+/// The core's options for the mobile room list (design 3.7): no thread rows,
+/// no starred threads, favorites shown.
+pub(crate) fn options(
+    ui: &UiPrefs,
+    ws: &rustket_core::Workspace,
+    kept_unread: Option<String>,
+) -> core::RoomListOptions {
+    let mut ui = ui.clone();
+    ui.sidebar_threads = rustket_core::sidebar_layout::ThreadsMode::Off;
+    core::RoomListOptions {
+        layout: rustket_core::sidebar_layout::Layout::from_prefs(&ui),
+        group_by_type: ui.group_by_type,
+        unread_on_top: ui.unread_on_top,
+        kept_unread: kept_unread.filter(|_| ui.unread_on_top),
+        kept_unread_first: None,
+        show_favorites: true,
+        use_real_names: ws.use_real_names(ui.use_real_names),
+        kept_thread: None,
+        open_thread: None,
+        starred_threads: false,
+        scheme: ui.indicator_scheme,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use rocketchat::RcDate;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn preview(kind: CorePreview, key: &str, own: bool, author: Option<&str>) -> Preview {
+        Preview {
+            kind,
+            i18n_key: key.into(),
+            own,
+            author: author.map(Into::into),
+            text: Some("hello \u{202E}world".into()),
+            system_type: None,
+            ts: RcDate::parse_iso("2026-11-07T16:07:57.425Z"),
+        }
+    }
+
+    fn text(v: &str) -> TextValue {
+        TextValue::Text { value: v.into() }
+    }
+
+    #[test]
+    fn previews_follow_the_desktop_line() {
+        let own = RoomPreview::of(&preview(CorePreview::Text, "preview.text", true, None));
+        assert_eq!(
+            own.text,
+            LocalizedText::new("preview.you").arg("text", text("hello world"))
+        );
+        assert_eq!(own.ts_ms, Some(1_794_067_677_425));
+        let author = RoomPreview::of(&preview(
+            CorePreview::Text,
+            "preview.text",
+            false,
+            Some("bob"),
+        ));
+        assert_eq!(
+            author.text,
+            LocalizedText::new("preview.author")
+                .arg("author", text("bob"))
+                .arg("text", text("hello world"))
+        );
+        let plain = RoomPreview::of(&preview(CorePreview::Text, "preview.text", false, None));
+        assert_eq!(
+            plain.text,
+            LocalizedText::new(KEY_VERBATIM).arg("text", text("hello world"))
+        );
+        let system = RoomPreview::of(&preview(
+            CorePreview::System,
+            "preview.system.uj",
+            false,
+            None,
+        ));
+        assert_eq!(
+            system.text,
+            LocalizedText::new("preview.system.uj").arg("text", text("hello world"))
+        );
+        assert_eq!(system.kind, PreviewKind::System);
+        let mut cleared = preview(
+            CorePreview::System,
+            "preview.system.room_changed_topic",
+            false,
+            None,
+        );
+        cleared.text = None;
+        assert_eq!(
+            RoomPreview::of(&cleared).text,
+            LocalizedText::new("preview.system.room_changed_topic").arg("text", text(""))
+        );
+        let file = RoomPreview::of(&preview(CorePreview::File, "preview.file", true, None));
+        assert_eq!(
+            file.text,
+            LocalizedText::new("preview.you").localized(
+                "text",
+                LocalizedText::new(KEY_NAMED)
+                    .localized("label", LocalizedText::new("preview.file"))
+                    .arg("name", text("hello world"))
+            )
+        );
+        let mut bare = preview(CorePreview::Image, "preview.image", false, None);
+        bare.text = None;
+        assert_eq!(
+            RoomPreview::of(&bare).text,
+            LocalizedText::new("preview.image")
+        );
+    }
+
+    /// Placeholders (`%{name}`) of every key in the desktop locale files, one
+    /// set per language. The files are flat: a key at column 0 ending in `:`,
+    /// then one `  <lang>: "…"` line per language.
+    fn desktop_locales() -> BTreeMap<String, Vec<BTreeSet<String>>> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustket/locales");
+        let mut keys: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("yml") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut key: Option<String> = None;
+            for line in text.lines() {
+                let line = line.trim_end_matches('\r');
+                if !line.starts_with(' ') && line.ends_with(':') {
+                    key = Some(line.trim_end_matches(':').trim_matches('"').to_owned());
+                    keys.entry(key.clone().unwrap()).or_default();
+                } else if let (Some(k), Some((_, value))) = (&key, line.split_once(": ")) {
+                    let mut names = BTreeSet::new();
+                    let mut rest = value;
+                    while let Some(start) = rest.find("%{") {
+                        let Some(len) = rest[start..].find('}') else {
+                            break;
+                        };
+                        names.insert(rest[start + 2..start + len].to_owned());
+                        rest = &rest[start + len..];
+                    }
+                    keys.get_mut(k).unwrap().push(names);
+                }
+            }
+        }
+        assert!(
+            keys.contains_key("preview.you"),
+            "no locales read from {dir:?}"
+        );
+        keys
+    }
+
+    /// Every key in `t`, nested ones included, with its argument names.
+    fn keys_of(t: &LocalizedText, out: &mut Vec<(String, BTreeSet<String>)>) {
+        out.push((
+            t.key.clone(),
+            t.args.iter().map(|a| a.name.clone()).collect(),
+        ));
+        for a in &t.args {
+            if let TextValue::Localized { value } = &a.value {
+                keys_of(value, out);
+            }
+        }
+    }
+
+    /// Every key the room list can emit exists in the desktop locales, and
+    /// every placeholder its strings use comes as an argument (a missing one
+    /// throws in Android's `getString`). Extra arguments are harmless (a system
+    /// key always carries `text`). Mobile-only keys (`mobile.`) are added by the
+    /// mobile generator and exempt.
+    #[test]
+    fn emitted_keys_exist_in_desktop_locales() {
+        let locales = desktop_locales();
+        let mut emitted: Vec<(String, BTreeSet<String>)> = Vec::new();
+        for kind in [
+            CoreSection::Unread,
+            CoreSection::Favorites,
+            CoreSection::Threads,
+            CoreSection::Teams,
+            CoreSection::Discussions,
+            CoreSection::Channels,
+            CoreSection::PrivateGroups,
+            CoreSection::DirectMessages,
+            CoreSection::Conversations,
+            CoreSection::Omnichannel,
+        ] {
+            emitted.push((kind.i18n_key().to_owned(), BTreeSet::new()));
+        }
+        let mut previews: Vec<(CorePreview, String)> = vec![
+            (CorePreview::Text, "preview.text".into()),
+            (CorePreview::Image, "preview.image".into()),
+            (CorePreview::Video, "preview.video".into()),
+            (CorePreview::Audio, "preview.audio".into()),
+            (CorePreview::File, "preview.file".into()),
+            (CorePreview::Attachment, "preview.attachment".into()),
+            (CorePreview::Encrypted, "preview.encrypted".into()),
+            (CorePreview::System, core::SYSTEM_PREVIEW_GENERIC.into()),
+        ];
+        previews.extend(
+            core::SYSTEM_PREVIEW_TYPES
+                .iter()
+                .map(|t| (CorePreview::System, format!("preview.system.{t}"))),
+        );
+        for (kind, key) in &previews {
+            for (own, author) in [(true, None), (false, Some("bob")), (false, None)] {
+                for with_text in [true, false] {
+                    let mut p = preview(*kind, key, own, author);
+                    if !with_text {
+                        p.text = None;
+                    }
+                    keys_of(&RoomPreview::of(&p).text, &mut emitted);
+                }
+            }
+        }
+        for (key, args) in emitted {
+            if key.starts_with("mobile.") {
+                continue;
+            }
+            let langs = locales
+                .get(&key)
+                .unwrap_or_else(|| panic!("{key} is not in crates/rustket/locales"));
+            assert_eq!(langs.len(), 5, "{key}: en, ru, es, th, zh");
+            for placeholders in langs {
+                assert!(
+                    placeholders.is_subset(&args),
+                    "{key} uses {placeholders:?}, the facade passes {args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prefs_round_trip_through_ui() {
+        let mut ui = UiPrefs::default();
+        let prefs = RoomListPrefs {
+            group_by_type: false,
+            unread_on_top: true,
+            sort: RoomSort::Alphabetical,
+            real_names: Some(true),
+        };
+        prefs.apply(&mut ui);
+        assert_eq!(RoomListPrefs::from(&ui), prefs);
+        assert_eq!(ui.sidebar_sort, SidebarSort::Alphabetical);
+    }
+
+    #[test]
+    fn room_avatar_carries_the_encoded_etag() {
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let url = avatar_url(
+            &server,
+            &Avatar::Room {
+                rid: "r1".into(),
+                etag: Some("a b&c".into()),
+            },
+        );
+        assert_eq!(
+            url,
+            "https://chat.example.com/avatar/room/r1?size=128&etag=a%20b%26c"
+        );
+    }
+}

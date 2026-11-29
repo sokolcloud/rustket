@@ -1,10 +1,11 @@
 use rocketchat::session::log_safe;
 
 /// Errors returned to the Swift and Kotlin code. Every `reason` is safe to log
-/// and to show: it never holds a secret.
+/// and to show: it never holds a secret, and never echoes user input.
 ///
 /// The variants follow the desktop's error texts (`errors.*`), so the host can
-/// pick a localised sentence by variant.
+/// pick a localised sentence by variant. Inside snapshots the same error
+/// travels as [`ErrorInfo`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     // Not `message`: in Kotlin that field would clash with Throwable.message.
@@ -14,10 +15,11 @@ pub enum FfiError {
     /// The host passed a value the call does not accept.
     #[error("invalid argument: {reason}")]
     InvalidArgument { reason: String },
-    /// Not available on this platform.
+    /// Not available on this platform or in this version.
     #[error("unsupported: {reason}")]
     Unsupported { reason: String },
-    /// A required host initialisation has not run (Android: `NativeBridge.initTls`).
+    /// A required initialisation has not run (Android: `NativeBridge.initTls`;
+    /// `Rustket.start` for calls that need the config).
     #[error("not initialized: {reason}")]
     NotInitialized { reason: String },
     /// The server address cannot be used.
@@ -38,15 +40,82 @@ pub enum FfiError {
     /// The address answers, but not as a Rocket.Chat server.
     #[error("not a Rocket.Chat server")]
     NotRocketChat,
-    /// The server asks to slow down.
+    /// The server asks to slow down; `retry_after_ms` when it said for how long.
     #[error("rate limited")]
-    RateLimited,
-    /// The credentials were rejected.
-    #[error("unauthorized")]
-    Unauthorized,
+    RateLimited { retry_after_ms: Option<u64> },
+    /// The credentials or the session token were rejected.
+    #[error("unauthorized ({rejection:?})")]
+    Unauthorized { rejection: AuthRejection },
+    /// The two-factor code was wrong or expired; the prompt stays.
+    #[error("invalid two-factor code")]
+    TwoFactorInvalid,
     /// The server refused the request; `reason` is its message.
     #[error("server error: {reason}")]
     Server { reason: String },
+    /// A two-factor code or a confirmation came with no login waiting for it.
+    #[error("no login in progress")]
+    NoLoginInProgress,
+    /// The account is signed out.
+    #[error("not signed in")]
+    NotSignedIn,
+    /// The call needs a live connection (suspended, or not connected yet).
+    #[error("not connected")]
+    NotConnected,
+    /// No configured server has this id.
+    #[error("unknown server")]
+    UnknownServer,
+    /// The room is not (or no longer) in the account's room list.
+    #[error("unknown room")]
+    UnknownRoom,
+    /// The server is configured already, as `server_id`.
+    #[error("server already added")]
+    ServerExists { server_id: String },
+    /// The room is end-to-end encrypted, which this version cannot send to.
+    #[error("the room requires encryption")]
+    EncryptionRequired,
+    /// The message is longer than the server's limit of `max` UTF-16 units.
+    #[error("message longer than {max}")]
+    MessageTooLong { max: u32 },
+    /// The operation was cancelled (a newer login, `cancel_login`, shutdown).
+    #[error("cancelled")]
+    Cancelled,
+    /// The account stopped after an internal failure; `Account.reconnect`
+    /// restarts it while its `Rustket` exists.
+    #[error("account stopped")]
+    AccountStopped,
+}
+
+/// Why the server refused credentials or a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AuthRejection {
+    /// Wrong user name or password, or a token the server does not accept.
+    InvalidCredentials,
+    /// Too many failed attempts: the server blocks this user or address for a
+    /// while (`error-login-blocked-for-user`, `error-login-blocked-for-ip`).
+    LoginBlocked,
+    /// Another refusal (for example a request that needs a session).
+    Other,
+}
+
+impl AuthRejection {
+    /// From the code of `rocketchat::Error::Unauthorized` (`errorType` or
+    /// `error` of the answer).
+    fn classify(code: Option<&str>) -> Self {
+        match code {
+            Some("error-login-blocked-for-user" | "error-login-blocked-for-ip") => {
+                Self::LoginBlocked
+            }
+            None => Self::InvalidCredentials,
+            Some(c)
+                if c.eq_ignore_ascii_case("unauthorized")
+                    || c == "error-invalid-credentials"
+                    || c == "error-login-failed" =>
+            {
+                Self::InvalidCredentials
+            }
+            Some(_) => Self::Other,
+        }
+    }
 }
 
 impl FfiError {
@@ -60,6 +129,132 @@ impl FfiError {
         Self::InvalidArgument {
             reason: reason.into(),
         }
+    }
+
+    pub(crate) fn not_initialized(reason: impl Into<String>) -> Self {
+        Self::NotInitialized {
+            reason: reason.into(),
+        }
+    }
+}
+
+/// [`FfiError`] without its `reason` text: the variant and its structured
+/// fields. Used inside snapshots and notices through [`ErrorInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ErrorKind {
+    /// See `FfiError::Internal`.
+    Internal,
+    /// See `FfiError::InvalidArgument`.
+    InvalidArgument,
+    /// See `FfiError::Unsupported`.
+    Unsupported,
+    /// See `FfiError::NotInitialized`.
+    NotInitialized,
+    /// See `FfiError::InvalidUrl`.
+    InvalidUrl,
+    /// See `FfiError::Network`.
+    Network,
+    /// See `FfiError::Timeout`.
+    Timeout,
+    Certificate {
+        host: Option<String>,
+    },
+    Tls,
+    NotRocketChat,
+    RateLimited {
+        retry_after_ms: Option<u64>,
+    },
+    Unauthorized {
+        rejection: AuthRejection,
+    },
+    TwoFactorInvalid,
+    Server,
+    NoLoginInProgress,
+    NotSignedIn,
+    NotConnected,
+    UnknownServer,
+    UnknownRoom,
+    ServerExists {
+        server_id: String,
+    },
+    EncryptionRequired,
+    MessageTooLong {
+        max: u32,
+    },
+    Cancelled,
+    AccountStopped,
+}
+
+/// An [`FfiError`] as a value, for records (snapshots, notices, failed sends):
+/// `reason` is the variant's text field when it has one. Log-safe like
+/// `FfiError`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ErrorInfo {
+    pub kind: ErrorKind,
+    pub reason: Option<String>,
+}
+
+impl From<&FfiError> for ErrorInfo {
+    fn from(e: &FfiError) -> Self {
+        use ErrorKind as K;
+        use FfiError as F;
+        let (kind, reason) = match e {
+            F::Internal { reason } => (K::Internal, Some(reason)),
+            F::InvalidArgument { reason } => (K::InvalidArgument, Some(reason)),
+            F::Unsupported { reason } => (K::Unsupported, Some(reason)),
+            F::NotInitialized { reason } => (K::NotInitialized, Some(reason)),
+            F::InvalidUrl { reason } => (K::InvalidUrl, Some(reason)),
+            F::Network { reason } => (K::Network, Some(reason)),
+            F::Timeout => (K::Timeout, None),
+            F::Certificate { host } => (K::Certificate { host: host.clone() }, None),
+            F::Tls { reason } => (K::Tls, Some(reason)),
+            F::NotRocketChat => (K::NotRocketChat, None),
+            F::RateLimited { retry_after_ms } => (
+                K::RateLimited {
+                    retry_after_ms: *retry_after_ms,
+                },
+                None,
+            ),
+            F::Unauthorized { rejection } => (
+                K::Unauthorized {
+                    rejection: *rejection,
+                },
+                None,
+            ),
+            F::TwoFactorInvalid => (K::TwoFactorInvalid, None),
+            F::Server { reason } => (K::Server, Some(reason)),
+            F::NoLoginInProgress => (K::NoLoginInProgress, None),
+            F::NotSignedIn => (K::NotSignedIn, None),
+            F::NotConnected => (K::NotConnected, None),
+            F::UnknownServer => (K::UnknownServer, None),
+            F::UnknownRoom => (K::UnknownRoom, None),
+            F::ServerExists { server_id } => (
+                K::ServerExists {
+                    server_id: server_id.clone(),
+                },
+                None,
+            ),
+            F::EncryptionRequired => (K::EncryptionRequired, None),
+            F::MessageTooLong { max } => (K::MessageTooLong { max: *max }, None),
+            F::Cancelled => (K::Cancelled, None),
+            F::AccountStopped => (K::AccountStopped, None),
+        };
+        Self {
+            kind,
+            reason: reason.cloned(),
+        }
+    }
+}
+
+impl From<FfiError> for ErrorInfo {
+    fn from(e: FfiError) -> Self {
+        Self::from(&e)
+    }
+}
+
+impl From<&rocketchat::Error> for ErrorInfo {
+    fn from(e: &rocketchat::Error) -> Self {
+        Self::from(&FfiError::from(e))
     }
 }
 
@@ -79,36 +274,47 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiError {
 
 /// The classification of the desktop's `user_text` (crates/rustket/src/error.rs).
 /// Texts go through `log_safe`: server-controlled text is escaped and capped.
-impl From<rocketchat::Error> for FfiError {
-    fn from(e: rocketchat::Error) -> Self {
+impl From<&rocketchat::Error> for FfiError {
+    fn from(e: &rocketchat::Error) -> Self {
         use rocketchat::Error as E;
-        match &e {
-            E::Unauthorized { .. } => Self::Unauthorized,
-            // Login is a later stage: until then the server's refusal.
-            E::TwoFactorRequired(_) | E::TwoFactorInvalid(_) => Self::Server {
-                reason: log_safe(&e),
+        match e {
+            E::Unauthorized { code, .. } => Self::Unauthorized {
+                rejection: AuthRejection::classify(code.as_deref()),
             },
+            E::TwoFactorInvalid(_) => Self::TwoFactorInvalid,
+            // Login turns a challenge into `LoginOutcome::TwoFactorRequired`
+            // before it could get here.
+            E::TwoFactorRequired(_) => Self::internal("unexpected two-factor challenge"),
             E::Certificate { host, .. } => Self::Certificate { host: host.clone() },
             E::Tls(m) => Self::Tls {
                 reason: log_safe(m),
             },
             E::Timeout(_) => Self::Timeout,
-            E::RateLimited { .. } => Self::RateLimited,
+            E::RateLimited { retry_after, .. } => Self::RateLimited {
+                retry_after_ms: retry_after
+                    .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            },
             E::Url(m) => Self::InvalidUrl {
                 reason: log_safe(m),
             },
             E::Http(_) if e.is_transient() => Self::Network {
-                reason: log_safe(&e),
+                reason: log_safe(e),
             },
             E::Status { status: 404, .. } => Self::NotRocketChat,
             E::Api { message, error, .. } => Self::Server {
                 reason: message
                     .as_deref()
                     .or(error.as_deref())
-                    .map_or_else(|| log_safe(&e), log_safe),
+                    .map_or_else(|| log_safe(e), log_safe),
             },
-            _ => Self::internal(log_safe(&e)),
+            _ => Self::internal(log_safe(e)),
         }
+    }
+}
+
+impl From<rocketchat::Error> for FfiError {
+    fn from(e: rocketchat::Error) -> Self {
+        Self::from(&e)
     }
 }
 
@@ -146,16 +352,49 @@ mod tests {
                 message: Some("Blocked".into()),
                 code: Some("error-login-blocked-for-user".into()),
             }),
-            FfiError::Unauthorized
+            FfiError::Unauthorized {
+                rejection: AuthRejection::LoginBlocked
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::Unauthorized {
+                message: Some("Blocked".into()),
+                code: Some("error-login-blocked-for-ip".into()),
+            }),
+            FfiError::Unauthorized {
+                rejection: AuthRejection::LoginBlocked
+            }
+        );
+        // login_unauthorized.json and a body that is not JSON.
+        for code in [Some("Unauthorized"), None] {
+            assert_eq!(
+                FfiError::from(E::Unauthorized {
+                    message: Some("Unauthorized".into()),
+                    code: code.map(str::to_owned),
+                }),
+                FfiError::Unauthorized {
+                    rejection: AuthRejection::InvalidCredentials
+                }
+            );
+        }
+        // error_not_logged_in.json
+        assert_eq!(
+            FfiError::from(E::Unauthorized {
+                message: Some("You must be logged in to do this.".into()),
+                code: Some("You must be logged in to do this.".into()),
+            }),
+            FfiError::Unauthorized {
+                rejection: AuthRejection::Other
+            }
         );
         assert!(matches!(
             FfiError::from(E::TwoFactorRequired(challenge())),
-            FfiError::Server { reason } if reason.contains("two-factor")
+            FfiError::Internal { reason } if reason.contains("two-factor")
         ));
-        assert!(matches!(
+        assert_eq!(
             FfiError::from(E::TwoFactorInvalid(challenge())),
-            FfiError::Server { reason } if reason.contains("two-factor")
-        ));
+            FfiError::TwoFactorInvalid
+        );
         assert_eq!(
             FfiError::from(E::Certificate {
                 host: Some("chat.example.com".into()),
@@ -184,7 +423,27 @@ mod tests {
                 retry_after: None,
                 message: Some("slow down".into())
             }),
-            FfiError::RateLimited
+            FfiError::RateLimited {
+                retry_after_ms: None
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::RateLimited {
+                retry_after: Some(std::time::Duration::from_millis(1500)),
+                message: None
+            }),
+            FfiError::RateLimited {
+                retry_after_ms: Some(1500)
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::RateLimited {
+                retry_after: Some(std::time::Duration::MAX),
+                message: None
+            }),
+            FfiError::RateLimited {
+                retry_after_ms: Some(u64::MAX)
+            }
         );
         assert_eq!(
             FfiError::from(E::Url("missing host".into())),
@@ -259,5 +518,61 @@ mod tests {
         };
         assert!(!reason.chars().any(char::is_control), "{reason:?}");
         assert!(!reason.contains('\u{202e}'), "{reason:?}");
+    }
+
+    #[test]
+    fn error_info_keeps_kind_fields_and_reason() {
+        assert_eq!(
+            ErrorInfo::from(FfiError::Server {
+                reason: "Room not found".into()
+            }),
+            ErrorInfo {
+                kind: ErrorKind::Server,
+                reason: Some("Room not found".into())
+            }
+        );
+        assert_eq!(
+            ErrorInfo::from(&FfiError::ServerExists {
+                server_id: "s1".into()
+            }),
+            ErrorInfo {
+                kind: ErrorKind::ServerExists {
+                    server_id: "s1".into()
+                },
+                reason: None
+            }
+        );
+        assert_eq!(
+            ErrorInfo::from(&E::RateLimited {
+                retry_after: Some(std::time::Duration::from_secs(2)),
+                message: Some("slow down".into())
+            }),
+            ErrorInfo {
+                kind: ErrorKind::RateLimited {
+                    retry_after_ms: Some(2000)
+                },
+                reason: None
+            }
+        );
+        assert_eq!(
+            ErrorInfo::from(FfiError::Unauthorized {
+                rejection: AuthRejection::InvalidCredentials
+            })
+            .kind,
+            ErrorKind::Unauthorized {
+                rejection: AuthRejection::InvalidCredentials
+            }
+        );
+        assert_eq!(
+            ErrorInfo::from(FfiError::MessageTooLong { max: 5000 }).kind,
+            ErrorKind::MessageTooLong { max: 5000 }
+        );
+        assert_eq!(
+            ErrorInfo::from(FfiError::Cancelled),
+            ErrorInfo {
+                kind: ErrorKind::Cancelled,
+                reason: None
+            }
+        );
     }
 }

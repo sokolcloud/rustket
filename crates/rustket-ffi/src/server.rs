@@ -1,9 +1,13 @@
-//! Unauthenticated server checks.
+//! Unauthenticated server checks: `server_info` and the add-server probe.
+
+use std::sync::Arc;
 
 use rocketchat::session::log_safe;
 use rocketchat::{RestClient, ServerUrl, TlsConfig};
+use rustket_core::login::{ProbeError, ServerProbe};
 
-use crate::FfiError;
+use crate::dto::account::ServerCandidateInfo;
+use crate::{FfiError, Rustket, platform_ready, runtime};
 
 const CREDENTIALS_IN_URL: &str = "credentials in the server URL are not supported";
 
@@ -36,9 +40,94 @@ pub(crate) async fn fetch(url: &str) -> Result<ServerInfo, FfiError> {
     })
 }
 
+/// A probed server, ready for `Rustket.add_server`. Opaque, so the host cannot
+/// forge the login metadata the account starts with.
+#[derive(uniffi::Object)]
+pub struct ServerCandidate {
+    pub(crate) probe: ServerProbe,
+    existing_server_id: Option<String>,
+}
+
+#[uniffi::export]
+impl ServerCandidate {
+    /// What the probe found. `existing_server_id` reflects the config at probe
+    /// time.
+    pub fn info(&self) -> ServerCandidateInfo {
+        ServerCandidateInfo::new(&self.probe, self.existing_server_id.clone())
+    }
+}
+
+#[uniffi::export]
+impl Rustket {
+    /// Checks the server at `url` (user input such as `chat.example.com`):
+    /// `/api/info`, the public login settings and the login services, with the
+    /// platform trust store. An untrusted certificate is `Certificate`; this
+    /// version offers no way to trust it. Works before `start`, but only after
+    /// it does `existing_server_id` see the configured servers.
+    pub async fn probe_server(&self, url: String) -> Result<Arc<ServerCandidate>, FfiError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            platform_ready()?;
+            let probe = probe(&url).await?;
+            let existing_server_id = shared
+                .config
+                .read(|c| {
+                    c.servers
+                        .iter()
+                        .find(|s| s.url == probe.url.as_str())
+                        .map(|s| s.id.as_str().to_owned())
+                })
+                .ok()
+                .flatten();
+            Ok(Arc::new(ServerCandidate {
+                probe,
+                existing_server_id,
+            }))
+        })
+        .await
+    }
+
+    /// Adds the probed server to the config and returns its account, signed
+    /// out. `ServerExists` when its URL is configured already; `NotInitialized`
+    /// before `start`.
+    pub fn add_server(
+        &self,
+        candidate: Arc<ServerCandidate>,
+    ) -> Result<Arc<crate::Account>, FfiError> {
+        self.shared.add_server(&candidate.probe)
+    }
+}
+
+/// The add-server probe: `fetch_meta` with the platform trust store and no
+/// pinned certificate. The input is never echoed into an error.
+pub(crate) async fn probe(url: &str) -> Result<ServerProbe, FfiError> {
+    let server = parse(url)?;
+    let probe = rustket_core::login::probe(server, Vec::new())
+        .await
+        .map_err(|e| match e {
+            // The presented chain is dropped: no "trust this certificate" on
+            // mobile yet.
+            ProbeError::Certificate { host, .. } => FfiError::Certificate { host: Some(host) },
+            ProbeError::Other(e) => match &*e {
+                rocketchat::Error::Protocol(_) | rocketchat::Error::Json(_) => {
+                    FfiError::NotRocketChat
+                }
+                e => e.into(),
+            },
+        })?;
+    if probe
+        .info
+        .best_version()
+        .is_none_or(|v| v.trim().is_empty())
+    {
+        return Err(FfiError::NotRocketChat);
+    }
+    Ok(probe)
+}
+
 /// `ServerUrl::parse` echoes the input in some errors, and the input may hold a
 /// password or a token: the reason keeps only the parser's own text.
-fn parse(input: &str) -> Result<ServerUrl, FfiError> {
+pub(crate) fn parse(input: &str) -> Result<ServerUrl, FfiError> {
     ServerUrl::parse(input).map_err(|e| match e {
         rocketchat::Error::Url(message) => {
             let trimmed = input.trim();

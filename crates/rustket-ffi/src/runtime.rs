@@ -46,17 +46,38 @@ pub(crate) fn runtime() -> Result<&'static Runtime, FfiError> {
 /// Only Kotlin drops it on cancellation (its coroutine frees the Rust future in
 /// `finally`). Swift's generated code ignores `Task.cancel()` and frees the
 /// future once it completes, so on iOS the task always runs to the end. Use
-/// this for operations that are safe to abort midway.
+/// this for operations that are safe to abort midway: reads (a probe, an asset
+/// download) and waiters that only await a reply from work that lives elsewhere
+/// (an account actor).
 pub(crate) async fn run<F, T>(fut: F) -> Result<T, FfiError>
 where
     F: Future<Output = Result<T, FfiError>> + Send + 'static,
     T: Send + 'static,
 {
     let mut task = AbortOnDrop(runtime()?.spawn(fut));
-    match (&mut task.0).await {
+    joined((&mut task.0).await)
+}
+
+/// Runs `fut` on the facade runtime to completion: dropping the returned future
+/// (Kotlin cancellation) only stops waiting, the task runs on.
+///
+/// Use this for orchestration that must not stop halfway whoever gave up on
+/// the result: `start`, `handle_url`, `suspend`, `remove_server`, anything that
+/// writes the config or the secret store in several steps. Bound the work
+/// itself (timeouts inside `fut`), since nothing can cancel it.
+pub(crate) async fn run_detached<F, T>(fut: F) -> Result<T, FfiError>
+where
+    F: Future<Output = Result<T, FfiError>> + Send + 'static,
+    T: Send + 'static,
+{
+    joined(runtime()?.spawn(fut).await)
+}
+
+fn joined<T>(r: Result<Result<T, FfiError>, tokio::task::JoinError>) -> Result<T, FfiError> {
+    match r {
         Ok(result) => result,
         Err(e) if e.is_panic() => Err(FfiError::internal("task panicked")),
-        Err(_) => Err(FfiError::internal("task cancelled")),
+        Err(_) => Err(FfiError::Cancelled),
     }
 }
 
@@ -121,5 +142,48 @@ mod tests {
             .expect("the task was not aborted");
         let _ = release.send(());
         assert!(!done.load(Ordering::SeqCst), "the aborted task ran on");
+    }
+
+    #[test]
+    fn dropping_the_detached_waiter_keeps_the_task() {
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (finished_tx, finished) = std::sync::mpsc::channel();
+        let fut = run_detached(async move {
+            // Only the test can let the task finish.
+            let _ = released.await;
+            let _ = finished_tx.send(());
+            Ok(7)
+        });
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let mut fut = Box::pin(fut);
+                poll_fn(|cx| {
+                    assert!(fut.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            });
+        })
+        .join()
+        .unwrap();
+        // The waiter is gone; the task still waits for `release` and then runs on.
+        release.send(()).unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the detached task was stopped with its waiter");
+    }
+
+    #[test]
+    fn detached_result_and_panic() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(run_detached(async { Ok(3) })), Ok(3));
+        let panicked: Result<(), FfiError> =
+            rt.block_on(run_detached(async { panic!("boom in a test task") }));
+        assert!(matches!(panicked, Err(FfiError::Internal { .. })));
     }
 }

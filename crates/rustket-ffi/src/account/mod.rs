@@ -1,0 +1,426 @@
+//! The handle of one configured server ([`Account`]) and the actor behind it.
+//!
+//! Every account runs one actor task (`actor.rs`) that owns its workspace,
+//! session and sync state. Exported calls send a command and, when they have
+//! a result, await its reply: the work lives in the actor, so a caller that
+//! stops waiting (Kotlin cancellation) never stops it halfway. The handle reads
+//! the latest snapshots from shared slots (`notify::Slot`), which also deliver
+//! them to the [`AccountObserver`] on the callback thread.
+//!
+//! # Areas
+//!
+//! The commands (`Cmd`) and results of spawned work (`Done`) are split by area,
+//! one file each, so that later slices add behaviour in their own file:
+//! `login` (password login; two-factor rounds in S2), `restore` (how an
+//! account starts; S2), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
+//! (reconnect, shutdown; suspend and resume in S5), `signout` (a session the
+//! server ended; signing out in S6), `session` (the session runner and sync)
+//! and `view` (the room list and its filter).
+
+pub(crate) mod actor;
+pub(crate) mod browser;
+pub(crate) mod lifecycle;
+pub(crate) mod login;
+pub(crate) mod restore;
+pub(crate) mod rooms;
+mod session;
+pub(crate) mod signout;
+mod view;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use rustket_core::ServerId;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::dto::account::{
+    AccountInfo, AccountNotice, AccountPhase, AccountSnapshot, Connection, LoginOutcome, SyncStatus,
+};
+use crate::dto::room_list::RoomListSnapshot;
+use crate::notify::{NotifyHandle, ObserverCell, Slot};
+use crate::{AppShared, FfiError, runtime};
+
+pub(crate) use actor::{Cmd, Reply};
+use restore::StartMode;
+
+/// Receives the state of one account. Implemented by the host app; called on
+/// the Rust thread `rustket-cb`, one call at a time, never on the UI thread.
+/// An error a method returns is logged and otherwise ignored.
+#[uniffi::export(foreign)]
+pub trait AccountObserver: Send + Sync {
+    /// The latest state. Coalesced: a slow observer gets only the newest.
+    fn on_state(&self, state: AccountSnapshot) -> Result<(), FfiError>;
+    /// The latest room list. Coalesced like `on_state`; computed only while
+    /// an observer is set.
+    fn on_room_list(&self, list: RoomListSnapshot) -> Result<(), FfiError>;
+    /// A one-off event. Every notice raised while an observer is set is
+    /// delivered, in order; notices raised without an observer are dropped.
+    fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError>;
+}
+
+pub(crate) type StateSlot = Slot<AccountSnapshot, dyn AccountObserver>;
+pub(crate) type ListSlot = Slot<RoomListSnapshot, dyn AccountObserver>;
+
+/// The running actor of an account.
+#[derive(Default)]
+pub(crate) struct ActorLink {
+    /// Its command sender; `None` before the first actor started.
+    tx: Option<mpsc::UnboundedSender<Cmd>>,
+    /// Grows with every actor started for this account.
+    generation: u64,
+}
+
+impl ActorLink {
+    /// The actor runs: its receiver is alive. A panicked actor's receiver is
+    /// gone while it is still unwinding, before its supervisor runs.
+    fn is_live(&self) -> bool {
+        self.tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+}
+
+/// What the supervisor test waits on: `entered` before it marks the account
+/// stopped, `release` to go on, `done` afterwards.
+#[cfg(test)]
+pub(crate) struct SupervisorGate {
+    pub(crate) entered: std::sync::mpsc::Sender<()>,
+    pub(crate) release: std::sync::mpsc::Receiver<()>,
+    pub(crate) done: std::sync::mpsc::Sender<()>,
+}
+
+/// What an account's handle, its actor and its supervisor share. It outlives
+/// actors: a stopped account restarts with the same slots and observer.
+pub(crate) struct AccountShared {
+    pub(crate) server_id: ServerId,
+    pub(crate) observer: Arc<ObserverCell<dyn AccountObserver>>,
+    pub(crate) state: Arc<StateSlot>,
+    pub(crate) room_list: Arc<ListSlot>,
+    notify: NotifyHandle,
+    /// The revision of the last state snapshot.
+    state_rev: AtomicU64,
+    /// The revision of the last room list.
+    list_rev: AtomicU64,
+    /// The room-list filter, kept across actor restarts.
+    filter: Mutex<String>,
+    signed_in: AtomicBool,
+    /// The actor ended after a panic: commands fail with `AccountStopped`.
+    stopped: AtomicBool,
+    /// Held while an actor starts and while a supervisor marks the account
+    /// stopped, so that a restart and the old actor's supervisor never
+    /// interleave. Lock order: the app's `accounts`, then `actor`, then the
+    /// config and the slots.
+    actor: Mutex<ActorLink>,
+    #[cfg(test)]
+    pub(crate) supervisor_gate: Mutex<Option<SupervisorGate>>,
+}
+
+impl AccountShared {
+    pub(crate) fn new(server_id: ServerId, notify: NotifyHandle) -> Arc<Self> {
+        let observer = ObserverCell::<dyn AccountObserver>::new();
+        Arc::new(Self {
+            server_id,
+            state: Slot::new(notify.clone(), observer.clone(), "on_state", |o, s| {
+                o.on_state(s)
+            }),
+            room_list: Slot::new(notify.clone(), observer.clone(), "on_room_list", |o, l| {
+                o.on_room_list(l)
+            }),
+            observer,
+            notify,
+            state_rev: AtomicU64::new(0),
+            list_rev: AtomicU64::new(0),
+            filter: Mutex::default(),
+            signed_in: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            actor: Mutex::default(),
+            #[cfg(test)]
+            supervisor_gate: Mutex::new(None),
+        })
+    }
+
+    fn link(&self) -> MutexGuard<'_, ActorLink> {
+        self.actor.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a new actor in `mode`; `link` is this account's locked link.
+    fn start_actor(
+        self: &Arc<Self>,
+        link: &mut ActorLink,
+        app: &Arc<AppShared>,
+        mode: StartMode,
+    ) -> Result<(), FfiError> {
+        let generation = link.generation + 1;
+        link.tx = Some(actor::spawn(app, self.clone(), mode, generation)?);
+        link.generation = generation;
+        self.stopped.store(false, Ordering::Release);
+        #[cfg(test)]
+        app.actors_started.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Sends `Shutdown` to the current actor, if it runs. Under the link's
+    /// lock and regardless of `stopped`: a restart that raced the `Rustket`'s
+    /// close either ran before (and its actor gets the command) or sees the
+    /// close (`Account::reconnect`).
+    fn shutdown(&self) {
+        let link = self.link();
+        if let Some(tx) = &link.tx {
+            let _ = tx.send(Cmd::Life(lifecycle::LifeCmd::Shutdown));
+        }
+    }
+
+    /// Sends `cmd` to the actor; `AccountStopped` when it is gone.
+    pub(crate) fn send(&self, cmd: Cmd) -> Result<(), FfiError> {
+        if self.is_stopped() {
+            return Err(FfiError::AccountStopped);
+        }
+        let tx = self.link().tx.clone().ok_or(FfiError::AccountStopped)?;
+        tx.send(cmd).map_err(|_| FfiError::AccountStopped)
+    }
+
+    /// Publishes `snapshot` with the next revision.
+    pub(crate) fn publish_state(&self, mut snapshot: AccountSnapshot) {
+        snapshot.revision = self.state_rev.fetch_add(1, Ordering::Relaxed) + 1;
+        self.signed_in.store(
+            matches!(snapshot.phase, AccountPhase::SignedIn),
+            Ordering::Relaxed,
+        );
+        self.state.put(snapshot);
+    }
+
+    /// Publishes `list` with the next revision.
+    pub(crate) fn publish_room_list(&self, mut list: RoomListSnapshot) {
+        list.revision = self.list_rev.fetch_add(1, Ordering::Relaxed) + 1;
+        self.room_list.put(list);
+    }
+
+    pub(crate) fn filter(&self) -> String {
+        self.filter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_filter(&self, filter: &str) {
+        filter.clone_into(&mut self.filter.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// Queues a notice for the observer (dropped when none is set).
+    pub(crate) fn notice(&self, notice: AccountNotice) {
+        self.notify
+            .notice(&self.observer, "on_notice", move |o| o.on_notice(notice));
+    }
+
+    pub(crate) fn is_signed_in(&self) -> bool {
+        self.signed_in.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// The actor of `generation` panicked: publishes `Failed` and refuses
+    /// later commands, unless a newer actor already runs.
+    pub(crate) fn mark_stopped(&self, generation: u64) {
+        let link = self.link();
+        if link.generation != generation {
+            return;
+        }
+        self.stopped.store(true, Ordering::Release);
+        let mut snapshot = self.state.get().unwrap_or_else(|| self.initial_state());
+        snapshot.phase = AccountPhase::Failed {
+            error: FfiError::AccountStopped.into(),
+        };
+        snapshot.connection = Connection::Offline;
+        snapshot.sync = SyncStatus::Idle;
+        snapshot.login = None;
+        self.publish_state(snapshot);
+        drop(link);
+    }
+
+    /// The state before the actor published one.
+    fn initial_state(&self) -> AccountSnapshot {
+        AccountSnapshot {
+            revision: 0,
+            server_id: self.server_id.as_str().to_owned(),
+            phase: AccountPhase::SignedOut { reason: None },
+            connection: Connection::Offline,
+            sync: SyncStatus::Idle,
+            me: None,
+            login: None,
+        }
+    }
+}
+
+/// The handle of one configured server: its state, the room list and the
+/// login. Every call returns at once or awaits a reply from the account's
+/// actor; a caller that stops waiting never stops the work.
+#[derive(uniffi::Object)]
+pub struct Account {
+    pub(crate) server_id: ServerId,
+    pub(crate) app: Weak<AppShared>,
+    pub(crate) shared: Arc<AccountShared>,
+}
+
+impl Account {
+    /// Starts the actor of `sid` (configured in `app`) and returns its handle.
+    pub(crate) fn spawn(
+        app: &Arc<AppShared>,
+        sid: ServerId,
+        mode: StartMode,
+    ) -> Result<Arc<Self>, FfiError> {
+        let shared = AccountShared::new(sid.clone(), app.notifier.handle());
+        shared.start_actor(&mut shared.link(), app, mode)?;
+        Ok(Arc::new(Self {
+            server_id: sid,
+            app: Arc::downgrade(app),
+            shared,
+        }))
+    }
+
+    /// Sends `cmd` to the actor; `AccountStopped` when it is gone.
+    pub(crate) fn send(&self, cmd: Cmd) -> Result<(), FfiError> {
+        self.shared.send(cmd)
+    }
+
+    /// Sends the command `make` builds and waits for its reply. Only the wait
+    /// is aborted when the caller stops waiting; the work goes on in the actor.
+    pub(crate) async fn ask<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> Cmd,
+    ) -> Result<T, FfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(make(reply))?;
+        runtime::run(async move { rx.await.map_err(|_| FfiError::AccountStopped)? }).await
+    }
+}
+
+#[uniffi::export]
+impl Account {
+    /// The id of the server in the config; stable across restarts.
+    pub fn server_id(&self) -> String {
+        self.server_id.as_str().to_owned()
+    }
+
+    /// The server as configured. Once the `Rustket` is gone (or the server
+    /// is removed, slice S6), only `server_id` and `signed_in` are filled in.
+    pub fn info(&self) -> AccountInfo {
+        let signed_in = self.shared.is_signed_in();
+        self.app
+            .upgrade()
+            .and_then(|app| app.account_info(&self.server_id))
+            .map(|info| AccountInfo { signed_in, ..info })
+            .unwrap_or_else(|| AccountInfo {
+                server_id: self.server_id(),
+                url: String::new(),
+                name: String::new(),
+                username: None,
+                signed_in,
+            })
+    }
+
+    /// The latest state, as last published to the observer.
+    pub fn state(&self) -> AccountSnapshot {
+        self.shared
+            .state
+            .get()
+            .unwrap_or_else(|| self.shared.initial_state())
+    }
+
+    /// Replaces the observer; `None` removes it. A new observer gets the
+    /// current state and room list at once. The old one is released without
+    /// any lock held, so its deinit or finalizer may call back in.
+    pub fn set_observer(&self, observer: Option<Arc<dyn AccountObserver>>) {
+        let set = observer.is_some();
+        self.shared.observer.set(observer);
+        if set {
+            self.shared.state.redeliver();
+            self.shared.room_list.redeliver();
+        }
+        // The room list is computed only while an observer is set.
+        let _ = self.send(Cmd::View(view::ViewCmd::ObserverChanged));
+    }
+
+    /// Signs in with a user name (or e-mail) and password, through LDAP when
+    /// the server uses it. Needs the login options (`LoginScreen.options`):
+    /// without them it fails with `NotConnected` and fetches them again.
+    /// `TwoFactorRequired` asks for a code. Wrong credentials are
+    /// `Unauthorized`; a newer login cancels this one (`Cancelled`). When it
+    /// resolves, `state()` already shows the outcome; when the caller stopped
+    /// waiting, the outcome arrives as a notice (`LoginProgress`,
+    /// `LoginFailed`).
+    pub async fn login_password(
+        &self,
+        user: String,
+        password: String,
+    ) -> Result<LoginOutcome, FfiError> {
+        self.ask(|reply| {
+            Cmd::Login(login::LoginCmd::Password {
+                user,
+                password,
+                reply,
+            })
+        })
+        .await
+    }
+
+    /// Reconnects now. Signed in: reconnects the live session and catches up
+    /// with a delta sync, or starts a new session when there is none (the
+    /// retry after `Connection.Failed`). Signed out: fetches the login options
+    /// again when they are missing or their last fetch failed. A stopped
+    /// account (`Failed`) restarts, unless the `Rustket` is gone.
+    pub fn reconnect(&self) {
+        let mut link = self.shared.link();
+        if link.is_live() {
+            if let Some(tx) = &link.tx {
+                let _ = tx.send(Cmd::Life(lifecycle::LifeCmd::Reconnect));
+            }
+            return;
+        }
+        // The actor is gone, possibly still unwinding: one new actor, started
+        // under the link's lock.
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let result = if app.is_closed() {
+            Ok(())
+        } else {
+            let mode = restore::restart_mode(&app, &self.server_id);
+            self.shared.start_actor(&mut link, &app, mode)
+        };
+        // The link first: `app` may be the last reference to the shared state,
+        // whose drop joins the config writer and frees the host's secret store.
+        drop(link);
+        drop(app);
+        if let Err(e) = result {
+            tracing::debug!(server = %self.server_id, error = %e, "cannot restart the account");
+        }
+    }
+
+    /// The latest room list. Computed only while an observer is set: without
+    /// one this is the list as it was when the observer was removed.
+    pub fn room_list(&self) -> RoomListSnapshot {
+        self.shared
+            .room_list
+            .get()
+            .unwrap_or_else(RoomListSnapshot::empty)
+    }
+
+    /// Filters the room list by name (case-insensitive); empty shows all.
+    pub fn set_room_filter(&self, filter: String) {
+        let _ = self.send(Cmd::View(view::ViewCmd::Filter(filter)));
+    }
+}
+
+/// Stops the actor of every account in `accounts` (the `Rustket` is going).
+pub(crate) fn shutdown_all(accounts: impl IntoIterator<Item = Arc<Account>>) {
+    for a in accounts {
+        a.shared.shutdown();
+    }
+}
+
+/// Wakes every account after the room-list settings changed.
+pub(crate) fn prefs_changed(accounts: impl IntoIterator<Item = Arc<Account>>) {
+    for a in accounts {
+        let _ = a.send(Cmd::View(view::ViewCmd::PrefsChanged));
+    }
+}

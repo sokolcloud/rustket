@@ -1,28 +1,69 @@
 //! UniFFI facade over the shared core for the iOS and Android apps.
 //!
-//! Swift and Kotlin see one object, [`Rustket`], created with the secret store
-//! of the platform, plus free functions for logging and diagnostics. Every
-//! async method runs on a process-wide tokio runtime. Calls that touch the
+//! Swift and Kotlin start from one object, [`Rustket`], created with the
+//! secret store of the platform; it hands out the other objects
+//! ([`ServerCandidate`], [`Account`]). Free functions cover logging and
+//! diagnostics. Every async method runs on a process-wide tokio runtime. Calls that touch the
 //! network first check [`platform_ready`]: on Android the host must call
 //! `NativeBridge.initTls(context)` once before them.
+//!
+//! # Layout
+//!
+//! The methods of one exported object may be spread over several
+//! `#[uniffi::export] impl` blocks in different modules (checked with UniFFI
+//! 0.33.0: the bindings list the methods of every block). Each area keeps its
+//! own block: `Rustket`'s constructors and diagnostics are here,
+//! `probe_server`/`add_server` in `server.rs`, the room-list settings in
+//! `account/view.rs`, `Account`'s methods in `account/` (one block per area
+//! file). Two blocks must not define the same method name.
+//!
+//! Shared state lives in [`AppShared`]: the config ([`config::ConfigStore`]),
+//! the secret store, the callback thread ([`notify::Notifier`]) and the
+//! account handles.
+//!
+//! The records of later areas are reached through the public `dto` and `room`
+//! modules (`rustket_ffi::dto::timeline::…`), so their slices need no new
+//! re-export here.
 
+mod account;
 #[cfg(target_os = "android")]
 mod android;
+mod config;
+pub mod dto;
 mod error;
+mod links;
 mod logging;
+mod notify;
+pub mod room;
 mod runtime;
 mod secrets;
 mod server;
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub use error::FfiError;
+use rustket_core::ServerId;
+use rustket_core::config::ServerEntry;
+use rustket_core::login::ServerProbe;
+
+pub use account::{Account, AccountObserver};
+pub use dto::account::*;
+pub use dto::room_list::{
+    BadgeVariant, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot, RoomPreview,
+    RoomRow, RoomSection, RoomSort, SectionKind,
+};
+pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
+pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError};
 pub use logging::{LogLevel, LogSink, set_log_sink};
 pub use secrets::{HostSecretStore, HostSecretStoreError, SecretsBackend, SecretsStatus};
-pub use server::ServerInfo;
+pub use server::{ServerCandidate, ServerInfo};
 
+use account::restore::StartMode;
+use config::ConfigStore;
+use notify::Notifier;
 use secrets::{Secrets, Source};
 
 uniffi::setup_scaffolding!();
@@ -50,7 +91,8 @@ pub struct HostDirs {
     pub cache_dir: String,
 }
 
-/// Connection state of a session (a placeholder until sessions arrive).
+/// The state `Rustket.ping` reports to a [`ConnectionListener`] (a binding
+/// check; an account's real connection is `Connection` in its snapshot).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ConnectionState {
     Offline,
@@ -89,18 +131,47 @@ pub(crate) fn platform_ready() -> Result<(), FfiError> {
     Ok(())
 }
 
-/// The core for one app process: owns the secret store and, later, the
-/// sessions.
+/// The core for one app process: owns the config, the secret store and the
+/// accounts.
 #[derive(uniffi::Object)]
 pub struct Rustket {
     dirs: HostDirs,
     listener: ListenerSlot,
-    secrets: Arc<Secrets>,
+    shared: Arc<AppShared>,
+}
+
+/// State shared by `Rustket`, its accounts and their tasks. Locks guard only
+/// short synchronous sections: no `.await` and no host callback inside them.
+///
+/// Lock order: `accounts`, then an account's actor link, then the config and
+/// the snapshot slots. Nothing takes `accounts` while holding another of them.
+pub(crate) struct AppShared {
+    pub(crate) config: ConfigStore,
+    pub(crate) secrets: Arc<Secrets>,
+    pub(crate) notifier: Notifier,
+    /// Held while an account is created, so that every actor started for the
+    /// map is in it, and while `closed` is set.
+    accounts: Mutex<BTreeMap<ServerId, Arc<Account>>>,
+    /// Set by `Rustket`'s drop under the `accounts` lock: no account actor
+    /// starts afterwards.
+    closed: AtomicBool,
+    /// Actors started (the orphan tests).
+    #[cfg(test)]
+    pub(crate) actors_started: AtomicU64,
+    /// Grows with every change of the room-list settings.
+    pub(crate) prefs_rev: AtomicU64,
+    /// Pending browser logins and account confirmations (slice S3).
+    #[allow(dead_code)]
+    pub(crate) links: links::LinkState,
+    /// The debounce of `network_changed` (slice S5).
+    #[allow(dead_code)]
+    pub(crate) net: account::lifecycle::NetState,
 }
 
 impl Rustket {
-    /// Checks that the directories are absolute and starts the runtime.
-    /// Creates nothing on disk and opens nothing.
+    /// Checks that the directories are absolute and starts the runtime, the
+    /// config writer and the callback thread. Creates nothing on disk and
+    /// opens nothing.
     fn build(dirs: HostDirs, source: Source) -> Result<Arc<Self>, FfiError> {
         for (name, dir) in [
             ("config_dir", &dirs.config_dir),
@@ -114,11 +185,132 @@ impl Rustket {
             }
         }
         runtime::runtime()?;
+        let shared = Arc::new(AppShared {
+            config: ConfigStore::new(PathBuf::from(&dirs.config_dir))?,
+            secrets: Secrets::new(source),
+            notifier: Notifier::new()?,
+            accounts: Mutex::default(),
+            closed: AtomicBool::new(false),
+            #[cfg(test)]
+            actors_started: AtomicU64::new(0),
+            prefs_rev: AtomicU64::new(0),
+            links: links::LinkState::default(),
+            net: account::lifecycle::NetState::default(),
+        });
         Ok(Arc::new(Self {
             dirs,
             listener: Arc::default(),
-            secrets: Secrets::new(source),
+            shared,
         }))
+    }
+}
+
+impl AppShared {
+    fn accounts_lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ServerId, Arc<Account>>> {
+        self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `start`: loads the config, opens the secret store, then starts an
+    /// account per configured server (`account::restore`).
+    async fn start(self: &Arc<Self>) -> Result<Vec<AccountInfo>, FfiError> {
+        self.config.load().await?;
+        self.secrets.status().await?;
+        account::restore::start_accounts(self)
+    }
+
+    /// The account of `sid`, started once with `mode`; `AccountStopped`
+    /// once the `Rustket` is gone. Started under the map's lock, so that
+    /// concurrent calls start one actor and none starts after
+    /// [`Self::close`].
+    pub(crate) fn spawn_account(
+        self: &Arc<Self>,
+        sid: ServerId,
+        mode: StartMode,
+    ) -> Result<Arc<Account>, FfiError> {
+        let mut accounts = self.accounts_lock();
+        if self.is_closed() {
+            return Err(FfiError::AccountStopped);
+        }
+        if let Some(a) = accounts.get(&sid) {
+            return Ok(a.clone());
+        }
+        let account = Account::spawn(self, sid.clone(), mode)?;
+        accounts.insert(sid, account.clone());
+        Ok(account)
+    }
+
+    /// The `Rustket` is going: no account starts from now on. Returns every
+    /// account handle, for shutting them down.
+    fn close(&self) -> Vec<Arc<Account>> {
+        let accounts = self.accounts_lock();
+        self.closed.store(true, Ordering::SeqCst);
+        accounts.values().cloned().collect()
+    }
+
+    /// [`Self::close`] has run. Read under the `accounts` lock or under an
+    /// account's link (`Account::reconnect`): `close` sets it before it shuts
+    /// down any account, and the shutdown takes each link.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Every account handle (cloned out of the map).
+    pub(crate) fn account_handles(&self) -> Vec<Arc<Account>> {
+        self.accounts_lock().values().cloned().collect()
+    }
+
+    /// The configured servers in display order; empty before `start`.
+    pub(crate) fn accounts(&self) -> Vec<AccountInfo> {
+        let signed_in: BTreeMap<ServerId, bool> = self
+            .accounts_lock()
+            .iter()
+            .map(|(sid, a)| (sid.clone(), a.shared.is_signed_in()))
+            .collect();
+        self.config
+            .read(|c| {
+                c.sorted_servers()
+                    .into_iter()
+                    .map(|e| {
+                        AccountInfo::from_entry(e, signed_in.get(&e.id).copied().unwrap_or(false))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The configured server `sid`, with `signed_in` false.
+    pub(crate) fn account_info(&self, sid: &ServerId) -> Option<AccountInfo> {
+        self.config
+            .read(|c| c.server(sid).map(|e| AccountInfo::from_entry(e, false)))
+            .ok()
+            .flatten()
+    }
+
+    /// `add_server`: refuses a configured URL, writes the entry, starts the
+    /// account.
+    fn add_server(self: &Arc<Self>, probe: &ServerProbe) -> Result<Arc<Account>, FfiError> {
+        let url = probe.url.as_str();
+        let sid = self.config.try_edit(|c| {
+            if let Some(existing) = c.servers.iter().find(|s| s.url == url) {
+                return Err(FfiError::ServerExists {
+                    server_id: existing.id.as_str().to_owned(),
+                });
+            }
+            Ok(c.add_server(ServerEntry::new(url, probe.meta.site_name.clone())))
+        })?;
+        self.spawn_account(
+            sid,
+            StartMode::SignedOut {
+                meta: Some(probe.meta.clone()),
+            },
+        )
+    }
+}
+
+/// The accounts' actors end with the `Rustket`: each closes its session.
+impl Drop for Rustket {
+    fn drop(&mut self) {
+        account::shutdown_all(self.shared.close());
     }
 }
 
@@ -199,8 +391,37 @@ impl Rustket {
     /// it at start, when the app returns to the foreground and when protected
     /// data becomes available.
     pub async fn secrets_status(&self) -> Result<SecretsStatus, FfiError> {
-        let secrets = self.secrets.clone();
-        runtime::run(async move { secrets.status().await }).await
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let status = shared.secrets.status().await?;
+            account::restore::secrets_checked(&shared, status);
+            Ok(status)
+        })
+        .await
+    }
+
+    /// Loads the config, opens the secret store and sets up the configured
+    /// accounts; returns them. Call it once after the constructor, before the
+    /// account calls; calling it again is harmless. Runs to completion even
+    /// when the caller stops waiting.
+    pub async fn start(&self) -> Result<Vec<AccountInfo>, FfiError> {
+        let shared = self.shared.clone();
+        runtime::run_detached(async move { shared.start().await }).await
+    }
+
+    /// The configured servers in display order; empty before `start`.
+    pub fn accounts(&self) -> Vec<AccountInfo> {
+        self.shared.accounts()
+    }
+
+    /// The account of a configured server; `UnknownServer` for any other id
+    /// (and before `start`).
+    pub fn account(&self, server_id: String) -> Result<Arc<Account>, FfiError> {
+        self.shared
+            .accounts_lock()
+            .get(&ServerId(server_id))
+            .cloned()
+            .ok_or(FfiError::UnknownServer)
     }
 
     /// Checks the server at `url` (user input such as `chat.example.com`) with

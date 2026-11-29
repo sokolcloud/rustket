@@ -202,6 +202,12 @@ impl Secrets {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The opened store; `None` until the first [`Self::status`] has finished.
+    /// Its calls block (the host store): use it on a blocking thread.
+    pub(crate) fn store(&self) -> Option<Arc<SwitchableStore>> {
+        self.lock().store.clone()
+    }
+
     /// Opens the store on first use; afterwards retries the platform store
     /// while secrets are in memory. Concurrent calls share one blocking job;
     /// the state lock is never held while the store is called. Needs a tokio
