@@ -5384,9 +5384,13 @@ dependencies = [
 name = "rustket-ffi"
 version = "0.4.0"
 dependencies = [
+ "jni",
+ "rocketchat",
+ "rustket-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "uniffi",
 ]

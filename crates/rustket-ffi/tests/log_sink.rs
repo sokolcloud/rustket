@@ -30,11 +30,20 @@ fn global_sink_survives_reentrancy_and_installs_once() {
     tracing::info!(target: "t", n = 1, "first");
     tracing::debug!(target: "t", "below the level");
     tracing::warn!(target: "t", "second");
+    // `log` records: the real target, the pins and the maximum apply.
+    tracing_log::log::warn!(target: "rustls::verify", "certificate was not trusted");
+    tracing_log::log::trace!(target: "tungstenite::protocol", "frame with a token");
+    tracing_log::log::debug!(target: "t", "below the level");
     assert_eq!(
         *sink.records.lock().unwrap(),
         [
             (LogLevel::Info, "t".to_owned(), "first n=1".to_owned()),
             (LogLevel::Warn, "t".to_owned(), "second".to_owned()),
+            (
+                LogLevel::Warn,
+                "rustls::verify".to_owned(),
+                "certificate was not trusted".to_owned()
+            ),
         ]
     );
     assert!(matches!(

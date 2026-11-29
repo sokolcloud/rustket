@@ -11,13 +11,26 @@ name = "rustket_ffi"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
+rocketchat = { path = "../rocketchat" }
+rustket-core = { path = "../rustket-core" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = "0.1.44"
+tracing-log = { version = "0.2.0", default-features = false, features = ["log-tracer", "std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
 # Pinned together with crates/rustket-uniffi-bindgen: the generated bindings
 # check the scaffolding contract of exactly this version.
 uniffi = "=0.33.0"
 
+# rustls-platform-verifier is reached through rocketchat's re-export
+# (`rocketchat::rustls_platform_verifier`), so the init always hits the copy
+# rocketchat verifies with. jni must be the version that crate uses: its types
+# cross the verifier's API, so a mismatch fails to compile.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22.4", default-features = false }
+
 [lints]
 workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["net", "io-util"] }

@@ -1,11 +1,52 @@
-/// Errors returned to the Swift and Kotlin code.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+use rocketchat::session::log_safe;
+
+/// Errors returned to the Swift and Kotlin code. Every `reason` is safe to log
+/// and to show: it never holds a secret.
+///
+/// The variants follow the desktop's error texts (`errors.*`), so the host can
+/// pick a localised sentence by variant.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
     // Not `message`: in Kotlin that field would clash with Throwable.message.
+    /// A bug or an unexpected answer.
     #[error("internal error: {reason}")]
     Internal { reason: String },
+    /// The host passed a value the call does not accept.
     #[error("invalid argument: {reason}")]
     InvalidArgument { reason: String },
+    /// Not available on this platform.
+    #[error("unsupported: {reason}")]
+    Unsupported { reason: String },
+    /// A required host initialisation has not run (Android: `NativeBridge.initTls`).
+    #[error("not initialized: {reason}")]
+    NotInitialized { reason: String },
+    /// The server address cannot be used.
+    #[error("invalid server address: {reason}")]
+    InvalidUrl { reason: String },
+    /// The server could not be reached (worth retrying).
+    #[error("network error: {reason}")]
+    Network { reason: String },
+    /// The server did not answer in time.
+    #[error("timed out")]
+    Timeout,
+    /// The server certificate is not trusted.
+    #[error("certificate not trusted{}", .host.as_deref().map(|h| format!(" for {h}")).unwrap_or_default())]
+    Certificate { host: Option<String> },
+    /// The TLS handshake failed for another reason.
+    #[error("TLS error: {reason}")]
+    Tls { reason: String },
+    /// The address answers, but not as a Rocket.Chat server.
+    #[error("not a Rocket.Chat server")]
+    NotRocketChat,
+    /// The server asks to slow down.
+    #[error("rate limited")]
+    RateLimited,
+    /// The credentials were rejected.
+    #[error("unauthorized")]
+    Unauthorized,
+    /// The server refused the request; `reason` is its message.
+    #[error("server error: {reason}")]
+    Server { reason: String },
 }
 
 impl FfiError {
@@ -22,10 +63,201 @@ impl FfiError {
     }
 }
 
+/// The reason of an unexpected foreign exception. Kotlin passes the whole stack
+/// trace: only its first line (class and message) is kept, escaped and capped.
+pub(crate) fn callback_reason(e: &uniffi::UnexpectedUniFFICallbackError) -> String {
+    log_safe(e.reason.lines().next().unwrap_or_default())
+}
+
 /// A foreign callback that throws something other than `FfiError` (or breaks the
 /// FFI contract) becomes `Internal` instead of a panic in the generated code.
 impl From<uniffi::UnexpectedUniFFICallbackError> for FfiError {
     fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::internal(format!("foreign callback failed: {}", e.reason))
+        Self::internal(format!("foreign callback failed: {}", callback_reason(&e)))
+    }
+}
+
+/// The classification of the desktop's `user_text` (crates/rustket/src/error.rs).
+/// Texts go through `log_safe`: server-controlled text is escaped and capped.
+impl From<rocketchat::Error> for FfiError {
+    fn from(e: rocketchat::Error) -> Self {
+        use rocketchat::Error as E;
+        match &e {
+            E::Unauthorized { .. } => Self::Unauthorized,
+            // Login is a later stage: until then the server's refusal.
+            E::TwoFactorRequired(_) | E::TwoFactorInvalid(_) => Self::Server {
+                reason: log_safe(&e),
+            },
+            E::Certificate { host, .. } => Self::Certificate { host: host.clone() },
+            E::Tls(m) => Self::Tls {
+                reason: log_safe(m),
+            },
+            E::Timeout(_) => Self::Timeout,
+            E::RateLimited { .. } => Self::RateLimited,
+            E::Url(m) => Self::InvalidUrl {
+                reason: log_safe(m),
+            },
+            E::Http(_) if e.is_transient() => Self::Network {
+                reason: log_safe(&e),
+            },
+            E::Status { status: 404, .. } => Self::NotRocketChat,
+            E::Api { message, error, .. } => Self::Server {
+                reason: message
+                    .as_deref()
+                    .or(error.as_deref())
+                    .map_or_else(|| log_safe(&e), log_safe),
+            },
+            _ => Self::internal(log_safe(&e)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use rocketchat::{Error as E, TwoFactorChallenge, TwoFactorMethod};
+
+    fn challenge() -> TwoFactorChallenge {
+        TwoFactorChallenge {
+            method: TwoFactorMethod::Email,
+            available_methods: vec![TwoFactorMethod::Email],
+            email_or_username: None,
+            code_generated: None,
+            code_expires: None,
+        }
+    }
+
+    fn api(message: Option<&str>, error: Option<&str>) -> E {
+        E::Api {
+            status: 400,
+            error: error.map(str::to_owned),
+            error_type: None,
+            message: message.map(str::to_owned),
+            details: None,
+        }
+    }
+
+    // `Network` needs a real `reqwest::Error`: the server_info tests cover it.
+    #[test]
+    fn maps_every_class() {
+        assert_eq!(
+            FfiError::from(E::Unauthorized {
+                message: Some("Blocked".into()),
+                code: Some("error-login-blocked-for-user".into()),
+            }),
+            FfiError::Unauthorized
+        );
+        assert!(matches!(
+            FfiError::from(E::TwoFactorRequired(challenge())),
+            FfiError::Server { reason } if reason.contains("two-factor")
+        ));
+        assert!(matches!(
+            FfiError::from(E::TwoFactorInvalid(challenge())),
+            FfiError::Server { reason } if reason.contains("two-factor")
+        ));
+        assert_eq!(
+            FfiError::from(E::Certificate {
+                host: Some("chat.example.com".into()),
+                reason: "UnknownIssuer".into(),
+            }),
+            FfiError::Certificate {
+                host: Some("chat.example.com".into())
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::Certificate {
+                host: None,
+                reason: "UnknownIssuer".into()
+            }),
+            FfiError::Certificate { host: None }
+        );
+        assert_eq!(
+            FfiError::from(E::Tls("handshake failure".into())),
+            FfiError::Tls {
+                reason: "handshake failure".into()
+            }
+        );
+        assert_eq!(FfiError::from(E::Timeout("request")), FfiError::Timeout);
+        assert_eq!(
+            FfiError::from(E::RateLimited {
+                retry_after: None,
+                message: Some("slow down".into())
+            }),
+            FfiError::RateLimited
+        );
+        assert_eq!(
+            FfiError::from(E::Url("missing host".into())),
+            FfiError::InvalidUrl {
+                reason: "missing host".into()
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::Status {
+                status: 404,
+                body: "Not Found".into()
+            }),
+            FfiError::NotRocketChat
+        );
+        assert!(matches!(
+            FfiError::from(E::Status {
+                status: 502,
+                body: "Bad gateway".into()
+            }),
+            FfiError::Internal { .. }
+        ));
+        assert_eq!(
+            FfiError::from(api(Some("Room not found"), Some("error-room"))),
+            FfiError::Server {
+                reason: "Room not found".into()
+            }
+        );
+        assert_eq!(
+            FfiError::from(api(None, Some("error-room"))),
+            FfiError::Server {
+                reason: "error-room".into()
+            }
+        );
+        assert!(matches!(
+            FfiError::from(api(None, None)),
+            FfiError::Server { reason } if reason.contains("unknown error")
+        ));
+        assert!(matches!(
+            FfiError::from(E::Protocol("unexpected".into())),
+            FfiError::Internal { reason } if reason.contains("unexpected")
+        ));
+        assert!(matches!(
+            FfiError::from(E::Redirect {
+                location: "https://other.example".into(),
+                cross_origin: true
+            }),
+            FfiError::Internal { .. }
+        ));
+    }
+
+    #[test]
+    fn unexpected_callback_keeps_the_first_line() {
+        let e = FfiError::from(uniffi::UnexpectedUniFFICallbackError {
+            reason: "java.lang.IllegalStateException: x\u{202e}\n\tat a.b(C.kt:1)\nCaused by: y"
+                .into(),
+        });
+        let FfiError::Internal { reason } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(reason.contains("IllegalStateException: x"), "{reason:?}");
+        assert!(!reason.contains("at a.b"), "{reason:?}");
+        assert!(!reason.contains("Caused by"), "{reason:?}");
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(!reason.contains('\u{202e}'), "{reason:?}");
+    }
+
+    #[test]
+    fn server_text_is_escaped() {
+        let e = FfiError::from(api(Some("line\nbreak\u{202e}"), None));
+        let FfiError::Server { reason } = &e else {
+            panic!("{e:?}");
+        };
+        assert!(!reason.chars().any(char::is_control), "{reason:?}");
+        assert!(!reason.contains('\u{202e}'), "{reason:?}");
     }
 }
