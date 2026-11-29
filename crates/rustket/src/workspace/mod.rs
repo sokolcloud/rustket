@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::config::ServerEntry;
+use rustket_core::sync::SyncDriver;
 use rustket_core::{ServerId, Workspace};
 
 use crate::room::RoomView;
@@ -339,9 +340,7 @@ impl ServerState {
         self.later_state = Default::default();
         // The last query and results belong to the account signed out.
         self.search = Default::default();
-        self.syncing = false;
-        self.resync_pending = false;
-        self.sync_attempt = 0;
+        self.set_sync_driver(SyncDriver::default());
         self.sync_error = None;
         self.start_error = None;
         // The next session starts under the certificate rule in force.
@@ -419,6 +418,30 @@ impl ServerState {
             later: later.map(|(epoch, res)| service_sync::Msg::Pushed { epoch, res }),
             reminders: reminders.map(|(epoch, res)| service_sync::Msg::Pushed { epoch, res }),
         }
+    }
+
+    /// The sync state in [`SyncDriver`] form (the fields stay the source of
+    /// truth).
+    pub fn sync_driver(&self) -> SyncDriver {
+        SyncDriver {
+            syncing: self.syncing,
+            pending: self.resync_pending,
+            attempt: self.sync_attempt,
+        }
+    }
+
+    pub fn set_sync_driver(&mut self, d: SyncDriver) {
+        self.syncing = d.syncing;
+        self.resync_pending = d.pending;
+        self.sync_attempt = d.attempt;
+    }
+
+    /// Runs `f` on the sync state and stores the result before returning.
+    pub fn drive_sync<R>(&mut self, f: impl FnOnce(&mut SyncDriver) -> R) -> R {
+        let mut d = self.sync_driver();
+        let r = f(&mut d);
+        self.set_sync_driver(d);
+        r
     }
 
     /// Whether a result tagged with `epoch` belongs to the current session.

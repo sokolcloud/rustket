@@ -23,6 +23,10 @@ use rocketchat::models::{
 };
 use rocketchat::{RcDate, RestClient};
 
+pub mod driver;
+
+pub use driver::{After, Fetch, SyncDriver};
+
 /// Subtracted from the newest server timestamp seen.
 pub const SAFETY_MARGIN: chrono::Duration = chrono::Duration::seconds(30);
 /// Subtracted from the local clock when no server timestamp is available.
