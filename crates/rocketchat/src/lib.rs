@@ -65,7 +65,25 @@ macro_rules! ua_platform {
         "Macintosh; Mac OS X"
     };
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "android")]
+macro_rules! ua_platform {
+    () => {
+        "Linux; Android"
+    };
+}
+#[cfg(target_os = "ios")]
+macro_rules! ua_platform {
+    () => {
+        "iOS"
+    };
+}
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "android",
+    target_os = "ios"
+)))]
 macro_rules! ua_platform {
     () => {
         "Unknown"
