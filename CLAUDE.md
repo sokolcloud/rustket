@@ -71,6 +71,51 @@ builds the sandboxed Mac App Store flavor; it refuses `self-update` at compile t
   network.client, files.user-selected.read-write and the identity keys; adding one is a review
   decision.
 
+## Mobile
+
+Full guide: `docs/mobile.md`. The iOS and Android apps use `crates/rustket-core` through the
+UniFFI facade `crates/rustket-ffi`. Desktop behaviour does not change for them; code the apps
+need moves from `crates/rustket` into `rustket-core` in separate desktop-first changes.
+
+- Only platform glue sits behind `cfg` (the JNI entry in `rustket-ffi/src/android.rs`, the iOS
+  keychain). Mobile logic and every UniFFI export compile on all targets: the Kotlin bindings
+  are generated from the host library and the facade tests run on desktop CI. A platform-only
+  export returns `Unsupported` elsewhere (as `with_apple_keychain`). Desktop-only dependencies
+  (`directories`, `keyring`, anything that looks up platform paths or desktop services) go in
+  rustket-core's `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`:
+  they may compile on mobile and fail silently. `default_dir`/`default_base` and `open_default`
+  do not exist on mobile. Hosts pass absolute directories (`HostDirs`) and the secret store
+  (`HostSecretStore` on Android, the iOS keychain through `with_apple_keychain`); the core
+  opens it with `dir: None` and `FilePolicy::Forbidden`. No plaintext secret file on mobile,
+  ever.
+- Facade rules: every exported async fn runs through `runtime::run`, which aborts the task when
+  Kotlin cancels and never on Swift: a side-effecting call (login, send) needs a variant that
+  runs to completion. Every method of a foreign-implemented trait returns a `Result` (a
+  throwing host otherwise panics the Rust side). No lock is held while a host callback runs or
+  while the last reference to a foreign object is dropped (its deinit or finalizer may call
+  back in). The text field of an error variant is named `reason` (Kotlin exceptions cannot have
+  a field named `message`); never a secret in an error text or a log line, and no user input
+  echoed into one (a server address may carry a password). UniFFI is pinned to the same exact version
+  (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- `rustket-ffi` is a workspace member: its tests run in `ci.yml` on Windows, macOS and Linux
+  (build paths from `std::env::temp_dir()`, never a literal `/tmp`).
+- Mobile UI strings: until the generator (`docs/mobile.md`, Localisation) exists, only English
+  diagnostic strings in `strings.xml` or SwiftUI. Mobile-only keys never go under
+  `crates/rustket/locales` (the desktop loader reads it recursively).
+- Type-check the mobile targets on Linux with the fake C tools of `dev/cross`, plus an
+  existing absolute `SDKROOT` for iOS (otherwise cc runs `xcrun`):
+  `t=aarch64-apple-ios; tu=$(echo $t | tr - _); env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc
+  CXX_$tu=$PWD/dev/cross/fakecc AR_$tu=$PWD/dev/cross/fakear cargo clippy -p rustket-core
+  -p rustket-ffi --lib --target $t -- -D warnings` (same for `aarch64-apple-ios-sim` and the
+  Android triples, which need no `SDKROOT`).
+- Android builds for real on Linux: `mobile/android/build-rust.sh` (cargo-ndk 4.1.2, NDK
+  27.0.12077973), then Gradle in `mobile/android`. `mobile/ios` builds only on macOS with
+  Xcode (`mobile/ios/build-rust.sh`, XcodeGen) and in CI (`.github/workflows/mobile.yml`).
+- Android emulator (see the GPU note below): only
+  `emulator -avd <name> -no-window -gpu swiftshader_indirect -no-snapshot`, short-lived and
+  killed afterwards. The live instrumented test only against the dev server
+  (`http://10.0.2.2:3000` from the emulator), never a production server.
+
 ## Running the GUI from an agent
 
 The user's desktop is a live X11 session on an AMD GPU that has reset (taking the
@@ -86,9 +131,15 @@ spectacle -b -n -a -o <scratchpad>/shot.png
 
 ## Workspace
 
+- `crates/meteor-ddp` — generic Meteor DDP client over WebSocket (handshake, heartbeats, reconnects).
 - `crates/rocketchat` — protocol only (models, REST, DDP, auth, TLS). No UI, no persistence.
 - `crates/rustket-core` — UI-agnostic state, sync, reducers, accounts, secrets.
+- `crates/rustket-ui` — design system: theme, icons and reusable iced widgets.
 - `crates/rustket` — iced binary (screens, widgets, theme, i18n, desktop integration).
+- `crates/rustket-ffi` — UniFFI facade of the core for the mobile apps (`librustket_ffi`).
+- `crates/rustket-uniffi-bindgen` — host tool that generates the Swift and Kotlin bindings.
+- `mobile/android` — Jetpack Compose app (Gradle), `mobile/android/README.md`.
+- `mobile/ios` — SwiftUI app (XcodeGen spec), `mobile/ios/README.md`.
 
 ## Reference sources (read these instead of guessing APIs)
 
@@ -98,7 +149,7 @@ spectacle -b -n -a -o <scratchpad>/shot.png
 - `.ref/rocketchat` — Rocket.Chat 8.9.1, sparse: `packages/rest-typings` (every REST
   endpoint's params/response), `packages/core-typings` (IMessage, IRoom,
   ISubscription, IUser, …), `packages/ddp-client`, `packages/message-parser`
-  (the `md` AST), `packages/ui-kit`, `apps/meteor/app/api/server` (REST handlers),
+  (the `md` AST), `packages/ui-kit`, `apps/meteor/server/api/v1` (REST handlers),
   e2ee client code, oauth/saml server code.
 - `.ref/rn` — Rocket.Chat.ReactNative (`app/lib/encryption`, `app/lib/methods`,
   `app/lib/services`, login services, sagas) — a working native client to compare with.
@@ -119,7 +170,9 @@ spectacle -b -n -a -o <scratchpad>/shot.png
   (macOS notification backend through objc2) and `crates/rustket/src/desktop/autostart/macos.rs`
   (launch at login through `SMAppService`); each `#![allow(unsafe_code)]` at module
   level, a `// SAFETY:` comment on every unsafe block. Keep them that small. The vendored
-  `vendor/winit` keeps its own `unsafe` (see Mac App Store flavor below).
+  `vendor/winit` keeps its own `unsafe` (see Mac App Store flavor below). `crates/rustket-ffi`
+  needs no exception: the lint does not fire on the UniFFI scaffolding or on the
+  `#[unsafe(export_name)]` that `jni_mangle` generates in `src/android.rs`.
 - `tracing` for logs. Never log passwords, auth tokens, credential secrets, E2E keys
   or message bodies at info level or above.
 - Secrets (auth tokens) only through the secret store abstraction in `rustket-core`.
