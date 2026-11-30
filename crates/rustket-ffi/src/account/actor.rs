@@ -48,8 +48,6 @@ pub(crate) enum Cmd {
     Life(LifeCmd),
     View(ViewCmd),
     Restore(RestoreCmd),
-    // Sent by signing out (slice S6).
-    #[allow(dead_code)]
     SignOut(SignOutCmd),
     /// Makes the actor panic (the supervisor test).
     #[cfg(test)]
@@ -64,7 +62,7 @@ pub(crate) enum Done {
     #[allow(dead_code)]
     Room(RoomDone),
     Restore(RestoreDone),
-    // Posted by signing out (slice S6).
+    // No sign-out work posts a result: the revoke answers its caller itself.
     #[allow(dead_code)]
     SignOut(SignOutDone),
 }
@@ -77,7 +75,8 @@ enum Input {
     TypingTick,
     /// The command channel closed. Not expected: the account's shared state
     /// holds the sender for as long as the actor runs, and replaces it only
-    /// after the actor is gone. Actors end on `Shutdown` (or a panic).
+    /// after the actor is gone. Actors end on `Shutdown`, on removing their
+    /// server (or a panic).
     Closed,
 }
 
@@ -275,7 +274,7 @@ impl Actor {
             Input::Cmd(Cmd::Life(c)) => return lifecycle::handle(self, c),
             Input::Cmd(Cmd::View(c)) => view::handle(self, c),
             Input::Cmd(Cmd::Restore(c)) => restore::handle(self, c),
-            Input::Cmd(Cmd::SignOut(c)) => signout::handle(self, c),
+            Input::Cmd(Cmd::SignOut(c)) => return signout::handle(self, c),
             #[cfg(test)]
             Input::Cmd(Cmd::Panic) => panic!("test panic in the account actor"),
             Input::Done(Done::Login(d)) => login::done(self, d),
@@ -358,9 +357,9 @@ impl Actor {
     }
 }
 
-/// The actor ends, by `Shutdown` or by a panic (then while unwinding):
-/// results still queued are drained and a successful login among them is
-/// revoked ([`login::revoke_queued`]).
+/// The actor ends (`Shutdown`, the removal of its server, or a panic, then
+/// while unwinding): results still queued are drained and a successful login
+/// among them is revoked ([`login::revoke_queued`]).
 impl Drop for Actor {
     fn drop(&mut self) {
         let (_, fresh) = mpsc::unbounded_channel();
@@ -782,6 +781,54 @@ mod tests {
         });
         let head = rx.recv_timeout(WAIT).expect("the login was not revoked");
         assert!(head.starts_with("POST /api/v1/logout "), "{head}");
+    }
+
+    /// A sign-out the actor takes after the `Rustket` is gone (queued before
+    /// the drop) changes nothing and answers `AccountStopped`: the saved
+    /// user stays, nothing is marked for deletion.
+    #[test]
+    fn logout_after_the_rustket_is_gone_changes_nothing() {
+        let dirs = dirs();
+        let rk = Rustket::with_memory_secrets(dirs.clone()).unwrap();
+        let app = rk.shared.clone();
+        let rt = runtime::runtime().unwrap();
+        rt.block_on(app.config.load()).unwrap();
+        let sid = app
+            .config
+            .edit(|c| {
+                let sid = c.add_server(ServerEntry::new("http://127.0.0.1:1", "Chat"));
+                c.server_mut(&sid).unwrap().user_id = Some("u1".into());
+                sid
+            })
+            .unwrap();
+        let (mut actor, cmd_tx) = bare_actor(&app, sid.clone(), "http://127.0.0.1:1");
+        actor.phase = AccountPhase::WaitingForSecrets;
+        let shared = actor.shared.clone();
+        let (reply, answer) = oneshot::channel();
+        let logout = SignOutCmd::Logout {
+            everywhere: false,
+            reply,
+        };
+        assert!(cmd_tx.send(Cmd::SignOut(logout)).is_ok());
+        assert!(cmd_tx.send(Cmd::Life(LifeCmd::Shutdown)).is_ok());
+        let weak = Arc::downgrade(&app);
+        drop((rk, app));
+        assert!(weak.upgrade().is_none(), "the app is still held");
+
+        let task = rt.spawn(actor.run(signed_out()));
+        rt.block_on(async { tokio::time::timeout(WAIT, task).await })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            answer.blocking_recv().unwrap(),
+            Err(FfiError::AccountStopped)
+        );
+        assert_eq!(shared.signouts.load(Ordering::SeqCst), 0);
+        let state = shared.state.get().unwrap();
+        assert_eq!(state.phase, AccountPhase::WaitingForSecrets);
+        let saved = rustket_core::AppConfig::load(std::path::Path::new(&dirs.config_dir)).unwrap();
+        assert_eq!(saved.server(&sid).unwrap().user_id.as_deref(), Some("u1"));
+        assert!(saved.pending_secret_deletions.is_empty());
     }
 
     /// A log sink that reads the config, like a host sink that calls back

@@ -264,6 +264,12 @@ fn token_read(actor: &mut Actor, epoch: u64, uid: &str, token: TokenRead) {
     }
 }
 
+/// The account signs out while restoring or waiting: no token is read for
+/// it any more (a read still running is dropped by the epoch).
+pub(super) fn forget(actor: &mut Actor) {
+    actor.restore = RestoreState::default();
+}
+
 /// No token to restore: the login screen, with its options fetched unless
 /// they are in or on their way.
 fn show_login(actor: &mut Actor) {

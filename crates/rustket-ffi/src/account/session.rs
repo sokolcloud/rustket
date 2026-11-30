@@ -22,7 +22,7 @@ use crate::error::{ErrorInfo, ErrorKind};
 
 /// How long closing a dropped session may take before it is abandoned (a
 /// close can block on a full socket for the 60 s write timeout).
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) type Runner = (RunnerHandle, mpsc::Receiver<RunnerEvent>);
 

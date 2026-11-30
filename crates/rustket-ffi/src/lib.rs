@@ -39,7 +39,7 @@ mod runtime;
 mod secrets;
 mod server;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -150,6 +150,7 @@ pub struct Rustket {
 ///
 /// Lock order: `accounts`, then an account's actor link, then the config and
 /// the snapshot slots. Nothing takes `accounts` while holding another of them.
+/// `removing` and `purge` are leaves: nothing else is taken while one is held.
 pub(crate) struct AppShared {
     pub(crate) config: ConfigStore,
     pub(crate) secrets: Arc<Secrets>,
@@ -157,9 +158,19 @@ pub(crate) struct AppShared {
     /// Held while an account is created, so that every actor started for the
     /// map is in it, and while `closed` is set.
     accounts: Mutex<BTreeMap<ServerId, Arc<Account>>>,
+    /// Servers being removed (`remove_server`): taken out of `accounts`, entry
+    /// still in the config. No account starts for them.
+    removing: Mutex<BTreeSet<ServerId>>,
     /// Set by `Rustket`'s drop under the `accounts` lock: no account actor
     /// starts afterwards.
     closed: AtomicBool,
+    /// The purge of pending secret deletions (`account::signout`).
+    pub(crate) purge: Mutex<account::signout::PurgeState>,
+    /// Held by a purge from reading the pending deletions until its deletes
+    /// are done, and by a token write around its `set`, so that a purge never
+    /// deletes a token written after it read its list. An async lock: it is
+    /// held across the store calls on blocking threads.
+    pub(crate) secret_writes: Arc<tokio::sync::Mutex<()>>,
     /// Actors started (the orphan tests).
     #[cfg(test)]
     pub(crate) actors_started: AtomicU64,
@@ -195,7 +206,10 @@ impl Rustket {
             secrets: Secrets::new(source),
             notifier: Notifier::new()?,
             accounts: Mutex::default(),
+            removing: Mutex::default(),
             closed: AtomicBool::new(false),
+            purge: Mutex::default(),
+            secret_writes: Arc::default(),
             #[cfg(test)]
             actors_started: AtomicU64::new(0),
             prefs_rev: AtomicU64::new(0),
@@ -215,19 +229,38 @@ impl AppShared {
         self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `start`: loads the config, opens the secret store, then starts an
-    /// account per configured server (`account::restore`).
+    /// `start`: loads the config, opens the secret store, starts an account
+    /// per configured server (`account::restore`), then purges the secrets
+    /// of signed-out accounts. The purge starts after the accounts read their
+    /// pending deletions, so a restore never races it.
     async fn start(self: &Arc<Self>) -> Result<Vec<AccountInfo>, FfiError> {
         self.config.load().await?;
-        Self::check_secrets(&Arc::downgrade(self)).await?;
-        account::restore::start_accounts(self)
+        let status = self.secrets.status().await?;
+        // Wakes only accounts of an earlier `start`: a new account reads its
+        // token by itself.
+        account::restore::secrets_checked(self, status);
+        let accounts = account::restore::start_accounts(self);
+        account::signout::request_purge(self, None);
+        accounts
     }
 
-    /// Every question to the secret store for its status goes through here:
-    /// awaits `Secrets::status` (which opens the store, or retries the
-    /// platform store while secrets are in memory), then wakes the accounts
-    /// waiting for their token when the platform store is usable. Holds the
-    /// shared state only for the synchronous parts, never across the await.
+    /// What follows a status of the secret store: once the platform store is
+    /// usable, the accounts waiting for their token read it and the deletes
+    /// that failed are retried.
+    fn secrets_reported(self: &Arc<Self>, status: SecretsStatus) {
+        account::restore::secrets_checked(self, status);
+        if status.backend == SecretsBackend::Platform {
+            account::signout::request_purge(self, None);
+        }
+    }
+
+    /// Every question to the secret store for its status goes through here
+    /// (`start` asks directly, to purge only after starting the accounts):
+    /// awaits
+    /// `Secrets::status` (which opens the store, or retries the platform
+    /// store while secrets are in memory), then [`Self::secrets_reported`].
+    /// Holds the shared state only for the synchronous parts, never across
+    /// the await.
     pub(crate) async fn check_secrets(app: &Weak<Self>) -> Result<SecretsStatus, FfiError> {
         let closing = || FfiError::internal("the app is closing");
         let secrets = app.upgrade().ok_or_else(closing)?.secrets.clone();
@@ -243,15 +276,20 @@ impl AppShared {
     ) -> Result<SecretsStatus, FfiError> {
         let status = secrets.status().await?;
         if let Some(app) = app.upgrade() {
-            account::restore::secrets_checked(&app, status);
+            app.secrets_reported(status);
         }
         Ok(status)
     }
 
+    fn removing_lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<ServerId>> {
+        self.removing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The account of `sid`, started once with `mode`; `AccountStopped`
-    /// once the `Rustket` is gone. Started under the map's lock, so that
-    /// concurrent calls start one actor and none starts after
-    /// [`Self::close`].
+    /// once the `Rustket` is gone, `UnknownServer` while the server is being
+    /// removed. Started under the map's lock, so that concurrent calls start
+    /// one actor and none starts after [`Self::close`] or
+    /// [`Self::take_account`].
     pub(crate) fn spawn_account(
         self: &Arc<Self>,
         sid: ServerId,
@@ -261,12 +299,43 @@ impl AppShared {
         if self.is_closed() {
             return Err(FfiError::AccountStopped);
         }
+        if self.removing_lock().contains(&sid) {
+            return Err(FfiError::UnknownServer);
+        }
         if let Some(a) = accounts.get(&sid) {
             return Ok(a.clone());
         }
         let account = Account::spawn(self, sid.clone(), mode)?;
         accounts.insert(sid, account.clone());
         Ok(account)
+    }
+
+    /// `remove_server`, first step: takes the account of `sid` out of the map
+    /// and marks it removed, so that no actor of it starts again (neither
+    /// here nor by `Account::reconnect`). `None` when no account runs for a
+    /// configured `sid`; `UnknownServer` when `sid` is not configured or
+    /// already being removed. [`Self::finish_removal`] ends the removal once
+    /// the config entry is gone.
+    pub(crate) fn take_account(&self, sid: &ServerId) -> Result<Option<Arc<Account>>, FfiError> {
+        let mut accounts = self.accounts_lock();
+        if self.removing_lock().contains(sid) {
+            return Err(FfiError::UnknownServer);
+        }
+        let configured = self.config.read(|c| c.server(sid).is_some())?;
+        if !configured && !accounts.contains_key(sid) {
+            return Err(FfiError::UnknownServer);
+        }
+        self.removing_lock().insert(sid.clone());
+        let account = accounts.remove(sid);
+        if let Some(a) = &account {
+            a.shared.mark_removed();
+        }
+        Ok(account)
+    }
+
+    /// The config entry of `sid` is gone: it is no longer being removed.
+    pub(crate) fn finish_removal(&self, sid: &ServerId) {
+        self.removing_lock().remove(sid);
     }
 
     /// The `Rustket` is going: no account starts from now on. Returns every
@@ -422,7 +491,9 @@ impl Rustket {
     /// data becomes available: accounts waiting for their stored token
     /// (`WaitingForSecrets`) read it once the platform store is usable. Runs
     /// to completion even when the caller stops waiting, so a store that
-    /// becomes usable always wakes those accounts.
+    /// becomes usable always wakes those accounts. A usable platform store
+    /// also retries, in the background, deleting the tokens of signed-out
+    /// accounts that could not be deleted before.
     pub async fn secrets_status(&self) -> Result<SecretsStatus, FfiError> {
         let shared = Arc::downgrade(&self.shared);
         runtime::run_detached(async move { AppShared::check_secrets(&shared).await }).await
@@ -436,6 +507,8 @@ impl Rustket {
     /// accounts: choose each account's screen from its `state().phase`
     /// (`Restoring`), not from `signed_in`. Call it once after the
     /// constructor, before the account calls; calling it again is harmless.
+    /// Afterwards, in the background, deletes from the secret store the
+    /// tokens of accounts that signed out while it could not delete them.
     /// Runs to completion even when the caller stops waiting.
     pub async fn start(&self) -> Result<Vec<AccountInfo>, FfiError> {
         let shared = self.shared.clone();

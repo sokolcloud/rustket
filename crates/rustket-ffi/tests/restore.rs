@@ -31,7 +31,7 @@ fn config(dirs: &HostDirs) -> Option<rustket_core::AppConfig> {
 }
 
 /// Adds the mock server on new directories with secrets in `store`, signs in,
-/// runs `then`, waits until the config is saved as `saved` wants it and drops
+/// runs `then`, waits until the config holds the server as `saved` wants it and drops
 /// the `Rustket`. Returns the directories and the server id.
 fn first_run(
     mock: &MockRc,
@@ -51,9 +51,7 @@ fn first_run(
     then(&account, &rec);
     let id = ServerId(sid.clone());
     wait_until("the saved config", || {
-        config(&dirs).is_some_and(|c| {
-            c.server(&id).and_then(|e| e.user_id.as_deref()) == Some(UID) && saved(&c, &id)
-        })
+        config(&dirs).is_some_and(|c| c.server(&id).is_some() && saved(&c, &id))
     });
     drop((rk, account));
     (dirs, sid)
@@ -61,7 +59,13 @@ fn first_run(
 
 /// [`first_run`] without anything more.
 fn signed_in_before(mock: &MockRc, name: &str, store: &Arc<HostStore>) -> (HostDirs, String) {
-    first_run(mock, name, store, |_, _| {}, |_, _| true)
+    first_run(
+        mock,
+        name,
+        store,
+        |_, _| {},
+        |c, id| c.server(id).and_then(|e| e.user_id.as_deref()) == Some(UID),
+    )
 }
 
 /// The second `Rustket` on `dirs`, with an observer on its only account.
@@ -140,9 +144,9 @@ fn restart_restores_signed_in_account() {
     assert!(account.state().me.is_some_and(|m| m.user_id == UID));
 }
 
-/// The server rejected the token before the restart: its deletion is
-/// pending (purging the store is slice S6), so the token still in the store
-/// is not used.
+/// The server rejected the token before the restart and the store could not
+/// delete it: the user is forgotten and the token's deletion stays pending,
+/// so the token still in the store is not used.
 #[test]
 fn signed_out_account_is_not_restored() {
     if proxied() {
@@ -150,6 +154,7 @@ fn signed_out_account_is_not_restored() {
     }
     let mock = MockRc::start();
     let store = Arc::new(HostStore::default());
+    store.fail_delete.store(true, Ordering::SeqCst);
     let (dirs, sid) = first_run(
         &mock,
         "restore-signed-out",
@@ -164,7 +169,10 @@ fn signed_out_account_is_not_restored() {
                 }),
             );
         },
-        |c, id| c.is_secret_deletion_pending(&secret_key(id, UID)),
+        |c, id| {
+            c.is_secret_deletion_pending(&secret_key(id, UID))
+                && c.server(id).is_some_and(|e| e.user_id.is_none())
+        },
     );
     // The token would be accepted again.
     mock.accept_token(true);
@@ -181,6 +189,49 @@ fn signed_out_account_is_not_restored() {
         store.token_gets.load(Ordering::SeqCst),
         gets,
         "a token read"
+    );
+}
+
+/// A saved user whose token is marked for deletion (an earlier build kept
+/// the user on signing out) is not restored, though the token is still in
+/// the store: no token read, no session, the login.
+#[test]
+fn saved_user_with_pending_deletion_is_not_restored() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let store = Arc::new(HostStore::default());
+    let (dirs, sid) = signed_in_before(&mock, "restore-marked", &store);
+    let id = ServerId(sid.clone());
+    let mut c = config(&dirs).unwrap();
+    assert!(c.mark_secret_deletion(&secret_key(&id, UID)));
+    c.save(Path::new(&dirs.config_dir)).unwrap();
+    // The purge at start cannot delete the token.
+    store.fail_delete.store(true, Ordering::SeqCst);
+    assert!(store.entries().contains_key(&token_entry(&sid)));
+    let (gets, connections) = (
+        store.token_gets.load(Ordering::SeqCst),
+        mock.ddp_connections(),
+    );
+    let (_rk, account, rec) = second_run(&dirs, &store);
+    rec.wait_state("the login options", options_loaded);
+    assert!(!account.info().signed_in);
+    assert!(store.entries().contains_key(&token_entry(&sid)));
+    assert_eq!(mock.ddp_connections(), connections, "a session opened");
+    assert_eq!(
+        store.token_gets.load(Ordering::SeqCst),
+        gets,
+        "a token read"
+    );
+    assert!(
+        !rec.seen
+            .lock()
+            .unwrap()
+            .states
+            .iter()
+            .any(|s| s.phase == AccountPhase::Restoring),
+        "the account restored"
     );
 }
 

@@ -255,10 +255,11 @@ pub fn signed_out(reason: SignedOutReason) -> impl Fn(&AccountSnapshot) -> bool 
 
 /// A host secret store in memory. `fail_set` fails writes, `unavailable`
 /// every call; `fail_token_get` fails reads of every entry but the store's
-/// probe; `get_gate` makes the next such read wait for the test, `set_gate`
-/// the next write (of any entry, the probe's included).
+/// probe, `fail_delete` deletes of those entries; `get_gate` makes the next
+/// such read wait for the test, `delete_gate` the next such delete,
+/// `set_gate` the next write (of any entry, the probe's included).
 ///
-/// A held `get_gate` or `set_gate` blocks the process-wide keyring thread
+/// A held `get_gate`, `delete_gate` or `set_gate` blocks the process-wide keyring thread
 /// that runs every host store call, so every other test of the binary waits
 /// for it too (a probe gives up after 20 s): keep a gated window to
 /// "entered, assert, release", and never wait inside it for anything that
@@ -271,8 +272,14 @@ pub struct HostStore {
     pub fail_token_get: AtomicBool,
     pub get_gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     pub set_gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    pub fail_delete: AtomicBool,
+    pub delete_gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// Reads of entries other than the probe.
     pub token_gets: AtomicUsize,
+    /// Deletes of entries other than the probe, in order.
+    pub deleted: Mutex<Vec<String>>,
+    /// Deletes that failed (`fail_delete`).
+    pub failed_deletes: AtomicUsize,
 }
 
 impl HostStore {
@@ -336,6 +343,20 @@ impl HostSecretStore for HostStore {
 
     fn delete(&self, service: String, account: String) -> Result<bool, HostSecretStoreError> {
         self.check()?;
+        if !account.starts_with("rustket:probe:") {
+            let gate = self.delete_gate.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            if self.fail_delete.load(Ordering::SeqCst) {
+                self.failed_deletes.fetch_add(1, Ordering::SeqCst);
+                return Err(HostSecretStoreError::Failure {
+                    reason: "keystore delete failed".into(),
+                });
+            }
+            self.deleted.lock().unwrap().push(account.clone());
+        }
         Ok(self
             .map
             .lock()

@@ -14,9 +14,10 @@
 //! `login` (password login, two-factor rounds, cancelling, the login
 //! options), `restore` (how an account starts: restored from its stored token
 //! or signed out), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
-//! (reconnect, shutdown; suspend and resume in S5), `signout` (a session the
-//! server ended; signing out in S6), `session` (the session runner and sync)
-//! and `view` (the room list and its filter).
+//! (reconnect, shutdown; suspend and resume in S5), `signout` (signing out,
+//! a session the server ended, purging the secrets of signed-out accounts,
+//! removing a server), `session` (the session runner and sync) and `view`
+//! (the room list and its filter).
 
 pub(crate) mod actor;
 pub(crate) mod browser;
@@ -69,6 +70,9 @@ pub(crate) struct ActorLink {
     tx: Option<mpsc::UnboundedSender<Cmd>>,
     /// Grows with every actor started for this account.
     generation: u64,
+    /// The server was removed (`Rustket.remove_server`): no actor starts
+    /// again.
+    removed: bool,
 }
 
 impl ActorLink {
@@ -103,6 +107,9 @@ pub(crate) struct AccountShared {
     /// The room-list filter, kept across actor restarts.
     filter: Mutex<String>,
     signed_in: AtomicBool,
+    /// Grows with every sign-out (by the host or the server). A token write
+    /// started before a sign-out is skipped (`login::store_token`).
+    pub(crate) signouts: Arc<AtomicU64>,
     /// The actor ended after a panic: commands fail with `AccountStopped`.
     stopped: AtomicBool,
     /// Held while an actor starts and while a supervisor marks the account
@@ -131,6 +138,7 @@ impl AccountShared {
             list_rev: AtomicU64::new(0),
             filter: Mutex::default(),
             signed_in: AtomicBool::new(false),
+            signouts: Arc::default(),
             stopped: AtomicBool::new(false),
             actor: Mutex::default(),
             #[cfg(test)]
@@ -171,6 +179,12 @@ impl AccountShared {
         if let Some(tx) = &link.tx {
             let _ = tx.send(Cmd::Life(lifecycle::LifeCmd::Shutdown));
         }
+    }
+
+    /// The server is being removed: no actor of this account starts again
+    /// (`Account::reconnect` checks it under the link's lock).
+    pub(crate) fn mark_removed(&self) {
+        self.link().removed = true;
     }
 
     /// Sends `cmd` to the actor; `AccountStopped` when it is gone.
@@ -310,8 +324,9 @@ impl Account {
         self.server_id.as_str().to_owned()
     }
 
-    /// The server as configured. Once the `Rustket` is gone (or the server
-    /// is removed, slice S6), only `server_id` and `signed_in` are filled in.
+    /// The server as configured. Once the `Rustket` is gone or the server
+    /// is removed (`Rustket.remove_server`), only `server_id` and
+    /// `signed_in` are filled in (`url` and `name` empty, `username` null).
     pub fn info(&self) -> AccountInfo {
         let signed_in = self.shared.is_signed_in();
         self.app
@@ -384,9 +399,12 @@ impl Account {
     /// secret store again, like `Rustket.secrets_status()`, so a retry button
     /// on the waiting screen can call this; once the store is usable the
     /// account reads its token. A stopped account (`Failed`) restarts, unless
-    /// the `Rustket` is gone.
+    /// the `Rustket` is gone. Does nothing once the server is removed.
     pub fn reconnect(&self) {
         let mut link = self.shared.link();
+        if link.removed {
+            return;
+        }
         if link.is_live() {
             if let Some(tx) = &link.tx {
                 let _ = tx.send(Cmd::Life(lifecycle::LifeCmd::Reconnect));

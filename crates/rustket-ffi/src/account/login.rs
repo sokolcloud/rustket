@@ -3,6 +3,7 @@
 //! login options of the signed-out screen, and what a successful login sets
 //! up (3.4 `logged_in`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use rocketchat::auth::TwoFactorCode;
@@ -10,6 +11,7 @@ use rocketchat::models::ServerInfo;
 use rocketchat::rest::{LdapLogin, LoginRequest, LoginResult};
 use rocketchat::session::log_safe;
 use rocketchat::{Error as RcError, RestClient, TwoFactorChallenge};
+use rustket_core::ServerId;
 use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::TokenKind;
 use rustket_core::login::{LoginMeta, fetch_meta};
@@ -19,8 +21,8 @@ use rustket_core::workspace::ConnectionState;
 use tokio::sync::mpsc;
 
 use super::actor::{Actor, Cmd, Done, Reply};
-use super::session;
 use super::{Account, AccountShared};
+use super::{session, signout};
 use crate::dto::account::{
     AccountNotice, AccountPhase, LoginOptions, LoginOutcome, LoginScreen, TwoFactorMethod,
     TwoFactorPrompt,
@@ -158,6 +160,12 @@ impl LoginState {
         let mut ended = self.clear();
         ended.options = std::mem::take(&mut self.options_waiters);
         ended
+    }
+
+    /// The account signs out: the login in progress ends; callers waiting
+    /// for the options stay, for the fetch the sign-out starts.
+    pub(super) fn end_for_sign_out(&mut self) -> Ended {
+        self.clear()
     }
 
     fn answer_options(&mut self, outcome: impl Fn() -> Result<LoginOptions, FfiError>) {
@@ -638,15 +646,21 @@ fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
                 e.user_id.replace(uid.clone())
             });
             // The secrets of this account are in use again; the token of the
-            // account it replaces is not. Purging pending deletions is S6.
+            // account it replaces is not.
             c.clear_secret_deletions(&account_secret_keys(&sid, &uid));
-            if let Some(old) = old.filter(|o| *o != uid) {
-                c.mark_secret_deletion(&secret_key(&sid, &old));
-            }
+            old.filter(|o| *o != uid)
+                .map(|old| secret_key(&sid, &old))
+                .filter(|key| c.mark_secret_deletion(key))
         })
     });
-    if let Some(Err(e)) = edited {
-        tracing::warn!(server = %sid, error = %e, "the account was not recorded in the config");
+    match edited {
+        Some(Err(e)) => {
+            tracing::warn!(server = %sid, error = %e, "the account was not recorded in the config");
+        }
+        Some(Ok(Some(key))) => {
+            actor.with_app(|app| signout::request_purge(app, Some((&actor.shared, vec![key]))));
+        }
+        _ => {}
     }
     let ended = actor.login.end_for_sign_in();
     actor.reset_workspace();
@@ -658,12 +672,17 @@ fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
         actor.ws.apply_me(me);
     }
     let (tx, epoch, app) = (actor.done_tx.clone(), actor.epoch, actor.app.clone());
-    let secrets = actor.with_app(|app| app.secrets.clone());
-    let key = secret_key(&sid, &uid);
-    let token = r.auth_token;
+    let secrets = actor.with_app(|app| (app.secrets.clone(), app.secret_writes.clone()));
+    let write = TokenWrite {
+        key: secret_key(&sid, &uid),
+        token: r.auth_token,
+        sid,
+        signouts: actor.shared.signouts.clone(),
+        signouts_seen: actor.shared.signouts.load(Ordering::SeqCst),
+    };
     tokio::spawn(async move {
         let result = match secrets {
-            Some(secrets) => store_token(&secrets, &app, key, token).await,
+            Some((secrets, writes)) => store_token(&secrets, &app, &writes, write).await,
             None => Err("the app is closing".to_owned()),
         };
         let _ = tx.send(Done::Login(LoginDone::TokenStored { epoch, result }));
@@ -672,14 +691,28 @@ fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
     ended
 }
 
+/// The token of a fresh login, to store. No `Debug`: it carries the token.
+struct TokenWrite {
+    key: String,
+    token: String,
+    sid: ServerId,
+    /// The account's sign-out count, and its value at the login.
+    signouts: Arc<AtomicU64>,
+    signouts_seen: u64,
+}
+
 /// Writes the token on a blocking thread (the host store may block). The
 /// write completes even when the `Rustket` goes meanwhile; the app is held
-/// only to wake the accounts waiting for the store.
+/// only to wake the accounts waiting for the store. Holds `writes` (the
+/// app's `secret_writes`) around the write, so that a purge that read its
+/// list before this login cleared the token's mark has finished deleting
+/// first. Skipped when the account signed out since the login: the sign-out
+/// marked the key, and a purge would have to delete the token again.
 async fn store_token(
     secrets: &Arc<Secrets>,
     app: &Weak<AppShared>,
-    key: String,
-    token: String,
+    writes: &tokio::sync::Mutex<()>,
+    write: TokenWrite,
 ) -> Result<(), String> {
     AppShared::check_secrets_of(secrets, app)
         .await
@@ -687,6 +720,13 @@ async fn store_token(
     let store = secrets
         .store()
         .ok_or_else(|| "the secret store is not open".to_owned())?;
+    tracing::trace!(server = %write.sid, "storing the token");
+    let _writing = writes.lock().await;
+    if write.signouts.load(Ordering::SeqCst) != write.signouts_seen {
+        tracing::debug!(server = %write.sid, "signed out before the token was stored");
+        return Ok(());
+    }
+    let TokenWrite { key, token, .. } = write;
     tokio::task::spawn_blocking(move || store.set(&key, &token).map_err(|e| log_safe(&e)))
         .await
         .map_err(|_| "storing the token failed".to_owned())?
@@ -741,7 +781,9 @@ impl Account {
     /// in `LoginScreen.options`); while a fetch runs, waits for it instead
     /// of starting another. Fails with the fetch's error (also shown as
     /// `LoginScreen.options_error`), with `InvalidArgument` when signed in,
-    /// and with `Cancelled` when the account signs in meanwhile.
+    /// and with `Cancelled` when the account signs in meanwhile or its
+    /// server is removed. When the account signs out meanwhile (`logout`),
+    /// returns the options fetched for its login screen.
     pub async fn reload_login_options(&self) -> Result<LoginOptions, FfiError> {
         self.ask(|reply| Cmd::Login(LoginCmd::ReloadOptions { reply }))
             .await
@@ -778,6 +820,55 @@ mod tests {
             self.0.lock().unwrap().send(notice).unwrap();
             Ok(())
         }
+    }
+
+    /// A token write whose login is older than the account's last sign-out
+    /// stores nothing; one of the current login does.
+    #[test]
+    fn token_write_after_a_sign_out_stores_nothing() {
+        use crate::secrets::tests::TestStore;
+        use crate::secrets::{Secrets, Source};
+        use rustket_core::secrets::SecretStore as _;
+
+        let store = Arc::new(TestStore::default());
+        let secrets = Secrets::new(Source::host(store.clone()));
+        let writes = tokio::sync::Mutex::new(());
+        let rt = crate::runtime::runtime().unwrap();
+        rt.block_on(secrets.status()).unwrap();
+        let signouts = Arc::new(AtomicU64::new(0));
+        let write = |token: &str, seen: u64| TokenWrite {
+            key: "token-key".into(),
+            token: token.into(),
+            sid: ServerId("srv".into()),
+            signouts: signouts.clone(),
+            signouts_seen: seen,
+        };
+        let sets = store.sets.load(Ordering::SeqCst);
+        // The account signed out after the login.
+        signouts.fetch_add(1, Ordering::SeqCst);
+        let skipped = rt.block_on(store_token(
+            &secrets,
+            &Weak::new(),
+            &writes,
+            write("old", 0),
+        ));
+        assert_eq!(skipped, Ok(()));
+        assert_eq!(
+            store.sets.load(Ordering::SeqCst),
+            sets,
+            "the token was written"
+        );
+        let opened = secrets.store().unwrap();
+        assert_eq!(opened.get("token-key").unwrap(), None);
+        // A login after that sign-out writes its token.
+        let stored = rt.block_on(store_token(
+            &secrets,
+            &Weak::new(),
+            &writes,
+            write("new", 1),
+        ));
+        assert_eq!(stored, Ok(()));
+        assert_eq!(opened.get("token-key").unwrap().as_deref(), Some("new"));
     }
 
     #[test]
