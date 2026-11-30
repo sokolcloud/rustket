@@ -22,7 +22,7 @@ use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Done};
 use super::session::{self, Closing};
-use super::{login, restore, rooms};
+use super::{browser, login, restore, rooms};
 use crate::dto::account::AccountPhase;
 use crate::{AppShared, FfiError, Rustket, runtime};
 
@@ -297,6 +297,12 @@ fn follow_app(actor: &mut Actor, app_suspended: bool) -> Option<Closing> {
     }
 }
 
+/// Whether the account is suspended (the app's flag as the actor last
+/// matched it).
+pub(super) fn is_suspended(actor: &Actor) -> bool {
+    actor.life.suspended.is_some()
+}
+
 /// Whether a session may start now: not while the app is suspended, nor
 /// while the session the last suspension closed is still closing (two
 /// sockets of one account at once). Asked by `session::start` only.
@@ -329,7 +335,8 @@ pub(super) fn phase(actor: &Actor) -> AccountPhase {
 }
 
 /// Design 4.1. The session generation grows and the sync driver restarts
-/// (`session::stop`), timers stop, room watches go, the runner goes and the
+/// (`session::stop`), timers stop, the poll of a pending browser login stops
+/// (the login stays pending), room watches go, the runner goes and the
 /// session closes in the background; requests on the account's REST client
 /// go on. Returns the close still running. Again while suspended: nothing
 /// more. A suspension not caught up yet (`resumed_from`) is kept.
@@ -340,6 +347,7 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
         // The timers go, a deferred network action with them.
         actor.life.net_due = None;
         actor.timers.abort_all();
+        browser::suspend(actor);
         rooms::drop_watches(actor);
         if let Some(closing) = session::stop(actor) {
             actor.life.closing = Some(closing);
@@ -354,8 +362,9 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
 
 /// Design 4.2, for a suspended account: a new session once the old one has
 /// closed; it catches up with a delta when ready ([`resync_on_ready`]), and
-/// the open rooms get their watch back. The catch-up counts from the
-/// earliest suspension not caught up yet. The last network action is
+/// the open rooms get their watch back. Signed out, the poll of a pending
+/// browser login starts again (`browser::resume`). The catch-up counts from
+/// the earliest suspension not caught up yet. The last network action is
 /// forgotten: the monotonic clock stops while the device sleeps.
 fn resume(actor: &mut Actor) {
     let Some(at) = actor.life.suspended.take() else {
@@ -363,6 +372,7 @@ fn resume(actor: &mut Actor) {
     };
     tracing::debug!(server = %actor.sid, "resuming");
     actor.life.last_network = None;
+    browser::resume(actor);
     if actor.is_signed_in() {
         actor.life.resumed_from = Some(actor.life.resumed_from.map_or(at, |r| r.min(at)));
         actor.ws.apply_connection(ConnectionState::Connecting);
@@ -544,7 +554,9 @@ impl Rustket {
     /// token read or `Account.reconnect` that completes meanwhile leaves the
     /// account `Suspended` until `resume`. Requests already running (a send,
     /// a history page, a read mark, an asset) finish, and new ones are
-    /// allowed; signing out works and revokes the token over REST.
+    /// allowed; signing out works and revokes the token over REST. The poll
+    /// of a SAML or CAS browser login pauses until `resume` (its pending
+    /// login stays, and links are handled as at any time).
     /// Calling it again while suspended changes nothing. `NotInitialized`
     /// before `start`.
     pub async fn suspend(&self) -> Result<(), FfiError> {

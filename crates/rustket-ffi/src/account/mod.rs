@@ -114,7 +114,7 @@ pub(crate) struct AccountShared {
     stopped: AtomicBool,
     /// The last actor ended with a browser login pending (its destructor
     /// ended it silently); the supervisor raises `BrowserLoginEnded` for it
-    /// after a panic.
+    /// after a panic, or a restart that came before the supervisor does.
     browser_dropped: AtomicBool,
     /// Held while an actor starts and while a supervisor marks the account
     /// stopped, so that a restart and the old actor's supervisor never
@@ -170,8 +170,13 @@ impl AccountShared {
         let old = link.tx.replace(tx);
         link.generation = generation;
         self.stopped.store(false, Ordering::Release);
-        // A browser login of an earlier actor is not this one's to report.
-        self.browser_dropped.store(false, Ordering::Release);
+        // The earlier actor ended with a browser login pending and no
+        // supervisor reported it (this restart came first): its end is
+        // raised now, after the new actor's first state, which shows no
+        // browser login. A queue push, allowed under the link's lock.
+        if self.browser_dropped.swap(false, Ordering::AcqRel) {
+            self.notice(AccountNotice::BrowserLoginEnded);
+        }
         #[cfg(test)]
         app.actors_started.fetch_add(1, Ordering::SeqCst);
         Ok(old)

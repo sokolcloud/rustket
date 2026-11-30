@@ -120,6 +120,10 @@ pub(super) struct LoginState {
     /// The request in flight answers a SAML link: its success is a
     /// confirmation (`browser::link_signed_in`).
     link: Option<LinkLogin>,
+    /// A legacy SAML return that equals the poll's own request: its caller
+    /// waits for the poll of pending login `.0` (`browser::poll_done`)
+    /// instead of sending the request a second time.
+    poll_waiter: Option<(u64, Reply<LoginOutcome>)>,
     two_factor: Option<Round>,
     /// Two-factor rounds built so far.
     rounds: u64,
@@ -134,6 +138,7 @@ pub(super) struct LoginState {
 #[must_use]
 pub(super) struct Ended {
     waiter: Option<Reply<LoginOutcome>>,
+    poll_waiter: Option<Reply<LoginOutcome>>,
     options: Vec<Reply<LoginOptions>>,
     browser: Option<BrowserLogin>,
 }
@@ -142,7 +147,7 @@ impl Ended {
     /// Answers the callers `Cancelled` and ends the browser login; call it
     /// after `publish_state`.
     pub(super) fn cancel(self) {
-        if let Some(w) = self.waiter {
+        for w in self.waiter.into_iter().chain(self.poll_waiter) {
             let _ = w.send(Err(FfiError::Cancelled));
         }
         for w in self.options {
@@ -163,6 +168,7 @@ impl LoginState {
         self.two_factor = None;
         Ended {
             waiter: self.waiter.take(),
+            poll_waiter: self.poll_waiter.take().map(|(_, w)| w),
             options: Vec::new(),
             browser: None,
         }
@@ -209,26 +215,29 @@ impl LoginState {
             && self
                 .request
                 .as_ref()
-                .is_some_and(|(r, _)| match (r, request) {
-                    (
-                        LoginRequest::Saml {
-                            credential_token: a,
-                        },
-                        LoginRequest::Saml {
-                            credential_token: b,
-                        },
-                    )
-                    | (
-                        LoginRequest::Cas {
-                            credential_token: a,
-                        },
-                        LoginRequest::Cas {
-                            credential_token: b,
-                        },
-                    ) => a == b,
-                    _ => false,
-                });
+                .is_some_and(|(r, _)| same_credential(r, request));
         same.then(|| self.waiter.take())
+    }
+
+    /// The caller of a legacy SAML return now waits for the poll of pending
+    /// login `pending`; call [`Self::clear`] first.
+    pub(super) fn wait_for_poll(&mut self, pending: u64, reply: Reply<LoginOutcome>) {
+        self.poll_waiter = Some((pending, reply));
+    }
+
+    /// A link's caller waits for the poll of pending login `pending`.
+    pub(super) fn waits_for_poll(&self, pending: u64) -> bool {
+        self.poll_waiter
+            .as_ref()
+            .is_some_and(|(p, _)| *p == pending)
+    }
+
+    /// Takes the caller waiting for the poll of pending login `pending`.
+    pub(super) fn take_poll_waiter(&mut self, pending: u64) -> Option<Reply<LoginOutcome>> {
+        if !self.waits_for_poll(pending) {
+            return None;
+        }
+        self.poll_waiter.take().map(|(_, w)| w)
     }
 
     /// The two-factor round is answered (a SAML link's login succeeded).
@@ -377,7 +386,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         site_name: sanitize_bidi(site_name).into_owned(),
         options: l.meta.as_ref().map(LoginOptions::from),
         options_error: l.options_error.clone(),
-        busy: l.request.is_some(),
+        busy: l.request.is_some() || l.poll_waiter.is_some(),
         two_factor: l.two_factor.as_ref().map(|r| r.prompt.clone()),
         browser: l.browser.as_ref().map(|b| b.completion),
     })
@@ -486,6 +495,29 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
     replaced.cancel();
     if let Some((reply, e)) = failed {
         let _ = reply.send(Err(e));
+    }
+}
+
+/// Both are the SAML or the CAS login with the same credential token.
+pub(super) fn same_credential(a: &LoginRequest, b: &LoginRequest) -> bool {
+    match (a, b) {
+        (
+            LoginRequest::Saml {
+                credential_token: a,
+            },
+            LoginRequest::Saml {
+                credential_token: b,
+            },
+        )
+        | (
+            LoginRequest::Cas {
+                credential_token: a,
+            },
+            LoginRequest::Cas {
+                credential_token: b,
+            },
+        ) => a == b,
+        _ => false,
     }
 }
 

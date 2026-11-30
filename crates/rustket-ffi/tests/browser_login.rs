@@ -9,11 +9,12 @@ mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rustket_ffi::{
     Account, AccountConfirmation, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot,
-    BrowserCompletion, BrowserLoginRequest, FfiError, LinkOutcome, LoginOutcome, RoomListSnapshot,
-    Rustket,
+    BrowserCompletion, BrowserLoginRequest, Connection, FfiError, LinkOutcome, LoginOutcome,
+    RoomListSnapshot, Rustket,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -81,6 +82,11 @@ fn submit(account: &Arc<Account>, code: &str) -> Result<LoginOutcome, FfiError> 
 fn resend(account: &Arc<Account>) -> Result<(), FfiError> {
     let a = account.clone();
     on_foreign(async move { a.resend_email_code().await })
+}
+
+fn suspend(rk: &Arc<Rustket>) -> Result<(), FfiError> {
+    let rk = rk.clone();
+    on_foreign(async move { rk.suspend().await })
 }
 
 fn remove_server(rk: &Arc<Rustket>, sid: String) -> Result<(), FfiError> {
@@ -993,22 +999,24 @@ fn no_link_or_token_in_snapshots_errors_or_logs() {
 }
 
 /// A legacy SAML return that comes while a poll request of the same login
-/// is at the server: the server finishes only one of them (it drops the
-/// credential), the poll's. Its success is the link's outcome: one login,
-/// used; the link's own request fails and changes nothing.
+/// is at the server sends no login of its own: the poll's result answers
+/// it. A second identical request would lose the sign-in when the server
+/// answered it first (it drops the credential after the poll's login, and
+/// refuses at once); here every later login is refused at once. One login,
+/// used, nothing revoked.
 #[test]
 fn saml_return_link_racing_the_poll_signs_in_once() {
     if proxied() {
         return;
     }
     let mock = MockRc::start();
-    let (poll_gate, link_gate) = (Gate::new(), Gate::new());
+    let poll_gate = Gate::new();
     let logins = Arc::new(AtomicUsize::new(0));
-    let (p, l, n) = (poll_gate.clone(), link_gate.clone(), logins.clone());
+    let (p, n) = (poll_gate.clone(), logins.clone());
     mock.route_fn("POST", "/api/v1/login", move |_| {
         match n.fetch_add(1, Ordering::SeqCst) {
             0 => Reply::fixture(200, "login_success.json").held(&p),
-            _ => Reply::fixture(401, "login_unauthorized.json").held(&l),
+            _ => Reply::fixture(401, "login_unauthorized.json"),
         }
     });
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-race");
@@ -1019,8 +1027,9 @@ fn saml_return_link_racing_the_poll_signs_in_once() {
     mock.wait_request(|r| r.is("POST", "/api/v1/login"));
     let (r, link) = (rk.clone(), saml_link(&mock, &token));
     let linked = std::thread::spawn(move || handle(&r, &link));
-    wait_until("the link's login request", || {
-        mock.requests_to("POST", "/api/v1/login").len() == 2
+    // The actor took the link: the login screen shows it in flight.
+    wait_until("the link's wait", || {
+        account.state().login.is_some_and(|l| l.busy)
     });
     poll_gate.open();
     assert_eq!(
@@ -1031,15 +1040,14 @@ fn saml_return_link_racing_the_poll_signs_in_once() {
         })
     );
     assert_eq!(account.state().phase, AccountPhase::SignedIn);
-    link_gate.open();
     rec.wait_state("online", online);
-    for login in mock.requests_to("POST", "/api/v1/login") {
-        assert_eq!(
-            login.json(),
-            json!({"saml": true, "credentialToken": token})
-        );
-    }
-    assert_eq!(logins.load(Ordering::SeqCst), 2);
+    let sent = mock.requests_to("POST", "/api/v1/login");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].json(),
+        json!({"saml": true, "credentialToken": token})
+    );
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
     assert_eq!(logouts(&mock), 0, "the login in use was revoked");
     assert_eq!(ended_notices(&rec), 1);
 }
@@ -1060,9 +1068,13 @@ fn failed_saml_link_keeps_the_poll() {
         matches!(&refused, Err(FfiError::Unauthorized { .. })),
         "{refused:?}"
     );
-    // A poll with the user's own token comes after the link's login.
-    mock.wait_request(|r| {
-        r.is("POST", "/api/v1/login") && body_token(&r.json()).as_deref() == Some(token.as_str())
+    // A poll with the user's own token comes after the link failed, however
+    // long that took.
+    let before = mock.requests_to("POST", "/api/v1/login").len();
+    wait_until("a poll after the link", || {
+        mock.requests_to("POST", "/api/v1/login")[before..]
+            .iter()
+            .any(|r| body_token(&r.json()).as_deref() == Some(token.as_str()))
     });
     assert_eq!(
         shown_browser(&account),
@@ -1214,8 +1226,11 @@ fn sign_in_by_password_ends_the_pending_browser_login() {
 }
 
 /// The actor ends (the `Rustket` is dropped) with a SAML confirmation
-/// pending: the login obtained for it is signed out on the server, and the
-/// app that is closing gets no `BrowserLoginEnded`.
+/// pending: the login obtained for it is signed out on the server. That the
+/// closing app gets no `BrowserLoginEnded` cannot be seen from here (the
+/// notices go with the `Rustket`); the unit test
+/// `actor_panic_ends_the_browser_login_after_the_failed_state` guards the
+/// silent end.
 #[test]
 fn actor_end_revokes_a_pending_saml_confirmation() {
     if proxied() {
@@ -1232,5 +1247,153 @@ fn actor_end_revokes_a_pending_saml_confirmation() {
     drop(rk);
     let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
     assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
-    assert_eq!(ended_notices(&rec), 0);
+}
+
+/// A SAML link whose login names another user than its `userId`: the
+/// account is looked up (`me`) with the login's credentials. The right user
+/// there becomes the confirmation; another one again is refused, and the
+/// login is signed out.
+#[test]
+fn saml_link_login_naming_another_user_is_looked_up() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let mut success: Value =
+        serde_json::from_str(&support::mock_rc::fixture("login_success.json")).unwrap();
+    success["data"]["me"]["_id"] = json!("someone-else");
+    success["data"]["me"]["username"] = json!("mallory");
+    mock.route_fn("POST", "/api/v1/login", move |r| {
+        if body_token(&r.json()).as_deref() == Some("server-made") {
+            return Reply::json(200, success.clone());
+        }
+        Reply::fixture(401, "login_unauthorized.json")
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-other-user");
+    begin(&account, Some("saml")).unwrap();
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    // Not the login's `me`: the lookup's.
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    let me = mock.wait_request(|r| r.is("GET", "/api/v1/me"));
+    assert_eq!(me.header("x-auth-token"), Some(TOKEN));
+    assert_eq!(confirm(&account, c.id, false), Err(FfiError::Cancelled));
+    mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+
+    mock.route(
+        "GET",
+        "/api/v1/me",
+        Reply::json(
+            200,
+            json!({"_id": "someone-else", "username": "mallory", "success": true}),
+        ),
+    );
+    begin(&account, Some("saml")).unwrap();
+    let refused = handle(&rk, &saml_link(&mock, "server-made"));
+    assert!(
+        matches!(&refused, Err(FfiError::Unauthorized { .. })),
+        "{refused:?}"
+    );
+    wait_until("the login signed out", || logouts(&mock) == 2);
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+fn suspended(s: &AccountSnapshot) -> bool {
+    s.phase == AccountPhase::Suspended && s.connection == Connection::Offline
+}
+
+/// A SAML login pending while the app is suspended: its poll stops (no login
+/// request while suspended) and the login stays; the resume starts the poll
+/// again, and its success signs in.
+#[test]
+fn saml_poll_pauses_while_suspended_and_signs_in_after_resume() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, None, false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-suspend");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    // The first poll (after two seconds) is refused.
+    mock.wait_request(|r| r.is("POST", "/api/v1/login"));
+    assert_eq!(suspend(&rk), Ok(()));
+    let polls = mock.requests_to("POST", "/api/v1/login").len();
+    // Longer than the poll's next delay (3 s). A smoke check: correct code
+    // passes whatever the machine's speed; the unit test
+    // `suspension_pauses_the_poll_and_resume_restarts_it` is the guard.
+    let quiet = Instant::now() + Duration::from_millis(3_500);
+    while Instant::now() < quiet {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        mock.requests_to("POST", "/api/v1/login").len(),
+        polls,
+        "polled while suspended"
+    );
+    assert_eq!(
+        shown_browser(&account),
+        Some(BrowserCompletion::DeepLinkOrPolling)
+    );
+    logins_accept(&mock, Some(&token), false);
+    rk.resume();
+    let notices = rec.wait("the poll's notices", |s| {
+        let ended = s
+            .notices
+            .iter()
+            .position(|n| *n == AccountNotice::BrowserLoginEnded)?;
+        Some(s.notices[..=ended].to_vec())
+    });
+    assert_eq!(
+        notices,
+        [
+            AccountNotice::LoginProgress {
+                outcome: LoginOutcome::SignedIn
+            },
+            AccountNotice::BrowserLoginEnded
+        ]
+    );
+    let sent = mock.requests_to("POST", "/api/v1/login");
+    assert!(sent.len() > polls, "{}", sent.len());
+    assert_eq!(
+        sent.last().unwrap().json(),
+        json!({"saml": true, "credentialToken": token})
+    );
+    rec.wait_state("online", online);
+    assert_eq!(logouts(&mock), 0);
+}
+
+/// A legacy SAML return handled while the app is suspended signs in as at
+/// any time; the account shows `Suspended` and connects on resume. A login
+/// begun while suspended does not poll before the resume.
+#[test]
+fn saml_return_while_suspended_signs_in_and_connects_on_resume() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-link-suspended");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    assert_eq!(suspend(&rk), Ok(()));
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    logins_accept(&mock, Some(&token), false);
+    assert_eq!(
+        handle(&rk, &saml_link(&mock, &token)),
+        Ok(LinkOutcome::Login {
+            server_id: account.server_id(),
+            outcome: LoginOutcome::SignedIn
+        })
+    );
+    let state = account.state();
+    assert!(suspended(&state), "{state:?}");
+    assert_eq!(mock.ddp_connections(), 0);
+    rk.resume();
+    rec.wait_state("online", online);
+    assert_eq!(mock.ddp_connections(), 1);
+    assert_eq!(mock.requests_to("POST", "/api/v1/login").len(), 1);
+    assert_eq!(ended_notices(&rec), 1);
 }

@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Cmd, Done, Reply};
-use super::{Account, AccountShared, login};
+use super::{Account, AccountShared, lifecycle, login};
 use crate::dto::account::{
     AccountConfirmation, AccountNotice, BrowserCompletion, BrowserLoginRequest, LoginOutcome,
 };
@@ -72,6 +72,14 @@ pub(crate) enum BrowserCmd {
     /// Feeds a result to the actor (the unit tests).
     #[cfg(test)]
     Inject(Box<BrowserDone>),
+    /// The pending browser login reaches its expiry now, without its timer
+    /// (the unit tests).
+    #[cfg(test)]
+    ExpireNow,
+    /// Whether the pending browser login polls and its poll runs now:
+    /// `None` without a poll (the unit tests).
+    #[cfg(test)]
+    PollRuns(tokio::sync::oneshot::Sender<Option<bool>>),
 }
 
 /// Results of spawned browser-login work. No `Debug`: they hold logins.
@@ -124,13 +132,27 @@ struct Confirmation {
     obtained: bool,
 }
 
+/// The poll of a browser login (SAML, CAS). No `Debug`: the request holds
+/// the login's credential token.
+struct Poll {
+    request: LoginRequest,
+    /// The running poll: a value sent wakes it (its next request goes out at
+    /// once), dropping it stops it between its requests, never during one
+    /// ([`poll`]). `None` while the app is suspended: the poll starts again
+    /// on resume.
+    run: Option<watch::Sender<()>>,
+}
+
 /// The pending browser login of an account. Dropping it ends it.
 pub(super) struct BrowserLogin {
     pub(super) id: u64,
     pub(super) completion: BrowserCompletion,
-    /// Stops the poll (SAML, CAS) when dropped: between its requests, never
-    /// during one ([`poll`]).
-    poll: Option<watch::Sender<()>>,
+    /// `None` when the login does not poll, or no longer: the poll ended,
+    /// or a SAML link's login took over.
+    poll: Option<Poll>,
+    /// When the pending login expires ([`PENDING_TTL`] after its start, as
+    /// its shared entry); its timer is `expiry`.
+    expires_at: Instant,
     expiry: Option<AbortHandle>,
     confirmation: Option<Confirmation>,
     app: Weak<AppShared>,
@@ -153,8 +175,37 @@ impl BrowserLogin {
         }
     }
 
+    /// Stops the poll for good.
     fn stop_poll(&mut self) {
         self.poll = None;
+    }
+
+    /// Stops the poll until [`resume`] starts it again.
+    fn pause_poll(&mut self) {
+        if let Some(p) = self.poll.as_mut() {
+            p.run = None;
+        }
+    }
+
+    /// The poll was paused by a suspension.
+    fn poll_paused(&self) -> bool {
+        self.poll.as_ref().is_some_and(|p| p.run.is_none())
+    }
+
+    /// The poll sends `request`: the same SAML or CAS credential token.
+    fn polls(&self, request: &LoginRequest) -> bool {
+        self.poll
+            .as_ref()
+            .is_some_and(|p| login::same_credential(&p.request, request))
+    }
+
+    /// Wakes the running poll; `false` when none runs (paused, or its task
+    /// has ended).
+    fn wake_poll(&self) -> bool {
+        self.poll
+            .as_ref()
+            .and_then(|p| p.run.as_ref())
+            .is_some_and(|run| run.send(()).is_ok())
     }
 
     /// The actor ends: the browser login ends without `BrowserLoginEnded`
@@ -204,7 +255,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: BrowserCmd) {
                 return;
             }
             match action {
-                LinkAction::Login(request) => link_login(actor, request, reply),
+                LinkAction::Login(request) => link_login(actor, pending, request, reply),
                 LinkAction::Saml(token) => saml_link(actor, pending, token, reply),
                 LinkAction::Token(credentials) => token_link(actor, pending, credentials, reply),
                 LinkAction::Duplicate => {
@@ -215,6 +266,22 @@ pub(super) fn handle(actor: &mut Actor, cmd: BrowserCmd) {
         }
         #[cfg(test)]
         BrowserCmd::Inject(d) => done(actor, *d),
+        #[cfg(test)]
+        BrowserCmd::ExpireNow => {
+            if let Some(b) = actor.login.browser.as_mut() {
+                b.expires_at = Instant::now();
+            }
+        }
+        #[cfg(test)]
+        BrowserCmd::PollRuns(reply) => {
+            let runs = actor
+                .login
+                .browser
+                .as_ref()
+                .and_then(|b| b.poll.as_ref())
+                .map(|p| p.run.is_some());
+            let _ = reply.send(runs);
+        }
     }
 }
 
@@ -262,8 +329,9 @@ fn current(actor: &Actor) -> Option<u64> {
 }
 
 /// Ends pending login `pending` if it is the account's: a login request or
-/// two-factor round of its SAML link ends with it (its caller gets
-/// `Cancelled`). Publishes; `BrowserLoginEnded` follows.
+/// two-factor round of its SAML link ends with it, and so does the wait of a
+/// link for its poll (their callers get `Cancelled`). Publishes;
+/// `BrowserLoginEnded` follows.
 fn end(actor: &mut Actor, pending: u64) -> bool {
     if current(actor) != Some(pending) {
         return false;
@@ -272,9 +340,7 @@ fn end(actor: &mut Actor, pending: u64) -> bool {
         return false;
     };
     browser.unlink();
-    let ended = actor
-        .login
-        .serves_link(pending)
+    let ended = (actor.login.serves_link(pending) || actor.login.waits_for_poll(pending))
         .then(|| actor.login.clear());
     actor.publish_state();
     if let Some(ended) = ended {
@@ -341,18 +407,22 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
     // A browser login ends the login in progress, as a new password login
     // does.
     let replaced = actor.login.clear();
-    let id = app.links.insert(PendingLogin::new(
-        actor.sid.clone(),
-        actor.url.clone(),
-        kind,
-    ));
+    let pending = PendingLogin::new(actor.sid.clone(), actor.url.clone(), kind);
+    let expires_at = pending.started + PENDING_TTL;
+    let id = app.links.insert(pending);
     drop(app);
-    let poll = poll.map(|(client, request)| spawn_poll(actor, id, client, request));
+    // While the app is suspended the poll waits for `resume`.
+    let suspended = lifecycle::is_suspended(actor);
+    let poll = poll.map(|(client, request)| Poll {
+        run: (!suspended).then(|| spawn_poll(actor, id, client, request.clone())),
+        request,
+    });
     let expiry = spawn_expiry(actor, id);
     actor.login.browser = Some(BrowserLogin {
         id,
         completion,
         poll,
+        expires_at,
         expiry: Some(expiry),
         confirmation: None,
         app: actor.app.clone(),
@@ -369,9 +439,10 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
 }
 
 /// Polls `request` (SAML, CAS) until the login finishes or `POLL_LIMIT`
-/// passes; the result comes back as [`BrowserDone::Poll`]. Dropping the
-/// returned sender stops it between two requests: a request in flight
-/// always reports, so a login it obtained is used or revoked.
+/// passes; the result comes back as [`BrowserDone::Poll`]. A value sent on
+/// the returned sender wakes it; dropping the sender stops it between two
+/// requests: a request in flight always reports, so a login it obtained is
+/// used or revoked.
 fn spawn_poll(
     actor: &Actor,
     pending: u64,
@@ -406,8 +477,9 @@ fn spawn_poll(
 /// (2 s, growing by half up to 10 s) and its limit (`POLL_LIMIT`). That
 /// function can only be stopped by dropping it, which may cut a request the
 /// server already took: the login it makes would be neither used nor
-/// revoked. This one waits for `stop` only while it sleeps, and returns
-/// `None` once the sender is dropped.
+/// revoked. This one waits for `stop` only while it sleeps: a value sent
+/// ends the sleep (the next request goes out at once), and it returns `None`
+/// once the sender is dropped.
 async fn poll(
     client: &RestClient,
     request: &LoginRequest,
@@ -418,8 +490,16 @@ async fn poll(
     loop {
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
-            // Nothing is ever sent: this ends only when the sender goes.
-            _ = stop.changed() => return None,
+            woken = stop.changed() => {
+                if woken.is_err() {
+                    return None;
+                }
+            }
+        }
+        // A wake not yet seen still reads as a change after the sender went:
+        // a stopped poll sends nothing more.
+        if stop.has_changed().is_err() {
+            return None;
         }
         let result = client.login(request, None).await;
         // Stopped while the request was on its way: only a login it made is
@@ -432,7 +512,10 @@ async fn poll(
             Err(e) if e.is_certificate_error() => return Some(Err(e)),
             Err(e) => tracing::debug!(error = %log_safe(&e), "login poll: not finished yet"),
         }
-        if started.elapsed() >= POLL_LIMIT {
+        // A wake that came during the request gets its own request first: a
+        // link waiting for this poll must not be answered with the limit.
+        let woken = matches!(stop.has_changed(), Ok(true));
+        if started.elapsed() >= POLL_LIMIT && !woken {
             return Some(Err(RcError::Timeout("browser login")));
         }
         delay = delay.mul_f32(1.5).min(Duration::from_secs(10));
@@ -451,7 +534,8 @@ fn spawn_expiry(actor: &Actor, pending: u64) -> AbortHandle {
 /// The poll of pending login `pending` ended. Its result goes the way of a
 /// login result: a success signs in, a challenge starts a two-factor round
 /// that repeats the poll's request, a failure (the time limit included)
-/// ends the browser login. Nobody waits for it, so the outcome is a notice;
+/// ends the browser login. The outcome answers a legacy SAML return waiting
+/// for the poll ([`link_login`]); without one it is a notice.
 /// `BrowserLoginEnded` follows.
 fn poll_done(
     actor: &mut Actor,
@@ -480,11 +564,18 @@ fn poll_done(
         return;
     }
     // A SAML link's login (or its two-factor round) finishes this browser
-    // login now; only a success of the poll comes first.
-    if result.is_err() && actor.login.serves_link(pending) {
+    // login now; only the user's own login comes first: the poll's success
+    // or its two-factor challenge (which ends the link's login).
+    if actor.login.serves_link(pending)
+        && matches!(&result, Err(e) if !matches!(e, RcError::TwoFactorRequired(_)))
+    {
         tracing::debug!(server = %actor.sid, "the poll ended while a SAML link's login runs");
+        if let Some(b) = actor.login.browser.as_mut() {
+            b.stop_poll();
+        }
         return;
     }
+    let waiter = actor.login.take_poll_waiter(pending);
     let Some(mut browser) = actor.login.browser.take() else {
         return;
     };
@@ -508,13 +599,81 @@ fn poll_done(
     if let Some(ended) = ended {
         ended.cancel();
     }
-    login::settle(&actor.shared, None, outcome);
+    login::settle(&actor.shared, waiter, outcome);
     drop(browser);
 }
 
-/// A legacy OAuth or SAML return with this login's own token: the pending
-/// login ends and the login request runs (its two-factor round repeats it).
-fn link_login(actor: &mut Actor, request: LoginRequest, reply: Reply<LoginOutcome>) {
+/// The app is suspended: the poll of the pending browser login stops
+/// between its requests (a login its request in flight makes is used or
+/// revoked as always). The pending login stays, with its claim and expiry.
+pub(super) fn suspend(actor: &mut Actor) {
+    if let Some(b) = actor.login.browser.as_mut() {
+        b.pause_poll();
+    }
+}
+
+/// The app is back: the poll a suspension stopped starts again, with a time
+/// limit of its own; the pending login's expiry still ends it. A pending
+/// login that expired meanwhile ends instead. A legacy SAML return waiting
+/// for the poll gets its request at once.
+pub(super) fn resume(actor: &mut Actor) {
+    let Some(b) = actor.login.browser.as_ref().filter(|b| b.poll_paused()) else {
+        return;
+    };
+    let id = b.id;
+    if Instant::now() >= b.expires_at {
+        if end(actor, id) {
+            tracing::debug!(server = %actor.sid, "the browser login expired while suspended");
+        }
+        return;
+    }
+    let client = match login::login_client(actor) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::debug!(server = %actor.sid, error = %log_safe(&e), "the browser login poll cannot start again");
+            let waiter = actor.login.take_poll_waiter(id);
+            let Some(mut browser) = actor.login.browser.take() else {
+                return;
+            };
+            browser.unlink();
+            actor.publish_state();
+            login::settle(&actor.shared, waiter, Err(FfiError::from(&e)));
+            drop(browser);
+            return;
+        }
+    };
+    let Some(request) = b.poll.as_ref().map(|p| p.request.clone()) else {
+        return;
+    };
+    let run = spawn_poll(actor, id, client, request);
+    let waits = actor.login.waits_for_poll(id);
+    if let Some(p) = actor.login.browser.as_mut().and_then(|b| b.poll.as_mut()) {
+        if waits {
+            let _ = run.send(());
+        }
+        p.run = Some(run);
+    }
+}
+
+/// A legacy OAuth or SAML return with this login's own token. When it is
+/// the request the running poll sends (a legacy SAML return), no second
+/// login goes out: the poll is woken and its result answers the link, so
+/// the order in which the server answers two identical requests cannot lose
+/// the sign-in. Otherwise the pending login ends and the login request runs
+/// (its two-factor round repeats it).
+fn link_login(actor: &mut Actor, pending: u64, request: LoginRequest, reply: Reply<LoginOutcome>) {
+    if actor
+        .login
+        .browser
+        .as_ref()
+        .is_some_and(|b| b.polls(&request) && b.wake_poll())
+    {
+        let replaced = actor.login.clear();
+        actor.login.wait_for_poll(pending, reply);
+        actor.publish_state();
+        replaced.cancel();
+        return;
+    }
     let Some(mut browser) = actor.login.browser.take() else {
         let _ = reply.send(Err(FfiError::NoLoginInProgress));
         return;
@@ -855,6 +1014,13 @@ impl Account {
     /// took over first. A polled login that finishes reports its outcome as
     /// a notice (`LoginProgress`, `LoginFailed`).
     ///
+    /// While the app is suspended (`Rustket.suspend`) the poll pauses; the
+    /// pending login stays and its links are handled as at any time.
+    /// `Rustket.resume` starts the poll again, with 5 more minutes of
+    /// polling, unless the pending login expired meanwhile (it then ends,
+    /// with `BrowserLoginEnded`). A login started while suspended polls
+    /// from the resume on.
+    ///
     /// SAML on current servers (Rocket.Chat 8.9.1 and later): the server
     /// stores the login under a token it makes itself, so the poll cannot
     /// succeed; the `rocketchat://` link the browser returns with completes
@@ -923,7 +1089,7 @@ mod tests {
     use super::*;
     use crate::account::AccountObserver;
     use crate::account::restore::StartMode;
-    use crate::dto::account::{AccountPhase, AccountSnapshot};
+    use crate::dto::account::{AccountPhase, AccountSnapshot, LinkOutcome};
     use crate::dto::room_list::RoomListSnapshot;
     use crate::error::ErrorKind;
     use crate::{HostDirs, Rustket};
@@ -1122,6 +1288,75 @@ mod tests {
             });
             answer(rx)
         }
+    }
+
+    /// A `handle_url` call running on a thread of its own.
+    struct Linked {
+        rx: Receiver<Result<LinkOutcome, FfiError>>,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    impl Linked {
+        /// What the link's caller got; fails instead of hanging.
+        fn outcome(self) -> Result<LinkOutcome, FfiError> {
+            let out = self.rx.recv_timeout(WAIT).expect("the link hangs");
+            self.thread.join().unwrap();
+            out
+        }
+    }
+
+    impl Setup {
+        /// `Rustket.handle_url(url)`, without waiting for it.
+        fn link(&self, url: String) -> Linked {
+            let (tx, rx) = channel();
+            let rk = self._rk.clone();
+            let thread = std::thread::spawn(move || {
+                let _ = tx.send(runtime::runtime().unwrap().block_on(rk.handle_url(url)));
+            });
+            Linked { rx, thread }
+        }
+
+        /// A SAML link of the account's server with `token`.
+        fn saml_link(&self, token: &str) -> String {
+            format!(
+                "rocketchat://auth?host={}&type=saml&credentialToken={token}",
+                self.url
+            )
+        }
+
+        /// Whether the pending browser login's poll runs (`None`: no poll);
+        /// the actor took every command sent before.
+        fn poll_runs(&self) -> Option<bool> {
+            let (reply, rx) = oneshot::channel();
+            self.account
+                .send(Cmd::Browser(BrowserCmd::PollRuns(reply)))
+                .unwrap();
+            runtime::runtime()
+                .unwrap()
+                .block_on(async { tokio::time::timeout(WAIT, rx).await })
+                .expect("no answer")
+                .unwrap()
+        }
+
+        fn suspend(&self) {
+            let rk = self._rk.clone();
+            on_runtime(async move { rk.suspend().await }).unwrap();
+        }
+
+        /// Waits until the login screen shows a request in flight.
+        fn wait_busy(&self) {
+            let deadline = std::time::Instant::now() + WAIT;
+            while !self.account.state().login.is_some_and(|l| l.busy) {
+                assert!(std::time::Instant::now() < deadline, "never busy");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// The credential token of a SAML login URL.
+    fn saml_token(req: &BrowserLoginRequest) -> String {
+        let url = url::Url::parse(&req.url).unwrap();
+        url.path_segments().unwrap().next_back().unwrap().to_owned()
     }
 
     fn timed_out() -> FfiError {
@@ -1543,6 +1778,244 @@ mod tests {
                 Event::Notice(_) => {}
             }
         }
+        assert!(s.app.links.ids_of(&s.sid()).is_empty());
+    }
+
+    /// A suspension stops the poll of the pending browser login and keeps
+    /// the login; the resume starts the poll again. A login begun while
+    /// suspended polls from the resume on.
+    #[test]
+    fn suspension_pauses_the_poll_and_resume_restarts_it() {
+        let s = setup();
+        s.begin(Some("saml"));
+        assert_eq!(s.poll_runs(), Some(true));
+        s.suspend();
+        assert_eq!(s.poll_runs(), Some(false));
+        assert_eq!(
+            s.browser_shown(),
+            Some(BrowserCompletion::DeepLinkOrPolling)
+        );
+        assert_eq!(s.app.links.ids_of(&s.sid()).len(), 1);
+        s._rk.resume();
+        assert_eq!(s.poll_runs(), Some(true));
+
+        s.suspend();
+        s.begin(Some("cas"));
+        assert_eq!(s.poll_runs(), Some(false));
+        s._rk.resume();
+        assert_eq!(s.poll_runs(), Some(true));
+        // A login that does not poll has nothing to start again.
+        s.begin(None);
+        assert_eq!(s.poll_runs(), None);
+        assert!(s.notices.try_recv().is_err());
+    }
+
+    /// A pending login that expired while the app was suspended is not
+    /// polled after the resume: it ends.
+    #[test]
+    fn pending_login_expired_while_suspended_is_not_polled() {
+        let s = setup();
+        s.begin(Some("saml"));
+        s.suspend();
+        s.account.send(Cmd::Browser(BrowserCmd::ExpireNow)).unwrap();
+        s._rk.resume();
+        assert_eq!(
+            s.notices_until(&AccountNotice::BrowserLoginEnded),
+            [AccountNotice::BrowserLoginEnded]
+        );
+        assert_eq!(s.poll_runs(), None);
+        assert_eq!(s.browser_shown(), None);
+        assert!(s.app.links.ids_of(&s.sid()).is_empty());
+    }
+
+    /// While a SAML link's login runs (it hangs here), a failure of the
+    /// poll, its time limit here, is ignored: the link's login is the way
+    /// this browser login finishes now.
+    #[test]
+    fn poll_failure_while_a_saml_link_logs_in_is_ignored() {
+        let s = setup();
+        s.begin(Some("saml"));
+        let pending = s.pending();
+        let linked = s.link(s.saml_link("server-made"));
+        s.wait_busy();
+        s.inject(BrowserDone::Poll {
+            pending,
+            client: s.client(None),
+            request: LoginRequest::Saml {
+                credential_token: "t".into(),
+            },
+            result: Box::new(Err(RcError::Timeout("browser login"))),
+        });
+        // Over: the poll; still there: the browser login and the link's
+        // login.
+        assert_eq!(s.poll_runs(), None);
+        assert_eq!(
+            s.browser_shown(),
+            Some(BrowserCompletion::DeepLinkOrPolling)
+        );
+        assert!(s.account.state().login.is_some_and(|l| l.busy));
+        s.account.cancel_login();
+        assert_eq!(linked.outcome(), Err(FfiError::Cancelled));
+        // No `LoginFailed` before the cancel's end.
+        assert_eq!(
+            s.notices_until(&AccountNotice::BrowserLoginEnded),
+            [AccountNotice::BrowserLoginEnded]
+        );
+    }
+
+    /// The poll's two-factor challenge while a SAML link's login runs is
+    /// the user's own login: the link's login ends (`Cancelled`) and the
+    /// round repeats the poll's request.
+    #[test]
+    fn poll_challenge_while_a_saml_link_logs_in_starts_the_round() {
+        let s = setup();
+        s.begin(Some("saml"));
+        let pending = s.pending();
+        let linked = s.link(s.saml_link("server-made"));
+        s.wait_busy();
+        let challenge = rocketchat::TwoFactorChallenge {
+            method: rocketchat::TwoFactorMethod::Email,
+            available_methods: vec![rocketchat::TwoFactorMethod::Email],
+            email_or_username: None,
+            code_generated: Some(true),
+            code_expires: None,
+        };
+        s.inject(BrowserDone::Poll {
+            pending,
+            client: s.client(None),
+            request: LoginRequest::Saml {
+                credential_token: "t".into(),
+            },
+            result: Box::new(Err(RcError::TwoFactorRequired(challenge))),
+        });
+        assert_eq!(linked.outcome(), Err(FfiError::Cancelled));
+        let notices = s.notices_until(&AccountNotice::BrowserLoginEnded);
+        assert!(
+            matches!(
+                &notices[..],
+                [
+                    AccountNotice::LoginProgress {
+                        outcome: LoginOutcome::TwoFactorRequired { .. }
+                    },
+                    AccountNotice::BrowserLoginEnded
+                ]
+            ),
+            "{notices:?}"
+        );
+        let screen = s.account.state().login.unwrap();
+        assert!(screen.two_factor.is_some());
+        assert_eq!(screen.browser, None);
+        assert!(!screen.busy);
+    }
+
+    /// A legacy SAML return with the poll's own request waits for the poll
+    /// (no login of its own, the screen busy); the pending login's expiry
+    /// ends that wait with `Cancelled`.
+    #[test]
+    fn expiry_ends_a_saml_returns_wait_for_the_poll() {
+        let s = setup();
+        let token = saml_token(&s.begin(Some("saml")));
+        let pending = s.pending();
+        let linked = s.link(s.saml_link(&token));
+        s.wait_busy();
+        assert_eq!(
+            s.browser_shown(),
+            Some(BrowserCompletion::DeepLinkOrPolling)
+        );
+        assert_eq!(s.poll_runs(), Some(true));
+        s.inject(BrowserDone::Expired { pending });
+        assert_eq!(linked.outcome(), Err(FfiError::Cancelled));
+        assert_eq!(
+            s.notices_until(&AccountNotice::BrowserLoginEnded),
+            [AccountNotice::BrowserLoginEnded]
+        );
+        let screen = s.account.state().login.unwrap();
+        assert_eq!(screen.browser, None);
+        assert!(!screen.busy);
+    }
+
+    /// A legacy SAML return while the app is suspended (the poll paused,
+    /// its last request maybe still at the server) sends the login itself;
+    /// the paused poll's success that comes first answers it: one sign-in,
+    /// shown `Suspended`.
+    #[test]
+    fn saml_return_while_suspended_takes_the_paused_polls_success() {
+        let s = setup();
+        let token = saml_token(&s.begin(Some("saml")));
+        let pending = s.pending();
+        s.suspend();
+        let linked = s.link(s.saml_link(&token));
+        // The link's own login is on its way (the server never answers).
+        s.wait_busy();
+        assert_eq!(s.browser_shown(), None);
+        let credentials = Credentials::new("u1", "token-1");
+        s.inject(BrowserDone::Poll {
+            pending,
+            client: s.client(Some(&credentials)),
+            request: LoginRequest::Saml {
+                credential_token: token,
+            },
+            result: Box::new(Ok(LoginResult {
+                user_id: "u1".into(),
+                auth_token: "token-1".into(),
+                me: None,
+            })),
+        });
+        assert_eq!(
+            linked.outcome(),
+            Ok(LinkOutcome::Login {
+                server_id: s.sid().as_str().to_owned(),
+                outcome: LoginOutcome::SignedIn
+            })
+        );
+        assert_eq!(s.account.state().phase, AccountPhase::Suspended);
+    }
+
+    /// The host restarts the account while its panicked actor unwinds,
+    /// before the supervisor ran: the old actor's `BrowserLoginEnded` is
+    /// still raised, once, after the new actor's first state.
+    #[test]
+    fn restart_before_the_supervisor_still_ends_the_browser_login() {
+        let s = setup();
+        s.begin(None);
+        let (tx, rx) = channel();
+        s.account
+            .set_observer(Some(Arc::new(Timeline(Mutex::new(tx)))));
+        let (entered_tx, entered) = channel();
+        let (release, release_rx) = channel();
+        let (done_tx, done) = channel();
+        *s.account.shared.supervisor_gate.lock().unwrap() = Some(crate::account::SupervisorGate {
+            entered: entered_tx,
+            release: release_rx,
+            done: done_tx,
+        });
+        s.account.send(Cmd::Panic).unwrap();
+        entered.recv_timeout(WAIT).unwrap();
+        s.account.reconnect();
+        release.send(()).unwrap();
+        done.recv_timeout(WAIT).unwrap();
+        // A second browser login and its end mark where the supervisor's
+        // notices, if any, would be.
+        s.begin(None);
+        s.account.cancel_login();
+        // States without a browser login after one showing it, browser
+        // logins shown, and `BrowserLoginEnded` notices, in order.
+        let mut seen = Vec::new();
+        let mut shown = None;
+        while seen.iter().filter(|e| **e == "ended").count() < 2 {
+            match rx.recv_timeout(WAIT).expect("no BrowserLoginEnded") {
+                Event::State(state) => {
+                    let now = state.login.and_then(|l| l.browser).is_some();
+                    if shown != Some(now) {
+                        seen.push(if now { "shown" } else { "gone" });
+                        shown = Some(now);
+                    }
+                }
+                Event::Notice(AccountNotice::BrowserLoginEnded) => seen.push("ended"),
+                Event::Notice(_) => {}
+            }
+        }
+        assert_eq!(seen, ["shown", "gone", "ended", "shown", "gone", "ended"]);
         assert!(s.app.links.ids_of(&s.sid()).is_empty());
     }
 }

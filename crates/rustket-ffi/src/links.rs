@@ -424,7 +424,11 @@ impl Rustket {
     /// started (`Account.begin_browser_login`) and that the link matches:
     /// - `Login`: a legacy OAuth or SAML return signed the account in
     ///   (`SignedIn`), or asks for a two-factor code (`TwoFactorRequired`:
-    ///   answer it with `Account.submit_two_factor_code`).
+    ///   answer it with `Account.submit_two_factor_code`). A legacy SAML
+    ///   return whose login is being polled sends no login of its own: the
+    ///   poll's next request goes out at once and its outcome is the
+    ///   answer (`LoginScreen.busy` meanwhile; a failure of the poll, its
+    ///   time limit included, is the error).
     /// - `ConfirmAccount`: the link names an account that may not be the
     ///   user's (any web page can open such a link). Ask "sign in as …?"
     ///   and pass the answer to `Account.confirm_account`. A two-factor

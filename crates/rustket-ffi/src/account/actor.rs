@@ -367,7 +367,8 @@ impl Actor {
 /// while unwinding): results still queued are drained and a successful login
 /// among them is revoked ([`login::revoke_queued`]). A pending browser login
 /// ends with the actor's fields, silently: after a panic the supervisor
-/// raises `BrowserLoginEnded` once `Failed` is published; on `Shutdown` the
+/// raises `BrowserLoginEnded` once `Failed` is published (or a restart that
+/// came first raises it after the new actor's first state); on `Shutdown` the
 /// app is closing and nothing is raised. A login obtained for it is revoked
 /// all the same.
 impl Drop for Actor {
