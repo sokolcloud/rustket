@@ -1,0 +1,1236 @@
+//! Browser logins (OAuth, SAML, CAS, "sign in with browser"), the
+//! `rocketchat://` links they return with (`Rustket.handle_url`) and the
+//! confirmation of a link's account, against the mock server of
+//! `support/mock_rc.rs` (its login services come from `settings_oauth.json`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rustket_ffi::{
+    Account, AccountConfirmation, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot,
+    BrowserCompletion, BrowserLoginRequest, FfiError, LinkOutcome, LoginOutcome, RoomListSnapshot,
+    Rustket,
+};
+use serde_json::{Value, json};
+use support::account::*;
+use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID};
+use support::{dirs, proxied};
+
+/// States and notices of an account in the order the observer got them.
+#[derive(Debug)]
+enum Event {
+    State(Box<AccountSnapshot>),
+    Notice(AccountNotice),
+}
+
+#[derive(Default)]
+struct Timeline(Mutex<Vec<Event>>);
+
+impl AccountObserver for Timeline {
+    fn on_state(&self, state: AccountSnapshot) -> Result<(), FfiError> {
+        self.0.lock().unwrap().push(Event::State(Box::new(state)));
+        Ok(())
+    }
+    fn on_room_list(&self, _: RoomListSnapshot) -> Result<(), FfiError> {
+        Ok(())
+    }
+    fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError> {
+        self.0.lock().unwrap().push(Event::Notice(notice));
+        Ok(())
+    }
+}
+
+/// Polls `fut` from a foreign thread; fails instead of hanging.
+fn on_foreign<F>(fut: F) -> F::Output
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    join_within(std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(fut)
+    }))
+}
+
+fn begin(account: &Arc<Account>, service: Option<&str>) -> Result<BrowserLoginRequest, FfiError> {
+    let (a, service) = (account.clone(), service.map(str::to_owned));
+    on_foreign(async move { a.begin_browser_login(service).await })
+}
+
+fn handle(rk: &Arc<Rustket>, url: &str) -> Result<LinkOutcome, FfiError> {
+    let (rk, url) = (rk.clone(), url.to_owned());
+    on_foreign(async move { rk.handle_url(url).await })
+}
+
+fn confirm(account: &Arc<Account>, id: u64, accept: bool) -> Result<LoginOutcome, FfiError> {
+    let a = account.clone();
+    on_foreign(async move { a.confirm_account(id, accept).await })
+}
+
+fn submit(account: &Arc<Account>, code: &str) -> Result<LoginOutcome, FfiError> {
+    let (a, code) = (account.clone(), code.to_owned());
+    on_foreign(async move { a.submit_two_factor_code(code).await })
+}
+
+fn resend(account: &Arc<Account>) -> Result<(), FfiError> {
+    let a = account.clone();
+    on_foreign(async move { a.resend_email_code().await })
+}
+
+fn remove_server(rk: &Arc<Rustket>, sid: String) -> Result<(), FfiError> {
+    let rk = rk.clone();
+    on_foreign(async move { rk.remove_server(sid).await })
+}
+
+fn token_link(mock: &MockRc, uid: &str, token: &str) -> String {
+    format!(
+        "rocketchat://auth?host={}&userId={uid}&token={token}",
+        mock.url()
+    )
+}
+
+fn saml_link(mock: &MockRc, token: &str) -> String {
+    format!(
+        "rocketchat://auth?host={}&type=saml&credentialToken={token}",
+        mock.url()
+    )
+}
+
+fn oauth_link(mock: &MockRc, token: &str, secret: &str) -> String {
+    format!(
+        "rocketchat://auth?host={}&type=oauth&credentialToken={token}&credentialSecret={secret}",
+        mock.url()
+    )
+}
+
+/// The credential token of a SAML login URL (`/_saml/authorize/<p>/<token>`).
+fn saml_token(req: &BrowserLoginRequest) -> String {
+    let url = url::Url::parse(&req.url).unwrap();
+    url.path_segments().unwrap().next_back().unwrap().to_owned()
+}
+
+/// The credential token in the `state` of a legacy OAuth URL.
+fn oauth_token(req: &BrowserLoginRequest) -> String {
+    let url = url::Url::parse(&req.url).unwrap();
+    let state = url
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    rocketchat::auth::decode_oauth_state(&state).unwrap()["credentialToken"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The SAML or CAS credential token a login request body carries (with or
+/// without a code).
+fn body_token(body: &Value) -> Option<String> {
+    let login = body.get("totp").map_or(body, |t| &t["login"]);
+    login
+        .get("credentialToken")
+        .or_else(|| login["cas"].get("credentialToken"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Logins succeed only with credential token `accepted` (`None`: never);
+/// every other login, the polls of SAML and CAS logins included, is
+/// refused. With `two_factor`, the accepted token first gets an e-mail
+/// challenge, then succeeds with a code.
+fn logins_accept(mock: &MockRc, accepted: Option<&str>, two_factor: bool) {
+    let accepted = accepted.map(str::to_owned);
+    mock.route_fn("POST", "/api/v1/login", move |r| {
+        let body = r.json();
+        if accepted.is_some() && body_token(&body) == accepted {
+            if two_factor && body.get("totp").is_none() {
+                return email_challenge();
+            }
+            return Reply::fixture(200, "login_success.json");
+        }
+        Reply::fixture(401, "login_unauthorized.json")
+    });
+}
+
+fn email_challenge() -> Reply {
+    Reply::json(
+        401,
+        json!({"success": false, "error": "totp-required", "status": "error",
+               "details": {"method": "email", "codeGenerated": true,
+                           "availableMethods": ["email"]},
+               "message": "TOTP Required"}),
+    )
+}
+
+fn confirmation(outcome: Result<LinkOutcome, FfiError>) -> AccountConfirmation {
+    match outcome {
+        Ok(LinkOutcome::ConfirmAccount { confirmation }) => confirmation,
+        other => panic!("no confirmation: {other:?}"),
+    }
+}
+
+fn ended_notices(rec: &Recorder) -> usize {
+    rec.seen
+        .lock()
+        .unwrap()
+        .notices
+        .iter()
+        .filter(|n| **n == AccountNotice::BrowserLoginEnded)
+        .count()
+}
+
+fn shown_browser(account: &Account) -> Option<BrowserCompletion> {
+    account.state().login.and_then(|l| l.browser)
+}
+
+fn logouts(mock: &MockRc) -> usize {
+    mock.requests_to("POST", "/api/v1/logout").len()
+}
+
+#[test]
+fn modern_oauth_token_link_needs_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
+    let store = Arc::new(HostStore::default());
+    let (rk, account, _dirs) = account_with_store(&mock, "bl-modern", &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let req = begin(&account, Some("keycloak")).unwrap();
+    assert_eq!(req.callback_scheme, "rocketchat");
+    assert_eq!(req.completion, BrowserCompletion::DeepLink);
+    assert_eq!(
+        req.url,
+        format!("{}/oauth/keycloak?loginClient=desktop", mock.url())
+    );
+
+    let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    assert_eq!(c.server_id, account.server_id());
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    assert_eq!(c.name.as_deref(), Some("Alice"));
+    let avatar = c.avatar_url.clone().unwrap();
+    assert!(
+        avatar.starts_with(&mock.url()) && !avatar.contains(TOKEN),
+        "{avatar}"
+    );
+    // Looked up with the link's credentials, not signed in.
+    let me = mock.wait_request(|r| r.is("GET", "/api/v1/me"));
+    assert_eq!(me.header("x-auth-token"), Some(TOKEN));
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+    assert!(mock.requests_to("POST", "/api/v1/login").is_empty());
+
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedIn);
+    assert_eq!(state.login, None);
+    rec.wait_state("online", online);
+    wait_until("the stored token", || {
+        store.entries().get(&token_entry(&account.server_id())) == Some(&TOKEN.as_bytes().to_vec())
+    });
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    // Answered once.
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert_eq!(logouts(&mock), 0, "the accepted token was revoked");
+}
+
+#[test]
+fn confirmation_declined_keeps_the_account_signed_out() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let store = Arc::new(HostStore::default());
+    let (rk, account, _dirs) = account_with_store(&mock, "bl-decline", &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let req = begin(&account, None).unwrap();
+    assert_eq!(req.url, format!("{}/home?loginClient=desktop", mock.url()));
+    assert_eq!(req.completion, BrowserCompletion::DeepLink);
+    let link = token_link(&mock, UID, TOKEN);
+    let c = confirmation(handle(&rk, &link));
+
+    assert_eq!(confirm(&account, c.id, false), Err(FfiError::Cancelled));
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert_eq!(state.login.unwrap().browser, None);
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    // The browser login is over: the link does nothing now.
+    assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored));
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert!(!account.info().signed_in);
+    assert!(
+        !store
+            .entries()
+            .contains_key(&token_entry(&account.server_id()))
+    );
+    assert_eq!(mock.ddp_connections(), 0, "a session started");
+    // A Token link's token is not ours to revoke.
+    assert_eq!(logouts(&mock), 0);
+}
+
+#[test]
+fn token_link_without_pending_login_is_ignored() {
+    if proxied() {
+        return;
+    }
+    // Before `start`: not initialised.
+    let early = Rustket::with_memory_secrets(dirs("bl-early")).unwrap();
+    let mock = MockRc::start();
+    assert!(matches!(
+        handle(&early, &token_link(&mock, UID, TOKEN)),
+        Err(FfiError::NotInitialized { .. })
+    ));
+
+    let (rk, account, _dirs) = account_on(&mock, "bl-unsolicited");
+    for link in [
+        token_link(&mock, UID, TOKEN),
+        oauth_link(&mock, "T", "S"),
+        saml_link(&mock, "T"),
+        format!("rocketchat://auth?host={}&error=denied", mock.url()),
+        "https://example.com/".to_owned(),
+        format!(
+            "https://go.rocket.chat/auth?host={}&userId={UID}&token={TOKEN}",
+            mock.url()
+        ),
+        "rocketchat://auth".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored), "{link}");
+    }
+    // A pending legacy OAuth login takes no Token link.
+    begin(&account, Some("github")).unwrap();
+    assert_eq!(
+        handle(&rk, &token_link(&mock, UID, TOKEN)),
+        Ok(LinkOutcome::Ignored)
+    );
+    assert!(mock.requests_to("GET", "/api/v1/me").is_empty());
+    assert!(mock.requests_to("POST", "/api/v1/login").is_empty());
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+
+    // A pending login takes no link of another configured server, nor one
+    // of its own server under another scheme or port.
+    let other = MockRc::start();
+    let _second = rk
+        .add_server(support::account::probe(&rk, other.url()).unwrap())
+        .unwrap();
+    let port = mock.port();
+    let next = if port == u16::MAX { port - 1 } else { port + 1 };
+    let hosts = [
+        other.url(),
+        format!("http://127.0.0.1:{next}"),
+        format!("https://127.0.0.1:{port}"),
+    ];
+    begin(&account, None).unwrap();
+    for host in &hosts {
+        let link = format!("rocketchat://auth?host={host}&userId={UID}&token={TOKEN}");
+        assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored), "{link}");
+    }
+    let saml = saml_token(&begin(&account, Some("saml")).unwrap());
+    for host in &hosts {
+        for token in [saml.as_str(), "server-made"] {
+            let link = format!("rocketchat://auth?host={host}&type=saml&credentialToken={token}");
+            assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored), "{link}");
+        }
+    }
+    assert_eq!(
+        shown_browser(&account),
+        Some(BrowserCompletion::DeepLinkOrPolling)
+    );
+    account.cancel_login();
+    assert!(mock.requests_to("GET", "/api/v1/me").is_empty());
+    assert!(other.requests_to("GET", "/api/v1/me").is_empty());
+    assert!(other.requests_to("POST", "/api/v1/login").is_empty());
+}
+
+#[test]
+fn second_token_link_cancels_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-second");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, None).unwrap();
+    let first = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    // The same link again is a harmless repeat.
+    assert_eq!(
+        handle(&rk, &token_link(&mock, UID, TOKEN)),
+        Ok(LinkOutcome::Ignored)
+    );
+    assert_eq!(
+        handle(&rk, &token_link(&mock, "someone", "other-token")),
+        Ok(LinkOutcome::LoginCancelled {
+            server_id: account.server_id()
+        })
+    );
+    assert_eq!(shown_browser(&account), None);
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(
+        confirm(&account, first.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+    assert_eq!(mock.requests_to("GET", "/api/v1/me").len(), 1);
+}
+
+#[test]
+fn legacy_oauth_link_logs_in() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-legacy");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let req = begin(&account, Some("keycloak")).unwrap();
+    assert_eq!(req.completion, BrowserCompletion::DeepLink);
+    let token = oauth_token(&req);
+    // Another login's token does nothing.
+    assert_eq!(
+        handle(&rk, &oauth_link(&mock, "not-ours", "S")),
+        Ok(LinkOutcome::Ignored)
+    );
+    let link = oauth_link(&mock, &token, "the-secret");
+    assert_eq!(
+        handle(&rk, &link),
+        Ok(LinkOutcome::Login {
+            server_id: account.server_id(),
+            outcome: LoginOutcome::SignedIn
+        })
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+    let sent = mock.requests_to("POST", "/api/v1/login");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].json(),
+        json!({"oauth": {"credentialToken": token, "credentialSecret": "the-secret"}})
+    );
+    rec.wait_state("online", online);
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    // Used once.
+    assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored));
+}
+
+#[test]
+fn link_login_with_two_factor() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-legacy-2fa");
+    let req = begin(&account, Some("github")).unwrap();
+    let token = oauth_token(&req);
+    mock.push_login(email_challenge());
+    let Ok(LinkOutcome::Login {
+        outcome: LoginOutcome::TwoFactorRequired { prompt },
+        ..
+    }) = handle(&rk, &oauth_link(&mock, &token, "S"))
+    else {
+        panic!("no two-factor prompt");
+    };
+    // No user name was typed.
+    assert_eq!(prompt.email_or_username, None);
+    assert!(prompt.code_sent);
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.two_factor, Some(prompt));
+    assert_eq!(screen.browser, None, "the browser login is over");
+    assert_eq!(submit(&account, "123456"), Ok(LoginOutcome::SignedIn));
+    let sent = mock.requests_to("POST", "/api/v1/login");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].json(),
+        json!({"totp": {"login": {"oauth": {"credentialToken": token, "credentialSecret": "S"}},
+                        "code": "123456"}})
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+}
+
+#[test]
+fn saml_poll_signs_in_and_notifies() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "bl-saml-poll");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let req = begin(&account, Some("saml")).unwrap();
+    assert_eq!(req.completion, BrowserCompletion::DeepLinkOrPolling);
+    assert!(
+        req.url
+            .starts_with(&format!("{}/_saml/authorize/rustket-saml/", mock.url())),
+        "{req:?}"
+    );
+    let token = saml_token(&req);
+    // The first poll (after two seconds) succeeds.
+    let notices = rec.wait("the poll's notices", |s| {
+        let ended = s
+            .notices
+            .iter()
+            .position(|n| *n == AccountNotice::BrowserLoginEnded)?;
+        Some(s.notices[..=ended].to_vec())
+    });
+    assert_eq!(
+        notices,
+        [
+            AccountNotice::LoginProgress {
+                outcome: LoginOutcome::SignedIn
+            },
+            AccountNotice::BrowserLoginEnded
+        ]
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+    let poll = mock.wait_request(|r| r.is("POST", "/api/v1/login"));
+    assert_eq!(poll.json(), json!({"saml": true, "credentialToken": token}));
+    rec.wait_state("online", online);
+}
+
+#[test]
+fn saml_token_link_needs_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-link");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, Some("saml")).unwrap();
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+    // The same link again is a repeat.
+    assert_eq!(
+        handle(&rk, &saml_link(&mock, "server-made")),
+        Ok(LinkOutcome::Ignored)
+    );
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+    // The login made for the confirmation is the one in use: no revoke,
+    // not even a late one (the session's requests come after it would).
+    rec.wait_state("online", online);
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(logouts(&mock), 0);
+}
+
+#[test]
+fn saml_token_link_with_two_factor_needs_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), true);
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-2fa");
+    begin(&account, Some("saml")).unwrap();
+    let Ok(LinkOutcome::Login {
+        outcome: LoginOutcome::TwoFactorRequired { prompt },
+        ..
+    }) = handle(&rk, &saml_link(&mock, "server-made"))
+    else {
+        panic!("no two-factor prompt");
+    };
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.two_factor, Some(prompt));
+    assert_eq!(screen.browser, Some(BrowserCompletion::DeepLinkOrPolling));
+    // The code's answer is a confirmation, not a sign-in.
+    let Ok(LoginOutcome::ConfirmAccount { confirmation: c }) = submit(&account, "435-478") else {
+        panic!("no confirmation");
+    };
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert_eq!(state.login.unwrap().two_factor, None);
+    let with_code = mock
+        .requests_to("POST", "/api/v1/login")
+        .into_iter()
+        .map(|r| r.json())
+        .find(|b| b.get("totp").is_some())
+        .unwrap();
+    assert_eq!(
+        with_code,
+        json!({"totp": {"login": {"saml": true, "credentialToken": "server-made"},
+                        "code": "435478"}})
+    );
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+}
+
+#[test]
+fn auth_error_link_is_reported_and_keeps_the_pending_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-error");
+    begin(&account, None).unwrap();
+    let link = format!(
+        "rocketchat://auth?host={}&error=access%E2%80%AE%0Adenied",
+        mock.url()
+    );
+    let Ok(LinkOutcome::AuthError { server_id, reason }) = handle(&rk, &link) else {
+        panic!("no auth error");
+    };
+    assert_eq!(server_id, account.server_id());
+    assert!(reason.starts_with("access"), "{reason}");
+    assert!(reason.contains("denied"), "{reason}");
+    assert!(
+        !reason.chars().any(|c| c.is_control() || c == '\u{202E}'),
+        "{reason:?}"
+    );
+    assert_eq!(shown_browser(&account), Some(BrowserCompletion::DeepLink));
+    // The browser login still takes its link.
+    confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+}
+
+#[test]
+fn room_link_for_known_server() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-room");
+    let link = format!(
+        "rocketchat://room?host={}&rid=R1&path=channel/general",
+        mock.url()
+    );
+    assert_eq!(
+        handle(&rk, &link),
+        Ok(LinkOutcome::OpenRoom {
+            server_id: account.server_id(),
+            rid: Some("R1".into()),
+            path: Some("channel/general".into()),
+        })
+    );
+}
+
+#[test]
+fn invite_link_is_unsupported() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, _account, _dirs) = account_on(&mock, "bl-invite");
+    let link = format!("rocketchat://invite?host={}&path=invite/ABC", mock.url());
+    assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Unsupported));
+}
+
+#[test]
+fn unknown_server_link_offers_to_add_it() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, _account, _dirs) = account_on(&mock, "bl-offer");
+    assert_eq!(
+        handle(
+            &rk,
+            "rocketchat://room?host=https://chat.example.com&rid=R1&path=channel/general"
+        ),
+        Ok(LinkOutcome::OfferAddServer {
+            url: "https://chat.example.com".into()
+        })
+    );
+}
+
+#[test]
+fn other_origin_is_reported() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-origin");
+    let port = mock.port();
+    let other = if port == u16::MAX { port - 1 } else { port + 1 };
+    for host in [
+        format!("http://127.0.0.1:{other}"),
+        format!("https://127.0.0.1:{port}"),
+    ] {
+        assert_eq!(
+            handle(&rk, &format!("rocketchat://room?host={host}&rid=R1")),
+            Ok(LinkOutcome::OtherOrigin {
+                server_id: account.server_id(),
+                url: host.clone(),
+            }),
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn begin_browser_login_replaces_the_previous_one_and_ends_a_password_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-replace");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let gate = Gate::new();
+    mock.push_login(Reply::fixture(200, "login_success.json").held(&gate));
+    let a = account.clone();
+    let password = std::thread::spawn(move || login(&a, "alice", "pw"));
+    mock.wait_request(|r| r.is("POST", "/api/v1/login"));
+    wait_until("busy", || account.state().login.is_some_and(|l| l.busy));
+
+    logins_accept(&mock, None, false);
+    let saml = begin(&account, Some("saml")).unwrap();
+    assert_eq!(join_within(password), Err(FfiError::Cancelled));
+    let screen = account.state().login.unwrap();
+    assert!(!screen.busy);
+    assert_eq!(screen.browser, Some(BrowserCompletion::DeepLinkOrPolling));
+    // The password login's late success is signed out again.
+    gate.open();
+    mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+
+    let browser = begin(&account, None).unwrap();
+    assert_eq!(browser.completion, BrowserCompletion::DeepLink);
+    assert_eq!(shown_browser(&account), Some(BrowserCompletion::DeepLink));
+    // The replaced SAML login takes no link.
+    assert_eq!(
+        handle(&rk, &saml_link(&mock, &saml_token(&saml))),
+        Ok(LinkOutcome::Ignored)
+    );
+    // Replacing raised no `BrowserLoginEnded`: the only one is the cancel's.
+    account.cancel_login();
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(ended_notices(&rec), 1);
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+#[test]
+fn begin_browser_login_refuses_unknown_services_and_signed_in_accounts() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, None, false);
+    let (rk, account, dirs) = account_on(&mock, "bl-refuse");
+    let unknown = begin(&account, Some("nope"));
+    assert!(
+        matches!(&unknown, Err(FfiError::InvalidArgument { .. })),
+        "{unknown:?}"
+    );
+    let cas = begin(&account, Some("cas")).unwrap();
+    assert_eq!(cas.completion, BrowserCompletion::Polling);
+    assert!(
+        cas.url
+            .starts_with("https://cas.example.com/cas/login?service="),
+        "{cas:?}"
+    );
+    account.cancel_login();
+    wait_until("the CAS login ends", || shown_browser(&account).is_none());
+
+    // Without the login options a named service cannot start; "sign in
+    // with browser" needs none.
+    drop((rk, account));
+    let gate = Gate::new();
+    mock.route(
+        "GET",
+        "/api/info",
+        Reply::fixture(200, "info.json").held(&gate),
+    );
+    let (rk, account) = restart(&dirs);
+    assert_eq!(begin(&account, Some("saml")), Err(FfiError::NotConnected));
+    assert_eq!(
+        begin(&account, None).map(|r| r.completion),
+        Ok(BrowserCompletion::DeepLink)
+    );
+    gate.open();
+    account.cancel_login();
+    wait_until("the login options", || {
+        account.state().login.is_some_and(|l| l.options.is_some())
+    });
+
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    mock.route_fn("POST", "/api/v1/login", |_| {
+        Reply::fixture(200, "login_success.json")
+    });
+    sign_in(&account, &rec);
+    for service in [None, Some("saml")] {
+        let r = begin(&account, service);
+        assert!(matches!(&r, Err(FfiError::InvalidArgument { .. })), "{r:?}");
+    }
+    drop(rk);
+}
+
+#[test]
+fn cancel_login_ends_the_browser_login_and_its_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-cancel");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, Some("saml")).unwrap();
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(logouts(&mock), 0);
+    account.cancel_login();
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(shown_browser(&account), None);
+    // The login obtained for the confirmation is signed out again.
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+#[test]
+fn remove_server_drops_its_pending_logins() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-remove");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let req = begin(&account, Some("saml")).unwrap();
+    confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    remove_server(&rk, account.server_id()).unwrap();
+    // The confirmation's login is revoked, the browser login ended.
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    // Its links lead nowhere now.
+    for link in [
+        saml_link(&mock, &saml_token(&req)),
+        token_link(&mock, UID, TOKEN),
+    ] {
+        assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored));
+    }
+}
+
+#[test]
+fn login_screen_shows_the_browser_login_while_it_is_pending() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, None, false);
+    let (_rk, account, _dirs) = account_on(&mock, "bl-screen");
+    assert_eq!(shown_browser(&account), None);
+    for (service, completion) in [
+        (None, BrowserCompletion::DeepLink),
+        (Some("google"), BrowserCompletion::DeepLink),
+        (Some("saml"), BrowserCompletion::DeepLinkOrPolling),
+        (Some("cas"), BrowserCompletion::Polling),
+    ] {
+        assert_eq!(begin(&account, service).unwrap().completion, completion);
+        // Published before the answer.
+        assert_eq!(shown_browser(&account), Some(completion), "{service:?}");
+    }
+    account.cancel_login();
+    wait_until("the browser login ends", || {
+        shown_browser(&account).is_none()
+    });
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+#[test]
+fn no_link_or_token_in_snapshots_errors_or_logs() {
+    if proxied() {
+        return;
+    }
+    const LINK_TOKEN: &str = "LinkTok-5c1e0a7f";
+    const OAUTH_SECRET: &str = "OauthSecret-93b2d4";
+    const SAML_TOKEN: &str = "SamlTok-7d41aa02";
+    let logs = logs();
+    let mock = MockRc::start();
+    logins_accept(&mock, Some(SAML_TOKEN), false);
+    let (rk, account, dirs) = account_on(&mock, "bl-secrets");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let mut outputs = Vec::new();
+    let mut secrets: Vec<String> = vec![
+        TOKEN.into(),
+        LINK_TOKEN.into(),
+        OAUTH_SECRET.into(),
+        SAML_TOKEN.into(),
+    ];
+    let mut links = Vec::new();
+
+    // A Token link the server refuses.
+    let req = begin(&account, None).unwrap();
+    outputs.push(format!("{req:?}"));
+    let link = token_link(&mock, UID, LINK_TOKEN);
+    let refused = handle(&rk, &link);
+    assert!(
+        matches!(&refused, Err(FfiError::Unauthorized { .. })),
+        "{refused:?}"
+    );
+    outputs.push(format!("{refused:?}"));
+    links.push(link);
+    // A legacy OAuth link.
+    let req = begin(&account, Some("keycloak")).unwrap();
+    outputs.push(format!("{req:?}"));
+    secrets.push(oauth_token(&req));
+    secrets.push(req.url.clone());
+    logins_accept(&mock, None, false);
+    let link = oauth_link(&mock, &oauth_token(&req), OAUTH_SECRET);
+    let failed = handle(&rk, &link);
+    assert!(
+        matches!(&failed, Err(FfiError::Unauthorized { .. })),
+        "{failed:?}"
+    );
+    outputs.push(format!("{failed:?}"));
+    links.push(link);
+    // A SAML link with a server token, confirmed; its error and room links.
+    logins_accept(&mock, Some(SAML_TOKEN), false);
+    let req = begin(&account, Some("saml")).unwrap();
+    outputs.push(format!("{req:?}"));
+    secrets.push(saml_token(&req));
+    secrets.push(req.url.clone());
+    for link in [
+        format!("rocketchat://auth?host={}&error=denied", mock.url()),
+        saml_link(&mock, SAML_TOKEN),
+        format!(
+            "rocketchat://room?host={}&rid=R1&path=channel/general",
+            mock.url()
+        ),
+        format!("rocketchat://invite?host={}&path=invite/ABC", mock.url()),
+    ] {
+        let outcome = handle(&rk, &link);
+        outputs.push(format!("{outcome:?}"));
+        if let Ok(LinkOutcome::ConfirmAccount { confirmation }) = &outcome {
+            outputs.push(format!("{confirmation:?}"));
+            let accepted = confirm(&account, confirmation.id, true);
+            outputs.push(format!("{accepted:?}"));
+        }
+        links.push(link);
+    }
+    rec.wait_state("online", online);
+    let config =
+        std::fs::read_to_string(std::path::Path::new(&dirs.config_dir).join("config.toml"))
+            .unwrap_or_default();
+    outputs.push(config);
+    outputs.push(format!("{:?}", account.state()));
+    let seen = rec.seen.lock().unwrap();
+    outputs.extend(seen.states.iter().map(|s| format!("{s:?}")));
+    outputs.extend(seen.notices.iter().map(|s| format!("{s:?}")));
+    drop(seen);
+    let logged = logs.0.lock().unwrap().clone();
+    assert!(!logged.is_empty(), "nothing was logged");
+    outputs.extend(logged);
+    secrets.extend(links);
+    for out in &outputs {
+        for secret in &secrets {
+            assert!(!out.contains(secret.as_str()), "{secret} in {out}");
+        }
+    }
+}
+
+/// A legacy SAML return that comes while a poll request of the same login
+/// is at the server: the server finishes only one of them (it drops the
+/// credential), the poll's. Its success is the link's outcome: one login,
+/// used; the link's own request fails and changes nothing.
+#[test]
+fn saml_return_link_racing_the_poll_signs_in_once() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (poll_gate, link_gate) = (Gate::new(), Gate::new());
+    let logins = Arc::new(AtomicUsize::new(0));
+    let (p, l, n) = (poll_gate.clone(), link_gate.clone(), logins.clone());
+    mock.route_fn("POST", "/api/v1/login", move |_| {
+        match n.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::fixture(200, "login_success.json").held(&p),
+            _ => Reply::fixture(401, "login_unauthorized.json").held(&l),
+        }
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-race");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    // The first poll (after two seconds) is at the server.
+    mock.wait_request(|r| r.is("POST", "/api/v1/login"));
+    let (r, link) = (rk.clone(), saml_link(&mock, &token));
+    let linked = std::thread::spawn(move || handle(&r, &link));
+    wait_until("the link's login request", || {
+        mock.requests_to("POST", "/api/v1/login").len() == 2
+    });
+    poll_gate.open();
+    assert_eq!(
+        join_within(linked),
+        Ok(LinkOutcome::Login {
+            server_id: account.server_id(),
+            outcome: LoginOutcome::SignedIn
+        })
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+    link_gate.open();
+    rec.wait_state("online", online);
+    for login in mock.requests_to("POST", "/api/v1/login") {
+        assert_eq!(
+            login.json(),
+            json!({"saml": true, "credentialToken": token})
+        );
+    }
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+    assert_eq!(logouts(&mock), 0, "the login in use was revoked");
+    assert_eq!(ended_notices(&rec), 1);
+}
+
+/// A SAML link whose login fails leaves the poll of the user's own login
+/// running: a link someone else made does not stall it.
+#[test]
+fn failed_saml_link_keeps_the_poll() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, None, false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-keep-poll");
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    let refused = handle(&rk, &saml_link(&mock, "made-by-someone"));
+    assert!(
+        matches!(&refused, Err(FfiError::Unauthorized { .. })),
+        "{refused:?}"
+    );
+    // A poll with the user's own token comes after the link's login.
+    mock.wait_request(|r| {
+        r.is("POST", "/api/v1/login") && body_token(&r.json()).as_deref() == Some(token.as_str())
+    });
+    assert_eq!(
+        shown_browser(&account),
+        Some(BrowserCompletion::DeepLinkOrPolling)
+    );
+    account.cancel_login();
+}
+
+/// The poll gets a two-factor challenge: a round that repeats the poll's
+/// request, notified as `LoginProgress` and then `BrowserLoginEnded`.
+#[test]
+fn saml_poll_with_two_factor() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, None, false);
+    let (_rk, account, _dirs) = account_on(&mock, "bl-saml-poll-2fa");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    // Set before the first poll, two seconds after the start.
+    logins_accept(&mock, Some(&token), true);
+    let notices = rec.wait("the poll's notices", |s| {
+        let ended = s
+            .notices
+            .iter()
+            .position(|n| *n == AccountNotice::BrowserLoginEnded)?;
+        Some(s.notices[..=ended].to_vec())
+    });
+    let [
+        AccountNotice::LoginProgress {
+            outcome: LoginOutcome::TwoFactorRequired { prompt },
+        },
+        AccountNotice::BrowserLoginEnded,
+    ] = &notices[..]
+    else {
+        panic!("{notices:?}");
+    };
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.two_factor.as_ref(), Some(prompt));
+    assert_eq!(screen.browser, None);
+    // The challenge names no address to send a new code to.
+    assert_eq!(prompt.email_or_username, None);
+    assert!(matches!(
+        resend(&account),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+    assert_eq!(submit(&account, "123456"), Ok(LoginOutcome::SignedIn));
+    let with_code = mock
+        .requests_to("POST", "/api/v1/login")
+        .into_iter()
+        .map(|r| r.json())
+        .find(|b| b.get("totp").is_some())
+        .unwrap();
+    assert_eq!(
+        with_code,
+        json!({"totp": {"login": {"saml": true, "credentialToken": token},
+                        "code": "123456"}})
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+}
+
+/// A password login during the two-factor prompt of a SAML link ends that
+/// browser login: the link was used, nothing else can finish it.
+#[test]
+fn password_login_during_a_saml_link_prompt_ends_the_browser_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), true);
+    let (rk, account, _dirs) = account_on(&mock, "bl-saml-password");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, Some("saml")).unwrap();
+    let link = saml_link(&mock, "server-made");
+    assert!(matches!(
+        handle(&rk, &link),
+        Ok(LinkOutcome::Login {
+            outcome: LoginOutcome::TwoFactorRequired { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        login(&account, "alice", "wrong"),
+        Err(FfiError::Unauthorized { .. })
+    ));
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.browser, None);
+    assert_eq!(screen.two_factor, None);
+    rec.wait("BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored));
+    assert_eq!(ended_notices(&rec), 1);
+}
+
+/// A password sign-in while a SAML confirmation is pending ends the browser
+/// login after the signed-in state, and signs the confirmation's login out
+/// on the server.
+#[test]
+fn sign_in_by_password_ends_the_pending_browser_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    mock.route_fn("POST", "/api/v1/login", |r| {
+        let body = r.json();
+        if body.get("password").is_some() || body_token(&body).as_deref() == Some("server-made") {
+            return Reply::fixture(200, "login_success.json");
+        }
+        Reply::fixture(401, "login_unauthorized.json")
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-password-ends");
+    let timeline = Arc::new(Timeline::default());
+    account.set_observer(Some(timeline.clone()));
+    begin(&account, Some("saml")).unwrap();
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+    wait_until("BrowserLoginEnded", || {
+        timeline
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Notice(AccountNotice::BrowserLoginEnded)))
+    });
+    let events = timeline.0.lock().unwrap();
+    let signed_in = events
+        .iter()
+        .position(|e| matches!(e, Event::State(s) if s.phase == AccountPhase::SignedIn))
+        .unwrap();
+    let ended = events
+        .iter()
+        .position(|e| matches!(e, Event::Notice(AccountNotice::BrowserLoginEnded)))
+        .unwrap();
+    assert!(signed_in < ended, "{events:?}");
+    drop(events);
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+}
+
+/// The actor ends (the `Rustket` is dropped) with a SAML confirmation
+/// pending: the login obtained for it is signed out on the server, and the
+/// app that is closing gets no `BrowserLoginEnded`.
+#[test]
+fn actor_end_revokes_a_pending_saml_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-actor-end");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, Some("saml")).unwrap();
+    confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(logouts(&mock), 0);
+    drop(rk);
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+    assert_eq!(ended_notices(&rec), 0);
+}

@@ -477,7 +477,9 @@ async fn remove_server(app: &Arc<AppShared>, sid: ServerId) -> Result<(), FfiErr
             let _ = rx.await;
         }
     }
-    // Pending browser logins of `sid` are dropped here (slice S3).
+    // The actor dropped its browser login when it ended; an account that
+    // never ran one leaves nothing behind either.
+    app.links.remove_server(&sid);
     let removed = app.config.edit(|c| {
         if let Some(uid) = c.server(&sid).and_then(|e| e.user_id.clone()) {
             for key in account_secret_keys(&sid, &uid) {

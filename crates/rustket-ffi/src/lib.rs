@@ -151,7 +151,8 @@ pub struct Rustket {
 ///
 /// Lock order: `accounts`, then an account's actor link, then the config and
 /// the snapshot slots. Nothing takes `accounts` while holding another of them.
-/// `removing` and `purge` are leaves: nothing else is taken while one is held.
+/// `removing`, `purge` and `links` are leaves: nothing else is taken while one
+/// is held.
 pub(crate) struct AppShared {
     pub(crate) config: ConfigStore,
     pub(crate) secrets: Arc<Secrets>,
@@ -177,8 +178,7 @@ pub(crate) struct AppShared {
     pub(crate) actors_started: AtomicU64,
     /// Grows with every change of the room-list settings.
     pub(crate) prefs_rev: AtomicU64,
-    /// Pending browser logins and account confirmations (slice S3).
-    #[allow(dead_code)]
+    /// The pending browser logins of every account (`links`): a leaf lock.
     pub(crate) links: links::LinkState,
     /// The debounce of `network_changed` (slice S5).
     #[allow(dead_code)]

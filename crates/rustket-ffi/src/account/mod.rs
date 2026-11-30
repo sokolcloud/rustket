@@ -112,6 +112,10 @@ pub(crate) struct AccountShared {
     pub(crate) signouts: Arc<AtomicU64>,
     /// The actor ended after a panic: commands fail with `AccountStopped`.
     stopped: AtomicBool,
+    /// The last actor ended with a browser login pending (its destructor
+    /// ended it silently); the supervisor raises `BrowserLoginEnded` for it
+    /// after a panic.
+    browser_dropped: AtomicBool,
     /// Held while an actor starts and while a supervisor marks the account
     /// stopped, so that a restart and the old actor's supervisor never
     /// interleave. Lock order: the app's `accounts`, then `actor`, then the
@@ -140,6 +144,7 @@ impl AccountShared {
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
             stopped: AtomicBool::new(false),
+            browser_dropped: AtomicBool::new(false),
             actor: Mutex::default(),
             #[cfg(test)]
             supervisor_gate: Mutex::new(None),
@@ -165,6 +170,8 @@ impl AccountShared {
         let old = link.tx.replace(tx);
         link.generation = generation;
         self.stopped.store(false, Ordering::Release);
+        // A browser login of an earlier actor is not this one's to report.
+        self.browser_dropped.store(false, Ordering::Release);
         #[cfg(test)]
         app.actors_started.fetch_add(1, Ordering::SeqCst);
         Ok(old)
@@ -237,12 +244,23 @@ impl AccountShared {
         self.stopped.load(Ordering::Acquire)
     }
 
+    /// An ending actor dropped its pending browser login.
+    pub(crate) fn set_browser_dropped(&self) {
+        self.browser_dropped.store(true, Ordering::Release);
+    }
+
+    /// Whether the last actor ended with a browser login pending; resets it.
+    pub(crate) fn take_browser_dropped(&self) -> bool {
+        self.browser_dropped.swap(false, Ordering::AcqRel)
+    }
+
     /// The actor of `generation` panicked: publishes `Failed` and refuses
-    /// later commands, unless a newer actor already runs.
-    pub(crate) fn mark_stopped(&self, generation: u64) {
+    /// later commands, unless a newer actor already runs. Returns whether it
+    /// published.
+    pub(crate) fn mark_stopped(&self, generation: u64) -> bool {
         let link = self.link();
         if link.generation != generation {
-            return;
+            return false;
         }
         self.stopped.store(true, Ordering::Release);
         let mut snapshot = self.state.get().unwrap_or_else(|| self.initial_state());
@@ -254,6 +272,7 @@ impl AccountShared {
         snapshot.login = None;
         self.publish_state(snapshot);
         drop(link);
+        true
     }
 
     /// The state before the actor published one.
@@ -369,10 +388,15 @@ impl Account {
     /// without them it fails with `NotConnected` and fetches them again
     /// (`reload_login_options` waits for them). `TwoFactorRequired` asks for
     /// a code: pass it to `submit_two_factor_code`. Wrong credentials are
-    /// `Unauthorized`. A newer login, `cancel_login` or a sign-in from the
+    /// `Unauthorized`. A newer login (`login_password`,
+    /// `begin_browser_login`, a link passed to `Rustket.handle_url` that
+    /// sends a login request: a legacy OAuth or SAML return, a SAML link),
+    /// `cancel_login`, an accepted `confirm_account` or a sign-in from the
     /// stored token cancels this one (`Cancelled`) and ends its two-factor
-    /// round. Works also while the account is `Restoring` or
-    /// `WaitingForSecrets`; signing in wins over a token read later. When it
+    /// round. Started during the request or the two-factor prompt of a SAML
+    /// link, it ends that browser login too (`BrowserLoginEnded`). Works
+    /// also while the account is `Restoring` or `WaitingForSecrets`; signing
+    /// in wins over a token read later. When it
     /// resolves, `state()` already shows the outcome, except for
     /// `AccountStopped`; when the caller stopped waiting, the outcome arrives
     /// as a notice (`LoginProgress`, `LoginFailed`).

@@ -21,6 +21,7 @@ use rustket_core::workspace::ConnectionState;
 use tokio::sync::mpsc;
 
 use super::actor::{Actor, Cmd, Done, Reply};
+use super::browser::{self, BrowserLogin, LinkLogin};
 use super::{Account, AccountShared};
 use super::{session, signout};
 use crate::dto::account::{
@@ -92,6 +93,8 @@ struct Round {
     user: String,
     /// The method the code answers (`Unknown` asked for as `Totp`).
     method: rocketchat::TwoFactorMethod,
+    /// The round of a SAML link's login: its success is a confirmation.
+    link: Option<LinkLogin>,
 }
 
 #[derive(Default)]
@@ -114,21 +117,30 @@ pub(super) struct LoginState {
     waiter: Option<Reply<LoginOutcome>>,
     /// The request in flight and the user name typed.
     request: Option<(LoginRequest, String)>,
+    /// The request in flight answers a SAML link: its success is a
+    /// confirmation (`browser::link_signed_in`).
+    link: Option<LinkLogin>,
     two_factor: Option<Round>,
     /// Two-factor rounds built so far.
     rounds: u64,
+    /// The pending browser login (`browser`); dropping it ends it.
+    pub(super) browser: Option<BrowserLogin>,
 }
 
 /// Callers whose login or wait for the options ended; they get `Cancelled`
-/// once the state that shows it is published ([`Self::cancel`]).
+/// once the state that shows it is published ([`Self::cancel`]). Also the
+/// browser login that ended, so that its `BrowserLoginEnded` follows that
+/// state.
 #[must_use]
 pub(super) struct Ended {
     waiter: Option<Reply<LoginOutcome>>,
     options: Vec<Reply<LoginOptions>>,
+    browser: Option<BrowserLogin>,
 }
 
 impl Ended {
-    /// Answers the callers `Cancelled`; call it after `publish_state`.
+    /// Answers the callers `Cancelled` and ends the browser login; call it
+    /// after `publish_state`.
     pub(super) fn cancel(self) {
         if let Some(w) = self.waiter {
             let _ = w.send(Err(FfiError::Cancelled));
@@ -136,6 +148,7 @@ impl Ended {
         for w in self.options {
             let _ = w.send(Err(FfiError::Cancelled));
         }
+        drop(self.browser);
     }
 }
 
@@ -143,29 +156,84 @@ impl LoginState {
     /// Forgets the login in progress (its password and its two-factor round
     /// included), keeping the options. Returns its caller, to be answered
     /// `Cancelled` after the publish.
-    fn clear(&mut self) -> Ended {
+    pub(super) fn clear(&mut self) -> Ended {
         self.epoch += 1;
         self.request = None;
+        self.link = None;
         self.two_factor = None;
         Ended {
             waiter: self.waiter.take(),
             options: Vec::new(),
+            browser: None,
         }
     }
 
-    /// The account signs in: the login in progress ends, and so does the
-    /// wait for the options. Returns the callers to answer `Cancelled` after
-    /// the publish.
-    pub(super) fn end_for_sign_in(&mut self) -> Ended {
+    /// [`Self::clear`], and the browser login ends too.
+    pub(super) fn end_all(&mut self) -> Ended {
         let mut ended = self.clear();
+        ended.browser = self.browser.take();
+        ended
+    }
+
+    /// The account signs in: the login in progress ends, and so do the
+    /// browser login and the wait for the options. Returns the callers to
+    /// answer `Cancelled` after the publish.
+    pub(super) fn end_for_sign_in(&mut self) -> Ended {
+        let mut ended = self.end_all();
         ended.options = std::mem::take(&mut self.options_waiters);
         ended
     }
 
-    /// The account signs out: the login in progress ends; callers waiting
-    /// for the options stay, for the fetch the sign-out starts.
+    /// The account signs out: the login in progress and the browser login
+    /// end; callers waiting for the options stay, for the fetch the
+    /// sign-out starts.
     pub(super) fn end_for_sign_out(&mut self) -> Ended {
-        self.clear()
+        self.end_all()
+    }
+
+    /// The request in flight or the two-factor round answers a SAML link of
+    /// pending browser login `pending`.
+    pub(super) fn serves_link(&self, pending: u64) -> bool {
+        let of = |l: &Option<LinkLogin>| l.as_ref().is_some_and(|l| l.pending == pending);
+        of(&self.link) || self.two_factor.as_ref().is_some_and(|r| of(&r.link))
+    }
+
+    /// The request in flight is `request` (the same SAML or CAS credential
+    /// token) and not a SAML link's: takes its caller, whose answer is then
+    /// that request's outcome.
+    pub(super) fn take_waiter_of(
+        &mut self,
+        request: &LoginRequest,
+    ) -> Option<Option<Reply<LoginOutcome>>> {
+        let same = self.link.is_none()
+            && self
+                .request
+                .as_ref()
+                .is_some_and(|(r, _)| match (r, request) {
+                    (
+                        LoginRequest::Saml {
+                            credential_token: a,
+                        },
+                        LoginRequest::Saml {
+                            credential_token: b,
+                        },
+                    )
+                    | (
+                        LoginRequest::Cas {
+                            credential_token: a,
+                        },
+                        LoginRequest::Cas {
+                            credential_token: b,
+                        },
+                    ) => a == b,
+                    _ => false,
+                });
+        same.then(|| self.waiter.take())
+    }
+
+    /// The two-factor round is answered (a SAML link's login succeeded).
+    pub(super) fn end_round(&mut self) {
+        self.two_factor = None;
     }
 
     fn answer_options(&mut self, outcome: impl Fn() -> Result<LoginOptions, FfiError>) {
@@ -186,7 +254,8 @@ pub(super) fn handle(actor: &mut Actor, cmd: LoginCmd) {
         LoginCmd::Resend { reply } => resend_code(actor, reply),
         LoginCmd::Cancel => {
             if !actor.is_signed_in() {
-                let ended = actor.login.clear();
+                // The browser login ends too (`BrowserLoginEnded`).
+                let ended = actor.login.end_all();
                 // The caller sees the round gone when it gets its answer.
                 actor.publish_state();
                 ended.cancel();
@@ -310,7 +379,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         options_error: l.options_error.clone(),
         busy: l.request.is_some(),
         two_factor: l.two_factor.as_ref().map(|r| r.prompt.clone()),
-        browser: None,
+        browser: l.browser.as_ref().map(|b| b.completion),
     })
 }
 
@@ -356,7 +425,7 @@ pub(super) fn reload_options(actor: &mut Actor) {
 }
 
 /// An unauthenticated client for login requests to the account's server.
-fn login_client(actor: &Actor) -> rocketchat::Result<RestClient> {
+pub(super) fn login_client(actor: &Actor) -> rocketchat::Result<RestClient> {
     tls_for(&session::pins(actor)).and_then(|tls| RestClient::new(actor.url.clone(), &tls))
 }
 
@@ -381,8 +450,19 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
         let _ = reply.send(Err(FfiError::NotConnected));
         return;
     };
-    // A newer login replaces the one in progress.
-    let replaced = actor.login.clear();
+    // A newer login replaces the one in progress. When that one answers the
+    // SAML link of the pending browser login, the browser login cannot
+    // finish any more (the link was used): it ends too.
+    let link_ended = actor
+        .login
+        .browser
+        .as_ref()
+        .is_some_and(|b| actor.login.serves_link(b.id));
+    let replaced = if link_ended {
+        actor.login.end_all()
+    } else {
+        actor.login.clear()
+    };
     let request = if ldap {
         LoginRequest::Ldap(LdapLogin {
             username: user.clone(),
@@ -396,7 +476,7 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
     };
     let failed = match login_client(actor) {
         Ok(client) => {
-            send_login(actor, client, request, user, None, reply);
+            send_login(actor, client, request, user, None, reply, None);
             None
         }
         Err(e) => Some((reply, FfiError::from(&e))),
@@ -410,17 +490,20 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
 }
 
 /// Spawns `request` (with `code`) on `client`; its answer goes through
-/// [`login_result`] in the current login epoch.
-fn send_login(
+/// [`login_result`] in the current login epoch. `link`: the request answers
+/// a SAML link, so its success becomes a confirmation.
+pub(super) fn send_login(
     actor: &mut Actor,
     client: RestClient,
     request: LoginRequest,
     user: String,
     code: Option<TwoFactorCode>,
     reply: Reply<LoginOutcome>,
+    link: Option<LinkLogin>,
 ) {
     actor.login.waiter = Some(reply);
     actor.login.request = Some((request.clone(), user));
+    actor.login.link = link;
     let (tx, epoch) = (actor.done_tx.clone(), actor.login.epoch);
     tokio::spawn(async move {
         let result = Box::new(client.login(&request, code.as_ref()).await);
@@ -441,7 +524,7 @@ fn send_login(
 }
 
 /// Signs a successful login out again on the server (its token is not used).
-async fn revoke(client: &RestClient, failed: &str) {
+pub(super) async fn revoke(client: &RestClient, failed: &str) {
     if let Err(e) = client.logout().await {
         tracing::debug!(error = %log_safe(&e), "{failed}");
     }
@@ -462,10 +545,12 @@ pub(super) fn revoke_queued(mut done_rx: mpsc::UnboundedReceiver<Done>) {
     // the runtime.
     rt.spawn(async move {
         while let Some(done) = done_rx.recv().await {
-            if let Done::Login(LoginDone::Result { client, result, .. }) = done
-                && result.is_ok()
-            {
-                revoke(&client, "revoking the login of an ended account failed").await;
+            match done {
+                Done::Login(LoginDone::Result { client, result, .. }) if result.is_ok() => {
+                    revoke(&client, "revoking the login of an ended account failed").await;
+                }
+                Done::Browser(d) => browser::revoke_unused(d).await,
+                _ => {}
             }
         }
     });
@@ -494,7 +579,11 @@ fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
         rocketchat::TwoFactorMethod::Password => TwoFactorCode::password(code),
         m => TwoFactorCode::new(code, m.clone()),
     };
-    let (request, user) = (round.request.clone(), round.user.clone());
+    let (request, user, link) = (
+        round.request.clone(),
+        round.user.clone(),
+        round.link.clone(),
+    );
     let client = match login_client(actor) {
         Ok(c) => c,
         Err(e) => {
@@ -502,7 +591,7 @@ fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
             return;
         }
     };
-    send_login(actor, client, request, user, Some(code), reply);
+    send_login(actor, client, request, user, Some(code), reply, link);
 }
 
 /// Asks the server to e-mail a new code for the round.
@@ -516,6 +605,13 @@ fn resend_code(actor: &mut Actor, reply: Reply<()>) {
         .email_or_username
         .clone()
         .unwrap_or_else(|| round.user.clone());
+    // A browser login's challenge may name no address.
+    if who.is_empty() {
+        let _ = reply.send(Err(FfiError::invalid_argument(
+            "the server named no address for a new code",
+        )));
+        return;
+    }
     let client = match login_client(actor) {
         Ok(c) => c,
         Err(e) => {
@@ -550,47 +646,76 @@ fn login_result(
         }
         return;
     }
-    let waiter = actor.login.waiter.take();
+    let mut waiter = actor.login.waiter.take();
     let request = actor.login.request.take();
+    let link = actor.login.link.take();
     let mut ended = None;
     let outcome = match result {
-        Ok(r) => {
-            ended = Some(logged_in(actor, client, r));
-            Ok(LoginOutcome::SignedIn)
-        }
+        // A SAML link's login: a confirmation, not a sign-in.
+        Ok(r) => match link {
+            Some(link) => browser::link_signed_in(actor, link, client, r, &mut waiter),
+            None => {
+                ended = Some(logged_in(actor, client, r));
+                Some(Ok(LoginOutcome::SignedIn))
+            }
+        },
         // A challenge, also one answering a code: a new round.
-        Err(RcError::TwoFactorRequired(ch)) => match request {
+        Err(RcError::TwoFactorRequired(ch)) => Some(match request {
             Some((request, user)) => {
-                let prompt = prompt(&ch, &user);
-                actor.login.rounds += 1;
-                actor.login.two_factor = Some(Round {
-                    seq: actor.login.rounds,
-                    prompt: prompt.clone(),
-                    request,
-                    user,
-                    method: match ch.method {
-                        rocketchat::TwoFactorMethod::Unknown => rocketchat::TwoFactorMethod::Totp,
-                        m => m,
-                    },
-                });
+                let prompt = start_round(actor, &ch, request, user, link);
                 Ok(LoginOutcome::TwoFactorRequired { prompt })
             }
             None => Err(FfiError::internal("two-factor challenge without a request")),
-        },
-        // Any failure keeps a round: the user may try again or cancel.
-        Err(e) => Err(FfiError::from(&e)),
+        }),
+        // Any failure keeps a round: the user may try again or cancel. A
+        // SAML link that failed for now, before any round, may come again.
+        Err(e) => {
+            if let Some(link) =
+                link.filter(|_| e.is_transient() && actor.login.two_factor.is_none())
+            {
+                browser::release_saml(actor, &link);
+            }
+            Some(Err(FfiError::from(&e)))
+        }
     };
     // A caller that gets its answer sees a state at least as new.
     actor.publish_state();
     if let Some(ended) = ended {
         ended.cancel();
     }
-    settle(&actor.shared, waiter, outcome);
+    if let Some(outcome) = outcome {
+        settle(&actor.shared, waiter, outcome);
+    }
+}
+
+/// Starts a two-factor round for challenge `ch`, to answer by repeating
+/// `request` with the code; replaces a round in progress.
+pub(super) fn start_round(
+    actor: &mut Actor,
+    ch: &TwoFactorChallenge,
+    request: LoginRequest,
+    user: String,
+    link: Option<LinkLogin>,
+) -> TwoFactorPrompt {
+    let prompt = prompt(ch, &user);
+    actor.login.rounds += 1;
+    actor.login.two_factor = Some(Round {
+        seq: actor.login.rounds,
+        prompt: prompt.clone(),
+        request,
+        user,
+        method: match &ch.method {
+            rocketchat::TwoFactorMethod::Unknown => rocketchat::TwoFactorMethod::Totp,
+            m => m.clone(),
+        },
+        link,
+    });
+    prompt
 }
 
 /// Hands `outcome` to the waiting caller; without one, or when the caller
 /// stopped waiting (Kotlin cancellation), it becomes a notice.
-fn settle(
+pub(super) fn settle(
     shared: &AccountShared,
     waiter: Option<Reply<LoginOutcome>>,
     outcome: Result<LoginOutcome, FfiError>,
@@ -621,10 +746,11 @@ fn prompt(ch: &TwoFactorChallenge, user: &str) -> TwoFactorPrompt {
     TwoFactorPrompt {
         method: ch.method.clone().into(),
         available,
+        // A browser login has no user name typed.
         email_or_username: ch
             .email_or_username
             .clone()
-            .or_else(|| Some(user.to_owned())),
+            .or_else(|| Some(user.to_owned()).filter(|u| !u.is_empty())),
         code_sent: ch.code_generated == Some(true),
         expires_at_ms: ch.code_expires.map(|d| d.timestamp_millis()),
     }
@@ -634,7 +760,7 @@ fn prompt(ch: &TwoFactorChallenge, user: &str) -> TwoFactorPrompt {
 /// server entry, replaces the workspace, stores the token and starts the
 /// session. The token goes only to the secret store. Returns the callers to
 /// answer `Cancelled` once the state is published.
-fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
+pub(super) fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
     let sid = actor.sid.clone();
     let uid = r.user_id.clone();
     let username = r.me.as_ref().and_then(|m| m.username.clone());
@@ -738,10 +864,14 @@ impl Account {
     /// (`LoginScreen.two_factor`) with `code`: the code of the prompt's
     /// method, or the account password when the method is `Password`.
     /// Returns `SignedIn`, or `TwoFactorRequired` with a new prompt that
-    /// replaces the old one. A wrong code is `TwoFactorInvalid`.
+    /// replaces the old one; for the prompt of a SAML link
+    /// (`Rustket.handle_url`), `ConfirmAccount` instead of `SignedIn`. A
+    /// wrong code is `TwoFactorInvalid`.
     ///
     /// These end with no prompt: `NoLoginInProgress` (there was none),
-    /// `Cancelled` (`cancel_login`, a new `login_password` or a sign-in from
+    /// `Cancelled` (`cancel_login`, a new `login_password` or
+    /// `begin_browser_login`, the end of the browser login of a SAML link's
+    /// prompt, or a sign-in from
     /// the stored token ended the round), `AccountStopped`. Every other
     /// error keeps the prompt, so the user may try again (or
     /// `cancel_login`): for example `TwoFactorInvalid`, `RateLimited`,
@@ -770,9 +900,10 @@ impl Account {
     }
 
     /// Cancels the login in progress: its caller gets `Cancelled`, the
-    /// two-factor prompt goes and the password is forgotten. A login request
-    /// that succeeds afterwards is signed out again on the server. Does
-    /// nothing while signed in; the login options stay.
+    /// two-factor prompt goes and the password is forgotten. A pending
+    /// browser login ends too, with its confirmation (`BrowserLoginEnded`).
+    /// A login request that succeeds afterwards is signed out again on the
+    /// server. Does nothing while signed in; the login options stay.
     pub fn cancel_login(&self) {
         let _ = self.send(Cmd::Login(LoginCmd::Cancel));
     }

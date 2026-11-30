@@ -132,8 +132,9 @@ pub enum LoginOutcome {
     TwoFactorRequired {
         prompt: TwoFactorPrompt,
     },
-    /// A browser login came back with a token: ask the user to confirm the
-    /// account (`Account.confirm_account`, slice S3; not returned before).
+    /// A browser login came back with an account that may not be the
+    /// user's: ask "sign in as …?" and pass the answer to
+    /// `Account.confirm_account`. The account stays signed out until then.
     ConfirmAccount {
         confirmation: AccountConfirmation,
     },
@@ -184,25 +185,101 @@ impl From<rocketchat::TwoFactorMethod> for TwoFactorMethod {
     }
 }
 
-/// An account a browser login signed in to, waiting for the user's
-/// confirmation (the link may come from someone else).
+/// An account a browser login returned with, waiting for the user's
+/// confirmation: the link may come from someone else. It lasts as long as
+/// its browser login (at most 15 minutes) and is answered once.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountConfirmation {
+    /// Pass it to `Account.confirm_account`.
     pub id: u64,
     pub server_id: String,
+    /// The account's user name, as the server reports it (single line).
     pub username: Option<String>,
+    /// The account's display name (single line).
     pub name: Option<String>,
+    /// Same-origin avatar URL; needs the account's credentials, which the
+    /// account does not have yet, so it may not load before the sign-in.
     pub avatar_url: Option<String>,
 }
 
 /// How a browser login comes back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum BrowserCompletion {
-    /// Through a `rocketchat://` link passed to `Rustket.handle_url` (slice S3).
+    /// Through a `rocketchat://` link passed to `Rustket.handle_url`.
     DeepLink,
-    /// The facade polls the server; the host only closes the browser when told.
+    /// The facade polls the server (CAS): keep the browser open until the
+    /// notice `BrowserLoginEnded`, and pass any `rocketchat://` link on to
+    /// `Rustket.handle_url` all the same.
     Polling,
+    /// Either (SAML): the facade polls, and a `rocketchat://` link passed to
+    /// `Rustket.handle_url` also finishes it.
     DeepLinkOrPolling,
+}
+
+/// What `Account.begin_browser_login` asks the host to open. Never log or
+/// print this record: `url` embeds a credential token, and the text forms
+/// the Kotlin and Swift bindings generate (`toString`, `description`)
+/// include it. Its Rust `Debug` leaves the URL out.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrowserLoginRequest {
+    /// Open it in an authentication session (`ASWebAuthenticationSession`,
+    /// Auth Tab) or the browser. Do not log it.
+    pub url: String,
+    /// The scheme the login returns with: `rocketchat`. Pass the returning
+    /// URL to `Rustket.handle_url`.
+    pub callback_scheme: String,
+    pub completion: BrowserCompletion,
+}
+
+impl std::fmt::Debug for BrowserLoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserLoginRequest")
+            .field("callback_scheme", &self.callback_scheme)
+            .field("completion", &self.completion)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `Rustket.handle_url` did with a link.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkOutcome {
+    /// A browser login of `server_id` went on: signed in, or a two-factor
+    /// prompt.
+    Login {
+        server_id: String,
+        outcome: LoginOutcome,
+    },
+    /// Ask the user to confirm the account (`Account.confirm_account`).
+    ConfirmAccount { confirmation: AccountConfirmation },
+    /// The browser login of `server_id` was cancelled: a second account
+    /// link came for it.
+    LoginCancelled { server_id: String },
+    /// The browser login of `server_id` reported an error; it is still
+    /// pending. `reason` is untrusted text from the link (any web page can
+    /// send one): one line, without bidi controls, cut after 120 characters
+    /// (a cut one ends with `…`). Show it only quoted inside the app's own
+    /// message ("The sign-in page reported: “…”"), never as the app's words.
+    AuthError { server_id: String, reason: String },
+    /// Open a room of a configured server: by id, by path (such as
+    /// `channel/general` or `direct/bob`, maybe with `?msg=<id>`), or both.
+    /// Both are identifiers from the link, as it gave them (any length, any
+    /// characters): resolve them against the account's rooms and show the
+    /// room's own name, never the values themselves.
+    OpenRoom {
+        server_id: String,
+        rid: Option<String>,
+        path: Option<String>,
+    },
+    /// A server that is not configured: offer to add it (the address comes
+    /// from the link; probe it first).
+    OfferAddServer { url: String },
+    /// The link names configured server `server_id` under another scheme or
+    /// port (`url`): warn, never add it.
+    OtherOrigin { server_id: String, url: String },
+    /// A link this version cannot handle (an invite).
+    Unsupported,
+    /// Nothing to do: not a link, or a login link nothing waits for.
+    Ignored,
 }
 
 /// The state of one account, published whole on every change.
@@ -346,7 +423,9 @@ pub struct LoginScreen {
     /// The two-factor round in progress: ask for a code and pass it to
     /// `Account.submit_two_factor_code`.
     pub two_factor: Option<TwoFactorPrompt>,
-    /// A browser login is pending.
+    /// A browser login is pending (`Account.begin_browser_login`), until it
+    /// finishes, is cancelled or expires (15 minutes; a polled SAML or CAS
+    /// login ends after 5 minutes of polling).
     pub browser: Option<BrowserCompletion>,
 }
 
@@ -366,7 +445,9 @@ pub enum AccountNotice {
     LoginFailed {
         error: ErrorInfo,
     },
-    /// The browser login finished or was cancelled: close the auth sheet.
+    /// The browser login ended (finished, failed, cancelled, expired or
+    /// replaced by a sign-in): close the authentication sheet. Not raised
+    /// when a new `begin_browser_login` replaces it.
     BrowserLoginEnded,
     /// Reload avatars of this user or room.
     AvatarChanged {

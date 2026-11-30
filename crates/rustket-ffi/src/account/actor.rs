@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use super::AccountShared;
+use super::browser::{self, BrowserCmd, BrowserDone};
 use super::lifecycle::{self, LifeCmd, LifeState};
 use super::login::{self, LoginCmd, LoginDone, LoginState};
 use super::restore::{self, RestoreCmd, RestoreDone, RestoreState, StartMode};
@@ -29,7 +30,7 @@ use super::rooms::{self, RoomCmd, RoomDone, RoomsState};
 use super::session::{self, SessionDone, SessionState};
 use super::signout::{self, SignOutCmd, SignOutDone};
 use super::view::{self, ViewCmd, ViewState};
-use crate::dto::account::{AccountPhase, AccountSnapshot, Me};
+use crate::dto::account::{AccountNotice, AccountPhase, AccountSnapshot, Me};
 use crate::dto::room_list::AVATAR_PX;
 use crate::{AppShared, FfiError, runtime};
 
@@ -42,6 +43,7 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, FfiError>>;
 /// A command from the account's handle, by area.
 pub(crate) enum Cmd {
     Login(LoginCmd),
+    Browser(BrowserCmd),
     Room(RoomCmd),
     Life(LifeCmd),
     View(ViewCmd),
@@ -55,6 +57,7 @@ pub(crate) enum Cmd {
 /// The result of work the actor spawned, by area.
 pub(crate) enum Done {
     Login(LoginDone),
+    Browser(BrowserDone),
     Session(SessionDone),
     Room(RoomDone),
     Restore(RestoreDone),
@@ -180,7 +183,11 @@ pub(super) fn spawn(
                 let _ = g.entered.send(());
                 let _ = g.release.recv();
             }
-            shared.mark_stopped(generation);
+            // A browser login the actor left ends after the state that shows
+            // it gone.
+            if shared.mark_stopped(generation) && shared.take_browser_dropped() {
+                shared.notice(AccountNotice::BrowserLoginEnded);
+            }
             #[cfg(test)]
             if let Some(g) = gate {
                 let _ = g.done.send(());
@@ -265,6 +272,7 @@ impl Actor {
     fn handle(&mut self, input: Input) -> ControlFlow<()> {
         match input {
             Input::Cmd(Cmd::Login(c)) => login::handle(self, c),
+            Input::Cmd(Cmd::Browser(c)) => browser::handle(self, c),
             Input::Cmd(Cmd::Room(c)) => rooms::handle(self, c),
             Input::Cmd(Cmd::Life(c)) => return lifecycle::handle(self, c),
             Input::Cmd(Cmd::View(c)) => view::handle(self, c),
@@ -273,6 +281,7 @@ impl Actor {
             #[cfg(test)]
             Input::Cmd(Cmd::Panic) => panic!("test panic in the account actor"),
             Input::Done(Done::Login(d)) => login::done(self, d),
+            Input::Done(Done::Browser(d)) => browser::done(self, d),
             Input::Done(Done::Session(d)) => session::done(self, d),
             Input::Done(Done::Room(d)) => rooms::done(self, d),
             Input::Done(Done::Restore(d)) => restore::done(self, d),
@@ -356,9 +365,17 @@ impl Actor {
 
 /// The actor ends (`Shutdown`, the removal of its server, or a panic, then
 /// while unwinding): results still queued are drained and a successful login
-/// among them is revoked ([`login::revoke_queued`]).
+/// among them is revoked ([`login::revoke_queued`]). A pending browser login
+/// ends with the actor's fields, silently: after a panic the supervisor
+/// raises `BrowserLoginEnded` once `Failed` is published; on `Shutdown` the
+/// app is closing and nothing is raised. A login obtained for it is revoked
+/// all the same.
 impl Drop for Actor {
     fn drop(&mut self) {
+        if let Some(b) = self.login.browser.as_mut() {
+            b.mute();
+            self.shared.set_browser_dropped();
+        }
         let (_, fresh) = mpsc::unbounded_channel();
         login::revoke_queued(std::mem::replace(&mut self.done_rx, fresh));
     }
