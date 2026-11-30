@@ -2,6 +2,7 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+pub mod account;
 pub mod mock_rc;
 
 use std::path::PathBuf;

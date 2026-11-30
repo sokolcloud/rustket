@@ -11,8 +11,9 @@
 //!
 //! The commands (`Cmd`) and results of spawned work (`Done`) are split by area,
 //! one file each, so that later slices add behaviour in their own file:
-//! `login` (password login; two-factor rounds in S2), `restore` (how an
-//! account starts; S2), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
+//! `login` (password login, two-factor rounds, cancelling, the login
+//! options), `restore` (how an account starts: restored from its stored token
+//! or signed out), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
 //! (reconnect, shutdown; suspend and resume in S5), `signout` (a session the
 //! server ended; signing out in S6), `session` (the session runner and sync)
 //! and `view` (the room list and its filter).
@@ -142,19 +143,23 @@ impl AccountShared {
     }
 
     /// Starts a new actor in `mode`; `link` is this account's locked link.
+    /// Returns the previous actor's command sender, for the caller to drop
+    /// after releasing the link: a command left in its channel may hold a
+    /// foreign object, whose release may call back into the account.
     fn start_actor(
         self: &Arc<Self>,
         link: &mut ActorLink,
         app: &Arc<AppShared>,
         mode: StartMode,
-    ) -> Result<(), FfiError> {
+    ) -> Result<Option<mpsc::UnboundedSender<Cmd>>, FfiError> {
         let generation = link.generation + 1;
-        link.tx = Some(actor::spawn(app, self.clone(), mode, generation)?);
+        let tx = actor::spawn(app, self.clone(), mode, generation)?;
+        let old = link.tx.replace(tx);
         link.generation = generation;
         self.stopped.store(false, Ordering::Release);
         #[cfg(test)]
         app.actors_started.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(old)
     }
 
     /// Sends `Shutdown` to the current actor, if it runs. Under the link's
@@ -263,13 +268,17 @@ pub struct Account {
 
 impl Account {
     /// Starts the actor of `sid` (configured in `app`) and returns its handle.
+    /// Only `AppShared::spawn_account` may call it: it puts the account in the
+    /// map under the map's lock, so that every actor ends with the `Rustket`.
     pub(crate) fn spawn(
         app: &Arc<AppShared>,
         sid: ServerId,
         mode: StartMode,
     ) -> Result<Arc<Self>, FfiError> {
         let shared = AccountShared::new(sid.clone(), app.notifier.handle());
-        shared.start_actor(&mut shared.link(), app, mode)?;
+        // A new account has no previous actor: nothing to drop.
+        let old = shared.start_actor(&mut shared.link(), app, mode)?;
+        drop(old);
         Ok(Arc::new(Self {
             server_id: sid,
             app: Arc::downgrade(app),
@@ -342,12 +351,16 @@ impl Account {
 
     /// Signs in with a user name (or e-mail) and password, through LDAP when
     /// the server uses it. Needs the login options (`LoginScreen.options`):
-    /// without them it fails with `NotConnected` and fetches them again.
-    /// `TwoFactorRequired` asks for a code. Wrong credentials are
-    /// `Unauthorized`; a newer login cancels this one (`Cancelled`). When it
-    /// resolves, `state()` already shows the outcome; when the caller stopped
-    /// waiting, the outcome arrives as a notice (`LoginProgress`,
-    /// `LoginFailed`).
+    /// without them it fails with `NotConnected` and fetches them again
+    /// (`reload_login_options` waits for them). `TwoFactorRequired` asks for
+    /// a code: pass it to `submit_two_factor_code`. Wrong credentials are
+    /// `Unauthorized`. A newer login, `cancel_login` or a sign-in from the
+    /// stored token cancels this one (`Cancelled`) and ends its two-factor
+    /// round. Works also while the account is `Restoring` or
+    /// `WaitingForSecrets`; signing in wins over a token read later. When it
+    /// resolves, `state()` already shows the outcome, except for
+    /// `AccountStopped`; when the caller stopped waiting, the outcome arrives
+    /// as a notice (`LoginProgress`, `LoginFailed`).
     pub async fn login_password(
         &self,
         user: String,
@@ -365,9 +378,13 @@ impl Account {
 
     /// Reconnects now. Signed in: reconnects the live session and catches up
     /// with a delta sync, or starts a new session when there is none (the
-    /// retry after `Connection.Failed`). Signed out: fetches the login options
-    /// again when they are missing or their last fetch failed. A stopped
-    /// account (`Failed`) restarts, unless the `Rustket` is gone.
+    /// retry after `Connection.Failed`). Signed out, `Restoring` or
+    /// `WaitingForSecrets`: fetches the login options again when they are
+    /// missing or their last fetch failed. `WaitingForSecrets`: also asks the
+    /// secret store again, like `Rustket.secrets_status()`, so a retry button
+    /// on the waiting screen can call this; once the store is usable the
+    /// account reads its token. A stopped account (`Failed`) restarts, unless
+    /// the `Rustket` is gone.
     pub fn reconnect(&self) {
         let mut link = self.shared.link();
         if link.is_live() {
@@ -382,14 +399,16 @@ impl Account {
             return;
         };
         let result = if app.is_closed() {
-            Ok(())
+            Ok(None)
         } else {
             let mode = restore::restart_mode(&app, &self.server_id);
             self.shared.start_actor(&mut link, &app, mode)
         };
-        // The link first: `app` may be the last reference to the shared state,
+        // The link first: the old sender may free a command holding a foreign
+        // object, and `app` may be the last reference to the shared state,
         // whose drop joins the config writer and frees the host's secret store.
         drop(link);
+        let result = result.map(drop);
         drop(app);
         if let Err(e) = result {
             tracing::debug!(server = %self.server_id, error = %e, "cannot restart the account");

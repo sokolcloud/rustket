@@ -16,6 +16,9 @@ pub struct AccountInfo {
     /// The display name (usually the server's site name).
     pub name: String,
     pub username: Option<String>,
+    /// The account is signed in (`AccountPhase.SignedIn`). False also while
+    /// a saved account is still `Restoring` or `WaitingForSecrets`: choose
+    /// the screen from the account's `state().phase`, not from this.
     pub signed_in: bool,
 }
 
@@ -124,7 +127,8 @@ pub enum LoginServiceKind {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum LoginOutcome {
     SignedIn,
-    /// Ask for a code and pass it to `Account.submit_two_factor_code`.
+    /// Ask for a code and pass it to `Account.submit_two_factor_code`; the
+    /// prompt is also in `LoginScreen.two_factor` until the round ends.
     TwoFactorRequired {
         prompt: TwoFactorPrompt,
     },
@@ -135,17 +139,26 @@ pub enum LoginOutcome {
     },
 }
 
-/// A two-factor round in progress.
+/// A two-factor round in progress. It lasts until the account signs in, the
+/// login is cancelled (`Account.cancel_login`) or replaced by a new
+/// `login_password`; a wrong code or another failed answer keeps it. A new
+/// challenge from the server replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TwoFactorPrompt {
+    /// The method the code answers. For `Email`, offer
+    /// `Account.resend_email_code`.
     pub method: TwoFactorMethod,
+    /// The methods the account has, as the server lists them.
     pub available: Vec<TwoFactorMethod>,
-    /// Where an e-mailed code goes, as the server reports it.
+    /// Where an e-mailed code goes, as the server reports it (otherwise the
+    /// user name typed).
     pub email_or_username: Option<String>,
-    /// The server just sent a new code.
+    /// The server sent a new code: with the challenge, or after
+    /// `Account.resend_email_code` succeeded.
     pub code_sent: bool,
     /// When an e-mailed code expires: a point in time, milliseconds since the
     /// Unix epoch (unlike the relative `retry_in_ms` of `Connection`).
+    /// `None` when unknown, as after a resend.
     pub expires_at_ms: Option<i64>,
 }
 
@@ -202,17 +215,29 @@ pub struct AccountSnapshot {
     pub connection: Connection,
     pub sync: SyncStatus,
     pub me: Option<Me>,
-    /// The login screen while signed out.
+    /// The login screen; set while the account is signed out, `Restoring`
+    /// or `WaitingForSecrets`, not when `Failed`. Look at `phase` first.
     pub login: Option<LoginScreen>,
 }
 
 /// Where an account is in its life: signing in, signed in, failed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AccountPhase {
-    /// Reading the config and the stored token.
+    /// A saved account is reading its stored token to sign in again. Show a
+    /// progress screen rather than the login form (`login` is set but its
+    /// options are not loaded); it becomes `SignedIn`, `SignedOut` (no token
+    /// stored) or `WaitingForSecrets` by itself.
     Restoring,
     /// A token is stored but the secret store cannot be read yet (Android
-    /// keystore busy, iOS before the first unlock).
+    /// keystore busy or locked, iOS before the first unlock). The account
+    /// reads the token again only when asked: call
+    /// `Rustket.secrets_status()` when the device is unlocked or the app
+    /// returns to the foreground, and offer a retry action (a busy keystore
+    /// raises no event) that calls `Account.reconnect()` or
+    /// `Rustket.secrets_status()`. Once the platform store is usable the
+    /// account reads the token and becomes `SignedIn`, or `SignedOut` when
+    /// no token is found. Signing in by hand also works:
+    /// `Account.reload_login_options()`, then `login_password`.
     WaitingForSecrets,
     /// The login screen; `reason` when the server ended the session.
     SignedOut {
@@ -316,8 +341,10 @@ pub struct LoginScreen {
     /// `options_error` after that fetch failed.
     pub options: Option<LoginOptions>,
     pub options_error: Option<ErrorInfo>,
-    /// A login request is in flight.
+    /// A login request (a password or a two-factor code) is in flight.
     pub busy: bool,
+    /// The two-factor round in progress: ask for a code and pass it to
+    /// `Account.submit_two_factor_code`.
     pub two_factor: Option<TwoFactorPrompt>,
     /// A browser login is pending.
     pub browser: Option<BrowserCompletion>,
@@ -329,10 +356,13 @@ pub enum AccountNotice {
     SignedOut {
         reason: SignedOutReason,
     },
-    /// A login with no waiting call (a browser login, a poll) moved on.
+    /// A login with no waiting call moved on: a browser login, a poll, or a
+    /// `login_password` or `submit_two_factor_code` whose caller stopped
+    /// waiting.
     LoginProgress {
         outcome: LoginOutcome,
     },
+    /// Like `LoginProgress`, for a login that failed.
     LoginFailed {
         error: ErrorInfo,
     },

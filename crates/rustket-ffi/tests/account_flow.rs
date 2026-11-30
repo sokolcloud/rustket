@@ -6,36 +6,23 @@
 
 mod support;
 
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use rustket_core::ServerId;
 use rustket_ffi::{
     Account, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot, AuthRejection,
-    BadgeVariant, Connection, ErrorKind, FfiError, HostDirs, HostSecretStore, HostSecretStoreError,
-    LogLevel, LogSink, LoginOutcome, LoginService, LoginServiceKind, RoomKind, RoomListSnapshot,
-    RoomRow, Rustket, SecretsBackend, ServerCandidate, SignedOutReason, SyncStatus, TextLabel,
-    TextValue, TwoFactorMethod, set_log_sink,
+    BadgeVariant, Connection, ErrorKind, FfiError, LoginOutcome, LoginService, LoginServiceKind,
+    RoomKind, RoomListSnapshot, RoomRow, Rustket, SecretsBackend, SignedOutReason, SyncStatus,
+    TextLabel, TextValue, TwoFactorMethod,
 };
 use serde_json::{Value, json};
+use support::account::*;
 use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT, fixture};
 use support::{block_on_foreign, dirs, proxied};
-
-fn start(dirs: &HostDirs) -> Arc<Rustket> {
-    let rk = Rustket::with_memory_secrets(dirs.clone()).unwrap();
-    let r = rk.clone();
-    block_on_foreign(async move { r.start().await }).unwrap();
-    rk
-}
-
-fn probe(rk: &Arc<Rustket>, url: String) -> Result<Arc<ServerCandidate>, FfiError> {
-    let rk = rk.clone();
-    block_on_foreign(async move { rk.probe_server(url).await })
-}
 
 #[test]
 fn probe_reads_meta_and_services() {
@@ -209,129 +196,6 @@ fn add_server_writes_entry_and_refuses_duplicate() {
 // --- the account ------------------------------------------------------------
 
 const FIXTURE_ROOM: &str = "6aef4cdcf7fd708252117574";
-
-/// What an observer received, in order.
-#[derive(Default)]
-struct Seen {
-    states: Vec<AccountSnapshot>,
-    lists: Vec<RoomListSnapshot>,
-    notices: Vec<AccountNotice>,
-}
-
-/// Records every callback. `gate` makes the first `on_room_list` wait for the
-/// test; `fail` makes every callback return an error after recording.
-#[derive(Default)]
-struct Recorder {
-    seen: Mutex<Seen>,
-    changed: Condvar,
-    gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
-    fail: bool,
-}
-
-impl Recorder {
-    fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    fn result(&self) -> Result<(), FfiError> {
-        if self.fail {
-            Err(FfiError::Internal {
-                reason: "the observer failed".into(),
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    fn record(&self, f: impl FnOnce(&mut Seen)) {
-        f(&mut self.seen.lock().unwrap());
-        self.changed.notify_all();
-    }
-
-    /// Waits (at most [`WAIT`]) until `f` finds something in what was seen.
-    fn wait<R>(&self, what: &str, f: impl Fn(&Seen) -> Option<R>) -> R {
-        let deadline = Instant::now() + WAIT;
-        let mut seen = self.seen.lock().unwrap();
-        loop {
-            if let Some(r) = f(&seen) {
-                return r;
-            }
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .unwrap_or_else(|| panic!("timed out waiting for {what}"));
-            seen = self.changed.wait_timeout(seen, left).unwrap().0;
-        }
-    }
-
-    fn wait_state(&self, what: &str, pred: impl Fn(&AccountSnapshot) -> bool) -> AccountSnapshot {
-        self.wait(what, |s| s.states.iter().rev().find(|x| pred(x)).cloned())
-    }
-
-    fn wait_list(&self, what: &str, pred: impl Fn(&RoomListSnapshot) -> bool) -> RoomListSnapshot {
-        self.wait(what, |s| s.lists.iter().rev().find(|x| pred(x)).cloned())
-    }
-}
-
-impl AccountObserver for Recorder {
-    fn on_state(&self, state: AccountSnapshot) -> Result<(), FfiError> {
-        self.record(|s| s.states.push(state));
-        self.result()
-    }
-
-    fn on_room_list(&self, list: RoomListSnapshot) -> Result<(), FfiError> {
-        let gate = self.gate.lock().unwrap().take();
-        if let Some((entered, release)) = gate {
-            entered.send(()).unwrap();
-            release.recv().unwrap();
-        }
-        self.record(|s| s.lists.push(list));
-        self.result()
-    }
-
-    fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError> {
-        self.record(|s| s.notices.push(notice));
-        self.result()
-    }
-}
-
-/// A started `Rustket` with the mock server added; the account is signed out.
-fn account_on(mock: &MockRc, name: &str) -> (Arc<Rustket>, Arc<Account>, HostDirs) {
-    let dirs = dirs(name);
-    let rk = start(&dirs);
-    let candidate = probe(&rk, mock.url()).unwrap();
-    let account = rk.add_server(candidate).unwrap();
-    (rk, account, dirs)
-}
-
-fn login(account: &Arc<Account>, user: &str, password: &str) -> Result<LoginOutcome, FfiError> {
-    let (a, user, password) = (account.clone(), user.to_owned(), password.to_owned());
-    block_on_foreign(async move { a.login_password(user, password).await })
-}
-
-fn online(s: &AccountSnapshot) -> bool {
-    s.phase == AccountPhase::SignedIn
-        && s.connection == Connection::Online
-        && s.sync == SyncStatus::Idle
-}
-
-/// Signs in and waits until the session is online, the initial load is in and
-/// a room list with rooms was published (all after this call).
-fn sign_in(account: &Arc<Account>, rec: &Recorder) {
-    let (states, lists) = {
-        let seen = rec.seen.lock().unwrap();
-        (seen.states.len(), seen.lists.len())
-    };
-    assert_eq!(login(account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
-    rec.wait("online", |s| {
-        s.states[states..].iter().find(|x| online(x)).cloned()
-    });
-    rec.wait("a room list", |s| {
-        s.lists[lists..]
-            .iter()
-            .find(|l| !l.sections.is_empty())
-            .cloned()
-    });
-}
 
 fn row<'a>(list: &'a RoomListSnapshot, rid: &str) -> Option<&'a RoomRow> {
     list.sections
@@ -647,30 +511,6 @@ fn replaced_observer_may_reenter_on_drop() {
     }
 }
 
-#[derive(Default)]
-struct Logs(Mutex<Vec<String>>);
-
-impl LogSink for Logs {
-    fn log(&self, level: LogLevel, target: String, message: String) -> Result<(), FfiError> {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("{level:?} {target} {message}"));
-        Ok(())
-    }
-}
-
-/// The process-wide log sink at trace level, installed once for this binary.
-fn logs() -> Arc<Logs> {
-    static LOGS: OnceLock<Arc<Logs>> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let logs = Arc::new(Logs::default());
-        set_log_sink(logs.clone(), LogLevel::Trace).unwrap();
-        logs
-    })
-    .clone()
-}
-
 #[test]
 fn no_token_in_snapshots_errors_or_logs() {
     if proxied() {
@@ -815,10 +655,12 @@ fn two_factor_challenge_gives_prompt() {
     });
     assert_eq!(state.login.unwrap().two_factor, Some(prompt));
     assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    // The code is answered by the default login (`login_two_factor.rs` has
+    // the rounds).
     let a = account.clone();
     let submitted =
         block_on_foreign(async move { a.submit_two_factor_code("123456".into()).await });
-    assert!(matches!(submitted, Err(FfiError::Unsupported { .. })));
+    assert_eq!(submitted, Ok(LoginOutcome::SignedIn));
 }
 
 /// The fixture document `id` of `list` in `file`, changed by `edit`.
@@ -961,143 +803,6 @@ fn killed_connection_reconnects_and_resyncs_with_delta() {
     });
     assert_eq!(delta.header("x-auth-token"), Some(TOKEN));
     assert!(mock.ddp_connections() >= 2);
-}
-
-// --- helpers of the tests below ----------------------------------------------
-
-/// Polls `cond` until it holds (at most [`WAIT`]).
-fn wait_until(what: &str, cond: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !cond() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Waits until a log line of server `sid` contains `needle` (the trace-level
-/// sink of [`logs`] must be installed before the line is logged).
-fn wait_log(logs: &Logs, sid: &str, needle: &str) {
-    let server = format!("server={sid}");
-    wait_until(needle, || {
-        logs.0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|l| l.contains(needle) && l.contains(&server))
-    });
-}
-
-/// Polls `fut` once from a foreign thread and drops it, as Kotlin does when
-/// the calling coroutine is cancelled.
-fn poll_once_and_drop<F: std::future::Future + Send + 'static>(fut: F) {
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(async move {
-                let mut fut = Box::pin(fut);
-                std::future::poll_fn(|cx| {
-                    assert!(fut.as_mut().poll(cx).is_pending());
-                    std::task::Poll::Ready(())
-                })
-                .await;
-            });
-    })
-    .join()
-    .unwrap();
-}
-
-fn signed_out(reason: SignedOutReason) -> impl Fn(&AccountSnapshot) -> bool {
-    move |s| {
-        s.phase
-            == AccountPhase::SignedOut {
-                reason: Some(reason),
-            }
-    }
-}
-
-/// A host secret store in memory. `fail_set` fails writes, `unavailable`
-/// every call.
-#[derive(Default)]
-struct HostStore {
-    map: Mutex<BTreeMap<(String, String), Vec<u8>>>,
-    fail_set: AtomicBool,
-    unavailable: AtomicBool,
-}
-
-impl HostStore {
-    fn check(&self) -> Result<(), HostSecretStoreError> {
-        if self.unavailable.load(Ordering::SeqCst) {
-            return Err(HostSecretStoreError::Unavailable {
-                reason: "device locked".into(),
-            });
-        }
-        Ok(())
-    }
-
-    fn entries(&self) -> BTreeMap<(String, String), Vec<u8>> {
-        self.map.lock().unwrap().clone()
-    }
-}
-
-impl HostSecretStore for HostStore {
-    fn get(
-        &self,
-        service: String,
-        account: String,
-    ) -> Result<Option<Vec<u8>>, HostSecretStoreError> {
-        self.check()?;
-        Ok(self.map.lock().unwrap().get(&(service, account)).cloned())
-    }
-
-    fn set(
-        &self,
-        service: String,
-        account: String,
-        value: Vec<u8>,
-    ) -> Result<(), HostSecretStoreError> {
-        self.check()?;
-        if self.fail_set.load(Ordering::SeqCst) {
-            return Err(HostSecretStoreError::Failure {
-                reason: "keystore write failed".into(),
-            });
-        }
-        self.map.lock().unwrap().insert((service, account), value);
-        Ok(())
-    }
-
-    fn delete(&self, service: String, account: String) -> Result<bool, HostSecretStoreError> {
-        self.check()?;
-        Ok(self
-            .map
-            .lock()
-            .unwrap()
-            .remove(&(service, account))
-            .is_some())
-    }
-}
-
-/// Like [`account_on`], with secrets in `store` (opened by `start`).
-fn account_with_store(
-    mock: &MockRc,
-    name: &str,
-    store: &Arc<HostStore>,
-) -> (Arc<Rustket>, Arc<Account>, HostDirs) {
-    let dirs = dirs(name);
-    let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
-    let r = rk.clone();
-    block_on_foreign(async move { r.start().await }).unwrap();
-    let candidate = probe(&rk, mock.url()).unwrap();
-    let account = rk.add_server(candidate).unwrap();
-    (rk, account, dirs)
-}
-
-/// The host store entry of the token of `sid`'s user [`UID`].
-fn token_entry(sid: &str) -> (String, String) {
-    (
-        rustket_core::secrets::SERVICE.to_owned(),
-        rustket_core::secrets::secret_key(&ServerId(sid.to_owned()), UID),
-    )
 }
 
 // --- the token in the secret store ---------------------------------------------
@@ -1516,14 +1221,6 @@ fn superseded_login_is_revoked() {
 }
 
 // --- login options ------------------------------------------------------------
-
-/// A `Rustket` restarted on `dirs` (the account then fetches its options).
-fn restart(dirs: &HostDirs) -> (Arc<Rustket>, Arc<Account>) {
-    let rk = start(dirs);
-    let sid = rk.accounts()[0].server_id.clone();
-    let account = rk.account(sid).unwrap();
-    (rk, account)
-}
 
 /// Without the login options it is unknown whether the form signs in
 /// through LDAP: the login is refused and the options are fetched again.

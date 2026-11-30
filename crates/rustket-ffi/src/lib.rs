@@ -42,7 +42,7 @@ mod server;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use rustket_core::ServerId;
@@ -214,8 +214,33 @@ impl AppShared {
     /// account per configured server (`account::restore`).
     async fn start(self: &Arc<Self>) -> Result<Vec<AccountInfo>, FfiError> {
         self.config.load().await?;
-        self.secrets.status().await?;
+        Self::check_secrets(&Arc::downgrade(self)).await?;
         account::restore::start_accounts(self)
+    }
+
+    /// Every question to the secret store for its status goes through here:
+    /// awaits `Secrets::status` (which opens the store, or retries the
+    /// platform store while secrets are in memory), then wakes the accounts
+    /// waiting for their token when the platform store is usable. Holds the
+    /// shared state only for the synchronous parts, never across the await.
+    pub(crate) async fn check_secrets(app: &Weak<Self>) -> Result<SecretsStatus, FfiError> {
+        let closing = || FfiError::internal("the app is closing");
+        let secrets = app.upgrade().ok_or_else(closing)?.secrets.clone();
+        Self::check_secrets_of(&secrets, app).await
+    }
+
+    /// [`Self::check_secrets`] on `secrets`, which the caller keeps: the
+    /// status call completes even when the `Rustket` goes meanwhile (only
+    /// the wake-up needs it).
+    pub(crate) async fn check_secrets_of(
+        secrets: &Arc<Secrets>,
+        app: &Weak<Self>,
+    ) -> Result<SecretsStatus, FfiError> {
+        let status = secrets.status().await?;
+        if let Some(app) = app.upgrade() {
+            account::restore::secrets_checked(&app, status);
+        }
+        Ok(status)
     }
 
     /// The account of `sid`, started once with `mode`; `AccountStopped`
@@ -389,21 +414,24 @@ impl Rustket {
     /// platform store with a temporary entry); while secrets are in memory
     /// because the platform store was unusable, each call tries it again. Call
     /// it at start, when the app returns to the foreground and when protected
-    /// data becomes available.
+    /// data becomes available: accounts waiting for their stored token
+    /// (`WaitingForSecrets`) read it once the platform store is usable. Runs
+    /// to completion even when the caller stops waiting, so a store that
+    /// becomes usable always wakes those accounts.
     pub async fn secrets_status(&self) -> Result<SecretsStatus, FfiError> {
-        let shared = self.shared.clone();
-        runtime::run(async move {
-            let status = shared.secrets.status().await?;
-            account::restore::secrets_checked(&shared, status);
-            Ok(status)
-        })
-        .await
+        let shared = Arc::downgrade(&self.shared);
+        runtime::run_detached(async move { AppShared::check_secrets(&shared).await }).await
     }
 
     /// Loads the config, opens the secret store and sets up the configured
-    /// accounts; returns them. Call it once after the constructor, before the
-    /// account calls; calling it again is harmless. Runs to completion even
-    /// when the caller stops waiting.
+    /// accounts; returns them. A saved account signs in again with its stored
+    /// token (`AccountPhase.Restoring`, then `SignedIn`; `WaitingForSecrets`
+    /// while the store cannot be read). The restore runs on after this
+    /// returns, so `AccountInfo.signed_in` is still false for those
+    /// accounts: choose each account's screen from its `state().phase`
+    /// (`Restoring`), not from `signed_in`. Call it once after the
+    /// constructor, before the account calls; calling it again is harmless.
+    /// Runs to completion even when the caller stops waiting.
     pub async fn start(&self) -> Result<Vec<AccountInfo>, FfiError> {
         let shared = self.shared.clone();
         runtime::run_detached(async move { shared.start().await }).await
@@ -686,7 +714,7 @@ mod tests {
     /// reqwest takes the proxy from the environment and does not bypass
     /// loopback by itself: with a proxy that `NO_PROXY` does not exclude for
     /// 127.0.0.1, the local test servers are unreachable.
-    fn proxied() -> bool {
+    pub(crate) fn proxied() -> bool {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let proxy = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
             .into_iter()

@@ -1,8 +1,11 @@
-//! Signing in (design 3.2): the password (or LDAP) login, the login options
-//! of the signed-out screen, and what a successful login sets up (3.4
-//! `logged_in`). Two-factor codes, resending an e-mailed code and cancelling a
-//! login are filled by slice S2.
+//! Signing in (design 3.2): the password (or LDAP) login and its two-factor
+//! round (answering it, resending an e-mailed code), cancelling a login, the
+//! login options of the signed-out screen, and what a successful login sets
+//! up (3.4 `logged_in`).
 
+use std::sync::{Arc, Weak};
+
+use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::ServerInfo;
 use rocketchat::rest::{LdapLogin, LoginRequest, LoginResult};
 use rocketchat::session::log_safe;
@@ -13,8 +16,9 @@ use rustket_core::login::{LoginMeta, fetch_meta};
 use rustket_core::secrets::{SecretStore as _, secret_key};
 use rustket_core::session::tls_for;
 use rustket_core::workspace::ConnectionState;
+use tokio::sync::mpsc;
 
-use super::actor::{Actor, Done, Reply};
+use super::actor::{Actor, Cmd, Done, Reply};
 use super::session;
 use super::{Account, AccountShared};
 use crate::dto::account::{
@@ -24,15 +28,26 @@ use crate::dto::account::{
 use crate::dto::text::sanitize_bidi;
 use crate::error::{ErrorInfo, ErrorKind};
 use crate::secrets::Secrets;
-use crate::{FfiError, runtime};
+use crate::{AppShared, FfiError, runtime};
 
-/// Login commands. No `Debug`: a password travels in them.
+/// Login commands. No `Debug`: a password or a code travels in them.
 pub(crate) enum LoginCmd {
     Password {
         user: String,
         password: String,
         reply: Reply<LoginOutcome>,
     },
+    /// Answers the two-factor round.
+    Code {
+        code: String,
+        reply: Reply<LoginOutcome>,
+    },
+    /// E-mails a new code for the two-factor round.
+    Resend { reply: Reply<()> },
+    /// Forgets the login in progress.
+    Cancel,
+    /// Fetches the login options (or waits for the fetch running).
+    ReloadOptions { reply: Reply<LoginOptions> },
 }
 
 /// Results of spawned login work.
@@ -43,6 +58,12 @@ pub(crate) enum LoginDone {
         epoch: u64,
         client: RestClient,
         result: Box<rocketchat::Result<LoginResult>>,
+    },
+    /// A new e-mailed code was asked for two-factor round number `round`.
+    Resent {
+        round: u64,
+        result: Box<rocketchat::Result<()>>,
+        reply: Reply<()>,
     },
     /// The login options of the signed-out screen, fetch number `seq`.
     Options {
@@ -57,12 +78,18 @@ pub(crate) enum LoginDone {
     },
 }
 
-/// A two-factor round: the prompt and the request to repeat with the code.
+/// A two-factor round: what answering it needs. No `Debug`: the request may
+/// hold a password.
 struct Round {
+    /// Grows with every round of the account ([`LoginState::rounds`]).
+    seq: u64,
     prompt: TwoFactorPrompt,
-    // Repeated with the code by `submit_two_factor_code` (slice S2).
-    #[allow(dead_code)]
+    /// The request to repeat with the code.
     request: LoginRequest,
+    /// The user name typed.
+    user: String,
+    /// The method the code answers (`Unknown` asked for as `Totp`).
+    method: rocketchat::TwoFactorMethod,
 }
 
 #[derive(Default)]
@@ -70,29 +97,73 @@ pub(super) struct LoginState {
     /// The server's login options; `None` while loading.
     pub(super) meta: Option<LoginMeta>,
     options_error: Option<ErrorInfo>,
-    /// Grows with every fetch of the options; only the newest one counts.
+    /// Grows with every fetch of the options; only the newest one counts
+    /// (an older success also counts while no options are held).
     options_seq: u64,
     /// The newest fetch has not answered yet.
     options_loading: bool,
-    /// Grows with every login request; results of older ones are dropped.
+    /// Callers of `reload_login_options` waiting for the fetch that counts.
+    options_waiters: Vec<Reply<LoginOptions>>,
+    /// Grows with every login started anew or cancelled; results of older
+    /// requests are dropped. A code submission keeps it (one request at a
+    /// time).
     epoch: u64,
     /// The caller of the login in flight.
     waiter: Option<Reply<LoginOutcome>>,
     /// The request in flight and the user name typed.
     request: Option<(LoginRequest, String)>,
     two_factor: Option<Round>,
+    /// Two-factor rounds built so far.
+    rounds: u64,
+}
+
+/// Callers whose login or wait for the options ended; they get `Cancelled`
+/// once the state that shows it is published ([`Self::cancel`]).
+#[must_use]
+pub(super) struct Ended {
+    waiter: Option<Reply<LoginOutcome>>,
+    options: Vec<Reply<LoginOptions>>,
+}
+
+impl Ended {
+    /// Answers the callers `Cancelled`; call it after `publish_state`.
+    pub(super) fn cancel(self) {
+        if let Some(w) = self.waiter {
+            let _ = w.send(Err(FfiError::Cancelled));
+        }
+        for w in self.options {
+            let _ = w.send(Err(FfiError::Cancelled));
+        }
+    }
 }
 
 impl LoginState {
-    /// Forgets the login in progress (its password included), keeping the
-    /// options. A waiting caller gets `Cancelled`.
-    fn clear(&mut self) {
+    /// Forgets the login in progress (its password and its two-factor round
+    /// included), keeping the options. Returns its caller, to be answered
+    /// `Cancelled` after the publish.
+    fn clear(&mut self) -> Ended {
         self.epoch += 1;
-        if let Some(w) = self.waiter.take() {
-            let _ = w.send(Err(FfiError::Cancelled));
-        }
         self.request = None;
         self.two_factor = None;
+        Ended {
+            waiter: self.waiter.take(),
+            options: Vec::new(),
+        }
+    }
+
+    /// The account signs in: the login in progress ends, and so does the
+    /// wait for the options. Returns the callers to answer `Cancelled` after
+    /// the publish.
+    pub(super) fn end_for_sign_in(&mut self) -> Ended {
+        let mut ended = self.clear();
+        ended.options = std::mem::take(&mut self.options_waiters);
+        ended
+    }
+
+    fn answer_options(&mut self, outcome: impl Fn() -> Result<LoginOptions, FfiError>) {
+        for w in self.options_waiters.drain(..) {
+            let _ = w.send(outcome());
+        }
     }
 }
 
@@ -103,6 +174,26 @@ pub(super) fn handle(actor: &mut Actor, cmd: LoginCmd) {
             password,
             reply,
         } => password_login(actor, user, password, reply),
+        LoginCmd::Code { code, reply } => submit_code(actor, &code, reply),
+        LoginCmd::Resend { reply } => resend_code(actor, reply),
+        LoginCmd::Cancel => {
+            if !actor.is_signed_in() {
+                let ended = actor.login.clear();
+                // The caller sees the round gone when it gets its answer.
+                actor.publish_state();
+                ended.cancel();
+            }
+        }
+        LoginCmd::ReloadOptions { reply } => {
+            if actor.is_signed_in() {
+                let _ = reply.send(Err(FfiError::invalid_argument("already signed in")));
+                return;
+            }
+            actor.login.options_waiters.push(reply);
+            if !actor.login.options_loading {
+                reload_options(actor);
+            }
+        }
     }
 }
 
@@ -113,26 +204,28 @@ pub(super) fn done(actor: &mut Actor, done: LoginDone) {
             client,
             result,
         } => login_result(actor, epoch, client, *result),
-        LoginDone::Options { epoch, seq, result } => {
-            if seq != actor.login.options_seq {
-                tracing::debug!(server = %actor.sid, "dropping the login options of an older fetch");
-                return;
+        LoginDone::Resent {
+            round: seq,
+            result,
+            reply,
+        } => {
+            // Only the round the code was asked for: a newer one (a new
+            // challenge, a new login) keeps its prompt.
+            if result.is_ok()
+                && let Some(round) = actor.login.two_factor.as_mut().filter(|r| r.seq == seq)
+            {
+                round.prompt.code_sent = true;
+                // The expiry of the new code is unknown.
+                round.prompt.expires_at_ms = None;
             }
-            actor.login.options_loading = false;
-            if epoch != actor.epoch || actor.is_signed_in() {
-                return;
+            if let Err(e) = &*result {
+                tracing::debug!(server = %actor.sid, error = %log_safe(e), "resending the code failed");
             }
-            match *result {
-                Ok((_, meta)) => {
-                    actor.login.meta = Some(meta);
-                    actor.login.options_error = None;
-                }
-                Err(e) => {
-                    tracing::debug!(server = %actor.sid, error = %log_safe(&e), "login options unavailable");
-                    actor.login.options_error = Some(ErrorInfo::from(&e));
-                }
-            }
+            // A caller that gets its answer sees a state at least as new.
+            actor.publish_state();
+            let _ = reply.send(result.map_err(|e| FfiError::from(&e)));
         }
+        LoginDone::Options { epoch, seq, result } => options_done(actor, epoch, seq, *result),
         LoginDone::TokenStored { epoch, result } => {
             if let Err(reason) = result {
                 tracing::warn!(server = %actor.sid, error = %reason, "the token was not stored");
@@ -146,6 +239,50 @@ pub(super) fn done(actor: &mut Actor, done: LoginDone) {
                 }
             }
         }
+    }
+}
+
+fn options_done(
+    actor: &mut Actor,
+    epoch: u64,
+    seq: u64,
+    result: rocketchat::Result<(ServerInfo, LoginMeta)>,
+) {
+    let current = epoch == actor.epoch && !actor.is_signed_in();
+    let l = &mut actor.login;
+    if seq != l.options_seq {
+        // An older fetch: its success still fills a screen without options
+        // (a newer fetch may hang); the newer fetch's result is then dropped.
+        if !(current && l.meta.is_none() && result.is_ok()) {
+            tracing::debug!(server = %actor.sid, "dropping the login options of an older fetch");
+            return;
+        }
+        l.options_seq += 1;
+    }
+    l.options_loading = false;
+    if !current {
+        if !l.options_waiters.is_empty() {
+            actor.publish_state();
+            actor.login.answer_options(|| Err(FfiError::Cancelled));
+        }
+        return;
+    }
+    let answer = match result {
+        Ok((_, meta)) => {
+            let options = LoginOptions::from(&meta);
+            l.meta = Some(meta);
+            l.options_error = None;
+            Ok(options)
+        }
+        Err(e) => {
+            tracing::debug!(server = %actor.sid, error = %log_safe(&e), "login options unavailable");
+            l.options_error = Some(ErrorInfo::from(&e));
+            Err(FfiError::from(&e))
+        }
+    };
+    if !actor.login.options_waiters.is_empty() {
+        actor.publish_state();
+        actor.login.answer_options(|| answer.clone());
     }
 }
 
@@ -163,7 +300,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         site_name: sanitize_bidi(site_name).into_owned(),
         options: l.meta.as_ref().map(LoginOptions::from),
         options_error: l.options_error.clone(),
-        busy: l.waiter.is_some(),
+        busy: l.request.is_some(),
         two_factor: l.two_factor.as_ref().map(|r| r.prompt.clone()),
         browser: None,
     })
@@ -177,22 +314,28 @@ pub(super) fn options_stale(actor: &Actor) -> bool {
     l.meta.is_none() || (l.options_error.is_some() && !l.options_loading)
 }
 
+/// A fetch of the login options is running.
+pub(super) fn options_loading(actor: &Actor) -> bool {
+    actor.login.options_loading
+}
+
 /// Fetches the login options (`fetch_meta`) for the signed-out screen. The
-/// result of an earlier fetch still running is dropped when it comes.
+/// result of an earlier fetch still running is dropped when it comes (unless
+/// it is a success and no options are held then). When the fetch cannot
+/// start, the callers waiting for the options get the error at once.
 pub(super) fn reload_options(actor: &mut Actor) {
     actor.login.options_seq += 1;
     actor.login.options_loading = false;
-    let tls = match tls_for(&session::pins(actor)) {
-        Ok(t) => t,
-        Err(e) => {
-            actor.login.options_error = Some(ErrorInfo::from(&e));
-            return;
-        }
-    };
-    let client = match RestClient::new(actor.url.clone(), &tls) {
+    let client = match tls_for(&session::pins(actor))
+        .and_then(|tls| RestClient::new(actor.url.clone(), &tls))
+    {
         Ok(c) => c,
         Err(e) => {
             actor.login.options_error = Some(ErrorInfo::from(&e));
+            if !actor.login.options_waiters.is_empty() {
+                actor.publish_state();
+                actor.login.answer_options(|| Err(FfiError::from(&e)));
+            }
             return;
         }
     };
@@ -202,6 +345,11 @@ pub(super) fn reload_options(actor: &mut Actor) {
         let result = Box::new(fetch_meta(&client).await);
         let _ = tx.send(Done::Login(LoginDone::Options { epoch, seq, result }));
     });
+}
+
+/// An unauthenticated client for login requests to the account's server.
+fn login_client(actor: &Actor) -> rocketchat::Result<RestClient> {
+    tls_for(&session::pins(actor)).and_then(|tls| RestClient::new(actor.url.clone(), &tls))
 }
 
 fn password_login(actor: &mut Actor, user: String, password: String, reply: Reply<LoginOutcome>) {
@@ -226,7 +374,7 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
         return;
     };
     // A newer login replaces the one in progress.
-    actor.login.clear();
+    let replaced = actor.login.clear();
     let request = if ldap {
         LoginRequest::Ldap(LdapLogin {
             username: user.clone(),
@@ -238,24 +386,142 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
             password,
         }
     };
-    let client = match tls_for(&session::pins(actor))
-        .and_then(|tls| RestClient::new(actor.url.clone(), &tls))
-    {
+    let failed = match login_client(actor) {
+        Ok(client) => {
+            send_login(actor, client, request, user, None, reply);
+            None
+        }
+        Err(e) => Some((reply, FfiError::from(&e))),
+    };
+    // The callers see the replaced round gone when they get their answer.
+    actor.publish_state();
+    replaced.cancel();
+    if let Some((reply, e)) = failed {
+        let _ = reply.send(Err(e));
+    }
+}
+
+/// Spawns `request` (with `code`) on `client`; its answer goes through
+/// [`login_result`] in the current login epoch.
+fn send_login(
+    actor: &mut Actor,
+    client: RestClient,
+    request: LoginRequest,
+    user: String,
+    code: Option<TwoFactorCode>,
+    reply: Reply<LoginOutcome>,
+) {
+    actor.login.waiter = Some(reply);
+    actor.login.request = Some((request.clone(), user));
+    let (tx, epoch) = (actor.done_tx.clone(), actor.login.epoch);
+    tokio::spawn(async move {
+        let result = Box::new(client.login(&request, code.as_ref()).await);
+        let sent = tx.send(Done::Login(LoginDone::Result {
+            epoch,
+            client,
+            result,
+        }));
+        // The actor is gone: nothing uses the token, so it is revoked.
+        if let Err(mpsc::error::SendError(Done::Login(LoginDone::Result {
+            client, result, ..
+        }))) = sent
+            && result.is_ok()
+        {
+            revoke(&client, "revoking the login of an ended account failed").await;
+        }
+    });
+}
+
+/// Signs a successful login out again on the server (its token is not used).
+async fn revoke(client: &RestClient, failed: &str) {
+    if let Err(e) = client.logout().await {
+        tracing::debug!(error = %log_safe(&e), "{failed}");
+    }
+}
+
+/// The actor ends (also by a panic: this runs while unwinding, so it must
+/// not panic): results still queued are dropped, a successful login among
+/// them revoked. Closes `done_rx` first, so that a task finishing later fails
+/// to send and revokes its login itself; a task on the global runtime then
+/// receives until every send admitted before the close is in. Without the
+/// runtime nothing is revoked.
+pub(super) fn revoke_queued(mut done_rx: mpsc::UnboundedReceiver<Done>) {
+    done_rx.close();
+    let Ok(rt) = runtime::runtime() else {
+        return;
+    };
+    // `Runtime::spawn`, not `tokio::spawn`: an actor may be dropped outside
+    // the runtime.
+    rt.spawn(async move {
+        while let Some(done) = done_rx.recv().await {
+            if let Done::Login(LoginDone::Result { client, result, .. }) = done
+                && result.is_ok()
+            {
+                revoke(&client, "revoking the login of an ended account failed").await;
+            }
+        }
+    });
+}
+
+/// Repeats the round's request with `code`. The round stays until the
+/// account signs in, the login is cancelled or replaced.
+fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
+    let Some(round) = actor.login.two_factor.as_ref() else {
+        let _ = reply.send(Err(FfiError::NoLoginInProgress));
+        return;
+    };
+    if code.trim().is_empty() {
+        let _ = reply.send(Err(FfiError::invalid_argument("a code is required")));
+        return;
+    }
+    // Not replaced: the request in flight may just have signed in with a
+    // one-time code.
+    if actor.login.request.is_some() {
+        let _ = reply.send(Err(FfiError::invalid_argument(
+            "a login request is already in flight",
+        )));
+        return;
+    }
+    let code = match &round.method {
+        rocketchat::TwoFactorMethod::Password => TwoFactorCode::password(code),
+        m => TwoFactorCode::new(code, m.clone()),
+    };
+    let (request, user) = (round.request.clone(), round.user.clone());
+    let client = match login_client(actor) {
         Ok(c) => c,
         Err(e) => {
             let _ = reply.send(Err(FfiError::from(&e)));
             return;
         }
     };
-    actor.login.waiter = Some(reply);
-    actor.login.request = Some((request.clone(), user));
-    let (tx, epoch) = (actor.done_tx.clone(), actor.login.epoch);
+    send_login(actor, client, request, user, Some(code), reply);
+}
+
+/// Asks the server to e-mail a new code for the round.
+fn resend_code(actor: &mut Actor, reply: Reply<()>) {
+    let Some(round) = actor.login.two_factor.as_ref() else {
+        let _ = reply.send(Err(FfiError::NoLoginInProgress));
+        return;
+    };
+    let who = round
+        .prompt
+        .email_or_username
+        .clone()
+        .unwrap_or_else(|| round.user.clone());
+    let client = match login_client(actor) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = reply.send(Err(FfiError::from(&e)));
+            return;
+        }
+    };
+    let (tx, round) = (actor.done_tx.clone(), round.seq);
     tokio::spawn(async move {
-        let result = Box::new(client.login(&request, None).await);
-        let _ = tx.send(Done::Login(LoginDone::Result {
-            epoch,
-            client,
+        let result = Box::new(client.send_email_2fa_code(&who).await);
+        let _ = tx.send(Done::Login(LoginDone::Resent {
+            round,
             result,
+            reply,
         }));
     });
 }
@@ -271,35 +537,46 @@ fn login_result(
         // orphaned, so it is revoked.
         if result.is_ok() {
             tokio::spawn(async move {
-                if let Err(e) = client.logout().await {
-                    tracing::debug!(error = %log_safe(&e), "revoking a superseded login failed");
-                }
+                revoke(&client, "revoking a superseded login failed").await;
             });
         }
         return;
     }
     let waiter = actor.login.waiter.take();
     let request = actor.login.request.take();
+    let mut ended = None;
     let outcome = match result {
         Ok(r) => {
-            logged_in(actor, client, r);
+            ended = Some(logged_in(actor, client, r));
             Ok(LoginOutcome::SignedIn)
         }
+        // A challenge, also one answering a code: a new round.
         Err(RcError::TwoFactorRequired(ch)) => match request {
             Some((request, user)) => {
                 let prompt = prompt(&ch, &user);
+                actor.login.rounds += 1;
                 actor.login.two_factor = Some(Round {
+                    seq: actor.login.rounds,
                     prompt: prompt.clone(),
                     request,
+                    user,
+                    method: match ch.method {
+                        rocketchat::TwoFactorMethod::Unknown => rocketchat::TwoFactorMethod::Totp,
+                        m => m,
+                    },
                 });
                 Ok(LoginOutcome::TwoFactorRequired { prompt })
             }
             None => Err(FfiError::internal("two-factor challenge without a request")),
         },
+        // Any failure keeps a round: the user may try again or cancel.
         Err(e) => Err(FfiError::from(&e)),
     };
     // A caller that gets its answer sees a state at least as new.
     actor.publish_state();
+    if let Some(ended) = ended {
+        ended.cancel();
+    }
     settle(&actor.shared, waiter, outcome);
 }
 
@@ -347,8 +624,9 @@ fn prompt(ch: &TwoFactorChallenge, user: &str) -> TwoFactorPrompt {
 
 /// A successful login (the desktop's `logged_in`): records the user on the
 /// server entry, replaces the workspace, stores the token and starts the
-/// session. The token goes only to the secret store.
-fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) {
+/// session. The token goes only to the secret store. Returns the callers to
+/// answer `Cancelled` once the state is published.
+fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -> Ended {
     let sid = actor.sid.clone();
     let uid = r.user_id.clone();
     let username = r.me.as_ref().and_then(|m| m.username.clone());
@@ -370,7 +648,7 @@ fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) {
     if let Some(Err(e)) = edited {
         tracing::warn!(server = %sid, error = %e, "the account was not recorded in the config");
     }
-    actor.login.clear();
+    let ended = actor.login.end_for_sign_in();
     actor.reset_workspace();
     actor.credentials = Some(r.credentials());
     actor.rest = Some(client);
@@ -379,27 +657,33 @@ fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) {
     if let Some(me) = r.me {
         actor.ws.apply_me(me);
     }
+    let (tx, epoch, app) = (actor.done_tx.clone(), actor.epoch, actor.app.clone());
     let secrets = actor.with_app(|app| app.secrets.clone());
-    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let key = secret_key(&sid, &uid);
     let token = r.auth_token;
     tokio::spawn(async move {
         let result = match secrets {
-            Some(s) => store_token(&s, key, token).await,
+            Some(secrets) => store_token(&secrets, &app, key, token).await,
             None => Err("the app is closing".to_owned()),
         };
         let _ = tx.send(Done::Login(LoginDone::TokenStored { epoch, result }));
     });
     session::start(actor);
+    ended
 }
 
-/// Writes the token on a blocking thread (the host store may block).
+/// Writes the token on a blocking thread (the host store may block). The
+/// write completes even when the `Rustket` goes meanwhile; the app is held
+/// only to wake the accounts waiting for the store.
 async fn store_token(
-    secrets: &std::sync::Arc<Secrets>,
+    secrets: &Arc<Secrets>,
+    app: &Weak<AppShared>,
     key: String,
     token: String,
 ) -> Result<(), String> {
-    secrets.status().await.map_err(|e| e.to_string())?;
+    AppShared::check_secrets_of(secrets, app)
+        .await
+        .map_err(|e| e.to_string())?;
     let store = secrets
         .store()
         .ok_or_else(|| "the secret store is not open".to_owned())?;
@@ -410,15 +694,57 @@ async fn store_token(
 
 #[uniffi::export]
 impl Account {
-    /// Answers a two-factor prompt. Not available yet: `Unsupported`.
+    /// Answers the two-factor prompt of the login in progress
+    /// (`LoginScreen.two_factor`) with `code`: the code of the prompt's
+    /// method, or the account password when the method is `Password`.
+    /// Returns `SignedIn`, or `TwoFactorRequired` with a new prompt that
+    /// replaces the old one. A wrong code is `TwoFactorInvalid`.
+    ///
+    /// These end with no prompt: `NoLoginInProgress` (there was none),
+    /// `Cancelled` (`cancel_login`, a new `login_password` or a sign-in from
+    /// the stored token ended the round), `AccountStopped`. Every other
+    /// error keeps the prompt, so the user may try again (or
+    /// `cancel_login`): for example `TwoFactorInvalid`, `RateLimited`,
+    /// `Unauthorized`, network and server errors, `InvalidArgument` for an
+    /// empty code or while a login request is in flight (`LoginScreen.busy`).
+    /// When it resolves, `state()` already shows the outcome, except for
+    /// `AccountStopped`; when the caller stopped waiting, the outcome
+    /// arrives as a notice (`LoginProgress`, `LoginFailed`).
     pub async fn submit_two_factor_code(&self, code: String) -> Result<LoginOutcome, FfiError> {
-        let _ = code;
-        runtime::run(async {
-            Err(FfiError::Unsupported {
-                reason: "two-factor codes are not supported yet".to_owned(),
-            })
-        })
-        .await
+        self.ask(|reply| Cmd::Login(LoginCmd::Code { code, reply }))
+            .await
+    }
+
+    /// Asks the server to e-mail a new code for the two-factor prompt. Offer
+    /// it when `prompt.method` is `Email`; the method is not checked here.
+    /// On success, if the prompt is still the one the code was asked for,
+    /// it shows `code_sent` and no `expires_at_ms` (the new code's expiry is
+    /// unknown); a newer prompt (a new challenge, a new login) or a
+    /// cancelled round stays as it is, though the call still returns `Ok`.
+    /// A failure leaves the prompt as it was. Fails with
+    /// `NoLoginInProgress` without a prompt. Allowed while a code is being
+    /// checked.
+    pub async fn resend_email_code(&self) -> Result<(), FfiError> {
+        self.ask(|reply| Cmd::Login(LoginCmd::Resend { reply }))
+            .await
+    }
+
+    /// Cancels the login in progress: its caller gets `Cancelled`, the
+    /// two-factor prompt goes and the password is forgotten. A login request
+    /// that succeeds afterwards is signed out again on the server. Does
+    /// nothing while signed in; the login options stay.
+    pub fn cancel_login(&self) {
+        let _ = self.send(Cmd::Login(LoginCmd::Cancel));
+    }
+
+    /// Fetches the login options again and returns them (they also appear
+    /// in `LoginScreen.options`); while a fetch runs, waits for it instead
+    /// of starting another. Fails with the fetch's error (also shown as
+    /// `LoginScreen.options_error`), with `InvalidArgument` when signed in,
+    /// and with `Cancelled` when the account signs in meanwhile.
+    pub async fn reload_login_options(&self) -> Result<LoginOptions, FfiError> {
+        self.ask(|reply| Cmd::Login(LoginCmd::ReloadOptions { reply }))
+            .await
     }
 }
 

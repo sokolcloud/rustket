@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use super::AccountShared;
 use super::lifecycle::{self, LifeCmd, LifeState};
 use super::login::{self, LoginCmd, LoginDone, LoginState};
-use super::restore::{self, RestoreCmd, RestoreDone, StartMode};
+use super::restore::{self, RestoreCmd, RestoreDone, RestoreState, StartMode};
 use super::rooms::{self, RoomCmd, RoomDone, RoomsState};
 use super::session::{self, SessionDone, SessionState};
 use super::signout::{self, SignOutCmd, SignOutDone};
@@ -47,9 +47,8 @@ pub(crate) enum Cmd {
     Room(RoomCmd),
     Life(LifeCmd),
     View(ViewCmd),
-    // Sent by restoring (slice S2) and signing out (slice S6).
-    #[allow(dead_code)]
     Restore(RestoreCmd),
+    // Sent by signing out (slice S6).
     #[allow(dead_code)]
     SignOut(SignOutCmd),
     /// Makes the actor panic (the supervisor test).
@@ -64,9 +63,8 @@ pub(crate) enum Done {
     // Posted by room work (slice S4).
     #[allow(dead_code)]
     Room(RoomDone),
-    // Posted by restoring (slice S2) and signing out (slice S6).
-    #[allow(dead_code)]
     Restore(RestoreDone),
+    // Posted by signing out (slice S6).
     #[allow(dead_code)]
     SignOut(SignOutDone),
 }
@@ -105,6 +103,7 @@ pub(super) struct Actor {
     pub(super) timers: JoinSet<()>,
     pub(super) session: SessionState,
     pub(super) login: LoginState,
+    pub(super) restore: RestoreState,
     // Filled by slices S4 (rooms) and S5 (lifecycle).
     #[allow(dead_code)]
     pub(super) rooms: RoomsState,
@@ -118,6 +117,12 @@ pub(super) struct Actor {
 /// Starts actor number `generation` of `shared.server_id` and its supervisor;
 /// returns the command sender. The first state is published before this
 /// returns.
+///
+/// Runs under the account's link lock, and also under the app's `accounts`
+/// lock for a new account (`AppShared::spawn_account`): only in-memory work
+/// here and in `restore::prepare` (a config read, a slot put, spawning the
+/// tasks). No logging, no host or secret-store call, no
+/// blocking; such work belongs in the actor task (`restore::start`).
 pub(super) fn spawn(
     app: &Arc<AppShared>,
     shared: Arc<AccountShared>,
@@ -155,6 +160,7 @@ pub(super) fn spawn(
         timers: JoinSet::new(),
         session: SessionState::default(),
         login: LoginState::default(),
+        restore: RestoreState::default(),
         rooms: RoomsState::default(),
         life: LifeState::default(),
         view: ViewState::new(shared.filter()),
@@ -352,6 +358,16 @@ impl Actor {
     }
 }
 
+/// The actor ends, by `Shutdown` or by a panic (then while unwinding):
+/// results still queued are drained and a successful login among them is
+/// revoked ([`login::revoke_queued`]).
+impl Drop for Actor {
+    fn drop(&mut self) {
+        let (_, fresh) = mpsc::unbounded_channel();
+        login::revoke_queued(std::mem::replace(&mut self.done_rx, fresh));
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -368,6 +384,7 @@ mod tests {
     use crate::dto::account::AccountNotice;
     use crate::dto::room_list::RoomListSnapshot;
     use crate::{HostDirs, Rustket};
+    use rustket_core::secrets::{SecretStore as _, secret_key};
 
     struct States(Mutex<Sender<AccountSnapshot>>);
 
@@ -443,7 +460,7 @@ mod tests {
     fn account() -> (Arc<Rustket>, Arc<Account>, std::net::TcpListener) {
         let (rk, app, listener) = app();
         let sid = add_server(&app, &listener, "");
-        let account = Account::spawn(&app, sid, signed_out()).unwrap();
+        let account = app.spawn_account(sid, signed_out()).unwrap();
         (rk, account, listener)
     }
 
@@ -502,6 +519,70 @@ mod tests {
         // the old filter.
         wait_until("a newer list", || account.room_list().revision > revision);
         assert_eq!(account.room_list().filter, "dev");
+    }
+
+    /// A stopped account with a stored token restarts signed in: the restart
+    /// restores the session instead of showing the login.
+    #[test]
+    fn restarted_account_restores_its_session() {
+        let (_rk, app, listener) = app();
+        runtime::runtime()
+            .unwrap()
+            .block_on(app.secrets.status())
+            .unwrap();
+        let sid = add_server(&app, &listener, "");
+        app.config
+            .edit(|c| c.server_mut(&sid).unwrap().user_id = Some("u1".into()))
+            .unwrap();
+        app.secrets
+            .store()
+            .unwrap()
+            .set(&secret_key(&sid, "u1"), "token-1")
+            .unwrap();
+        let account = app.spawn_account(sid, signed_out()).unwrap();
+        let (tx, rx) = channel();
+        account.set_observer(Some(Arc::new(States(Mutex::new(tx)))));
+        wait_phase(&rx, |p| matches!(p, AccountPhase::SignedOut { .. }));
+        account.send(Cmd::Panic).unwrap();
+        wait_phase(&rx, |p| matches!(p, AccountPhase::Failed { .. }));
+        account.reconnect();
+        wait_phase(&rx, |p| *p == AccountPhase::SignedIn);
+        assert!(account.info().signed_in);
+    }
+
+    /// The platform store failed its probe, so tokens are kept in memory; the
+    /// user signed in by hand meanwhile (this process stored the token there).
+    /// A restart of the stopped account signs in from that token.
+    #[test]
+    fn restarted_account_restores_from_a_forced_memory_store() {
+        let store = Arc::new(crate::secrets::tests::TestStore::default());
+        store.unavailable.store(true, Ordering::SeqCst);
+        let rk = Rustket::with_host_secrets(dirs(), store).unwrap();
+        let app = rk.shared.clone();
+        let rt = runtime::runtime().unwrap();
+        rt.block_on(app.config.load()).unwrap();
+        rt.block_on(app.secrets.status()).unwrap();
+        let opened = app.secrets.store().unwrap();
+        assert_eq!(
+            opened.backend(),
+            rustket_core::secrets::SecretBackend::MemoryForced
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sid = add_server(&app, &listener, "");
+        app.config
+            .edit(|c| c.server_mut(&sid).unwrap().user_id = Some("u1".into()))
+            .unwrap();
+        opened.set(&secret_key(&sid, "u1"), "token-1").unwrap();
+        let account = app.spawn_account(sid, signed_out()).unwrap();
+        let (tx, rx) = channel();
+        account.set_observer(Some(Arc::new(States(Mutex::new(tx)))));
+        wait_phase(&rx, |p| matches!(p, AccountPhase::SignedOut { .. }));
+        account.send(Cmd::Panic).unwrap();
+        wait_phase(&rx, |p| matches!(p, AccountPhase::Failed { .. }));
+        account.reconnect();
+        wait_phase(&rx, |p| *p == AccountPhase::SignedIn);
+        assert!(account.info().signed_in);
+        drop(rk);
     }
 
     /// The host restarts the account while the panicked actor unwinds, before
@@ -602,6 +683,107 @@ mod tests {
         assert!(matches!(account.state().phase, AccountPhase::Failed { .. }));
     }
 
+    /// An actor of `sid` at `url` that is not running, and its command sender.
+    fn bare_actor(
+        app: &Arc<AppShared>,
+        sid: ServerId,
+        url: &str,
+    ) -> (Actor, mpsc::UnboundedSender<Cmd>) {
+        let shared = AccountShared::new(sid.clone(), app.notifier.handle());
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (done_tx, done_rx) = mpsc::unbounded_channel();
+        let actor = Actor {
+            shared: shared.clone(),
+            app: Arc::downgrade(app),
+            sid,
+            url: ServerUrl::parse(url).unwrap(),
+            site_name: String::new(),
+            cmd_rx,
+            done_tx,
+            done_rx,
+            ws: Workspace::new(),
+            phase: AccountPhase::SignedOut { reason: None },
+            credentials: None,
+            rest: None,
+            epoch: 0,
+            timers: JoinSet::new(),
+            session: SessionState::default(),
+            login: LoginState::default(),
+            restore: RestoreState::default(),
+            rooms: RoomsState::default(),
+            life: LifeState::default(),
+            view: ViewState::new(shared.filter()),
+            last_state: None,
+        };
+        (actor, cmd_tx)
+    }
+
+    /// The actor panics while a successful login waits in its queue: the
+    /// unwinding drops the actor, and its destructor revokes that login.
+    #[test]
+    fn login_queued_when_the_actor_panics_is_revoked() {
+        use std::io::{Read as _, Write as _};
+
+        if crate::tests::proxied() {
+            return;
+        }
+        let (_rk, app, listener) = app();
+        let sid = add_server(&app, &listener, "");
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (actor, cmd_tx) = bare_actor(&app, sid, &url);
+        let client = RestClient::new(
+            ServerUrl::parse(&url).unwrap(),
+            &rustket_core::session::tls_for(&[]).unwrap(),
+        )
+        .unwrap();
+        let login = rocketchat::rest::LoginResult {
+            user_id: "u1".into(),
+            auth_token: "token-1".into(),
+            me: None,
+        };
+        client.set_credentials(Some(login.credentials()));
+        // Both are queued before the actor runs; commands go first, so the
+        // actor panics with the login result still queued.
+        assert!(
+            actor
+                .done_tx
+                .send(Done::Login(LoginDone::Result {
+                    epoch: 0,
+                    client,
+                    result: Box::new(Ok(login)),
+                }))
+                .is_ok()
+        );
+        assert!(cmd_tx.send(Cmd::Panic).is_ok());
+        let rt = runtime::runtime().unwrap();
+        let task = rt.spawn(actor.run(signed_out()));
+        let joined = rt.block_on(async { tokio::time::timeout(WAIT, task).await });
+        assert!(joined.unwrap().unwrap_err().is_panic());
+
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"success":true}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+        });
+        let head = rx.recv_timeout(WAIT).expect("the login was not revoked");
+        assert!(head.starts_with("POST /api/v1/logout "), "{head}");
+    }
+
     /// A log sink that reads the config, like a host sink that calls back
     /// into the facade.
     struct ConfigReadingSink {
@@ -646,31 +828,7 @@ mod tests {
             app: Arc::downgrade(&app),
             calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        let shared = AccountShared::new(sid.clone(), app.notifier.handle());
-        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (done_tx, done_rx) = mpsc::unbounded_channel();
-        let actor = Actor {
-            shared: shared.clone(),
-            app: Arc::downgrade(&app),
-            sid,
-            url: ServerUrl::parse("http://127.0.0.1:1").unwrap(),
-            site_name: String::new(),
-            cmd_rx,
-            done_tx,
-            done_rx,
-            ws: Workspace::new(),
-            phase: AccountPhase::SignedOut { reason: None },
-            credentials: None,
-            rest: None,
-            epoch: 0,
-            timers: JoinSet::new(),
-            session: SessionState::default(),
-            login: LoginState::default(),
-            rooms: RoomsState::default(),
-            life: LifeState::default(),
-            view: ViewState::new(shared.filter()),
-            last_state: None,
-        };
+        let (actor, _cmd_tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
         let layer_sink: Arc<dyn crate::logging::LogSink> = sink.clone();
         let (tx, rx) = channel();
         // On its own thread: holding the lock would deadlock (or panic) it.

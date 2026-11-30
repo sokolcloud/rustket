@@ -635,7 +635,10 @@ fn needs_credentials(path: &str) -> bool {
     path.starts_with("/api/v1/")
         && !matches!(
             path,
-            "/api/v1/login" | "/api/v1/settings.public" | "/api/v1/settings.oauth"
+            "/api/v1/login"
+                | "/api/v1/settings.public"
+                | "/api/v1/settings.oauth"
+                | "/api/v1/users.2fa.sendEmailCode"
         )
 }
 

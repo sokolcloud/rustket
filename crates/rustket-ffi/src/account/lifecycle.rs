@@ -6,12 +6,14 @@ use std::ops::ControlFlow;
 use rustket_core::workspace::ConnectionState;
 
 use super::actor::Actor;
-use super::{login, session};
+use super::{login, restore, session};
+use crate::dto::account::AccountPhase;
 
 pub(crate) enum LifeCmd {
     /// Signed in: the live session reconnects now (and resyncs), or a new
     /// session starts when there is none. Signed out: the login options again
-    /// when they are missing or their last fetch failed.
+    /// when they are missing or their last fetch failed; waiting for the
+    /// token, the secret store is asked again too.
     Reconnect,
     /// The `Rustket` is going: close the session and end the actor.
     Shutdown,
@@ -37,8 +39,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
                     Some(h) => h.session().reconnect_now(),
                     None => session::start(actor),
                 }
-            } else if login::options_stale(actor) {
-                login::reload_options(actor);
+            } else {
+                if actor.phase == AccountPhase::WaitingForSecrets {
+                    restore::retry_secrets(actor);
+                }
+                if login::options_stale(actor) {
+                    login::reload_options(actor);
+                }
             }
             ControlFlow::Continue(())
         }
