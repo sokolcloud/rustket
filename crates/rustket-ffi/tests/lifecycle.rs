@@ -70,6 +70,15 @@ fn loads(mock: &MockRc) -> (usize, usize) {
 /// The close of a dropped session that timed out (`session::stop`).
 const CLOSE_TIMED_OUT: &str = "closing a dropped session timed out";
 
+/// Whether [`stuck_writer`] can block the client's DDP writer here. It
+/// needs loopback socket buffers smaller than its 8 MiB frames: true on
+/// Linux and macOS (both passed in CI); Windows takes them all in, so the
+/// close never hangs there (both Windows jobs failed in CI). The code
+/// under test has nothing specific to a system.
+fn writer_can_be_stuck() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos"))
+}
+
 /// The mock with the test rooms plus one whose id (8 MiB) is too large for
 /// the socket buffers, signed in; returns the id.
 fn big_room_setup(name: &str) -> (Setup, String) {
@@ -136,7 +145,7 @@ fn signed_in(mock: &MockRc, name: &str) -> (Arc<Rustket>, Arc<Account>, Arc<Reco
 
 #[test]
 fn suspend_closes_within_timeout_when_socket_stuck() {
-    if proxied() {
+    if proxied() || !writer_can_be_stuck() {
         return;
     }
     let logs = logs();
@@ -253,6 +262,9 @@ fn resume_waits_for_the_old_session_to_close() {
     assert!(online(&account.state()));
 
     // A close that hangs: the new session waits until it is given up.
+    if !writer_can_be_stuck() {
+        return;
+    }
     let logs = logs();
     let (s, big) = big_room_setup("life-wait-stuck");
     let sid = s.account.server_id();
