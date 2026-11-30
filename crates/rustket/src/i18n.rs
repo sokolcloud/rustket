@@ -663,6 +663,9 @@ pub(crate) mod tests {
         ] {
             assert!(entries.contains_key(k), "{k} missing");
         }
+        for k in rustket_core::system_text::KEYS {
+            assert!(entries.contains_key(*k), "{k} missing");
+        }
         // Literal keys in the sources.
         fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap() {

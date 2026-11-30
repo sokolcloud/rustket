@@ -2,9 +2,11 @@
 //! accounts' tokens, the per-server [`Workspace`](workspace::Workspace) store
 //! and its reducers, derived views (room list, timelines, typing labels),
 //! permission checks, the E2E send gate, emoji tables, notification
-//! filtering, REST-based sync, the server probe before sign-in, the
-//! `rocketchat://` link acceptance rules, and the session handle, runner and
-//! realtime-event dispatcher.
+//! filtering, REST-based sync, the server probe before sign-in and the
+//! browser-login helpers (service URLs, SAML/CAS polling), the
+//! `rocketchat://` link acceptance rules, system message texts as i18n keys
+//! and arguments, and the session handle, runner and realtime-event
+//! dispatcher.
 //!
 //! Most of it is synchronous, pure state. The exceptions do I/O: the async
 //! functions (in [`sync`], [`session::runner`], [`login`], [`e2e`],
@@ -54,6 +56,7 @@ pub mod session;
 pub mod settings;
 pub mod sidebar_layout;
 pub mod sync;
+pub mod system_text;
 pub mod teams;
 pub mod thread_index;
 pub mod timeline;

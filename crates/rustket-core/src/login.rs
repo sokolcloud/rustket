@@ -1,13 +1,22 @@
 //! Server checks before signing in: `/api/info`, the public settings that shape
-//! the login screen, and the add-server probe with its certificate chain.
+//! the login screen, and the add-server probe with its certificate chain. Also
+//! the browser logins: which URL a login service opens, and the polling that
+//! finishes SAML and CAS logins.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rocketchat::models::{LoginServiceConfig, ServerInfo};
+use rocketchat::auth::{OAuthOptions, cas_login, modern_oauth_url, oauth_login, saml_login};
+use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo};
+use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Error as RcError, RestClient, ServerUrl};
 
+use crate::deeplink::PendingKind;
 use crate::session::tls_for;
+
+/// How long SAML/CAS logins are polled.
+pub const POLL_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// Public settings that shape the login screen.
 #[derive(Debug, Clone, Default)]
@@ -144,6 +153,128 @@ pub async fn probe(
     }
 }
 
+/// What a login service opens in the browser and how the login finishes.
+#[derive(Clone)]
+pub struct ServiceStart {
+    /// What the returning link must match.
+    pub kind: PendingKind,
+    /// The URL to open; it embeds the credential token.
+    pub url: String,
+    /// The request to poll with ([`poll_login`]): SAML and CAS.
+    pub poll: Option<LoginRequest>,
+}
+
+impl std::fmt::Debug for ServiceStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The URL embeds the credential token, so it is left out.
+        f.debug_struct("ServiceStart")
+            .field("kind", &self.kind)
+            .field("poll", &self.poll)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a login service cannot start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// No URL to open: a CAS service without a login URL.
+    #[error("login service unavailable")]
+    Unavailable,
+    /// The service's configuration does not make an authorize URL.
+    #[error(transparent)]
+    Rc(#[from] rocketchat::Error),
+}
+
+/// The browser URL, the pending-login kind and the polling request for one
+/// login service of `meta`.
+pub fn start_service(
+    server: &ServerUrl,
+    meta: &LoginMeta,
+    service: &LoginServiceConfig,
+) -> Result<ServiceStart, StartError> {
+    let modern = meta.modern_oauth;
+    match service.kind() {
+        LoginServiceKind::Saml => {
+            let provider = service
+                .client_config
+                .as_ref()
+                .and_then(|c| c.provider.clone())
+                .unwrap_or_else(|| service.service_name().to_owned());
+            let bl = saml_login(server, &provider);
+            let token = bl.credential_token.clone().unwrap_or_default();
+            Ok(ServiceStart {
+                kind: PendingKind::Saml {
+                    credential_token: token.clone(),
+                },
+                url: bl.url,
+                poll: Some(LoginRequest::Saml {
+                    credential_token: token,
+                }),
+            })
+        }
+        LoginServiceKind::Cas => {
+            let Some(cas_url) = service
+                .login_url
+                .clone()
+                .or_else(|| meta.cas_login_url.clone())
+            else {
+                return Err(StartError::Unavailable);
+            };
+            let bl = cas_login(server, &cas_url);
+            let token = bl.credential_token.clone().unwrap_or_default();
+            Ok(ServiceStart {
+                kind: PendingKind::Cas {
+                    credential_token: token.clone(),
+                },
+                url: bl.url,
+                poll: Some(LoginRequest::Cas {
+                    credential_token: token,
+                }),
+            })
+        }
+        LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth if modern => Ok(ServiceStart {
+            kind: PendingKind::ModernOAuth,
+            url: modern_oauth_url(server, service.service_name()),
+            poll: None,
+        }),
+        LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth => {
+            let opts = OAuthOptions {
+                gitlab_url: meta.gitlab_url.clone(),
+            };
+            let bl = oauth_login(service, server, &opts)?;
+            Ok(ServiceStart {
+                kind: PendingKind::OAuth {
+                    credential_token: bl.credential_token.clone().unwrap_or_default(),
+                },
+                url: bl.url,
+                poll: None,
+            })
+        }
+    }
+}
+
+/// Polls a SAML/CAS login until it succeeds, needs 2FA, or [`POLL_LIMIT`] passes.
+pub async fn poll_login(
+    rest: &RestClient,
+    request: LoginRequest,
+) -> rocketchat::Result<LoginResult> {
+    let started = Instant::now();
+    let mut delay = Duration::from_secs(2);
+    loop {
+        tokio::time::sleep(delay).await;
+        match rest.login(&request, None).await {
+            Ok(r) => return Ok(r),
+            Err(e @ RcError::TwoFactorRequired(_)) => return Err(e),
+            Err(e) if e.is_certificate_error() => return Err(e),
+            Err(e) => tracing::debug!(error = %e, "login poll: not finished yet"),
+        }
+        if started.elapsed() >= POLL_LIMIT {
+            return Err(RcError::Timeout("browser login"));
+        }
+        delay = (delay.mul_f32(1.5)).min(Duration::from_secs(10));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +291,160 @@ mod tests {
         assert!(!modern_oauth(&info("8.9.1"), Some(false)));
         assert!(modern_oauth(&info("8.9.1"), Some(true)));
         assert!(!modern_oauth(&ServerInfo::default(), None));
+    }
+
+    /// One row per service kind and OAuth flow: the URL shape, the pending
+    /// kind, and whether the login is polled.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn start_service_kinds() {
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let svc = |json: &str| -> LoginServiceConfig { serde_json::from_str(json).unwrap() };
+        let legacy = LoginMeta {
+            cas_login_url: Some("https://cas.example.com/login".into()),
+            gitlab_url: Some("https://git.example.com".into()),
+            ..Default::default()
+        };
+        let modern = LoginMeta {
+            modern_oauth: true,
+            ..legacy.clone()
+        };
+        let token_of = |k: &PendingKind| match k {
+            PendingKind::OAuth { credential_token }
+            | PendingKind::Saml { credential_token }
+            | PendingKind::Cas { credential_token } => Some(credential_token.clone()),
+            PendingKind::ModernOAuth | PendingKind::Browser => None,
+        };
+        let poll_token = |r: &Option<LoginRequest>| match r {
+            Some(LoginRequest::Saml { credential_token }) => {
+                Some(("saml", credential_token.clone()))
+            }
+            Some(LoginRequest::Cas { credential_token }) => Some(("cas", credential_token.clone())),
+            Some(_) => Some(("other", String::new())),
+            None => None,
+        };
+
+        // (meta, service, URL prefix, kind name, polled as)
+        let rows: &[(&LoginMeta, &str, &str, &str, Option<&str>)] = &[
+            (
+                &legacy,
+                r#"{"service":"saml","clientConfig":{"provider":"okta"}}"#,
+                "https://chat.example.com/_saml/authorize/okta/",
+                "Saml",
+                Some("saml"),
+            ),
+            (
+                &legacy,
+                r#"{"service":"saml"}"#,
+                "https://chat.example.com/_saml/authorize/saml/",
+                "Saml",
+                Some("saml"),
+            ),
+            (
+                &legacy,
+                r#"{"service":"cas","login_url":"https://own.example.com/cas"}"#,
+                "https://own.example.com/cas?service=",
+                "Cas",
+                Some("cas"),
+            ),
+            (
+                &legacy,
+                r#"{"service":"cas"}"#,
+                "https://cas.example.com/login?service=",
+                "Cas",
+                Some("cas"),
+            ),
+            (
+                &legacy,
+                r#"{"name":"google","clientId":"gid"}"#,
+                "https://accounts.google.com/o/oauth2/auth?",
+                "OAuth",
+                None,
+            ),
+            (
+                &legacy,
+                r#"{"name":"gitlab","clientId":"gid"}"#,
+                "https://git.example.com/oauth/authorize?",
+                "OAuth",
+                None,
+            ),
+            (
+                &legacy,
+                r#"{"service":"keycloak","custom":true,"clientId":"kc","serverURL":"https://kc.example.com"}"#,
+                "https://kc.example.com/oauth/authorize?",
+                "OAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"name":"google","clientId":"gid"}"#,
+                "https://chat.example.com/oauth/google?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"keycloak","custom":true,"clientId":"kc"}"#,
+                "https://chat.example.com/oauth/keycloak?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"saml"}"#,
+                "https://chat.example.com/_saml/authorize/saml/",
+                "Saml",
+                Some("saml"),
+            ),
+            (
+                &modern,
+                r#"{"service":"cas"}"#,
+                "https://cas.example.com/login?service=",
+                "Cas",
+                Some("cas"),
+            ),
+        ];
+        for (meta, json, prefix, kind, polled) in rows {
+            let s = start_service(&server, meta, &svc(json)).unwrap();
+            assert!(s.url.starts_with(prefix), "{json}: {}", s.url);
+            let name = match s.kind {
+                PendingKind::OAuth { .. } => "OAuth",
+                PendingKind::Saml { .. } => "Saml",
+                PendingKind::Cas { .. } => "Cas",
+                PendingKind::ModernOAuth => "ModernOAuth",
+                PendingKind::Browser => "Browser",
+            };
+            assert_eq!(name, *kind, "{json}");
+            let token = token_of(&s.kind);
+            if let Some(t) = &token {
+                assert!(!t.is_empty(), "{json}");
+                // SAML and CAS carry the token in the URL; legacy OAuth in `state`.
+                if polled.is_some() {
+                    assert!(s.url.contains(t.as_str()), "{json}");
+                }
+            }
+            match (poll_token(&s.poll), polled) {
+                (None, None) => {}
+                (Some((as_, t)), Some(want)) => {
+                    assert_eq!(as_, *want, "{json}");
+                    assert_eq!(Some(t), token, "{json}");
+                }
+                (got, want) => panic!("{json}: polled {got:?}, want {want:?}"),
+            }
+        }
+
+        // A CAS service without a URL, in the service or in the settings.
+        let no_cas = LoginMeta::default();
+        assert!(matches!(
+            start_service(&server, &no_cas, &svc(r#"{"service":"cas"}"#)),
+            Err(StartError::Unavailable)
+        ));
+        // A legacy OAuth service the client cannot build a URL for.
+        assert!(matches!(
+            start_service(&server, &legacy, &svc(r#"{"name":"google"}"#)),
+            Err(StartError::Rc(RcError::Protocol(_)))
+        ));
+        // The modern flow needs no client id.
+        assert!(start_service(&server, &modern, &svc(r#"{"name":"google"}"#)).is_ok());
     }
 }
