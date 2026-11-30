@@ -51,11 +51,16 @@ use rustket_core::login::ServerProbe;
 
 pub use account::{Account, AccountObserver};
 pub use dto::account::*;
+pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};
 pub use dto::room_list::{
     BadgeVariant, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot, RoomPreview,
     RoomRow, RoomSection, RoomSort, SectionKind,
 };
 pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
+pub use dto::timeline::{
+    Asset, AttachmentStub, Author, Delivery, MessageBody, MessageRow, ReactionStub,
+    RoomClosedReason, RoomHeader, SendAvailability, TimelineSnapshot,
+};
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError};
 pub use logging::{LogLevel, LogSink, set_log_sink};
 pub use secrets::{HostSecretStore, HostSecretStoreError, SecretsBackend, SecretsStatus};

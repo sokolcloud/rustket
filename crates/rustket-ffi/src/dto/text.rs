@@ -11,21 +11,21 @@ use std::fmt;
 
 /// An i18n key with its arguments. An argument may itself be localised ("You:
 /// %{text}" wraps the key of the body).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct LocalizedText {
     pub key: String,
     pub args: Vec<TextArg>,
 }
 
 /// A named argument of a [`LocalizedText`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct TextArg {
     pub name: String,
     pub value: TextValue,
 }
 
 /// The value of a [`TextArg`]. Recursive through [`LocalizedText`].
-#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum TextValue {
     /// Text inserted as is (a name, a message preview).
     Text { value: String },
@@ -109,7 +109,7 @@ impl TextLabel {
     }
 }
 
-fn is_bidi_control(c: char) -> bool {
+pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 

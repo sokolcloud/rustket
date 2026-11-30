@@ -86,7 +86,7 @@ pub enum FfiError {
 }
 
 /// Why the server refused credentials or a token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum AuthRejection {
     /// Wrong user name or password, or a token the server does not accept.
     InvalidCredentials,
@@ -140,7 +140,7 @@ impl FfiError {
 
 /// [`FfiError`] without its `reason` text: the variant and its structured
 /// fields. Used inside snapshots and notices through [`ErrorInfo`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ErrorKind {
     /// See `FfiError::Internal`.
     Internal,
@@ -188,7 +188,7 @@ pub enum ErrorKind {
 /// An [`FfiError`] as a value, for records (snapshots, notices, failed sends):
 /// `reason` is the variant's text field when it has one. Log-safe like
 /// `FfiError`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ErrorInfo {
     pub kind: ErrorKind,
     pub reason: Option<String>,

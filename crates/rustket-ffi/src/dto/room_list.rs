@@ -276,7 +276,7 @@ pub struct RoomPreview {
 }
 
 /// What the last message of a room is (the host may draw an icon).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum PreviewKind {
     Text,
     System,
@@ -349,7 +349,7 @@ impl RoomPreview {
     }
 }
 
-fn avatar_url(server: &ServerUrl, avatar: &Avatar) -> String {
+pub(crate) fn avatar_url(server: &ServerUrl, avatar: &Avatar) -> String {
     match avatar {
         Avatar::User { username } => server.avatar_user(username, Some(AVATAR_PX)),
         Avatar::UserId { uid } => server.avatar_user_id(uid, Some(AVATAR_PX)),
@@ -596,7 +596,8 @@ mod tests {
         }
     }
 
-    /// Every key the room list can emit exists in the desktop locales, and
+    /// Every key the room list and the timeline can emit exists in the desktop
+    /// locales (a plural group as its forms), and
     /// every placeholder its strings use comes as an argument (a missing one
     /// throws in Android's `getString`). Extra arguments are harmless (a system
     /// key always carries `text`). Mobile-only keys (`mobile.`) are added by the
@@ -645,19 +646,38 @@ mod tests {
                 }
             }
         }
+        // The timeline: system messages and typing lines.
+        for t in super::super::timeline::locale_samples() {
+            keys_of(&t, &mut emitted);
+        }
         for (key, args) in emitted {
             if key.starts_with("mobile.") {
                 continue;
             }
-            let langs = locales
-                .get(&key)
-                .unwrap_or_else(|| panic!("{key} is not in crates/rustket/locales"));
-            assert_eq!(langs.len(), 5, "{key}: en, ru, es, th, zh");
-            for placeholders in langs {
+            // A plural group crosses as its base key with a `count`; the
+            // locales hold its forms.
+            let forms: Vec<&Vec<BTreeSet<String>>> = match locales.get(&key) {
+                Some(langs) => vec![langs],
+                None => ["zero", "one", "two", "few", "many", "other"]
+                    .iter()
+                    .filter_map(|c| locales.get(&format!("{key}_{c}")))
+                    .collect(),
+            };
+            assert!(!forms.is_empty(), "{key} is not in crates/rustket/locales");
+            if !locales.contains_key(&key) {
                 assert!(
-                    placeholders.is_subset(&args),
-                    "{key} uses {placeholders:?}, the facade passes {args:?}"
+                    args.contains("count"),
+                    "{key}: a plural group without count"
                 );
+            }
+            for langs in forms {
+                assert_eq!(langs.len(), 5, "{key}: en, ru, es, th, zh");
+                for placeholders in langs {
+                    assert!(
+                        placeholders.is_subset(&args),
+                        "{key} uses {placeholders:?}, the facade passes {args:?}"
+                    );
+                }
             }
         }
     }
