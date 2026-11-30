@@ -4,6 +4,7 @@
 
 pub mod account;
 pub mod mock_rc;
+pub mod rooms;
 
 use std::path::PathBuf;
 

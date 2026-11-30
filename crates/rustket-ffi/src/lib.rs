@@ -63,6 +63,7 @@ pub use dto::timeline::{
 };
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError};
 pub use logging::{LogLevel, LogSink, set_log_sink};
+pub use room::{Room, RoomObserver};
 pub use secrets::{HostSecretStore, HostSecretStoreError, SecretsBackend, SecretsStatus};
 pub use server::{ServerCandidate, ServerInfo};
 

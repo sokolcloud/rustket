@@ -11,6 +11,7 @@ name = "rustket_ffi"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
+futures = "0.3.34"
 rocketchat = { path = "../rocketchat" }
 rustket-core = { path = "../rustket-core" }
 thiserror = "2.0.21"

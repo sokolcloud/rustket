@@ -222,8 +222,6 @@ impl fmt::Debug for Asset {
 }
 
 /// What a timeline snapshot is built from besides the workspace.
-// Built by the `Room` object (slice S4b).
-#[allow(dead_code)]
 pub(crate) struct TimelineInput<'a> {
     pub ws: &'a Workspace,
     pub url: &'a ServerUrl,
@@ -242,8 +240,6 @@ pub(crate) struct TimelineInput<'a> {
 
 /// The snapshot of room `input.rid`; `None` when the room has no open
 /// timeline (`Workspace::open_room`).
-// Called by the `Room` object (slice S4b).
-#[allow(dead_code)]
 pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
     let ws = input.ws;
     let t = ws.timeline(input.rid)?;
@@ -254,19 +250,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         failed: input.failed,
         real_names,
     };
-    let hidden = ws.settings().hide_system_messages();
-    let room_sys = ws
-        .room(input.rid)
-        .and_then(|e| e.room.as_ref())
-        .and_then(|r| r.sys_mes.as_ref());
-    let shown = |m: &Message| {
-        // `command` messages (omnichannel signalling) are never shown, in any
-        // room; the desktop's rule lives outside the core
-        // (`omnichannel::system::hidden`), so it is repeated here.
-        m.t.as_deref() != Some("command")
-            && !(m.is_system()
-                && system_text::is_hidden(m.t.as_deref().unwrap_or_default(), &hidden, room_sys))
-    };
+    let shown = shown_filter(ws, input.rid);
     let rows: Vec<MessageRow> = t
         .iter()
         .filter(|i| shown(&i.message))
@@ -295,6 +279,31 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
             .label(input.rid, None, input.now, ws.username())
             .map(|l| typing_text(&l)),
     })
+}
+
+/// Whether the timeline of `rid` shows a message: not a system message the
+/// server's or the room's settings hide, nor a `command` message.
+fn shown_filter<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&Message) -> bool + 'a {
+    let hidden = ws.settings().hide_system_messages();
+    let room_sys = ws
+        .room(rid)
+        .and_then(|e| e.room.as_ref())
+        .and_then(|r| r.sys_mes.as_ref());
+    move |m: &Message| {
+        // `command` messages (omnichannel signalling) are never shown, in any
+        // room; the desktop's rule lives outside the core
+        // (`omnichannel::system::hidden`), so it is repeated here.
+        m.t.as_deref() != Some("command")
+            && !(m.is_system()
+                && system_text::is_hidden(m.t.as_deref().unwrap_or_default(), &hidden, room_sys))
+    }
+}
+
+/// The number of rows the snapshot of `rid` shows (0 without a timeline).
+pub(crate) fn shown_count(ws: &Workspace, rid: &str) -> usize {
+    let shown = shown_filter(ws, rid);
+    ws.timeline(rid)
+        .map_or(0, |t| t.iter().filter(|i| shown(&i.message)).count())
 }
 
 /// An error known only by the core's text (a page or send that failed

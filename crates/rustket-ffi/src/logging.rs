@@ -60,11 +60,13 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Installs the process-global tracing subscriber that forwards every event at or
 /// above `max_level` to `sink`. Only the first call in a process succeeds.
 ///
-/// Release builds should pass `Info`: `Debug` and `Trace` include protocol
-/// frames with message bodies and personal data. The transport crates
-/// (`rocketchat::LOG_FILTER_PINS`: HTTP, TLS, WebSocket) stay at `Info` or
-/// less whatever `max_level` is, as on the desktop: they log credentials at
-/// `Trace`. An event the sink itself causes on the same thread is dropped.
+/// Release builds should pass `Info`. The DDP driver's debug lines (whole
+/// protocol frames) are never delivered, but decode errors of malformed
+/// server payloads may still quote payload values (message text, personal
+/// data): mostly at `Debug`, a skipped list element at `Warn`. The transport
+/// crates (`rocketchat::LOG_FILTER_PINS`: HTTP, TLS, WebSocket) stay at
+/// `Info` or less whatever `max_level` is, as on the desktop: they log
+/// credentials at `Trace`. An event the sink itself causes on the same thread is dropped.
 /// Records of the `log` crate (rustls, the platform verifier, reqwest,
 /// tungstenite, keyring-core) go through the same filter.
 #[uniffi::export]
@@ -102,15 +104,19 @@ impl Drop for InSinkGuard {
 }
 
 /// `max` for every target, the transport pins of `rocketchat::LOG_FILTER_PINS`
-/// capped at `max` too.
+/// and the DDP driver at `info`, each capped at `max` too.
 fn targets(max: Level) -> Targets {
     let max = LevelFilter::from_level(max);
     // A constant of the rocketchat crate; the tests parse it.
     let pins: Targets = rocketchat::LOG_FILTER_PINS.parse().unwrap_or_default();
-    Targets::new().with_default(max).with_targets(
-        pins.into_iter()
-            .map(|(target, level)| (target, level.min(max))),
-    )
+    Targets::new()
+        .with_default(max)
+        .with_targets(
+            pins.into_iter()
+                .map(|(target, level)| (target, level.min(max))),
+        )
+        // Its debug lines quote DDP frames, message bodies included.
+        .with_target("meteor_ddp::driver", LevelFilter::INFO.min(max))
 }
 
 pub(crate) struct SinkLayer {

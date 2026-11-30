@@ -42,8 +42,6 @@ pub(crate) type Reply<T> = oneshot::Sender<Result<T, FfiError>>;
 /// A command from the account's handle, by area.
 pub(crate) enum Cmd {
     Login(LoginCmd),
-    // Sent by the `Room` handle (slice S4).
-    #[allow(dead_code)]
     Room(RoomCmd),
     Life(LifeCmd),
     View(ViewCmd),
@@ -58,8 +56,6 @@ pub(crate) enum Cmd {
 pub(crate) enum Done {
     Login(LoginDone),
     Session(SessionDone),
-    // Posted by room work (slice S4).
-    #[allow(dead_code)]
     Room(RoomDone),
     Restore(RestoreDone),
     // No sign-out work posts a result: the revoke answers its caller itself.
@@ -103,9 +99,8 @@ pub(super) struct Actor {
     pub(super) session: SessionState,
     pub(super) login: LoginState,
     pub(super) restore: RestoreState,
-    // Filled by slices S4 (rooms) and S5 (lifecycle).
-    #[allow(dead_code)]
     pub(super) rooms: RoomsState,
+    // Filled by slice S5 (lifecycle).
     #[allow(dead_code)]
     pub(super) life: LifeState,
     pub(super) view: ViewState,
@@ -298,6 +293,7 @@ impl Actor {
         self.publish_state();
         view::publish(self);
         while self.timers.try_join_next().is_some() {}
+        rooms::flush(self);
     }
 
     pub(super) fn is_signed_in(&self) -> bool {
@@ -342,9 +338,10 @@ impl Actor {
         }
     }
 
-    /// Replaces the workspace (sign-in, sign-out): results of the old one are
-    /// dropped from now on.
+    /// Replaces the workspace (sign-in, sign-out): open rooms end, results
+    /// of the old one are dropped from now on.
     pub(super) fn reset_workspace(&mut self) {
+        rooms::workspace_replaced(self);
         self.epoch += 1;
         self.ws = Workspace::new();
         self.timers.abort_all();

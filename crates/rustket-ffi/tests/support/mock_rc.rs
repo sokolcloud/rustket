@@ -108,6 +108,8 @@ pub struct Reply {
     pub hang: bool,
     /// Answer only once this gate opens.
     pub gate: Option<Gate>,
+    /// Send no `content-length`: the body ends when the connection closes.
+    pub unsized_body: bool,
 }
 
 impl Reply {
@@ -126,7 +128,15 @@ impl Reply {
             body: body.into(),
             hang: false,
             gate: None,
+            unsized_body: false,
         }
+    }
+
+    /// The same reply without `content-length`, delimited by closing the
+    /// connection.
+    pub fn without_length(mut self) -> Self {
+        self.unsized_body = true;
+        self
     }
 
     /// The same reply, sent once `gate` opens.
@@ -616,11 +626,13 @@ async fn serve_http<S: AsyncRead + AsyncWrite + Unpin>(server: &Arc<Shared>, mut
         return;
     }
     let mut out = format!(
-        "HTTP/1.1 {} {}\r\ncontent-length: {}\r\nconnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nconnection: close\r\n",
         reply.status,
         reason_phrase(reply.status),
-        reply.body.len()
     );
+    if !reply.unsized_body {
+        out.push_str(&format!("content-length: {}\r\n", reply.body.len()));
+    }
     for (k, v) in &reply.headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
