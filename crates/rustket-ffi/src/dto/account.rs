@@ -321,7 +321,9 @@ pub enum AccountPhase {
         reason: Option<SignedOutReason>,
     },
     SignedIn,
-    /// The app is in the background; the session is closed.
+    /// Signed in while the app is in the background (`Rustket.suspend`):
+    /// the session is closed until `Rustket.resume`, which makes it
+    /// `SignedIn` again. Signing out works.
     Suspended,
     /// The account stopped after an internal error.
     Failed {

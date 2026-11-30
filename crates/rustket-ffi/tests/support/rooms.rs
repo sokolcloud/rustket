@@ -112,6 +112,28 @@ pub fn sub_event(rid: &str) -> Value {
     s
 }
 
+/// The subscription document of `rid` as REST returns it.
+pub fn subscription(rid: &str) -> Value {
+    subscriptions()
+        .into_iter()
+        .find(|s| s["rid"] == rid)
+        .unwrap()
+}
+
+/// Every subscription as REST returns them, `rid`'s replaced by `sub`.
+pub fn subscriptions_with(sub: Value) -> Vec<Value> {
+    subscriptions()
+        .into_iter()
+        .map(|s| {
+            if s["rid"] == sub["rid"] {
+                sub.clone()
+            } else {
+                s
+            }
+        })
+        .collect()
+}
+
 fn subscriptions() -> Vec<Value> {
     vec![
         sub(MAIN, "c", 2, Some(T0 + 118_000)),

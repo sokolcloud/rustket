@@ -13,7 +13,8 @@ use rustket_core::session::{Followup, SessionHandle, SessionSpec, apply_event_fo
 use rustket_core::sync::driver::{self, After, Fetch, SyncDriver};
 use rustket_core::sync::{DeltaData, InitialData, RoomSync};
 use rustket_core::workspace::ConnectionState;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Done};
 use super::{lifecycle, rooms, signout};
@@ -40,6 +41,62 @@ pub(super) struct SessionState {
     error: Option<ErrorInfo>,
     /// A failed sync waiting for its retry: (attempt, delay in ms, error).
     retry: Option<(u32, u64, ErrorInfo)>,
+    /// The timer of `retry`.
+    retry_timer: Option<AbortHandle>,
+}
+
+impl SessionState {
+    fn clear_retry(&mut self) {
+        self.retry = None;
+        if let Some(timer) = self.retry_timer.take() {
+            timer.abort();
+        }
+    }
+}
+
+/// A dropped session closing in the background; done once it closed or was
+/// abandoned after [`CLOSE_TIMEOUT`].
+#[derive(Clone)]
+pub(crate) struct Closing(watch::Receiver<bool>);
+
+impl Closing {
+    pub(super) fn is_done(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    pub(super) async fn wait(mut self) {
+        // An error means the close task is gone: nothing is closing any more.
+        let _ = self.0.wait_for(|done| *done).await;
+    }
+}
+
+#[cfg(test)]
+impl Closing {
+    /// A close the test ends by sending `true`.
+    pub(super) fn pending() -> (watch::Sender<bool>, Self) {
+        let (done, closing) = watch::channel(false);
+        (done, Self(closing))
+    }
+}
+
+/// A failed sync waiting for its retry, whose timer sleeps for an hour;
+/// returns the timer.
+#[cfg(test)]
+pub(super) fn set_retry_for_test(actor: &mut Actor) -> AbortHandle {
+    actor.session.clear_retry();
+    actor.session.retry = Some((
+        1,
+        2_000,
+        ErrorInfo {
+            kind: ErrorKind::Internal,
+            reason: None,
+        },
+    ));
+    let timer = actor
+        .timers
+        .spawn(tokio::time::sleep(Duration::from_secs(3_600)));
+    actor.session.retry_timer = Some(timer.clone());
+    timer
 }
 
 /// Results of sync work, tagged with the session generation.
@@ -73,12 +130,18 @@ pub(super) fn pins(actor: &Actor) -> Vec<(String, Fingerprint)> {
     parse_pins(&stored)
 }
 
-/// Starts a new session runner (the old session, if any, is closed).
+/// Starts a new session runner (the old session, if any, is closed). The
+/// only place a runner starts: nothing starts while `lifecycle::may_start`
+/// refuses (the app is suspended).
 pub(super) fn start(actor: &mut Actor) {
     let Some(credentials) = actor.credentials.clone() else {
         return;
     };
     stop(actor);
+    if !lifecycle::may_start(actor) {
+        lifecycle::start_refused(actor);
+        return;
+    }
     let spec = SessionSpec {
         server_id: actor.sid.clone(),
         url: actor.url.clone(),
@@ -90,25 +153,54 @@ pub(super) fn start(actor: &mut Actor) {
 }
 
 /// Drops the runner and the session; the session closes in the background
-/// within [`CLOSE_TIMEOUT`]. Sync results of the old session are dropped.
-pub(super) fn stop(actor: &mut Actor) {
+/// within [`CLOSE_TIMEOUT`] (the returned [`Closing`]). A session that was
+/// ready but whose `Ready` is still queued closes the same way. Sync results
+/// of the old session are dropped.
+pub(super) fn stop(actor: &mut Actor) -> Option<Closing> {
+    let sid = actor.sid.clone();
     let s = &mut actor.session;
-    s.runner = None;
+    let queued = s.runner.take().and_then(|(runner, mut events)| {
+        drop(runner);
+        std::iter::from_fn(|| events.try_recv().ok()).find_map(|ev| match ev {
+            RunnerEvent::Ready(handle) => Some(handle),
+            _ => None,
+        })
+    });
     s.reconnect = None;
     s.error = None;
-    s.retry = None;
+    s.clear_retry();
     s.generation += 1;
     s.driver.restart();
-    if let Some(handle) = s.handle.take() {
-        tokio::spawn(async move {
-            if tokio::time::timeout(CLOSE_TIMEOUT, handle.session().close())
-                .await
-                .is_err()
-            {
-                tracing::debug!("closing a dropped session timed out");
-            }
-        });
+    let handle = s.handle.take().or(queued)?;
+    let (done, closing) = watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::time::timeout(CLOSE_TIMEOUT, handle.session().close())
+            .await
+            .is_err()
+        {
+            tracing::debug!(server = %sid, "closing a dropped session timed out");
+        }
+        drop(handle);
+        done.send_replace(true);
+    });
+    Some(Closing(closing))
+}
+
+/// The runner waits in its start backoff (a start attempt failed).
+pub(super) fn backing_off(actor: &Actor) -> bool {
+    let s = &actor.session;
+    s.runner.is_some() && s.handle.is_none() && s.reconnect.is_some()
+}
+
+/// A failed sync waits for its retry: the wait ends and the sync runs now.
+/// Returns whether one was waiting.
+pub(super) fn retry_now(actor: &mut Actor) -> bool {
+    if actor.session.retry.is_none() {
+        return false;
     }
+    actor.session.clear_retry();
+    resync(actor);
+    true
 }
 
 pub(super) fn runner_closed(actor: &mut Actor) {
@@ -122,7 +214,7 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
             actor.session.error = None;
             // A sync still running belongs to an older session.
             actor.session.driver.restart();
-            actor.session.retry = None;
+            actor.session.clear_retry();
             rooms::on_reconnect(actor);
         }
         RunnerEvent::Event(ev) => on_event(actor, &ev),
@@ -199,11 +291,14 @@ fn initial_load(actor: &mut Actor) {
     start_fetch(actor, fetch, rest);
 }
 
-/// A delta sync (the full load when nothing was loaded yet), coalesced while
-/// a sync runs.
+/// A delta sync (the full load when nothing was loaded yet, or after a long
+/// suspension: `lifecycle::delta_allowed`), coalesced while a sync runs.
 pub(super) fn resync(actor: &mut Actor) {
     let rest = session_rest(actor);
-    let last_sync = actor.ws.last_sync();
+    let last_sync = actor
+        .ws
+        .last_sync()
+        .filter(|_| lifecycle::delta_allowed(actor));
     let fetch = actor.session.driver.resync(last_sync, rest.is_some());
     start_fetch(actor, fetch, rest);
 }
@@ -216,7 +311,7 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
     match fetch {
         Fetch::Nothing => {}
         Fetch::Initial => {
-            actor.session.retry = None;
+            actor.session.clear_retry();
             tokio::spawn(async move {
                 let result = Box::new(rustket_core::sync::initial_load(&rest).await);
                 let _ = tx.send(Done::Session(SessionDone::InitialLoaded {
@@ -226,7 +321,7 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             });
         }
         Fetch::Delta(since) => {
-            actor.session.retry = None;
+            actor.session.clear_retry();
             let open = rooms::open_rids(actor);
             let marks = driver::room_marks(&actor.ws, open.iter().map(String::as_str));
             tokio::spawn(async move {
@@ -273,6 +368,7 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
         }
         SessionDone::RetrySync { generation } => {
             if generation == actor.session.generation && actor.is_signed_in() {
+                actor.session.retry_timer = None;
                 resync(actor);
             }
         }
@@ -304,10 +400,13 @@ fn remember_username(actor: &Actor) {
 
 /// The tail of a finished sync: the follow-up resync, or a retry timer.
 fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
+    if error.is_none() {
+        lifecycle::caught_up(actor);
+    }
     match actor.session.driver.finished(error) {
-        After::Idle => actor.session.retry = None,
+        After::Idle => actor.session.clear_retry(),
         After::Resync => {
-            actor.session.retry = None;
+            actor.session.clear_retry();
             resync(actor);
         }
         After::SignOut => signout::logged_out(actor, "rejected"),
@@ -322,12 +421,14 @@ fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
             if let Some(e) = error {
                 tracing::warn!(server = %actor.sid, attempt, error = %log_safe(e), "sync failed; retrying");
             }
+            actor.session.clear_retry();
             actor.session.retry = Some((attempt, millis(delay), info));
             let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
-            actor.timers.spawn(async move {
+            let timer = actor.timers.spawn(async move {
                 tokio::time::sleep(delay).await;
                 let _ = tx.send(Done::Session(SessionDone::RetrySync { generation }));
             });
+            actor.session.retry_timer = Some(timer);
         }
     }
 }

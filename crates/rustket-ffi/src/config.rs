@@ -35,6 +35,9 @@ pub(crate) struct ConfigStore {
     /// `None` only while dropping.
     tx: Option<mpsc::Sender<Cmd>>,
     writer: Option<std::thread::JoinHandle<()>>,
+    /// How many times [`Self::flush`] was called.
+    #[cfg(test)]
+    pub(crate) flushes: std::sync::atomic::AtomicUsize,
 }
 
 #[allow(dead_code)]
@@ -53,6 +56,8 @@ impl ConfigStore {
             config: Mutex::new(None),
             tx: Some(tx),
             writer: Some(thread),
+            #[cfg(test)]
+            flushes: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -114,6 +119,9 @@ impl ConfigStore {
     /// Returns whether it is on disk: `false` after a timeout, or when the
     /// newest save failed.
     pub(crate) fn flush(&self, timeout: Duration) -> bool {
+        #[cfg(test)]
+        self.flushes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (ack, done) = mpsc::channel();
         self.send(Cmd::Flush(ack)) && done.recv_timeout(timeout).unwrap_or(false)
     }

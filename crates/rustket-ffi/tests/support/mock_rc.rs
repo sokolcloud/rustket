@@ -35,7 +35,11 @@
 //! - **Faults**: [`MockRc::kill`] drops the live DDP sockets;
 //!   [`MockRc::refuse`] drops every new connection (REST and DDP: the server is
 //!   unreachable); [`MockRc::stall`] accepts new DDP sockets and never reads
-//!   from them.
+//!   from them; [`MockRc::freeze`] stops reading the live ones;
+//!   [`MockRc::mute`] makes the live ones read and drop every frame, answer
+//!   nothing and notice only their end.
+//! - **Sockets over time**: when each DDP socket was accepted and when the
+//!   mock saw it end ([`MockRc::ddp_spans`], [`MockRc::ddp_overlap`]).
 //! - **Log**: every REST request ([`MockRc::requests`]) and every client DDP
 //!   frame ([`MockRc::ddp_frames`]), with bounded waits that fail the test
 //!   instead of hanging.
@@ -189,6 +193,8 @@ pub struct Request {
     /// Lowercased names.
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// When the mock had read it.
+    pub at: Instant,
 }
 
 impl Request {
@@ -231,9 +237,23 @@ struct State {
     /// `(connection index, client frame)`; a `{"msg": "closed"}` entry when a
     /// socket ended.
     frames: Vec<(usize, Value)>,
-    /// Senders to the live DDP sockets: `Some(frame)` sends, `None` kills.
-    conns: Vec<mpsc::UnboundedSender<Option<Value>>>,
+    /// Senders to the live DDP sockets.
+    conns: Vec<mpsc::UnboundedSender<Ctl>>,
+    /// The next client frame matching it freezes its socket (once).
+    freeze_after: Option<FramePred>,
     ddp_connections: usize,
+    /// When each DDP socket was accepted and when it ended, by index.
+    spans: Vec<(Instant, Option<Instant>)>,
+}
+
+type FramePred = Box<dyn Fn(&Value) -> bool + Send>;
+
+/// What the test tells a live DDP socket.
+enum Ctl {
+    Frame(Value),
+    Kill,
+    Freeze,
+    Mute,
 }
 
 struct Shared {
@@ -283,7 +303,9 @@ impl MockRc {
                 requests: Vec::new(),
                 frames: Vec::new(),
                 conns: Vec::new(),
+                freeze_after: None,
                 ddp_connections: 0,
+                spans: Vec::new(),
             }),
             changed: Condvar::new(),
         });
@@ -453,7 +475,7 @@ impl MockRc {
     /// Sends `frame` on every live DDP socket.
     pub fn push(&self, frame: Value) {
         for c in &self.shared.lock().conns {
-            let _ = c.send(Some(frame.clone()));
+            let _ = c.send(Ctl::Frame(frame.clone()));
         }
     }
 
@@ -470,7 +492,33 @@ impl MockRc {
     /// Drops every live DDP socket (the client sees a network failure).
     pub fn kill(&self) {
         for c in self.shared.lock().conns.drain(..) {
-            let _ = c.send(None);
+            let _ = c.send(Ctl::Kill);
+        }
+    }
+
+    /// The live DDP sockets stop reading; they stay open until
+    /// [`Self::kill`]. What the client writes then waits in the socket
+    /// buffers, so its close still finishes at once unless they are full
+    /// (see [`Self::freeze_after`]).
+    pub fn freeze(&self) {
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::Freeze);
+        }
+    }
+
+    /// The DDP socket that sends the next client frame matching `pred`
+    /// answers it, then stops reading (as [`Self::freeze`]); once. With
+    /// enough data still to write behind that frame, the client's writer
+    /// blocks on the full socket and its close waits behind it.
+    pub fn freeze_after(&self, pred: impl Fn(&Value) -> bool + Send + 'static) {
+        self.shared.lock().freeze_after = Some(Box::new(pred));
+    }
+
+    /// The live DDP sockets go on reading but drop every frame and answer
+    /// nothing (not even a close); each ends when the client drops it.
+    pub fn mute(&self) {
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::Mute);
         }
     }
 
@@ -511,6 +559,29 @@ impl MockRc {
     /// DDP connections accepted so far.
     pub fn ddp_connections(&self) -> usize {
         self.shared.lock().ddp_connections
+    }
+
+    /// When each DDP socket was accepted and when the mock saw it end
+    /// (`None`: still open, or frozen), by connection index.
+    pub fn ddp_spans(&self) -> Vec<(Instant, Option<Instant>)> {
+        self.shared.lock().spans.clone()
+    }
+
+    /// Two DDP sockets were open at once: one was accepted before an
+    /// earlier one ended.
+    pub fn ddp_overlap(&self) -> bool {
+        let spans = self.ddp_spans();
+        spans.iter().enumerate().any(|(i, (opened, _))| {
+            spans[..i]
+                .iter()
+                .any(|(_, ended)| ended.is_none_or(|e| e > *opened))
+        })
+    }
+
+    /// Waits (at most [`WAIT`]) until the DDP socket `idx` has ended.
+    pub fn wait_ddp_end(&self, idx: usize) -> Instant {
+        self.wait(|st| st.spans.get(idx).and_then(|(_, end)| *end))
+            .expect("timed out waiting for a DDP socket to end")
     }
 
     /// Waits (at most [`WAIT`]) for a REST request matching `pred`.
@@ -675,13 +746,20 @@ fn reason_phrase(status: u16) -> &'static str {
 async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
+    // Where the search for the end of the head goes on (long URLs).
+    let mut scanned = 0;
     let (head_end, len) = loop {
         let n = s.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        let found = buf[scanned..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + scanned);
+        scanned = buf.len().saturating_sub(3);
+        if let Some(end) = found {
             let head = String::from_utf8_lossy(&buf[..end]).to_string();
             let len = head
                 .lines()
@@ -724,25 +802,41 @@ async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
         query,
         headers,
         body,
+        at: Instant::now(),
     })
 }
 
 async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
-    let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
         return;
     };
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::unbounded_channel();
     let (idx, stall) = {
         let mut st = server.lock();
         st.ddp_connections += 1;
         st.conns.push(tx);
+        st.spans.push((Instant::now(), None));
         (st.ddp_connections - 1, st.stall)
     };
     server.changed.notify_all();
+    serve_ddp_socket(&server, ws, rx, idx, stall).await;
+    if let Some(span) = server.lock().spans.get_mut(idx) {
+        span.1 = Some(Instant::now());
+    }
+    server.changed.notify_all();
+}
+
+/// Until the socket ends or is killed.
+async fn serve_ddp_socket(
+    server: &Arc<Shared>,
+    mut ws: tokio_tungstenite::WebSocketStream<TcpStream>,
+    mut rx: mpsc::UnboundedReceiver<Ctl>,
+    idx: usize,
+    stall: bool,
+) {
     if stall {
         // Never read; ends when killed.
-        let _ = rx.recv().await;
-        return;
+        return frozen(&mut rx).await;
     }
     let text = |v: Value| Ws::text(v.to_string());
     if ws.send(text(json!({"server_id": "0"}))).await.is_err() {
@@ -751,13 +845,15 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
-                Some(Some(frame)) => {
+                Some(Ctl::Frame(frame)) => {
                     if ws.send(text(frame)).await.is_err() {
                         break;
                     }
                 }
+                Some(Ctl::Freeze) => return frozen(&mut rx).await,
+                Some(Ctl::Mute) => return muted(ws.get_mut(), &mut rx).await,
                 // Killed: drop the socket without a close frame.
-                _ => return,
+                Some(Ctl::Kill) | None => return,
             },
             frame = ws.next() => {
                 let t = match frame {
@@ -766,18 +862,57 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
                     Some(Ok(_)) => continue,
                 };
                 let v: Value = serde_json::from_str(&t).unwrap_or_default();
-                let reply = reply_to(&server, idx, &v);
+                let reply = reply_to(server, idx, &v);
                 server.changed.notify_all();
                 if let Some(r) = reply
                     && ws.send(text(r)).await.is_err()
                 {
                     break;
                 }
+                let freeze = {
+                    let mut st = server.lock();
+                    let hit = st.freeze_after.as_ref().is_some_and(|p| p(&v));
+                    if hit {
+                        st.freeze_after = None;
+                    }
+                    hit
+                };
+                if freeze {
+                    return frozen(&mut rx).await;
+                }
             }
         }
     }
     server.lock().frames.push((idx, json!({"msg": "closed"})));
-    server.changed.notify_all();
+}
+
+/// Reads nothing until killed.
+async fn frozen(rx: &mut mpsc::UnboundedReceiver<Ctl>) {
+    while let Some(c) = rx.recv().await {
+        if matches!(c, Ctl::Kill) {
+            return;
+        }
+    }
+}
+
+/// Reads and drops raw bytes until the client ends the socket or it is
+/// killed.
+async fn muted(s: &mut TcpStream, rx: &mut mpsc::UnboundedReceiver<Ctl>) {
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            n = s.read(&mut buf) => {
+                if !matches!(n, Ok(n) if n > 0) {
+                    return;
+                }
+            }
+            c = rx.recv() => {
+                if matches!(c, Some(Ctl::Kill) | None) {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {

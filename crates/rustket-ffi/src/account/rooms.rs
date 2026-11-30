@@ -345,6 +345,16 @@ pub(super) fn on_reconnect(actor: &mut Actor) {
     }
 }
 
+/// The session goes (the app is suspended): every open room drops its
+/// watch, which unsubscribes; the next session's [`on_reconnect`] watches
+/// again.
+pub(super) fn drop_watches(actor: &mut Actor) {
+    for room in actor.rooms.rooms.values_mut() {
+        room.watch = None;
+        room.watching = None;
+    }
+}
+
 /// The history of `rid` was replaced: an open room reloads its first page.
 pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
     if !actor.rooms.rooms.contains_key(rid) {

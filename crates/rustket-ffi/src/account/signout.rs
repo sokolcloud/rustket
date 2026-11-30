@@ -498,7 +498,7 @@ async fn remove_server(app: &Arc<AppShared>, sid: ServerId) -> Result<(), FfiErr
 
 #[uniffi::export]
 impl Account {
-    /// Signs out. Allowed while `SignedIn`, `Restoring` and
+    /// Signs out. Allowed while `SignedIn`, `Suspended`, `Restoring` and
     /// `WaitingForSecrets` (an account whose token cannot be read can still
     /// be signed out); `NotSignedIn` while signed out.
     ///

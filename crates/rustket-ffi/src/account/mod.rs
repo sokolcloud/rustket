@@ -14,7 +14,7 @@
 //! `login` (password login, two-factor rounds, cancelling, the login
 //! options), `restore` (how an account starts: restored from its stored token
 //! or signed out), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
-//! (reconnect, shutdown; suspend and resume in S5), `signout` (signing out,
+//! (reconnect, shutdown, suspend and resume), `signout` (signing out,
 //! a session the server ended, purging the secrets of signed-out accounts,
 //! removing a server), `session` (the session runner and sync) and `view`
 //! (the room list and its filter).
@@ -188,6 +188,18 @@ impl AccountShared {
         }
     }
 
+    /// Sends a lifecycle command like [`Self::shutdown`]: under the link's
+    /// lock and regardless of `stopped`, so an actor restarted while
+    /// `suspend` or `resume` runs either read the app's flag when it started
+    /// or gets `cmd`. Returns whether the actor took it; a failed send drops
+    /// only a oneshot sender.
+    pub(crate) fn send_life(&self, cmd: lifecycle::LifeCmd) -> bool {
+        let link = self.link();
+        link.tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(Cmd::Life(cmd)).is_ok())
+    }
+
     /// The server is being removed: no actor of this account starts again
     /// (`Account::reconnect` checks it under the link's lock).
     pub(crate) fn mark_removed(&self) {
@@ -207,7 +219,10 @@ impl AccountShared {
     pub(crate) fn publish_state(&self, mut snapshot: AccountSnapshot) {
         snapshot.revision = self.state_rev.fetch_add(1, Ordering::Relaxed) + 1;
         self.signed_in.store(
-            matches!(snapshot.phase, AccountPhase::SignedIn),
+            matches!(
+                snapshot.phase,
+                AccountPhase::SignedIn | AccountPhase::Suspended
+            ),
             Ordering::Relaxed,
         );
         self.state.put(snapshot);
@@ -423,7 +438,8 @@ impl Account {
     /// secret store again, like `Rustket.secrets_status()`, so a retry button
     /// on the waiting screen can call this; once the store is usable the
     /// account reads its token. A stopped account (`Failed`) restarts, unless
-    /// the `Rustket` is gone. Does nothing once the server is removed.
+    /// the `Rustket` is gone. Does nothing once the server is removed. While
+    /// the app is suspended (`Rustket.suspend`) no session starts.
     pub fn reconnect(&self) {
         let mut link = self.shared.link();
         if link.removed {

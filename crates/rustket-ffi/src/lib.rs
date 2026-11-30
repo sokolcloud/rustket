@@ -180,8 +180,7 @@ pub(crate) struct AppShared {
     pub(crate) prefs_rev: AtomicU64,
     /// The pending browser logins of every account (`links`): a leaf lock.
     pub(crate) links: links::LinkState,
-    /// The debounce of `network_changed` (slice S5).
-    #[allow(dead_code)]
+    /// Whether the app is suspended, and the debounce of `network_changed`.
     pub(crate) net: account::lifecycle::NetState,
 }
 

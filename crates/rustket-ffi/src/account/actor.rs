@@ -23,7 +23,7 @@ use tokio::task::JoinSet;
 
 use super::AccountShared;
 use super::browser::{self, BrowserCmd, BrowserDone};
-use super::lifecycle::{self, LifeCmd, LifeState};
+use super::lifecycle::{self, LifeCmd, LifeDone, LifeState};
 use super::login::{self, LoginCmd, LoginDone, LoginState};
 use super::restore::{self, RestoreCmd, RestoreDone, RestoreState, StartMode};
 use super::rooms::{self, RoomCmd, RoomDone, RoomsState};
@@ -61,6 +61,7 @@ pub(crate) enum Done {
     Session(SessionDone),
     Room(RoomDone),
     Restore(RestoreDone),
+    Life(LifeDone),
     // No sign-out work posts a result: the revoke answers its caller itself.
     #[allow(dead_code)]
     SignOut(SignOutDone),
@@ -103,8 +104,6 @@ pub(super) struct Actor {
     pub(super) login: LoginState,
     pub(super) restore: RestoreState,
     pub(super) rooms: RoomsState,
-    // Filled by slice S5 (lifecycle).
-    #[allow(dead_code)]
     pub(super) life: LifeState,
     pub(super) view: ViewState,
     /// The last state published, without its revision.
@@ -159,7 +158,7 @@ pub(super) fn spawn(
         login: LoginState::default(),
         restore: RestoreState::default(),
         rooms: RoomsState::default(),
-        life: LifeState::default(),
+        life: LifeState::new(app.net.is_suspended()),
         view: ViewState::new(shared.filter()),
         last_state: None,
     };
@@ -286,6 +285,7 @@ impl Actor {
             Input::Done(Done::Room(d)) => rooms::done(self, d),
             Input::Done(Done::Restore(d)) => restore::done(self, d),
             Input::Done(Done::SignOut(d)) => signout::done(self, d),
+            Input::Done(Done::Life(d)) => lifecycle::done(self, d),
             Input::Runner(Some(ev)) => session::on_runner(self, ev),
             Input::Runner(None) => session::runner_closed(self),
             Input::TypingTick => self.ws.expire_typing(Instant::now()),
@@ -330,7 +330,7 @@ impl Actor {
         AccountSnapshot {
             revision: 0,
             server_id: self.sid.as_str().to_owned(),
-            phase: self.phase.clone(),
+            phase: lifecycle::phase(self),
             connection: session::connection(self),
             sync: session::sync_status(self),
             me: self.me(),
@@ -383,7 +383,7 @@ impl Drop for Actor {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -440,7 +440,7 @@ mod tests {
 
     /// A `Rustket` with its config loaded and a listener that accepts
     /// connections and never answers.
-    fn app() -> (Arc<Rustket>, Arc<AppShared>, std::net::TcpListener) {
+    pub(in crate::account) fn app() -> (Arc<Rustket>, Arc<AppShared>, std::net::TcpListener) {
         let rk = Rustket::with_memory_secrets(dirs()).unwrap();
         let app = rk.shared.clone();
         runtime::runtime()
@@ -696,8 +696,17 @@ mod tests {
         assert!(matches!(account.state().phase, AccountPhase::Failed { .. }));
     }
 
+    /// The next result spawned work of `actor` posts (at most [`WAIT`]).
+    pub(in crate::account) fn next_done(actor: &mut Actor) -> Done {
+        runtime::runtime()
+            .unwrap()
+            .block_on(tokio::time::timeout(WAIT, actor.done_rx.recv()))
+            .expect("no result posted")
+            .unwrap()
+    }
+
     /// An actor of `sid` at `url` that is not running, and its command sender.
-    fn bare_actor(
+    pub(in crate::account) fn bare_actor(
         app: &Arc<AppShared>,
         sid: ServerId,
         url: &str,
