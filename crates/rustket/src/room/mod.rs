@@ -656,6 +656,22 @@ impl RoomView {
         ))
     }
 
+    /// Shows the first message of thread `tmid` in the timeline (a starred
+    /// thread opened from Favorites): from the thread index's copy, else as
+    /// a permalink (the timeline's copy, else fetched).
+    pub fn show_thread_head(&mut self, tmid: &str, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        let copy = ctx
+            .workspace
+            .thread_index()
+            .parent(tmid)
+            .filter(|p| p.rid == self.rid && p.tmid.is_none() && p.ts.is_some())
+            .cloned();
+        match copy {
+            Some(m) => self.show(m, ctx),
+            None => self.focus_message(tmid, ctx),
+        }
+    }
+
     fn show_message(
         &mut self,
         m: rocketchat::models::Message,
@@ -2076,6 +2092,548 @@ mod tests {
         let _ = rv.on_changes(&ch, &mut ctx);
         assert_eq!(rv.timeline.selected(), Some("u0"));
         assert!(!rv.marking_read);
+    }
+
+    /// Runs `f` with a context for room R1 of `ws` (no session).
+    fn in_room<R>(
+        ws: &mut Workspace,
+        prefs: &UiPrefs,
+        f: impl FnOnce(&mut UpdateCtx<'_>) -> R,
+    ) -> R {
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: ws,
+            session: None,
+            images: &images,
+            prefs,
+        };
+        f(&mut ctx)
+    }
+
+    /// The parent `id` (sent at `ms`) of a thread the user starred, in the
+    /// thread index as the sidebar's Favorites lists it.
+    fn starred_head(ws: &mut Workspace, id: &str, ms: i64) -> RcMessage {
+        let mut m = from_bob(id, ms);
+        m.tcount = Some(2);
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+        ws.set_starred_threads(true);
+        ws.apply_thread_parents(vec![m.clone()]);
+        ws.set_thread_starred("R1", id, true);
+        assert!(ws.thread_index().parent(id).is_some());
+        m
+    }
+
+    /// The first history page is requested (`RoomView::open`), not here yet.
+    fn page_in_flight(ws: &mut Workspace) -> (HistoryCursor, PageTicket) {
+        ws.reset_room_timelines("R1");
+        ws.begin_load_older_ticket("R1").unwrap()
+    }
+
+    fn deliver(
+        rv: &mut RoomView,
+        ctx: &mut UpdateCtx<'_>,
+        ticket: (HistoryCursor, PageTicket),
+        msgs: Vec<RcMessage>,
+    ) {
+        let _ = rv.update(Message::HistoryPage(ticket.0, ticket.1, Ok(msgs)), ctx);
+    }
+
+    /// What the app does after every update: the room sees the changes.
+    fn settle(rv: &mut RoomView, ctx: &mut UpdateCtx<'_>) {
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, ctx);
+    }
+
+    /// Defect 2026-12-01: a starred thread opened from Favorites showed the
+    /// room at its end. Its head is now shown once the first page is there.
+    #[tokio::test]
+    async fn thread_head_in_the_first_page_of_a_fresh_room() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        in_room(&mut ws, &prefs, |ctx| {
+            starred_head(ctx.workspace, "H", 1_500_000);
+            let (mut rv, _) = RoomView::open(ctx);
+            let ticket = page_in_flight(ctx.workspace);
+            let _ = rv.show_thread_head("H", ctx);
+            assert_eq!(rv.timeline.selected(), None, "waits for the page");
+            assert!(rv.timeline.at_bottom());
+            deliver(
+                &mut rv,
+                ctx,
+                ticket,
+                vec![
+                    from_bob("old", 500_000),
+                    from_bob("H", 1_500_000),
+                    from_bob("n1", 2_000_000),
+                    from_bob("n2", 3_000_000),
+                ],
+            );
+            settle(&mut rv, ctx);
+            assert_eq!(rv.timeline.selected(), Some("H"));
+            assert!(!rv.timeline.at_bottom());
+            assert!(!rv.timeline.below_view(ctx.workspace, "n2"));
+        });
+    }
+
+    /// The head is older than the first page: older pages are loaded.
+    #[tokio::test]
+    async fn thread_head_older_than_the_first_page() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        in_room(&mut ws, &prefs, |ctx| {
+            starred_head(ctx.workspace, "H", 1_000_000);
+            let (mut rv, _) = RoomView::open(ctx);
+            let ticket = page_in_flight(ctx.workspace);
+            let _ = rv.show_thread_head("H", ctx);
+            deliver(
+                &mut rv,
+                ctx,
+                ticket,
+                vec![
+                    from_bob("n1", 2_000_000),
+                    from_bob("n2", 3_000_000),
+                    from_bob("n3", 4_000_000),
+                ],
+            );
+            // The older page is asked for (not run: no session here).
+            let ch = ctx.workspace.take_changes();
+            let a = rv.timeline.on_changes(&ch, ctx);
+            assert!(a.effects.iter().any(|e| matches!(e, Effect::LoadOlder)));
+            assert_eq!(rv.timeline.selected(), None);
+            let ticket = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+            deliver(
+                &mut rv,
+                ctx,
+                ticket,
+                vec![from_bob("old", 500_000), from_bob("H", 1_000_000)],
+            );
+            settle(&mut rv, ctx);
+            assert_eq!(rv.timeline.selected(), Some("H"));
+            assert!(!rv.timeline.at_bottom());
+            assert!(!rv.timeline.below_view(ctx.workspace, "n3"));
+        });
+    }
+
+    /// The thread panel fetches the head at the same time as the room's
+    /// first page and puts it into the room timeline (`Msg::Parent` →
+    /// `apply_message`). Selected then, the view froze at it and the page
+    /// pruned it: an empty room behind "N new messages".
+    #[tokio::test]
+    async fn thread_head_fetched_by_the_panel_before_the_first_page() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        in_room(&mut ws, &prefs, |ctx| {
+            let head = starred_head(ctx.workspace, "H", 1_000_000);
+            let (mut rv, _) = RoomView::open(ctx);
+            let ticket = page_in_flight(ctx.workspace);
+            let _ = rv.show_thread_head("H", ctx);
+            ctx.workspace.apply_message(head);
+            settle(&mut rv, ctx);
+            assert_eq!(rv.timeline.selected(), None, "waits for the page");
+            deliver(
+                &mut rv,
+                ctx,
+                ticket,
+                vec![
+                    from_bob("n1", 2_000_000),
+                    from_bob("n2", 3_000_000),
+                    from_bob("n3", 4_000_000),
+                ],
+            );
+            let ch = ctx.workspace.take_changes();
+            let a = rv.timeline.on_changes(&ch, ctx);
+            assert!(a.effects.iter().any(|e| matches!(e, Effect::LoadOlder)));
+            let ticket = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+            deliver(
+                &mut rv,
+                ctx,
+                ticket,
+                vec![from_bob("old", 500_000), from_bob("H", 1_000_000)],
+            );
+            settle(&mut rv, ctx);
+            assert_eq!(rv.timeline.selected(), Some("H"));
+            assert!(!rv.timeline.below_view(ctx.workspace, "n1"));
+            assert!(!rv.timeline.below_view(ctx.workspace, "n3"));
+        });
+    }
+
+    /// The room is open and scrolled elsewhere; without an index copy the
+    /// head is taken from the timeline or fetched (the permalink path).
+    #[tokio::test]
+    async fn thread_head_in_an_open_room() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        in_room(&mut ws, &prefs, |ctx| {
+            starred_head(ctx.workspace, "H", 1_500_000);
+            let (mut rv, _) = RoomView::open(ctx);
+            first_page(
+                &mut rv,
+                ctx,
+                vec![
+                    from_bob("a", 500_000),
+                    from_bob("H", 1_500_000),
+                    from_bob("b", 2_000_000),
+                    from_bob("c", 3_000_000),
+                ],
+            );
+            settle(&mut rv, ctx);
+            let _ = rv.timeline.jump_to("a", RcDate::from_millis(500_000), ctx);
+            assert_eq!(rv.timeline.selected(), Some("a"));
+            let _ = rv.show_thread_head("H", ctx);
+            assert_eq!(rv.timeline.selected(), Some("H"));
+            assert!(!rv.timeline.below_view(ctx.workspace, "c"));
+            // Not indexed: the timeline's copy.
+            let _ = rv.timeline.jump_to("a", RcDate::from_millis(500_000), ctx);
+            let _ = rv.show_thread_head("b", ctx);
+            assert_eq!(rv.timeline.selected(), Some("b"));
+            // Not loaded either: fetched, then shown.
+            let a = rv.show_thread_head("gone", ctx);
+            assert_eq!(rv.timeline.selected(), Some("b"));
+            assert!(a.effects.is_empty());
+            let _ = rv.update(
+                Message::Focused(Ok(Box::new(from_bob("c", 3_000_000)))),
+                ctx,
+            );
+            assert_eq!(rv.timeline.selected(), Some("c"));
+        });
+    }
+
+    /// Review: an index copy of another room's message (the index never
+    /// holds replies) is not shown; the head is fetched instead.
+    #[tokio::test]
+    async fn thread_head_ignores_another_rooms_index_copy() {
+        use futures::StreamExt;
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut m = from_bob("H", 1_500_000);
+        m.rid = "R2".into();
+        m.tcount = Some(2);
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+        ws.set_starred_threads(true);
+        ws.apply_thread_parents(vec![m]);
+        assert!(ws.thread_index().parent("H").is_some());
+        let task = in_room(&mut ws, &prefs, |ctx| {
+            let (mut rv, _) = RoomView::open(ctx);
+            first_page(&mut rv, ctx, vec![from_bob("a", 500_000)]);
+            settle(&mut rv, ctx);
+            let a = rv.show_thread_head("H", ctx);
+            assert_eq!(rv.timeline.selected(), None);
+            a.task
+        });
+        let out: Vec<_> = iced_runtime::task::into_stream(task)
+            .expect("the head is fetched")
+            .collect()
+            .await;
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, iced_runtime::Action::Output(Message::Focused(_))))
+        );
+    }
+
+    /// Opening at a thread's head marks the room read exactly as the other
+    /// jumps (search, Activity: `show` of the message) do: not while held
+    /// at the head, and under the Rocket.Chat rule only once the first
+    /// unread message was seen at the bottom.
+    #[tokio::test]
+    async fn thread_head_reads_like_other_jumps() {
+        #[derive(Debug, PartialEq)]
+        struct Read {
+            marking: bool,
+            readable: bool,
+            awaiting: bool,
+            bar: Option<Option<u64>>,
+        }
+        /// The room held at the head, after "Jump to latest", after the
+        /// first unread message (u1) showed.
+        fn run(via_head: bool, mark_read_on_open: bool) -> [Read; 3] {
+            let mut ws = workspace();
+            unread_room(&mut ws, 3);
+            let prefs = UiPrefs {
+                mark_read_on_open,
+                ..UiPrefs::default()
+            };
+            in_room(&mut ws, &prefs, |ctx| {
+                let head = starred_head(ctx.workspace, "H", 500_000);
+                let (mut rv, _) = RoomView::open(ctx);
+                let ticket = page_in_flight(ctx.workspace);
+                let _ = rv.set_visible(true, ctx);
+                let _ = if via_head {
+                    rv.show_thread_head("H", ctx)
+                } else {
+                    rv.show(head, ctx)
+                };
+                let mut page = unread_page();
+                page[0] = from_bob("H", 500_000);
+                deliver(&mut rv, ctx, ticket, page);
+                let _ = rv.set_visible(true, ctx);
+                settle(&mut rv, ctx);
+                let _ = rv.set_visible(true, ctx);
+                assert_eq!(rv.timeline.selected(), Some("H"));
+                let state = |rv: &RoomView, ws: &Workspace| Read {
+                    marking: rv.marking_read,
+                    readable: rv.readable(ws),
+                    awaiting: rv.awaiting_first_unread(ws),
+                    bar: rv.unread_bar_count(ws),
+                };
+                let held = state(&rv, ctx.workspace);
+                let a = rv.timeline.update(timeline::Message::JumpToLatest, ctx);
+                let _ = rv.handle_effects(a.map(Message::Timeline), ctx);
+                let _ = rv.set_visible(true, ctx);
+                let latest = state(&rv, ctx.workspace);
+                sensor_shows(&mut rv, ctx, "u1");
+                let _ = rv.set_visible(true, ctx);
+                [held, latest, state(&rv, ctx.workspace)]
+            })
+        }
+        for on_open in [false, true] {
+            let [held, latest, seen] = run(true, on_open);
+            assert_eq!([&held, &latest, &seen], run(false, on_open).each_ref());
+            let marked_on_open = Read {
+                marking: true,
+                readable: true,
+                awaiting: false,
+                bar: None,
+            };
+            if on_open {
+                assert_eq!(
+                    held,
+                    Read {
+                        readable: false,
+                        ..marked_on_open
+                    }
+                );
+                assert_eq!(latest, marked_on_open);
+                assert_eq!(seen, marked_on_open);
+            } else {
+                let waiting = Read {
+                    marking: false,
+                    readable: false,
+                    awaiting: true,
+                    bar: Some(Some(3)),
+                };
+                assert_eq!(held, waiting);
+                assert_eq!(latest, waiting, "the first unread was not seen");
+                assert!(seen.marking && seen.readable && !seen.awaiting, "{seen:?}");
+            }
+        }
+    }
+
+    /// A jump from the bottom to a message far above it: the next frame
+    /// reports the grown list at offset 0 from the bottom (the scrollable
+    /// publishes every viewport change). That is no return to the bottom:
+    /// the view stays held at the target and its row stays built.
+    #[tokio::test]
+    async fn a_deep_jump_survives_the_next_frame() {
+        use iced::advanced::widget::Operation;
+        use iced::{Rectangle, mouse};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        struct Find(iced::widget::Id, Option<Rectangle>);
+        impl Operation for Find {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+                if id == Some(&self.0) {
+                    self.1 = Some(bounds);
+                }
+            }
+        }
+        let mut ws = workspace();
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            rustket_ui::theme::font_regular(),
+            iced::Pixels(rustket_ui::theme::TEXT_BODY),
+        ));
+        let size = iced::Size::new(1000.0, 700.0);
+        // One frame: build, redraw, hand what the widgets published back.
+        let frame = |rv: &mut RoomView,
+                     ws: &mut Workspace,
+                     cache: Cache,
+                     renderer: &mut iced::Renderer|
+         -> (Cache, Option<Rectangle>) {
+            let vctx = view_ctx(ws, &sid, &url, &images, &prefs);
+            let mut ui = UserInterface::build(rv.view(&vctx), size, cache, renderer);
+            let mut msgs = Vec::new();
+            let _ = ui.update(
+                &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                ))],
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut msgs,
+            );
+            let mut find = Find(timeline::row_id("m030"), None);
+            ui.operate(renderer, &mut find);
+            let cache = ui.into_cache();
+            in_room(ws, &prefs, |ctx| {
+                for m in msgs {
+                    let _ = rv.update(m, ctx);
+                }
+            });
+            (cache, find.1)
+        };
+        let mut rv = in_room(&mut ws, &prefs, |ctx| {
+            let (mut rv, _) = RoomView::open(ctx);
+            let page = (0..150)
+                .map(|i| {
+                    let mut m = from_bob(&format!("m{i:03}"), 1_000_000 + i * 60_000);
+                    m.msg = format!("message number {i} about the release notes");
+                    m
+                })
+                .collect();
+            first_page(&mut rv, ctx, page);
+            settle(&mut rv, ctx);
+            let _ = rv.set_visible(true, ctx);
+            rv
+        });
+        let (cache, _) = frame(&mut rv, &mut ws, Cache::default(), &mut renderer);
+        let (cache, _) = frame(&mut rv, &mut ws, cache, &mut renderer);
+        assert!(rv.timeline.at_bottom());
+        in_room(&mut ws, &prefs, |ctx| {
+            let _ = rv
+                .timeline
+                .jump_to("m030", RcDate::from_millis(1_000_000 + 30 * 60_000), ctx);
+        });
+        assert!(!rv.timeline.at_bottom());
+        let (cache, row) = frame(&mut rv, &mut ws, cache, &mut renderer);
+        let (_, again) = frame(&mut rv, &mut ws, cache, &mut renderer);
+        assert_eq!(rv.timeline.selected(), Some("m030"));
+        assert!(!rv.timeline.at_bottom(), "released by the layout report");
+        assert!(rv.timeline.window() >= 119 + 40, "{}", rv.timeline.window());
+        assert!(row.is_some() && again.is_some(), "the target row is built");
+    }
+
+    /// Review: a jump to a message in the last screen of a room
+    /// that was not open (Activity, search: a recent mention). The reveal
+    /// stays at the bottom and the room's first frames report offset 0,
+    /// which the hold ignores: the room stayed held and unread with its end
+    /// on screen. The reveal's offset ends the hold as a report did before.
+    #[tokio::test]
+    async fn a_shallow_jump_in_a_fresh_room_ends_at_the_bottom() {
+        use futures::{FutureExt, StreamExt};
+        use iced::mouse;
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut ws = workspace();
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs {
+            mark_read_on_open: true,
+            ..UiPrefs::default()
+        };
+        let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            rustket_ui::theme::font_regular(),
+            iced::Pixels(rustket_ui::theme::TEXT_BODY),
+        ));
+        let size = iced::Size::new(1000.0, 700.0);
+        // One frame: build, redraw, run `task`'s widget operations like the
+        // runtime, hand what the widgets and the task published back.
+        let frame = |rv: &mut RoomView,
+                     ws: &mut Workspace,
+                     cache: Cache,
+                     renderer: &mut iced::Renderer,
+                     task: Task<Message>|
+         -> Cache {
+            let vctx = view_ctx(ws, &sid, &url, &images, &prefs);
+            let mut ui = UserInterface::build(rv.view(&vctx), size, cache, renderer);
+            let mut msgs = Vec::new();
+            let _ = ui.update(
+                &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                ))],
+                mouse::Cursor::Unavailable,
+                renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut msgs,
+            );
+            if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+                // A `Task::done` (also each `map`) yields once before its
+                // value: many idle polls in a row mean nothing more comes.
+                let mut idle = 0;
+                while idle < 16 {
+                    let action = match stream.next().now_or_never() {
+                        Some(Some(action)) => action,
+                        Some(None) => break,
+                        None => {
+                            idle += 1;
+                            continue;
+                        }
+                    };
+                    idle = 0;
+                    match action {
+                        iced_runtime::Action::Widget(op) => {
+                            let mut current = Some(op);
+                            while let Some(mut op) = current.take() {
+                                ui.operate(renderer, op.as_mut());
+                                if let iced::advanced::widget::operation::Outcome::Chain(next) =
+                                    op.finish()
+                                {
+                                    current = Some(next);
+                                }
+                            }
+                        }
+                        iced_runtime::Action::Output(m) => msgs.push(m),
+                        _ => {}
+                    }
+                }
+            }
+            let cache = ui.into_cache();
+            in_room(ws, &prefs, |ctx| {
+                for m in msgs {
+                    let _ = rv.update(m, ctx);
+                }
+                let _ = rv.set_visible(true, ctx);
+            });
+            cache
+        };
+        unread_room(&mut ws, 2);
+        let page: Vec<RcMessage> = (0..150)
+            .map(|i| {
+                let mut m = from_bob(&format!("m{i:03}"), 1_000_000 + i * 60_000);
+                m.msg = format!("message number {i} about the release notes");
+                m
+            })
+            .collect();
+        let target = page[148].clone();
+        let mut rv = in_room(&mut ws, &prefs, |ctx| {
+            let (mut rv, _) = RoomView::open(ctx);
+            let ticket = page_in_flight(ctx.workspace);
+            let _ = rv.set_visible(true, ctx);
+            let _ = rv.show(target, ctx);
+            deliver(&mut rv, ctx, ticket, page);
+            settle(&mut rv, ctx);
+            let _ = rv.set_visible(true, ctx);
+            rv
+        });
+        assert_eq!(rv.timeline.selected(), Some("m148"));
+        assert!(!rv.timeline.at_bottom());
+        let mut cache = Cache::default();
+        for _ in 0..3 {
+            cache = frame(&mut rv, &mut ws, cache, &mut renderer, Task::none());
+        }
+        assert!(!rv.timeline.at_bottom(), "held through the layout reports");
+        // The reveal (60 ms after the jump) finds the row at the bottom.
+        let reveal = in_room(&mut ws, &prefs, |ctx| {
+            rv.update(
+                Message::Timeline(timeline::Message::Reveal("m148".into())),
+                ctx,
+            )
+            .task
+        });
+        let cache = frame(&mut rv, &mut ws, cache, &mut renderer, reveal);
+        let _ = frame(&mut rv, &mut ws, cache, &mut renderer, Task::none());
+        assert_eq!(rv.timeline.selected(), Some("m148"));
+        assert!(rv.timeline.at_bottom(), "the end is on screen: it follows");
+        assert!(rv.readable(&ws));
     }
 
     /// The jumped-to message is highlighted at the timeline's width: in a

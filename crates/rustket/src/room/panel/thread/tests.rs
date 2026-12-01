@@ -896,6 +896,39 @@ async fn reply_of_the_open_thread_is_revealed_right_away() {
     assert!(t.focus.is_none());
 }
 
+/// Review: a focused reply in the last screen is revealed at the
+/// bottom, so no scroll report ever ended the hold and the thread stayed
+/// unread with its newest reply on screen. The reveal's offset ends it.
+#[tokio::test]
+async fn a_focused_reply_revealed_at_the_bottom_is_read() {
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(3));
+    let mut sub = env.ws.subscription("R1").unwrap().clone();
+    sub.tunread = Some(vec!["P".into()]);
+    env.ws
+        .apply_subscription(rustket_core::workspace::Change::Updated, sub);
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let first = t.ticket.unwrap();
+    let replies = vec![
+        message("r3", "bob", T0 + 3, Some("P")),
+        message("r2", "bob", T0 + 2, Some("P")),
+        message("r1", "bob", T0 + 1, Some("P")),
+    ];
+    let _ = t.update(Msg::Page(first, Ok(page(replies, 0, 3))), &mut env.ctx());
+    let _ = t.focus_reply("r3", &mut env.ctx());
+    t.set_visible(true);
+    let _ = t.mark_read(&env.ctx());
+    assert!(!t.reading && !t.follow.at_bottom, "held at the reply");
+    // The reveal of an earlier focus, or one that scrolled up: still held.
+    let _ = t.update(Msg::Revealed("r1".into(), 0.0), &mut env.ctx());
+    let _ = t.update(Msg::Revealed("r3".into(), 300.0), &mut env.ctx());
+    assert!(!t.reading && !t.follow.at_bottom);
+    let _ = t.update(Msg::Revealed("r3".into(), 0.0), &mut env.ctx());
+    assert!(t.follow.at_bottom);
+    assert!(t.reading, "read like scrolling back to the bottom");
+}
+
 /// Review: the first page (also reloaded after a reset) marked the thread
 /// read while the room was not on screen.
 #[test]

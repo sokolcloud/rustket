@@ -8,6 +8,7 @@
 pub mod autocomplete;
 pub(crate) mod broad;
 mod cache;
+mod history;
 pub(crate) mod poll;
 mod popup;
 mod send;
@@ -75,6 +76,10 @@ const MAX_EDITOR_HEIGHT: f32 = 204.0;
 #[derive(Debug, Clone)]
 pub enum Message {
     Editor(text_editor::Action),
+    /// Ctrl/Cmd+Z (`history`).
+    Undo,
+    /// Ctrl/Cmd+Shift+Z, Ctrl+Y (not on macOS).
+    Redo,
     /// Enter: send the message (or save the edit).
     Send,
     Format(Format),
@@ -206,6 +211,8 @@ pub struct Composer {
     rid: String,
     tmid: Option<String>,
     content: text_editor::Content,
+    /// Undo and redo of `content`.
+    history: history::History,
     editor_id: iced::widget::Id,
     editing: Option<Editing>,
     quotes: Vec<Quote>,
@@ -259,6 +266,7 @@ impl Composer {
             rid: rid.to_owned(),
             tmid,
             content: text_editor::Content::new(),
+            history: history::History::default(),
             editor_id,
             editing: None,
             quotes: Vec::new(),
@@ -383,7 +391,7 @@ impl Composer {
         {
             let d = d.to_owned();
             let end = d.len();
-            self.set_text(&d, end..end);
+            self.reset_text(&d, end..end);
         }
         Action::task(Task::batch([self.focus(), self.load_peer(ctx)]))
     }
@@ -532,8 +540,88 @@ impl Composer {
         });
     }
 
+    /// A change the app makes: a step of its own.
     fn apply_edit(&mut self, e: text::Edited) {
+        let before = self.state();
+        if before.text == e.text {
+            self.history.end_run();
+        } else {
+            self.history.record(before);
+        }
         self.set_text(&e.text, e.selection);
+    }
+
+    /// Replaces the text and starts the history over.
+    fn reset_text(&mut self, text: &str, sel: Range<usize>) {
+        self.set_text(text, sel);
+        self.history.clear();
+    }
+
+    /// The text and selection now, for the history.
+    fn state(&self) -> history::State {
+        let (text, sel, cursor) = self.snapshot();
+        let (anchor, cursor) = if cursor == sel.start {
+            (sel.end, cursor)
+        } else if cursor == sel.end {
+            (sel.start, cursor)
+        } else {
+            // A double/triple-clicked word or line: the click is inside.
+            (sel.start, sel.end)
+        };
+        history::State {
+            text,
+            anchor,
+            cursor,
+        }
+    }
+
+    /// Applies an editor action of the user's through the history (step
+    /// rules: `history`).
+    fn perform(&mut self, action: text_editor::Action) {
+        let text_editor::Action::Edit(edit) = &action else {
+            if !matches!(action, text_editor::Action::Scroll { .. }) {
+                self.history.end_run();
+            }
+            self.content.perform(action);
+            return;
+        };
+        let now = self.history.now();
+        let selected = self.content.cursor().selection.is_some();
+        let kind = history::Kind::of(edit, selected);
+        // A selection is only made by actions that end the run.
+        if let Some(k) = kind
+            && self.history.continues(k, now)
+        {
+            self.content.perform(action);
+            self.history.ran(k, now);
+            return;
+        }
+        let before = self.state();
+        self.content.perform(action);
+        // `snapshot`, not `content.text()`: both sides `\n`-joined.
+        if self.snapshot().0 == before.text {
+            self.history.end_run();
+            return;
+        }
+        self.history.record(before);
+        if let Some(k) = kind {
+            self.history.ran(k, now);
+        }
+    }
+
+    /// Undo (or redo): the text and selection of the step.
+    fn undo_redo(&mut self, redo: bool, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        let current = self.state();
+        let back = if redo {
+            self.history.redo(current)
+        } else {
+            self.history.undo(current)
+        };
+        let Some(s) = back else {
+            return Action::none();
+        };
+        self.set_text(&s.text, s.anchor..s.cursor);
+        Action::task(self.after_edit(ctx))
     }
 
     fn popup_visible(&self) -> bool {
@@ -546,13 +634,15 @@ impl Composer {
         match msg {
             Message::Editor(action) => {
                 let edit = action.is_edit();
-                self.content.perform(action);
+                self.perform(action);
                 if edit {
                     Action::task(self.after_edit(ctx))
                 } else {
                     Action::task(self.refresh_popup(ctx))
                 }
             }
+            Message::Undo => self.undo_redo(false, ctx),
+            Message::Redo => self.undo_redo(true, ctx),
             Message::Send => self.send(ctx),
             Message::Format(f) => {
                 let (text, sel, _) = self.snapshot();
@@ -875,10 +965,12 @@ impl Composer {
             }
             Message::PasteText => Action::task(paste_text()),
             Message::Pasted(Some(s)) if !s.is_empty() => {
-                self.content
-                    .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
-                        Arc::new(s),
-                    )));
+                // A step of its own, also of one character.
+                self.history.end_run();
+                self.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+                    Arc::new(s),
+                )));
+                self.history.end_run();
                 Action::task(self.after_edit(ctx))
             }
             Message::Pasted(_) => Action::none(),
@@ -1244,14 +1336,14 @@ impl Composer {
         self.popup = None;
         self.picker = None;
         let end = m.msg.len();
-        self.set_text(&m.msg.clone(), end..end);
+        self.reset_text(&m.msg.clone(), end..end);
         Action::task(self.focus())
     }
 
     fn cancel_edit(&mut self) {
         if let Some(e) = self.editing.take() {
             let end = e.stash.len();
-            self.set_text(&e.stash, end..end);
+            self.reset_text(&e.stash, end..end);
         }
     }
 
