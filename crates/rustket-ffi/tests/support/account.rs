@@ -174,6 +174,25 @@ impl LogSink for Logs {
     }
 }
 
+impl Logs {
+    /// Every line logged before this call. The sink gets lines on its own
+    /// thread in queue order: this logs a marker and waits until it is in.
+    pub fn flushed(&self) -> Vec<String> {
+        static MARKERS: AtomicUsize = AtomicUsize::new(0);
+        let marker = format!("flush marker {}", MARKERS.fetch_add(1, Ordering::SeqCst));
+        tracing::info!(target: "rustket_test::flush", "{marker}");
+        wait_until("the log marker", || {
+            self.0.lock().unwrap().iter().any(|l| l.ends_with(&marker))
+        });
+        let lines = self.0.lock().unwrap();
+        let end = lines
+            .iter()
+            .position(|l| l.ends_with(&marker))
+            .unwrap_or(lines.len());
+        lines[..end].to_vec()
+    }
+}
+
 /// The process-wide log sink at trace level, installed once for this binary.
 pub fn logs() -> Arc<Logs> {
     static LOGS: OnceLock<Arc<Logs>> = OnceLock::new();

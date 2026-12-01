@@ -1148,7 +1148,7 @@ fn no_message_body_or_token_in_logs() {
     let _ = older(&room);
     wait_log(&logs, &s.account.server_id(), "sending a message failed");
     assert!(row(&t, &failed).is_some());
-    let outputs = logs.0.lock().unwrap().clone();
+    let outputs = logs.flushed();
     assert!(!outputs.is_empty());
     for out in &outputs {
         for secret in [LIVE, SENT, FAILED, TOKEN] {

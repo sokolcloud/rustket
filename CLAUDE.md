@@ -115,11 +115,17 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   exceptions cannot have a field named `message`); never a secret in an error text or a log line,
   and no user input echoed into one (a server address may carry a password). UniFFI is pinned to
   the same exact version (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- Host callbacks and JNI on Android: JNA detaches a native thread after a callback on it once it
+  has attached that thread before, even when the `jni` crate attached it since (the platform
+  verifier does, per certificate check, and the `jni` crate logs inside). So no foreign callback
+  runs on a thread while a `jni` attachment is live: the log sink is called only on its own
+  thread `rustket-log` (`logging.rs`: the logging thread only queues the line, bounded, never
+  waiting), and tests that read the sink flush it first (a marker line, then wait for it).
 - Account actor (`rustket-ffi/src/account/`): one per account, one input at a time; its handlers
   never `.await` (requests run in spawned tasks that post a `Done` back), so no call waits
-  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (the sink is
-  host code), no host or secret-store call, no drop of a foreign object (its finalizer may call
-  back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
+  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (these
+  sections stay short; the sink itself runs on `rustket-log`), no host or secret-store call, no
+  drop of a foreign object (its finalizer may call back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
   secret-store calls (on blocking threads) of a token write (`login::store_token`) and a purge
   (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
   it is taken with no other lock held, and the config and the secret store are taken inside it,

@@ -868,9 +868,11 @@ pub(super) mod tests {
         }
     }
 
-    /// An invalid stored pin is logged without the config lock held.
+    /// An invalid stored pin is logged once, and a sink that calls back into
+    /// the facade (reads the config) gets it: the sink runs on its own thread,
+    /// so it cannot meet a lock the logging code holds.
     #[test]
-    fn invalid_pin_is_logged_without_the_config_lock() {
+    fn invalid_pin_is_logged_to_a_sink_that_reads_the_config() {
         use rustket_core::config::PinnedCertificate;
         use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -898,13 +900,15 @@ pub(super) mod tests {
         let (actor, _cmd_tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
         let layer_sink: Arc<dyn crate::logging::LogSink> = sink.clone();
         let (tx, rx) = channel();
-        // On its own thread: holding the lock would deadlock (or panic) it.
+        // On its own thread: a deadlock fails the test instead of hanging it.
         std::thread::spawn(move || {
-            let subscriber = tracing_subscriber::registry().with(crate::logging::SinkLayer::new(
-                layer_sink,
-                crate::logging::LogLevel::Warn,
-            ));
+            let (layer, log_thread) =
+                crate::logging::SinkLayer::start(layer_sink, crate::logging::LogLevel::Warn)
+                    .unwrap();
+            let subscriber = tracing_subscriber::registry().with(layer);
             let pins = tracing::subscriber::with_default(subscriber, || session::pins(&actor));
+            // Ends once the subscriber is gone and the line is delivered.
+            let _ = log_thread.join();
             let _ = tx.send(pins.into_iter().map(|(h, _)| h).collect::<Vec<_>>());
         });
         let hosts = rx.recv_timeout(WAIT).expect("pins() did not return");

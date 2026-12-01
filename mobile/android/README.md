@@ -115,9 +115,12 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   Only against the local dev server (`dev/docker-compose.yml`, seeded by `dev/seed.sh`), never
   a production one. A live run is never up to date or taken from the build cache.
 - Instrumented tests (`app/src/androidTest`): the Keystore secret store, `initTls`, the app's
-  secrets backend, a TLS handshake with a self-signed server on 127.0.0.1 run by the test
-  (`assets/tls-test-server.p12`, which the platform verifier must reject: this proves the JNI
-  path works offline), and `serverInfo` against a live server only when one is given:
+  secrets backend, a link handed to the core once across recreated activities and a recreation
+  not taken for a move to the background (`MainActivityTest`), a TLS handshake with a
+  self-signed server on 127.0.0.1 run by the test (`assets/tls-test-server.p12`, which the
+  platform verifier must reject: this proves the JNI path works offline; `TlsHandshakeLoopTest`
+  repeats it many times and from several threads with the app's debug-level log sink), and
+  `serverInfo` against a live server only when one is given:
 
   ```sh
   ./gradlew connectedDebugAndroidTest

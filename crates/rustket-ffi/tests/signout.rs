@@ -715,7 +715,7 @@ fn no_token_in_snapshots_errors_or_logs() {
     outputs.extend(seen.states.iter().map(|s| format!("{s:?}")));
     outputs.extend(seen.notices.iter().map(|n| format!("{n:?}")));
     drop(seen);
-    let logged = logs.0.lock().unwrap().clone();
+    let logged = logs.flushed();
     assert!(
         logged.iter().any(|l| l.contains("signing out")),
         "the sign-out was not logged"

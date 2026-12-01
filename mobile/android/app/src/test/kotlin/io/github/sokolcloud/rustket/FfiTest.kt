@@ -54,9 +54,11 @@ class FfiTest {
             assertEquals("pong", rustket.ping(0UL))
             rustket.setConnectionListener(null)
         }
-        val event = checkNotNull(
-            TestLogSink.events.firstOrNull { it.message.contains("listener test failure") },
-        ) { "no log event from the Rust side; got ${TestLogSink.events}" }
+        // The sink gets lines on its own Rust thread, a moment later.
+        waitUntil("the log event from the Rust side") {
+            TestLogSink.events.any { it.message.contains("listener test failure") }
+        }
+        val event = TestLogSink.events.first { it.message.contains("listener test failure") }
         assertEquals(LogLevel.DEBUG, event.level)
         assertTrue(event.target, event.target.startsWith("rustket_ffi"))
     }

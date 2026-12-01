@@ -1179,7 +1179,7 @@ fn no_link_or_token_in_snapshots_errors_or_logs() {
     outputs.extend(seen.states.iter().map(|s| format!("{s:?}")));
     outputs.extend(seen.notices.iter().map(|s| format!("{s:?}")));
     drop(seen);
-    let logged = logs.0.lock().unwrap().clone();
+    let logged = logs.flushed();
     assert!(!logged.is_empty(), "nothing was logged");
     outputs.extend(logged);
     secrets.extend(links);

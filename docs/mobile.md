@@ -718,6 +718,9 @@ encrypted with a key that never leaves the device.
   rocketchat's Android-only re-export `rocketchat::rustls_platform_verifier`
   and has no dependency of its own on the crate: the init always reaches the
   copy rocketchat verifies with.
+- Each certificate check attaches the runtime worker it runs on to the JVM
+  for that check only (`attach_current_thread_for_scope`); no host callback
+  may run on that thread in between (Facade rules).
 - The verifier's Kotlin part is the AAR `org.rustls:rustls-platform-verifier`,
   served from a GitHub raw Maven URL. Gradle takes its version from the crate
   `rustls-platform-verifier-android` in `Cargo.lock` (`strictly`; the build
@@ -784,20 +787,32 @@ encrypted with a key that never leaves the device.
   one Rust thread per `Rustket`, `rustket-cb`, one call at a time, never on
   the UI thread: hop to the main thread (Swift) or set a `StateFlow`
   (Kotlin). Such a callback may call into the facade, also to replace or
-  remove an observer, but should return quickly: every other observer
+  remove an observer (on Android not yet known to be safe: Open items,
+  nested callbacks), but should return quickly: every other observer
   waits behind it. An error it returns is logged at debug level and
   ignored; a panic is caught. The other foreign traits are called on other
   Rust threads, also never the UI thread: `ConnectionListener` on a
-  runtime worker inside `ping`; `LogSink` on whichever thread logs (it
-  should only hand the line on; an event it causes itself on that thread
-  is dropped); `HostSecretStore` on a blocking thread, where it may block
-  (calling `secrets_status` from inside it waits for the probe timeout, see
-  Open items). In the Kotlin JVM tests (a desktop JVM, through JNA) every
-  callback reaches Kotlin on a Java thread JNA attaches for that one call,
-  under a generated name that changes from call to call; JNA is the same
-  library on Android, where this is not yet checked on a device. So
-  thread-local state does not survive between callbacks, and the Java
-  thread's name is not `rustket-cb` (the native thread's is).
+  runtime worker inside `ping`; `LogSink` on one Rust thread, `rustket-log`
+  (see Logging); `HostSecretStore` on the core's keyring thread
+  `rustket-keyring`, where it may block (a blocking thread of the runtime
+  waits for it with a timeout; calling `secrets_status` from inside it
+  waits for the probe timeout, see Open items). On Android (and in the
+  Kotlin JVM tests) every callback reaches Kotlin through JNA, which
+  attaches a native thread that is not attached for that one call, under a
+  generated name that changes from call to call, and detaches it after
+  the call. So thread-local state does not survive between callbacks, and
+  the Java thread's name is not `rustket-cb` (the native thread's is).
+- **No host callback inside a `jni` attachment.** JNA remembers per native
+  thread that it once attached it, and from then on detaches that thread
+  after every callback on it, even when someone else attached it since
+  (read from JNA 5.19.1's `libjnidispatch`). The platform verifier attaches
+  the runtime worker it runs on through the `jni` crate for each
+  certificate check and the `jni` crate logs inside that attachment: a
+  sink called there detached the worker under it, and its next JNI call
+  aborted the app ("JNI calls without being attached", reproduced on the
+  emulator at debug level). So the log sink runs on `rustket-log`, and no
+  other foreign callback may run on a thread while a `jni` attachment is
+  live (today none does: the verifier's checks call no host code).
 - **Callbacks return `Result`.** Every method of a foreign-implemented trait
   (`AccountObserver`, `RoomObserver`, `ConnectionListener`, `LogSink`,
   `HostSecretStore`) returns a `Result`; with a unit return a throwing host
@@ -806,7 +821,8 @@ encrypted with a key that never leaves the device.
   of their mutex before they are called, and a replaced one is dropped after
   the lock is released (its deinit or finalizer may call back in).
   Synchronous locks guard only short sections: no `.await`, no logging (the
-  log sink is host code) and no host call inside them. The one async lock
+  sink itself runs on `rustket-log`; the rule keeps the sections short) and
+  no host call inside them. The one async lock
   serialises a token write and the purge around their secret-store calls.
   The core's `retry_keyring` follows the same rule (Secrets, Fallback).
 - **A login that succeeds is used or revoked.** A login superseded or
@@ -834,16 +850,27 @@ encrypted with a key that never leaves the device.
 
 `set_log_sink(sink, max_level)` installs the process-global tracing subscriber
 once; the apps forward to logcat (`AndroidLogSink`) and os_log
-(`LogForwarder`, debug and trace marked private). Debug builds pass `Debug`,
+(`LogForwarder`, debug and trace marked private). The sink is called on one
+Rust thread, `rustket-log`, one line at a time, in the order the lines were
+logged (Facade rules, No host callback inside a `jni` attachment): the code
+that logs filters and formats the line and only queues it, never waiting for
+the host. At most 1024 lines wait in the queue; while it is full newer lines
+are dropped, and a later `Warn` line of target `rustket_ffi::logging` says how
+many. A sink may block or be slow (that only delays and, past the queue,
+drops other lines) and may fail. Lines still queued
+when the process dies are lost, so the last lines before a native crash may
+be missing (the platform's crash report keeps the abort message); logcat and
+os_log show the time of delivery and `rustket-log`'s thread, not the thread
+that logged. Debug builds pass `Debug`,
 release builds `Info`, because decode errors of malformed server payloads may
 quote payload values (message text, personal data), mostly at debug. The sink
 never gets the DDP driver's (`meteor_ddp::driver`) lines below `Info`, which
 quote whole protocol frames; the transport targets of
 `rocketchat::LOG_FILTER_PINS` (HTTP, TLS, WebSocket) are capped at their
 pinned level and never exceed `max_level`: they log credentials at trace. An
-event the sink itself causes on the same thread is dropped. Records of the `log` crate (rustls, the platform
-verifier's certificate failures, reqwest, tungstenite, keyring-core) reach the
-sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
+event the sink itself causes on `rustket-log` is dropped. Records of the `log`
+crate (rustls, the platform verifier's certificate failures, the `jni` crate,
+reqwest, tungstenite, keyring-core) reach the sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
 own target and the same filter.
 
 ### Unsafe code
@@ -893,7 +920,9 @@ themselves, unless `rustket.requireHostLib` is true (the default when
 `buildRust` runs; CI passes it), which fails the test task instead.
 Instrumented tests cover the Keystore store, `initTls`, a TLS handshake with
 a self-signed server on 127.0.0.1 that the platform verifier must reject
-(offline), and, with
+(offline; `TlsHandshakeLoopTest` repeats it many times, also from several
+threads at once, in the app's process with its debug-level log sink), the
+main activity's handling of a link and of a recreation, and, with
 `-Pandroid.testInstrumentationRunnerArguments.rustket.liveServer=<url>`,
 `serverInfo` against a server.
 
@@ -1269,6 +1298,15 @@ seen while the app is in the background, up to the suspension.
   and runs the full initial load: `last_sync` is not persisted.
 
 ## Open items and unverified points
+
+- Nested callbacks on Android: a callback that runs on a Rust thread JNA
+  attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
+  makes Rust call another foreign callback on the same thread before it
+  returns (replacing an observer from inside a callback drops the old one
+  there, so its `uniffiFree` runs nested) lets the inner call detach the
+  thread under the outer Kotlin frames (the JNA behaviour of Facade rules).
+  What ART does then is not checked on a device; the app does none of this
+  today.
 
 - Not run on a device yet: the R8-minified release build (checked
   statically in the dex) and the facade's M2 API. The Android app calls its
