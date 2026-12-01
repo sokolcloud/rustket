@@ -1,0 +1,452 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.AccountFlows
+import io.github.sokolcloud.rustket.ffi.Account
+import io.github.sokolcloud.rustket.ffi.AccountInfo
+import io.github.sokolcloud.rustket.ffi.AccountNotice
+import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.AccountSnapshot
+import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.LoginService
+import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.ServerCandidate
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** A snapshot and when it arrived ([AppCore.clock]), for the countdowns that count from then. */
+class TimedSnapshot(val snapshot: AccountSnapshot, val receivedAtMs: Long)
+
+/**
+ * The browser login this app started and that the account's state still shows. Holds the URL
+ * to open it again; never printed ([toString] leaves it out), logged or saved.
+ */
+class BrowserPending(
+    val url: String,
+    val service: String?,
+    /** The service's `offer_browser_continue`: show "Continue from browser" while pending. */
+    val offerContinue: Boolean,
+    /** The account's revision once `begin_browser_login` returned (its state shows the login). */
+    val sinceRevision: ULong,
+) {
+    override fun toString(): String = "BrowserPending(service=$service, offerContinue=$offerContinue)"
+}
+
+/** A browser-login URL to open, with the account whose login it is. */
+class BrowserOpen(val serverId: String, val url: String) {
+    override fun toString(): String = "BrowserOpen(serverId=$serverId)"
+}
+
+/** One configured server: its handle, its flows (one per account, for the life of the app). */
+class AccountEntry internal constructor(
+    info: AccountInfo,
+    internal val account: Account,
+    internal val flows: AccountFlows,
+    now: Long,
+) {
+    val serverId: String = info.serverId
+
+    /** The server as configured; read again when the phase changes (the user after a sign-in). */
+    internal val infoFlow = MutableStateFlow(info)
+    val info: AccountInfo get() = infoFlow.value
+
+    internal val timedFlow = MutableStateFlow(TimedSnapshot(flows.state.value, now))
+    internal val errorFlow = MutableStateFlow<LocalizedText?>(null)
+    internal val inFlightFlow = MutableStateFlow(0)
+    internal val browserFlow = MutableStateFlow<BrowserPending?>(null)
+    internal val signingOutFlow = MutableStateFlow(false)
+    internal val resendingFlow = MutableStateFlow(false)
+    internal val jobs = mutableListOf<Job>()
+
+    /** Whether the last login this app started here was a browser login (for its timeout). */
+    @Volatile
+    internal var lastLoginInBrowser = false
+
+    /** The latest state with its arrival time. */
+    val timed: StateFlow<TimedSnapshot> = timedFlow.asStateFlow()
+
+    /** The error of this account's last login call, for its login screen. */
+    val error: StateFlow<LocalizedText?> = errorFlow.asStateFlow()
+
+    /** Login calls that have not answered yet (the form stays locked meanwhile). */
+    val inFlight: StateFlow<Int> = inFlightFlow.asStateFlow()
+
+    val browser: StateFlow<BrowserPending?> = browserFlow.asStateFlow()
+
+    /** A `logout` of ours has not answered yet. */
+    val signingOut: StateFlow<Boolean> = signingOutFlow.asStateFlow()
+
+    /** A `resend_email_code` of ours has not answered yet. */
+    val resending: StateFlow<Boolean> = resendingFlow.asStateFlow()
+
+    /** The server's name, or its address when it has none. */
+    val label: String get() = info.name.ifBlank { info.url }
+}
+
+/** Something to tell the user once (a snackbar). */
+data class UserMessage(val id: Long, val text: LocalizedText)
+
+/**
+ * The app's one core object, owned by the Application: the `Rustket`, its start and the
+ * lifecycle calls ([lifecycle]), the accounts with one [AccountFlows] each, the navigation
+ * state, link handling and every call the screens make. Calls into the core run on [scope]
+ * (a background dispatcher), never on the main thread; screens collect the flows.
+ */
+class AppCore(
+    private val rustket: Rustket,
+    val debug: Boolean,
+    val clock: () -> Long,
+    private val log: (String) -> Unit,
+) {
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+            // Only the class: a message could quote what the user typed.
+            log("unexpected ${e.javaClass.name}")
+        },
+    )
+    private val accountsLock = Mutex()
+    private val accountsFlow = MutableStateFlow<List<AccountEntry>>(emptyList())
+    private val navFlow = MutableStateFlow(NavState())
+    private val messagesFlow = MutableStateFlow<List<UserMessage>>(emptyList())
+    private val warningFlow = MutableStateFlow<LinkRoute.Warning?>(null)
+    private val roomRequestFlow = MutableStateFlow<RoomRequest?>(null)
+    private val browserOpenChannel = Channel<BrowserOpen>(Channel.BUFFERED)
+    private val ids = AtomicLong(1)
+
+    /** Links handed to [handleLink] (for the instrumented tests). */
+    internal val linksTaken = AtomicInteger()
+
+    val lifecycle = LifecycleDriver(
+        core = object : CoreLifecycle {
+            override suspend fun start() {
+                rustket.start()
+                refreshAccounts()
+            }
+
+            override suspend fun suspendAll() {
+                rustket.suspend()
+            }
+
+            override fun resumeAll() {
+                rustket.resume()
+            }
+
+            override suspend fun secretsStatus() {
+                rustket.secretsStatus()
+            }
+        },
+        scope = scope,
+        describe = { e ->
+            val error = if (e is FfiException) ErrorText.of(e) else text("app.error")
+            text("mobile.app.start_failed", "error" to error)
+        },
+        log = log,
+    )
+
+    val accounts: StateFlow<List<AccountEntry>> = accountsFlow.asStateFlow()
+    val nav: StateFlow<NavState> = navFlow.asStateFlow()
+    val messages: StateFlow<List<UserMessage>> = messagesFlow.asStateFlow()
+    val warning: StateFlow<LinkRoute.Warning?> = warningFlow.asStateFlow()
+
+    /** A room a link asked for, kept for the room list of a later version. */
+    val roomRequest: StateFlow<RoomRequest?> = roomRequestFlow.asStateFlow()
+
+    /**
+     * Browser-login URLs to open; the activity takes each once, while it is started, and opens
+     * it only if [stillOpens] (it may have waited while the app was in the background).
+     */
+    val browserOpens: Flow<BrowserOpen> = browserOpenChannel.receiveAsFlow()
+
+    fun launch() = lifecycle.launch()
+
+    /** From the connectivity callback (not the main thread); the core returns at once. */
+    fun networkChanged(online: Boolean) = rustket.networkChanged(online)
+
+    /** Whether [open] is still the browser login its account waits for. */
+    fun stillOpens(open: BrowserOpen): Boolean {
+        val entry = entry(open.serverId) ?: return false
+        val snapshot = entry.timed.value.snapshot
+        return BrowserRules.stillOpens(entry.browser.value, open.url, snapshot.revision, snapshot.login?.browser)
+    }
+
+    /** Whether [entry] has a browser login of ours that its state at hand does not say ended. */
+    private fun browserPending(entry: AccountEntry): Boolean {
+        val pending = entry.browser.value ?: return false
+        val snapshot = entry.timed.value.snapshot
+        return BrowserRules.stillPending(pending, snapshot.revision, snapshot.login?.browser)
+    }
+
+    // Navigation
+
+    fun select(serverId: String) = navFlow.update { it.copy(selected = serverId, addServer = null, diagnostics = false) }
+
+    fun openAddServer(prefill: String? = null, fromLink: Boolean = false) = navFlow.update {
+        it.copy(addServer = AddServerRequest(ids.getAndIncrement(), prefill, fromLink), diagnostics = false)
+    }
+
+    fun closeAddServer() = navFlow.update { it.copy(addServer = null) }
+
+    /** The system back button on [screen]; false when the app has nothing to close. */
+    fun back(screen: Screen) = navFlow.update { ScreenRules.back(it, screen) ?: it }
+
+    fun showDiagnostics(show: Boolean) = navFlow.update { it.copy(diagnostics = show && debug) }
+
+    fun post(text: LocalizedText) = messagesFlow.update { it + UserMessage(ids.getAndIncrement(), text) }
+
+    fun consumeMessage(id: Long) = messagesFlow.update { list -> list.filterNot { it.id == id } }
+
+    fun dismissWarning() {
+        warningFlow.value = null
+    }
+
+    // Links
+
+    /** Hands a `rocketchat://` link to the core once it has started; the link is never logged. */
+    fun handleLink(url: String) {
+        linksTaken.incrementAndGet()
+        scope.launch {
+            lifecycle.state.first { it == StartState.Started }
+            val route = try {
+                LinkRouter.route(rustket.handleUrl(url)) { id -> entry(id)?.info?.url ?: id }
+            } catch (e: FfiException) {
+                log("link failed: ${e.javaClass.simpleName}")
+                // The error does not name the account: the browser logins of ours still
+                // pending are the candidates.
+                val pending = accountsFlow.value.filter(::browserPending).map { it.serverId }
+                LinkRouter.failed(ErrorText.info(e), pending)
+            }
+            apply(route)
+        }
+    }
+
+    private fun apply(route: LinkRoute) {
+        route.warning?.let {
+            warningFlow.value = it
+            return
+        }
+        route.select?.let(::select)
+        route.addServer?.let { openAddServer(it, fromLink = true) }
+        route.room?.let { roomRequestFlow.value = it }
+        route.cancelLogin?.let(::cancelLogin)
+        route.message?.let(::post)
+    }
+
+    // Servers
+
+    suspend fun probe(url: String): ServerCandidate {
+        lifecycle.state.first { it == StartState.Started }
+        return rustket.probeServer(url)
+    }
+
+    /** Adds the probed server and shows its login; throws the facade's error. */
+    suspend fun addServer(candidate: ServerCandidate) {
+        val account = rustket.addServer(candidate)
+        val id = account.serverId()
+        refreshAccounts(mapOf(id to account))
+        select(id)
+    }
+
+    fun removeServer(serverId: String) {
+        scope.launch {
+            try {
+                rustket.removeServer(serverId)
+            } catch (e: FfiException) {
+                post(ErrorText.of(e))
+            }
+            refreshAccounts()
+        }
+    }
+
+    fun entry(serverId: String): AccountEntry? = accountsFlow.value.firstOrNull { it.serverId == serverId }
+
+    /** Makes [accounts] match `Rustket.accounts()`: new ones get their flows, removed ones end. */
+    private suspend fun refreshAccounts(opened: Map<String, Account> = emptyMap()) = accountsLock.withLock {
+        val infos = rustket.accounts()
+        val current = accountsFlow.value.associateBy { it.serverId }
+        val next = infos.mapNotNull { info ->
+            current[info.serverId] ?: open(info, opened[info.serverId])
+        }
+        val gone = current.values.filter { old -> next.none { it === old } }
+        accountsFlow.value = next
+        gone.forEach(::closeEntry)
+        opened.forEach { (id, account) -> if (next.none { it.serverId == id && it.account === account }) account.close() }
+    }
+
+    private fun open(info: AccountInfo, opened: Account?): AccountEntry? {
+        val account = opened ?: try {
+            rustket.account(info.serverId)
+        } catch (e: FfiException) {
+            log("account ${info.serverId}: ${e.javaClass.simpleName}")
+            return null
+        }
+        val entry = AccountEntry(info, account, AccountFlows(account), clock())
+        entry.jobs += scope.launch { watchState(entry) }
+        entry.jobs += scope.launch { entry.flows.notices.collect { onNotice(entry, it) } }
+        return entry
+    }
+
+    private fun closeEntry(entry: AccountEntry) {
+        entry.jobs.forEach { it.cancel() }
+        // AccountFlows first: it removes the observer, which a closed account cannot.
+        entry.flows.close()
+        entry.account.close()
+    }
+
+    private suspend fun watchState(entry: AccountEntry) {
+        var lastPhase: String? = null
+        entry.flows.state.collect { snapshot ->
+            val phase = snapshot.phase.javaClass.simpleName
+            if (phase != lastPhase) {
+                lastPhase = phase
+                log("account ${entry.serverId}: $phase")
+                // The saved user changes with a sign-in or a sign-out; a removed server's info
+                // is empty and kept from before.
+                val info = entry.account.info()
+                if (info.url.isNotEmpty()) entry.infoFlow.value = info
+            }
+            entry.timedFlow.value = TimedSnapshot(snapshot, clock())
+            if (snapshot.phase is AccountPhase.SignedIn) entry.errorFlow.value = null
+            entry.browserFlow.update { pending ->
+                pending?.takeIf { BrowserRules.stillPending(it, snapshot.revision, snapshot.login?.browser) }
+            }
+        }
+    }
+
+    private fun onNotice(entry: AccountEntry, notice: AccountNotice) {
+        when (notice) {
+            // The state shows these: the sign-out reason on the login screen, the end of a
+            // browser login in LoginScreen.browser.
+            is AccountNotice.SignedOut, AccountNotice.BrowserLoginEnded, is AccountNotice.AvatarChanged -> Unit
+            is AccountNotice.LoginProgress -> apply(LinkRouter.progress(entry.serverId, notice.outcome))
+            is AccountNotice.LoginFailed ->
+                ErrorText.loginFailed(label(entry), notice.error, entry.lastLoginInBrowser)?.let(::post)
+            is AccountNotice.TokenNotSaved -> post(text("app.token_not_saved"))
+            is AccountNotice.SecretsNotDeleted -> post(text("app.secrets_not_deleted"))
+        }
+    }
+
+    // Account calls. Each runs on the scope; a login call's error shows on the login screen.
+
+    /** The name of [entry] as the user can tell it from the others (see [Labels]). */
+    fun label(entry: AccountEntry): String =
+        Labels.workspace(entry.info.name, entry.info.url, accountsFlow.value.map { it.info.name })
+
+    /**
+     * [showError]: the call's error goes to the login screen. Not for reloading the options,
+     * whose failure the state shows (`LoginScreen.options_error`).
+     */
+    private fun loginCall(serverId: String, showError: Boolean = true, block: suspend (AccountEntry) -> Unit) {
+        val entry = entry(serverId) ?: return
+        entry.errorFlow.value = null
+        entry.inFlightFlow.update { it + 1 }
+        scope.launch {
+            try {
+                block(entry)
+            } catch (e: FfiException) {
+                val info = ErrorText.info(e)
+                log("login call failed: ${e.javaClass.simpleName}")
+                if (showError && ErrorText.worthTelling(info)) entry.errorFlow.value = ErrorText.of(info)
+            } finally {
+                entry.inFlightFlow.update { it - 1 }
+            }
+        }
+    }
+
+    /** The password is passed on and not kept. */
+    fun loginPassword(serverId: String, user: String, password: String) = loginCall(serverId) {
+        it.lastLoginInBrowser = false
+        it.account.loginPassword(user, password)
+    }
+
+    fun submitCode(serverId: String, code: String) = loginCall(serverId) { it.account.submitTwoFactorCode(code) }
+
+    fun reloadLoginOptions(serverId: String) =
+        loginCall(serverId, showError = false) { it.account.reloadLoginOptions() }
+
+    /** Asks for a new e-mailed code; one request at a time (a double tap mails one code). */
+    fun resendCode(serverId: String) {
+        val entry = entry(serverId) ?: return
+        if (!entry.resendingFlow.compareAndSet(expect = false, update = true)) return
+        entry.errorFlow.value = null
+        scope.launch {
+            try {
+                entry.account.resendEmailCode()
+                post(text("login.tfa_resent"))
+            } catch (e: FfiException) {
+                if (ErrorText.worthTelling(ErrorText.info(e))) entry.errorFlow.value = ErrorText.of(e)
+            } finally {
+                entry.resendingFlow.value = false
+            }
+        }
+    }
+
+    fun cancelLogin(serverId: String) {
+        val entry = entry(serverId) ?: return
+        entry.errorFlow.value = null
+        scope.launch { entry.account.cancelLogin() }
+    }
+
+    /** Starts a browser login with [service] (null: the server's web app) and opens it. */
+    fun beginBrowserLogin(serverId: String, service: LoginService?) = loginCall(serverId) { entry ->
+        val request = entry.account.beginBrowserLogin(service?.name)
+        entry.lastLoginInBrowser = true
+        entry.browserFlow.value = BrowserPending(
+            url = request.url,
+            service = service?.name,
+            offerContinue = service?.offerBrowserContinue == true,
+            sinceRevision = entry.account.state().revision,
+        )
+        browserOpenChannel.send(BrowserOpen(entry.serverId, request.url))
+    }
+
+    /** "Continue from browser": the server's web app replaces the pending SAML login. */
+    fun continueFromBrowser(serverId: String) = beginBrowserLogin(serverId, null)
+
+    fun openBrowserAgain(serverId: String) {
+        val pending = entry(serverId)?.browser?.value ?: return
+        browserOpenChannel.trySend(BrowserOpen(serverId, pending.url))
+    }
+
+    fun confirmAccount(serverId: String, confirmationId: ULong, accept: Boolean) =
+        loginCall(serverId) { it.account.confirmAccount(confirmationId, accept) }
+
+    fun reconnect(serverId: String) {
+        val entry = entry(serverId) ?: return
+        scope.launch { entry.account.reconnect() }
+    }
+
+    /**
+     * Signs out here, one request at a time; the server may not confirm the revoke, which is
+     * then told ([ErrorText.afterLogout]).
+     */
+    fun logout(serverId: String) {
+        val entry = entry(serverId) ?: return
+        if (!entry.signingOutFlow.compareAndSet(expect = false, update = true)) return
+        scope.launch {
+            try {
+                entry.account.logout(false)
+            } catch (e: FfiException) {
+                log("logout: ${e.javaClass.simpleName}")
+                ErrorText.afterLogout(ErrorText.info(e))?.let(::post)
+            } finally {
+                entry.signingOutFlow.value = false
+            }
+        }
+    }
+}

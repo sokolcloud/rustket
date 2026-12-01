@@ -29,8 +29,8 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 |---|---|---|
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core` on this branch (not on `main` yet). |
-| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. The apps call none of it yet; Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`), so far used only by tests. |
-| M3 | Minimal UI | Diagnostic screens only (version, secrets backend, ping). |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts (M3); rooms and the iOS app call none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
+| M3 | Minimal UI | Android, first slice: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), a home placeholder with the connection state, sign-out and removing a server ([README](../mobile/android/README.md), App structure); the room list and rooms follow. iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -1189,11 +1189,9 @@ resolver's logic depends only on the `StringSource` interface; the JVM tests
 run it with fakes and against the generated files (`TextResolverTest`,
 `GeneratedStringsTest`).
 
-**Not verified on a device:** the lookup through Android's resources
-(`ResourcesStringSource`, and the language `textResolver(context)` picks)
-runs only in the instrumented test `L10nResourcesTest`, which compiles but
-has not run yet; run it on a device or an emulator before a screen relies
-on the resolver. A device whose language list starts with a language the
+The lookup through Android's resources (`ResourcesStringSource`, and the
+language `textResolver(context)` picks) is checked by the instrumented test
+`L10nResourcesTest`, which passed on an API 34 emulator. A device whose language list starts with a language the
 app has no strings for gets English even when a later language of the list
 is one of the five (for example Ukrainian, then Russian): the app declares
 no locale filter, and the libraries it links carry translations that make
@@ -1273,7 +1271,10 @@ seen while the app is in the background, up to the suspension.
 ## Open items and unverified points
 
 - Not run on a device yet: the R8-minified release build (checked
-  statically in the dex) and the facade's M2 API (no app calls it). The
+  statically in the dex) and the facade's M2 API. The Android app calls its
+  server, login, link and lifecycle parts, run so far on an API 34 emulator
+  against the dev server only (no HTTPS server, no SAML or CAS login); the
+  rooms part no app calls yet. The
   legacy PKCS12 of the Android TLS test (3DES, SHA-1 MAC) was chosen for
   Android's PKCS12 loader; that it loads on API 26 is not verified (the
   device runs Android 17).

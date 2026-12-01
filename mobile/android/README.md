@@ -94,6 +94,13 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `cancelLogin`), `LinksTest` (`handleUrl`), `LifecycleTest` (suspend, resume, network
   changes), `SignedInTest` (a REST sign-in whose session cannot connect, `fetchAsset` and its
   cancellation, `logout`). Rooms need a connected session and are covered by the live test.
+- The screens' logic without the library (`app/`): `NavigationTest` (every phase to its screen,
+  back, the confirmation's delay), `TextsTest` (every error, connection, sync and login state to
+  a generated sentence), `LinkRouterTest` (every `LinkOutcome`, a link handled once),
+  `AppLifecycleTest` (rotation is no move to the background, the order of the lifecycle calls,
+  network reports), `AppCoreTest` (the app's core object over the REST stub: a login call's
+  error, a sign-out's error, a refused link ending the pending browser login, a queued browser
+  URL of an ended login).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -132,7 +139,23 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
 - `KeystoreSecretStore`: one AES-256-GCM AndroidKeyStore key (StrongBox when available, no
   user authentication), entries in the private SharedPreferences file `rustket_secrets`.
   Backups are off: the key never leaves the device.
-- `MainActivity` and `DiagnosticsViewModel`: a diagnostics screen for now.
+- `app/AppCore`, owned by `RustketApp`: the one `Rustket` (`start()` once, off the main thread),
+  the accounts with one `AccountFlows` each for the life of the process, their notices collected
+  once, the navigation state, link handling and every call the screens make (on a background
+  dispatcher). `LifecycleDriver` runs `suspend()` when the last activity stops and `resume()`
+  plus `secretsStatus()` when one starts again (`ForegroundTracker`, from the activity callbacks;
+  a configuration change is not a move to the background); `NetworkReporter` turns the default-
+  network callback into `networkChanged`.
+- `MainActivity` (`singleTask`): hands each `rocketchat://` link to `handleUrl` once (`LinkGate`:
+  not again for a recreated activity, a restore or a launch from the recent-apps list), opens
+  browser logins in a Custom Tab, and draws `ui/AppShell`. The screen follows from the state
+  (`ScreenRules`): add server, restoring, waiting for secrets, login (password form, services,
+  "sign in with browser", two-factor, the pending browser login, the account confirmation),
+  home placeholder, failed. The diagnostics screen (`DiagnosticsViewModel`) is in the workspace
+  menu of debug builds.
+- The logic of the screens (which screen, which sentence for an error or a state, where a link
+  goes, the confirmation's accept delay, the lifecycle order) is in plain classes under `app/`,
+  tested on the JVM (`app/*Test`).
 - Strings: `res/values*/l10n.xml` and `l10n/L10nTable.kt` are generated from the desktop's
   locale files by `cargo run -p rustket-l10n` (never edit them); `l10n/TextResolver` turns the
   facade's `LocalizedText` and `TextLabel` into text (`docs/mobile.md`, Localisation). The
