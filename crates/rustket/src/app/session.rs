@@ -9,9 +9,9 @@ use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::{Credentials, RestClient};
 use rust_i18n::t;
 use rustket_core::ServerId;
-use rustket_core::accounts::{SecretPurge, account_secret_keys, purge_secrets};
+use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};
-use rustket_core::secrets::{SecretBackend, secret_key};
+use rustket_core::secrets::secret_key;
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
 
@@ -309,7 +309,7 @@ impl App {
         }
         let purge = self.purge_pending_secrets();
         let Some(s) = self.servers.get_mut(sid) else {
-            return Task::none();
+            return purge;
         };
         // A fresh login: no session of the old one is left to tell.
         s.reset();
@@ -320,12 +320,10 @@ impl App {
         if let Some(me) = r.me.clone() {
             s.workspace.apply_me(me);
         }
-        let key = secret_key(sid, &r.user_id);
-        let token = r.auth_token.clone();
-        let sid2 = sid.clone();
-        let store = self
-            .secret_task(move |st| st.set(&key, &token).map_err(|e| e.to_string()))
-            .map(move |r| Message::TokenStored(sid2.clone(), r));
+        // A token write of an earlier login of this server still queued is
+        // stale: the purge before it may already have cleared its key.
+        self.supersede_token_writes(sid);
+        let store = self.store_token(sid, secret_key(sid, &r.user_id), r.auth_token.clone());
         Task::batch([purge, store, self.save_config()])
     }
 
@@ -356,6 +354,8 @@ impl App {
     /// delete them now: a recorded key is never restored as a login, and its
     /// delete is retried on every start and sign-out.
     fn delete_token(&mut self, sid: &ServerId) -> Task<Message> {
+        // A token write of the login signed out of stores nothing.
+        self.supersede_token_writes(sid);
         let Some(uid) = self.config.server(sid).and_then(|e| e.user_id.clone()) else {
             return Task::none();
         };
@@ -363,30 +363,6 @@ impl App {
             self.config.mark_secret_deletion(&key);
         }
         Task::batch([self.save_config(), self.purge_pending_secrets()])
-    }
-
-    /// Deletes the secrets of signed-out accounts
-    /// (`AppConfig::pending_secret_deletions`) from the secret store.
-    pub(super) fn purge_pending_secrets(&self) -> Task<Message> {
-        let keys = self.config.pending_secret_deletions.clone();
-        let Some(store) = self.secrets.clone() else {
-            return Task::none();
-        };
-        if keys.is_empty() {
-            return Task::none();
-        }
-        let durable = self.secret_backend == Some(SecretBackend::Keyring);
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || purge_secrets(store.as_ref(), &keys, durable))
-                    .await
-                    .unwrap_or_else(|e| SecretPurge {
-                        cleared: Vec::new(),
-                        error: Some(e.to_string()),
-                    })
-            },
-            |p| Message::SecretsPurged(p.cleared, p.error),
-        )
     }
 
     /// [`Self::purge_pending_secrets`] finished.
@@ -399,10 +375,27 @@ impl App {
         if self.config.clear_secret_deletions(cleared) {
             tasks.push(self.save_config());
         }
+        // After the clear: a purge queued behind this one reads what is left.
+        tasks.push(self.secret_write_done());
         if let Some(e) = error {
             tasks.push(self.toast(BannerKind::Warning, t!("app.secrets_not_deleted"), e));
         }
         Task::batch(tasks)
+    }
+
+    /// The token write of [`Self::logged_in`] finished.
+    pub(super) fn on_token_stored(
+        &mut self,
+        sid: &ServerId,
+        r: Result<(), String>,
+    ) -> Task<Message> {
+        let next = self.secret_write_done();
+        if let Err(e) = r {
+            tracing::warn!(server = %sid, error = %e, "token not stored");
+            let toast = self.toast(BannerKind::Warning, t!("app.token_not_saved"), e);
+            return Task::batch([next, toast]);
+        }
+        next
     }
 
     /// The server rejected the token: drop it and show the login screen.
@@ -753,8 +746,9 @@ mod tests {
     use std::sync::Arc;
 
     use rocketchat::models::LoginServiceConfig;
+    use rustket_core::accounts::{SecretPurge, purge_secrets};
     use rustket_core::config::AppConfig;
-    use rustket_core::secrets::{MemoryStore, SecretStore, SwitchableStore};
+    use rustket_core::secrets::{MemoryStore, SecretBackend, SecretStore, SwitchableStore};
 
     use super::*;
     use crate::app::{Flags, SecretsMode};
@@ -1119,5 +1113,460 @@ mod tests {
             app.config.pending_secret_deletions,
             [secret_key(&sid, "U2")]
         );
+    }
+
+    // --- token writes and purges -------------------------------------------------
+
+    /// A store whose `set` or `delete` waits while held, until the test
+    /// releases it.
+    #[derive(Default)]
+    struct HeldStore {
+        inner: MemoryStore,
+        state: std::sync::Mutex<Held>,
+        released: std::sync::Condvar,
+    }
+
+    #[derive(Default)]
+    struct Held {
+        set: bool,
+        delete: bool,
+        /// Calls waiting now.
+        waiting: usize,
+        /// Keys written, in order.
+        written: Vec<String>,
+        /// `set` fails.
+        fail: bool,
+        /// Keys asked to delete, in order.
+        deleted: Vec<String>,
+        /// `delete` fails.
+        fail_delete: bool,
+    }
+
+    impl HeldStore {
+        fn hold(&self, set: bool, delete: bool) {
+            let mut h = self.state.lock().unwrap();
+            h.set = set;
+            h.delete = delete;
+        }
+
+        fn release(&self) {
+            self.hold(false, false);
+            self.released.notify_all();
+        }
+
+        fn waiting(&self) -> usize {
+            self.state.lock().unwrap().waiting
+        }
+
+        fn written(&self, key: &str) -> usize {
+            let h = self.state.lock().unwrap();
+            h.written.iter().filter(|k| *k == key).count()
+        }
+
+        fn deleted(&self, key: &str) -> usize {
+            let h = self.state.lock().unwrap();
+            h.deleted.iter().filter(|k| *k == key).count()
+        }
+
+        fn pass(&self, held: impl Fn(&Held) -> bool) {
+            let mut h = self.state.lock().unwrap();
+            if held(&h) {
+                h.waiting += 1;
+                while held(&h) {
+                    h = self.released.wait(h).unwrap();
+                }
+                h.waiting -= 1;
+            }
+        }
+    }
+
+    impl SecretStore for HeldStore {
+        fn get(&self, key: &str) -> rustket_core::secrets::Result<Option<String>> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &str, value: &str) -> rustket_core::secrets::Result<()> {
+            self.pass(|h| h.set);
+            let mut h = self.state.lock().unwrap();
+            if h.fail {
+                return Err(rustket_core::secrets::SecretError::Keyring("locked".into()));
+            }
+            h.written.push(key.to_owned());
+            drop(h);
+            self.inner.set(key, value)
+        }
+        fn delete(&self, key: &str) -> rustket_core::secrets::Result<()> {
+            self.pass(|h| h.delete);
+            let mut h = self.state.lock().unwrap();
+            h.deleted.push(key.to_owned());
+            if h.fail_delete {
+                return Err(rustket_core::secrets::SecretError::Keyring("locked".into()));
+            }
+            drop(h);
+            self.inner.delete(key)
+        }
+    }
+
+    /// Releases the store when a test ends, also on a failed assertion
+    /// (the runtime waits for the blocking threads at its end).
+    struct Release(Arc<HeldStore>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    /// One server signed in as `uid` on a keyring that holds its secrets.
+    fn started_held(dir: &std::path::Path, uid: &str) -> (App, ServerId, Arc<HeldStore>) {
+        let mut cfg = AppConfig::default();
+        crate::legal::accept_terms(&mut cfg);
+        let mut entry = ServerEntry::new(SERVER, "Local");
+        entry.user_id = Some(uid.to_owned());
+        let sid = cfg.add_server(entry);
+        cfg.save(dir).unwrap();
+        let store = Arc::new(HeldStore::default());
+        for key in account_secret_keys(&sid, uid) {
+            store.inner.set(&key, "stale").unwrap();
+        }
+        let (mut app, _task) = App::new(Flags {
+            config_dir: Some(dir.to_owned()),
+            cache_dir: Some(dir.join("cache")),
+            secrets: SecretsMode::Memory,
+            ..Flags::default()
+        });
+        let _ = app.update(Message::SecretsReady(SecretsReady {
+            store: Arc::new(SwitchableStore::new(
+                Box::new(store.clone()),
+                SecretBackend::Keyring,
+                None,
+            )),
+            tokens: vec![(sid.clone(), Some("stale".to_owned()))],
+            notices: vec![],
+        }));
+        assert!(app.secret_writes.idle());
+        (app, sid, store)
+    }
+
+    /// Runs the tasks of token writes and purges and hands their results
+    /// back to the app, as the iced runtime would.
+    #[derive(Default)]
+    struct Driver {
+        pool: iced::futures::stream::SelectAll<
+            iced::futures::stream::BoxStream<'static, iced_runtime::Action<Message>>,
+        >,
+    }
+
+    impl Driver {
+        fn add(&mut self, task: Task<Message>) {
+            if let Some(s) = iced_runtime::task::into_stream(task) {
+                self.pool.push(s);
+            }
+        }
+
+        /// Runs the tasks until `done` holds (at most 10 s).
+        async fn until(&mut self, app: &mut App, done: impl Fn(&App) -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done(app) {
+                assert!(std::time::Instant::now() < deadline, "timed out");
+                self.step(app).await;
+            }
+        }
+
+        /// Runs the tasks for `d`: a window in which something must not
+        /// happen.
+        async fn run_for(&mut self, app: &mut App, d: std::time::Duration) {
+            let end = std::time::Instant::now() + d;
+            while std::time::Instant::now() < end {
+                self.step(app).await;
+            }
+        }
+
+        async fn step(&mut self, app: &mut App) {
+            use iced::futures::StreamExt;
+            let next = tokio::time::timeout(std::time::Duration::from_millis(10), self.pool.next());
+            match next.await {
+                Ok(Some(iced_runtime::Action::Output(Message::TokenStored(sid, r)))) => {
+                    let t = app.on_token_stored(&sid, r);
+                    self.add(t);
+                }
+                Ok(Some(iced_runtime::Action::Output(Message::SecretsPurged(cleared, error)))) => {
+                    let t = app.on_secrets_purged(&cleared, error);
+                    self.add(t);
+                }
+                Ok(None) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                Ok(Some(_)) | Err(_) => {}
+            }
+        }
+    }
+
+    /// A purge that read its keys before a login (here: of the sign-out
+    /// before it) does not delete the token that login writes.
+    #[tokio::test]
+    async fn a_purge_started_before_a_login_keeps_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let key = secret_key(&sid, "U1");
+        let mut d = Driver::default();
+        store.hold(false, true);
+        let t = app.delete_token(&sid);
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        let t = app.logged_in(&sid, login_result("U1", "FRESH"), TokenKind::Login);
+        d.add(t);
+        d.run_for(&mut app, std::time::Duration::from_millis(100))
+            .await;
+        assert_eq!(store.written(&key), 0, "the write waits for the purge");
+        store.release();
+        d.until(&mut app, |a| {
+            a.secret_writes.idle() && store.written(&key) == 1
+        })
+        .await;
+        assert_eq!(store.get(&key).unwrap().as_deref(), Some("FRESH"));
+        assert!(app.config.pending_secret_deletions.is_empty());
+    }
+
+    /// Signed in, then signed out while the token write runs: the purge of
+    /// the sign-out deletes the token once it is written.
+    #[tokio::test]
+    async fn a_sign_out_during_the_token_write_leaves_no_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let key = secret_key(&sid, "U2");
+        let mut d = Driver::default();
+        store.hold(true, false);
+        let t = app.logged_in(&sid, login_result("U2", "T2"), TokenKind::Login);
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        let t = app.delete_token(&sid);
+        d.add(t);
+        d.run_for(&mut app, std::time::Duration::from_millis(100))
+            .await;
+        store.release();
+        d.until(&mut app, |a| {
+            a.secret_writes.idle() && store.written(&key) == 1
+        })
+        .await;
+        assert_eq!(store.get(&key).unwrap(), None, "no token stays");
+        assert!(app.config.pending_secret_deletions.is_empty());
+    }
+
+    /// Signed in, then signed out before the token write ran (it waited
+    /// behind a purge): the write stores nothing.
+    #[tokio::test]
+    async fn a_sign_out_before_the_token_write_skips_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let key = secret_key(&sid, "U2");
+        let mut d = Driver::default();
+        app.config.mark_secret_deletion("unrelated");
+        store.hold(false, true);
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        let t = app.logged_in(&sid, login_result("U2", "T2"), TokenKind::Login);
+        d.add(t);
+        let t = app.delete_token(&sid);
+        d.add(t);
+        store.release();
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        assert_eq!(store.written(&key), 0, "skipped");
+        assert_eq!(store.get(&key).unwrap(), None);
+        assert!(app.config.pending_secret_deletions.is_empty());
+        // A later login of the same server stores its token again.
+        let t = app.logged_in(&sid, login_result("U2", "T3"), TokenKind::Login);
+        d.add(t);
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        assert_eq!(store.get(&key).unwrap().as_deref(), Some("T3"));
+    }
+
+    /// A failed token write still shows its warning, and the purge asked
+    /// for behind it runs then.
+    #[tokio::test]
+    async fn a_failed_token_write_lets_the_next_one_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let mut d = Driver::default();
+        store.hold(true, false);
+        let t = app.logged_in(&sid, login_result("U1", "T1"), TokenKind::Login);
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        app.config.mark_secret_deletion("unrelated");
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        let toasts = app.toasts.len();
+        store.state.lock().unwrap().fail = true;
+        store.release();
+        d.until(&mut app, |a| {
+            a.secret_writes.idle() && a.config.pending_secret_deletions.is_empty()
+        })
+        .await;
+        assert_eq!(app.toasts.len(), toasts + 1, "the warning");
+    }
+
+    /// A second login of another user on the same server while the first
+    /// login's token write still waits (no sign-out between, e.g. a token
+    /// link): the first token is not left in the store unmarked.
+    #[tokio::test]
+    async fn a_second_login_before_the_first_write_leaves_no_stale_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U0");
+        let _release = Release(store.clone());
+        let mut d = Driver::default();
+        app.config.mark_secret_deletion("unrelated");
+        store.hold(false, true);
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        let t = app.logged_in(&sid, login_result("U1", "T1"), TokenKind::Login);
+        d.add(t);
+        let t = app.logged_in(&sid, login_result("U2", "T2"), TokenKind::Login);
+        d.add(t);
+        store.release();
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        let (k1, k2) = (secret_key(&sid, "U1"), secret_key(&sid, "U2"));
+        assert_eq!(store.get(&k2).unwrap().as_deref(), Some("T2"));
+        let stale = store.get(&k1).unwrap();
+        assert!(
+            stale.is_none() || app.config.pending_secret_deletions.contains(&k1),
+            "the replaced login's token {stale:?} stays unmarked: pending {:?}",
+            app.config.pending_secret_deletions
+        );
+    }
+
+    /// The task of a login whose server is gone still runs its purge: the
+    /// queue does not stall behind it.
+    #[tokio::test]
+    async fn a_login_of_a_removed_server_does_not_stall_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        app.config.mark_secret_deletion("unrelated");
+        let state = app.servers.remove(&sid).unwrap();
+        let mut d = Driver::default();
+        let t = app.logged_in(&sid, login_result("U1", "T1"), TokenKind::Login);
+        d.add(t);
+        app.servers.insert(sid.clone(), state);
+        let t = app.logged_in(&sid, login_result("U1", "T2"), TokenKind::Login);
+        d.add(t);
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        assert_eq!(
+            store.get(&secret_key(&sid, "U1")).unwrap().as_deref(),
+            Some("T2")
+        );
+    }
+
+    /// Sign-outs of another workspace never skip this one's token write;
+    /// both workspaces end as asked.
+    #[tokio::test]
+    async fn a_sign_out_of_another_workspace_keeps_this_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::default();
+        crate::legal::accept_terms(&mut cfg);
+        let mut a = ServerEntry::new(SERVER, "A");
+        a.user_id = Some("UA".to_owned());
+        let sa = cfg.add_server(a);
+        let mut b = ServerEntry::new("http://localhost:3001", "B");
+        b.user_id = Some("UB".to_owned());
+        let sb = cfg.add_server(b);
+        cfg.save(dir.path()).unwrap();
+        let store = Arc::new(HeldStore::default());
+        for key in account_secret_keys(&sa, "UA")
+            .into_iter()
+            .chain(account_secret_keys(&sb, "UB"))
+        {
+            store.inner.set(&key, "stale").unwrap();
+        }
+        let (mut app, _task) = App::new(Flags {
+            config_dir: Some(dir.path().to_owned()),
+            cache_dir: Some(dir.path().join("cache")),
+            secrets: SecretsMode::Memory,
+            ..Flags::default()
+        });
+        let _ = app.update(Message::SecretsReady(SecretsReady {
+            store: Arc::new(SwitchableStore::new(
+                Box::new(store.clone()),
+                SecretBackend::Keyring,
+                None,
+            )),
+            tokens: vec![
+                (sa.clone(), Some("stale".to_owned())),
+                (sb.clone(), Some("stale".to_owned())),
+            ],
+            notices: vec![],
+        }));
+        let _release = Release(store.clone());
+        let mut d = Driver::default();
+        store.hold(false, true);
+        let t = app.delete_token(&sb);
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        let t = app.logged_in(&sa, login_result("UA2", "TA"), TokenKind::Login);
+        d.add(t);
+        let t = app.delete_token(&sb);
+        d.add(t);
+        store.release();
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        assert_eq!(
+            store.get(&secret_key(&sa, "UA2")).unwrap().as_deref(),
+            Some("TA")
+        );
+        assert_eq!(store.get(&secret_key(&sa, "UA")).unwrap(), None);
+        for key in account_secret_keys(&sb, "UB") {
+            assert_eq!(store.get(&key).unwrap(), None, "{key}");
+        }
+        assert!(app.config.pending_secret_deletions.is_empty());
+    }
+
+    /// A purge queued behind a running one reads the keys left after it:
+    /// what the first deleted is not deleted again.
+    #[tokio::test]
+    async fn a_queued_purge_skips_the_keys_just_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let mut d = Driver::default();
+        app.config.mark_secret_deletion("first");
+        store.hold(false, true);
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        app.config.mark_secret_deletion("second");
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        store.release();
+        d.until(&mut app, |a| {
+            a.secret_writes.idle() && a.config.pending_secret_deletions.is_empty()
+        })
+        .await;
+        assert_eq!(store.deleted("first"), 1);
+        assert_eq!(store.deleted("second"), 1);
+    }
+
+    /// Purges asked for while one runs wait as one: with a store that cannot
+    /// delete, the pending key is tried once more, not once per request.
+    #[tokio::test]
+    async fn purges_asked_for_while_one_runs_are_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _sid, store) = started_held(dir.path(), "U1");
+        let _release = Release(store.clone());
+        let mut d = Driver::default();
+        app.config.mark_secret_deletion("key");
+        store.state.lock().unwrap().fail_delete = true;
+        store.hold(false, true);
+        let t = app.purge_pending_secrets();
+        d.add(t);
+        d.until(&mut app, |_| store.waiting() == 1).await;
+        for _ in 0..2 {
+            let t = app.purge_pending_secrets();
+            d.add(t);
+        }
+        store.release();
+        d.until(&mut app, |a| a.secret_writes.idle()).await;
+        assert_eq!(store.deleted("key"), 2);
+        assert_eq!(app.config.pending_secret_deletions, ["key"]);
     }
 }
