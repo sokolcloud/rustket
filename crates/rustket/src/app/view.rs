@@ -395,9 +395,9 @@ impl App {
                 Some(spinner(12.0)),
                 None,
             )),
-            ConnectionState::Reconnecting { attempt } => Some(status_strip(
+            ConnectionState::Reconnecting { attempt, reason } => Some(status_strip(
                 BannerKind::Warning,
-                t!("connection.reconnecting", attempt = attempt),
+                crate::error::reconnecting_text(*attempt, reason.as_ref()),
                 Some(spinner(12.0)),
                 retry(),
             )),
@@ -738,5 +738,55 @@ impl App {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use rocketchat::{ConnectFailure, Error};
+    use rustket_core::config::ServerEntry;
+
+    use super::*;
+    use crate::app::{Flags, SecretsMode};
+
+    /// The workspace's strip shows why it cannot connect from the second
+    /// failed attempt on, with the attempt and "Retry now"; once connected,
+    /// the reason is gone.
+    #[test]
+    fn reconnecting_strip_shows_the_reason_from_the_second_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _task) = App::new(Flags {
+            config_dir: Some(dir.path().to_owned()),
+            cache_dir: Some(dir.path().join("cache")),
+            secrets: SecretsMode::Memory,
+            ..Flags::default()
+        });
+        let entry = ServerEntry {
+            id: ServerId("s-strip".into()),
+            url: "http://localhost:3000".into(),
+            ..Default::default()
+        };
+        let mut s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+        let failure = ConnectFailure::of(&Error::Status {
+            status: 404,
+            body: "SECRET".into(),
+        });
+        let shown = crate::error::connect_text(&failure);
+        let retry = t!("connection.retry").into_owned();
+        for (attempt, want) in [(1, false), (2, true), (7, true)] {
+            s.workspace.apply_connection(ConnectionState::Reconnecting {
+                attempt,
+                reason: Some(failure.clone()),
+            });
+            let texts = crate::tree_probe::texts(app.connection_strip(&s).unwrap());
+            let strip = texts.iter().find(|t| t.contains(&format!("{attempt})")));
+            assert!(strip.is_some(), "attempt {attempt}: {texts:?}");
+            assert_eq!(strip.unwrap().contains(&shown), want, "{texts:?}");
+            assert!(texts.contains(&retry), "{texts:?}");
+            assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
+        }
+        s.workspace.apply_connection(ConnectionState::Connected);
+        assert!(app.connection_strip(&s).is_none());
     }
 }

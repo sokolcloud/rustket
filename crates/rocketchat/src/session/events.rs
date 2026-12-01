@@ -53,6 +53,10 @@ pub enum ConnectionState {
         attempt: u32,
         retry_in: Duration,
         reason: String,
+        /// Why the last attempt failed, when it is known as an error: set
+        /// by the start of a session (`rustket_core::session::runner`), not
+        /// by the reconnects of a running one.
+        failure: Option<crate::ConnectFailure>,
     },
     /// Stopped reconnecting (e.g. the server rejected the protocol version).
     /// [`Session::reconnect_now`](super::Session::reconnect_now) retries.
@@ -81,6 +85,7 @@ impl From<&meteor_ddp::ConnectionState> for ConnectionState {
                 attempt: *attempt,
                 retry_in: *retry_in,
                 reason: reason.clone(),
+                failure: None,
             },
             D::Failed { reason } => Self::Failed {
                 reason: reason.clone(),

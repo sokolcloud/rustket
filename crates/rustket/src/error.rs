@@ -68,3 +68,91 @@ pub fn user_text(e: &rocketchat::Error) -> String {
         _ => e.to_string(),
     }
 }
+
+/// Why a session could not start (`ConnectionState::Reconnecting`), as a
+/// short localised sentence: the `errors.*` texts of [`user_text`], and the
+/// WebSocket handshake answered with an HTTP status.
+pub fn connect_text(f: &rocketchat::ConnectFailure) -> String {
+    use rocketchat::ConnectFailureKind as K;
+    match f.kind {
+        K::Network => t!("errors.network").into_owned(),
+        K::Timeout => t!("errors.timeout").into_owned(),
+        K::RateLimited => t!("errors.rate_limited").into_owned(),
+        // A server down behind its proxy; not the proxy's configuration.
+        K::HttpStatus(status) if status >= 500 => {
+            t!("errors.websocket_unavailable", status = status).into_owned()
+        }
+        K::HttpStatus(status) => t!("errors.websocket_status", status = status).into_owned(),
+        K::Server | K::Other => t!("errors.unexpected_answer").into_owned(),
+    }
+}
+
+/// The reason shown with the reconnecting state: from the second failed
+/// attempt on, so that a one-off failure does not flash an error.
+pub fn reconnect_reason(
+    attempt: u32,
+    reason: Option<&rocketchat::ConnectFailure>,
+) -> Option<String> {
+    reason.filter(|_| attempt >= 2).map(connect_text)
+}
+
+/// The reconnecting strip's text, with the reason of the failed start from
+/// the second attempt on ([`reconnect_reason`]).
+pub fn reconnecting_text(attempt: u32, reason: Option<&rocketchat::ConnectFailure>) -> String {
+    match reconnect_reason(attempt, reason) {
+        Some(error) => t!(
+            "connection.reconnecting_reason",
+            error = error,
+            attempt = attempt
+        )
+        .into_owned(),
+        None => t!("connection.reconnecting", attempt = attempt).into_owned(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use rocketchat::{ConnectFailure, Error};
+
+    use super::*;
+
+    /// The reason shows from the second failed attempt on; a refused
+    /// WebSocket handshake says so, with its status, and a network failure
+    /// is the network text. Nothing of the error's own text gets through.
+    #[test]
+    fn reconnect_reason_from_the_second_attempt() {
+        let handshake = ConnectFailure::of(&Error::Status {
+            status: 404,
+            body: "X-Auth-Token: SECRET".into(),
+        });
+        let refused = ConnectFailure::of(&Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "https://user:SECRET@example.org",
+        )));
+        assert_eq!(reconnect_reason(1, Some(&handshake)), None);
+        assert_eq!(reconnect_reason(2, None), None);
+        let shown = reconnect_reason(2, Some(&handshake)).unwrap();
+        assert_eq!(shown, t!("errors.websocket_status", status = 404));
+        assert!(shown.contains("404"), "{shown}");
+        let shown = reconnect_reason(5, Some(&refused)).unwrap();
+        assert_eq!(shown, t!("errors.network"));
+        // A server down behind its proxy is not blamed on the proxy.
+        let down = ConnectFailure::of(&Error::Status {
+            status: 502,
+            body: String::new(),
+        });
+        let shown = reconnect_reason(2, Some(&down)).unwrap();
+        assert_eq!(shown, t!("errors.websocket_unavailable", status = 502));
+        assert!(shown.contains("502"), "{shown}");
+        for f in [&handshake, &refused] {
+            let text = reconnecting_text(3, Some(f));
+            assert!(text.contains(&connect_text(f)), "{text}");
+            assert!(!text.contains("SECRET"), "{text}");
+            assert_eq!(
+                reconnecting_text(1, Some(f)),
+                t!("connection.reconnecting", attempt = 1)
+            );
+        }
+    }
+}

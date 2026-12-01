@@ -127,6 +127,7 @@ where
                             attempt,
                             retry_in: delay,
                             reason,
+                            failure: Some(rocketchat::ConnectFailure::of(&e)),
                         },
                     ))))
                     .await
@@ -384,5 +385,103 @@ mod tests {
         assert!(rx.recv().await.is_none());
         tokio::time::sleep(Duration::from_secs(3600)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A server that answers every request with `404 Not Found`: a proxy
+    /// that passes only REST, not the WebSocket.
+    async fn rest_only_server() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+        port
+    }
+
+    /// The workspace state after the first failed start of a session to
+    /// `port` (with a token that must not show up anywhere).
+    async fn first_retry(port: u16) -> crate::workspace::ConnectionState {
+        use crate::session::dispatch::apply_event;
+        let spec = SessionSpec {
+            server_id: crate::ServerId::new_random(),
+            url: ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+            credentials: rocketchat::Credentials::new("U1", "SECRET-TOKEN"),
+            pins: Vec::new(),
+            generation: 1,
+        };
+        let (_runner, mut rx) = spawn(&tokio::runtime::Handle::current(), spec);
+        let mut ws = crate::workspace::Workspace::new();
+        let wait = async {
+            while let Some(ev) = rx.recv().await {
+                if let RunnerEvent::Event(ev) = ev {
+                    let retry =
+                        matches!(*ev, SessionEvent::Connection(RcConn::Reconnecting { .. }));
+                    apply_event(&mut ws, &ev);
+                    if retry {
+                        return;
+                    }
+                }
+            }
+            panic!("the runner ended");
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .unwrap();
+        ws.connection().clone()
+    }
+
+    /// The reconnecting state says why the start failed: a WebSocket
+    /// handshake answered with an HTTP status, a refused connection; with
+    /// nothing secret in it. A connected session drops the reason.
+    #[tokio::test]
+    async fn reconnecting_state_carries_the_reason() {
+        use crate::workspace::ConnectionState as S;
+        use rocketchat::ConnectFailureKind as K;
+        let port = rest_only_server().await;
+        let state = first_retry(port).await;
+        let S::Reconnecting {
+            attempt: 1,
+            reason: Some(reason),
+        } = &state
+        else {
+            panic!("{state:?}");
+        };
+        assert_eq!(reason.kind, K::HttpStatus(404));
+        assert_eq!(reason.text, "WebSocket handshake answered with HTTP 404");
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let state = first_retry(closed).await;
+        let S::Reconnecting {
+            attempt: 1,
+            reason: Some(reason),
+        } = &state
+        else {
+            panic!("{state:?}");
+        };
+        assert_eq!(reason.kind, K::Network);
+        let shown = format!("{state:?}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(!shown.contains("127.0.0.1"), "{shown}");
+
+        let mut ws = crate::workspace::Workspace::new();
+        ws.apply_connection(state);
+        crate::session::dispatch::apply_event(
+            &mut ws,
+            &SessionEvent::Connection(RcConn::Connected),
+        );
+        assert_eq!(*ws.connection(), S::Connected);
     }
 }

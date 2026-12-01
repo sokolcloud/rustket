@@ -3,6 +3,8 @@ package io.github.sokolcloud.rustket
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Asset
 import io.github.sokolcloud.rustket.ffi.Connection
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import java.util.concurrent.CountDownLatch
@@ -26,7 +28,8 @@ import org.junit.Test
  * A password login against the REST stub. The stub speaks only HTTP: its WebSocket endpoint
  * answers 404, which the session runner treats as a transient failure
  * (rustket-core `session/runner.rs`, `is_retryable`), so the account is `SignedIn` while its
- * connection goes Connecting → Reconnecting (attempt n, retry in 2^n s) and no sync starts
+ * connection goes Connecting → Reconnecting (attempt n, retry in 2^n s, the 404 as its reason)
+ * and no sync starts
  * (sync needs the session). The REST calls that use the account's own client work.
  */
 class SignedInTest {
@@ -57,7 +60,9 @@ class SignedInTest {
                 it.connection is Connection.Reconnecting
             }
             assertEquals(AccountPhase.SignedIn, state.phase)
-            assertEquals(Connection.Reconnecting(1u, 2_000uL), state.connection)
+            // The reason says the WebSocket was refused with the stub's 404.
+            val refused = ErrorInfo(ErrorKind.Server, "WebSocket handshake answered with HTTP 404")
+            assertEquals(Connection.Reconnecting(1u, 2_000uL, refused), state.connection)
             assertEquals(SyncStatus.Idle, state.sync)
             assertNull(state.login)
             val me = checkNotNull(state.me)

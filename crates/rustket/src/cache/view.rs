@@ -64,9 +64,14 @@ pub fn strip<'a, M: Clone + 'a>(
             Some(spinner(12.0)),
             None,
         )),
-        ConnectionState::Reconnecting { .. } => Some(status_strip(
+        ConnectionState::Reconnecting { attempt, reason } => Some(status_strip(
             BannerKind::Warning,
-            offline(),
+            match crate::error::reconnect_reason(*attempt, reason.as_ref()) {
+                Some(reason) => {
+                    t!("cache.offline_reason", reason = reason, offline = offline()).into_owned()
+                }
+                None => offline().into_owned(),
+            },
             Some(spinner(12.0)),
             retry,
         )),
@@ -119,6 +124,43 @@ pub fn storage_row<'a, M: Clone + 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While cached data is shown, the strip says why the workspace cannot
+    /// connect from the second failed attempt on, before the offline text.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn offline_strip_shows_the_reason_from_the_second_attempt() {
+        let entry = rustket_core::config::ServerEntry {
+            id: rustket_core::ServerId("s-cache-strip".into()),
+            url: "http://localhost:3000".into(),
+            ..Default::default()
+        };
+        let mut s = ServerState::from_entry(&entry, &Default::default()).unwrap();
+        assert!(s.workspace.apply_cached(rustket_core::cache::CachedState {
+            me: Some(rocketchat::models::User {
+                id: "me".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        let failure = rocketchat::ConnectFailure::of(&rocketchat::Error::Status {
+            status: 404,
+            body: "SECRET".into(),
+        });
+        let shown = crate::error::connect_text(&failure);
+        let offline = t!("cache.offline").into_owned();
+        for (attempt, want) in [(1, false), (2, true)] {
+            s.workspace.apply_connection(ConnectionState::Reconnecting {
+                attempt,
+                reason: Some(failure.clone()),
+            });
+            let texts = crate::tree_probe::texts(strip(&s, true, ()).unwrap());
+            let line = texts.iter().find(|t| t.contains(&offline));
+            assert!(line.is_some(), "attempt {attempt}: {texts:?}");
+            assert_eq!(line.unwrap().contains(&shown), want, "{texts:?}");
+            assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
+        }
+    }
 
     #[test]
     fn saved_label_formats() {

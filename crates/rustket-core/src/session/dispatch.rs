@@ -51,7 +51,12 @@ pub fn map_connection(s: &RcConn) -> ConnectionState {
     match s {
         RcConn::Connecting => ConnectionState::Connecting,
         RcConn::Connected => ConnectionState::Connected,
-        RcConn::Reconnecting { attempt, .. } => ConnectionState::Reconnecting { attempt: *attempt },
+        RcConn::Reconnecting {
+            attempt, failure, ..
+        } => ConnectionState::Reconnecting {
+            attempt: *attempt,
+            reason: failure.clone(),
+        },
         RcConn::Failed { .. } | RcConn::Closed => ConnectionState::Disconnected,
     }
 }
@@ -750,14 +755,18 @@ mod tests {
                 &SessionEvent::Connection(RcConn::Reconnecting {
                     attempt: 2,
                     retry_in: Duration::from_secs(1),
-                    reason: "x".into()
+                    reason: "x".into(),
+                    failure: None,
                 })
             ),
             Followup::None
         );
         assert_eq!(
             *ws.connection(),
-            ConnectionState::Reconnecting { attempt: 2 }
+            ConnectionState::Reconnecting {
+                attempt: 2,
+                reason: None
+            }
         );
         assert_eq!(
             apply_event(
