@@ -56,7 +56,7 @@ pub enum Message {
     Omni(crate::omnichannel::sidebar::Msg),
     /// The room list scrolled or was resized.
     Scrolled(scrollable::Viewport),
-    /// A row of the Threads section.
+    /// A thread row (Threads, Favorites or a flag section).
     OpenThread {
         rid: String,
         tmid: String,
@@ -158,10 +158,12 @@ pub enum Out {
     Directory,
     Create,
     Omni(crate::omnichannel::sidebar::Msg),
-    /// Open the room with the thread in its panel.
+    /// Open the room with the thread in its panel; `head`: a starred
+    /// thread of Favorites, the room also shows its first message.
     OpenThread {
         rid: String,
         tmid: String,
+        head: bool,
     },
     /// Keep the thread in the sidebar, or stop keeping it (server config).
     KeepThread {
@@ -445,7 +447,14 @@ impl Sidebar {
                 ));
                 Out::None
             }
-            Message::OpenThread { rid, tmid } => Out::OpenThread { rid, tmid },
+            Message::OpenThread { rid, tmid } => {
+                // Sections list a thread once at most (starred ones leave
+                // Threads, flagged ones leave Favorites).
+                let head = self.sections.iter().any(|s| {
+                    s.is(SectionKind::Favorites) && s.threads.iter().any(|t| t.tmid == tmid)
+                });
+                Out::OpenThread { rid, tmid, head }
+            }
             Message::Reorder { dragged, before } => self.reorder(dragged, before),
             Message::AutoScroll(dy) => Out::ScrollBy(dy),
             Message::Inbox(kind) => Out::Inbox(kind),
@@ -3339,7 +3348,7 @@ mod tests {
             let sb = &mut fx.sidebar;
             assert!(matches!(
                 sb.update(Message::OpenThread { rid: rid.clone(), tmid: tmid.clone() }),
-                Out::OpenThread { rid, tmid } if rid == "r0000" && tmid == "t000"
+                Out::OpenThread { rid, tmid, head: false } if rid == "r0000" && tmid == "t000"
             ));
             assert!(
                 matches!(sb.update(act(ThreadAct::OpenRoom)), Out::OpenRoom(r) if r == "r0000")
@@ -3448,6 +3457,33 @@ mod tests {
                 .unwrap();
             assert!(fav.threads[0].unread.is_some());
             assert!(collapsed_unread_status(fav).is_some());
+            // Its row opens the thread at its first message.
+            let open = Message::OpenThread {
+                rid: "r0000".into(),
+                tmid: "t".into(),
+            };
+            assert!(matches!(
+                fx.sidebar.update(open.clone()),
+                Out::OpenThread { head: true, .. }
+            ));
+            // Starred threads not in Favorites: a Threads row again.
+            fx.prefs.sidebar_starred_threads = false;
+            fx.prefs.sidebar_threads = ThreadsMode::Unread;
+            fx.ws.set_thread_config(ThreadsMode::Unread, []);
+            fx.refresh();
+            assert!(
+                fx.sidebar
+                    .sections
+                    .iter()
+                    .any(|s| s.threads.iter().any(|t| t.tmid == "t"))
+            );
+            assert!(matches!(
+                fx.sidebar.update(open),
+                Out::OpenThread { head: false, .. }
+            ));
+            fx.prefs.sidebar_starred_threads = true;
+            fx.prefs.sidebar_threads = ThreadsMode::Off;
+            fx.ws.set_thread_config(ThreadsMode::Off, []);
             // Without tracking there is no refresh.
             fx.ws.set_starred_threads(false);
             fx.refresh();

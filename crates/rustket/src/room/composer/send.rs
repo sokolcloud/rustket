@@ -1,7 +1,6 @@
 //! Sending: messages, edits, slash commands, retries and the outbox requests.
 
 use iced::Task;
-use iced::widget::text_editor;
 use rocketchat::models::{OutgoingMessage, RoomType};
 use rust_i18n::t;
 use rustket_core::permissions;
@@ -157,7 +156,8 @@ impl Composer {
             return Action::effect(too_long(max));
         }
         self.quotes.clear();
-        self.content = text_editor::Content::new();
+        // The sent text does not come back by undo.
+        self.reset_text("", 0..0);
         self.popup = None;
         self.draft_stamp += 1;
         ctx.workspace.take_draft(&self.rid, self.tmid.as_deref());

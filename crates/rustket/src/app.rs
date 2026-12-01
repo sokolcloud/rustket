@@ -14,6 +14,7 @@ mod quiet;
 pub(crate) mod reminders;
 mod rooms;
 mod search;
+mod secret_writes;
 mod secrets;
 mod server_policy;
 mod session;
@@ -218,6 +219,8 @@ pub struct App {
     /// The same instance, for switching its backend at runtime.
     pub secret_switch: Option<Arc<SwitchableStore>>,
     pub secret_backend: Option<SecretBackend>,
+    /// Token writes and purges, one at a time (`app::secret_writes`).
+    secret_writes: secret_writes::SecretWrites,
     /// `SwitchableStore::apply_policy` is running.
     pub secrets_switching: bool,
     /// Whether the user started the running switch (not a policy
@@ -414,6 +417,7 @@ impl App {
             secrets: None,
             secret_switch: None,
             secret_backend: None,
+            secret_writes: secret_writes::SecretWrites::default(),
             secrets_switching: false,
             secrets_switch_by_user: false,
             secrets_file_warning_deferred: false,
@@ -1245,13 +1249,7 @@ impl App {
             }
             Message::TokenUser(sid, creds, r) => self.on_token_user(sid, creds, r),
             Message::SamlLinkLogin(sid, token, r) => self.on_saml_link_login(sid, token, r),
-            Message::TokenStored(sid, r) => {
-                if let Err(e) = r {
-                    tracing::warn!(server = %sid, error = %e, "token not stored");
-                    return self.toast(BannerKind::Warning, t!("app.token_not_saved"), e);
-                }
-                Task::none()
-            }
+            Message::TokenStored(sid, r) => self.on_token_stored(&sid, r),
             Message::RetryConnection(sid) if self.is_suspended(&sid) => Task::none(),
             Message::RetryConnection(sid) => {
                 if let Some(s) = self.servers.get_mut(&sid) {

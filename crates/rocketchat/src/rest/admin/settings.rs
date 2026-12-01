@@ -221,8 +221,12 @@ impl RestClient {
 /// Parses a server translation file (flat `{key: text}`); non-string values are
 /// skipped.
 pub fn server_translations_from_bytes(body: &[u8]) -> Result<HashMap<String, String>> {
-    let v: serde_json::Map<String, Value> = serde_json::from_slice(body)
-        .map_err(|e| Error::Protocol(format!("translations unavailable: {e}")))?;
+    let v: serde_json::Map<String, Value> = serde_json::from_slice(body).map_err(|e| {
+        Error::Protocol(format!(
+            "translations unavailable: {}",
+            crate::SafeJsonError(&e)
+        ))
+    })?;
     Ok(v.into_iter()
         .filter_map(|(k, v)| match v {
             Value::String(s) => Some((k, s)),

@@ -488,6 +488,16 @@ pub(crate) fn reveal<M: Send + 'static>(
     row: iced::widget::Id,
     anchor_bottom: bool,
 ) -> Task<M> {
+    reveal_at(scroll, row, anchor_bottom).discard()
+}
+
+/// [`reveal`], then the offset it scrolled to (nothing when the row or the
+/// scrollable is not there).
+pub(crate) fn reveal_at(
+    scroll: iced::widget::Id,
+    row: iced::widget::Id,
+    anchor_bottom: bool,
+) -> Task<f32> {
     let target = scroll.clone();
     iced::advanced::widget::operate(Locate {
         scroll,
@@ -504,6 +514,7 @@ pub(crate) fn reveal<M: Send + 'static>(
                 y: Some(y),
             },
         )
+        .chain(Task::done(y))
     })
 }
 
@@ -531,6 +542,10 @@ pub(crate) struct Follow {
     pub window: usize,
     pub at_bottom: bool,
     frozen: Option<(i64, String)>,
+    /// Held at a jumped-to row ([`Follow::hold_at`]): not scrolled away
+    /// from the bottom since, and not revealed at the bottom
+    /// ([`Follow::revealed`]).
+    held: bool,
     /// Newest item seen by [`Follow::on_changes`] (grows the window instead
     /// of shifting it when messages arrive at the bottom).
     newest: Option<(i64, String)>,
@@ -554,6 +569,7 @@ impl Default for Follow {
             window: WINDOW,
             at_bottom: true,
             frozen: None,
+            held: false,
             newest: None,
             generation: 0,
         }
@@ -581,13 +597,45 @@ impl Follow {
     /// Follow the bottom again (jump to latest, own message sent, reload).
     pub fn follow_bottom(&mut self) {
         self.frozen = None;
+        self.held = false;
         self.at_bottom = true;
         self.set_window(WINDOW);
     }
 
     pub fn scrolled(&mut self, vp: &Viewport, tl: Option<&CoreTimeline>) -> Scrolled {
-        let from_bottom = vp.absolute_offset().y;
-        let from_top = vp.absolute_offset_reversed().y;
+        let short = vp.content_bounds().height <= vp.bounds().height + 1.0;
+        self.scrolled_at(
+            vp.absolute_offset().y,
+            vp.absolute_offset_reversed().y,
+            short,
+            tl,
+        )
+    }
+
+    /// [`Follow::scrolled`] at `from_bottom`/`from_top` px; `short`: the
+    /// content fits the viewport.
+    fn scrolled_at(
+        &mut self,
+        from_bottom: f32,
+        from_top: f32,
+        short: bool,
+        tl: Option<&CoreTimeline>,
+    ) -> Scrolled {
+        let near_top = from_top < TOP_THRESHOLD || short;
+        // The scrollable reports every change of its size at the offset it
+        // keeps (0 from the bottom): after a jump that is the grown list or
+        // a panel opening beside it, not the user coming back. The hold
+        // lasts until the view has left the bottom (the reveal scrolled) or
+        // the reveal found the row at the bottom ([`Follow::revealed`]).
+        if self.held {
+            if from_bottom <= BOTTOM_THRESHOLD {
+                return Scrolled {
+                    back_at_bottom: false,
+                    near_top,
+                };
+            }
+            self.held = false;
+        }
         let was = self.at_bottom;
         self.at_bottom = from_bottom <= BOTTOM_THRESHOLD;
         let back_at_bottom = self.at_bottom && !was;
@@ -598,10 +646,9 @@ impl Follow {
         } else if !self.at_bottom && self.frozen.is_none() {
             self.frozen = tl.and_then(newest_key);
         }
-        let short = vp.content_bounds().height <= vp.bounds().height + 1.0;
         Scrolled {
             back_at_bottom,
-            near_top: from_top < TOP_THRESHOLD || short,
+            near_top,
         }
     }
 
@@ -630,6 +677,28 @@ impl Follow {
             self.frozen = newest_key(tl);
         }
         self.at_bottom = false;
+        self.held = true;
+        true
+    }
+
+    /// The reveal of the held row ended `from_bottom` px from the bottom.
+    /// At the bottom (the row is in the last screen) nothing will move the
+    /// view: the hold ends as a report at the bottom ended it before
+    /// [`Follow::held`] existed, the built rows stay. `true`: back at the
+    /// bottom.
+    pub fn revealed(&mut self, from_bottom: f32, tl: Option<&CoreTimeline>) -> bool {
+        if !self.held || from_bottom > BOTTOM_THRESHOLD {
+            return false;
+        }
+        // Newer rows wait below the frozen view: its end is not the bottom.
+        if let Some(f) = &self.frozen
+            && tl.and_then(newest_key).is_some_and(|n| n > *f)
+        {
+            return false;
+        }
+        self.held = false;
+        self.at_bottom = true;
+        self.frozen = None;
         true
     }
 
@@ -985,6 +1054,87 @@ mod tests {
         assert!(!f.grow(&tl));
         assert_eq!(f.window, 2 + WINDOW_STEP);
         assert!(f.grow(&tl));
+    }
+
+    /// After a jump the scrollable reports the grown list (or a panel
+    /// opening beside it) at offset 0 from the bottom: that is not the user
+    /// coming back, the hold stays until the view has left the bottom.
+    #[test]
+    fn a_hold_survives_reports_at_the_bottom() {
+        let tl = timeline();
+        let mut f = Follow::default();
+        assert!(f.hold_at(&tl, "c"));
+        let window = f.window;
+        let s = f.scrolled_at(0.0, 3000.0, false, Some(&tl));
+        assert!(!s.back_at_bottom);
+        assert!(!f.at_bottom && f.frozen().is_some() && f.window == window);
+        // The reveal scrolled up to the row; scrolling back down releases.
+        let s = f.scrolled_at(800.0, 2200.0, false, Some(&tl));
+        assert!(!s.back_at_bottom && !f.at_bottom);
+        let s = f.scrolled_at(0.0, 3000.0, false, Some(&tl));
+        assert!(s.back_at_bottom && f.at_bottom && f.frozen().is_none());
+        // "Jump to latest" ends a hold too.
+        assert!(f.hold_at(&tl, "c"));
+        f.follow_bottom();
+        let s = f.scrolled_at(0.0, 3000.0, false, Some(&tl));
+        assert!(!s.back_at_bottom && f.at_bottom);
+        // Without a hold, scrolling up and back down is as before.
+        let s = f.scrolled_at(300.0, 2700.0, false, Some(&tl));
+        assert!(!s.back_at_bottom && !f.at_bottom && f.frozen().is_some());
+        let s = f.scrolled_at(10.0, 2990.0, false, Some(&tl));
+        assert!(s.back_at_bottom);
+    }
+
+    /// Review: a row in the lower half of the last screen is
+    /// revealed at offset 0 from the bottom, so no report ever leaves the
+    /// bottom; the reveal ends the hold there (as a report did before the
+    /// hold), and only there.
+    #[test]
+    fn a_hold_revealed_at_the_bottom_ends() {
+        let r = |y: f32, h: f32| Rectangle {
+            x: 0.0,
+            y,
+            width: 600.0,
+            height: h,
+        };
+        let (v, c) = (r(0.0, 700.0), r(0.0, 3000.0));
+        assert_eq!(centre_offset(v, c, r(2900.0, 60.0), true), 0.0);
+        let tl = timeline();
+        let mut f = Follow::default();
+        assert!(f.hold_at(&tl, "c"));
+        let _ = f.scrolled_at(0.0, 2300.0, false, Some(&tl));
+        assert!(!f.at_bottom);
+        assert!(f.revealed(0.0, Some(&tl)), "back at the bottom");
+        assert!(f.at_bottom && f.frozen().is_none());
+        assert!(!f.revealed(0.0, Some(&tl)), "once");
+        let s = f.scrolled_at(0.0, 2300.0, false, Some(&tl));
+        assert!(!s.back_at_bottom && f.at_bottom);
+        // Revealed above the bottom: the hold stays until a report leaves it.
+        assert!(f.hold_at(&tl, "c"));
+        assert!(!f.revealed(centre_offset(v, c, r(1000.0, 60.0), true), Some(&tl)));
+        let _ = f.scrolled_at(0.0, 2300.0, false, Some(&tl));
+        assert!(!f.at_bottom && f.frozen().is_some());
+        // No hold (the user scrolled meanwhile): nothing to end.
+        f.follow_bottom();
+        assert!(!f.revealed(0.0, Some(&tl)));
+    }
+
+    /// Review: with newer messages waiting below a frozen view, the end of
+    /// the built rows is not the bottom; a reveal there keeps the hold, or
+    /// the view would jump to the newest messages, away from its target.
+    #[test]
+    fn a_hold_revealed_above_waiting_rows_stays() {
+        let mut tl = timeline();
+        let mut f = Follow::default();
+        assert!(f.hold_at(&tl, "c"));
+        let _ = f.scrolled_at(0.0, 2300.0, false, Some(&tl));
+        let frozen = f.frozen().map(|(ts, id)| (ts, id.to_owned()));
+        tl.extend([m("f", "bob", T0 + 6_000, None)]);
+        assert!(!f.revealed(0.0, Some(&tl)), "newer rows wait below");
+        assert!(!f.at_bottom);
+        assert_eq!(f.frozen().map(|(ts, id)| (ts, id.to_owned())), frozen);
+        // Without the timeline at hand nothing is known to wait.
+        assert!(f.revealed(0.0, None));
     }
 
     #[test]

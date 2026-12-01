@@ -1924,3 +1924,432 @@ fn polls_ask_before_mentioning_everyone_and_keep_their_reactions() {
     );
     assert!(send::reactions_after(&env.sid, &ok).is_none());
 }
+
+// --- undo and redo (`history`) ---------------------------------------------------
+
+/// A composer whose undo clock stands still (runs end only as the test says).
+fn undoable(c: Composer) -> Composer {
+    let mut c = c;
+    c.history.freeze();
+    c
+}
+
+fn undo(c: &mut Composer, env: &mut Env) {
+    let _ = c.update(Message::Undo, &mut env.ctx());
+}
+
+fn redo(c: &mut Composer, env: &mut Env) {
+    let _ = c.update(Message::Redo, &mut env.ctx());
+}
+
+fn editor(c: &mut Composer, env: &mut Env, a: EditorAction) {
+    let _ = c.update(Message::Editor(a), &mut env.ctx());
+}
+
+/// The text with its selection and cursor.
+fn shown(c: &Composer) -> (String, std::ops::Range<usize>, usize) {
+    c.snapshot()
+}
+
+#[test]
+fn undo_keys_bind_in_the_focused_editor() {
+    let cmd = Modifiers::COMMAND;
+    let cs = cmd | Modifiers::SHIFT;
+    let popup = Keys {
+        popup: true,
+        cancellable: true,
+        ..Keys::default()
+    };
+    for k in [Keys::default(), popup] {
+        let z = Key::Character("z".into());
+        assert_eq!(custom(press(z.clone(), cmd, k)).as_deref(), Some("Undo"));
+        assert_eq!(custom(press(z, cs, k)).as_deref(), Some("Redo"));
+        let y = custom(press(Key::Character("y".into()), cmd, k));
+        if cfg!(target_os = "macos") {
+            assert_eq!(y, None);
+        } else {
+            assert_eq!(y.as_deref(), Some("Redo"));
+        }
+        // Russian layout: `я` on the Z key.
+        let on_z = keyboard::key::Physical::Code(keyboard::key::Code::KeyZ);
+        assert_eq!(
+            custom(press_with(Key::Character("я".into()), on_z, cmd, k)).as_deref(),
+            Some("Undo")
+        );
+        assert_eq!(
+            custom(press_with(Key::Character("я".into()), on_z, cs, k)).as_deref(),
+            Some("Redo")
+        );
+    }
+    // Plain `я` still types.
+    let on_z = keyboard::key::Physical::Code(keyboard::key::Code::KeyZ);
+    assert!(
+        custom(press_with(
+            Key::Character("я".into()),
+            on_z,
+            Modifiers::empty(),
+            Keys::default()
+        ))
+        .is_none()
+    );
+    // Another widget keeps its Ctrl+Z.
+    let b = key_binding(
+        KeyPress {
+            key: Key::Character("z".into()),
+            modified_key: Key::Character("z".into()),
+            physical_key: on_z,
+            modifiers: cmd,
+            text: None,
+            status: Status::Active,
+        },
+        Keys::default(),
+    );
+    assert!(b.is_none());
+}
+
+#[test]
+fn typed_words_are_steps() {
+    let mut env = Env::new("t-undo-words");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hello world");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("hello ".into(), 6..6, 6));
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "", "nothing more to undo");
+    redo(&mut c, &mut env);
+    assert_eq!(c.text(), "hello ");
+    redo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("hello world".into(), 11..11, 11));
+    redo(&mut c, &mut env);
+    assert_eq!(c.text(), "hello world");
+    // A line break belongs to the line before it.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "a\nb");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "a\n");
+}
+
+#[test]
+fn a_deleting_run_is_one_step_and_typing_after_it_another() {
+    let mut env = Env::new("t-undo-erase");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hello");
+    for _ in 0..2 {
+        editor(&mut c, &mut env, EditorAction::Edit(Edit::Backspace));
+    }
+    type_text(&mut c, &mut env, "p");
+    assert_eq!(c.text(), "help");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hel");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hello");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+}
+
+#[test]
+fn cursor_moves_and_pauses_end_a_run() {
+    let mut env = Env::new("t-undo-move");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    editor(
+        &mut c,
+        &mut env,
+        EditorAction::Move(text_editor::Motion::Left),
+    );
+    type_text(&mut c, &mut env, "c");
+    assert_eq!(c.text(), "acb");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("ab".into(), 1..1, 1), "the cursor comes back");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+    // A scroll is no move.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    editor(&mut c, &mut env, EditorAction::Scroll { lines: 1 });
+    type_text(&mut c, &mut env, "c");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+    // A pause.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    c.history.advance(history::PAUSE);
+    type_text(&mut c, &mut env, "c");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "ab");
+}
+
+#[test]
+fn pastes_cuts_and_selection_deletes_are_steps() {
+    let mut env = Env::new("t-undo-paste");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    let _ = c.update(Message::Pasted(Some("XY".into())), &mut env.ctx());
+    type_text(&mut c, &mut env, "c");
+    assert_eq!(c.text(), "abXYc");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "abXY");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "ab");
+    redo(&mut c, &mut env);
+    redo(&mut c, &mut env);
+    // Deleting a selection; Cut deletes the same way (`Edit::Delete`).
+    for del in [Edit::Backspace, Edit::Delete] {
+        editor(&mut c, &mut env, EditorAction::SelectAll);
+        editor(&mut c, &mut env, EditorAction::Edit(del));
+        assert_eq!(c.text(), "");
+        undo(&mut c, &mut env);
+        assert_eq!(shown(&c), ("abXYc".into(), 0..5, 5));
+    }
+    // A one-character paste of the clipboard is a step too.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    let _ = c.update(Message::Pasted(Some("X".into())), &mut env.ctx());
+    type_text(&mut c, &mut env, "c");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "abX");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "ab");
+    // Input method commits: one character types, more is a step.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    let commit = |s: &str| EditorAction::Edit(Edit::Paste(Arc::new(s.into())));
+    editor(&mut c, &mut env, commit("я"));
+    editor(&mut c, &mut env, commit("你好"));
+    assert_eq!(c.text(), "abя你好");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "abя");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+}
+
+#[test]
+fn typing_over_a_selection_is_one_step() {
+    let mut env = Env::new("t-undo-over");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hello world");
+    editor(
+        &mut c,
+        &mut env,
+        EditorAction::Select(text_editor::Motion::WordLeft),
+    );
+    type_text(&mut c, &mut env, "there");
+    assert_eq!(c.text(), "hello there");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("hello world".into(), 6..11, 6));
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hello ");
+}
+
+/// Review: a double-clicked word (the click inside it, no anchor) came
+/// back by undo only partly selected, from its start to the click.
+#[test]
+fn undo_brings_back_a_whole_double_clicked_word() {
+    let mut env = Env::new("t-undo-word");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hello world");
+    for _ in 0..3 {
+        editor(
+            &mut c,
+            &mut env,
+            EditorAction::Move(text_editor::Motion::Left),
+        );
+    }
+    editor(&mut c, &mut env, EditorAction::SelectWord);
+    assert_eq!(shown(&c), ("hello world".into(), 6..11, 8));
+    type_text(&mut c, &mut env, "x");
+    assert_eq!(c.text(), "hello x");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("hello world".into(), 6..11, 11));
+    type_text(&mut c, &mut env, "y");
+    assert_eq!(c.text(), "hello y");
+    // The same for a line (triple click) deleted.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "one two");
+    editor(
+        &mut c,
+        &mut env,
+        EditorAction::Move(text_editor::Motion::Left),
+    );
+    editor(&mut c, &mut env, EditorAction::SelectLine);
+    editor(&mut c, &mut env, EditorAction::Edit(Edit::Backspace));
+    assert_eq!(c.text(), "");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("one two".into(), 0..7, 7));
+}
+
+/// Ctrl+Shift+V pastes the clipboard's text like Ctrl+V, as an undo step
+/// of its own (iced's own paste of one character counted as typing).
+#[test]
+fn ctrl_shift_v_pastes_text_as_a_step() {
+    let b = press(
+        Key::Character("v".into()),
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        Keys::default(),
+    );
+    assert!(matches!(b, Some(Binding::Custom(Message::PasteText))));
+}
+
+#[test]
+fn app_insertions_are_steps() {
+    let mut env = Env::new("t-undo-app");
+    // Autocomplete gives back what was typed, with its popup.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "see #ran");
+    let _ = c.update(Message::AcConfirm, &mut env.ctx());
+    assert_eq!(c.text(), "see #random ");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("see #ran".into(), 8..8, 8));
+    assert_eq!(c.popup_items().len(), 1);
+    redo(&mut c, &mut env);
+    assert_eq!(c.text(), "see #random ");
+    // The emoji picker.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ok");
+    let _ = c.update(Message::TogglePicker, &mut env.ctx());
+    let _ = c.update(
+        Message::Picker(emoji_picker::Message::Pick(":heart:".into())),
+        &mut env.ctx(),
+    );
+    assert_eq!(c.text(), "ok :heart: ");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "ok");
+    // Mentions and inserted text, typed after them.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hi");
+    let _ = c.intent(ComposeIntent::Mention("bob".into()), &mut env.ctx());
+    let _ = c.intent(ComposeIntent::InsertText("x".into()), &mut env.ctx());
+    type_text(&mut c, &mut env, "y");
+    assert_eq!(c.text(), "hi @bob xy");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hi @bob x");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hi @bob ");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "hi");
+    // A format brings the selection back.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hi");
+    editor(&mut c, &mut env, EditorAction::SelectAll);
+    let _ = c.update(Message::Format(Format::Bold), &mut env.ctx());
+    assert_eq!(c.text(), "*hi*");
+    undo(&mut c, &mut env);
+    assert_eq!(shown(&c), ("hi".into(), 0..2, 2));
+}
+
+#[test]
+fn a_new_edit_drops_redo_and_no_op_edits_are_no_steps() {
+    let mut env = Env::new("t-undo-redo");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab cd");
+    undo(&mut c, &mut env);
+    type_text(&mut c, &mut env, "x");
+    redo(&mut c, &mut env);
+    assert_eq!(c.text(), "ab x");
+    // Backspace at the start changes nothing: no step.
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab");
+    editor(
+        &mut c,
+        &mut env,
+        EditorAction::Move(text_editor::Motion::Home),
+    );
+    editor(&mut c, &mut env, EditorAction::Edit(Edit::Backspace));
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+}
+
+#[test]
+fn the_history_is_bounded() {
+    let mut env = Env::new("t-undo-bound");
+    let mut c = undoable(Composer::new("R1"));
+    for _ in 0..history::MAX_STEPS + 50 {
+        type_text(&mut c, &mut env, "w ");
+    }
+    for _ in 0..history::MAX_STEPS + 50 {
+        undo(&mut c, &mut env);
+    }
+    assert_eq!(c.text(), "w ".repeat(50), "the oldest steps are gone");
+}
+
+#[test]
+fn sent_text_does_not_come_back() {
+    let mut env = Env::new("t-undo-send");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "hello there");
+    let _ = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(env.ws.pending_messages("R1").len(), 1);
+    assert_eq!(c.text(), "");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+    redo(&mut c, &mut env);
+    assert_eq!(c.text(), "");
+}
+
+#[test]
+fn a_restored_draft_starts_the_history() {
+    let mut env = Env::new("t-undo-draft");
+    let mut c = undoable(Composer::new("R1"));
+    // Typed and deleted again: the editor is empty, its history is not.
+    type_text(&mut c, &mut env, "ab");
+    for _ in 0..2 {
+        editor(&mut c, &mut env, EditorAction::Edit(Edit::Backspace));
+    }
+    env.ws.set_draft("R1", None, "draft text");
+    let _ = c.on_open(&mut env.ctx());
+    assert_eq!(c.text(), "draft text");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "draft text");
+    type_text(&mut c, &mut env, "!");
+    undo(&mut c, &mut env);
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "draft text");
+}
+
+#[test]
+fn editing_a_message_has_its_own_history() {
+    let mut env = Env::new("t-undo-edit");
+    env.ws.apply_message(msg("M1", "me", "first"));
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "stash");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert_eq!(c.text(), "first");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "first", "the stashed text is not a step");
+    type_text(&mut c, &mut env, "!");
+    let _ = c.update(Message::Cancel, &mut env.ctx());
+    assert_eq!(c.text(), "stash");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "stash", "the edit's steps are gone");
+    // Saved.
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    type_text(&mut c, &mut env, "?");
+    let _ = c.update(Message::Send, &mut env.ctx());
+    assert!(!c.is_editing());
+    assert_eq!(c.text(), "stash");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "stash");
+}
+
+#[test]
+fn the_thread_composer_undoes_too() {
+    let mut env = Env::new("t-undo-thread");
+    let mut c = undoable(Composer::for_thread("R1", "T1"));
+    type_text(&mut c, &mut env, "a b");
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "a ");
+}
+
+#[test]
+fn undo_saves_the_draft_like_an_edit() {
+    let mut env = Env::new("t-undo-draft-save");
+    let mut c = undoable(Composer::new("R1"));
+    type_text(&mut c, &mut env, "ab cd");
+    let stamp = c.draft_stamp;
+    undo(&mut c, &mut env);
+    assert!(c.draft_stamp > stamp);
+    let _ = c.update(Message::DraftTick(c.draft_stamp), &mut env.ctx());
+    assert_eq!(env.ws.draft("R1", None), Some("ab "));
+}

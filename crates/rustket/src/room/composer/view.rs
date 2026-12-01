@@ -594,6 +594,14 @@ pub(super) fn key_binding(kp: KeyPress, k: Keys) -> Option<Binding<Message>> {
     if let Some(f) = keymap::format(&kp.key, kp.physical_key, m, kp.text.as_deref()) {
         return Some(Binding::Custom(Message::Format(f)));
     }
+    // Before the editor's default, which may type the letter (Cmd+Z
+    // reports the text `z` on macOS).
+    if let Some(u) = keymap::undo(&kp.key, kp.physical_key, m) {
+        return Some(Binding::Custom(match u {
+            keymap::UndoKey::Undo => Message::Undo,
+            keymap::UndoKey::Redo => Message::Redo,
+        }));
+    }
     if let keyboard::Key::Named(named) = kp.key.as_ref() {
         match named {
             key::Named::Enter if k.schedulable && m.command() && m.shift() && !m.alt() => {
@@ -631,6 +639,9 @@ pub(super) fn key_binding(kp: KeyPress, k: Keys) -> Option<Binding<Message>> {
                 // Files/images are uploaded; text is pasted only without them.
                 return Some(Binding::Custom(Message::PasteCheck));
             }
+            // Text only, like the editor's own paste, but an undo step of
+            // its own (`Message::Pasted`) also for one character.
+            Some('v') => return Some(Binding::Custom(Message::PasteText)),
             _ => {}
         }
     }

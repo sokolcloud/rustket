@@ -1,0 +1,156 @@
+//! Token writes and purges of the secret store, one at a time and in the
+//! order they were asked for.
+//!
+//! Run side by side, a purge that read its keys before a login could delete
+//! the token that login just wrote, and a token write that lands after the
+//! account signed out would leave a token nothing marks for deletion. So the
+//! next operation starts only when the running one reported back
+//! (`Message::TokenStored`, `Message::SecretsPurged`); a purge reads the keys
+//! when it starts; a token write is skipped when its server signed out or
+//! logged in again after the login. The facade does the same with an async
+//! lock (`rustket-ffi`, `AppShared::secret_writes`).
+//!
+//! Every task these functions return must run: until an operation reports
+//! back, no other token write or purge starts.
+
+use std::collections::{HashMap, VecDeque};
+
+use iced::Task;
+use rustket_core::ServerId;
+use rustket_core::accounts::{SecretPurge, purge_secrets};
+use rustket_core::secrets::SecretBackend;
+
+use super::App;
+use crate::message::Message;
+
+#[derive(Default)]
+pub(crate) struct SecretWrites {
+    /// An operation runs: its message ends it.
+    running: bool,
+    queue: VecDeque<Op>,
+    /// Sign-outs and logins per server so far.
+    generations: HashMap<ServerId, u64>,
+}
+
+enum Op {
+    /// Deletes `AppConfig::pending_secret_deletions` as they are when it
+    /// starts.
+    Purge,
+    Token(TokenWrite),
+}
+
+/// The token of a login, to store. No `Debug`: it carries the token.
+struct TokenWrite {
+    sid: ServerId,
+    key: String,
+    token: String,
+    /// The server's generation at the login.
+    generation: u64,
+}
+
+impl SecretWrites {
+    fn generation(&self, sid: &ServerId) -> u64 {
+        self.generations.get(sid).copied().unwrap_or(0)
+    }
+
+    /// Whether an operation runs or waits.
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        !self.running && self.queue.is_empty()
+    }
+}
+
+impl App {
+    /// Deletes the secrets of signed-out accounts
+    /// (`AppConfig::pending_secret_deletions`) from the secret store, after
+    /// the operations asked for before; one purge waiting is enough.
+    pub(super) fn purge_pending_secrets(&mut self) -> Task<Message> {
+        if !matches!(self.secret_writes.queue.back(), Some(Op::Purge)) {
+            self.secret_writes.queue.push_back(Op::Purge);
+        }
+        self.next_secret_write()
+    }
+
+    /// Stores the token of a login of `sid` under `key`, after the
+    /// operations asked for before; skipped if `sid` signs out or logs in
+    /// again first ([`Self::supersede_token_writes`]).
+    pub(super) fn store_token(
+        &mut self,
+        sid: &ServerId,
+        key: String,
+        token: String,
+    ) -> Task<Message> {
+        let generation = self.secret_writes.generation(sid);
+        self.secret_writes.queue.push_back(Op::Token(TokenWrite {
+            sid: sid.clone(),
+            key,
+            token,
+            generation,
+        }));
+        self.next_secret_write()
+    }
+
+    /// `sid` signed out or logged in again: a token write of an earlier
+    /// login that has not started stores nothing.
+    pub(super) fn supersede_token_writes(&mut self, sid: &ServerId) {
+        *self
+            .secret_writes
+            .generations
+            .entry(sid.clone())
+            .or_default() += 1;
+    }
+
+    /// The running operation reported back: the next one starts.
+    pub(super) fn secret_write_done(&mut self) -> Task<Message> {
+        self.secret_writes.running = false;
+        self.next_secret_write()
+    }
+
+    fn next_secret_write(&mut self) -> Task<Message> {
+        while !self.secret_writes.running {
+            let Some(op) = self.secret_writes.queue.pop_front() else {
+                break;
+            };
+            let task = match op {
+                Op::Purge => self.purge_task(),
+                Op::Token(w) if self.secret_writes.generation(&w.sid) != w.generation => {
+                    tracing::debug!(server = %w.sid, "token write superseded before it ran");
+                    None
+                }
+                Op::Token(TokenWrite {
+                    sid, key, token, ..
+                }) => Some(
+                    self.secret_task(move |st| st.set(&key, &token).map_err(|e| e.to_string()))
+                        .map(move |r| Message::TokenStored(sid.clone(), r)),
+                ),
+            };
+            if let Some(task) = task {
+                self.secret_writes.running = true;
+                return task;
+            }
+        }
+        Task::none()
+    }
+
+    /// The purge of the keys pending now; `None` when there is nothing to
+    /// delete or no store yet.
+    fn purge_task(&self) -> Option<Task<Message>> {
+        let keys = self.config.pending_secret_deletions.clone();
+        let store = self.secrets.clone()?;
+        if keys.is_empty() {
+            return None;
+        }
+        let durable = self.secret_backend == Some(SecretBackend::Keyring);
+        Some(Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || purge_secrets(store.as_ref(), &keys, durable))
+                    .await
+                    .unwrap_or_else(|e| SecretPurge {
+                        cleared: Vec::new(),
+                        error: Some(e.to_string()),
+                    })
+            },
+            |p| Message::SecretsPurged(p.cleared, p.error),
+        ))
+    }
+}

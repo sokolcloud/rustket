@@ -23,6 +23,12 @@ cache.offline_from:
   es: "Sin conexión, reconectando. Se muestran datos guardados (%{time}); los nuevos mensajes se enviarán al conectarse."
   th: "ออฟไลน์ กำลังเชื่อมต่อใหม่ กำลังแสดงข้อมูลที่บันทึกไว้เมื่อ %{time} ข้อความใหม่จะถูกส่งเมื่อเชื่อมต่อแล้ว"
   zh: "离线，正在重新连接。显示 %{time} 保存的数据；新消息将在连接后发送。"
+cache.offline_reason:
+  en: "%{reason} %{offline}"
+  ru: "%{reason} %{offline}"
+  es: "%{reason} %{offline}"
+  th: "%{reason} %{offline}"
+  zh: "%{reason}%{offline}"
 cache.waiting:
   en: "Waiting for the connection; sent automatically"
   ru: "Ожидает подключения, отправится автоматически"

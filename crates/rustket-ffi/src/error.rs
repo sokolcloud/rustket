@@ -289,6 +289,32 @@ impl From<&rocketchat::Error> for ErrorInfo {
     }
 }
 
+/// Why a session could not start (`Connection::Reconnecting`), in the
+/// variants of [`FfiError`]. The failure's text is already log-safe.
+impl From<&rocketchat::ConnectFailure> for ErrorInfo {
+    fn from(f: &rocketchat::ConnectFailure) -> Self {
+        use rocketchat::ConnectFailureKind as K;
+        let reason = f.text.clone();
+        Self::from(match f.kind {
+            // `FfiError::Network` says "network error" itself.
+            K::Network => FfiError::Network {
+                reason: f
+                    .text
+                    .strip_prefix("network error: ")
+                    .map_or(reason, str::to_owned),
+            },
+            K::Timeout => FfiError::Timeout,
+            K::RateLimited => FfiError::RateLimited {
+                retry_after_ms: None,
+            },
+            // A WebSocket handshake answered with an HTTP status: the
+            // server (or its proxy) refused the connection.
+            K::HttpStatus(_) | K::Server => FfiError::Server { reason },
+            K::Other => FfiError::Internal { reason },
+        })
+    }
+}
+
 /// The reason of an unexpected foreign exception. Kotlin passes the whole stack
 /// trace: only its first line (class and message) is kept, escaped and capped.
 pub(crate) fn callback_reason(e: &uniffi::UnexpectedUniFFICallbackError) -> String {
@@ -360,6 +386,29 @@ impl From<rocketchat::Error> for FfiError {
 mod tests {
     use super::*;
     use rocketchat::{Error as E, TwoFactorChallenge, TwoFactorMethod};
+
+    /// A connect failure keeps its kind; a network one does not repeat
+    /// "network error" in its reason.
+    #[test]
+    fn connect_failures() {
+        let refused = rocketchat::ConnectFailure::of(&E::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "refused",
+        )));
+        let info = ErrorInfo::from(&refused);
+        assert_eq!(info.kind, ErrorKind::Network);
+        assert_eq!(info.reason.as_deref(), Some("connection refused"));
+        let status = rocketchat::ConnectFailure::of(&E::Status {
+            status: 404,
+            body: String::new(),
+        });
+        let info = ErrorInfo::from(&status);
+        assert_eq!(info.kind, ErrorKind::Server);
+        assert_eq!(
+            info.reason.as_deref(),
+            Some("WebSocket handshake answered with HTTP 404")
+        );
+    }
 
     fn challenge() -> TwoFactorChallenge {
         TwoFactorChallenge {

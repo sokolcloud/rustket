@@ -1325,6 +1325,7 @@ async fn enter_phase(
             attempt: 1,
             retry_in: std::time::Duration::from_secs(1),
             reason: "gone".into(),
+            failure: None,
         })
     };
     let mut events = None;

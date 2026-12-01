@@ -518,13 +518,14 @@ pub(super) fn connection(actor: &Actor) -> Connection {
     match actor.ws.connection() {
         ConnectionState::Connected => Connection::Online,
         ConnectionState::Connecting => Connection::Connecting,
-        ConnectionState::Reconnecting { attempt } => Connection::Reconnecting {
+        ConnectionState::Reconnecting { attempt, reason } => Connection::Reconnecting {
             attempt: *attempt,
             retry_in_ms: actor
                 .session
                 .reconnect
                 .filter(|(a, _)| a == attempt)
                 .map(|(_, d)| millis(d)),
+            reason: reason.as_ref().map(ErrorInfo::from),
         },
         ConnectionState::Disconnected | ConnectionState::LoggedOut => Connection::Offline,
     }

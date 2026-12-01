@@ -65,3 +65,21 @@ errors.not_rocketchat:
   es: "Esto no parece un servidor de Rocket.Chat."
   th: "ดูเหมือนว่านี่ไม่ใช่เซิร์ฟเวอร์ Rocket.Chat"
   zh: "这似乎不是 Rocket.Chat 服务器。"
+errors.websocket_status:
+  en: "The server refused the live connection (HTTP %{status}). A proxy in front of it may not pass WebSocket connections."
+  ru: "Сервер отклонил постоянное соединение (HTTP %{status}). Возможно, прокси перед ним не пропускает WebSocket-соединения."
+  es: "El servidor rechazó la conexión en vivo (HTTP %{status}). Es posible que un proxy delante de él no deje pasar las conexiones WebSocket."
+  th: "เซิร์ฟเวอร์ปฏิเสธการเชื่อมต่อแบบสด (HTTP %{status}) พร็อกซีที่อยู่หน้าเซิร์ฟเวอร์อาจไม่ส่งผ่านการเชื่อมต่อ WebSocket"
+  zh: "服务器拒绝了实时连接（HTTP %{status}）。其前面的代理可能不转发 WebSocket 连接。"
+errors.websocket_unavailable:
+  en: "The server is temporarily unavailable (HTTP %{status})."
+  ru: "Сервер временно недоступен (HTTP %{status})."
+  es: "El servidor no está disponible temporalmente (HTTP %{status})."
+  th: "เซิร์ฟเวอร์ไม่พร้อมใช้งานชั่วคราว (HTTP %{status})"
+  zh: "服务器暂时不可用（HTTP %{status}）。"
+errors.unexpected_answer:
+  en: "The server gave an unexpected answer."
+  ru: "Сервер дал неожиданный ответ."
+  es: "El servidor dio una respuesta inesperada."
+  th: "เซิร์ฟเวอร์ตอบกลับอย่างไม่คาดคิด"
+  zh: "服务器返回了意外的响应。"

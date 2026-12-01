@@ -1602,8 +1602,17 @@ fn confirmation_whose_answer_was_lost_shows_in_the_state() {
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "bl-lost-answer");
     begin(&account, None).unwrap();
+    // The lookup's answer is held until the caller has stopped waiting: on a
+    // fast server the link is answered before the call's first poll.
+    let gate = Gate::new();
+    mock.route(
+        "GET",
+        "/api/v1/me",
+        Reply::fixture(200, "me.json").held(&gate),
+    );
     let (r, link) = (rk.clone(), token_link(&mock, UID, TOKEN));
     poll_once_and_drop(async move { r.handle_url(link).await });
+    gate.open();
     wait_until("the confirmation", || {
         shown_confirmation(&account).is_some()
     });

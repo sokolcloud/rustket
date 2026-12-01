@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- When a workspace cannot connect, its reconnecting banner says why from the
+  second attempt on: the server unreachable, no answer in time, or a server
+  that refuses the live connection with an HTTP status (for example 404
+  from a proxy that passes only plain HTTP requests, not WebSocket
+  connections). Rustket keeps retrying as before.
+
+### Fixed
+
+- Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redo in the message editor of a
+  room and of a thread, also while editing a message (⌘Z and ⇧⌘Z on macOS),
+  with a Russian or other non-Latin keyboard layout too. Typing is undone
+  word by word; a paste, an autocomplete, an emoji or a format is undone in
+  one step; a sent message does not come back.
+- A starred thread opened from Favorites shows the room at the thread's
+  first message, highlighted, next to the thread, also when that message is
+  older than the loaded history; before, the room opened at its end. Any
+  jump from the bottom of a room to an older message (search, Activity,
+  Later, links) no longer falls back to the end of the room.
+- The ID of a SAML sign-in request is now always a valid XML ID. About one
+  request in six had an ID that started with a digit or a hyphen, which a
+  strict identity provider may refuse.
+- Signing out and back in quickly no longer loses the new sign-in, so the
+  next start no longer asks to sign in again; and signing out right after
+  signing in no longer leaves the token of that sign-in in the keyring.
+- A malformed message or list from the server no longer puts part of its
+  text into the log: errors about server data say what kind of value was
+  expected, never the value.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

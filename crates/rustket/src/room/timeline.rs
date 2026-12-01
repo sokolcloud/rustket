@@ -70,6 +70,8 @@ pub enum Message {
     Item(ItemMsg),
     /// Scroll the jumped-to message into view (once a frame shows it).
     Reveal(String),
+    /// It was scrolled to this offset from the bottom.
+    Revealed(String, f32),
     /// The highlight with this stamp ends.
     Unselect(u64),
     /// Leave selection mode (Cancel, Escape).
@@ -111,6 +113,13 @@ pub struct Timeline {
     /// re-arms the sensor (a row moved or dropped by a rebuild reports no
     /// hide, so only the current generation counts).
     unread_in_view: Option<(String, u64)>,
+}
+
+/// The first history page is on its way: what the timeline holds came on
+/// its own (realtime, a thread's fetched parent) and may go with the page
+/// (`prune_below_window`), so a jump waits for it.
+fn first_page_pending(tl: &rustket_core::timeline::Timeline) -> bool {
+    !tl.pagination.loaded && tl.pagination.loading_before
 }
 
 /// The first unread message of room `rid`: the oldest shown message from
@@ -300,7 +309,22 @@ impl Timeline {
                 ))
             }
             Message::Reveal(mid) => {
-                Action::task(list::reveal(self.scroll_id.clone(), row_id(&mid), true))
+                let task = list::reveal_at(self.scroll_id.clone(), row_id(&mid), true);
+                Action::task(task.map(move |y| Message::Revealed(mid.clone(), y)))
+            }
+            Message::Revealed(mid, y) => {
+                // Not for the reveal of an earlier jump.
+                if self.selected() != Some(mid.as_str())
+                    || !self.follow.revealed(y, ctx.workspace.timeline(ctx.rid))
+                {
+                    return Action::none();
+                }
+                // Like scrolling back to the bottom (see `scrolled`).
+                if Self::unread(ctx) {
+                    Action::effect(Effect::MarkRead)
+                } else {
+                    Action::none()
+                }
             }
             Message::Unselect(stamp) => {
                 if self.selected.as_ref().is_some_and(|(_, s)| *s == stamp) {
@@ -348,6 +372,14 @@ impl Timeline {
         let Some(tl) = ctx.workspace.timeline(ctx.rid) else {
             return Action::none();
         };
+        if first_page_pending(tl) {
+            self.seek = Some(Seek {
+                mid: Some(mid.to_owned()),
+                ts: ts.map_or(i64::MAX, |t| t.timestamp_millis()),
+                pages: 0,
+            });
+            return Action::none();
+        }
         if tl.contains(mid) {
             self.seek = None;
             return self.select(mid, ctx);
@@ -386,6 +418,9 @@ impl Timeline {
             self.seek = None;
             return Action::none();
         };
+        if first_page_pending(tl) {
+            return Action::none();
+        }
         match &seek.mid {
             Some(mid) if tl.contains(mid) => {
                 self.seek = None;

@@ -421,9 +421,14 @@ pub enum Connection {
     Online,
     /// The connection was lost; attempt number `attempt` follows after
     /// `retry_in_ms`, counted from when the snapshot was published.
+    /// `reason`: why the last attempt to start the session failed (for
+    /// example `Server` with "WebSocket handshake answered with HTTP 404"
+    /// when a proxy passes only REST); `None` while a running session
+    /// reconnects.
     Reconnecting {
         attempt: u32,
         retry_in_ms: Option<u64>,
+        reason: Option<ErrorInfo>,
     },
     /// The session could not start; `Account.reconnect` tries again.
     Failed {

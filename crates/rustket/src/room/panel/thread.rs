@@ -61,6 +61,8 @@ pub enum Msg {
     ToggleExpand,
     MarkedRead(Res<()>),
     Reveal(String),
+    /// It was scrolled to this offset from the bottom.
+    Revealed(String, f32),
     /// The highlight with this stamp ends.
     Unselect(u64),
     JumpToLatest,
@@ -586,7 +588,18 @@ impl Thread {
                 Action::none()
             }
             Msg::Reveal(mid) => {
-                Action::task(list::reveal(self.scroll_id.clone(), row_id(&mid), true))
+                let task = list::reveal_at(self.scroll_id.clone(), row_id(&mid), true);
+                Action::task(task.map(move |y| Msg::Revealed(mid.clone(), y)))
+            }
+            Msg::Revealed(mid, y) => {
+                // Not for the reveal of an earlier focus.
+                let current = self.selected.as_ref().is_some_and(|(m, _)| *m == mid);
+                if current && self.follow.revealed(y, ctx.workspace.thread(&self.tmid)) {
+                    // Like scrolling back to the bottom (`Msg::Scrolled`).
+                    Action::task(self.mark_read(ctx))
+                } else {
+                    Action::none()
+                }
             }
             Msg::Unselect(stamp) => {
                 if self.selected.as_ref().is_some_and(|(_, s)| *s == stamp) {
