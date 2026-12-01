@@ -364,6 +364,11 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
         let _ = reply.send(Err(FfiError::invalid_argument("already signed in")));
         return;
     }
+    // Its return could not be used: every login request is refused.
+    if let Err(e) = actor.check_cleartext() {
+        let _ = reply.send(Err(e));
+        return;
+    }
     let (kind, url, poll) = match service {
         None => (PendingKind::Browser, browser_login_url(&actor.url), None),
         Some(name) => {
@@ -399,7 +404,7 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
         Some(request) => match login::login_client(actor) {
             Ok(client) => Some((client, request)),
             Err(e) => {
-                let _ = reply.send(Err(FfiError::from(&e)));
+                let _ = reply.send(Err(e));
                 return;
             }
         },
@@ -639,14 +644,14 @@ pub(super) fn resume(actor: &mut Actor) {
     let client = match login::login_client(actor) {
         Ok(c) => c,
         Err(e) => {
-            tracing::debug!(server = %actor.sid, error = %log_safe(&e), "the browser login poll cannot start again");
+            tracing::debug!(server = %actor.sid, error = %e, "the browser login poll cannot start again");
             let waiter = actor.login.take_poll_waiter(id);
             let Some(mut browser) = actor.login.browser.take() else {
                 return;
             };
             browser.unlink();
             actor.publish_state();
-            login::settle(&actor.shared, waiter, Err(FfiError::from(&e)));
+            login::settle(&actor.shared, waiter, Err(e));
             drop(browser);
             return;
         }
@@ -692,7 +697,7 @@ fn link_login(actor: &mut Actor, pending: u64, request: LoginRequest, reply: Rep
         Ok(c) => c,
         Err(e) => {
             actor.publish_state();
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             drop(browser);
             return;
         }
@@ -714,7 +719,7 @@ fn saml_link(actor: &mut Actor, pending: u64, token: String, reply: Reply<LoginO
         Ok(c) => c,
         Err(e) => {
             actor.with_app(|app| app.links.release(pending, None, Some(&token)));
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };
@@ -760,7 +765,7 @@ fn token_link(
         Ok(c) => c,
         Err(e) => {
             actor.with_app(|app| app.links.release(pending, Some(&credentials), None));
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };

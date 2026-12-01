@@ -20,11 +20,17 @@ pub struct ServerInfo {
     pub version: String,
 }
 
-/// `GET /api/info` with the platform trust store and no pinned certificate.
-pub(crate) async fn fetch(url: &str) -> Result<ServerInfo, FfiError> {
+/// `GET /api/info` with the platform trust store and no pinned certificate;
+/// `cleartext`: whether `http://` servers other than this device are allowed.
+pub(crate) async fn fetch(url: &str, cleartext: bool) -> Result<ServerInfo, FfiError> {
     let server = parse(url)?;
+    crate::cleartext::check(cleartext, &server)?;
     let tls = TlsConfig::new().build()?;
-    let rest = RestClient::new(server.clone(), &tls)?;
+    let rest = RestClient::with_config(
+        server.clone(),
+        &tls,
+        crate::cleartext::rest_config(cleartext, &server),
+    )?;
     let info = rest.info().await.map_err(|e| match e {
         // A 200 answer that is not the JSON of /api/info: a web page, an SPA fallback.
         rocketchat::Error::Protocol(_) | rocketchat::Error::Json(_) => FfiError::NotRocketChat,
@@ -62,13 +68,17 @@ impl Rustket {
     /// Checks the server at `url` (user input such as `chat.example.com`):
     /// `/api/info`, the public login settings and the login services, with the
     /// platform trust store. An untrusted certificate is `Certificate`; this
-    /// version offers no way to trust it. Works before `start`, but only after
-    /// it does `existing_server_id` see the configured servers.
+    /// version offers no way to trust it. `CleartextNotAllowed` for an
+    /// `http://` server that is not this device unless `set_allow_cleartext`
+    /// allows it (an address without a scheme is `https://`). Works before
+    /// `start`, but only after it does `existing_server_id` see the
+    /// configured servers.
     pub async fn probe_server(&self, url: String) -> Result<Arc<ServerCandidate>, FfiError> {
         let shared = self.shared.clone();
+        let cleartext = shared.cleartext_allowed();
         runtime::run(async move {
             platform_ready()?;
-            let probe = probe(&url).await?;
+            let probe = probe(&url, cleartext).await?;
             let existing_server_id = shared
                 .config
                 .read(|c| {
@@ -99,9 +109,12 @@ impl Rustket {
 }
 
 /// The add-server probe: `fetch_meta` with the platform trust store and no
-/// pinned certificate. The input is never echoed into an error.
-pub(crate) async fn probe(url: &str) -> Result<ServerProbe, FfiError> {
+/// pinned certificate. The input is never echoed into an error. Its requests
+/// all go to `server` (API calls follow only same-origin redirects), so the
+/// check covers them.
+pub(crate) async fn probe(url: &str, cleartext: bool) -> Result<ServerProbe, FfiError> {
     let server = parse(url)?;
+    crate::cleartext::check(cleartext, &server)?;
     let probe = rustket_core::login::probe(server, Vec::new())
         .await
         .map_err(|e| match e {

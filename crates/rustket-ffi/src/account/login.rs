@@ -16,7 +16,6 @@ use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::TokenKind;
 use rustket_core::login::{LoginMeta, fetch_meta};
 use rustket_core::secrets::{SecretStore as _, secret_key};
-use rustket_core::session::tls_for;
 use rustket_core::workspace::ConnectionState;
 use tokio::sync::mpsc;
 
@@ -419,15 +418,13 @@ pub(super) fn options_loading(actor: &Actor) -> bool {
 pub(super) fn reload_options(actor: &mut Actor) {
     actor.login.options_seq += 1;
     actor.login.options_loading = false;
-    let client = match tls_for(&session::pins(actor))
-        .and_then(|tls| RestClient::new(actor.url.clone(), &tls))
-    {
+    let client = match session::client(actor) {
         Ok(c) => c,
         Err(e) => {
             actor.login.options_error = Some(ErrorInfo::from(&e));
             if !actor.login.options_waiters.is_empty() {
                 actor.publish_state();
-                actor.login.answer_options(|| Err(FfiError::from(&e)));
+                actor.login.answer_options(|| Err(e.clone()));
             }
             return;
         }
@@ -441,8 +438,8 @@ pub(super) fn reload_options(actor: &mut Actor) {
 }
 
 /// An unauthenticated client for login requests to the account's server.
-pub(super) fn login_client(actor: &Actor) -> rocketchat::Result<RestClient> {
-    tls_for(&session::pins(actor)).and_then(|tls| RestClient::new(actor.url.clone(), &tls))
+pub(super) fn login_client(actor: &Actor) -> Result<RestClient, FfiError> {
+    session::client(actor)
 }
 
 fn password_login(actor: &mut Actor, user: String, password: String, reply: Reply<LoginOutcome>) {
@@ -455,6 +452,12 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
         let _ = reply.send(Err(FfiError::invalid_argument(
             "a user name and a password are required",
         )));
+        return;
+    }
+    // A cleartext server the host does not allow has no options either:
+    // the refusal says why, not `NotConnected`.
+    if let Err(e) = actor.check_cleartext() {
+        let _ = reply.send(Err(e));
         return;
     }
     // Without the options it is unknown whether the form signs in through
@@ -495,7 +498,7 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
             send_login(actor, client, request, user, None, reply, None);
             None
         }
-        Err(e) => Some((reply, FfiError::from(&e))),
+        Err(e) => Some((reply, e)),
     };
     // The callers see the replaced round gone when they get their answer.
     actor.publish_state();
@@ -627,7 +630,7 @@ fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
     let client = match login_client(actor) {
         Ok(c) => c,
         Err(e) => {
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };
@@ -655,7 +658,7 @@ fn resend_code(actor: &mut Actor, reply: Reply<()>) {
     let client = match login_client(actor) {
         Ok(c) => c,
         Err(e) => {
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };

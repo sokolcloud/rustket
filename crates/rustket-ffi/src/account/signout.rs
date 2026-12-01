@@ -19,7 +19,7 @@ use rustket_core::ServerId;
 use rustket_core::accounts::{SecretPurge, account_secret_keys, purge_secrets};
 use rustket_core::config::TokenKind;
 use rustket_core::secrets::SecretBackend;
-use rustket_core::session::{SessionHandle, tls_for};
+use rustket_core::session::SessionHandle;
 
 use super::actor::{Actor, Cmd, Reply};
 use super::{Account, AccountShared, login, restore, session};
@@ -228,11 +228,11 @@ fn logout(actor: &mut Actor, everywhere: bool, reply: Reply<()>, removing: bool)
         (true, None, Some(creds)) => match rest_with(actor, rest, creds) {
             Ok(client) => ServerPart::RevokeRest(client),
             Err(e) => {
-                tracing::info!(server = %sid, error = %log_safe(&e), "no client to revoke the token");
+                tracing::info!(server = %sid, error = %e, "no client to revoke the token");
                 if removing {
                     let _ = reply.send(Ok(()));
                 } else {
-                    let _ = reply.send(Err(FfiError::from(&e)));
+                    let _ = reply.send(Err(e));
                 }
                 return;
             }
@@ -258,17 +258,18 @@ fn logout(actor: &mut Actor, everywhere: bool, reply: Reply<()>, removing: bool)
     });
 }
 
-/// The account's REST client, or a new one for `creds`.
+/// The account's REST client, or a new one for `creds`; neither for a
+/// cleartext server the host does not allow (`crate::cleartext`).
 fn rest_with(
     actor: &Actor,
     rest: Option<RestClient>,
     creds: Credentials,
-) -> rocketchat::Result<RestClient> {
+) -> Result<RestClient, FfiError> {
+    actor.check_cleartext()?;
     if let Some(rest) = rest {
         return Ok(rest);
     }
-    let client =
-        tls_for(&session::pins(actor)).and_then(|tls| RestClient::new(actor.url.clone(), &tls))?;
+    let client = session::client(actor)?;
     client.set_credentials(Some(creds));
     Ok(client)
 }

@@ -11,13 +11,12 @@
 
 use std::sync::Arc;
 
+use rocketchat::Credentials;
 use rocketchat::session::log_safe;
-use rocketchat::{Credentials, RestClient};
 use rustket_core::ServerId;
 use rustket_core::accounts::late_token;
 use rustket_core::login::LoginMeta;
 use rustket_core::secrets::{SecretBackend, SecretStore as _, secret_key};
-use rustket_core::session::tls_for;
 use rustket_core::workspace::ConnectionState;
 
 use super::actor::{Actor, Cmd, Done};
@@ -286,14 +285,15 @@ fn sign_in(actor: &mut Actor, creds: Credentials) {
     actor.restore.uid = None;
     let ended = actor.login.end_for_sign_in();
     actor.reset_workspace();
-    match tls_for(&session::pins(actor)).and_then(|tls| RestClient::new(actor.url.clone(), &tls)) {
+    match session::client(actor) {
         Ok(rest) => {
             rest.set_credentials(Some(creds.clone()));
             actor.rest = Some(rest);
         }
-        // The session start reports the same problem.
+        // The session start reports the same problem (and makes the client
+        // once the server may be reached).
         Err(e) => {
-            tracing::warn!(server = %actor.sid, error = %log_safe(&e), "no REST client for the account");
+            tracing::warn!(server = %actor.sid, error = %e, "no REST client for the account");
         }
     }
     actor.credentials = Some(creds);

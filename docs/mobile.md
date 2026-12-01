@@ -81,11 +81,11 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
 `UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
 `EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
-`AccountStopped`) and `HostSecretStoreError` (`Unavailable`,
-`Failure`). Inside records the same error travels as `ErrorInfo { kind,
-reason }`, `ErrorKind` being the variants without their text. Text fields are
-always named `reason`. `rocketchat::Error` maps to `FfiError` in
-`crates/rustket-ffi/src/error.rs`; every reason passes through
+`AccountStopped`, `CleartextNotAllowed`) and `HostSecretStoreError`
+(`Unavailable`, `Failure`). Inside records the same error travels as
+`ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
+text. Text fields are always named `reason`. `rocketchat::Error` maps to
+`FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
 pass (Kotlin passes the whole stack trace). `InvalidUrl` never echoes the
@@ -112,6 +112,8 @@ Functions: `hello`, `ffi_version`, `set_log_sink`.
 - `server_info(url)`: normalises user input and reads `/api/info`; a 404, an
   answer that is not JSON (a web page) or one without a version is
   `NotRocketChat`.
+- `set_allow_cleartext(allow)`, `allows_cleartext()`: whether `http://`
+  servers other than this device may be reached (Cleartext, below).
 
 Android only, plain JNI: `NativeBridge.initTls(context)` (below). Until it
 has succeeded, network calls return `NotInitialized`.
@@ -119,6 +121,8 @@ has succeeded, network calls return `NotInitialized`.
 #### Start-up
 
 1. Android: `NativeBridge.initTls(applicationContext)`; then `set_log_sink`.
+   A debug build then calls `set_allow_cleartext(true)` (the dev server is
+   plain HTTP), before `start`.
 2. A constructor, then `start()`. It loads `<config_dir>/config.toml` (the
    desktop's `AppConfig` format; a missing file gives the defaults, an
    unparsable one is moved aside), opens the secret store, starts one
@@ -151,15 +155,63 @@ and saves atomically (temp file and rename); `suspend` flushes it.
 
 - `probe_server(url)`: normalises user input, reads `/api/info`, the public
   login settings and the login services with the platform trust store and no
-  pinned certificate. `InvalidUrl` (never echoing the input),
-  `Certificate { host }` (this version offers no way to trust it),
-  `NotRocketChat` or a transport error. Works before `start`, but only after
+  pinned certificate. An address without a scheme is `https://` (the core's
+  `ServerUrl::parse`), never tried over `http://`. `InvalidUrl` (never
+  echoing the input), `Certificate { host }` (this version offers no way to
+  trust it), `CleartextNotAllowed` (Cleartext, below), `NotRocketChat` or a
+  transport error. Works before `start`, but only after
   it does `ServerCandidate.info().existing_server_id` see the configured
   servers.
 - `add_server(candidate)`: writes the server entry and returns its
   `Account`, `SignedOut` with the probe's login options already in. One
   account per server URL: `ServerExists { server_id }` otherwise.
 - `remove_server(server_id)`: see Signing out.
+
+#### Cleartext
+
+A release build talks to its servers over HTTPS only, except on the device
+itself; a debug build allows `http://` (the dev server,
+`http://10.0.2.2:3000` from the Android emulator). The platforms' cleartext
+policies do not cover the core's sockets, so the facade decides:
+`Rustket.set_allow_cleartext(allow)`, off by default and not saved (call it
+after every construction, before `start`), and `allows_cleartext()`. With it
+off nothing goes over `http://` to a host that is not loopback
+(`localhost`, `127.0.0.0/8`, `::1`, an IPv4-mapped `127.x`; a name that
+merely resolves to loopback does not count; `localhost.` is `localhost`,
+since the address loses its trailing dot): `server_info`, `probe_server`,
+`login_password`, `begin_browser_login` and `fetch_asset` fail with
+`CleartextNotAllowed { reason }` (the reason never names the address),
+and every REST client of an account and every session start refuse the
+same way, before anything is sent
+(`crates/rustket-ffi/src/cleartext.rs` lists the places). `https://` and
+loopback are never affected. Redirects cannot leave HTTPS (API calls
+follow same-origin redirects only, downloads refuse a downgrade), and while
+the switch is off a download from a loopback `http://` server follows no
+redirect to another origin (another host or port, a loopback one or an
+HTTPS store included).
+
+An account configured with such an address (only a debug build's data can
+hold one) stays listed and removable. Signed out, its
+`LoginScreen.options_error` is `CleartextNotAllowed`, `login_password` and
+`begin_browser_login` fail with it and nothing is sent. Restored from its
+token, it is `SignedIn` with `connection` `Failed { error }` of kind
+`CleartextNotAllowed` and no session; it has no REST client either, so
+`send`, `mark_read` and history pages fail with `NotConnected` and
+`fetch_asset` with `CleartextNotAllowed`; `logout` signs out locally and,
+when it would revoke the token, answers `CleartextNotAllowed` (nothing was
+sent). A screen can say that the app connects only over HTTPS. Turned on
+afterwards, `Account.reconnect()` connects it (or fetches its login
+options).
+
+Turned off while a session runs, that session goes on until it ends: its
+own reconnects (`reconnect()` included), history pages, sends, retries and
+read marks, a sign-out's revoke through it, and requests already sent
+finish; so does the poll of a browser login already started, until it
+ends. Nothing new starts: no asset, no login, no browser login, no revoke
+without a session, and no new session (after a suspension, a restart, or
+once the session has ended); a suspension and a refused session start
+also drop the account's REST client (turned off during a suspension: at
+the resume), so from then on the account sends nothing.
 
 #### Account state
 
@@ -942,6 +994,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading, room ends, two handles on a room, assets |
+| `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `mock_rc_session.rs` | The mock against a real `rocketchat` session |
@@ -1177,11 +1230,13 @@ seen while the app is in the background, up to the suspension.
   `ALL_PROXY` and the like, with `NO_PROXY` lacking 127.0.0.1). reqwest also
   uses the macOS and Windows system proxy, which they do not check: on a
   developer machine with a system-wide proxy they fail instead of skipping.
-- Cleartext: the facade accepts `http://` servers (the mock and dev servers
-  rely on it), and Android's cleartext policy does not apply to the core's
-  sockets (the manifest has no `usesCleartextTraffic`; the platform verifier
-  AAR's network security config is the one that applies to Java code).
-  Whether release builds refuse `http://` except loopback is not decided.
+- Cleartext: decided (Cleartext, above): the facade refuses `http://`
+  except loopback unless the host allows it. Android's cleartext policy
+  still does not apply to the core's sockets (the manifest has no
+  `usesCleartextTraffic`; the platform verifier AAR's network security
+  config is the one that applies to Java code), so the switch is the only
+  guard; no app calls it yet (the instrumented live test does, for
+  `http://10.0.2.2:3000`).
 - Certificates: an untrusted certificate is `Certificate { host }`; mobile
   offers no way to trust one (the presented chain is dropped), so a server
   with a private CA works only when the device trusts that CA. Whether the

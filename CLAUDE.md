@@ -138,6 +138,11 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Which `rocketchat://` link may sign a user in is decided only by the core's
   `deeplink::decide`, under the `LinkState` lock that also takes the claim (`links.rs`): a
   second decision path would reopen login CSRF and duplicate-link races.
+- Cleartext: nothing goes over `http://` to a host that is not loopback unless the host allows
+  it (`Rustket.set_allow_cleartext`, `rustket-ffi/src/cleartext.rs`). An account's REST clients
+  are made only by `account::session::client` and its sessions start only in `session::start`,
+  both of which check it (a refused start and a suspension drop the account's client); a new
+  path that turns a server address into traffic checks it too.
 - Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
   a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
   carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
@@ -166,7 +171,8 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Android emulator (see the GPU note below): only
   `emulator -avd <name> -no-window -gpu swiftshader_indirect -no-snapshot`, short-lived and
   killed afterwards. The live instrumented test only against the dev server
-  (`http://10.0.2.2:3000` from the emulator), never a production server.
+  (`http://10.0.2.2:3000` from the emulator, which it allows with `setAllowCleartext(true)`),
+  never a production server.
 
 ## Running the GUI from an agent
 

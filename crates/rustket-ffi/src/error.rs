@@ -85,6 +85,12 @@ pub enum FfiError {
     /// restarts it while its `Rustket` exists.
     #[error("account stopped")]
     AccountStopped,
+    /// The server's address is `http://` and not this device (loopback),
+    /// and the host does not allow cleartext (`Rustket.set_allow_cleartext`):
+    /// nothing was sent. A screen can say that the app connects only over
+    /// HTTPS. `reason` never quotes the address.
+    #[error("cleartext not allowed: {reason}")]
+    CleartextNotAllowed { reason: String },
 }
 
 /// Why the server refused credentials or a token.
@@ -205,6 +211,8 @@ pub enum ErrorKind {
     },
     Cancelled,
     AccountStopped,
+    /// See `FfiError::CleartextNotAllowed`.
+    CleartextNotAllowed,
 }
 
 /// An [`FfiError`] as a value, for records (snapshots, notices, failed sends):
@@ -260,6 +268,7 @@ impl From<&FfiError> for ErrorInfo {
             F::MessageTooLong { max } => (K::MessageTooLong { max: *max }, None),
             F::Cancelled => (K::Cancelled, None),
             F::AccountStopped => (K::AccountStopped, None),
+            F::CleartextNotAllowed { reason } => (K::CleartextNotAllowed, Some(reason)),
         };
         Self {
             kind,

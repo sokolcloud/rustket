@@ -361,6 +361,19 @@ impl Actor {
     pub(super) fn with_app<R>(&self, f: impl FnOnce(&Arc<AppShared>) -> R) -> Option<R> {
         self.app.upgrade().map(|app| f(&app))
     }
+
+    /// Whether `http://` servers other than this device are allowed now
+    /// (`crate::cleartext`); not once the `Rustket` is gone.
+    pub(super) fn cleartext_allowed(&self) -> bool {
+        self.with_app(|app| app.cleartext_allowed())
+            .unwrap_or(false)
+    }
+
+    /// `CleartextNotAllowed` when the account's server may not be reached
+    /// now: an `http://` server that is not this device, not allowed.
+    pub(super) fn check_cleartext(&self) -> Result<(), FfiError> {
+        crate::cleartext::check(self.cleartext_allowed(), &self.url)
+    }
 }
 
 /// The actor ends (`Shutdown`, the removal of its server, or a panic, then

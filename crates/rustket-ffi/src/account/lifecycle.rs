@@ -338,7 +338,8 @@ pub(super) fn phase(actor: &Actor) -> AccountPhase {
 /// (`session::stop`), timers stop, the poll of a pending browser login stops
 /// (the login stays pending), room watches go, the runner goes and the
 /// session closes in the background; requests on the account's REST client
-/// go on. Returns the close still running. Again while suspended: nothing
+/// go on (a client of a cleartext server the host no longer allows goes,
+/// `crate::cleartext`). Returns the close still running. Again while suspended: nothing
 /// more. A suspension not caught up yet (`resumed_from`) is kept.
 fn suspend(actor: &mut Actor) -> Option<Closing> {
     if actor.life.suspended.is_none() {
@@ -351,6 +352,11 @@ fn suspend(actor: &mut Actor) -> Option<Closing> {
         rooms::drop_watches(actor);
         if let Some(closing) = session::stop(actor) {
             actor.life.closing = Some(closing);
+        }
+        // No session runs now: a client made while cleartext was allowed
+        // goes too (`session::start` drops it the same way).
+        if actor.check_cleartext().is_err() {
+            actor.rest = None;
         }
         if actor.is_signed_in() {
             actor.ws.apply_connection(ConnectionState::Disconnected);
@@ -554,7 +560,9 @@ impl Rustket {
     /// token read or `Account.reconnect` that completes meanwhile leaves the
     /// account `Suspended` until `resume`. Requests already running (a send,
     /// a history page, a read mark, an asset) finish, and new ones are
-    /// allowed; signing out works and revokes the token over REST. The poll
+    /// allowed; signing out works and revokes the token over REST (neither
+    /// for a cleartext server the host no longer allows,
+    /// `set_allow_cleartext`). The poll
     /// of a SAML or CAS browser login pauses until `resume` (its pending
     /// login stays, and links are handled as at any time).
     /// Calling it again while suspended changes nothing. `NotInitialized`

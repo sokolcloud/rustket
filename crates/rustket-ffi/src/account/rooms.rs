@@ -268,7 +268,14 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => explicit_read(actor, handle, threads, reply),
         RoomCmd::Rest { reply } => {
-            let r = actor.rest.clone().ok_or(FfiError::NotSignedIn);
+            // An asset is new traffic: refused for a cleartext server the
+            // host does not allow (now), also during a running session.
+            let checked = if actor.is_signed_in() {
+                actor.check_cleartext()
+            } else {
+                Ok(())
+            };
+            let r = checked.and_then(|()| actor.rest.clone().ok_or(FfiError::NotSignedIn));
             answer(actor, reply, r);
         }
     }
