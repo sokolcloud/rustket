@@ -13,6 +13,7 @@ through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
 | `crates/rustket-core` | UI-agnostic state, secrets, cache; builds for Android and iOS |
 | `crates/rustket-ffi` | UniFFI 0.33.0 facade (proc-macros only), library `librustket_ffi` (cdylib for Android, staticlib for iOS) |
 | `crates/rustket-uniffi-bindgen` | Host tool that generates the Kotlin and Swift bindings from the built library |
+| `crates/rustket-l10n` | Host tool that generates the apps' strings from the desktop's locale files (Localisation) |
 | `mobile/android` | Gradle project, app `io.github.sokolcloud.rustket` ([README](../mobile/android/README.md)) |
 | `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket` ([README](../mobile/ios/README.md)) |
 | `.github/workflows/mobile.yml` | CI for both apps |
@@ -68,8 +69,8 @@ section titles through `TextLabel`) is `LocalizedText { key, args }`: a key of t
 locale files (`crates/rustket/locales`) with named arguments as there
 (`%{text}`, `%{author}`, …), an argument possibly itself a `LocalizedText`. A
 plural group crosses as its base key plus a `Count` argument. Two keys are
-mobile-only (`mobile.text`, `mobile.preview.named`). Until the generator
-(Localisation) exists, a debug UI can show the key. Names, previews and other
+mobile-only (`mobile.text`, `mobile.preview.named`). The apps resolve them
+with the generated strings (Localisation). Names, previews and other
 server-controlled single-line labels arrive without bidi controls; message
 text keeps them.
 
@@ -461,8 +462,10 @@ the notice.
   `RoomListSnapshot { revision, filter, sections }`; sections without rooms
   are left out.
 - `RoomSection.id` is stable (`unread`, `favorites`, `channels`, …,
-  `group:<id>`), `kind` is `None` for a user-defined group, `title` a
-  `TextLabel` (a key, or the group's own name). `RoomRow.rid` is the row's
+  `group:<id>`, `flag:<color>`), `kind` is `None` for a user-defined group
+  and a flag section, `title` a `TextLabel` (a key, such as
+  `sidebar.flag.red` for a flag the user has not named, or the group's or
+  flag's own name). `RoomRow.rid` is the row's
   stable key. No thread rows; favorites are shown.
 - `set_room_filter(filter)`: a case-insensitive name filter, kept across a
   restart of the actor.
@@ -1079,27 +1082,126 @@ notification content's title and body (`aps.alert`), on Android
 has to carry them as data keys). Memory use in the
 iOS extension has to be measured on a device.
 
-## Localisation (planned)
+## Localisation
 
-Nothing is generated yet; the apps have a few English diagnostic strings.
-The plan:
+The facade hands text over as keys with named arguments; the apps' strings
+are generated from the desktop's locale files by the workspace crate
+`crates/rustket-l10n`, a host tool that nothing shipped links (`rustket-ffi`
+uses it only in a test).
 
-- A future workspace crate (e.g. `crates/rustket-l10n`) generates
-  `Localizable.xcstrings` and Android `strings.xml` from
-  `crates/rustket/locales/*.yml` (en, ru, es, th, zh), plus mobile-only files
-  outside that directory (the desktop loader reads it recursively), with
-  keys prefixed `mobile.`.
-- Only an allowlist of keys is exported (exact keys, plural bases,
-  `prefix.*`); desktop wording (windows, keyboard shortcuts, "click") and the
-  `_fmt` date formats stay out.
-- Plural groups (`_one`/`_few`/`_many`) map to CLDR categories per language
-  (en, es: one and other; ru: one, few, many and other; th, zh: other);
-  placeholders `%{name}` become numbered positional arguments, the count
-  argument numeric.
-- `zh` becomes `zh-Hans` on Apple and `values-zh` on Android.
-- A test checks that the checked-in output equals the generator's, as
-  `crates/rustket-core/tests/policy_templates.rs` does for the policy
-  templates.
+**Inputs.**
+
+- `crates/rustket/locales/*.yml`: the desktop's keys, each with en, ru, es,
+  th and zh, read with the YAML parser rust-i18n uses (serde-saphyr). Another
+  language the desktop may bundle in part is left out (the tool prints a
+  note); a subdirectory or a `.yaml`, `.json` or `.toml` file, which rust-i18n
+  would read too, fails the generator.
+- `mobile/locales/*.yml`: mobile-only strings, same format, every key
+  prefixed `mobile.` (and only those). They live outside the desktop's
+  directory because its loader reads that one recursively. A desktop key is
+  reused when its wording fits a phone (the SAML "Continue from browser" pair
+  is `login.saml_browser_hint` and `login.saml_browser_continue`).
+- `mobile/locales/allowlist.txt`: what is exported. One entry per line, `#`
+  comments: an exact key, a plural base (`typing.and_others` for its
+  `_one`/`_few`/`_many` keys), or `component.*` for every key under
+  `component.` (plural groups as groups, `_fmt` date formats only when listed
+  exactly). A base counts as a plural group when its `_one` or `_few` key
+  exists; a lone `_many` key (`typing.typing_many`) is an ordinary key, and a
+  form of a group (`typing.and_others_one`) cannot be listed by itself. The
+  list holds every key the facade can emit: the rustket-ffi test
+  `emitted_keys_exist_in_desktop_locales` (which takes the room-list sections,
+  flags included, from the core's own order) fails for a key that is not
+  exported or whose exported text uses a placeholder the facade does not
+  pass. Desktop wording that makes no sense on a phone (windows, keyboard
+  shortcuts, "click") stays out.
+
+**Android output** (checked in, generated):
+`mobile/android/app/src/main/res/values{,-ru,-es,-th,-zh}/l10n.xml` (English
+is the default `values/`) and the table
+`mobile/android/app/src/main/kotlin/io/github/sokolcloud/rustket/l10n/L10nTable.kt`.
+
+- The resource name is the key with every character other than an ASCII
+  letter, digit or `_` replaced by `_` (`preview.system.discussion-created`
+  is `preview_system_discussion_created`); two keys with one name fail the
+  generator, as does a name the app defines by hand (`res/values*/*.xml`
+  other than `l10n.xml`) or `l10n_language`, the string through which each
+  file names its language.
+- `%{name}` becomes a positional argument. The order is the placeholder names
+  sorted, the same in every language whatever a translation's word order:
+  `preview.author` (`%{author}: %{text}`) is `%1$s: %2$s`. In a plural group
+  the argument `count` is `%N$d`, the others `%N$s`; outside plural groups
+  every argument is `%N$s`. A plural group whose form no `%{count}` selects
+  (the desktop's relative times use `%{n}`) fails the generator.
+- Plural groups become `<plurals>` with the CLDR categories Android selects
+  for integers. Android selects them with the rules of the configuration's
+  locale, so the resolver reads the strings through resources configured for
+  the language of the file it resolves to (`l10n_language`): on a device whose
+  language is not generated the English default is selected and formatted
+  with English rules, as on the desktop. With that, the desktop's variants
+  map so that every count gives the desktop's sentence:
+
+  | Language | Desktop rule | Android items |
+  |---|---|---|
+  | en | `_one` for 1, `_many` otherwise | one ← `_one`, other ← `_many` |
+  | es | as en | one ← `_one`, many ← `_many` (CLDR: whole millions), other ← `_many` |
+  | ru | `_one` (1, 21, …), `_few` (2–4, 22–24, …), `_many` (the rest, 11–14) | one, few, many as named; other ← `_many` (fractions only) |
+  | th, zh | always `_many` | other ← `_many` |
+
+- A text comes out of `Resources` exactly as the desktop shows it: `\`,
+  `'` and `"` are escaped, a leading `@` or `?` too, `&`, `<` and `>` are
+  entities, line breaks and tabs `\n` and `\t`, other white space and
+  control characters `\uXXXX`, and a space that aapt2 would trim or collapse
+  (at either end or after another white-space character) `\u0020`. A literal
+  `%` is `%%`; the app therefore always formats, also a text without
+  arguments.
+- The generator fails, naming the key, file or allowlist line, when an
+  exported key lacks a language (or its text is empty or holds U+0000), its
+  placeholders differ between languages, a plural group lacks a variant a
+  language needs or `%{count}`, two keys share a resource name (or take a
+  reserved one), a key is both a key and a plural base, or the allowlist
+  names something that does not exist or a form of a plural group.
+
+**Regenerate** after changing a locale file, a mobile-only file or the
+allowlist, from the repository root, and commit the result:
+
+```sh
+cargo run -p rustket-l10n            # writes the files
+cargo run -p rustket-l10n -- --check # fails if they are not up to date
+```
+
+The test `crates/rustket-l10n/tests/generated.rs` fails with that command
+when the checked-in files differ from the generator's output (line ends
+normalised, so a CRLF checkout passes).
+
+**Resolving a text on Android** (`io.github.sokolcloud.rustket.l10n`):
+`textResolver(context)` gives a `TextResolver` over `ResourcesStringSource`,
+in the language of the generated file the context resolves to (see the plural
+forms above); a screen keeps one per configuration.
+`resolve(LocalizedText)` looks the key up in `L10nTable`, takes the arguments
+by name in the table's order, resolves a nested `LocalizedText` first,
+passes a `Count` as a number (it chooses the plural form; outside `Int` it
+keeps its category), and inserts text as an argument only, so a `%` in a room
+name or a preview comes out literally. `resolve(TextLabel)` returns a
+`Verbatim` label as it is. An unknown key comes out as the key itself and a
+missing argument as empty text (a missing count as 0), each logged once at
+debug level by key and argument name, never with argument values. The
+resolver's logic depends only on the `StringSource` interface; the JVM tests
+run it with fakes and against the generated files (`TextResolverTest`,
+`GeneratedStringsTest`).
+
+**Not verified on a device:** the lookup through Android's resources
+(`ResourcesStringSource`, and the language `textResolver(context)` picks)
+runs only in the instrumented test `L10nResourcesTest`, which compiles but
+has not run yet; run it on a device or an emulator before a screen relies
+on the resolver. A device whose language list starts with a language the
+app has no strings for gets English even when a later language of the list
+is one of the five (for example Ukrainian, then Russian): the app declares
+no locale filter, and the libraries it links carry translations that make
+the first language count as supported. Traditional Chinese devices get
+English: only `values-zh` (Simplified) is generated.
+
+**Still planned:** the Apple output (`Localizable.xcstrings`, `zh` as
+`zh-Hans`, the same allowlist and argument order) and a Swift resolver.
 
 ## Lifecycle
 

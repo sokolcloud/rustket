@@ -133,3 +133,7 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   user authentication), entries in the private SharedPreferences file `rustket_secrets`.
   Backups are off: the key never leaves the device.
 - `MainActivity` and `DiagnosticsViewModel`: a diagnostics screen for now.
+- Strings: `res/values*/l10n.xml` and `l10n/L10nTable.kt` are generated from the desktop's
+  locale files by `cargo run -p rustket-l10n` (never edit them); `l10n/TextResolver` turns the
+  facade's `LocalizedText` and `TextLabel` into text (`docs/mobile.md`, Localisation). The
+  diagnostics strings in `values/strings.xml` are English only (`translatable="false"`).

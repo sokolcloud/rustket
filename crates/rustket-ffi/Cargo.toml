@@ -36,6 +36,8 @@ workspace = true
 
 [dev-dependencies]
 futures = "0.3.34"
+# The mobile apps' string export: every key the facade emits must be in it.
+rustket-l10n = { path = "../rustket-l10n" }
 # The self-signed test server, made as crates/rocketchat's tests make it.
 # The live tests' Mailpit and browser requests (as crates/rocketchat builds it).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }

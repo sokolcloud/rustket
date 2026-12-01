@@ -601,7 +601,9 @@ mod tests {
     /// every placeholder its strings use comes as an argument (a missing one
     /// throws in Android's `getString`). Extra arguments are harmless (a system
     /// key always carries `text`). Mobile-only keys (`mobile.`) are added by the
-    /// mobile generator and exempt.
+    /// mobile generator and exempt. Every key, mobile-only ones included, is
+    /// exported to the apps (`mobile/locales/allowlist.txt`, crates/rustket-l10n)
+    /// with no placeholder the facade does not pass.
     #[test]
     fn emitted_keys_exist_in_desktop_locales() {
         let locales = desktop_locales();
@@ -619,6 +621,23 @@ mod tests {
             CoreSection::Omnichannel,
         ] {
             emitted.push((kind.i18n_key().to_owned(), BTreeSet::new()));
+        }
+        // Every section the core orders (flags included), titled as the
+        // facade titles it when the user has not named it.
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        for id in rustket_core::sidebar_layout::effective_order(&UiPrefs::default()) {
+            let section = Section {
+                id,
+                title: None,
+                items: Vec::new(),
+                threads: Vec::new(),
+                threads_hidden: 0,
+            };
+            if let TextLabel::Localized { text } =
+                RoomSection::of(&section, &server, IndicatorScheme::default()).title
+            {
+                keys_of(&text, &mut emitted);
+            }
         }
         let mut previews: Vec<(CorePreview, String)> = vec![
             (CorePreview::Text, "preview.text".into()),
@@ -650,7 +669,20 @@ mod tests {
         for t in super::super::timeline::locale_samples() {
             keys_of(&t, &mut emitted);
         }
+        let exported = rustket_l10n::load(&rustket_l10n::repo_root()).unwrap();
         for (key, args) in emitted {
+            let Some(entry) = exported.get(&key) else {
+                panic!(
+                    "{key} is not exported to the mobile apps: add it to {}",
+                    rustket_l10n::ALLOWLIST
+                );
+            };
+            for name in &entry.args {
+                assert!(
+                    args.contains(name),
+                    "{key}: the apps' strings use %{{{name}}}, the facade passes {args:?}"
+                );
+            }
             if key.starts_with("mobile.") {
                 continue;
             }

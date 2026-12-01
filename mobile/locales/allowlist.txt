@@ -1,0 +1,41 @@
+# The strings the mobile apps get (crates/rustket-l10n). One entry per line:
+#   component.key   that key, or the plural group with that base (`_one`, `_few`, `_many`)
+#   component.*     every key under `component.`, except the `_fmt` date formats
+# Desktop wording that makes no sense on a phone (windows, keyboard shortcuts,
+# "click") stays out. After a change: cargo run -p rustket-l10n
+#
+# Every key the facade can emit must be here: the rustket-ffi test
+# `emitted_keys_exist_in_desktop_locales` fails otherwise.
+
+# Room list sections (rustket_core::room_list::SectionKind::i18n_key).
+sidebar.unread
+sidebar.favorites
+sidebar.threads
+sidebar.teams
+sidebar.discussions
+sidebar.channels
+sidebar.private_groups
+sidebar.direct_messages
+sidebar.conversations
+sidebar.omnichannel
+# Flag sections the user has not named (rustket_core::flags::FlagColor::i18n_key).
+sidebar.flag.*
+
+# Room previews, their system-message forms and attachment kinds.
+preview.*
+
+# System messages of the timeline (rustket_core::system_text).
+room_render.sys.*
+room_render.role_owner
+room_render.role_moderator
+room_render.role_leader
+
+# The typing line.
+typing.*
+
+# Browser sign-in that does not come back by itself (SAML, docs/mobile.md).
+login.saml_browser_hint
+login.saml_browser_continue
+
+# Mobile-only strings (mobile/locales/*.yml).
+mobile.*
