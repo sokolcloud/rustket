@@ -34,12 +34,18 @@ wired as Custom OAuth `keycloak` by `dev/setup-oauth.sh` (idempotent). SAML is o
 server: `dev/setup-saml.sh` switches it on for the opt-in live test `live_saml_browser_login`
 and `dev/setup-saml.sh --off` restores what it changed (run it when done; every SAML login
 adds an entry to `kcuser`'s login tokens and the server keeps the newest 50, so SAML runs sign
-out older `kcuser` sessions). The dev
+out older `kcuser` sessions). `Accounts_OAuth_Use_Modern_Flow` is off on the dev server too:
+`dev/setup-modern-flow.sh` switches it on (the Keycloak and SAML live tests follow it) and
+`dev/setup-modern-flow.sh --off` restores it (run it when done). The modern OAuth flow sets its
+session cookie only over HTTPS, so against the plain-HTTP dev server the live tests' browser
+sends `X-Forwarded-Proto: https` to Rocket.Chat (`Browser::for_server` in
+`crates/rustket-ffi/tests/support/live.rs`). The dev
 server is shared: never leave `Accounts_OAuth_Custom-Keycloak` disabled, revert any
 other global setting you change in a test. Setting writes (`POST settings/<id>`) need the
 headers `x-2fa-method: password` and `x-2fa-code: <sha256 hex of the admin password>`.
 Dev-server state: `Livechat_enabled` true (routing `Auto_Selection`, no departments),
-`E2E_Enable` false (only the opt-in `RUSTKET_TEST_E2E=1` live test turns it on briefly).
+`E2E_Enable` false (only the opt-in `RUSTKET_TEST_E2E=1` live test turns it on briefly),
+`Accounts_OAuth_Use_Modern_Flow` false.
 MongoDB is 7.0 because 8.0 refuses to start on Linux kernel ≥ 6.19.
 Live tests must create their own uniquely named rooms/messages and never depend on
 state left by other tests. Two server facts they have to allow for: an e-mail 2FA code is

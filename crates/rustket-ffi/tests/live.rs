@@ -109,7 +109,14 @@ fn live_carol_email_two_factor() {
 
         assert_eq!(submit(&account, "000000"), Err(FfiError::TwoFactorInvalid));
         let screen = account.state().login.expect("the login screen");
-        assert_eq!(screen.two_factor.as_ref(), Some(&prompt), "the prompt went");
+        // The same prompt; the server's answer may add the code's expiry
+        // (`expires_at_ms`) to it when the login mailed a new code.
+        let shown = screen.two_factor.as_ref().expect("the prompt went");
+        assert_eq!(
+            (&shown.method, &shown.available, &shown.email_or_username),
+            (&prompt.method, &prompt.available, &prompt.email_or_username),
+            "the prompt changed"
+        );
         assert!(!screen.busy);
         assert_eq!(
             account.state().phase,
@@ -530,10 +537,86 @@ fn keycloak_ready(server: &str) -> Result<(), String> {
     }
 }
 
-/// Proves the whole browser login against the real server and Keycloak: the
-/// facade's own authorize URL is accepted, the real `/_oauth` page's link
-/// signs in through `handle_url`, and a link of another browser run is not
-/// accepted.
+/// A Keycloak OAuth browser run of `kcuser` from `start`; prints the steps'
+/// shapes and returns the link the app gets: in the legacy flow the one the
+/// server hands back, in the modern flow the one the web app's script opens
+/// on the page the login ends on ([`Browser::web_app_oauth_link`]).
+fn oauth_link(server: &str, what: &str, start: &str, modern: bool) -> String {
+    let (start, srv) = (start.to_owned(), server.to_owned());
+    let (end, steps) = block("the OAuth browser", async move {
+        let mut browser = Browser::for_server(&srv);
+        match browser.keycloak_login(&start).await {
+            (OAuthEnd::Link(link), steps) => (Ok(link), steps),
+            // Redeemed (a login token made) only where the test goes on to
+            // revoke it: in the modern flow, on its last page.
+            (OAuthEnd::Page(page), steps) => {
+                let link = if modern {
+                    browser.web_app_oauth_link(&page).await
+                } else {
+                    None
+                };
+                (Err((page, link)), steps)
+            }
+        }
+    });
+    eprintln!("keycloak: {what}:");
+    for step in steps {
+        eprintln!("  {step}");
+    }
+    match end {
+        Ok(link) => {
+            assert!(
+                !modern,
+                "the server handed a link back itself in the modern flow"
+            );
+            link
+        }
+        Err((page, link)) => {
+            assert!(modern, "the legacy flow ended on a page without a link");
+            let url = url::Url::parse(&page).unwrap();
+            assert_eq!(url.path(), "/home", "the modern flow's last page");
+            let login_client = url
+                .query_pairs()
+                .find(|(k, _)| k == "loginClient")
+                .map(|(_, v)| v.into_owned());
+            assert_eq!(login_client.as_deref(), Some("desktop"), "its loginClient");
+            link.expect("the web app's link (a loginCode on the page)")
+        }
+    }
+}
+
+/// The user id and token of a Token link.
+fn token_of(link: &str) -> (String, String) {
+    match rocketchat::auth::parse_deep_link(link) {
+        Some(rocketchat::auth::DeepLink::Auth(rocketchat::auth::AuthDeepLink::Token {
+            user_id,
+            token,
+            ..
+        })) => (user_id, token),
+        _ => panic!("not a Token link"),
+    }
+}
+
+/// Proves the whole browser login against the real server and Keycloak, in
+/// whichever OAuth flow the server runs (`Accounts_OAuth_Use_Modern_Flow`,
+/// cross-checked with the URL the facade opens): the facade's own URL is
+/// accepted and the browser's return signs in through `handle_url`.
+///
+/// Legacy flow: the real `/_oauth` page's link signs in, and a link of
+/// another browser run is not accepted. Modern flow (`dev/setup-modern-flow.sh`;
+/// always from Rocket.Chat 9.0): the login ends on the web app's page, whose
+/// script redeems a one-time code for a login token and opens a Token link
+/// (played here, see [`Browser::web_app_oauth_link`]); that link always
+/// needs the confirmation, never signs in directly. A refusal leaves the
+/// account signed out and the link's token valid; any Token link reaches the
+/// confirmation while a modern login is pending (it carries no nonce), a
+/// second one cancels the login, and a link naming another user shows that
+/// user. Every login token made here is revoked at the end.
+///
+/// A modern run makes 10 requests to `/oauth` and `/_oauth` and 5
+/// `loginCode.redeem`, each limited to 10 a minute per address while
+/// `API_Enable_Rate_Limiter` is on (off on the dev server): against a server
+/// with the limiter, a second run within a minute fails.
 #[test]
 fn live_keycloak_browser_login() {
     let Some(server) = server() else { return };
@@ -541,42 +624,141 @@ fn live_keycloak_browser_login() {
         eprintln!("\n*** SKIPPED: live Keycloak login: {why} ***\n");
         return;
     }
+    let modern = modern_flow(&server);
+    eprintln!("keycloak: Accounts_OAuth_Use_Modern_Flow is {modern}");
     let device = Device::new(&server, "live-kc");
+    let info = device.probe(&server).unwrap().info();
+    let listed = info
+        .login
+        .services
+        .iter()
+        .find(|s| s.name == "keycloak")
+        .expect("the probe lists keycloak");
+    eprintln!(
+        "keycloak: the probe lists {:?} ({:?}, {:?})",
+        listed.name, listed.kind, listed.label
+    );
     let (account, rec) = device.add();
+    let sid = account.server_id();
     wait_state(&rec, "the login options", |s| {
         s.login
             .as_ref()
             .and_then(|l| l.options.as_ref())
             .is_some_and(|o| o.services.iter().any(|s| s.name == "keycloak"))
     });
+    let begin = || {
+        let a = account.clone();
+        call("begin_browser_login", async move {
+            a.begin_browser_login(Some("keycloak".into())).await
+        })
+        .unwrap()
+    };
+    let handle = |link: &str| {
+        let (rk, link) = (device.rk.clone(), link.to_owned());
+        call("handle_url", async move { rk.handle_url(link).await })
+    };
+    let confirm = |id: u64, accept: bool| {
+        let a = account.clone();
+        call("confirm_account", async move {
+            a.confirm_account(id, accept).await
+        })
+    };
+    let ended = |s: &Seen| {
+        s.notices
+            .iter()
+            .filter(|n| **n == AccountNotice::BrowserLoginEnded)
+            .count()
+    };
+
+    // "Sign in with browser": the server's web app, which opens the Token
+    // link by script after its own sign-in (`useShareSessionWithOtherClients`);
+    // over HTTP the run ends on that page.
     let a = account.clone();
-    let request = call("begin_browser_login", async move {
-        a.begin_browser_login(Some("keycloak".into())).await
+    let web = call("begin_browser_login", async move {
+        a.begin_browser_login(None).await
     })
     .unwrap();
-    assert_eq!(request.callback_scheme, "rocketchat");
-    let url = request.url.clone();
-    let link = block("the browser", async move {
-        Browser::default().keycloak_login(&url).await
+    assert!(
+        web.url == format!("{server}/home?loginClient=desktop"),
+        "not the web app's URL: {}",
+        url_shape(&web.url)
+    );
+    assert_eq!(web.completion, BrowserCompletion::DeepLink);
+    let (end, steps) = block("the web app's browser", {
+        let (url, srv) = (web.url.clone(), server.clone());
+        async move {
+            let (end, _, steps) = Browser::for_server(&srv).run(&url).await;
+            (end, steps)
+        }
+    });
+    eprintln!("keycloak: sign in with browser: {}", url_shape(&web.url));
+    for step in steps {
+        eprintln!("  {step}");
+    }
+    assert!(
+        end == web.url,
+        "the web app's page redirected to {}",
+        url_shape(&end)
+    );
+    account.cancel_login();
+    wait_seen(&rec, "BrowserLoginEnded after the cancel", |s| {
+        (ended(s) == 1).then_some(())
     });
 
-    let rk = device.rk.clone();
-    let outcome = call("handle_url", async move { rk.handle_url(link).await }).unwrap();
-    let sid = account.server_id();
+    let ended_before = ended(&rec.seen.lock().unwrap());
+    let request = begin();
+    assert_eq!(request.callback_scheme, "rocketchat");
+    assert_eq!(request.completion, BrowserCompletion::DeepLink);
+    eprintln!("keycloak: begin_browser_login: {}", url_shape(&request.url));
+    if modern {
+        // Shapes only: a legacy authorize URL carries the credential token.
+        assert!(
+            request.url == format!("{server}/oauth/keycloak?loginClient=desktop"),
+            "not the modern OAuth URL: {}",
+            url_shape(&request.url)
+        );
+    } else {
+        assert!(
+            request.url.starts_with(&keycloak()),
+            "not Keycloak's authorize URL"
+        );
+    }
+    let link = oauth_link(&server, "the account's browser run", &request.url, modern);
+    let _own = modern.then(|| {
+        let (uid, token) = token_of(&link);
+        Revoke {
+            server: server.clone(),
+            uid,
+            token,
+        }
+    });
+
+    let outcome = handle(&link).unwrap();
     eprintln!("keycloak: the link gave {}", outcome_kind(&outcome));
     match outcome {
         LinkOutcome::Login {
             server_id,
             outcome: LoginOutcome::SignedIn,
-        } => assert_eq!(server_id, sid),
+        } if !modern => assert_eq!(server_id, sid),
         LinkOutcome::ConfirmAccount { confirmation } => {
             assert_eq!(confirmation.server_id, sid);
             assert_eq!(confirmation.username.as_deref(), Some("kcuser"));
-            let a = account.clone();
-            let accepted = call("confirm_account", async move {
-                a.confirm_account(confirmation.id, true).await
-            });
-            assert_eq!(accepted, Ok(LoginOutcome::SignedIn));
+            let state = account.state();
+            assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+            assert!(state.login.as_ref().is_some_and(|l| l.browser.is_some()));
+            assert_eq!(
+                state.login.and_then(|l| l.confirmation).map(|c| c.id),
+                Some(confirmation.id)
+            );
+            assert!(device.tokens(&sid).is_empty(), "a token is stored");
+            // The same link while its confirmation waits.
+            let again = handle(&link);
+            eprintln!(
+                "keycloak: the same link while its confirmation waits gave {:?}",
+                again.as_ref().map(outcome_kind)
+            );
+            assert_eq!(again, Ok(LinkOutcome::Ignored));
+            assert_eq!(confirm(confirmation.id, true), Ok(LoginOutcome::SignedIn));
         }
         other => panic!("unexpected outcome: {}", outcome_kind(&other)),
     }
@@ -585,14 +767,192 @@ fn live_keycloak_browser_login() {
         state.me.as_ref().and_then(|m| m.username.as_deref()),
         Some("kcuser")
     );
-    wait_seen(&rec, "BrowserLoginEnded", |s| {
-        s.notices
-            .contains(&AccountNotice::BrowserLoginEnded)
-            .then_some(())
+    wait_seen(&rec, "BrowserLoginEnded after the sign-in", |s| {
+        (ended(s) > ended_before).then_some(())
     });
+    if modern {
+        // Signed in with the link's own token.
+        let (uid, token) = token_of(&link);
+        assert!(
+            device.token(&sid, &uid) == Some(token),
+            "not the link's token"
+        );
+    }
+    eprintln!(
+        "keycloak: notices up to the sign-in: {:?}",
+        rec.seen.lock().unwrap().notices
+    );
+    // The same link after the sign-in.
+    assert_eq!(handle(&link), Ok(LinkOutcome::Ignored));
     assert_eq!(logout(&account), Ok(()));
+    if modern {
+        let (uid, token) = token_of(&link);
+        assert_eq!(
+            me_status(&server, &uid, &token),
+            401,
+            "the token outlived the logout"
+        );
+    }
 
-    // A link from a separate browser run nobody of this account asked for.
+    if modern {
+        let modern_url = || {
+            rocketchat::auth::modern_oauth_url(
+                &rocketchat::ServerUrl::parse(&server).unwrap(),
+                "keycloak",
+            )
+        };
+        let revoke = |link: &str| {
+            let (uid, token) = token_of(link);
+            Revoke {
+                server: server.clone(),
+                uid,
+                token,
+            }
+        };
+
+        // Refused: signed out, the browser login ends, the link's token
+        // stays valid on the server (the facade does not revoke it).
+        let ended_before = ended(&rec.seen.lock().unwrap());
+        let request = begin();
+        let refused = oauth_link(&server, "a run to refuse", &request.url, true);
+        let _refused = revoke(&refused);
+        let LinkOutcome::ConfirmAccount { confirmation } = handle(&refused).unwrap() else {
+            panic!("the link to refuse: no confirmation");
+        };
+        assert_eq!(confirm(confirmation.id, false), Err(FfiError::Cancelled));
+        let state = account.state();
+        assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+        assert!(
+            state
+                .login
+                .is_some_and(|l| l.browser.is_none() && l.confirmation.is_none())
+        );
+        wait_seen(&rec, "BrowserLoginEnded after the refusal", |s| {
+            (ended(s) > ended_before).then_some(())
+        });
+        assert!(device.tokens(&sid).is_empty(), "a token is stored");
+        let (uid, token) = token_of(&refused);
+        let status = me_status(&server, &uid, &token);
+        eprintln!("keycloak: GET me with a refused link's token: {status}");
+        assert_eq!(status, 200);
+        assert_eq!(handle(&refused), Ok(LinkOutcome::Ignored));
+
+        // A link from a separate browser run nobody of this account asked for.
+        let foreign = oauth_link(&server, "a foreign run", &modern_url(), true);
+        let _foreign = revoke(&foreign);
+        // Signed out, no browser login pending.
+        assert_eq!(handle(&foreign), Ok(LinkOutcome::Ignored));
+        // A modern login of this account is pending: a Token link cannot be
+        // matched to it, so it reaches the confirmation, and a second one
+        // cancels the login.
+        let ended_before = ended(&rec.seen.lock().unwrap());
+        begin();
+        let outcome = handle(&foreign).unwrap();
+        eprintln!(
+            "keycloak: a foreign link while pending gave {}",
+            outcome_kind(&outcome)
+        );
+        let LinkOutcome::ConfirmAccount { confirmation } = outcome else {
+            panic!("unexpected outcome: {}", outcome_kind(&outcome));
+        };
+        assert_eq!(confirmation.username.as_deref(), Some("kcuser"));
+        assert_eq!(
+            account.state().phase,
+            AccountPhase::SignedOut { reason: None }
+        );
+        let second = oauth_link(&server, "another foreign run", &modern_url(), true);
+        let _second = revoke(&second);
+        let outcome = handle(&second).unwrap();
+        eprintln!("keycloak: a second link gave {}", outcome_kind(&outcome));
+        assert_eq!(
+            outcome,
+            LinkOutcome::LoginCancelled {
+                server_id: sid.clone()
+            }
+        );
+        assert_eq!(
+            confirm(confirmation.id, true),
+            Err(FfiError::NoLoginInProgress)
+        );
+        wait_seen(&rec, "BrowserLoginEnded after the cancel", |s| {
+            (ended(s) > ended_before).then_some(())
+        });
+        let state = account.state();
+        assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+        assert!(device.tokens(&sid).is_empty(), "a token is stored");
+
+        // A link naming another user: alice's own login token, as the web
+        // app of a browser signed in as alice would hand it over. The
+        // confirmation shows alice.
+        let alice = Rest::login(&server, "alice");
+        let alice_creds = alice.0.credentials().unwrap();
+        let alice_link = format!(
+            "rocketchat://auth?host={server}&token={}&userId={}",
+            alice_creds.auth_token, alice_creds.user_id
+        );
+        begin();
+        let outcome = handle(&alice_link).unwrap();
+        eprintln!("keycloak: alice's link gave {}", outcome_kind(&outcome));
+        let LinkOutcome::ConfirmAccount { confirmation } = outcome else {
+            panic!("unexpected outcome: {}", outcome_kind(&outcome));
+        };
+        assert_eq!(confirmation.username.as_deref(), Some("alice"));
+        assert_eq!(confirm(confirmation.id, false), Err(FfiError::Cancelled));
+        // A link whose user id and token belong to different users: the
+        // server refuses the lookup.
+        let (kc_uid, _) = token_of(&second);
+        let mixed = format!(
+            "rocketchat://auth?host={server}&token={}&userId={kc_uid}",
+            alice_creds.auth_token
+        );
+        let request = begin();
+        let outcome = handle(&mixed);
+        eprintln!(
+            "keycloak: a link with kcuser's id and alice's token gave {:?}",
+            outcome.as_ref().map(outcome_kind)
+        );
+        assert!(
+            matches!(outcome, Err(FfiError::Unauthorized { .. })),
+            "the mixed link was not refused"
+        );
+        let state = account.state();
+        assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+        eprintln!(
+            "keycloak: after the mixed link the browser login is {}",
+            if state.login.as_ref().is_some_and(|l| l.browser.is_some()) {
+                "still pending"
+            } else {
+                "over"
+            }
+        );
+        // The login's own link after the refused one: the failed lookup kept
+        // the login's one account link, so this is a second one.
+        let own = oauth_link(&server, "the pending login's own run", &request.url, true);
+        let _own_late = revoke(&own);
+        let outcome = handle(&own);
+        eprintln!(
+            "keycloak: the login's own link after the mixed one gave {:?}",
+            outcome.as_ref().map(outcome_kind)
+        );
+        assert_eq!(
+            outcome,
+            Ok(LinkOutcome::LoginCancelled {
+                server_id: sid.clone()
+            })
+        );
+        let state = account.state();
+        assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+        assert!(state.login.is_some_and(|l| l.browser.is_none()));
+        assert!(device.tokens(&sid).is_empty(), "a token is stored");
+        eprintln!(
+            "keycloak: all notices: {:?}",
+            rec.seen.lock().unwrap().notices
+        );
+        return;
+    }
+
+    // Legacy flow: a link from a separate browser run nobody of this
+    // account asked for.
     let services = block("login services", client(&server).settings_oauth()).unwrap();
     let kc = services
         .iter()
@@ -604,22 +964,11 @@ fn live_keycloak_browser_login() {
         &rocketchat::auth::OAuthOptions::default(),
     )
     .unwrap();
-    let foreign_url = foreign.url.clone();
-    let foreign_link = block("the second browser", async move {
-        Browser::default().keycloak_login(&foreign_url).await
-    });
-    let handle = |link: &str| {
-        let (rk, link) = (device.rk.clone(), link.to_owned());
-        call("handle_url", async move { rk.handle_url(link).await })
-    };
+    let foreign_link = oauth_link(&server, "a foreign run", &foreign.url, false);
     // Signed out, no browser login pending.
     assert_eq!(handle(&foreign_link), Ok(LinkOutcome::Ignored));
     // A browser login of this account is pending, for another run.
-    let a = account.clone();
-    call("begin_browser_login", async move {
-        a.begin_browser_login(Some("keycloak".into())).await
-    })
-    .unwrap();
+    begin();
     assert_eq!(handle(&foreign_link), Ok(LinkOutcome::Ignored));
     let state = account.state();
     assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
@@ -690,10 +1039,10 @@ fn modern_flow(server: &str) -> bool {
 
 /// A SAML browser run of `kcuser` from `start`; returns where it ended and
 /// prints the steps' shapes.
-fn saml_run(what: &str, start: &str) -> String {
-    let start = start.to_owned();
+fn saml_run(server: &str, what: &str, start: &str) -> String {
+    let (start, srv) = (start.to_owned(), server.to_owned());
     let (end, steps) = block("the SAML browser", async move {
-        Browser::default().saml_login(&start).await
+        Browser::for_server(&srv).saml_login(&start).await
     });
     eprintln!("saml: {what}:");
     for step in steps {
@@ -861,7 +1210,7 @@ fn live_saml_browser_login() {
     let before = saml_rest_login(&server, &ours);
     eprintln!("saml: the poll's request before the browser: {before:?}");
     assert!(before.is_err());
-    let page = saml_run("the account's browser run", &request.url);
+    let page = saml_run(&server, "the account's browser run", &request.url);
     let after = saml_rest_login(&server, &ours);
     eprintln!("saml: the poll's request after the browser: {after:?}");
     assert!(after.is_err());
@@ -916,7 +1265,11 @@ fn live_saml_browser_login() {
     let foreign = || {
         rocketchat::auth::saml_login(&rocketchat::ServerUrl::parse(&server).unwrap(), &provider).url
     };
-    let foreign_link = saml_link(&server, &saml_run("a foreign run", &foreign()), modern);
+    let foreign_link = saml_link(
+        &server,
+        &saml_run(&server, "a foreign run", &foreign()),
+        modern,
+    );
     // Signed out, no browser login pending.
     assert_eq!(handle(&foreign_link), Ok(LinkOutcome::Ignored));
     // A SAML login of this account is pending: the server's token cannot be
@@ -950,12 +1303,12 @@ fn live_saml_browser_login() {
     let request = begin();
     let own = saml_link(
         &server,
-        &saml_run("the account's second run", &request.url),
+        &saml_run(&server, "the account's second run", &request.url),
         modern,
     );
     let other = saml_link(
         &server,
-        &saml_run("another foreign run", &foreign()),
+        &saml_run(&server, "another foreign run", &foreign()),
         modern,
     );
     let LinkOutcome::ConfirmAccount { confirmation } = handle(&own).unwrap() else {

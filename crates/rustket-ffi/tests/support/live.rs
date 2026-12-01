@@ -672,9 +672,29 @@ pub fn wait_code(to: &str, before: Option<&str>, sent: bool) -> String {
 }
 
 /// A browser run over HTTP: cookies by hand, one jar per host.
+///
+/// The dev server runs in production mode over plain HTTP. Its OAuth session
+/// cookie (`oauth`, which the modern flow needs to carry the login's state
+/// and `loginClient` from `/oauth/<service>` to `/_oauth/<service>`) is
+/// `Secure`, and the server sets it only for a request that came over HTTPS:
+/// over plain HTTP the modern flow ends on `/login`. A browser made by
+/// [`Browser::for_server`] therefore sends `X-Forwarded-Proto: https` to the
+/// server, as a TLS-terminating proxy in front of a production server does.
 #[derive(Default)]
 pub struct Browser {
     jars: BTreeMap<String, BTreeMap<String, String>>,
+    /// `host:port` of the Rocket.Chat server, for `X-Forwarded-Proto`.
+    proxied: Option<String>,
+}
+
+/// Where a Keycloak OAuth browser run ended.
+pub enum OAuthEnd {
+    /// A `rocketchat://auth` link the server handed back itself: a redirect,
+    /// or the legacy `/_oauth/<service>` page's configuration.
+    Link(String),
+    /// The URL of the server's last page, which opens no link without a
+    /// script (the modern flow's `/home?loginCode=..&loginClient=..`).
+    Page(String),
 }
 
 fn host_of(url: &str) -> String {
@@ -771,6 +791,15 @@ fn post_form(page: &str) -> (String, Vec<(String, String)>) {
 }
 
 impl Browser {
+    /// A browser that reaches `server` as through an HTTPS proxy (see
+    /// [`Browser`]).
+    pub fn for_server(server: &str) -> Self {
+        Self {
+            proxied: Some(host_of(server)),
+            ..Self::default()
+        }
+    }
+
     fn cookie(&self, url: &str) -> String {
         self.jars
             .get(&host_of(url))
@@ -801,13 +830,16 @@ impl Browser {
         url: &str,
         form: Option<String>,
     ) -> Result<String, String> {
-        let rb = match &form {
+        let mut rb = match &form {
             Some(body) => http
                 .post(url)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(body.clone()),
             None => http.get(url),
         };
+        if self.proxied.as_deref() == Some(host_of(url).as_str()) {
+            rb = rb.header("x-forwarded-proto", "https");
+        }
         let resp = rb
             .header("cookie", self.cookie(url))
             .send()
@@ -837,26 +869,13 @@ impl Browser {
             .unwrap_or_else(|_| panic!("browser: reading a page failed")))
     }
 
-    /// GETs `url` and follows redirects until a page (or a `rocketchat:`
-    /// location, returned as `Err`).
-    async fn follow(&mut self, http: &reqwest::Client, mut url: String) -> Result<String, String> {
-        for _ in 0..10 {
-            match self.request(http, &url, None).await {
-                Ok(page) => return Ok(page),
-                Err(next) if next.starts_with("rocketchat:") => return Err(next),
-                Err(next) => url = next,
-            }
-        }
-        panic!("browser: too many redirects");
-    }
-
-    /// Plays the SAML login for `kcuser` from `start` (the server's
-    /// `/_saml/authorize` URL): the redirect to Keycloak, its login form, the
-    /// SAML response it posts back (a form a browser submits by script) and
-    /// every redirect after it. Returns where the browser ends (the URL of
-    /// the last page, or a `rocketchat:` location) and each step's shape:
+    /// Plays a Keycloak login of `kcuser` from `start`: every redirect, the
+    /// Keycloak login form and a SAML response Keycloak posts back (a form a
+    /// browser submits by script). Stops at a `rocketchat:` location or at
+    /// the first other page. Returns where it ended (that location or the
+    /// page's URL), the page (empty for a location) and each step's shape:
     /// method, URL without values, status.
-    pub async fn saml_login(&mut self, start: &str) -> (String, Vec<String>) {
+    pub async fn run(&mut self, start: &str) -> (String, String, Vec<String>) {
         let http = plain_http();
         let mut steps = Vec::new();
         let (mut url, mut form) = (start.to_owned(), None::<String>);
@@ -877,7 +896,7 @@ impl Browser {
                 Err(location) => {
                     steps.push(format!("{step} -> 302 {}", url_shape(&location)));
                     if location.starts_with("rocketchat:") {
-                        return (location, steps);
+                        return (location, String::new(), steps);
                     }
                     url = location;
                 }
@@ -899,7 +918,7 @@ impl Browser {
                             .finish();
                         (url, form) = (action, Some(body));
                     } else {
-                        return (url, steps);
+                        return (url, page, steps);
                     }
                 }
             }
@@ -907,36 +926,27 @@ impl Browser {
         panic!("browser: too many steps");
     }
 
-    /// Plays the Keycloak login for `kcuser` from `start` (an authorize URL
-    /// or anything that redirects to it) and returns the `rocketchat://auth`
-    /// link the server's `/_oauth/keycloak` page hands back.
-    pub async fn keycloak_login(&mut self, start: &str) -> String {
-        let http = plain_http();
-        let page = self
-            .follow(&http, start.to_owned())
-            .await
-            .unwrap_or_else(|_| panic!("browser: no login form"));
-        let at = page.find("action=\"").expect("the Keycloak login form") + "action=\"".len();
-        let end = page[at..]
-            .find('"')
-            .unwrap_or_else(|| panic!("browser: the form's action"));
-        let action = html_unescape(&page[at..at + end]);
-        let form = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("username", "kcuser")
-            .append_pair("password", "kcpass")
-            .append_pair("credentialId", "")
-            .finish();
-        let next = match self.request(&http, &action, Some(form)).await {
-            Err(location) => location,
-            Ok(_) => panic!("browser: Keycloak did not accept the login"),
+    /// Plays the SAML login for `kcuser` from `start` (the server's
+    /// `/_saml/authorize` URL), see [`Browser::run`]. Returns where the
+    /// browser ends and the steps' shapes.
+    pub async fn saml_login(&mut self, start: &str) -> (String, Vec<String>) {
+        let (end, _, steps) = self.run(start).await;
+        (end, steps)
+    }
+
+    /// Plays the Keycloak OAuth login for `kcuser` from `start` (the
+    /// facade's URL: Keycloak's authorize URL in the legacy flow, the
+    /// server's `/oauth/keycloak` in the modern one), see [`Browser::run`].
+    /// Returns where it ended and the steps' shapes.
+    pub async fn keycloak_login(&mut self, start: &str) -> (OAuthEnd, Vec<String>) {
+        let (end, page, steps) = self.run(start).await;
+        if end.starts_with("rocketchat:") {
+            return (OAuthEnd::Link(end), steps);
+        }
+        let Some(start) = page.find("id=\"config\"") else {
+            return (OAuthEnd::Page(end), steps);
         };
-        let page = match self.follow(&http, next).await {
-            Ok(page) => page,
-            Err(link) => return link,
-        };
-        let start = page
-            .find("id=\"config\"")
-            .expect("the /_oauth page's config");
+        // The legacy `/_oauth/<service>` page: its configuration names the link.
         let open = start
             + page[start..]
                 .find('>')
@@ -950,12 +960,58 @@ impl Browser {
             .unwrap_or_else(|_| panic!("browser: the config is not JSON"));
         let link = config["redirectUrl"]
             .as_str()
-            .expect("redirectUrl")
+            .unwrap_or_else(|| panic!("browser: no redirectUrl in the config"))
             .to_owned();
         assert!(
             link.starts_with("rocketchat://auth"),
             "browser: not an auth link"
         );
-        link
+        (OAuthEnd::Link(link), steps)
+    }
+
+    /// What the server's web app does on the page a modern OAuth login ends
+    /// on (`/home?loginCode=..&loginClient=..`, `useOAuthLogin`): it redeems
+    /// the one-time code (`POST /api/v1/loginCode.redeem`) for a login token
+    /// and, for `loginClient` `desktop` or `mobile`, opens
+    /// `rocketchat://auth?host=<origin>&token=<token>&userId=<id>`
+    /// (`buildDeepLinkURL`, which does not encode the values). The HTTP
+    /// browser runs no script: this plays it. `None` when the page carries
+    /// no code or no such `loginClient` (the page then signs the browser
+    /// itself in, or does nothing), and, unlike the web app, when the page
+    /// is not `/home`: a run that ends elsewhere fails before a token is made.
+    pub async fn web_app_oauth_link(&mut self, page: &str) -> Option<String> {
+        let url = url::Url::parse(page).ok()?;
+        if url.path() != "/home" {
+            return None;
+        }
+        let param = |name: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.into_owned())
+        };
+        let code = param("loginCode")?;
+        if !matches!(param("loginClient").as_deref(), Some("desktop" | "mobile")) {
+            return None;
+        }
+        let origin = url.origin().ascii_serialization();
+        let redeemed: Value = plain_http()
+            .post(format!("{origin}/api/v1/loginCode.redeem"))
+            .json(&serde_json::json!({ "code": code }))
+            .send()
+            .await
+            .unwrap_or_else(|_| panic!("browser: loginCode.redeem failed"))
+            .json()
+            .await
+            .unwrap_or_else(|_| panic!("browser: loginCode.redeem is not JSON"));
+        assert_eq!(
+            redeemed["success"].as_bool(),
+            Some(true),
+            "browser: loginCode.redeem refused the code"
+        );
+        let token = redeemed["loginToken"].as_str()?;
+        let uid = redeemed["userId"].as_str()?;
+        Some(format!(
+            "rocketchat://auth?host={origin}&token={token}&userId={uid}"
+        ))
     }
 }
