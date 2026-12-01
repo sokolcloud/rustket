@@ -40,6 +40,8 @@ class RustketApp : Application() {
             Log.w(TAG, "log sink not installed: ${e.message}")
         }
         rustket = Rustket.withHostSecrets(hostDirs(), KeystoreSecretStore(this))
+        // Only a debug build talks to http:// servers that are not this device (the dev server).
+        rustket.setAllowCleartext(BuildConfig.DEBUG)
         core = AppCore(
             rustket,
             debug = BuildConfig.DEBUG,

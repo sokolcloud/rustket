@@ -58,7 +58,8 @@ impl ViewState {
 pub(super) fn handle(actor: &mut Actor, cmd: ViewCmd) {
     match cmd {
         // `publish` checks the observer after this batch.
-        ViewCmd::ObserverChanged | ViewCmd::PrefsChanged => {}
+        ViewCmd::ObserverChanged => {}
+        ViewCmd::PrefsChanged => rooms::prefs_changed(actor),
         ViewCmd::Filter(filter) => {
             actor.shared.set_filter(&filter);
             actor.view.filter = filter;

@@ -24,6 +24,7 @@ pub(crate) mod actor;
 pub(crate) mod browser;
 pub(crate) mod lifecycle;
 pub(crate) mod login;
+mod reading;
 pub(crate) mod restore;
 pub(crate) mod rooms;
 mod session;

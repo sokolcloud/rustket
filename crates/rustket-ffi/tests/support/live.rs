@@ -310,6 +310,9 @@ impl Device {
         };
         let r = device.rk.clone();
         call("start", async move { r.start().await }).unwrap();
+        // The rule the live tests of reading were written for (rule A);
+        // the config's default is the other one.
+        device.rk.set_mark_read_on_open(true);
         device
     }
 

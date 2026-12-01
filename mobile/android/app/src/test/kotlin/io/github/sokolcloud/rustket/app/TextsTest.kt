@@ -37,6 +37,7 @@ class TextsTest {
         ErrorKind.NoLoginInProgress, ErrorKind.NotSignedIn, ErrorKind.NotConnected, ErrorKind.UnknownServer,
         ErrorKind.UnknownRoom, ErrorKind.ServerExists("s1"), ErrorKind.EncryptionRequired,
         ErrorKind.MessageTooLong(5000u), ErrorKind.Cancelled, ErrorKind.AccountStopped,
+        ErrorKind.CleartextNotAllowed,
     )
 
     @Test
@@ -55,7 +56,7 @@ class TextsTest {
             ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS), ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED),
             ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED), ErrorKind.Unauthorized(AuthRejection.OTHER),
             ErrorKind.TwoFactorInvalid, ErrorKind.Server, ErrorKind.NoLoginInProgress, ErrorKind.NotConnected,
-            ErrorKind.NotInitialized,
+            ErrorKind.NotInitialized, ErrorKind.CleartextNotAllowed,
         ).map { ErrorText.of(ErrorInfo(it, "why")).key }
         assertEquals(own.toString(), own.size, own.toSet().size)
         assertFalse("app.error" in own)
@@ -68,6 +69,7 @@ class TextsTest {
         assertEquals("mobile.error.two_factor_attempts", key(ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED)))
         assertEquals("errors.two_factor_invalid", key(ErrorKind.TwoFactorInvalid))
         assertEquals("errors.not_rocketchat", key(ErrorKind.NotRocketChat))
+        assertEquals("mobile.add_server.https_only", key(ErrorKind.CleartextNotAllowed))
         assertEquals("add_server.duplicate", key(ErrorKind.ServerExists("x")))
         assertEquals("errors.certificate", key(ErrorKind.Certificate("chat.example.com")))
         assertEquals(arg(ErrorText.of(ErrorInfo(ErrorKind.Certificate("chat.example.com"), null)), "host"), "chat.example.com")

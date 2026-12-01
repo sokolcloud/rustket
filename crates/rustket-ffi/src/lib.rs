@@ -28,6 +28,7 @@
 mod account;
 #[cfg(target_os = "android")]
 mod android;
+mod cleartext;
 mod config;
 pub mod dto;
 mod error;
@@ -184,6 +185,8 @@ pub(crate) struct AppShared {
     pub(crate) links: links::LinkState,
     /// Whether the app is suspended, and the debounce of `network_changed`.
     pub(crate) net: account::lifecycle::NetState,
+    /// `http://` servers other than this device are allowed (`cleartext`).
+    allow_cleartext: AtomicBool,
 }
 
 impl Rustket {
@@ -217,6 +220,7 @@ impl Rustket {
             prefs_rev: AtomicU64::new(0),
             links: links::LinkState::default(),
             net: account::lifecycle::NetState::default(),
+            allow_cleartext: AtomicBool::new(false),
         });
         Ok(Arc::new(Self {
             dirs,
@@ -534,10 +538,13 @@ impl Rustket {
 
     /// Checks the server at `url` (user input such as `chat.example.com`) with
     /// `/api/info`: returns its normalised URL and version.
+    /// `CleartextNotAllowed` for an `http://` server that is not this device
+    /// unless `set_allow_cleartext` allows it.
     pub async fn server_info(&self, url: String) -> Result<ServerInfo, FfiError> {
+        let cleartext = self.shared.cleartext_allowed();
         runtime::run(async move {
             platform_ready()?;
-            server::fetch(&url).await
+            server::fetch(&url, cleartext).await
         })
         .await
     }

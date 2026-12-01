@@ -82,11 +82,11 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
 `UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
 `EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
-`AccountStopped`) and `HostSecretStoreError` (`Unavailable`,
-`Failure`). Inside records the same error travels as `ErrorInfo { kind,
-reason }`, `ErrorKind` being the variants without their text. Text fields are
-always named `reason`. `rocketchat::Error` maps to `FfiError` in
-`crates/rustket-ffi/src/error.rs`; every reason passes through
+`AccountStopped`, `CleartextNotAllowed`) and `HostSecretStoreError`
+(`Unavailable`, `Failure`). Inside records the same error travels as
+`ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
+text. Text fields are always named `reason`. `rocketchat::Error` maps to
+`FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
 pass (Kotlin passes the whole stack trace). `InvalidUrl` never echoes the
@@ -113,6 +113,8 @@ Functions: `hello`, `ffi_version`, `set_log_sink`.
 - `server_info(url)`: normalises user input and reads `/api/info`; a 404, an
   answer that is not JSON (a web page) or one without a version is
   `NotRocketChat`.
+- `set_allow_cleartext(allow)`, `allows_cleartext()`: whether `http://`
+  servers other than this device may be reached (Cleartext, below).
 
 Android only, plain JNI: `NativeBridge.initTls(context)` (below). Until it
 has succeeded, network calls return `NotInitialized`.
@@ -120,6 +122,8 @@ has succeeded, network calls return `NotInitialized`.
 #### Start-up
 
 1. Android: `NativeBridge.initTls(applicationContext)`; then `set_log_sink`.
+   A debug build then calls `set_allow_cleartext(true)` (the dev server is
+   plain HTTP), before `start`.
 2. A constructor, then `start()`. It loads `<config_dir>/config.toml` (the
    desktop's `AppConfig` format; a missing file gives the defaults, an
    unparsable one is moved aside), opens the secret store, starts one
@@ -128,8 +132,8 @@ has succeeded, network calls return `NotInitialized`.
    could not delete them. Calling it again is harmless. Before it,
    `add_server`, `remove_server`, `handle_url` and `suspend` fail with
    `NotInitialized`, `accounts()` is empty, `account(id)` fails with
-   `UnknownServer`, and `resume`, `network_changed` and
-   `set_room_list_prefs` do nothing.
+   `UnknownServer`, and `resume`, `network_changed`,
+   `set_room_list_prefs` and `set_mark_read_on_open` do nothing.
 3. A saved account (a server entry with a user whose token is not marked
    for deletion) starts `Restoring` and reads its token on a blocking
    thread. It becomes `SignedIn` (the session starts), `SignedOut` (no
@@ -152,15 +156,63 @@ and saves atomically (temp file and rename); `suspend` flushes it.
 
 - `probe_server(url)`: normalises user input, reads `/api/info`, the public
   login settings and the login services with the platform trust store and no
-  pinned certificate. `InvalidUrl` (never echoing the input),
-  `Certificate { host }` (this version offers no way to trust it),
-  `NotRocketChat` or a transport error. Works before `start`, but only after
+  pinned certificate. An address without a scheme is `https://` (the core's
+  `ServerUrl::parse`), never tried over `http://`. `InvalidUrl` (never
+  echoing the input), `Certificate { host }` (this version offers no way to
+  trust it), `CleartextNotAllowed` (Cleartext, below), `NotRocketChat` or a
+  transport error. Works before `start`, but only after
   it does `ServerCandidate.info().existing_server_id` see the configured
   servers.
 - `add_server(candidate)`: writes the server entry and returns its
   `Account`, `SignedOut` with the probe's login options already in. One
   account per server URL: `ServerExists { server_id }` otherwise.
 - `remove_server(server_id)`: see Signing out.
+
+#### Cleartext
+
+A release build talks to its servers over HTTPS only, except on the device
+itself; a debug build allows `http://` (the dev server,
+`http://10.0.2.2:3000` from the Android emulator). The platforms' cleartext
+policies do not cover the core's sockets, so the facade decides:
+`Rustket.set_allow_cleartext(allow)`, off by default and not saved (call it
+after every construction, before `start`), and `allows_cleartext()`. With it
+off nothing goes over `http://` to a host that is not loopback
+(`localhost`, `127.0.0.0/8`, `::1`, an IPv4-mapped `127.x`; a name that
+merely resolves to loopback does not count; `localhost.` is `localhost`,
+since the address loses its trailing dot): `server_info`, `probe_server`,
+`login_password`, `begin_browser_login` and `fetch_asset` fail with
+`CleartextNotAllowed { reason }` (the reason never names the address),
+and every REST client of an account and every session start refuse the
+same way, before anything is sent
+(`crates/rustket-ffi/src/cleartext.rs` lists the places). `https://` and
+loopback are never affected. Redirects cannot leave HTTPS (API calls
+follow same-origin redirects only, downloads refuse a downgrade), and while
+the switch is off a download from a loopback `http://` server follows no
+redirect to another origin (another host or port, a loopback one or an
+HTTPS store included).
+
+An account configured with such an address (only a debug build's data can
+hold one) stays listed and removable. Signed out, its
+`LoginScreen.options_error` is `CleartextNotAllowed`, `login_password` and
+`begin_browser_login` fail with it and nothing is sent. Restored from its
+token, it is `SignedIn` with `connection` `Failed { error }` of kind
+`CleartextNotAllowed` and no session; it has no REST client either, so
+`send`, `mark_read` and history pages fail with `NotConnected` and
+`fetch_asset` with `CleartextNotAllowed`; `logout` signs out locally and,
+when it would revoke the token, answers `CleartextNotAllowed` (nothing was
+sent). A screen can say that the app connects only over HTTPS. Turned on
+afterwards, `Account.reconnect()` connects it (or fetches its login
+options).
+
+Turned off while a session runs, that session goes on until it ends: its
+own reconnects (`reconnect()` included), history pages, sends, retries and
+read marks, a sign-out's revoke through it, and requests already sent
+finish; so does the poll of a browser login already started, until it
+ends. Nothing new starts: no asset, no login, no browser login, no revoke
+without a session, and no new session (after a suspension, a restart, or
+once the session has ended); a suspension and a refused session start
+also drop the account's REST client (turned off during a suspension: at
+the resume), so from then on the account sends nothing.
 
 #### Account state
 
@@ -402,7 +454,7 @@ the notice.
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
 - While pending, `LoginScreen.browser` shows it. It ends when the login
-  finishes or fails (not when an account link's account cannot be looked
+  finishes or fails (also when an account link's account cannot be looked
   up for good, below), on `cancel_login`, on a sign-in by any other path
   and when it expires, each time with `BrowserLoginEnded`. A new
   `begin_browser_login` replaces it without that notice. Errors:
@@ -429,16 +481,27 @@ the notice.
 | `Ignored` | Not a link, or a login link nothing waits for | |
 
 - `handle_url` fails with `NotInitialized` before `start`, with the error of
-  a link's login request, or with `Cancelled` when the browser login ended
-  while the link's account was looked up. An account link (Token, or SAML
-  with a server token) that failed for a transient reason may be handled
-  again while its browser login is pending (a SAML link only within the 60
-  seconds the server keeps its token); a legacy return is used by its first
-  try. An account link that failed for another reason keeps the browser
-  login pending but unable to finish (the same link is `Ignored`, another
-  link of its kind, Token for a Token login or SAML for a SAML login,
-  cancels it): cancel it and start again. The call runs to completion; an
-  outcome nobody waits for arrives as `LoginProgress` or `LoginFailed`.
+  a link's login request or of its account's lookup, or with `Cancelled`
+  when the browser login ended while the link's account was looked up. An
+  account link (Token, or SAML with a server token) that failed for a
+  transient reason (a network error, a timeout, `RateLimited`, a 5xx
+  answer; for its account's lookup also an answer cut off while it was
+  read) may be handled again while its browser login is pending (a SAML
+  link only within the 60 seconds the server keeps its token); a legacy
+  return is used by its first try. An account link whose account lookup
+  fails for another reason (`Unauthorized`, another 4xx answer, a
+  certificate or TLS error, an answer that is not the expected JSON), or
+  names another user than the link (`Unauthorized`), ends its browser
+  login: `state()` no longer shows it when the error arrives,
+  `BrowserLoginEnded` follows, a login obtained for the lookup (a SAML
+  link's) is signed out again, and a later link for that login is
+  `Ignored`. A SAML link whose own login request is refused for a reason
+  that is not transient keeps the browser login pending but unable to
+  finish by a link (the same link is `Ignored`, another SAML link with a
+  server token cancels it; the poll, and with it the login's own legacy
+  SAML return, goes on): cancel it and start again. The call runs to
+  completion; an outcome nobody waits for arrives as `LoginProgress` or
+  `LoginFailed`.
 - The confirmation exists because any web page can open a `rocketchat://`
   link carrying a token of someone else's account: the facade never signs
   in from such a link without the user's answer. Show the account
@@ -471,7 +534,9 @@ the notice.
   restart of the actor.
 - `Rustket.room_list_prefs()` and `set_room_list_prefs(prefs)`:
   `group_by_type`, `unread_on_top`, `sort`, `real_names`, stored in the
-  shared `UiPrefs` fields of the config and applied to every account. With
+  shared `UiPrefs` fields of the config and applied to every account.
+  Next to them, `mark_read_on_open()` and `set_mark_read_on_open(on)`: the
+  rule for marking a room read (Rooms, below). With
   `unread_on_top` the room of the most recently opened visible handle stays
   in the Unread section after it is read.
 - `Indicator` is one shape for both indicator schemes: `count` (0: no
@@ -530,13 +595,169 @@ the notice.
   same id (the room checks apply first); `discard(id)` removes a `Failed` or
   `Sending` row (one on its way may still arrive).
 - `set_visible(visible)`: the room is on screen with the app in the
-  foreground; handles start hidden. The facade has no viewport, so a visible
-  room counts as seen: it is marked read as messages arrive, after a
-  reconnect when it is unread, and when it becomes visible if it was unread
-  when its handle was opened or is unread now. Becoming visible also moves
-  the unread divider to what arrived while the room was hidden. A hidden
-  room is never marked by itself. `mark_read(include_threads)` marks now;
-  one request runs per room at a time, a call meanwhile waits for the next
+  foreground; handles start hidden. Becoming visible moves the unread
+  divider to what arrived while the room was hidden. A hidden room is never
+  marked by itself. When a visible room is marked read depends on the rule,
+  the shared config's `ui.mark_read_on_open` (the desktop's "mark read on
+  open", off by default), read with `Rustket.mark_read_on_open()` and
+  saved with `set_mark_read_on_open(on)` (for every account and open room
+  at once; ignored before `start`):
+  - On (rule A, "when the room is on screen"): the facade has no viewport,
+    so a visible room counts as seen: it is marked read as messages arrive,
+    after a reconnect when it is unread, and when it becomes visible if it
+    was unread when its handle was opened or is unread now.
+  - Off (rule B, "when the first unread was seen", the desktop's default):
+    the same, but only once the room's first unread message was on screen,
+    or the view passed over it, since the room last became visible. The
+    first unread message is the oldest shown message from someone else
+    after the last seen time (or after what a read mark sent from here
+    covered, until the server's new last seen time arrives; a "mark
+    unread" elsewhere moves it back to that message): the row
+    `unread_divider_id` names while the divider is current. The host
+    reports each row as it becomes visible with `message_shown(message_id)`
+    through a visible handle; the facade keeps the oldest and the newest
+    row reported in the current viewing, and the first unread counts as
+    seen when it lies between them, its own row included. So a list that
+    opens at the bottom (Compose `reverseLayout`, a SwiftUI list scrolled
+    to its end) and shows the newest rows leaves a room with more unread
+    messages than one screen unread until the user scrolls up to the first
+    one; a fast scroll that skips its row but reports rows on both sides
+    of it counts. This is the desktop's rule: it keeps such a room unread
+    until the first unread row has been in view. Unlike the desktop, which
+    marks only while the view is at the bottom, the facade has no viewport:
+    a list that opens at the divider, or jumps to it, is marked as soon as
+    the first unread row is reported, the rows below the first screen
+    included.
+
+    The range starts over whenever it could bracket a first unread it
+    never showed: when the room becomes visible again (reports of hidden
+    handles never count), when the first unread moves to a message newer
+    than every report (the room was read, here or elsewhere, and something
+    new arrived, or the server moved the last seen time past the reports),
+    across a suspension and a reconnect (rows on screen then count again
+    only once reported again; those reported after a resume count with
+    later ones), when a sync fills in a message at or below the newest
+    report or replaces the timeline (rows reported after a reconnect,
+    before its resync ended, may bracket messages that were missing then),
+    and for a room opened again. The end of a sync that brings nothing at
+    or below the newest report keeps it, and so do a first unread loaded by
+    `load_older` and a newer one within the range because the first was
+    deleted or hidden. A first unread the range covered is noted
+    as seen (at the report, and when a read mark goes out) and stays seen
+    across such a restart while it is the first unread (as the desktop's
+    `seen_first_unread`), so a mark that failed offline, also one in flight
+    across the restart, is tried again at the next change, the reconnect or
+    the next show. Unlike the desktop, it is forgotten once the server's
+    last seen time reaches it: a "mark unread" made elsewhere from that
+    message waits for its row again. That needs the server's last seen
+    time after the mark to reach the facade: if the subscription change of
+    the mark is lost (a suspension or a reconnect right after it) and the
+    next one already carries a "mark unread", the room can be marked
+    without that row.
+
+    A visible room whose subscription says unread (a count, or the alert
+    without unread threads), with a last seen time and no `mark_read` since
+    it, follows this table (`account/reading.rs` holds the same):
+
+    | | When | Rule B |
+    |---|---|---|
+    | (a) | a catch-up that can still bring rows into the timeline is outstanding | waits |
+    | (b) | unread messages may be older than the loaded page | waits; the host pages back |
+    | (c) | a message from someone else newer than the last seen time is loaded and shown | the oldest such row is the first unread: marked once it lies in the range |
+    | (d) | such messages are loaded, none is shown | marked, as under rule A |
+    | (e) | no loaded row explains the unread state | waits three seconds, then asks the server: (c), (d) or marked |
+
+    (a) A catch-up starts at a lost connection, a degraded stream, a
+    resync, a new session and a suspension (a room opened meanwhile catches
+    up too), and ends when a sync that started after it was applied (the
+    full load counts for every room). Until then the timeline may lack
+    messages that came during the gap, and a live message after it would
+    otherwise be taken for the first unread. Rows reported meanwhile still
+    count (unless the sync filled in messages among them, see above). An
+    open room whose message sync failed, or whose first page was asked for
+    before the sync started and that the sync could not cover, loads its
+    timeline again, and waits under (b) until that page arrived.
+
+    (b) As on the desktop, the host pages back with `load_older` as the
+    user scrolls up, while `has_more_before` holds and no row from someone
+    else precedes the divider (or there is no divider while the room is
+    unread; a page too many is harmless), and the range is judged once the
+    first unread is loaded (rows reported before count with those reported
+    after).
+
+    (c) and (d): rows the timeline does not show (thread replies, hidden
+    system messages, a deleted message) are never the first unread: the
+    first shown unread row after them is, and when there is none the room
+    is marked, as on the desktop: no room stays unread for rows the user
+    cannot see. A room without a last seen time (nobody of this account has
+    read it yet, such as a group just created by someone else) waits for
+    nothing either.
+
+    (e) The facade cannot tell whether the message is still on its way
+    (Rocket.Chat sends the subscription change of a new message before the
+    message itself, which it broadcasts after the URL preview parser) or
+    there is nothing to load (the message was deleted, also before this
+    client loaded it; the alert has another cause, such as the user's own
+    rename of the room, a deleted thread reply or an unfollowed thread). It
+    first waits three seconds from when the room saw this unread state
+    unexplained while it could ask: the message normally arrives meanwhile
+    and (c) or (d) takes over, so a visible room the user reads along asks
+    nothing per message. One such wait runs per room; a new unread state
+    restarts it, and it is dropped when the room is hidden, closed or
+    signed out, at a catch-up after a reconnect or a suspension, or when
+    the state is explained. When it ends with
+    the state still current and unexplained, the room asks the server: its
+    messages since the last seen time (`chat.syncMessages`, as a resync
+    fetches them), asked after this unread state was seen, so that the
+    message that caused it is in the answer unless it is gone. If the
+    answer brings it, the table is read again with it loaded: usually (c),
+    whose row has to be reported. If nothing explains the state, it counts
+    as explained and the room is marked, as the desktop marks it (a
+    decision: no row is left for the user to see): at once if the room can
+    be marked then, otherwise at the next occasion while the subscription
+    is still in that state (shown again, the end of a catch-up, its page
+    loaded again, a later change). A failed question leaves the room
+    waiting; it is asked again, after a new wait, at the next sync,
+    reconnect or show, never in a loop. One question runs per open room at
+    a time, none while (a) or (b) holds or a mark sent from here is on its
+    way. The unread state is the last seen time, the count and the alert: a
+    later one needs its own answer, while a subscription change that leaves
+    them as they were (a favourite, notification preferences) asks nothing
+    new.
+
+    Once the first unread was seen, the room is marked as under rule A,
+    and while it stays visible each new message is marked once its row is
+    reported in turn (the desktop marks it once its row is on screen while
+    the view is at the bottom). A report only marks when it ends the wait:
+    a mark that failed is tried again at the next change or reconnect, as
+    under rule A. Switching to rule A marks a visible room that waited;
+    switching to rule B makes new messages wait.
+
+    An unread bar (the desktop shows one exactly while the room waits)
+    shows while the room is visible and its entry in the room list is
+    unread (`Indicator.marked`, the count from `Indicator.count`), unless
+    the snapshot's `unread_divider_id` row has been reported since the room
+    became visible. It always offers "mark read" (`mark_read`, below, which
+    never waits): a room can wait with no divider, under (a), (b) or (e),
+    and the user must have a way to mark it. With an `unread_divider_id`,
+    or while `has_more_before` holds and no row from someone else precedes
+    the divider (the first unread may be older still), it can also offer
+    "jump to first unread" (scroll to `unread_divider_id`, paging back with
+    `load_older` as above while it is not loaded). A room unread only by
+    its threads looks the same (it waits for nothing; `Indicator.variant`
+    cannot tell it apart, as `Thread` also shows next to unread messages
+    under the Rocket.Chat scheme): its bar goes once its threads are read,
+    or with `mark_read(true)`.
+
+  `message_shown` is cheap, idempotent and safe for any id (one no longer
+  in the timeline, a pending row or a hidden handle's report changes
+  nothing): call it for every row as it becomes visible, in any order
+  (Compose: the list's visible items, e.g. from
+  `LazyListState.layoutInfo`; SwiftUI: `onAppear`), and again for the rows
+  on screen right after `set_visible(true)`.
+  `mark_read(include_threads)` marks now under either rule (under rule B
+  the room then waits for nothing until its last seen time changes); one
+  request runs per room at a time, a call meanwhile waits for the next
   one.
 - Avatar and custom-emoji URLs in snapshots are same-origin and
   carry no credentials. Load them with `Account.fetch_asset(url)`: this
@@ -757,9 +978,10 @@ encrypted with a key that never leaves the device.
   handler: requests run in spawned tasks that post their results back, so a
   slow server never holds up other calls on the account. Synchronous methods
   (`state`, `room_list`, `snapshot`, `set_observer`, `cancel_login`,
-  `set_visible`, `detach`, …) never wait for the actor and may be called
-  from any thread, a callback included. Those that change something
-  (`cancel_login`, `set_visible`, `discard`, `set_room_filter`, and
+  `set_visible`, `message_shown`, `detach`, …) never wait for the actor and
+  may be called from any thread, a callback included. Those that change
+  something (`cancel_login`, `set_visible`, `message_shown`, `discard`,
+  `set_room_filter`, and
   `reconnect` on a running account) only queue a command: their effect
   shows in a later snapshot, not when they return.
 - **The answer follows the state.** Except for `AccountStopped`: when an
@@ -970,7 +1192,10 @@ env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc CXX_$tu=$PWD/dev/cross/f
 sit next to the code (the 24 h rule and the debounce intervals of the
 lifecycle, the actor's panic and restart, the rich-text model). The
 integration tests in `crates/rustket-ffi/tests` drive the exported API
-against `tests/support/mock_rc.rs`, a Rocket.Chat with REST and DDP on one
+(and two Rust-only, hidden methods of `Account` that set rule B's
+three-second wait before row (e) asks and move its clock: the tests run
+with no wait unless they test it, and never sleep through it) against
+`tests/support/mock_rc.rs`, a Rocket.Chat with REST and DDP on one
 127.0.0.1 port (routes from the fixtures of `crates/rocketchat/tests`, a
 request log, pushed stream events, killed sockets, a frozen reader):
 
@@ -980,7 +1205,9 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
-| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading, room ends, two handles on a room, assets |
+| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets |
+| `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `mock_rc_session.rs` | The mock against a real `rocketchat` session |
@@ -997,7 +1224,8 @@ afterwards): password login and the room list, the e-mailed two-factor code
 as a server that is not Rocket.Chat), a message between two users,
 paging 60 messages, a suspension with a delta on resume, logout revoking the
 token and `remove_server`, a restore at start, a wrong password, a visible
-room marked read, the probe, and an OAuth browser login through Keycloak
+room marked read (rule A, and rule B after its first unread was reported),
+the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
 `RUSTKET_REQUIRE_LIVE`). A SAML browser login through Keycloak runs only
@@ -1246,7 +1474,9 @@ A visible room means one on screen with the app in the foreground. A host
 that hides its rooms on the way out must show the one on screen again after
 `resume`: otherwise it stays hidden, is never marked read by itself and its
 unread divider does not move. A host that does not hide it lets the room count as
-seen while the app is in the background, up to the suspension.
+seen while the app is in the background, up to the suspension (under rule
+A; under rule B only rows it reports count). Under rule B, report the rows
+on screen again after `set_visible(true)` (`Room.message_shown`).
 
 - **Suspend.** The app's flag is set first, then every account: its timers
   stop (sync retry, a deferred network action), the poll of a pending
@@ -1273,10 +1503,10 @@ seen while the app is in the background, up to the suspension.
   clock, since the monotonic clock stops while the device sleeps); open
   rooms are brought up to date, watched again, their failed first pages
   reloaded, and a room visible again (or never hidden) is marked read when
-  it is unread. Without a `suspend` before it, every live session
-  reconnects now: after a freeze the old
-  socket may be silently dead while still reported as connected. Does
-  nothing before `start`.
+  it is unread (under rule B once nothing is left to wait for: Rooms,
+  above). Without a `suspend` before it, every live session reconnects now:
+  after a freeze the old socket may be silently dead while still reported
+  as connected. Does nothing before `start`.
 - **Network changes.** An offline report is ignored (the sessions notice by
   themselves), except that it drops a report still waiting for the end of
   the app's 2-second interval. Otherwise each signed-in account runs a
@@ -1325,11 +1555,13 @@ seen while the app is in the background, up to the suspension.
   `ALL_PROXY` and the like, with `NO_PROXY` lacking 127.0.0.1). reqwest also
   uses the macOS and Windows system proxy, which they do not check: on a
   developer machine with a system-wide proxy they fail instead of skipping.
-- Cleartext: the facade accepts `http://` servers (the mock and dev servers
-  rely on it), and Android's cleartext policy does not apply to the core's
-  sockets (the manifest has no `usesCleartextTraffic`; the platform verifier
-  AAR's network security config is the one that applies to Java code).
-  Whether release builds refuse `http://` except loopback is not decided.
+- Cleartext: decided (Cleartext, above): the facade refuses `http://`
+  except loopback unless the host allows it. Android's cleartext policy
+  still does not apply to the core's sockets (the manifest has no
+  `usesCleartextTraffic`; the platform verifier AAR's network security
+  config is the one that applies to Java code), so the switch is the only
+  guard; no app calls it yet (the instrumented live test does, for
+  `http://10.0.2.2:3000`).
 - Certificates: an untrusted certificate is `Certificate { host }`; mobile
   offers no way to trust one (the presented chain is dropped), so a server
   with a private CA works only when the device trusts that CA. Whether the
@@ -1347,9 +1579,70 @@ seen while the app is in the background, up to the suspension.
   login. That a token may reach the other app stays a risk. That
   `ASWebAuthenticationSession` and the Auth Tab keep the return inside the
   session is not verified on a device.
-- Marking read: the facade knows only whether a room is visible, not which
-  part of its timeline is on screen, so a visible room counts as read up to
-  its newest message (the desktop's `mark_read_on_open` plays no part).
+- Marking read: both rules are implemented (Rooms, above); rule B is
+  checked against the mock server and live, not yet with a real Compose or
+  SwiftUI list reporting its rows. The desktop's rule is implemented again
+  in `rustket-ffi` (`account/reading.rs`), not shared with
+  `crates/rustket`. Open points of rule B:
+  - A live message applied after a connection loss but before the
+    reconnect's resync starts moves the core's sync position of its room
+    (`Timeline::last_updated_at`) past the gap, so the room sync asks only
+    from that message on (less 30 s) and older gap messages may never be
+    fetched. The room is then judged against a timeline without them. Found
+    by reading `rustket-core` (`timeline.rs` `upsert`, `sync.rs`), not
+    tested; the fix belongs to the core's sync (the desktop has the same).
+  - Rows that enter a timeline outside a sync keep the range: messages an
+    import brings (`messagesImported`, the timeline reloaded) and rows
+    unhidden by a setting or the room's hidden system message types. Such
+    a row can become a first unread inside the range, and count as seen,
+    only when every reported row newer than the last seen time is the
+    user's own or hidden. Rare; not handled. The same holds for a live
+    message that arrives before its subscription change with a time below
+    the newest report (the user's own reply was reported first, the
+    other's message broadcast late after its URL preview): it counts as
+    passed over and the room is marked without its row. With Rocket.Chat's
+    usual order (the subscription change first) the question of row (e)
+    brings it and the range starts over, so this needs the message first;
+    not handled.
+  - A mark reads everything the server holds at that moment
+    (`subscriptions.read` moves the last seen time to the server's now), so
+    when the subscription change of a new message arrives before the
+    message and another loaded unread row explains the state, reporting the
+    first unread also reads the message not yet arrived, which the user
+    never saw. The desktop behaves the same. Waiting while the unread count
+    exceeds the loaded unread rows from others would cover counted rooms
+    (direct messages, mentions); not done. Likewise the mark after an
+    empty answer of row (e) reads a message stored after the answer was
+    made. The three-second wait of row (e) widens this window by one case:
+    a message whose broadcast is slow (the server waits for its URL
+    preview) followed within the wait by a faster one from someone else;
+    reporting the faster one at the bottom marks the room and with it the
+    slow message, which was never on screen.
+  - The host cannot see that a room waits, or for what: a flag in the
+    timeline snapshot would let an unread bar show exactly while it waits,
+    as the desktop's does (an API change). Until then the bar follows the
+    room list's unread state (Rooms, above).
+  - Row (e) costs one `chat.syncMessages` per unread state that stays
+    unexplained for three seconds while the room is visible: a deleted
+    message, an alert with another cause, a message slower than that.
+    Without the wait it would be one per incoming message in a room the
+    user reads along (Rocket.Chat sends the subscription change before the
+    message), next to the mark, against Rocket.Chat's default REST limit of
+    ten calls a minute per route and client address. A question that failed
+    is asked again only at the next sync, reconnect or show: a room whose
+    questions keep failing (the endpoint refused for that room, also by
+    that limit) waits until `mark_read`. The places where a failed question
+    is asked again overlap (a reconnect starts a new viewing and ends with
+    a sync), so the facade tests pin them as a group and a unit test the
+    sync alone. A room closed while its question runs and opened again
+    asks its own question (after the wait) while the old one may still
+    run; the old answer is dropped.
+  - The catch-up's starts overlap by design (a reconnect has a connection
+    event and a resync; a resume the suspension, a connecting event and a
+    ready session); the tests pin the groups, not every start. A session
+    that never syncs again keeps open rooms waiting until the next
+    session's sync, and a sync task that is lost (a panic) leaves the sync
+    driver busy, so no sync ends a catch-up (a weakness of the driver).
 - A cold start runs the full initial load (`last_sync` is not persisted);
   how long the server keeps the deletion records a delta after a long
   suspension relies on is not verified (the facade loads in full after
@@ -1416,11 +1709,6 @@ seen while the app is in the background, up to the suspension.
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- An account link whose lookup fails for good (`Unauthorized`, ...) keeps
-  the browser login pending until it expires or is cancelled, and the
-  login's own return is then cancelled as a second link (seen live with a
-  link naming another user's token). Intended: ending the browser login
-  there (`BrowserLoginEnded`).
 - Not in the records yet: the URLs of attachments (`AttachmentStub` has
   only `kind` and `title`, so images and files of messages cannot be shown
   or opened yet), the display format of a message timestamp (only
@@ -1428,13 +1716,12 @@ seen while the app is in the background, up to the suspension.
   reactions (`ReactionStub.emoji` is the `:shortcode:`), and the desktop's
   own texts of omnichannel system messages (the facade shows the core's
   texts for them).
-- Open questions, with the default the code implements: refuse `http://` in
-  release builds (accepted today); a way to trust a certificate (none); one
-  account per server (yes: `ServerExists`); the browser-login return (the
-  shared scheme, with the confirmation above); a full load after a long
-  suspension (24 h); an encrypted room whose server allows unencrypted
-  messages (refused like any encrypted room: `EncryptionRequired`); when a
-  room counts as read (visible means seen); the room-list settings offered
+- Open questions, with the default the code implements: a way to trust a
+  certificate (none); one account per server (yes: `ServerExists`); the
+  browser-login return (the shared scheme, with the confirmation above); a
+  full load after a long suspension (24 h); an encrypted room whose server
+  allows unencrypted messages (refused like any encrypted room:
+  `EncryptionRequired`); the room-list settings offered
   (group by type, unread on top, sort, real names; the Rocket.Chat
   indicator scheme by default, no setter); when to suspend (every move to
   the background, no grace period in the facade).

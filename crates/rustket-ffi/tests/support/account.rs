@@ -161,11 +161,15 @@ pub fn sign_in(account: &Arc<Account>, rec: &Recorder) {
     });
 }
 
+/// The lines the sink got, and whether the facade reported dropped lines.
 #[derive(Default)]
-pub struct Logs(pub Mutex<Vec<String>>);
+pub struct Logs(pub Mutex<Vec<String>>, AtomicBool);
 
 impl LogSink for Logs {
     fn log(&self, level: LogLevel, target: String, message: String) -> Result<(), FfiError> {
+        if target == "rustket_ffi::logging" && message.contains("log lines dropped") {
+            self.1.store(true, Ordering::SeqCst);
+        }
         self.0
             .lock()
             .unwrap()
@@ -175,21 +179,34 @@ impl LogSink for Logs {
 }
 
 impl Logs {
-    /// Every line logged before this call. The sink gets lines on its own
-    /// thread in queue order: this logs a marker and waits until it is in.
-    pub fn flushed(&self) -> Vec<String> {
+    /// Runs `f` on every line logged before this call, and on no later one.
+    /// The sink gets lines on its own thread in queue order: this logs a
+    /// marker and waits until it is in. Fails when the facade dropped lines
+    /// (the sink fell behind): a count or an absence could not be trusted.
+    pub fn with_flushed<R>(&self, f: impl FnOnce(&[String]) -> R) -> R {
         static MARKERS: AtomicUsize = AtomicUsize::new(0);
         let marker = format!("flush marker {}", MARKERS.fetch_add(1, Ordering::SeqCst));
+        let from = self.0.lock().unwrap().len();
         tracing::info!(target: "rustket_test::flush", "{marker}");
-        wait_until("the log marker", || {
-            self.0.lock().unwrap().iter().any(|l| l.ends_with(&marker))
-        });
-        let lines = self.0.lock().unwrap();
-        let end = lines
-            .iter()
-            .position(|l| l.ends_with(&marker))
-            .unwrap_or(lines.len());
-        lines[..end].to_vec()
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let lines = self.0.lock().unwrap();
+            if let Some(at) = lines[from..].iter().position(|l| l.ends_with(&marker)) {
+                assert!(!self.1.load(Ordering::SeqCst), "the log sink dropped lines");
+                return f(&lines[..from + at]);
+            }
+            drop(lines);
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the log marker"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Every line logged before this call.
+    pub fn flushed(&self) -> Vec<String> {
+        self.with_flushed(<[String]>::to_vec)
     }
 }
 
@@ -213,15 +230,16 @@ pub fn wait_until(what: &str, cond: impl Fn() -> bool) {
     }
 }
 
-/// Log lines of server `sid` that contain `needle`.
+/// Log lines of server `sid` that contain `needle`, among those logged
+/// before this call (the sink is flushed first).
 pub fn log_count(logs: &Logs, sid: &str, needle: &str) -> usize {
     let server = format!("server={sid}");
-    logs.0
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|l| l.contains(needle) && l.contains(&server))
-        .count()
+    logs.with_flushed(|lines| {
+        lines
+            .iter()
+            .filter(|l| l.contains(needle) && l.contains(&server))
+            .count()
+    })
 }
 
 /// Joins a helper thread, failing (instead of hanging) after [`WAIT`].

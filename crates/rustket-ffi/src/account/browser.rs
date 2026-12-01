@@ -364,6 +364,11 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
         let _ = reply.send(Err(FfiError::invalid_argument("already signed in")));
         return;
     }
+    // Its return could not be used: every login request is refused.
+    if let Err(e) = actor.check_cleartext() {
+        let _ = reply.send(Err(e));
+        return;
+    }
     let (kind, url, poll) = match service {
         None => (PendingKind::Browser, browser_login_url(&actor.url), None),
         Some(name) => {
@@ -399,7 +404,7 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
         Some(request) => match login::login_client(actor) {
             Ok(client) => Some((client, request)),
             Err(e) => {
-                let _ = reply.send(Err(FfiError::from(&e)));
+                let _ = reply.send(Err(e));
                 return;
             }
         },
@@ -639,14 +644,14 @@ pub(super) fn resume(actor: &mut Actor) {
     let client = match login::login_client(actor) {
         Ok(c) => c,
         Err(e) => {
-            tracing::debug!(server = %actor.sid, error = %log_safe(&e), "the browser login poll cannot start again");
+            tracing::debug!(server = %actor.sid, error = %e, "the browser login poll cannot start again");
             let waiter = actor.login.take_poll_waiter(id);
             let Some(mut browser) = actor.login.browser.take() else {
                 return;
             };
             browser.unlink();
             actor.publish_state();
-            login::settle(&actor.shared, waiter, Err(FfiError::from(&e)));
+            login::settle(&actor.shared, waiter, Err(e));
             drop(browser);
             return;
         }
@@ -692,7 +697,7 @@ fn link_login(actor: &mut Actor, pending: u64, request: LoginRequest, reply: Rep
         Ok(c) => c,
         Err(e) => {
             actor.publish_state();
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             drop(browser);
             return;
         }
@@ -714,7 +719,7 @@ fn saml_link(actor: &mut Actor, pending: u64, token: String, reply: Reply<LoginO
         Ok(c) => c,
         Err(e) => {
             actor.with_app(|app| app.links.release(pending, None, Some(&token)));
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };
@@ -760,7 +765,7 @@ fn token_link(
         Ok(c) => c,
         Err(e) => {
             actor.with_app(|app| app.links.release(pending, Some(&credentials), None));
-            let _ = reply.send(Err(FfiError::from(&e)));
+            let _ = reply.send(Err(e));
             return;
         }
     };
@@ -853,6 +858,11 @@ pub(super) fn link_signed_in(
 /// The account a link names was looked up: a confirmation, while the
 /// pending login that accepted exactly these credentials is live. A
 /// transient failure releases the claim, so that the link can come again.
+/// Any other failure, and an account other than the one the link names,
+/// ends the browser login: it could not finish any more (the link used up
+/// its one account link), so the state shows it gone before the caller gets
+/// the error, and `BrowserLoginEnded` follows. A login obtained for the
+/// lookup (a SAML link's) is revoked.
 fn user_done(actor: &mut Actor, pending: u64, fetch: UserFetch, result: rocketchat::Result<User>) {
     let UserFetch {
         credentials,
@@ -876,38 +886,67 @@ fn user_done(actor: &mut Actor, pending: u64, fetch: UserFetch, result: rocketch
         login::settle(&actor.shared, waiter, Err(FfiError::Cancelled));
         return;
     }
-    let outcome = match result {
-        Ok(user) if user.id == credentials.user_id => Ok(confirmation(
-            actor,
-            user,
-            credentials,
-            client,
-            saml.is_some(),
-        )),
+    let error = match result {
+        Ok(user) if user.id == credentials.user_id => {
+            let outcome = confirmation(actor, user, credentials, client, saml.is_some());
+            actor.publish_state();
+            login::settle(&actor.shared, waiter, Ok(outcome));
+            return;
+        }
         Ok(_) => {
-            if saml.is_some() {
-                revoke_later(client);
-            }
-            Err(FfiError::Unauthorized {
+            tracing::debug!(server = %actor.sid, "a link's account is another user");
+            FfiError::Unauthorized {
                 rejection: AuthRejection::InvalidCredentials,
-            })
+            }
         }
         Err(e) => {
             tracing::debug!(server = %actor.sid, error = %log_safe(&e), "looking up a link's account failed");
-            if saml.is_some() {
-                revoke_later(client);
-            }
-            if e.is_transient() {
+            if lookup_may_pass(&e) {
+                if saml.is_some() {
+                    revoke_later(client);
+                }
                 actor.with_app(|app| {
                     app.links
                         .release(pending, Some(&credentials), saml.as_deref());
                 });
+                actor.publish_state();
+                login::settle(&actor.shared, waiter, Err(FfiError::from(&e)));
+                return;
             }
-            Err(FfiError::from(&e))
+            FfiError::from(&e)
         }
     };
+    if saml.is_some() {
+        revoke_later(client);
+    }
+    // `live` saw it: always there.
+    let Some(mut browser) = actor.login.browser.take() else {
+        login::settle(&actor.shared, waiter, Err(error));
+        return;
+    };
+    browser.unlink();
+    // As `end`: whatever else waits on this browser login ends with it.
+    // Nothing does today: a legacy return that would wait for the poll
+    // takes the pending login out of the links first (the lookup then ends
+    // `Cancelled` above), and a second SAML link while this one's claim
+    // holds is a duplicate. Kept so that a new waiter cannot be dropped.
+    let ended = (actor.login.serves_link(pending) || actor.login.waits_for_poll(pending))
+        .then(|| actor.login.clear());
     actor.publish_state();
-    login::settle(&actor.shared, waiter, outcome);
+    if let Some(ended) = ended {
+        ended.cancel();
+    }
+    login::settle(&actor.shared, waiter, Err(error));
+    drop(browser);
+}
+
+/// Whether a failed lookup of a link's account may pass, so that the link
+/// may be handled again: the core's transient errors (`is_transient`: a
+/// timeout, a connection that failed, rate limits, a server error), and a
+/// response broken off while its body was read (a network change halfway),
+/// which the core does not count. Anything else ends the browser login.
+fn lookup_may_pass(e: &RcError) -> bool {
+    e.is_transient() || matches!(e, RcError::Http(h) if h.is_body() || h.is_decode())
 }
 
 /// Records the confirmation of `user` on the pending login (the login
@@ -1016,11 +1055,11 @@ impl Account {
     /// (`rocketchat`) and pass the URL it returns with to
     /// `Rustket.handle_url`; `completion` says whether the facade also
     /// polls. While pending, `LoginScreen.browser` shows it; it ends when
-    /// the login finishes or fails (not when an account link's account
-    /// cannot be looked up for good: see `Rustket.handle_url`), on
-    /// `cancel_login`, on a sign-in by any other path and when it expires,
-    /// each time with the notice `BrowserLoginEnded` (close the sheet
-    /// then). A login that returns by a
+    /// the login finishes or fails (also when the account a link names
+    /// cannot be looked up for a reason that is not transient, or is
+    /// another user: see `Rustket.handle_url`), on `cancel_login`, on a
+    /// sign-in by any other path and when it expires, each time with the
+    /// notice `BrowserLoginEnded` (close the sheet then). A login that returns by a
     /// link expires after 15 minutes. A polled login (SAML, CAS) ends after
     /// 5 minutes of polling with `LoginFailed` (`Timeout`), unless a link
     /// took over first. A polled login that finishes reports its outcome as
@@ -1115,7 +1154,9 @@ impl Account {
     /// Token link carries is not, it stays valid until the server's expiry.
     /// `NoLoginInProgress` for an unknown, answered or expired confirmation
     /// (it lasts as long as its browser login), also when the browser login
-    /// ended meanwhile.
+    /// ended meanwhile (`begin_browser_login` says what ends it; a link
+    /// whose account cannot be looked up ends it before any confirmation
+    /// exists, see `Rustket.handle_url`).
     pub async fn confirm_account(
         &self,
         confirmation_id: u64,
@@ -1869,8 +1910,9 @@ mod tests {
         assert!(!s.account.shared.is_signed_in());
     }
 
-    /// The server names another user than the link: refused, and the claim
-    /// stays (the same link is a repeat, another one a duplicate).
+    /// The server names another user than the link: refused, and the
+    /// browser login ends (it could not finish any more): the same link and
+    /// another one find nothing pending.
     #[test]
     fn lookup_of_another_user_is_refused() {
         let s = setup();
@@ -1888,15 +1930,229 @@ mod tests {
                 rejection: AuthRejection::InvalidCredentials
             })
         );
+        // Published before the answer.
+        assert_eq!(s.browser_shown(), None);
         assert!(!s.account.shared.is_signed_in());
-        assert!(matches!(
-            s.decide_token("u1", "tok1").decision,
-            rustket_core::deeplink::Decision::Ignore(_)
-        ));
-        assert!(matches!(
-            s.decide_token("u2", "tok2").decision,
-            rustket_core::deeplink::Decision::DuplicateToken { .. }
-        ));
+        s.notices_until(&AccountNotice::BrowserLoginEnded);
+        for (uid, token) in [("u1", "tok1"), ("u2", "tok2")] {
+            let claimed = s.decide_token(uid, token);
+            assert_eq!(claimed.pending, None, "{uid}");
+            assert!(matches!(
+                claimed.decision,
+                rustket_core::deeplink::Decision::Ignore(_)
+            ));
+        }
+    }
+
+    /// The error of a response broken off while its body is read (a network
+    /// change halfway through the lookup): a real one, from a server on
+    /// 127.0.0.1 that sends half of what its headers announce and closes.
+    fn cut_body() -> RcError {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                      content-length: 100\r\n\r\n{\"_id\":",
+                );
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let e = rt.block_on(async move {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let resp = client
+                .get(format!("http://127.0.0.1:{port}/api/v1/me"))
+                .send()
+                .await
+                .unwrap();
+            resp.bytes().await.unwrap_err()
+        });
+        assert!(e.is_body() || e.is_decode(), "{e:?}");
+        RcError::Http(e)
+    }
+
+    /// Every error of the lookup, by kind: a transient one keeps the
+    /// browser login and releases the link (it may be handled again), any
+    /// other ends the browser login before its caller gets the error, with
+    /// `BrowserLoginEnded` after that state. Seen to catch: the classification
+    /// by `is_transient` alone (a response cut while its body was read ended
+    /// the browser login).
+    #[test]
+    fn lookup_errors_end_the_browser_login_unless_transient() {
+        let status = |status: u16| RcError::Status {
+            status,
+            body: String::new(),
+        };
+        let api = |status: u16| RcError::Api {
+            status,
+            error: Some("error".into()),
+            error_type: None,
+            message: None,
+            details: None,
+        };
+        let transient = || -> Vec<RcError> {
+            vec![
+                RcError::Timeout("me"),
+                RcError::RateLimited {
+                    retry_after: None,
+                    message: None,
+                },
+                status(502),
+                api(503),
+                cut_body(),
+            ]
+        };
+        let lasting = || -> Vec<RcError> {
+            vec![
+                RcError::Unauthorized {
+                    message: None,
+                    code: None,
+                },
+                status(403),
+                status(404),
+                api(400),
+                RcError::Protocol("unexpected".into()),
+                RcError::Certificate {
+                    host: None,
+                    reason: "UnknownIssuer".into(),
+                },
+                RcError::Tls("handshake failure".into()),
+            ]
+        };
+        let s = setup();
+        let creds = Credentials::new("u1", "tok1");
+        for e in transient() {
+            s.begin(None);
+            let pending = s.pending();
+            s.decide_token("u1", "tok1");
+            let what = format!("{e:?}");
+            let expected = FfiError::from(&e);
+            assert_eq!(
+                s.token_user(pending, &creds, Box::new(Err(e))),
+                Err(expected),
+                "{what}"
+            );
+            assert_eq!(
+                s.browser_shown(),
+                Some(BrowserCompletion::DeepLink),
+                "{what}"
+            );
+            // Released: the same link is taken again.
+            assert_eq!(
+                s.decide_token("u1", "tok1").pending,
+                Some(pending),
+                "{what}"
+            );
+        }
+        for e in lasting() {
+            s.begin(None);
+            let pending = s.pending();
+            s.decide_token("u1", "tok1");
+            let what = format!("{e:?}");
+            let expected = FfiError::from(&e);
+            assert_eq!(
+                s.token_user(pending, &creds, Box::new(Err(e))),
+                Err(expected),
+                "{what}"
+            );
+            assert_eq!(s.browser_shown(), None, "{what}");
+            s.notices_until(&AccountNotice::BrowserLoginEnded);
+            assert_eq!(s.decide_token("u1", "tok1").pending, None, "{what}");
+            assert!(s.app.links.ids_of(&s.sid()).is_empty(), "{what}");
+        }
+    }
+
+    /// A SAML link's login whose account lookup fails for good: the
+    /// login is signed out once, by the lookup's end; nothing more when the
+    /// browser login ends.
+    #[test]
+    fn failed_lookup_of_a_saml_login_revokes_it_once() {
+        if crate::tests::proxied() {
+            return;
+        }
+        let s = setup();
+        s.begin(Some("saml"));
+        let pending = s.pending();
+        let link = rocketchat::auth::parse_deep_link(&s.saml_link("srv")).unwrap();
+        let servers = vec![(s.sid(), ServerUrl::parse(&s.url).unwrap())];
+        s.app.links.decide(&link, &servers, Instant::now());
+        let creds = Credentials::new("u1", "tok1");
+        s.app.links.claim_token(pending, &creds);
+        let (reply, rx) = oneshot::channel();
+        s.inject(BrowserDone::User {
+            pending,
+            fetch: UserFetch {
+                credentials: creds.clone(),
+                client: s.client(Some(&creds)),
+                saml: Some("srv".into()),
+                waiter: Some(reply),
+            },
+            result: Box::new(Err(RcError::Unauthorized {
+                message: None,
+                code: None,
+            })),
+        });
+        assert!(matches!(answer(rx), Err(FfiError::Unauthorized { .. })));
+        assert_eq!(s.browser_shown(), None);
+        s.notices_until(&AccountNotice::BrowserLoginEnded);
+        let heads = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let h = heads.clone();
+        let listener = s.listener.try_clone().unwrap();
+        listener.set_nonblocking(false).unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let body = r#"{"success":true}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                h.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+            }
+        });
+        // Only the revokes: a poll request of the SAML login may come too.
+        let logouts = || -> Vec<String> {
+            heads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|h| h.starts_with("POST /api/v1/logout "))
+                .cloned()
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + WAIT;
+        while logouts().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the login was not revoked"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A second revoke would come at once, if at all.
+        std::thread::sleep(Duration::from_millis(300));
+        let logouts = logouts();
+        assert_eq!(logouts.len(), 1, "{logouts:?}");
+        assert!(
+            logouts[0]
+                .to_ascii_lowercase()
+                .contains("x-auth-token: tok1")
+        );
     }
 
     /// Removing a server drops every pending login of it, also one its

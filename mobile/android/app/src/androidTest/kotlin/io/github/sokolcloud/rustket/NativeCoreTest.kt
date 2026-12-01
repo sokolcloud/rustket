@@ -99,6 +99,8 @@ class NativeCoreTest {
     fun serverInfoOfLiveServer() = runBlocking {
         val url = InstrumentationRegistry.getArguments().getString("rustket.liveServer")
         assumeTrue("instrumentation argument rustket.liveServer is not set", !url.isNullOrBlank())
+        // The dev server is plain HTTP (http://10.0.2.2:3000 from the emulator).
+        app.rustket.setAllowCleartext(true)
         val info = app.rustket.serverInfo(url!!)
         assertTrue(info.version, Regex("""\d+\.\d+.*""").matches(info.version))
     }

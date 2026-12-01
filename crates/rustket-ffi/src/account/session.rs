@@ -9,7 +9,9 @@ use rocketchat::session::{ConnectionState as RcConn, log_safe};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{RestClient, SessionEvent};
 use rustket_core::session::runner::{self, RunnerEvent, RunnerHandle};
-use rustket_core::session::{Followup, SessionHandle, SessionSpec, apply_event_for, parse_pins};
+use rustket_core::session::{
+    Followup, SessionHandle, SessionSpec, apply_event_for, parse_pins, tls_for,
+};
 use rustket_core::sync::driver::{self, After, Fetch, SyncDriver};
 use rustket_core::sync::{DeltaData, InitialData, RoomSync};
 use rustket_core::workspace::ConnectionState;
@@ -18,6 +20,7 @@ use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Done};
 use super::{lifecycle, rooms, signout};
+use crate::FfiError;
 use crate::dto::account::{AccountNotice, Connection, SyncStatus};
 use crate::error::{ErrorInfo, ErrorKind};
 
@@ -103,11 +106,17 @@ pub(super) fn set_retry_for_test(actor: &mut Actor) -> AbortHandle {
 pub(crate) enum SessionDone {
     InitialLoaded {
         generation: u64,
+        /// `rooms::sync_started` when the load started.
+        started: rooms::SyncStart,
         result: Box<rocketchat::Result<InitialData>>,
     },
     Resynced {
         generation: u64,
+        /// `rooms::sync_started` when the resync started.
+        started: rooms::SyncStart,
         delta: Box<rocketchat::Result<DeltaData>>,
+        /// The rooms of `rooms`, in order.
+        synced: Vec<String>,
         rooms: Vec<rocketchat::Result<RoomSync>>,
     },
     RetrySync {
@@ -130,9 +139,21 @@ pub(super) fn pins(actor: &Actor) -> Vec<(String, Fingerprint)> {
     parse_pins(&stored)
 }
 
+/// A REST client for the account's server: the one way the actor makes
+/// one, so that none reaches a cleartext server the host does not allow
+/// (`crate::cleartext`). Unauthenticated; the caller sets credentials.
+pub(super) fn client(actor: &Actor) -> Result<RestClient, FfiError> {
+    let cleartext = actor.cleartext_allowed();
+    crate::cleartext::check(cleartext, &actor.url)?;
+    let tls = tls_for(&pins(actor))?;
+    let config = crate::cleartext::rest_config(cleartext, &actor.url);
+    Ok(RestClient::with_config(actor.url.clone(), &tls, config)?)
+}
+
 /// Starts a new session runner (the old session, if any, is closed). The
 /// only place a runner starts: nothing starts while `lifecycle::may_start`
-/// refuses (the app is suspended).
+/// refuses (the app is suspended), nor for a cleartext server the host does
+/// not allow (the connection shows `Failed` with `CleartextNotAllowed`).
 pub(super) fn start(actor: &mut Actor) {
     let Some(credentials) = actor.credentials.clone() else {
         return;
@@ -141,6 +162,21 @@ pub(super) fn start(actor: &mut Actor) {
     if !lifecycle::may_start(actor) {
         lifecycle::start_refused(actor);
         return;
+    }
+    if let Err(e) = actor.check_cleartext() {
+        // A client made while cleartext was allowed goes too: no history,
+        // send or read mark over it without a session.
+        actor.rest = None;
+        actor.session.error = Some(ErrorInfo::from(&e));
+        actor.ws.apply_connection(ConnectionState::Disconnected);
+        return;
+    }
+    // An account signed in while its server was refused has no client yet.
+    if actor.rest.is_none()
+        && let Ok(rest) = client(actor)
+    {
+        rest.set_credentials(Some(credentials.clone()));
+        actor.rest = Some(rest);
     }
     let spec = SessionSpec {
         server_id: actor.sid.clone(),
@@ -215,7 +251,12 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
             // A sync still running belongs to an older session.
             actor.session.driver.restart();
             actor.session.clear_retry();
-            rooms::on_reconnect(actor);
+            // Rule B waits until the new session's sync is applied.
+            rooms::start_catch_up(actor);
+            // The session a resume started: the suspension restarted rule
+            // B's ranges, and rows reported since the resume count.
+            let restart = !lifecycle::take_resume_ready(actor);
+            rooms::on_reconnect(actor, restart);
         }
         RunnerEvent::Event(ev) => on_event(actor, &ev),
         RunnerEvent::StartFailed(e) => {
@@ -246,6 +287,15 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
             _ => None,
         };
     }
+    // Events may be missed from here until a resync: rule B waits.
+    let missing = match ev {
+        SessionEvent::Connection(c) => !c.is_connected(),
+        SessionEvent::Degraded { streams } => !streams.is_empty(),
+        _ => false,
+    };
+    if missing {
+        rooms::start_catch_up(actor);
+    }
     let own = actor
         .session
         .handle
@@ -261,9 +311,11 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
             }
         }
         Followup::Resync { reconnected } => {
+            tracing::debug!(server = %actor.sid, reconnected, "resync started");
+            rooms::start_catch_up(actor);
             resync(actor);
             if reconnected {
-                rooms::on_reconnect(actor);
+                rooms::on_reconnect(actor, true);
             }
         }
         Followup::RoomReset(rid) => rooms::room_reset(actor, &rid),
@@ -313,23 +365,29 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
         Fetch::Nothing => {}
         Fetch::Initial => {
             actor.session.clear_retry();
+            let started = rooms::sync_started(actor);
             tokio::spawn(async move {
                 let result = Box::new(rustket_core::sync::initial_load(&rest).await);
                 let _ = tx.send(Done::Session(SessionDone::InitialLoaded {
                     generation,
+                    started,
                     result,
                 }));
             });
         }
         Fetch::Delta(since) => {
             actor.session.clear_retry();
+            let started = rooms::sync_started(actor);
             let open = rooms::open_rids(actor);
             let marks = driver::room_marks(&actor.ws, open.iter().map(String::as_str));
+            let synced = marks.iter().map(|(rid, _)| rid.clone()).collect();
             tokio::spawn(async move {
                 let (delta, rooms) = driver::fetch_resync(&rest, since, marks).await;
                 let _ = tx.send(Done::Session(SessionDone::Resynced {
                     generation,
+                    started,
                     delta: Box::new(delta),
+                    synced,
                     rooms,
                 }));
             });
@@ -339,7 +397,11 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
 
 pub(super) fn done(actor: &mut Actor, done: SessionDone) {
     match done {
-        SessionDone::InitialLoaded { generation, result } => {
+        SessionDone::InitialLoaded {
+            generation,
+            started,
+            result,
+        } => {
             if generation != actor.session.generation {
                 tracing::debug!(server = %actor.sid, "dropping the initial load of an old session");
                 return;
@@ -347,25 +409,31 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
             match *result {
                 Err(e) => sync_done(actor, Some(&e)),
                 Ok(data) => {
+                    let before = rooms::before_sync(actor, &[], &[], started);
                     driver::apply_initial_load(&mut actor.ws, data);
+                    rooms::sync_filled(actor, before);
                     remember_username(actor);
                     sync_done(actor, None);
-                    rooms::on_reconnect(actor);
+                    rooms::on_reconnect(actor, false);
                 }
             }
         }
         SessionDone::Resynced {
             generation,
+            started,
             delta,
+            synced,
             rooms,
         } => {
             if generation != actor.session.generation {
                 tracing::debug!(server = %actor.sid, "dropping the resync of an old session");
                 return;
             }
+            let before = rooms::before_sync(actor, &synced, &rooms, started);
             let error = driver::apply_resync(&mut actor.ws, *delta, rooms);
+            rooms::sync_filled(actor, before);
             sync_done(actor, error.as_ref());
-            rooms::on_reconnect(actor);
+            rooms::on_reconnect(actor, false);
         }
         SessionDone::RetrySync { generation } => {
             if generation == actor.session.generation && actor.is_signed_in() {

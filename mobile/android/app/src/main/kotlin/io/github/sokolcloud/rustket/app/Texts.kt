@@ -61,6 +61,7 @@ object ErrorText {
         is FfiException.MessageTooLong -> ErrorInfo(ErrorKind.MessageTooLong(e.max), null)
         is FfiException.Cancelled -> ErrorInfo(ErrorKind.Cancelled, null)
         is FfiException.AccountStopped -> ErrorInfo(ErrorKind.AccountStopped, null)
+        is FfiException.CleartextNotAllowed -> ErrorInfo(ErrorKind.CleartextNotAllowed, e.reason)
     }
 
     fun of(e: FfiException): LocalizedText = of(info(e))
@@ -94,6 +95,7 @@ object ErrorText {
             ErrorKind.UnknownServer -> text("mobile.error.unknown_server")
             ErrorKind.AccountStopped -> text("mobile.error.account_stopped")
             ErrorKind.Cancelled -> text("mobile.error.cancelled")
+            ErrorKind.CleartextNotAllowed -> text("mobile.add_server.https_only")
             // Not reachable from these screens, or the app's own mistake: no detail to give.
             ErrorKind.Internal, ErrorKind.InvalidArgument, ErrorKind.Unsupported, ErrorKind.UnknownRoom,
             ErrorKind.EncryptionRequired, is ErrorKind.MessageTooLong,

@@ -275,15 +275,9 @@ fn resume_waits_for_the_old_session_to_close() {
     let from = seen(&s.rec);
     s.rk.resume();
     wait_slow("the second connection", || s.mock.ddp_connections() >= 2);
-    // Logged once, before the close counted as done (the line may still wait
-    // for the sink thread: only what was logged before this point counts).
-    let server = format!("server={sid}");
-    let timed_out = logs
-        .flushed()
-        .iter()
-        .filter(|l| l.contains(&server) && l.contains(CLOSE_TIMED_OUT))
-        .count();
-    assert_eq!(timed_out, 1);
+    // Logged once, before the close counted as done (only what was logged
+    // before this point counts).
+    assert_eq!(log_count(&logs, &sid, CLOSE_TIMED_OUT), 1);
     assert_eq!(join_within(suspending), Ok(()));
     wait_slow("online again", || {
         s.rec.seen.lock().unwrap().states[from..].iter().any(online)

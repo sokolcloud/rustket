@@ -459,19 +459,28 @@ impl Rustket {
     /// included.
     ///
     /// Errors: `NotInitialized` before `Rustket.start`; the failure of a
-    /// login link's request (`Unauthorized`, `Network`, ...); `Cancelled`
-    /// when the browser login ended (cancelled, replaced, expired) while the
-    /// link's account was being looked up. Which links can be handled again:
+    /// login link's request (`Unauthorized`, `Network`, ...);
+    /// `Unauthorized` when the account a link names is another user than
+    /// the link's; `Cancelled` when the browser login ended (cancelled,
+    /// replaced, expired) while the link's account was being looked up.
+    /// Which links can be handled again:
     /// - an account link (a Token link, a SAML link with a token the server
     ///   made) is released by a transient failure (`Network`, a timeout, a
-    ///   server error, `RateLimited`): the same link may be handled again
-    ///   while its browser login is pending (a SAML link only within the 60
-    ///   seconds the server keeps its token);
-    /// - an account link refused for another reason (`Unauthorized`, ...)
+    ///   server error, `RateLimited`; for the lookup of its account also an
+    ///   answer cut off while it was read): the same link may be handled
+    ///   again while its browser login is pending (a SAML link only within
+    ///   the 60 seconds the server keeps its token);
+    /// - an account link whose account cannot be looked up for another
+    ///   reason (`Unauthorized`, a 4xx answer, a certificate, ...) or names
+    ///   another user ends its browser login: `state()` no longer shows it
+    ///   when the error arrives, `BrowserLoginEnded` follows, a login
+    ///   obtained for the link (a SAML link's) is signed out again, and
+    ///   any later link for that login is `Ignored`: start a new one;
+    /// - a SAML link whose own login request is refused for another reason
     ///   keeps its claim: the browser login stays pending but cannot finish
-    ///   (the same link again is `Ignored`, any other account link of its
-    ///   kind, a Token link for a Token login or a SAML link for a SAML
-    ///   login, cancels it with `LoginCancelled`); call
+    ///   by a link (the same link again is `Ignored`, another SAML link
+    ///   with a server token cancels it with `LoginCancelled`; its poll,
+    ///   and with it the login's own legacy SAML return, goes on); call
     ///   `Account.cancel_login` and start a new one;
     /// - a legacy OAuth or SAML return is used by its first try: after any
     ///   failure the browser login is over, start a new one.

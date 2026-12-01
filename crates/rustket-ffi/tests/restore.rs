@@ -334,7 +334,6 @@ fn unreadable_token_waits_then_signs_in() {
     rec.wait_state("waiting", phase(AccountPhase::WaitingForSecrets));
     // Still failing: the account reads again and keeps waiting.
     let gets = store.token_gets.load(Ordering::SeqCst);
-    logs.flushed();
     let failed = log_count(&logs, &sid, UNREADABLE);
     assert_eq!(status(&rk), SecretsBackend::Platform);
     wait_until("the second read failed", || {
@@ -435,7 +434,6 @@ fn secrets_available_during_a_read_reads_again() {
     let (rk, account, rec) = second_run(&dirs, &store);
     rec.wait_state("waiting", phase(AccountPhase::WaitingForSecrets));
     let gets = store.token_gets.load(Ordering::SeqCst);
-    logs.flushed();
     let failed = log_count(&logs, &sid, UNREADABLE);
     let (entered_tx, entered) = channel();
     let (release, release_rx) = channel();
