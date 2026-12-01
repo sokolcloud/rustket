@@ -65,7 +65,7 @@ final class FacadeTests: XCTestCase {
         let status = try await rustket.secretsStatus()
         // An unsigned or ad-hoc signed test host may have no keychain access, so
         // the backend is only recorded.
-        print("RUSTKET_TEST withAppleKeychain backend on this simulator: \(status.backend)")
+        print("RUSTKET_TEST withAppleKeychain backend on this test host: \(status.backend)")
     }
 
     func testServerInfoRejectsUnparsableUrl() async throws {

@@ -181,11 +181,47 @@ class HostLibraryOverride(@get:Internal val dir: File, @get:Internal val names: 
     }
 }
 
+// The REST stub of the JVM tests serves the fixtures captured from the dev server, read in
+// place rather than copied. The directory's contents are the input (relative paths), not
+// where the repository is checked out.
+class FixturesDir(
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) val dir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("-Drustket.fixturesDir=${dir.absolutePath}")
+}
+
+val fixturesDir: File = repoRoot.dir("crates/rocketchat/tests/fixtures").asFile
+
+// The core's HTTP client takes a proxy from the environment and does not bypass loopback by
+// itself: the test JVM gets 127.0.0.1 and localhost added to NO_PROXY and no_proxy (after what
+// both held), so a proxy in the environment never sends the stub tests' requests away or makes
+// them skip.
+val noProxyForTests: String = listOf("NO_PROXY", "no_proxy")
+    .mapNotNull { providers.environmentVariable(it).orNull }
+    .flatMap { it.split(',') }
+    .map(String::trim)
+    .filter(String::isNotEmpty)
+    .plus(listOf("127.0.0.1", "localhost"))
+    .distinct()
+    .joinToString(",")
+// Opt-in live tests (LiveFlowTest): -Prustket.liveServer=http://localhost:3000, never a
+// production server. Without it they skip themselves.
+val liveServer: String? = providers.gradleProperty("rustket.liveServer").orNull
+
 tasks.withType<Test>().configureEach {
     inputs.files(hostLibNames.map { File(hostLibDir, it) })
         .withPropertyName("rustHostLib")
         .withPathSensitivity(PathSensitivity.NONE)
         .optional()
+    jvmArgumentProviders.add(FixturesDir(fixturesDir))
+    environment("NO_PROXY", noProxyForTests)
+    environment("no_proxy", noProxyForTests)
+    if (liveServer != null) {
+        systemProperty("rustket.liveServer", liveServer)
+        // A live run checks the server as it is now: never up to date, never from the cache.
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
     jvmArgumentProviders.add(HostLibraryOverride(hostLibDir, hostLibNames))
     val dir = hostLibDir
     val names = hostLibNames

@@ -74,6 +74,21 @@ xcodebuild -project Rustket.xcodeproj -scheme Rustket -configuration Debug \
   -destination "platform=iOS Simulator,id=$udid" test
 ```
 
+What they cover: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`) and
+`AccountTests`: a workspace without servers (`start`, `accounts`, unknown ids, probe errors,
+`handleUrl`, suspend, resume and network changes) and an account of a REST stub that the test
+runs on 127.0.0.1 with Network.framework (`StubServer` in `TestSupport.swift`): probe,
+`addServer`, an observer called on the facade's thread `rustket-cb`, a wrong password, an
+observer that throws, `removeServer`. They need no server: the stub runs inside the test. The
+stub tests skip themselves when a proxy variable of the test process's environment (the
+scheme's environment, or a `TEST_RUNNER_`-prefixed variable given to `xcodebuild`; not the
+shell's) would carry requests to 127.0.0.1. Android-only
+cases, not covered here: a successful sign-in, two-factor, the lifecycle of a signed-in
+account, assets, rooms and the dev-server walk (the Android JVM and live tests).
+
+These tests compile only on a Mac: in CI (`.github/workflows/mobile.yml`, job "iOS
+(simulator)") or locally with the commands above.
+
 ## Generated, not committed
 
 - `build/`: static libraries' XCFramework (`RustketCoreFFI.xcframework`, headers with

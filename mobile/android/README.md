@@ -80,7 +80,33 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `-Prustket.hostLibDir=<dir>`. Without the library those tests are skipped, with the reason
   in the report, unless `-Prustket.requireHostLib=true` (the default when Gradle runs
   `buildRust`, i.e. without `skipRustBuild`; CI passes it): then the test task fails. The
-  server tests skip themselves when an environment proxy would carry requests to 127.0.0.1. `setLogSink` works once per process, so all tests share `TestLogSink`.
+  test task adds `127.0.0.1` and `localhost` to `NO_PROXY`/`no_proxy` of the test JVM, so a proxy
+  in the environment does not reach the local stubs; run outside Gradle, the server tests skip
+  themselves when a proxy would carry requests to 127.0.0.1. `setLogSink` works once per process, so all tests share `TestLogSink`.
+  Their temporary directories (`HostLibrary.tempDirs()`) are deleted when the test JVM ends.
+- The M2 facade against a REST stub the tests start on 127.0.0.1 (`RestStub`,
+  `com.sun.net.httpserver`; it serves the fixtures of `crates/rocketchat/tests/fixtures/`, whose
+  directory the test task passes as the system property `rustket.fixturesDir`; the cache key
+  holds the files' contents, not the checkout's path):
+  `ServersTest` (probe, add, list, duplicate, remove, a web page, a closed port),
+  `ObserverTest` (the callback thread, `AccountFlows`, a wrong password, a notice kept until
+  collected, a throwing observer, removing and replacing observers), `TwoFactorTest` (an e-mail round, a wrong code,
+  `cancelLogin`), `LinksTest` (`handleUrl`), `LifecycleTest` (suspend, resume, network
+  changes), `SignedInTest` (a REST sign-in whose session cannot connect, `fetchAsset` and its
+  cancellation, `logout`). Rooms need a connected session and are covered by the live test.
+- `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
+  server: alice signs in, a private room made over REST appears, a message is sent and one from
+  bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
+  removing the server. It makes its own uniquely named room and deletes it. Opt-in; without the
+  property it skips itself, and it skips when an environment proxy would carry requests to the
+  server's host:
+
+  ```sh
+  ./gradlew testDebugUnitTest --tests '*LiveFlowTest' -Prustket.liveServer=http://localhost:3000
+  ```
+
+  Only against the local dev server (`dev/docker-compose.yml`, seeded by `dev/seed.sh`), never
+  a production one. A live run is never up to date or taken from the build cache.
 - Instrumented tests (`app/src/androidTest`): the Keystore secret store, `initTls`, the app's
   secrets backend, a TLS handshake with a self-signed server on 127.0.0.1 run by the test
   (`assets/tls-test-server.p12`, which the platform verifier must reject: this proves the JNI
