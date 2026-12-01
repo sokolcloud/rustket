@@ -227,7 +227,9 @@ pub enum BrowserCompletion {
     /// `Rustket.handle_url` all the same.
     Polling,
     /// Either (SAML): the facade polls, and a `rocketchat://` link passed to
-    /// `Rustket.handle_url` also finishes it.
+    /// `Rustket.handle_url` also finishes it. On Rocket.Chat 8.9.1 only the
+    /// link can, and the server opens it only with its setting
+    /// `Accounts_OAuth_Use_Modern_Flow` on (see `Account.begin_browser_login`).
     DeepLinkOrPolling,
 }
 

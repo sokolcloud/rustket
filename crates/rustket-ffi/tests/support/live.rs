@@ -1,6 +1,6 @@
 //! Helpers of the live tests (`tests/live.rs`): the skip rule, simulated
 //! devices, REST set-up and clean-up as the dev users, Mailpit and a
-//! hand-driven browser for the Keycloak login.
+//! hand-driven browser for the Keycloak logins (OpenID and SAML).
 //!
 //! Nothing here prints a token, a login link or a mailed code.
 
@@ -708,6 +708,68 @@ pub fn html_unescape(s: &str) -> String {
     }
 }
 
+/// A URL without its values: path segments that look like tokens become
+/// `<token>`, the query keeps its parameter names only.
+pub fn url_shape(url: &str) -> String {
+    let Ok(u) = url::Url::parse(url) else {
+        return "<not a URL>".into();
+    };
+    // The secrets in these paths are 17 (server) or 43 (client) characters
+    // long; a shorter one would be printed.
+    let path = u
+        .path()
+        .split('/')
+        .map(|s| if s.len() >= 17 { "<token>" } else { s })
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut names: Vec<String> = u.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    names.sort();
+    names.dedup();
+    let host = u
+        .host_str()
+        .map(|h| match u.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_owned(),
+        })
+        .unwrap_or_default();
+    let query = if names.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", names.join("&"))
+    };
+    format!("{}://{host}{path}{query}", u.scheme())
+}
+
+/// The first form of `page`: its action and its hidden inputs.
+fn post_form(page: &str) -> (String, Vec<(String, String)>) {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let key = format!(" {name}=\"");
+        let at = tag.find(&key)? + key.len();
+        let end = tag[at..].find('"')?;
+        Some(html_unescape(&tag[at..at + end]))
+    };
+    let form_at = page
+        .find("<form")
+        .unwrap_or_else(|| panic!("browser: no form"));
+    let form_end = page[form_at..]
+        .find('>')
+        .unwrap_or_else(|| panic!("browser: the form's start"));
+    let action = attr(&page[form_at..form_at + form_end], "action")
+        .unwrap_or_else(|| panic!("browser: the form's action"));
+    let inputs = page[form_at..]
+        .split("<input")
+        .skip(1)
+        .filter_map(|rest| {
+            let tag = &rest[..rest.find('>')?];
+            if attr(tag, "type").as_deref() != Some("hidden") {
+                return None;
+            }
+            Some((attr(tag, "name")?, attr(tag, "value").unwrap_or_default()))
+        })
+        .collect();
+    (action, inputs)
+}
+
 impl Browser {
     fn cookie(&self, url: &str) -> String {
         self.jars
@@ -786,6 +848,63 @@ impl Browser {
             }
         }
         panic!("browser: too many redirects");
+    }
+
+    /// Plays the SAML login for `kcuser` from `start` (the server's
+    /// `/_saml/authorize` URL): the redirect to Keycloak, its login form, the
+    /// SAML response it posts back (a form a browser submits by script) and
+    /// every redirect after it. Returns where the browser ends (the URL of
+    /// the last page, or a `rocketchat:` location) and each step's shape:
+    /// method, URL without values, status.
+    pub async fn saml_login(&mut self, start: &str) -> (String, Vec<String>) {
+        let http = plain_http();
+        let mut steps = Vec::new();
+        let (mut url, mut form) = (start.to_owned(), None::<String>);
+        for _ in 0..15 {
+            let method = if form.is_some() { "POST" } else { "GET" };
+            let fields = form.as_deref().map(|f| {
+                url::form_urlencoded::parse(f.as_bytes())
+                    .map(|(k, _)| k.into_owned())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            });
+            let result = self.request(&http, &url, form.take()).await;
+            let mut step = format!("{method} {}", url_shape(&url));
+            if let Some(fields) = fields {
+                step += &format!(" [form: {fields}]");
+            }
+            match result {
+                Err(location) => {
+                    steps.push(format!("{step} -> 302 {}", url_shape(&location)));
+                    if location.starts_with("rocketchat:") {
+                        return (location, steps);
+                    }
+                    url = location;
+                }
+                Ok(page) => {
+                    steps.push(format!("{step} -> 200"));
+                    if page.contains("name=\"SAMLResponse\"") {
+                        let (action, inputs) = post_form(&page);
+                        let mut body = url::form_urlencoded::Serializer::new(String::new());
+                        for (k, v) in &inputs {
+                            body.append_pair(k, v);
+                        }
+                        (url, form) = (action, Some(body.finish()));
+                    } else if page.contains("id=\"kc-form-login\"") {
+                        let (action, _) = post_form(&page);
+                        let body = url::form_urlencoded::Serializer::new(String::new())
+                            .append_pair("username", "kcuser")
+                            .append_pair("password", "kcpass")
+                            .append_pair("credentialId", "")
+                            .finish();
+                        (url, form) = (action, Some(body));
+                    } else {
+                        return (url, steps);
+                    }
+                }
+            }
+        }
+        panic!("browser: too many steps");
     }
 
     /// Plays the Keycloak login for `kcuser` from `start` (an authorize URL

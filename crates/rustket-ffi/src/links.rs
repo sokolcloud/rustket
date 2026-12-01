@@ -462,7 +462,8 @@ impl Rustket {
     /// - an account link (a Token link, a SAML link with a token the server
     ///   made) is released by a transient failure (`Network`, a timeout, a
     ///   server error, `RateLimited`): the same link may be handled again
-    ///   while its browser login is pending;
+    ///   while its browser login is pending (a SAML link only within the 60
+    ///   seconds the server keeps its token);
     /// - a legacy OAuth or SAML return is used by its first try: after any
     ///   failure the browser login is over, start a new one.
     ///

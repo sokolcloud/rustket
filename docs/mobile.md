@@ -275,17 +275,28 @@ the notice.
   `toString`/`description` the bindings generate include it.
 - `completion`: `DeepLink` (OAuth and the web app: only a link finishes
   it), `Polling` (CAS: the facade polls; keep the browser open until
-  `BrowserLoginEnded`), `DeepLinkOrPolling` (SAML: both). The poll waits 2 s,
+  `BrowserLoginEnded`), `DeepLinkOrPolling` (SAML: both; on 8.9.1 only the link finishes it, see
+  below). The poll waits 2 s,
   growing by half up to 10 s, between requests. After 5 minutes of polling
   it gives up, and that ends the whole browser login (`LoginFailed` with
   `Timeout`, then `BrowserLoginEnded`) unless a SAML link's login is running
   then; a link that comes later is `Ignored`. A poll's outcome arrives as a
   notice, or as the answer of a legacy SAML return waiting for it. Every
   browser login expires 15 minutes after it started; a polled one usually
-  ends earlier, as above. On Rocket.Chat 8.9.1 and later SAML stores the
-  login under a token the server makes, so the poll cannot succeed: the link
-  the browser returns with completes the login, after a confirmation, and
-  must reach `handle_url` within those 5 minutes of polling.
+  ends earlier, as above.
+- SAML on Rocket.Chat 8.9.1 stores the login under a token the server makes,
+  so the poll cannot succeed. The link comes only when the server has
+  `Accounts_OAuth_Use_Modern_Flow` on (off by default): the server's web
+  page at the end of the login then opens `rocketchat://auth?...` by script,
+  and the link completes the login after a confirmation. The server keeps
+  that token for 60 seconds, so pass the link to `handle_url` at once; by
+  the server's source a two-factor code for that login must come within the
+  same minute (not tested live). With the setting off the page signs the
+  browser into the web app instead, no link comes, and the login ends after
+  the 5 minutes of polling with `LoginFailed` (`Timeout`): a screen can only
+  say that the server's administrator has to switch the setting on. The
+  desktop app has the same limit (the login runs through the same core
+  code).
 - A pending browser login lives only in the process: when the system ends
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
@@ -317,8 +328,9 @@ the notice.
   a link's login request, or with `Cancelled` when the browser login ended
   while the link's account was looked up. An account link (Token, or SAML
   with a server token) that failed for a transient reason may be handled
-  again while its browser login is pending; a legacy return is used by its
-  first try. The call runs to completion; an outcome nobody waits for
+  again while its browser login is pending (a SAML link only within the 60
+  seconds the server keeps its token); a legacy return is used by its first
+  try. The call runs to completion; an outcome nobody waits for
   arrives as `LoginProgress` or `LoginFailed`.
 - The confirmation exists because any web page can open a `rocketchat://`
   link carrying a token of someone else's account: the facade never signs
@@ -849,7 +861,9 @@ token and `remove_server`, a restore at start, a wrong password, a visible
 room marked read, the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
-`RUSTKET_REQUIRE_LIVE`). Without `RUSTKET_TEST_SERVER` every test prints a
+`RUSTKET_REQUIRE_LIVE`). A SAML browser login through Keycloak runs only
+after `dev/setup-saml.sh` has switched SAML on (and skips itself
+otherwise); switch it off again with `dev/setup-saml.sh --off`. Without `RUSTKET_TEST_SERVER` every test prints a
 SKIPPED line and passes; with `RUSTKET_REQUIRE_LIVE` also set it fails
 instead:
 
@@ -1087,8 +1101,17 @@ seen while the app is in the background, up to the suspension.
   24 h).
 - `retry_send` sends the same message id again; how the server answers a
   duplicate id when the first send did arrive is not verified.
-- Browser logins: OAuth runs against Keycloak in the live tests; SAML and
-  CAS are tested against the mock server only.
+- Browser logins: OAuth and SAML run against Keycloak in the live tests
+  (SAML opt-in, after `dev/setup-saml.sh`; the dev server has
+  `Accounts_OAuth_Use_Modern_Flow` off, so the test builds the link the web
+  app's script would open). Not verified live: SAML with that setting on,
+  SAML two-factor, the legacy SAML return (a link with the client's own
+  token), CAS (mock server only).
+- SAML cannot finish on a Rocket.Chat 8.9.1 server with
+  `Accounts_OAuth_Use_Modern_Flow` off (Browser login, above): the facade
+  still offers the service and the login times out after 5 minutes. Whether
+  to flag or refuse the service there, and from which server version the
+  poll stopped working, is open.
 - Not in the records yet: the URLs of attachments (`AttachmentStub` has
   only `kind` and `title`, so images and files of messages cannot be shown
   or opened yet), the display format of a message timestamp (only

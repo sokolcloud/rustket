@@ -16,10 +16,10 @@ mod support;
 use std::time::Duration;
 
 use rustket_ffi::{
-    AccountNotice, AccountPhase, AuthRejection, Delivery, FfiError, LinkOutcome, LoginOutcome,
-    TwoFactorMethod,
+    AccountNotice, AccountPhase, AuthRejection, BrowserCompletion, Delivery, FfiError, LinkOutcome,
+    LoginOutcome, LoginServiceKind, TwoFactorMethod,
 };
-use support::account::online;
+use support::account::{Seen, online};
 use support::live::*;
 
 const SEEDED: [&str; 3] = ["general", "dev-public", "dev-private"];
@@ -643,6 +643,344 @@ fn live_keycloak_browser_login() {
             let _ = block("REST logout", c.logout());
         }
     }
+}
+
+/// Whether the SAML login can run: `Err(why)` when the server lists no
+/// `saml` service (`dev/setup-saml.sh` switches it on; SAML is off on the
+/// shared dev server otherwise) or Keycloak does not answer.
+fn saml_ready(server: &str) -> Result<(), String> {
+    let services = block("login services", client(server).settings_oauth())
+        .unwrap_or_else(|e| panic!("the server's login services: {e}"));
+    if !services.iter().any(|s| s.service_name() == "saml") {
+        return Err("the server lists no saml service (run dev/setup-saml.sh)".into());
+    }
+    let up = block("Keycloak", async {
+        plain_http()
+            .get(format!(
+                "{}/realms/rustket/protocol/saml/descriptor",
+                keycloak()
+            ))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+    });
+    match up {
+        Ok(true) => Ok(()),
+        _ => Err("Keycloak does not answer".into()),
+    }
+}
+
+/// The server's `Accounts_OAuth_Use_Modern_Flow`.
+fn modern_flow(server: &str) -> bool {
+    block("settings.public", async {
+        let v: serde_json::Value = plain_http()
+            .get(format!(
+                "{server}/api/v1/settings.public?_id=Accounts_OAuth_Use_Modern_Flow"
+            ))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        v["settings"][0]["value"].as_bool()
+    })
+    .expect("Accounts_OAuth_Use_Modern_Flow in settings.public")
+}
+
+/// A SAML browser run of `kcuser` from `start`; returns where it ended and
+/// prints the steps' shapes.
+fn saml_run(what: &str, start: &str) -> String {
+    let start = start.to_owned();
+    let (end, steps) = block("the SAML browser", async move {
+        Browser::default().saml_login(&start).await
+    });
+    eprintln!("saml: {what}:");
+    for step in steps {
+        eprintln!("  {step}");
+    }
+    end
+}
+
+/// The link the server's web app opens on the `/saml/<token>` page a SAML
+/// login ends on, with the modern flow and `loginClient`
+/// (`buildSamlDeepLinkURL`). The HTTP browser runs no script: the test
+/// builds it from the page's URL as the page would. The page carries
+/// `loginClient` exactly when the server has the modern flow on; without it
+/// the page signs the browser into the web app and opens no link.
+fn saml_link(server: &str, page: &str, modern: bool) -> String {
+    assert!(
+        !page.starts_with("rocketchat:"),
+        "the server sent a link itself"
+    );
+    let url = url::Url::parse(page).unwrap();
+    assert!(
+        page.starts_with(&format!("{server}/saml/")),
+        "not the /saml page"
+    );
+    let token = url
+        .query_pairs()
+        .find(|(k, _)| k == "saml_idp_credentialToken")
+        .map(|(_, v)| v.into_owned())
+        .expect("saml_idp_credentialToken");
+    assert!(
+        url.path() == format!("/saml/{token}"),
+        "the /saml page's path is not its token"
+    );
+    let login_client = url
+        .query_pairs()
+        .find(|(k, _)| k == "loginClient")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(
+        login_client.as_deref(),
+        modern.then_some("desktop"),
+        "the /saml page's loginClient against Accounts_OAuth_Use_Modern_Flow"
+    );
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("type", "saml")
+        .append_pair("host", server)
+        .append_pair("credentialToken", &token)
+        .finish();
+    format!("rocketchat://auth?{query}")
+}
+
+/// The server token of a SAML link.
+fn saml_token(link: &str) -> String {
+    match rocketchat::auth::parse_deep_link(link) {
+        Some(rocketchat::auth::DeepLink::Auth(rocketchat::auth::AuthDeepLink::Saml {
+            credential_token,
+            ..
+        })) => credential_token,
+        _ => panic!("not a SAML link"),
+    }
+}
+
+/// A REST login with a SAML credential token, as the facade's poll and the
+/// SAML link's login send it: `Ok` (then signed out again) or the error.
+fn saml_rest_login(server: &str, token: &str) -> Result<(), String> {
+    let c = client(server);
+    let request = rocketchat::rest::LoginRequest::Saml {
+        credential_token: token.to_owned(),
+    };
+    match block("REST saml login", c.login(&request, None)) {
+        Ok(_) => {
+            let _ = block("REST logout", c.logout());
+            Ok(())
+        }
+        Err(rocketchat::Error::Unauthorized { .. }) => Err("401 Unauthorized".into()),
+        Err(rocketchat::Error::Status { status, .. }) => Err(format!("status {status}")),
+        Err(_) => Err("another error".into()),
+    }
+}
+
+/// Proves the SAML login against the real server and Keycloak
+/// (`dev/setup-saml.sh`): the facade's authorize URL is accepted, the
+/// server keeps the login under a token of its own (the facade's poll
+/// never succeeds), and the server's token, handed over as the web app's
+/// link, signs in after the confirmation. A link from another browser run
+/// only reaches a confirmation, a refusal leaves the account signed out,
+/// and a second link cancels the login.
+///
+/// With `Accounts_OAuth_Use_Modern_Flow` off (the dev server) the server
+/// sends no link: the test then checks the facade's handling of a link this
+/// server would not hand to an app. That a refusal or a cancel signs the
+/// confirmation's login out on the server is the mock tests' job; REST does
+/// not show login tokens, so this test checks only the secret store and the
+/// server token's use. Every SAML login here (three per run) adds an entry
+/// to kcuser's resume tokens; the server keeps the newest 50, so runs sign
+/// out older kcuser sessions.
+#[test]
+fn live_saml_browser_login() {
+    let Some(server) = server() else { return };
+    if let Err(why) = saml_ready(&server) {
+        eprintln!("\n*** SKIPPED: live SAML login: {why} ***\n");
+        return;
+    }
+    let modern = modern_flow(&server);
+    eprintln!("saml: Accounts_OAuth_Use_Modern_Flow is {modern}");
+    let device = Device::new(&server, "live-saml");
+    let info = device.probe(&server).unwrap().info();
+    let listed = info
+        .login
+        .services
+        .iter()
+        .find(|s| s.kind == LoginServiceKind::Saml)
+        .expect("the probe lists the SAML service");
+    let name = listed.name.clone();
+    eprintln!("saml: the probe lists {name:?} ({:?})", listed.label);
+    let (account, rec) = device.add();
+    let sid = account.server_id();
+    wait_state(&rec, "the login options", |s| {
+        s.login
+            .as_ref()
+            .and_then(|l| l.options.as_ref())
+            .is_some_and(|o| o.services.iter().any(|s| s.name == name))
+    });
+    let begin = || {
+        let (a, name) = (account.clone(), name.clone());
+        call("begin_browser_login", async move {
+            a.begin_browser_login(Some(name)).await
+        })
+        .unwrap()
+    };
+    let handle = |link: &str| {
+        let (rk, link) = (device.rk.clone(), link.to_owned());
+        call("handle_url", async move { rk.handle_url(link).await })
+    };
+    let confirm = |id: u64, accept: bool| {
+        let a = account.clone();
+        call("confirm_account", async move {
+            a.confirm_account(id, accept).await
+        })
+    };
+    let ended = |s: &Seen| {
+        s.notices
+            .iter()
+            .filter(|n| **n == AccountNotice::BrowserLoginEnded)
+            .count()
+    };
+
+    // The facade's request: the server's authorize URL with its own token.
+    let started = std::time::Instant::now();
+    let request = begin();
+    assert_eq!(request.callback_scheme, "rocketchat");
+    assert_eq!(request.completion, BrowserCompletion::DeepLinkOrPolling);
+    eprintln!("saml: begin_browser_login: {}", url_shape(&request.url));
+    let url = url::Url::parse(&request.url).unwrap();
+    let segments: Vec<_> = url.path_segments().unwrap().collect();
+    assert_eq!(segments[..2], ["_saml", "authorize"]);
+    let provider = segments[2].to_owned();
+    let ours = segments[3].to_owned();
+    assert!(
+        url.query_pairs()
+            .any(|(k, v)| k == "loginClient" && v == "desktop")
+    );
+
+    // The poll's request before and after the browser: the server does not
+    // know the facade's token.
+    let before = saml_rest_login(&server, &ours);
+    eprintln!("saml: the poll's request before the browser: {before:?}");
+    assert!(before.is_err());
+    let page = saml_run("the account's browser run", &request.url);
+    let after = saml_rest_login(&server, &ours);
+    eprintln!("saml: the poll's request after the browser: {after:?}");
+    assert!(after.is_err());
+    // The facade's own poll (2 s, then 3 s) got the same: still pending.
+    std::thread::sleep(Duration::from_secs(7).saturating_sub(started.elapsed()));
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert_eq!(
+        state.login.as_ref().and_then(|l| l.browser),
+        Some(BrowserCompletion::DeepLinkOrPolling)
+    );
+    assert!(
+        !rec.seen.lock().unwrap().notices.iter().any(|n| matches!(
+            n,
+            AccountNotice::LoginFailed { .. } | AccountNotice::LoginProgress { .. }
+        )),
+        "the poll reported something"
+    );
+
+    // The server's token, as the web app hands it over.
+    let link = saml_link(&server, &page, modern);
+    let outcome = handle(&link).unwrap();
+    eprintln!("saml: the link gave {}", outcome_kind(&outcome));
+    let LinkOutcome::ConfirmAccount { confirmation } = outcome else {
+        panic!("unexpected outcome: {}", outcome_kind(&outcome));
+    };
+    assert_eq!(confirmation.server_id, sid);
+    assert_eq!(confirmation.username.as_deref(), Some("kcuser"));
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert!(state.login.as_ref().is_some_and(|l| l.browser.is_some()));
+    assert!(device.tokens(&sid).is_empty(), "a token is stored");
+    assert_eq!(confirm(confirmation.id, true), Ok(LoginOutcome::SignedIn));
+    let state = wait_loaded(&rec);
+    assert_eq!(
+        state.me.as_ref().and_then(|m| m.username.as_deref()),
+        Some("kcuser")
+    );
+    wait_seen(&rec, "BrowserLoginEnded", |s| {
+        s.notices
+            .contains(&AccountNotice::BrowserLoginEnded)
+            .then_some(())
+    });
+    assert_eq!(device.tokens(&sid).len(), 1);
+    // The token is used: the link again does nothing.
+    assert_eq!(handle(&link), Ok(LinkOutcome::Ignored));
+    assert!(saml_rest_login(&server, &saml_token(&link)).is_err());
+    assert_eq!(logout(&account), Ok(()));
+    assert!(device.tokens(&sid).is_empty(), "a token is stored");
+
+    // A link from a separate browser run nobody of this account asked for.
+    let foreign = || {
+        rocketchat::auth::saml_login(&rocketchat::ServerUrl::parse(&server).unwrap(), &provider).url
+    };
+    let foreign_link = saml_link(&server, &saml_run("a foreign run", &foreign()), modern);
+    // Signed out, no browser login pending.
+    assert_eq!(handle(&foreign_link), Ok(LinkOutcome::Ignored));
+    // A SAML login of this account is pending: the server's token cannot be
+    // matched to it, so the link gets as far as the confirmation, no further.
+    let ended_before = ended(&rec.seen.lock().unwrap());
+    begin();
+    let outcome = handle(&foreign_link).unwrap();
+    eprintln!(
+        "saml: a foreign link while pending gave {}",
+        outcome_kind(&outcome)
+    );
+    let LinkOutcome::ConfirmAccount { confirmation } = outcome else {
+        panic!("unexpected outcome: {}", outcome_kind(&outcome));
+    };
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert!(device.tokens(&sid).is_empty(), "a token is stored");
+    // Refused: signed out, the browser login ends.
+    assert_eq!(confirm(confirmation.id, false), Err(FfiError::Cancelled));
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert!(state.login.is_some_and(|l| l.browser.is_none()));
+    wait_seen(&rec, "BrowserLoginEnded after the refusal", |s| {
+        (ended(s) > ended_before).then_some(())
+    });
+    assert!(device.tokens(&sid).is_empty(), "a token is stored");
+    assert!(saml_rest_login(&server, &saml_token(&foreign_link)).is_err());
+
+    // Two links for one pending login: the second cancels it.
+    let ended_before = ended(&rec.seen.lock().unwrap());
+    let request = begin();
+    let own = saml_link(
+        &server,
+        &saml_run("the account's second run", &request.url),
+        modern,
+    );
+    let other = saml_link(
+        &server,
+        &saml_run("another foreign run", &foreign()),
+        modern,
+    );
+    let LinkOutcome::ConfirmAccount { confirmation } = handle(&own).unwrap() else {
+        panic!("the own link: no confirmation");
+    };
+    let outcome = handle(&other).unwrap();
+    eprintln!("saml: a second link gave {}", outcome_kind(&outcome));
+    assert_eq!(
+        outcome,
+        LinkOutcome::LoginCancelled {
+            server_id: sid.clone()
+        }
+    );
+    assert_eq!(
+        confirm(confirmation.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    wait_seen(&rec, "BrowserLoginEnded after the cancel", |s| {
+        (ended(s) > ended_before).then_some(())
+    });
+    let state = account.state();
+    assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
+    assert!(device.tokens(&sid).is_empty(), "a token is stored");
+    // The second link's server token stays unused; the server drops it after
+    // 60 seconds. A login with it would only add a resume-token entry.
 }
 
 fn outcome_kind(o: &LinkOutcome) -> &'static str {

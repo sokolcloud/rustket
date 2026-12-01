@@ -30,7 +30,11 @@ RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live 
 Dev accounts: `admin` / `adminpass` (admin), `alice` / `alicepass`, `bob` / `bobpass`,
 `carol` / `carolpass` (email 2FA). Mailpit (emails, e.g. 2FA codes): http://localhost:8025.
 OpenID: Keycloak on http://localhost:8081 (realm `rustket`, user `kcuser` / `kcpass`),
-wired as Custom OAuth `keycloak` by `dev/setup-oauth.sh` (idempotent). The dev
+wired as Custom OAuth `keycloak` by `dev/setup-oauth.sh` (idempotent). SAML is off on the dev
+server: `dev/setup-saml.sh` switches it on for the opt-in live test `live_saml_browser_login`
+and `dev/setup-saml.sh --off` restores what it changed (run it when done; every SAML login
+adds an entry to `kcuser`'s login tokens and the server keeps the newest 50, so SAML runs sign
+out older `kcuser` sessions). The dev
 server is shared: never leave `Accounts_OAuth_Custom-Keycloak` disabled, revert any
 other global setting you change in a test. Setting writes (`POST settings/<id>`) need the
 headers `x-2fa-method: password` and `x-2fa-code: <sha256 hex of the admin password>`.

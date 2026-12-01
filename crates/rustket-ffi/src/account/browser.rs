@@ -1031,11 +1031,16 @@ impl Account {
     /// with `BrowserLoginEnded`). A login started while suspended polls
     /// from the resume on.
     ///
-    /// SAML on current servers (Rocket.Chat 8.9.1 and later): the server
-    /// stores the login under a token it makes itself, so the poll cannot
-    /// succeed; the `rocketchat://` link the browser returns with completes
-    /// the login (after `ConfirmAccount`). Pass it on to `Rustket.handle_url`
-    /// within those 5 minutes.
+    /// SAML on Rocket.Chat 8.9.1: the server stores the login under a token
+    /// it makes itself, so the poll cannot succeed. Only a server with the
+    /// setting `Accounts_OAuth_Use_Modern_Flow` on (it is off by default)
+    /// hands that token back: its web page at the end of the login then
+    /// opens a `rocketchat://auth` link, which completes the login through
+    /// `Rustket.handle_url` (after `ConfirmAccount`). The server keeps its
+    /// token for 60 seconds: pass the link on at once. With the setting off
+    /// that page signs the browser itself into the web app, no link comes,
+    /// and the login ends after the 5 minutes of polling with `LoginFailed`
+    /// (`Timeout`): only the server's administrator can change that.
     ///
     /// Starting one ends the login in progress of this account (its caller
     /// gets `Cancelled`, a two-factor prompt goes) and replaces an earlier
