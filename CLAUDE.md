@@ -24,6 +24,7 @@ docker compose -f dev/docker-compose.yml up -d     # Rocket.Chat 8.9.1 on http:/
 dev/seed.sh                                         # idempotent: test users and rooms
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rocketchat -- --test-threads=1   # incl. session_live
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-core
+RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live          # the mobile facade
 ```
 
 Dev accounts: `admin` / `adminpass` (admin), `alice` / `alicepass`, `bob` / `bobpass`,
@@ -37,7 +38,12 @@ Dev-server state: `Livechat_enabled` true (routing `Auto_Selection`, no departme
 `E2E_Enable` false (only the opt-in `RUSTKET_TEST_E2E=1` live test turns it on briefly).
 MongoDB is 7.0 because 8.0 refuses to start on Linux kernel ≥ 6.19.
 Live tests must create their own uniquely named rooms/messages and never depend on
-state left by other tests.
+state left by other tests. Two server facts they have to allow for: an e-mail 2FA code is
+one per user (a second login reuses it without a new mail, its first successful use deletes
+it, and after the fifth wrong code the next attempt makes the server mail a new one), so two
+clients signing in as `carol` at once disturb each other; and with the server's default
+`Unread_Count` a plain message in a channel or group marks the room unread without a number
+(only mentions count).
 
 Build directories: a full build of this workspace is ~2–10 GB. Agents must reuse the
 `CARGO_TARGET_DIR` they were given (never invent new ones per probe) and set
@@ -88,15 +94,51 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   (`HostSecretStore` on Android, the iOS keychain through `with_apple_keychain`); the core
   opens it with `dir: None` and `FilePolicy::Forbidden`. No plaintext secret file on mobile,
   ever.
-- Facade rules: every exported async fn runs through `runtime::run`, which aborts the task when
-  Kotlin cancels and never on Swift: a side-effecting call (login, send) needs a variant that
-  runs to completion. Every method of a foreign-implemented trait returns a `Result` (a
-  throwing host otherwise panics the Rust side). No lock is held while a host callback runs or
-  while the last reference to a foreign object is dropped (its deinit or finalizer may call
-  back in). The text field of an error variant is named `reason` (Kotlin exceptions cannot have
-  a field named `message`); never a secret in an error text or a log line, and no user input
-  echoed into one (a server address may carry a password). UniFFI is pinned to the same exact version
-  (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- Facade rules: `runtime::run` aborts its task when Kotlin cancels (never on Swift), so it wraps
+  only reads and waits for a reply; work with side effects lives in the account's actor
+  (`Account`/`Room` calls send a command and await the reply) or runs to completion in a task of
+  its own (`runtime::run_detached`; `handle_url` spawns and answers through a oneshot), so a
+  cancelled caller never stops it halfway. Every method of a foreign-implemented trait returns a
+  `Result` (a throwing host otherwise panics the Rust side). No synchronous lock is held while a
+  host callback runs or while the last reference to a foreign object is dropped (its deinit or
+  finalizer may call back in). The text field of an error variant is named `reason` (Kotlin
+  exceptions cannot have a field named `message`); never a secret in an error text or a log line,
+  and no user input echoed into one (a server address may carry a password). UniFFI is pinned to
+  the same exact version (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- Account actor (`rustket-ffi/src/account/`): one per account, one input at a time; its handlers
+  never `.await` (requests run in spawned tasks that post a `Done` back), so no call waits
+  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (the sink is
+  host code), no host or secret-store call, no drop of a foreign object (its finalizer may call
+  back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
+  secret-store calls (on blocking threads) of a token write (`login::store_token`) and a purge
+  (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
+  it is taken with no other lock held, and the config and the secret store are taken inside it,
+  never the other way round. Lock order: `secret_writes`, then the app's `accounts`, then an
+  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links` and
+  the network debounce are leaves.
+- A caller gets its answer only after the state that shows it is published (`publish_state`
+  before the reply; room replies wait in `RoomsState::answers` until `rooms::flush`): hosts
+  rely on `state()` matching a returned call.
+- A login that succeeds is either used or revoked on every path (superseded or cancelled, an
+  unaccepted confirmation, a poll stopped mid-request, the actor's end or panic:
+  `login::revoke_queued`): a token nobody holds must not stay valid.
+- While the app is suspended no account has, starts or restarts a session: a runner starts
+  only in `session::start`, which asks `lifecycle::may_start`. Keep it the one place: a session
+  started elsewhere would live through the suspension.
+- Which `rocketchat://` link may sign a user in is decided only by the core's
+  `deeplink::decide`, under the `LinkState` lock that also takes the claim (`links.rs`): a
+  second decision path would reopen login CSRF and duplicate-link races.
+- Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
+  a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
+  carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
+- Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
+  assertion (machines differ in speed); a fixed wait only bounds a window in which something
+  must not happen, so correct code passes at any speed. A test that depends on socket buffer
+  sizes runs only on the systems it was measured on (`writer_can_be_stuck` in
+  `tests/lifecycle.rs`). Live tests:
+  `RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live` (the dev
+  stack above); they sign out with `logout(false)`, never everywhere, since the dev users are
+  shared.
 - `rustket-ffi` is a workspace member: its tests run in `ci.yml` on Windows, macOS and Linux
   (build paths from `std::env::temp_dir()`, never a literal `/tmp`).
 - Mobile UI strings: until the generator (`docs/mobile.md`, Localisation) exists, only English
