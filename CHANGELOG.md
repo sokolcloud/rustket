@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older than the loaded history; before, the room opened at its end. Any
   jump from the bottom of a room to an older message (search, Activity,
   Later, links) no longer falls back to the end of the room.
+- The ID of a SAML sign-in request is now always a valid XML ID. About one
+  request in six had an ID that started with a digit or a hyphen, which a
+  strict identity provider may refuse.
 
 ## [0.4.0] - 2026-11-28
 
