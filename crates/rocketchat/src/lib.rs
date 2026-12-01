@@ -8,6 +8,7 @@ pub mod e2e;
 pub mod error;
 pub mod ids;
 pub mod models;
+pub mod json_error;
 pub mod rest;
 pub mod server_url;
 pub mod session;
@@ -18,6 +19,7 @@ pub use date::RcDate;
 pub use error::{Error, LastOwnerRooms, MethodError, Result, TwoFactorChallenge, TwoFactorMethod};
 pub use rest::{Credentials, RestClient};
 pub use server_url::ServerUrl;
+pub use json_error::SafeJsonError;
 pub use session::{
     LOG_FILTER_PINS, RECOMMENDED_LOG_FILTER, Session, SessionEvent, SessionEvents, SessionOptions,
 };

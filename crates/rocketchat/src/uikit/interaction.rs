@@ -451,7 +451,10 @@ impl InteractionResponse {
             return Ok(Self::Empty);
         }
         let v: Value = serde_json::from_slice(body).map_err(|e| {
-            crate::Error::Protocol(format!("invalid ui.interaction response ({e})"))
+            crate::Error::Protocol(format!(
+                "invalid ui.interaction response ({})",
+                crate::SafeJsonError(&e)
+            ))
         })?;
         Ok(Self::from_value(v))
     }

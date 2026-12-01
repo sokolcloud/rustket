@@ -7,13 +7,31 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::SafeJsonError;
+
 fn convert<T: DeserializeOwned>(v: Value) -> Option<T> {
     match serde_json::from_value(v) {
         Ok(t) => Some(t),
         Err(e) => {
-            tracing::debug!(error = %e, ty = std::any::type_name::<T>(), "dropping invalid value");
+            tracing::debug!(
+                error = %SafeJsonError(&e),
+                ty = std::any::type_name::<T>(),
+                "dropping invalid value"
+            );
             None
         }
+    }
+}
+
+/// The JSON type of `v`, never its content.
+fn json_kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 
@@ -23,7 +41,7 @@ pub fn vec_from_value<T: DeserializeOwned>(v: Value) -> Vec<T> {
         Value::Array(items) => items.into_iter().filter_map(convert).collect(),
         Value::Null => Vec::new(),
         other => {
-            tracing::debug!(value = %other, "expected an array");
+            tracing::debug!(kind = json_kind(&other), "expected an array");
             Vec::new()
         }
     }
@@ -40,7 +58,8 @@ pub struct Counted<T> {
 }
 
 /// Parses a top-level list (messages, rooms, …), skipping invalid elements.
-/// Drops are logged at warn level with the element `_id` only (never content).
+/// Drops are logged at warn level with the element `_id` and the error without
+/// payload text ([`SafeJsonError`]), never content.
 pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
     let items = match v {
         Value::Array(items) => items,
@@ -55,7 +74,7 @@ pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
             Err(e) => tracing::warn!(
                 id = id.as_deref().unwrap_or("?"),
                 ty = std::any::type_name::<T>(),
-                error = %e,
+                error = %SafeJsonError(&e),
                 "skipping invalid list element"
             ),
         }

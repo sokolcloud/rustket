@@ -156,7 +156,13 @@ fn to_json<T: Serialize>(v: &T) -> Result<String> {
 /// Parses a stored document; one that no longer parses is skipped.
 fn from_json<T: DeserializeOwned>(kind: &str, json: &str) -> Option<T> {
     serde_json::from_str(json)
-        .inspect_err(|e| tracing::debug!(kind, error = %e, "skipping unreadable cache entry"))
+        .inspect_err(|e| {
+            tracing::debug!(
+                kind,
+                error = %rocketchat::SafeJsonError(e),
+                "skipping unreadable cache entry"
+            );
+        })
         .ok()
 }
 
@@ -1103,5 +1109,58 @@ pub fn destroy(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         r => r,
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use std::fmt::Write;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::span;
+
+    use super::from_json;
+
+    /// Records the fields of every event, as `field=value` pairs.
+    struct Capture(Arc<Mutex<String>>);
+    struct Fields<'a>(&'a mut String);
+
+    impl tracing::field::Visit for Fields<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let _ = write!(self.0, "{}={value:?} ", field.name());
+        }
+    }
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if let Ok(mut out) = self.0.lock() {
+                event.record(&mut Fields(&mut out));
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    /// A stored document that no longer parses is logged without its text.
+    #[test]
+    fn unreadable_entries_are_logged_without_their_text() {
+        let out = Arc::new(Mutex::new(String::new()));
+        tracing::subscriber::with_default(Capture(out.clone()), || {
+            assert_eq!(from_json::<u32>("message", r#""SECRETMARK""#), None);
+        });
+        let logged = out.lock().map(|s| s.clone()).unwrap_or_default();
+        assert!(
+            logged.contains("skipping unreadable cache entry"),
+            "{logged}"
+        );
+        assert!(!logged.contains("SECRETMARK"), "{logged}");
     }
 }

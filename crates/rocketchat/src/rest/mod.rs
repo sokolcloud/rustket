@@ -358,13 +358,17 @@ impl RestClient {
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Object(Default::default()));
         }
+        // Not the body: it may hold messages, and error texts reach logs.
         let value: Value = serde_json::from_slice(&body).map_err(|e| {
             Error::Protocol(format!(
-                "invalid JSON ({e}): {}",
-                String::from_utf8_lossy(&body)
-                    .chars()
-                    .take(200)
-                    .collect::<String>()
+                "invalid JSON: {}; {} bytes{}",
+                crate::SafeJsonError(&e),
+                body.len(),
+                if body.trim_ascii_start().starts_with(b"<") {
+                    ", an HTML page?"
+                } else {
+                    ""
+                }
             ))
         })?;
         let failed = value.get("success").and_then(Value::as_bool) == Some(false)

@@ -123,7 +123,8 @@ impl<'de> Visitor<'de> for RcDateVisitor {
         if let Ok(f) = t.parse::<f64>() {
             return self.visit_f64(f);
         }
-        Err(E::custom(format!("invalid date: {v}")))
+        // Not the value: error texts reach logs (`crate::SafeJsonError`).
+        Err(E::custom("invalid date"))
     }
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<RcDate, E> {

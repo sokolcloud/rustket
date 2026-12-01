@@ -1579,3 +1579,16 @@ fn search_stops_early_filters_in_sql_and_can_be_cancelled() {
     assert!(db.search(&m, None, 500, &|| true).unwrap().is_empty());
     assert_eq!(db.search(&m, None, 500, &never).unwrap().len(), 300);
 }
+
+/// A stored document that does not parse: the error text quotes none of it.
+#[test]
+fn json_error_text_holds_no_stored_content() {
+    // A quoted value: serde's own text would repeat it.
+    let e = serde_json::from_str::<u32>(r#""SECRET""#).unwrap_err();
+    let text = CacheError::from(e).to_string();
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(
+        text.starts_with("cache data: invalid type: string, expected u32"),
+        "{text}"
+    );
+}

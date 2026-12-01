@@ -271,11 +271,15 @@ pub async fn fetch_release(
     Ok(release.map(|r| retain_valid_urls(r, ep)))
 }
 
+/// A release document that does not parse; the error without payload text.
+fn bad_json(e: serde_json::Error) -> UpdateError {
+    UpdateError::BadRelease(rocketchat::SafeJsonError(&e).to_string())
+}
+
 /// Parses `releases/latest`. Drafts are `None`; a tag that is not a version
 /// is `BadRelease`.
 pub fn parse_latest(bytes: &[u8]) -> Result<Option<Release>, UpdateError> {
-    let gh: GhRelease =
-        serde_json::from_slice(bytes).map_err(|e| UpdateError::BadRelease(e.to_string()))?;
+    let gh: GhRelease = serde_json::from_slice(bytes).map_err(bad_json)?;
     if gh.draft {
         return Ok(None);
     }
@@ -287,8 +291,7 @@ pub fn parse_latest(bytes: &[u8]) -> Result<Option<Release>, UpdateError> {
 /// Parses a `releases` list and picks the highest version, skipping drafts,
 /// tags that are not versions and, unless `prereleases`, pre-releases.
 pub fn parse_list(bytes: &[u8], prereleases: bool) -> Result<Option<Release>, UpdateError> {
-    let list: Vec<GhRelease> =
-        serde_json::from_slice(bytes).map_err(|e| UpdateError::BadRelease(e.to_string()))?;
+    let list: Vec<GhRelease> = serde_json::from_slice(bytes).map_err(bad_json)?;
     let best = list
         .into_iter()
         .filter(|gh| !gh.draft && (prereleases || !gh.prerelease))
@@ -461,6 +464,16 @@ mod tests {
             parse_latest(b"<html>"),
             Err(UpdateError::BadRelease(_))
         ));
+        // The error text quotes nothing of the document.
+        for e in [
+            parse_latest(br#"{"tag_name":"v1.0.0","draft":"SECRETMARK"}"#),
+            parse_list(br#"[{"tag_name":"v1.0.0","draft":"SECRETMARK"}]"#, false),
+        ] {
+            let Err(UpdateError::BadRelease(text)) = e else {
+                panic!("{e:?}");
+            };
+            assert!(!text.contains("SECRETMARK"), "{text}");
+        }
         // Minimal payload: everything else defaults.
         let r = parse_latest(br#"{"tag_name":"v1.0.0","extra":{"x":1}}"#)
             .unwrap()

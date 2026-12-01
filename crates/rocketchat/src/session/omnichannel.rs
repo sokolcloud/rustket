@@ -106,7 +106,11 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
     match T::deserialize(v) {
         Ok(t) => Some(t),
         Err(e) => {
-            tracing::debug!(error = %e, ty = std::any::type_name::<T>(), "invalid omnichannel payload");
+            tracing::debug!(
+                error = %crate::SafeJsonError(&e),
+                ty = std::any::type_name::<T>(),
+                "invalid omnichannel payload"
+            );
             None
         }
     }
@@ -316,6 +320,16 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+
+    /// A payload that does not parse is logged without its text.
+    #[test]
+    fn invalid_payloads_are_logged_without_their_text() {
+        let logged = crate::json_error::captured_logs(|| {
+            assert_eq!(parse::<u32>(&json!("SECRETMARK")), None);
+        });
+        assert!(logged.contains("invalid omnichannel payload"), "{logged}");
+        assert!(!logged.contains("SECRETMARK"), "{logged}");
+    }
 
     #[test]
     fn queue_keys() {
