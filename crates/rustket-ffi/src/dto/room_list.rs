@@ -156,8 +156,8 @@ pub struct RoomRow {
     pub kind: RoomKind,
     /// The display name (real or user name as configured).
     pub name: String,
-    /// Same-origin; needs the account's credentials (`Account.fetch_asset`,
-    /// slice S4).
+    /// The room's avatar: a same-origin URL that needs the account's
+    /// credentials, so load it with `Account.fetch_asset`.
     pub avatar_url: String,
     pub indicator: Indicator,
     pub favorite: bool,

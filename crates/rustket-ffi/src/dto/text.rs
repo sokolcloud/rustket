@@ -54,7 +54,7 @@ pub enum TextLabel {
     Verbatim { text: String },
 }
 
-// Used by the room list and timeline conversions of later slices.
+// Not every builder is used by every conversion.
 #[allow(dead_code)]
 impl LocalizedText {
     pub(crate) fn new(key: impl Into<String>) -> Self {

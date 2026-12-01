@@ -10,10 +10,11 @@
 //! # Areas
 //!
 //! The commands (`Cmd`) and results of spawned work (`Done`) are split by area,
-//! one file each, so that later slices add behaviour in their own file:
+//! one file each, so that each area's behaviour lives in its own file:
 //! `login` (password login, two-factor rounds, cancelling, the login
 //! options), `restore` (how an account starts: restored from its stored token
-//! or signed out), `browser` (S3), `rooms` (open rooms; S4), `lifecycle`
+//! or signed out), `browser` (browser logins),
+//! `rooms` (open rooms), `lifecycle`
 //! (reconnect, shutdown, suspend and resume), `signout` (signing out,
 //! a session the server ended, purging the secrets of signed-out accounts,
 //! removing a server), `session` (the session runner and sync) and `view`
@@ -55,8 +56,12 @@ pub trait AccountObserver: Send + Sync {
     /// The latest room list. Coalesced like `on_state`; computed only while
     /// an observer is set.
     fn on_room_list(&self, list: RoomListSnapshot) -> Result<(), FfiError>;
-    /// A one-off event. Every notice raised while an observer is set is
-    /// delivered, in order; notices raised without an observer are dropped.
+    /// A one-off event, in the order raised and never coalesced. A notice
+    /// goes to the observer that is set when it is delivered on the callback
+    /// thread: one still queued when the observer is removed is lost, and
+    /// one queued before the observer is replaced reaches the new one.
+    /// `set_observer` sends the current state and room list again, never a
+    /// past notice.
     fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError>;
 }
 

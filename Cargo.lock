@@ -5389,6 +5389,7 @@ dependencies = [
  "futures",
  "jni",
  "rcgen",
+ "reqwest",
  "rocketchat",
  "rustket-core",
  "serde_json",

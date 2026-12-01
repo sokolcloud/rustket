@@ -21,8 +21,8 @@
 //! the secret store, the callback thread ([`notify::Notifier`]) and the
 //! account handles.
 //!
-//! The records of later areas are reached through the public `dto` and `room`
-//! modules (`rustket_ffi::dto::timeline::…`), so their slices need no new
+//! The records of the other areas are reached through the public `dto` and
+//! `room` modules (`rustket_ffi::dto::timeline::…`), so they need no
 //! re-export here.
 
 mod account;
@@ -38,6 +38,8 @@ pub mod room;
 mod runtime;
 mod secrets;
 mod server;
+#[cfg(test)]
+mod test_dirs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -547,14 +549,21 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The same directories for every call on one test's thread, removed
+    /// when it ends (nothing is created in them here).
     fn dirs() -> HostDirs {
-        let base = std::env::temp_dir().join("rustket-ffi-test");
-        let dir = |name: &str| base.join(name).to_string_lossy().into_owned();
-        HostDirs {
-            config_dir: dir("config"),
-            data_dir: dir("data"),
-            cache_dir: dir("cache"),
+        thread_local! {
+            static DIRS: HostDirs = {
+                let base = crate::test_dirs::base("lib");
+                let dir = |name: &str| base.join(name).to_string_lossy().into_owned();
+                HostDirs {
+                    config_dir: dir("config"),
+                    data_dir: dir("data"),
+                    cache_dir: dir("cache"),
+                }
+            };
         }
+        DIRS.with(Clone::clone)
     }
 
     #[derive(Default)]

@@ -275,7 +275,8 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
                 rid,
             });
         }
-        // Push notifications and UIKit are not part of M2 (M5 hooks here).
+        // Push notifications and UIKit are not handled by the facade yet
+        // (they would hook in here).
         Followup::Notification(_) | Followup::UiKit(_) => {}
     }
 }

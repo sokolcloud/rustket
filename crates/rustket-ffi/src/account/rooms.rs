@@ -1440,11 +1440,7 @@ mod tests {
     /// panic (`Cmd::Panic`).
     #[test]
     fn stale_handle_after_restart_is_unknown_room() {
-        let base = std::env::temp_dir().join(format!(
-            "rustket-ffi-rooms-{}-{}",
-            std::process::id(),
-            rocketchat::ids::random_id()
-        ));
+        let base = crate::test_dirs::base("rooms");
         let dir = |n: &str| base.join(n).to_string_lossy().into_owned();
         let rk = Rustket::with_memory_secrets(HostDirs {
             config_dir: dir("config"),

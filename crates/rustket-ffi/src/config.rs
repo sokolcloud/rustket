@@ -190,11 +190,7 @@ mod tests {
     use rustket_core::config::ServerEntry;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "rustket-ffi-config-{name}-{}-{}",
-            std::process::id(),
-            rocketchat::ids::random_id()
-        ));
+        let dir = crate::test_dirs::base(&format!("config-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -40,6 +40,9 @@ impl AccountInfo {
 pub struct ServerCandidateInfo {
     /// The normalised server URL.
     pub url: String,
+    /// The server version as `/api/info` reports it without signing in:
+    /// usually only `major.minor` (a Rocket.Chat 8.9.1 server says `8.9`), so
+    /// do not expect a patch number. `None` when the server gives none.
     pub version: Option<String>,
     pub site_name: String,
     pub login: LoginOptions,
@@ -81,8 +84,8 @@ impl From<&LoginMeta> for LoginOptions {
     }
 }
 
-/// A browser login button. `name` identifies the service (for
-/// `Account.begin_browser_login`, slice S3).
+/// A browser login button. `name` identifies the service: pass it to
+/// `Account.begin_browser_login`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LoginService {
     pub name: String,
@@ -155,7 +158,13 @@ pub struct TwoFactorPrompt {
     /// user name typed).
     pub email_or_username: Option<String>,
     /// The server sent a new code: with the challenge, or after
-    /// `Account.resend_email_code` succeeded.
+    /// `Account.resend_email_code` succeeded. `false` for an e-mail code:
+    /// no new mail was sent because the server still holds an unexpired code
+    /// from an earlier attempt; the code of that earlier mail is the one to
+    /// enter (or offer `Account.resend_email_code`). Set from the challenge
+    /// and by a successful resend only: an answer that refuses a submitted
+    /// code (`TwoFactorInvalid` or another error) never updates it, even when
+    /// the server mailed a new code with that answer.
     pub code_sent: bool,
     /// When an e-mailed code expires: a point in time, milliseconds since the
     /// Unix epoch (unlike the relative `retry_in_ms` of `Connection`).
@@ -384,8 +393,8 @@ pub struct Me {
     pub username: Option<String>,
     pub name: Option<String>,
     pub status: PresenceStatus,
-    /// Same-origin; needs the account's credentials (`Account.fetch_asset`,
-    /// slice S4).
+    /// The user's avatar: a same-origin URL that needs the account's
+    /// credentials, so load it with `Account.fetch_asset`.
     pub avatar_url: Option<String>,
 }
 

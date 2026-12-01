@@ -416,11 +416,7 @@ pub(super) mod tests {
     }
 
     fn dirs() -> HostDirs {
-        let base = std::env::temp_dir().join(format!(
-            "rustket-ffi-actor-{}-{}",
-            std::process::id(),
-            rocketchat::ids::random_id()
-        ));
+        let base = crate::test_dirs::base("actor");
         let dir = |n: &str| base.join(n).to_string_lossy().into_owned();
         HostDirs {
             config_dir: dir("config"),

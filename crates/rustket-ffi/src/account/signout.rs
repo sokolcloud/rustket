@@ -568,11 +568,7 @@ mod tests {
     use crate::account::restore::StartMode;
 
     fn dirs() -> HostDirs {
-        let base = std::env::temp_dir().join(format!(
-            "rustket-ffi-signout-{}-{}",
-            std::process::id(),
-            rocketchat::ids::random_id()
-        ));
+        let base = crate::test_dirs::base("signout");
         let dir = |n: &str| base.join(n).to_string_lossy().into_owned();
         HostDirs {
             config_dir: dir("config"),
