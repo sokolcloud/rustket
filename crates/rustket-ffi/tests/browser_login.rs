@@ -1803,3 +1803,145 @@ fn no_confirmation_after_sign_in_and_sign_out() {
         Err(FfiError::NoLoginInProgress)
     );
 }
+
+// --- an account link whose lookup fails for good -----------------------------
+
+/// The state the observer had when the browser login's `BrowserLoginEnded`
+/// came (after event `from`): it shows no pending login.
+fn ended_after_state(t: &Timeline, from: usize) {
+    let (_, before) = t.notice_and_state_before(from, |n| *n == AccountNotice::BrowserLoginEnded);
+    let before = before.expect("no state before BrowserLoginEnded");
+    assert!(
+        before.login.is_some_and(|l| l.browser.is_none()),
+        "the state before BrowserLoginEnded still shows the browser login"
+    );
+}
+
+/// A Token link whose account lookup the server refuses for good (401):
+/// the caller gets the error once the state shows no pending login,
+/// `BrowserLoginEnded` follows, and the same or another link for that
+/// login is `Ignored` (before: the login stayed pending, the same link was
+/// `Ignored` and another one `LoginCancelled`). Seen to catch: `user_done`
+/// keeping the browser login on a final error.
+#[test]
+fn token_link_lookup_refused_ends_the_browser_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    mock.route(
+        "GET",
+        "/api/v1/me",
+        Reply::fixture(401, "login_unauthorized.json"),
+    );
+    let (rk, account, _dirs) = account_on(&mock, "bl-lookup-401");
+    let t = Arc::new(Timeline::default());
+    account.set_observer(Some(t.clone()));
+    begin(&account, None).unwrap();
+    let from = t.len();
+    let refused = handle(&rk, &token_link(&mock, UID, TOKEN));
+    assert!(
+        matches!(refused, Err(FfiError::Unauthorized { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(shown_browser(&account), None);
+    ended_after_state(&t, from);
+    for link in [
+        token_link(&mock, UID, TOKEN),
+        token_link(&mock, "u-genuine", "genuine-token"),
+    ] {
+        assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored), "{link}");
+    }
+    assert_eq!(mock.requests_to("GET", "/api/v1/me").len(), 1);
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+/// A SAML link with a server token whose login names another user and
+/// whose lookup names another user again: refused, the browser login ends
+/// (state first, then `BrowserLoginEnded`), the login made for it is
+/// signed out on the server and the link is `Ignored` afterwards. Seen to
+/// catch: `user_done` keeping the browser login for another user.
+#[test]
+fn saml_link_lookup_of_another_user_ends_the_browser_login() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let mut success: Value = serde_json::from_str(&fixture("login_success.json")).unwrap();
+    success["data"]["me"]["_id"] = json!("someone-else");
+    mock.route_fn("POST", "/api/v1/login", move |r| {
+        if body_token(&r.json()).as_deref() == Some("server-made") {
+            return Reply::json(200, success.clone());
+        }
+        Reply::fixture(401, "login_unauthorized.json")
+    });
+    mock.route(
+        "GET",
+        "/api/v1/me",
+        Reply::json(
+            200,
+            json!({"_id": "someone-else", "username": "mallory", "success": true}),
+        ),
+    );
+    let (rk, account, _dirs) = account_on(&mock, "bl-lookup-other");
+    let t = Arc::new(Timeline::default());
+    account.set_observer(Some(t.clone()));
+    let req = begin(&account, Some("saml")).unwrap();
+    let from = t.len();
+    let refused = handle(&rk, &saml_link(&mock, "server-made"));
+    assert!(
+        matches!(refused, Err(FfiError::Unauthorized { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(shown_browser(&account), None);
+    ended_after_state(&t, from);
+    // The login obtained with the link's token: signed out once.
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+    for link in [
+        saml_link(&mock, "server-made"),
+        saml_link(&mock, &saml_token(&req)),
+    ] {
+        assert_eq!(handle(&rk, &link), Ok(LinkOutcome::Ignored), "{link}");
+    }
+    assert_eq!(logouts(&mock), 1);
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+}
+
+/// A transient failure of the lookup (503) keeps today's behaviour: the
+/// browser login stays pending, no `BrowserLoginEnded`, and the same link
+/// works once the server answers. Seen to catch: a transient error taken
+/// for a final one (the login ended, the link was `Ignored`).
+#[test]
+fn token_link_lookup_failing_for_now_keeps_the_link() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let failing = Arc::new(AtomicUsize::new(1));
+    let f = failing.clone();
+    mock.route_fn("GET", "/api/v1/me", move |_| {
+        if f.load(Ordering::SeqCst) > 0 {
+            f.fetch_sub(1, Ordering::SeqCst);
+            return Reply::json(503, json!({"success": false, "error": "busy"}));
+        }
+        Reply::fixture(200, "me.json")
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-lookup-503");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, None).unwrap();
+    let failed = handle(&rk, &token_link(&mock, UID, TOKEN));
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(shown_browser(&account), Some(BrowserCompletion::DeepLink));
+    let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    assert_eq!(ended_notices(&rec), 0);
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+}

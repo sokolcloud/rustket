@@ -611,7 +611,9 @@ fn token_of(link: &str) -> (String, String) {
 /// account signed out and the link's token valid; any Token link reaches the
 /// confirmation while a modern login is pending (it carries no nonce), a
 /// second one cancels the login, and a link naming another user shows that
-/// user. Every login token made here is revoked at the end.
+/// user; a link whose lookup the server refuses ends the browser login, and
+/// the login's own link is then `Ignored`. Every login token made here is
+/// revoked at the end.
 ///
 /// A modern run makes 10 requests to `/oauth` and `/_oauth` and 5
 /// `loginCode.redeem`, each limited to 10 a minute per address while
@@ -915,18 +917,11 @@ fn live_keycloak_browser_login() {
             matches!(outcome, Err(FfiError::Unauthorized { .. })),
             "the mixed link was not refused"
         );
+        // The refused lookup ended the browser login.
         let state = account.state();
         assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
-        eprintln!(
-            "keycloak: after the mixed link the browser login is {}",
-            if state.login.as_ref().is_some_and(|l| l.browser.is_some()) {
-                "still pending"
-            } else {
-                "over"
-            }
-        );
-        // The login's own link after the refused one: the failed lookup kept
-        // the login's one account link, so this is a second one.
+        assert!(state.login.as_ref().is_some_and(|l| l.browser.is_none()));
+        // The login's own link after the refused one: nothing waits for it.
         let own = oauth_link(&server, "the pending login's own run", &request.url, true);
         let _own_late = revoke(&own);
         let outcome = handle(&own);
@@ -934,12 +929,7 @@ fn live_keycloak_browser_login() {
             "keycloak: the login's own link after the mixed one gave {:?}",
             outcome.as_ref().map(outcome_kind)
         );
-        assert_eq!(
-            outcome,
-            Ok(LinkOutcome::LoginCancelled {
-                server_id: sid.clone()
-            })
-        );
+        assert_eq!(outcome, Ok(LinkOutcome::Ignored));
         let state = account.state();
         assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
         assert!(state.login.is_some_and(|l| l.browser.is_none()));

@@ -446,7 +446,7 @@ the notice.
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
 - While pending, `LoginScreen.browser` shows it. It ends when the login
-  finishes or fails (not when an account link's account cannot be looked
+  finishes or fails (also when an account link's account cannot be looked
   up for good, below), on `cancel_login`, on a sign-in by any other path
   and when it expires, each time with `BrowserLoginEnded`. A new
   `begin_browser_login` replaces it without that notice. Errors:
@@ -473,16 +473,27 @@ the notice.
 | `Ignored` | Not a link, or a login link nothing waits for | |
 
 - `handle_url` fails with `NotInitialized` before `start`, with the error of
-  a link's login request, or with `Cancelled` when the browser login ended
-  while the link's account was looked up. An account link (Token, or SAML
-  with a server token) that failed for a transient reason may be handled
-  again while its browser login is pending (a SAML link only within the 60
-  seconds the server keeps its token); a legacy return is used by its first
-  try. An account link that failed for another reason keeps the browser
-  login pending but unable to finish (the same link is `Ignored`, another
-  link of its kind, Token for a Token login or SAML for a SAML login,
-  cancels it): cancel it and start again. The call runs to completion; an
-  outcome nobody waits for arrives as `LoginProgress` or `LoginFailed`.
+  a link's login request or of its account's lookup, or with `Cancelled`
+  when the browser login ended while the link's account was looked up. An
+  account link (Token, or SAML with a server token) that failed for a
+  transient reason (a network error, a timeout, `RateLimited`, a 5xx
+  answer; for its account's lookup also an answer cut off while it was
+  read) may be handled again while its browser login is pending (a SAML
+  link only within the 60 seconds the server keeps its token); a legacy
+  return is used by its first try. An account link whose account lookup
+  fails for another reason (`Unauthorized`, another 4xx answer, a
+  certificate or TLS error, an answer that is not the expected JSON), or
+  names another user than the link (`Unauthorized`), ends its browser
+  login: `state()` no longer shows it when the error arrives,
+  `BrowserLoginEnded` follows, a login obtained for the lookup (a SAML
+  link's) is signed out again, and a later link for that login is
+  `Ignored`. A SAML link whose own login request is refused for a reason
+  that is not transient keeps the browser login pending but unable to
+  finish by a link (the same link is `Ignored`, another SAML link with a
+  server token cancels it; the poll, and with it the login's own legacy
+  SAML return, goes on): cancel it and start again. The call runs to
+  completion; an outcome nobody waits for arrives as `LoginProgress` or
+  `LoginFailed`.
 - The confirmation exists because any web page can open a `rocketchat://`
   link carrying a token of someone else's account: the facade never signs
   in from such a link without the user's answer. Show the account
@@ -1323,11 +1334,6 @@ seen while the app is in the background, up to the suspension.
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- An account link whose lookup fails for good (`Unauthorized`, ...) keeps
-  the browser login pending until it expires or is cancelled, and the
-  login's own return is then cancelled as a second link (seen live with a
-  link naming another user's token). Intended: ending the browser login
-  there (`BrowserLoginEnded`).
 - Not in the records yet: the URLs of attachments (`AttachmentStub` has
   only `kind` and `title`, so images and files of messages cannot be shown
   or opened yet), the display format of a message timestamp (only
