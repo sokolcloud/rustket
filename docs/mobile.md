@@ -77,10 +77,11 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
 `Tls`, `NotRocketChat`, `RateLimited { retry_after_ms }`,
 `Unauthorized { rejection }` with `AuthRejection` `InvalidCredentials`,
-`LoginBlocked` or `Other`, `TwoFactorInvalid`, `Server`, `NoLoginInProgress`,
-`NotSignedIn`, `NotConnected`, `UnknownServer`, `UnknownRoom`,
-`ServerExists { server_id }`, `EncryptionRequired`, `MessageTooLong { max }`,
-`Cancelled`, `AccountStopped`) and `HostSecretStoreError` (`Unavailable`,
+`LoginBlocked`, `TwoFactorAttemptsExceeded` or `Other`, `TwoFactorInvalid`,
+`Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
+`UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
+`EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
+`AccountStopped`) and `HostSecretStoreError` (`Unavailable`,
 `Failure`). Inside records the same error travels as `ErrorInfo { kind,
 reason }`, `ErrorKind` being the variants without their text. Text fields are
 always named `reason`. `rocketchat::Error` maps to `FfiError` in
@@ -206,11 +207,13 @@ reaches an observer set before its turn, and `set_observer` re-sends the
 state and the room list, never a notice. Keep one observer set for as long
 as a login can report, read `state()` after setting an observer, and do not
 rely on a notice alone where the state can tell: `LoginScreen.browser` shows
-a pending browser login, `LoginScreen.two_factor` a prompt, `phase` a
-sign-out. A confirmation, a login's error, `TokenNotSaved`,
+a pending browser login, `LoginScreen.confirmation` the confirmation it waits
+for, `LoginScreen.two_factor` a prompt, `phase` a sign-out. Show the
+confirmation dialog from `LoginScreen.confirmation` (the same record, same
+`id`, as the `ConfirmAccount` answer or notice, published before either), so
+a lost answer or notice loses nothing. A login's error, `TokenNotSaved`,
 `SecretsNotDeleted` and `AvatarChanged` exist only as a call's answer or as
-the notice: when a confirmation was lost, the pending browser login still
-shows, and `cancel_login` ends it so that the user can start again.
+the notice.
 
 #### Password login and two-factor
 
@@ -228,13 +231,24 @@ shows, and `cancel_login` ends it so that the user can start again.
   `available`, `email_or_username`, `code_sent`, `expires_at_ms`). Answer it
   with `submit_two_factor_code(code)` (for the `Password` method, the account
   password). A wrong code is `TwoFactorInvalid` and the prompt stays, as with
-  every error except `NoLoginInProgress`, `Cancelled` and `AccountStopped`. A
-  new challenge replaces the prompt. A code is refused (`InvalidArgument`)
-  while a request is in flight (`LoginScreen.busy`). For `Email`,
-  `resend_email_code()` asks for a new code (allowed while a code is
-  checked). For the prompt of a SAML link (`LinkOutcome.Login` with
-  `TwoFactorRequired`), the answer to the code is `ConfirmAccount`, not
-  `SignedIn`: handle it as the same outcome of `handle_url`.
+  every error except `NoLoginInProgress`, `Cancelled` and `AccountStopped`;
+  when the server mailed a new code with that answer, the prompt shows it
+  (`code_sent`, and the new `expires_at_ms` or none), and a refusal that
+  names its code's expiry updates `expires_at_ms`, before the answer comes.
+  Too many wrong e-mailed codes is `Unauthorized` with
+  `TwoFactorAttemptsExceeded`: the prompt stays, the code mailed before can
+  no longer be counted on; offer `resend_email_code()` (otherwise the next
+  code submitted makes the server mail a new one, and is refused unless it
+  was the earlier code; with the server's default limit of five, that
+  refusal is `TwoFactorInvalid` and the prompt shows the mail, but a server
+  that allows a single wrong code answers `TwoFactorAttemptsExceeded`
+  again, and the mail it sent does not show in the prompt). A new challenge
+  replaces the prompt. A code is refused (`InvalidArgument`) while a request
+  is in flight (`LoginScreen.busy`). For `Email`, `resend_email_code()` asks
+  for a new code (allowed while a code is checked). For the prompt of a
+  SAML link (`LinkOutcome.Login` with `TwoFactorRequired`), the answer to
+  the code is `ConfirmAccount`, not `SignedIn`: handle it as the same
+  outcome of `handle_url`.
 - One login at a time per account: a newer `login_password`,
   `begin_browser_login`, a link that sends a login request (a legacy OAuth
   or SAML return, a SAML link), `cancel_login`, an accepted
@@ -310,11 +324,16 @@ shows, and `cancel_login` ends it so that the user can start again.
   link carrying a token of someone else's account: the facade never signs
   in from such a link without the user's answer. Show the account
   (`username`, `name`, `avatar_url`, which may not load before the sign-in)
-  for a moment before the accept button works. A confirmation lasts as long
-  as its browser login and is answered once: `accept` signs in (`SignedIn`);
-  a refusal ends the browser login with `Cancelled` and
-  `BrowserLoginEnded`, and a login obtained for it is revoked;
-  `NoLoginInProgress` for an unknown, answered or expired one.
+  for a moment before the accept button works. While it waits,
+  `LoginScreen.confirmation` shows it; it goes from there when it is
+  answered, replaced by a newer one or its browser login ends. A
+  confirmation lasts as long as its browser login and is answered once:
+  `accept` signs in (`SignedIn`); a refusal ends the browser login with
+  `Cancelled` and `BrowserLoginEnded`, and a login obtained for it is
+  revoked; `NoLoginInProgress` for an unknown, answered or expired one. A
+  password login's two-factor prompt and a link's confirmation (Token or
+  SAML) can show at once (a password login keeps the pending browser login until it
+  succeeds); a sign-in through either ends the other.
 
 #### The room list
 
@@ -807,9 +826,9 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | File | Covers |
 |---|---|
 | `account_flow.rs` | The probe, adding a server, password login, the session, the room list and its settings, observers (slow, failing, replaced), token storage, ended sessions, sync retries, superseded logins |
-| `login_two_factor.rs` | The two-factor round, resending a code, cancelling, reloading the login options, no code in snapshots or logs |
+| `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read |
-| `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations, polls (also across a suspension), no link or token in snapshots or logs |
+| `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading, room ends, two handles on a room, assets |
 | `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |

@@ -433,7 +433,9 @@ impl Rustket {
     ///   user's (any web page can open such a link). Ask "sign in as …?"
     ///   and pass the answer to `Account.confirm_account`. A two-factor
     ///   prompt may come first (`Login` with `TwoFactorRequired`); the
-    ///   answer to its code is then this confirmation.
+    ///   answer to its code is then this confirmation. The account's
+    ///   `LoginScreen.confirmation` shows it too, until it is answered or
+    ///   its browser login ends.
     /// - `LoginCancelled`: a second account link for one browser login
     ///   (someone else may be sending links); the browser login ended and
     ///   the account's observer gets `BrowserLoginEnded`. A second link

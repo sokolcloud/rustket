@@ -45,6 +45,46 @@ impl AccountObserver for Timeline {
     }
 }
 
+impl Timeline {
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    /// Waits for a state after event `from` that satisfies `f`.
+    fn wait_state(&self, from: usize, what: &str, f: impl Fn(&AccountSnapshot) -> bool) {
+        wait_until(what, || {
+            self.0.lock().unwrap()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::State(s) if f(s)))
+        });
+    }
+
+    /// Waits for the first notice after event `from` that satisfies `f`;
+    /// returns it and the last state delivered between them.
+    fn notice_and_state_before(
+        &self,
+        from: usize,
+        f: impl Fn(&AccountNotice) -> bool,
+    ) -> (AccountNotice, Option<AccountSnapshot>) {
+        let at = || {
+            self.0.lock().unwrap()[from..]
+                .iter()
+                .position(|e| matches!(e, Event::Notice(n) if f(n)))
+        };
+        wait_until("the notice", || at().is_some());
+        let at = from + at().unwrap();
+        let events = self.0.lock().unwrap();
+        let Event::Notice(notice) = &events[at] else {
+            unreachable!()
+        };
+        let state = events[from..at].iter().rev().find_map(|e| match e {
+            Event::State(s) => Some((**s).clone()),
+            Event::Notice(_) => None,
+        });
+        (notice.clone(), state)
+    }
+}
+
 /// Polls `fut` from a foreign thread; fails instead of hanging.
 fn on_foreign<F>(fut: F) -> F::Output
 where
@@ -195,6 +235,11 @@ fn shown_browser(account: &Account) -> Option<BrowserCompletion> {
     account.state().login.and_then(|l| l.browser)
 }
 
+/// The confirmation the login screen shows.
+fn shown_confirmation(account: &Account) -> Option<AccountConfirmation> {
+    account.state().login.and_then(|l| l.confirmation)
+}
+
 fn logouts(mock: &MockRc) -> usize {
     mock.requests_to("POST", "/api/v1/logout").len()
 }
@@ -219,6 +264,8 @@ fn modern_oauth_token_link_needs_confirmation() {
     );
 
     let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    // The state shows the same record when the answer comes.
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
     assert_eq!(c.server_id, account.server_id());
     assert_eq!(c.username.as_deref(), Some("alice"));
     assert_eq!(c.name.as_deref(), Some("Alice"));
@@ -272,11 +319,14 @@ fn confirmation_declined_keeps_the_account_signed_out() {
     assert_eq!(req.completion, BrowserCompletion::DeepLink);
     let link = token_link(&mock, UID, TOKEN);
     let c = confirmation(handle(&rk, &link));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
 
     assert_eq!(confirm(&account, c.id, false), Err(FfiError::Cancelled));
     let state = account.state();
     assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
-    assert_eq!(state.login.unwrap().browser, None);
+    let screen = state.login.unwrap();
+    assert_eq!(screen.browser, None);
+    assert_eq!(screen.confirmation, None);
     rec.wait("BrowserLoginEnded", |s| {
         s.notices
             .contains(&AccountNotice::BrowserLoginEnded)
@@ -392,6 +442,7 @@ fn second_token_link_cancels_login() {
         handle(&rk, &token_link(&mock, UID, TOKEN)),
         Ok(LinkOutcome::Ignored)
     );
+    assert_eq!(shown_confirmation(&account), Some(first.clone()));
     assert_eq!(
         handle(&rk, &token_link(&mock, "someone", "other-token")),
         Ok(LinkOutcome::LoginCancelled {
@@ -399,6 +450,7 @@ fn second_token_link_cancels_login() {
         })
     );
     assert_eq!(shown_browser(&account), None);
+    assert_eq!(shown_confirmation(&account), None);
     rec.wait("BrowserLoginEnded", |s| {
         s.notices
             .contains(&AccountNotice::BrowserLoginEnded)
@@ -548,6 +600,7 @@ fn saml_token_link_needs_confirmation() {
         account.state().phase,
         AccountPhase::SignedOut { reason: None }
     );
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
     // The same link again is a repeat.
     assert_eq!(
         handle(&rk, &saml_link(&mock, "server-made")),
@@ -591,7 +644,10 @@ fn saml_token_link_with_two_factor_needs_confirmation() {
     };
     let state = account.state();
     assert_eq!(state.phase, AccountPhase::SignedOut { reason: None });
-    assert_eq!(state.login.unwrap().two_factor, None);
+    let screen = state.login.unwrap();
+    assert_eq!(screen.two_factor, None);
+    // Shown when the code's answer comes.
+    assert_eq!(screen.confirmation, Some(c.clone()));
     let with_code = mock
         .requests_to("POST", "/api/v1/login")
         .into_iter()
@@ -826,6 +882,7 @@ fn cancel_login_ends_the_browser_login_and_its_confirmation() {
     begin(&account, Some("saml")).unwrap();
     let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
     assert_eq!(logouts(&mock), 0);
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
     account.cancel_login();
     rec.wait("BrowserLoginEnded", |s| {
         s.notices
@@ -833,6 +890,7 @@ fn cancel_login_ends_the_browser_login_and_its_confirmation() {
             .then_some(())
     });
     assert_eq!(shown_browser(&account), None);
+    assert_eq!(shown_confirmation(&account), None);
     // The login obtained for the confirmation is signed out again.
     let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
     assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
@@ -857,8 +915,10 @@ fn remove_server_drops_its_pending_logins() {
     let rec = Recorder::new();
     account.set_observer(Some(rec.clone()));
     let req = begin(&account, Some("saml")).unwrap();
-    confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(shown_confirmation(&account), Some(c));
     remove_server(&rk, account.server_id()).unwrap();
+    assert_eq!(shown_confirmation(&account), None);
     // The confirmation's login is revoked, the browser login ended.
     let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
     assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
@@ -972,6 +1032,16 @@ fn no_link_or_token_in_snapshots_errors_or_logs() {
         outputs.push(format!("{outcome:?}"));
         if let Ok(LinkOutcome::ConfirmAccount { confirmation }) = &outcome {
             outputs.push(format!("{confirmation:?}"));
+            // The state that shows the confirmation.
+            let state = account.state();
+            assert!(
+                state
+                    .login
+                    .as_ref()
+                    .is_some_and(|l| l.confirmation.is_some()),
+                "{state:?}"
+            );
+            outputs.push(format!("{state:?}"));
             let accepted = confirm(&account, confirmation.id, true);
             outputs.push(format!("{accepted:?}"));
         }
@@ -1196,6 +1266,7 @@ fn sign_in_by_password_ends_the_pending_browser_login() {
     account.set_observer(Some(timeline.clone()));
     begin(&account, Some("saml")).unwrap();
     let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
     assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
     let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
     assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
@@ -1396,4 +1467,217 @@ fn saml_return_while_suspended_signs_in_and_connects_on_resume() {
     assert_eq!(mock.ddp_connections(), 1);
     assert_eq!(mock.requests_to("POST", "/api/v1/login").len(), 1);
     assert_eq!(ended_notices(&rec), 1);
+}
+
+/// The answer of a link that made a confirmation went nowhere (the caller
+/// stopped waiting and no observer was set for the notice): the state still
+/// shows the confirmation, and answering it from there signs in.
+#[test]
+fn confirmation_whose_answer_was_lost_shows_in_the_state() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-lost-answer");
+    begin(&account, None).unwrap();
+    let (r, link) = (rk.clone(), token_link(&mock, UID, TOKEN));
+    poll_once_and_drop(async move { r.handle_url(link).await });
+    wait_until("the confirmation", || {
+        shown_confirmation(&account).is_some()
+    });
+    let c = shown_confirmation(&account).unwrap();
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    assert_eq!(c.server_id, account.server_id());
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    assert_eq!(account.state().login, None);
+    rec.wait_state("online", online);
+}
+
+/// A failed password login leaves the pending browser login and its
+/// confirmation; a new browser login replaces both.
+#[test]
+fn new_browser_login_ends_a_pending_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-replaced");
+    begin(&account, None).unwrap();
+    let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    mock.push_login(Reply::fixture(401, "login_unauthorized.json"));
+    assert!(matches!(
+        login(&account, "alice", "wrong"),
+        Err(FfiError::Unauthorized { .. })
+    ));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
+    begin(&account, None).unwrap();
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.browser, Some(BrowserCompletion::DeepLink));
+    assert_eq!(screen.confirmation, None);
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    assert!(!account.info().signed_in);
+    account.cancel_login();
+}
+
+/// A SAML link's two-factor code is answered with a login while its caller
+/// has stopped waiting: the state that shows the confirmation reaches the
+/// observer before the `LoginProgress { ConfirmAccount }` notice (states and
+/// notices share one ordered queue; the answer is held until the observer
+/// has the busy state, so no earlier delivery carries the confirmation).
+#[test]
+fn confirmation_state_precedes_its_notice() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let gate = Gate::new();
+    let g = gate.clone();
+    mock.route_fn("POST", "/api/v1/login", move |r| {
+        let body = r.json();
+        if body_token(&body).as_deref() != Some("server-made") {
+            return Reply::fixture(401, "login_unauthorized.json");
+        }
+        if body.get("totp").is_none() {
+            return email_challenge();
+        }
+        Reply::fixture(200, "login_success.json").held(&g)
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-order");
+    begin(&account, Some("saml")).unwrap();
+    let Ok(LinkOutcome::Login {
+        outcome: LoginOutcome::TwoFactorRequired { .. },
+        ..
+    }) = handle(&rk, &saml_link(&mock, "server-made"))
+    else {
+        panic!("no two-factor prompt");
+    };
+    let tl = Arc::new(Timeline::default());
+    account.set_observer(Some(tl.clone()));
+    tl.wait_state(0, "the prompt", |s| {
+        s.login
+            .as_ref()
+            .is_some_and(|l| l.two_factor.is_some() && !l.busy)
+    });
+    let from = tl.len();
+    let a = account.clone();
+    poll_once_and_drop(async move { a.submit_two_factor_code("435-478".into()).await });
+    tl.wait_state(from, "busy", |s| s.login.as_ref().is_some_and(|l| l.busy));
+    gate.open();
+    let (notice, before) =
+        tl.notice_and_state_before(from, |n| matches!(n, AccountNotice::LoginProgress { .. }));
+    let AccountNotice::LoginProgress {
+        outcome: LoginOutcome::ConfirmAccount { confirmation: c },
+    } = notice
+    else {
+        panic!("{notice:?}");
+    };
+    assert_eq!(
+        before.and_then(|s| s.login).and_then(|l| l.confirmation),
+        Some(c.clone()),
+        "the confirmation did not precede its notice"
+    );
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+}
+
+/// A confirmation stays through a suspension (its browser login does);
+/// accepting it then signs in, and a later sign-out shows none.
+#[test]
+fn confirmation_survives_suspend_and_resume() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-suspend");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, None).unwrap();
+    let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    assert_eq!(suspend(&rk), Ok(()));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
+    rk.resume();
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    rec.wait_state("online", online);
+    let a = account.clone();
+    on_foreign(async move { a.logout(false).await }).unwrap();
+    wait_until("signed out", || {
+        matches!(account.state().phase, AccountPhase::SignedOut { .. })
+    });
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.confirmation, None);
+    assert_eq!(screen.browser, None);
+}
+
+/// While a server-made SAML link's confirmation waits, the user's own
+/// legacy SAML return comes: the confirmation goes (its login is revoked)
+/// and the own login runs; when that fails, the screen shows no
+/// confirmation and the old id is not answered.
+#[test]
+fn own_saml_return_replaces_a_waiting_confirmation() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    logins_accept(&mock, Some("server-made"), false);
+    let (rk, account, _dirs) = account_on(&mock, "bl-own-return");
+    let own = saml_token(&begin(&account, Some("saml")).unwrap());
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
+    let out = handle(&rk, &saml_link(&mock, &own));
+    assert!(
+        matches!(
+            out,
+            Ok(LinkOutcome::Login { .. }) | Err(FfiError::Unauthorized { .. })
+        ),
+        "{out:?}"
+    );
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.browser, None);
+    assert_eq!(screen.confirmation, None);
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
+    let logout = mock.wait_request(|r| r.is("POST", "/api/v1/logout"));
+    assert_eq!(logout.header("x-auth-token"), Some(TOKEN));
+}
+
+/// A password sign-in ends a waiting confirmation; after a later sign-out
+/// the login screen shows none and the old id is not answered.
+#[test]
+fn no_confirmation_after_sign_in_and_sign_out() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    mock.route_fn("POST", "/api/v1/login", |r| {
+        let body = r.json();
+        if body.get("password").is_some() || body_token(&body).as_deref() == Some("server-made") {
+            return Reply::fixture(200, "login_success.json");
+        }
+        Reply::fixture(401, "login_unauthorized.json")
+    });
+    let (rk, account, _dirs) = account_on(&mock, "bl-confirmation-sign-out");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    begin(&account, Some("saml")).unwrap();
+    let c = confirmation(handle(&rk, &saml_link(&mock, "server-made")));
+    assert_eq!(shown_confirmation(&account), Some(c.clone()));
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    rec.wait_state("online", online);
+    let a = account.clone();
+    on_foreign(async move { a.logout(false).await }).unwrap();
+    wait_until("signed out", || {
+        matches!(account.state().phase, AccountPhase::SignedOut { .. })
+    });
+    assert_eq!(account.state().login.unwrap().confirmation, None);
+    assert_eq!(
+        confirm(&account, c.id, true),
+        Err(FfiError::NoLoginInProgress)
+    );
 }

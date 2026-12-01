@@ -157,18 +157,23 @@ pub struct TwoFactorPrompt {
     /// Where an e-mailed code goes, as the server reports it (otherwise the
     /// user name typed).
     pub email_or_username: Option<String>,
-    /// The server sent a new code: with the challenge, or after
-    /// `Account.resend_email_code` succeeded. `false` for an e-mail code:
-    /// no new mail was sent because the server still holds an unexpired code
-    /// from an earlier attempt; the code of that earlier mail is the one to
-    /// enter (or offer `Account.resend_email_code`). Set from the challenge
-    /// and by a successful resend only: an answer that refuses a submitted
-    /// code (`TwoFactorInvalid` or another error) never updates it, even when
-    /// the server mailed a new code with that answer.
+    /// The server sent a new code: with the challenge, with the
+    /// `TwoFactorInvalid` answer to a submitted code (Rocket.Chat mails one
+    /// with a check when it holds no code for the user, its code expired
+    /// more than five minutes ago, or the code took too many wrong answers),
+    /// or after `Account.resend_email_code` succeeded.
+    /// `false` for an e-mail code: no new mail was sent because the server
+    /// still holds an unexpired code from an earlier attempt; the code of
+    /// that earlier mail is the one to enter (or offer
+    /// `Account.resend_email_code`). Other refusals of a code (another
+    /// error, a `TwoFactorInvalid` that mailed nothing) leave it as it was.
     pub code_sent: bool,
     /// When an e-mailed code expires: a point in time, milliseconds since the
     /// Unix epoch (unlike the relative `retry_in_ms` of `Connection`).
-    /// `None` when unknown, as after a resend.
+    /// `None` when unknown, as after a resend or a refusal that mailed a new
+    /// code without its expiry. Updated when a `TwoFactorInvalid` answer
+    /// carries an expiry (not when a resend succeeded while that code was
+    /// checked: the expiry may then be the replaced code's).
     pub expires_at_ms: Option<i64>,
 }
 
@@ -196,7 +201,8 @@ impl From<rocketchat::TwoFactorMethod> for TwoFactorMethod {
 
 /// An account a browser login returned with, waiting for the user's
 /// confirmation: the link may come from someone else. It lasts as long as
-/// its browser login (at most 15 minutes) and is answered once.
+/// its browser login (at most 15 minutes) and is answered once; while it
+/// waits, `LoginScreen.confirmation` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountConfirmation {
     /// Pass it to `Account.confirm_account`.
@@ -438,6 +444,17 @@ pub struct LoginScreen {
     /// finishes, is cancelled or expires (15 minutes; a polled SAML or CAS
     /// login ends after 5 minutes of polling).
     pub browser: Option<BrowserCompletion>,
+    /// The confirmation the pending browser login waits for: the same
+    /// record (same `id`) as the `ConfirmAccount` answer or notice that
+    /// brought it, shown before that answer arrives. Show "sign in as …?"
+    /// from it and pass the answer to `Account.confirm_account`; it also
+    /// survives a lost answer or notice. It goes when it is answered,
+    /// replaced by a newer one, or its browser login ends (expiry, a second
+    /// link, `cancel_login`, a new browser login, a sign-in by another
+    /// path, the server's removal), or the account stops (after a panic no
+    /// login screen shows; when the `Rustket` is released the last state may
+    /// still show it, and `confirm_account` fails with `AccountStopped`).
+    pub confirmation: Option<AccountConfirmation>,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.

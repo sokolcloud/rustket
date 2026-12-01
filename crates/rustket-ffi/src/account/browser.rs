@@ -124,6 +124,9 @@ pub(super) struct LinkLogin {
 /// An account waiting for the user's confirmation. No `Debug`.
 struct Confirmation {
     id: u64,
+    /// What the host got for it, and what `LoginScreen.confirmation` shows
+    /// while it waits (no credentials in it).
+    shown: AccountConfirmation,
     user: User,
     credentials: Credentials,
     /// Holds `credentials`; becomes the account's client when accepted.
@@ -213,6 +216,12 @@ impl BrowserLogin {
     pub(super) fn mute(&mut self) {
         self.silent = true;
     }
+}
+
+/// The confirmation the pending browser login waits for, as the login
+/// screen shows it.
+pub(super) fn confirmation_shown(b: &BrowserLogin) -> Option<AccountConfirmation> {
+    b.confirmation.as_ref().map(|c| c.shown.clone())
 }
 
 /// Runs where the browser login ends (also when the actor ends or unwinds:
@@ -901,8 +910,8 @@ fn user_done(actor: &mut Actor, pending: u64, fetch: UserFetch, result: rocketch
     login::settle(&actor.shared, waiter, outcome);
 }
 
-/// Records the confirmation of `user` on the pending login and returns it
-/// for the host.
+/// Records the confirmation of `user` on the pending login (the login
+/// screen shows it from the next publish on) and returns it for the host.
 fn confirmation(
     actor: &mut Actor,
     user: User,
@@ -929,6 +938,7 @@ fn confirmation(
         // (and its login revoked).
         if let Some(old) = b.confirmation.replace(Confirmation {
             id,
+            shown: dto.clone(),
             user,
             credentials,
             client,
@@ -1045,7 +1055,8 @@ impl Account {
     }
 
     /// Answers a confirmation (`LoginOutcome.ConfirmAccount`,
-    /// `LinkOutcome.ConfirmAccount`): `accept` signs in as that account
+    /// `LinkOutcome.ConfirmAccount`, or the same record in
+    /// `LoginScreen.confirmation`): `accept` signs in as that account
     /// (`SignedIn`; `state()` shows it when this returns). Show the account
     /// for a moment before the accept button works: a link can come from
     /// anyone.
@@ -1249,6 +1260,10 @@ mod tests {
 
         fn browser_shown(&self) -> Option<BrowserCompletion> {
             self.account.state().login.and_then(|l| l.browser)
+        }
+
+        fn confirmation_shown(&self) -> Option<AccountConfirmation> {
+            self.account.state().login.and_then(|l| l.confirmation)
         }
 
         /// `handle_url`'s decision for a Token link of `uid` and `token`
@@ -1520,6 +1535,7 @@ mod tests {
             confirmation.avatar_url,
             Some(format!("{}/avatar/ann?size={AVATAR_PX}", s.url))
         );
+        assert_eq!(s.confirmation_shown(), Some(confirmation.clone()));
 
         s.inject(BrowserDone::Expired { pending });
         assert_eq!(
@@ -1527,6 +1543,7 @@ mod tests {
             [AccountNotice::BrowserLoginEnded]
         );
         assert_eq!(s.browser_shown(), None);
+        assert_eq!(s.confirmation_shown(), None);
         assert_eq!(
             s.confirm(confirmation.id, true),
             Err(FfiError::NoLoginInProgress)
@@ -1641,16 +1658,139 @@ mod tests {
             duplicate.decision,
             rustket_core::deeplink::Decision::DuplicateToken { .. }
         ));
+        // Until it is answered or the duplicate reaches the actor.
+        assert_eq!(s.confirmation_shown(), Some(confirmation.clone()));
         assert_eq!(
             s.confirm(confirmation.id, true),
             Err(FfiError::NoLoginInProgress)
         );
         assert!(!s.account.shared.is_signed_in());
         assert_eq!(s.browser_shown(), None);
+        assert_eq!(s.confirmation_shown(), None);
         assert_eq!(
             s.notices_until(&AccountNotice::BrowserLoginEnded),
             [AccountNotice::BrowserLoginEnded]
         );
+    }
+
+    /// A newer confirmation of the same pending login replaces the older one
+    /// in the state; the older id is not answered any more, and a refusal
+    /// of the newer one clears it.
+    #[test]
+    fn newer_confirmation_replaces_the_shown_one() {
+        let s = setup();
+        s.begin(None);
+        let pending = s.pending();
+        s.decide_token("u1", "tok1");
+        let creds = Credentials::new("u1", "tok1");
+        let Ok(LoginOutcome::ConfirmAccount {
+            confirmation: older,
+        }) = s.token_user(
+            pending,
+            &creds,
+            user(json!({"_id": "u1", "username": "ann"})),
+        )
+        else {
+            panic!("no confirmation");
+        };
+        assert_eq!(s.confirmation_shown(), Some(older.clone()));
+        let Ok(LoginOutcome::ConfirmAccount {
+            confirmation: newer,
+        }) = s.token_user(
+            pending,
+            &creds,
+            user(json!({"_id": "u1", "username": "ann2"})),
+        )
+        else {
+            panic!("no confirmation");
+        };
+        assert_ne!(newer.id, older.id);
+        assert_eq!(s.confirmation_shown(), Some(newer.clone()));
+        assert_eq!(s.confirm(older.id, true), Err(FfiError::NoLoginInProgress));
+        assert_eq!(s.confirmation_shown(), Some(newer.clone()));
+        assert_eq!(s.confirm(newer.id, false), Err(FfiError::Cancelled));
+        assert_eq!(s.confirmation_shown(), None);
+        assert_eq!(s.browser_shown(), None);
+    }
+
+    /// The poll of the pending login signs the user in while a confirmation
+    /// waits: the confirmation goes with the browser login.
+    #[test]
+    fn poll_sign_in_ends_a_shown_confirmation() {
+        let s = setup();
+        s.begin(Some("saml"));
+        let pending = s.pending();
+        // A SAML link with a server token took the pending login and its
+        // login signed in as `creds` (a poll request was on its way then);
+        // the confirmation comes from the lookup of that account.
+        let link = rocketchat::auth::parse_deep_link(&s.saml_link("srv")).unwrap();
+        let servers = vec![(s.sid(), ServerUrl::parse(&s.url).unwrap())];
+        assert_eq!(
+            s.app.links.decide(&link, &servers, Instant::now()).pending,
+            Some(pending)
+        );
+        let creds = Credentials::new("u1", "tok1");
+        s.app.links.claim_token(pending, &creds);
+        let Ok(LoginOutcome::ConfirmAccount { confirmation }) = s.token_user(
+            pending,
+            &creds,
+            user(json!({"_id": "u1", "username": "ann"})),
+        ) else {
+            panic!("no confirmation");
+        };
+        assert_eq!(s.confirmation_shown(), Some(confirmation));
+        let (tx, rx) = channel();
+        s.account
+            .set_observer(Some(Arc::new(Timeline(Mutex::new(tx)))));
+        s.inject(BrowserDone::Poll {
+            pending,
+            client: s.client(Some(&Credentials::new("u2", "token-2"))),
+            request: LoginRequest::Saml {
+                credential_token: "t".into(),
+            },
+            result: Box::new(Ok(LoginResult {
+                user_id: "u2".into(),
+                auth_token: "token-2".into(),
+                me: None,
+            })),
+        });
+        loop {
+            match rx.recv_timeout(WAIT).expect("no sign-in") {
+                Event::State(state)
+                    if state.phase != (AccountPhase::SignedOut { reason: None }) =>
+                {
+                    assert_eq!(state.login, None);
+                    break;
+                }
+                Event::State(state) => {
+                    assert!(state.login.unwrap().confirmation.is_some());
+                }
+                Event::Notice(_) => {}
+            }
+        }
+    }
+
+    /// The actor panics while a confirmation waits: the `Failed` state shows
+    /// no login screen, so no confirmation.
+    #[test]
+    fn actor_panic_ends_a_shown_confirmation() {
+        let s = setup();
+        s.begin(None);
+        let pending = s.pending();
+        s.decide_token("u1", "tok1");
+        let creds = Credentials::new("u1", "tok1");
+        assert!(matches!(
+            s.token_user(pending, &creds, user(json!({"_id": "u1"}))),
+            Ok(LoginOutcome::ConfirmAccount { .. })
+        ));
+        assert!(s.confirmation_shown().is_some());
+        s.account.send(Cmd::Panic).unwrap();
+        let deadline = std::time::Instant::now() + WAIT;
+        while !matches!(s.account.state().phase, AccountPhase::Failed { .. }) {
+            assert!(std::time::Instant::now() < deadline, "never Failed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.account.state().login, None);
     }
 
     /// A lookup that returns after its claim went (a duplicate link) or
@@ -1985,33 +2125,93 @@ mod tests {
             release: release_rx,
             done: done_tx,
         });
+        // States without a browser login after one showing it, browser
+        // logins shown, and `BrowserLoginEnded` notices, in order. A state
+        // slot delivers only its newest value: each "shown" is waited for
+        // before the next state is published.
+        let mut seen = Vec::new();
+        let mut shown = None;
+        let mut pump = |seen: &mut Vec<&str>, until: &dyn Fn(&[&str]) -> bool| {
+            while !until(seen) {
+                match rx.recv_timeout(WAIT).expect("no such event") {
+                    Event::State(state) => {
+                        let now = state.login.and_then(|l| l.browser).is_some();
+                        if shown != Some(now) {
+                            seen.push(if now { "shown" } else { "gone" });
+                            shown = Some(now);
+                        }
+                    }
+                    Event::Notice(AccountNotice::BrowserLoginEnded) => seen.push("ended"),
+                    Event::Notice(_) => {}
+                }
+            }
+        };
+        pump(&mut seen, &|s| s.contains(&"shown"));
         s.account.send(Cmd::Panic).unwrap();
         entered.recv_timeout(WAIT).unwrap();
         s.account.reconnect();
         release.send(()).unwrap();
         done.recv_timeout(WAIT).unwrap();
+        // The old actor's states and its notice are delivered before the
+        // next login publishes, at any speed of the callback thread.
+        pump(&mut seen, &|s| s.contains(&"ended"));
         // A second browser login and its end mark where the supervisor's
         // notices, if any, would be.
         s.begin(None);
+        pump(&mut seen, &|s| {
+            s.iter().filter(|e| **e == "shown").count() == 2
+        });
         s.account.cancel_login();
-        // States without a browser login after one showing it, browser
-        // logins shown, and `BrowserLoginEnded` notices, in order.
-        let mut seen = Vec::new();
-        let mut shown = None;
-        while seen.iter().filter(|e| **e == "ended").count() < 2 {
-            match rx.recv_timeout(WAIT).expect("no BrowserLoginEnded") {
-                Event::State(state) => {
-                    let now = state.login.and_then(|l| l.browser).is_some();
-                    if shown != Some(now) {
-                        seen.push(if now { "shown" } else { "gone" });
-                        shown = Some(now);
-                    }
-                }
-                Event::Notice(AccountNotice::BrowserLoginEnded) => seen.push("ended"),
-                Event::Notice(_) => {}
-            }
-        }
+        pump(&mut seen, &|s| {
+            s.iter().filter(|e| **e == "ended").count() == 2
+        });
         assert_eq!(seen, ["shown", "gone", "ended", "shown", "gone", "ended"]);
         assert!(s.app.links.ids_of(&s.sid()).is_empty());
+    }
+
+    /// A Token link's account arrives with no caller waiting (its answer
+    /// becomes a notice): the state that shows the confirmation reaches the
+    /// observer before `LoginProgress { ConfirmAccount }`.
+    #[test]
+    fn confirmation_state_precedes_its_notice() {
+        let s = setup();
+        s.begin(None);
+        let pending = s.pending();
+        s.decide_token("u1", "tok1");
+        let (tx, rx) = channel();
+        s.account
+            .set_observer(Some(Arc::new(Timeline(Mutex::new(tx)))));
+        // The re-sent state with the pending browser login: the slot is
+        // idle once it was delivered.
+        loop {
+            match rx.recv_timeout(WAIT).expect("no state") {
+                Event::State(st) if st.login.as_ref().is_some_and(|l| l.browser.is_some()) => break,
+                _ => {}
+            }
+        }
+        let creds = Credentials::new("u1", "tok1");
+        s.inject(BrowserDone::User {
+            pending,
+            fetch: UserFetch {
+                credentials: creds.clone(),
+                client: s.client(Some(&creds)),
+                saml: None,
+                waiter: None,
+            },
+            result: user(json!({"_id": "u1", "username": "ann"})),
+        });
+        let mut shown = None;
+        loop {
+            match rx.recv_timeout(WAIT).expect("no notice") {
+                Event::State(st) => shown = st.login.and_then(|l| l.confirmation),
+                Event::Notice(AccountNotice::LoginProgress {
+                    outcome: LoginOutcome::ConfirmAccount { confirmation },
+                }) => {
+                    assert_eq!(shown, Some(confirmation), "state after the notice");
+                    break;
+                }
+                Event::Notice(n) => panic!("{n:?}"),
+            }
+        }
     }
 }

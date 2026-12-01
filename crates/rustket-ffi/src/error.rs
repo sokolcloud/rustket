@@ -43,7 +43,9 @@ pub enum FfiError {
     /// The server asks to slow down; `retry_after_ms` when it said for how long.
     #[error("rate limited")]
     RateLimited { retry_after_ms: Option<u64> },
-    /// The credentials or the session token were rejected.
+    /// The credentials or the session token were rejected; with
+    /// `TwoFactorAttemptsExceeded`, too many wrong two-factor codes, and the
+    /// prompt stays.
     #[error("unauthorized ({rejection:?})")]
     Unauthorized { rejection: AuthRejection },
     /// The two-factor code was wrong or expired; the prompt stays.
@@ -93,9 +95,28 @@ pub enum AuthRejection {
     /// Too many failed attempts: the server blocks this user or address for a
     /// while (`error-login-blocked-for-user`, `error-login-blocked-for-ip`).
     LoginBlocked,
+    /// Too many wrong two-factor codes (`totp-max-attempts`; Rocket.Chat
+    /// counts the wrong answers to an e-mailed code, five by default, and
+    /// sets no limit for authenticator codes). The code was refused and the
+    /// prompt stays (`LoginScreen.two_factor`), as after `TwoFactorInvalid`,
+    /// but the code mailed before can no longer be counted on: tell the user
+    /// to get a new code. `resend_email_code` has the server mail a new one
+    /// at once. Otherwise the next code submitted makes the server mail a
+    /// new code; that submission is still checked against the code mailed
+    /// before, so a wrong one is refused and the new mailed code is the one
+    /// to enter. With a limit of two or more (the default five) that refusal
+    /// is `TwoFactorInvalid` and the prompt shows `code_sent`; a server that
+    /// allows a single wrong code answers `TwoFactorAttemptsExceeded` again,
+    /// and the mail it sent does not show in the prompt.
+    TwoFactorAttemptsExceeded,
     /// Another refusal (for example a request that needs a session).
     Other,
 }
+
+/// The error code of too many wrong two-factor codes. The REST login answers
+/// it with status 401 (`rocketchat::Error::Unauthorized`); a DDP method or
+/// another status leaves it in `Error::Method` or `Error::Api`.
+const TOTP_MAX_ATTEMPTS: &str = "totp-max-attempts";
 
 impl AuthRejection {
     /// From the code of `rocketchat::Error::Unauthorized` (`errorType` or
@@ -105,6 +126,7 @@ impl AuthRejection {
             Some("error-login-blocked-for-user" | "error-login-blocked-for-ip") => {
                 Self::LoginBlocked
             }
+            Some(TOTP_MAX_ATTEMPTS) => Self::TwoFactorAttemptsExceeded,
             None => Self::InvalidCredentials,
             Some(c)
                 if c.eq_ignore_ascii_case("unauthorized")
@@ -282,6 +304,12 @@ impl From<&rocketchat::Error> for FfiError {
                 rejection: AuthRejection::classify(code.as_deref()),
             },
             E::TwoFactorInvalid(_) => Self::TwoFactorInvalid,
+            E::Method(m) if m.code().as_deref() == Some(TOTP_MAX_ATTEMPTS) => Self::Unauthorized {
+                rejection: AuthRejection::TwoFactorAttemptsExceeded,
+            },
+            E::Api { .. } if e.api_error_code() == Some(TOTP_MAX_ATTEMPTS) => Self::Unauthorized {
+                rejection: AuthRejection::TwoFactorAttemptsExceeded,
+            },
             // Login turns a challenge into `LoginOutcome::TwoFactorRequired`
             // before it could get here.
             E::TwoFactorRequired(_) => Self::internal("unexpected two-factor challenge"),
@@ -492,6 +520,64 @@ mod tests {
             }),
             FfiError::Internal { .. }
         ));
+    }
+
+    /// Too many wrong two-factor codes, in the forms the facade may get it:
+    /// the REST login's 401 (as Rocket.Chat 8.9.1 answered a live probe),
+    /// a DDP method error, and another status. Only that code.
+    #[test]
+    fn too_many_wrong_codes_is_its_own_rejection() {
+        let exceeded = FfiError::Unauthorized {
+            rejection: AuthRejection::TwoFactorAttemptsExceeded,
+        };
+        let rest = br#"{"success":false,"error":"totp-max-attempts","status":"error","message":"TOTP Maximun Failed Attempts Reached","details":{"method":"email","codeGenerated":false,"codeExpires":"2026-12-01T10:00:00.000Z","availableMethods":["email"]}}"#;
+        let parsed = E::from_response(401, None, rest);
+        assert!(matches!(parsed, E::Unauthorized { .. }), "{parsed:?}");
+        assert_eq!(FfiError::from(&parsed), exceeded);
+        let ddp = E::from_method_error(rocketchat::MethodError {
+            error: Some(serde_json::json!("totp-max-attempts")),
+            reason: Some("TOTP Maximun Failed Attempts Reached".into()),
+            details: Some(serde_json::json!({"method": "email"})),
+            ..Default::default()
+        });
+        assert_eq!(FfiError::from(&ddp), exceeded);
+        assert_eq!(
+            FfiError::from(api(
+                Some("TOTP Maximun Failed Attempts Reached"),
+                Some("totp-max-attempts")
+            )),
+            exceeded
+        );
+        // Other codes are not this one.
+        for code in [
+            "totp-invalid-attempts",
+            "totp-max",
+            "error-too-many-attempts",
+        ] {
+            assert_eq!(
+                FfiError::from(E::Unauthorized {
+                    message: None,
+                    code: Some(code.into()),
+                }),
+                FfiError::Unauthorized {
+                    rejection: AuthRejection::Other
+                },
+                "{code}"
+            );
+        }
+        assert!(matches!(
+            FfiError::from(E::from_method_error(rocketchat::MethodError {
+                error: Some(serde_json::json!("error-not-allowed")),
+                ..Default::default()
+            })),
+            FfiError::Internal { .. }
+        ));
+        assert_eq!(
+            ErrorInfo::from(&exceeded).kind,
+            ErrorKind::Unauthorized {
+                rejection: AuthRejection::TwoFactorAttemptsExceeded
+            }
+        );
     }
 
     #[test]

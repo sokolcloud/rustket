@@ -95,6 +95,11 @@ struct Round {
     method: rocketchat::TwoFactorMethod,
     /// The round of a SAML link's login: its success is a confirmation.
     link: Option<LinkLogin>,
+    /// Successful resends of the round's code.
+    resends: u64,
+    /// `resends` when the code last submitted was sent: a resend that
+    /// succeeded after it replaced the code that refusal speaks of.
+    resends_at_submit: u64,
 }
 
 #[derive(Default)]
@@ -303,6 +308,7 @@ pub(super) fn done(actor: &mut Actor, done: LoginDone) {
                 round.prompt.code_sent = true;
                 // The expiry of the new code is unknown.
                 round.prompt.expires_at_ms = None;
+                round.resends += 1;
             }
             if let Err(e) = &*result {
                 tracing::debug!(server = %actor.sid, error = %log_safe(e), "resending the code failed");
@@ -389,6 +395,7 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
         busy: l.request.is_some() || l.poll_waiter.is_some(),
         two_factor: l.two_factor.as_ref().map(|r| r.prompt.clone()),
         browser: l.browser.as_ref().map(|b| b.completion),
+        confirmation: l.browser.as_ref().and_then(browser::confirmation_shown),
     })
 }
 
@@ -591,7 +598,7 @@ pub(super) fn revoke_queued(mut done_rx: mpsc::UnboundedReceiver<Done>) {
 /// Repeats the round's request with `code`. The round stays until the
 /// account signs in, the login is cancelled or replaced.
 fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
-    let Some(round) = actor.login.two_factor.as_ref() else {
+    let Some(round) = actor.login.two_factor.as_mut() else {
         let _ = reply.send(Err(FfiError::NoLoginInProgress));
         return;
     };
@@ -611,6 +618,7 @@ fn submit_code(actor: &mut Actor, code: &str, reply: Reply<LoginOutcome>) {
         rocketchat::TwoFactorMethod::Password => TwoFactorCode::password(code),
         m => TwoFactorCode::new(code, m.clone()),
     };
+    round.resends_at_submit = round.resends;
     let (request, user, link) = (
         round.request.clone(),
         round.user.clone(),
@@ -702,6 +710,9 @@ fn login_result(
         // Any failure keeps a round: the user may try again or cancel. A
         // SAML link that failed for now, before any round, may come again.
         Err(e) => {
+            if let RcError::TwoFactorInvalid(ch) = &e {
+                refused_code(actor, ch);
+            }
             if let Some(link) =
                 link.filter(|_| e.is_transient() && actor.login.two_factor.is_none())
             {
@@ -717,6 +728,24 @@ fn login_result(
     }
     if let Some(outcome) = outcome {
         settle(&actor.shared, waiter, outcome);
+    }
+}
+
+/// A code of the round was refused with challenge details `ch`: a new code
+/// the server mailed with the refusal, or a new expiry, shows in the prompt.
+/// With a round, the request just answered was its code (every other login
+/// request ends the round first). An expiry alone is the code checked then:
+/// when a resend succeeded meanwhile, the newer code's expiry stays unknown.
+fn refused_code(actor: &mut Actor, ch: &TwoFactorChallenge) {
+    let Some(round) = actor.login.two_factor.as_mut() else {
+        return;
+    };
+    let expires = ch.code_expires.map(|d| d.timestamp_millis());
+    if ch.code_generated == Some(true) {
+        round.prompt.code_sent = true;
+        round.prompt.expires_at_ms = expires;
+    } else if expires.is_some() && round.resends == round.resends_at_submit {
+        round.prompt.expires_at_ms = expires;
     }
 }
 
@@ -741,6 +770,8 @@ pub(super) fn start_round(
             m => m.clone(),
         },
         link,
+        resends: 0,
+        resends_at_submit: 0,
     });
     prompt
 }
@@ -898,7 +929,9 @@ impl Account {
     /// Returns `SignedIn`, or `TwoFactorRequired` with a new prompt that
     /// replaces the old one; for the prompt of a SAML link
     /// (`Rustket.handle_url`), `ConfirmAccount` instead of `SignedIn`. A
-    /// wrong code is `TwoFactorInvalid`.
+    /// wrong code is `TwoFactorInvalid`; when the server mailed a new code
+    /// with that answer, the prompt shows it (`code_sent`, `expires_at_ms`).
+    /// Too many wrong codes is `Unauthorized` with `TwoFactorAttemptsExceeded`.
     ///
     /// These end with no prompt: `NoLoginInProgress` (there was none),
     /// `Cancelled` (`cancel_login`, a new `login_password` or

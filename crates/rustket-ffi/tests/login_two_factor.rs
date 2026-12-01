@@ -7,12 +7,14 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 
 use rustket_ffi::{
-    Account, AccountPhase, FfiError, LoginOptions, LoginOutcome, TwoFactorMethod, TwoFactorPrompt,
+    Account, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot, AuthRejection,
+    ErrorInfo, ErrorKind, FfiError, LoginOptions, LoginOutcome, RoomListSnapshot, TwoFactorMethod,
+    TwoFactorPrompt,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -117,6 +119,95 @@ fn invalid_code() -> Reply {
     )
 }
 
+/// A `totp-invalid` answer to an e-mailed code with these challenge
+/// details, as Rocket.Chat 8.9.1 sends them (`codeGenerated`, `codeExpires`).
+fn invalid_email_code(details: Value) -> Reply {
+    let mut d = json!({"method": "email", "emailOrUsername": "carol",
+                       "availableMethods": ["email"]});
+    d.as_object_mut()
+        .unwrap()
+        .extend(details.as_object().unwrap().clone());
+    Reply::json(
+        401,
+        json!({"success": false, "error": "totp-invalid", "status": "error",
+               "details": d, "message": "TOTP Invalid"}),
+    )
+}
+
+/// The answer to the wrong e-mailed code that reaches the server's limit
+/// (a live probe of Rocket.Chat 8.9.1).
+fn too_many_codes() -> Reply {
+    Reply::json(
+        401,
+        json!({"success": false, "error": "totp-max-attempts", "status": "error",
+               "details": {"method": "email", "emailOrUsername": "carol",
+                           "codeGenerated": false,
+                           "codeExpires": "2026-11-07T17:05:23.370Z",
+                           "availableMethods": ["email"]},
+               "message": "TOTP Maximun Failed Attempts Reached"}),
+    )
+}
+
+/// `2026-11-07T17:09:00.000Z` in milliseconds since the epoch.
+const LATER_EXPIRY_MS: i64 = 1_794_071_340_000;
+
+/// States and notices of an account in the order the observer got them.
+enum Event {
+    State(Box<AccountSnapshot>),
+    Notice(AccountNotice),
+}
+
+#[derive(Default)]
+struct Timeline(Mutex<Vec<Event>>);
+
+impl AccountObserver for Timeline {
+    fn on_state(&self, state: AccountSnapshot) -> Result<(), FfiError> {
+        self.0.lock().unwrap().push(Event::State(Box::new(state)));
+        Ok(())
+    }
+    fn on_room_list(&self, _: RoomListSnapshot) -> Result<(), FfiError> {
+        Ok(())
+    }
+    fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError> {
+        self.0.lock().unwrap().push(Event::Notice(notice));
+        Ok(())
+    }
+}
+
+impl Timeline {
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    /// Waits for a state after event `from` that satisfies `f`.
+    fn wait_state(&self, from: usize, what: &str, f: impl Fn(&AccountSnapshot) -> bool) {
+        wait_until(what, || {
+            self.0.lock().unwrap()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::State(s) if f(s)))
+        });
+    }
+
+    /// Waits for notice `n` after event `from` and returns the last state
+    /// delivered between them.
+    fn state_before_notice(&self, from: usize, n: &AccountNotice) -> Option<AccountSnapshot> {
+        let at = || {
+            self.0.lock().unwrap()[from..]
+                .iter()
+                .position(|e| matches!(e, Event::Notice(x) if x == n))
+        };
+        wait_until("the notice", || at().is_some());
+        let at = from + at().unwrap();
+        self.0.lock().unwrap()[from..at]
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::State(s) => Some((**s).clone()),
+                Event::Notice(_) => None,
+            })
+    }
+}
+
 fn logins(mock: &MockRc) -> Vec<Value> {
     mock.requests_to("POST", "/api/v1/login")
         .iter()
@@ -171,6 +262,182 @@ fn invalid_code_keeps_prompt() {
     assert!(!screen.busy);
     assert_eq!(submit(&account, "222222"), Ok(LoginOutcome::SignedIn));
     assert_eq!(logins(&mock)[2]["code"], "222222");
+}
+
+/// A refused code whose answer says the server mailed a new code updates
+/// the prompt before the caller gets `TwoFactorInvalid`: `code_sent`, and
+/// the new expiry (none when the answer names none).
+#[test]
+fn invalid_code_that_mailed_a_new_one_updates_the_prompt() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-new-code");
+    let prompt = email_round(&mock, &account);
+    assert!(!prompt.code_sent);
+    assert!(prompt.expires_at_ms.is_some());
+    mock.push_login(invalid_email_code(json!({"codeGenerated": true})));
+    assert_eq!(submit(&account, "111111"), Err(FfiError::TwoFactorInvalid));
+    // Shown when the answer comes, no wait.
+    let mailed = TwoFactorPrompt {
+        code_sent: true,
+        expires_at_ms: None,
+        ..prompt.clone()
+    };
+    assert_eq!(shown_prompt(&account), Some(mailed.clone()));
+    // A new code with its expiry.
+    mock.push_login(invalid_email_code(
+        json!({"codeGenerated": true, "codeExpires": "2026-11-07T17:09:00.000Z"}),
+    ));
+    assert_eq!(submit(&account, "222222"), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(
+        shown_prompt(&account),
+        Some(TwoFactorPrompt {
+            expires_at_ms: Some(LATER_EXPIRY_MS),
+            ..mailed
+        })
+    );
+    assert_eq!(submit(&account, "333333"), Ok(LoginOutcome::SignedIn));
+}
+
+/// The prompt a refusal refreshed is published before the answer: with the
+/// caller gone the answer is a `LoginFailed` notice, and the observer gets
+/// the refreshed state first (states and notices share one ordered queue).
+/// The refusal is held until the observer has the busy state, so no
+/// earlier delivery can carry the refreshed state in its place.
+#[test]
+fn refreshed_prompt_precedes_the_answer() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-refresh-order");
+    let prompt = email_round(&mock, &account);
+    let tl = Arc::new(Timeline::default());
+    account.set_observer(Some(tl.clone()));
+    tl.wait_state(0, "the prompt", |s| {
+        s.login
+            .as_ref()
+            .is_some_and(|l| l.two_factor.is_some() && !l.busy)
+    });
+    let gate = Gate::new();
+    mock.push_login(invalid_email_code(json!({"codeGenerated": true})).held(&gate));
+    let from = tl.len();
+    let a = account.clone();
+    poll_once_and_drop(async move { a.submit_two_factor_code("111111".into()).await });
+    tl.wait_state(from, "busy", |s| s.login.as_ref().is_some_and(|l| l.busy));
+    gate.open();
+    let failed = AccountNotice::LoginFailed {
+        error: ErrorInfo {
+            kind: ErrorKind::TwoFactorInvalid,
+            reason: None,
+        },
+    };
+    let before = tl
+        .state_before_notice(from, &failed)
+        .expect("no state before the notice");
+    assert_eq!(
+        before.login.and_then(|l| l.two_factor),
+        Some(TwoFactorPrompt {
+            code_sent: true,
+            expires_at_ms: None,
+            ..prompt
+        }),
+        "the refreshed prompt did not precede the answer's notice"
+    );
+}
+
+/// A refused code whose answer carries only an expiry (no new mail) takes
+/// the expiry and keeps `code_sent`; one with neither keeps the prompt.
+#[test]
+fn invalid_code_with_only_an_expiry_takes_the_expiry() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-expiry");
+    let prompt = email_round(&mock, &account);
+    mock.push_login(invalid_email_code(
+        json!({"codeGenerated": false, "codeExpires": "2026-11-07T17:09:00.000Z"}),
+    ));
+    assert_eq!(submit(&account, "111111"), Err(FfiError::TwoFactorInvalid));
+    let later = TwoFactorPrompt {
+        expires_at_ms: Some(LATER_EXPIRY_MS),
+        ..prompt.clone()
+    };
+    assert_eq!(shown_prompt(&account), Some(later.clone()));
+    assert!(!later.code_sent);
+    mock.push_login(invalid_email_code(json!({})));
+    assert_eq!(submit(&account, "222222"), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(shown_prompt(&account), Some(later));
+}
+
+/// The refusal of a code whose round ended meanwhile (a new login replaced
+/// it) changes nothing, even when it says a new code was mailed.
+#[test]
+fn late_refusal_leaves_a_newer_prompt_alone() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-invalid-late");
+    email_round(&mock, &account);
+    let gate = Gate::new();
+    mock.push_login(invalid_email_code(json!({"codeGenerated": true})).held(&gate));
+    let a = account.clone();
+    let first = std::thread::spawn(move || submit(&a, "111111"));
+    wait_until("the code request", || logins(&mock).len() == 2);
+    let newer = email_round(&mock, &account);
+    assert_eq!(join_within(first), Err(FfiError::Cancelled));
+    gate.open();
+    // A window, not a decision: correct code shows `newer` at any speed;
+    // the late refusal reaches the actor within it on any usual machine.
+    let quiet = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < quiet {
+        assert_eq!(shown_prompt(&account), Some(newer.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(submit(&account, "222222"), Ok(LoginOutcome::SignedIn));
+}
+
+/// Too many wrong codes (`totp-max-attempts`) is its own rejection and
+/// keeps the prompt as it was; the next wrong code's answer, which mails a
+/// new code, shows in the prompt, and the new code signs in.
+#[test]
+fn too_many_wrong_codes_keeps_the_prompt() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-max-attempts");
+    let prompt = email_round(&mock, &account);
+    mock.push_login(too_many_codes());
+    assert_eq!(
+        submit(&account, "111111"),
+        Err(FfiError::Unauthorized {
+            rejection: AuthRejection::TwoFactorAttemptsExceeded
+        })
+    );
+    let screen = account.state().login.unwrap();
+    assert_eq!(screen.two_factor, Some(prompt.clone()));
+    assert!(!screen.busy);
+    assert_eq!(
+        account.state().phase,
+        AccountPhase::SignedOut { reason: None }
+    );
+    mock.push_login(invalid_email_code(json!({"codeGenerated": true})));
+    assert_eq!(submit(&account, "222222"), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(
+        shown_prompt(&account),
+        Some(TwoFactorPrompt {
+            code_sent: true,
+            expires_at_ms: None,
+            ..prompt
+        })
+    );
+    assert_eq!(submit(&account, "333333"), Ok(LoginOutcome::SignedIn));
+    assert_eq!(logins(&mock)[3]["code"], "333333");
 }
 
 #[test]
@@ -297,6 +564,99 @@ fn resend_while_a_submission_is_in_flight() {
     );
     gate.open();
     assert_eq!(join_within(first), Ok(LoginOutcome::SignedIn));
+}
+
+/// A resend that fails while a code is checked does not replace the code:
+/// the refusal's expiry is that code's and is taken.
+#[test]
+fn failed_resend_keeps_the_refusal_expiry() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "failed-resend");
+    mock.route(
+        "POST",
+        "/api/v1/users.2fa.sendEmailCode",
+        Reply::json(
+            400,
+            json!({"success": false, "error": "error-invalid-user"}),
+        ),
+    );
+    let prompt = email_round(&mock, &account);
+    let gate = Gate::new();
+    mock.push_login(
+        invalid_email_code(
+            json!({"codeGenerated": false, "codeExpires": "2026-11-07T17:09:00.000Z"}),
+        )
+        .held(&gate),
+    );
+    let a = account.clone();
+    let first = std::thread::spawn(move || submit(&a, "111111"));
+    wait_until("the code request", || logins(&mock).len() == 2);
+    assert!(resend(&account).is_err());
+    assert_eq!(shown_prompt(&account), Some(prompt.clone()));
+    gate.open();
+    assert_eq!(join_within(first), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(
+        shown_prompt(&account),
+        Some(TwoFactorPrompt {
+            expires_at_ms: Some(LATER_EXPIRY_MS),
+            ..prompt
+        })
+    );
+}
+
+/// A code checked before a resend replaced it is refused after the resend
+/// answered: the expiry that refusal names is the replaced code's, so the
+/// prompt keeps the resent code's (unknown) expiry. A refusal of a code
+/// sent after the resend takes its expiry and keeps `code_sent`.
+#[test]
+fn refusal_after_a_resend_keeps_the_resent_prompt() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "2fa-resend-refused");
+    mock.route(
+        "POST",
+        "/api/v1/users.2fa.sendEmailCode",
+        Reply::json(200, json!({"success": true})),
+    );
+    let prompt = email_round(&mock, &account);
+    let gate = Gate::new();
+    mock.push_login(
+        invalid_email_code(
+            json!({"codeGenerated": false, "codeExpires": "2026-11-07T17:05:23.370Z"}),
+        )
+        .held(&gate),
+    );
+    let a = account.clone();
+    let first = std::thread::spawn(move || submit(&a, "111111"));
+    wait_until("the code request", || logins(&mock).len() == 2);
+    assert_eq!(resend(&account), Ok(()));
+    let resent = TwoFactorPrompt {
+        code_sent: true,
+        expires_at_ms: None,
+        ..prompt
+    };
+    assert_eq!(shown_prompt(&account), Some(resent.clone()));
+    gate.open();
+    assert_eq!(join_within(first), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(shown_prompt(&account), Some(resent.clone()));
+
+    mock.push_login(invalid_email_code(
+        json!({"codeGenerated": false, "codeExpires": "2026-11-07T17:09:00.000Z"}),
+    ));
+    assert_eq!(submit(&account, "222222"), Err(FfiError::TwoFactorInvalid));
+    assert_eq!(
+        shown_prompt(&account),
+        Some(TwoFactorPrompt {
+            expires_at_ms: Some(LATER_EXPIRY_MS),
+            ..resent
+        })
+    );
+    assert_eq!(submit(&account, "333333"), Ok(LoginOutcome::SignedIn));
 }
 
 /// A resend that answers after its round ended (a cancel, a new login, a new
@@ -487,6 +847,12 @@ fn code_never_reaches_snapshots_errors_or_logs() {
     let invalid = submit(&account, CODE).unwrap_err();
     mock.push_login(Reply::rate_limited(1_000));
     let limited = submit(&account, CODE).unwrap_err();
+    mock.push_login(too_many_codes());
+    let exceeded = submit(&account, CODE).unwrap_err();
+    mock.push_login(invalid_email_code(json!({"codeGenerated": true})));
+    let mailed = submit(&account, CODE).unwrap_err();
+    let mailed_state = format!("{:?}", account.state());
+    assert!(mailed_state.contains("code_sent: true"), "{mailed_state}");
     account.cancel_login();
     // The password method: the code is the password, sent as its digest.
     mock.push_login(challenge("password", &["password"]));
@@ -508,6 +874,11 @@ fn code_never_reaches_snapshots_errors_or_logs() {
         invalid.to_string(),
         format!("{limited:?}"),
         limited.to_string(),
+        format!("{exceeded:?}"),
+        exceeded.to_string(),
+        format!("{mailed:?}"),
+        mailed.to_string(),
+        mailed_state,
         format!("{invalid_pw:?}"),
         invalid_pw.to_string(),
         format!("{prompt:?}"),
