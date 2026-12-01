@@ -190,11 +190,28 @@ impl App {
             sidebar::Out::Create => self.navigate(component::Nav::CreateRoom(
                 crate::dialogs::create_room::Kind::Channel,
             )),
-            sidebar::Out::OpenThread { rid, tmid } => self.go(crate::message::Go::Room {
-                sid,
-                rid,
-                tmid: Some(tmid),
-            }),
+            sidebar::Out::OpenThread { rid, tmid, head } => {
+                // Unsaved admin settings: the click is replayed after
+                // "Discard" (`Go::Room` would lose the head).
+                let replay = sidebar::Message::OpenThread {
+                    rid: rid.clone(),
+                    tmid: tmid.clone(),
+                };
+                if head && !self.may_leave(Message::Sidebar(sid.clone(), replay)) {
+                    return Task::none();
+                }
+                let open = self.go(crate::message::Go::Room {
+                    sid: sid.clone(),
+                    rid: rid.clone(),
+                    tmid: Some(tmid.clone()),
+                });
+                if !head {
+                    return open;
+                }
+                // In the view `go` opened (nothing when it opened none).
+                let head = self.room_run(&sid, &rid, |rv, ctx| rv.show_thread_head(&tmid, ctx));
+                Task::batch([open, head])
+            }
             sidebar::Out::KeepThread { rid, tmid, keep } => {
                 self.keep_thread(&sid, &rid, &tmid, keep)
             }
@@ -609,5 +626,343 @@ impl App {
             tasks.push(self.component_effects(Some(&sid), components::Source::StatusMenu, vec![e]));
         }
         Task::batch(tasks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use rocketchat::RcDate;
+    use rocketchat::models::{IdRef, Room, RoomType, Subscription as Sub, User, UserRef};
+    use rustket_core::config::ServerEntry;
+    use rustket_core::sync::InitialData;
+
+    use super::*;
+    use crate::app::{Flags, SecretsMode};
+    use crate::workspace::sidebar;
+
+    fn message(id: &str, ms: i64) -> rocketchat::models::Message {
+        rocketchat::models::Message {
+            id: id.into(),
+            rid: "R1".into(),
+            msg: format!("text of {id}"),
+            ts: RcDate::from_millis(ms),
+            u: UserRef {
+                id: "bob".into(),
+                username: Some("bob".into()),
+                name: None,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// An app showing server "One" with room R1 (not open): thread H of R1
+    /// is starred (Favorites), thread T is not; R1's messages are loaded
+    /// (no session: the room's own first page fails at once).
+    fn app() -> (App, ServerId) {
+        let (mut app, _) = App::new(Flags {
+            ephemeral: true,
+            secrets: SecretsMode::Memory,
+            open_urls: false,
+            ..Flags::default()
+        });
+        let entry = ServerEntry::new("http://localhost:3999", "One");
+        let sid = app.config.add_server(entry.clone());
+        let mut s = super::super::ServerState::from_entry(&entry, &Default::default()).unwrap();
+        s.restoring = false;
+        s.credentials = Some(rocketchat::Credentials {
+            user_id: "me".into(),
+            auth_token: "tok".into(),
+        });
+        let ws = &mut s.workspace;
+        ws.apply_initial(InitialData {
+            me: User {
+                id: "me".into(),
+                username: Some("me".into()),
+                ..Default::default()
+            },
+            subscriptions: vec![Sub {
+                id: "sub-R1".into(),
+                rid: "R1".into(),
+                name: "general".into(),
+                t: RoomType::Channel,
+                u: UserRef {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    name: None,
+                },
+                open: true,
+                ..Default::default()
+            }],
+            rooms: vec![Room {
+                id: "R1".into(),
+                t: RoomType::Channel,
+                name: Some("general".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        ws.set_starred_threads(true);
+        let mut head = message("H", 1_000_000);
+        head.tcount = Some(2);
+        head.starred = Some(vec![IdRef { id: "me".into() }]);
+        let mut other = message("T", 1_100_000);
+        other.tcount = Some(1);
+        ws.apply_thread_parents(vec![head.clone()]);
+        ws.open_room("R1");
+        ws.apply_message(message("old", 500_000));
+        ws.apply_message(head);
+        ws.apply_message(other);
+        for i in 0..100 {
+            ws.apply_message(message(&format!("n{i:03}"), 2_000_000 + i * 1000));
+        }
+        app.servers.insert(sid.clone(), s);
+        app.active = Some(sid.clone());
+        app.screen = Screen::Server;
+        // The sidebar is computed after an update.
+        let _ = app.update(Message::Sidebar(sid.clone(), sidebar::Message::ClearFilter));
+        (app, sid)
+    }
+
+    fn open_thread(app: &mut App, sid: &ServerId, tmid: &str) {
+        let _ = app.update(Message::Sidebar(
+            sid.clone(),
+            sidebar::Message::OpenThread {
+                rid: "R1".into(),
+                tmid: tmid.into(),
+            },
+        ));
+    }
+
+    fn room<'a>(app: &'a App, sid: &ServerId) -> &'a RoomView {
+        app.servers[sid].rooms.get("R1").unwrap()
+    }
+
+    /// Defect 2026-12-01: a starred thread opened from Favorites showed its
+    /// room at the end; it shows the head now, beside the thread, also when
+    /// the room is open already.
+    #[tokio::test]
+    async fn a_favorites_thread_opens_at_its_head() {
+        let (mut app, sid) = app();
+        let fav = app.servers[&sid]
+            .sidebar
+            .sections
+            .iter()
+            .find(|s| s.is(rustket_core::room_list::SectionKind::Favorites))
+            .unwrap();
+        assert!(fav.threads.iter().any(|t| t.tmid == "H"));
+        open_thread(&mut app, &sid, "H");
+        let rv = room(&app, &sid);
+        assert_eq!(
+            rv.panel.kind(),
+            Some(&crate::room::panel::Kind::Thread("H".into()))
+        );
+        assert_eq!(rv.timeline.selected(), Some("H"));
+        assert!(!rv.timeline.at_bottom());
+        // Open already, back at the end: shown again.
+        let s = app.servers.get_mut(&sid).unwrap();
+        let rv = s.rooms.get_mut("R1").unwrap();
+        let mut ctx = UpdateCtx {
+            server_id: &s.id,
+            server: &s.url,
+            rid: "R1",
+            workspace: &mut s.workspace,
+            session: None,
+            images: &app.images,
+            prefs: &app.config.ui,
+        };
+        let _ = rv
+            .timeline
+            .update(crate::room::timeline::Message::JumpToLatest, &mut ctx);
+        assert!(rv.timeline.at_bottom());
+        open_thread(&mut app, &sid, "H");
+        assert!(!room(&app, &sid).timeline.at_bottom());
+        assert_eq!(room(&app, &sid).timeline.selected(), Some("H"));
+    }
+
+    /// Other thread rows open the room as before (at its end).
+    #[tokio::test]
+    async fn other_thread_rows_keep_the_room_at_its_end() {
+        let (mut app, sid) = app();
+        open_thread(&mut app, &sid, "T");
+        let rv = room(&app, &sid);
+        assert_eq!(
+            rv.panel.kind(),
+            Some(&crate::room::panel::Kind::Thread("T".into()))
+        );
+        assert_eq!(rv.timeline.selected(), None);
+        assert!(rv.timeline.at_bottom());
+    }
+
+    /// `app()` with a second room R2 the user is in.
+    fn app2() -> (App, ServerId) {
+        let (mut app, sid) = app();
+        let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+        ws.apply_room(
+            rustket_core::Change::Inserted,
+            Room {
+                id: "R2".into(),
+                t: RoomType::Channel,
+                name: Some("random".into()),
+                ..Default::default()
+            },
+        );
+        ws.apply_subscription(
+            rustket_core::Change::Inserted,
+            Sub {
+                id: "sub-R2".into(),
+                rid: "R2".into(),
+                name: "random".into(),
+                t: RoomType::Channel,
+                u: UserRef {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    name: None,
+                },
+                open: true,
+                ..Default::default()
+            },
+        );
+        (app, sid)
+    }
+
+    fn to_composer(app: &mut App, sid: &ServerId, rid: &str, m: room::composer::Message) {
+        let epoch = app.servers[sid].generation;
+        let _ = app.update(Message::Room(
+            sid.clone(),
+            epoch,
+            rid.into(),
+            room::Message::Composer(m),
+        ));
+    }
+
+    fn type_in(app: &mut App, sid: &ServerId, rid: &str, s: &str) {
+        use iced::widget::text_editor::{Action, Edit};
+        for ch in s.chars() {
+            let m = room::composer::Message::Editor(Action::Edit(Edit::Insert(ch)));
+            to_composer(app, sid, rid, m);
+        }
+    }
+
+    /// Type in a room, switch rooms, come back to the draft, undo: the
+    /// draft is there and undo has nothing of the earlier visit (review).
+    #[tokio::test]
+    async fn a_room_switch_keeps_no_history() {
+        use room::composer::Message::{Redo, Undo};
+        let (mut app, sid) = app2();
+        let _ = app.open_room(&sid, "R1");
+        type_in(&mut app, &sid, "R1", "hello world");
+        assert_eq!(room(&app, &sid).composer.text(), "hello world");
+        let _ = app.open_room(&sid, "R2");
+        assert!(!app.servers[&sid].rooms.contains_key("R1"));
+        type_in(&mut app, &sid, "R2", "other");
+        let _ = app.open_room(&sid, "R1");
+        assert_eq!(room(&app, &sid).composer.text(), "hello world", "the draft");
+        to_composer(&mut app, &sid, "R1", Undo);
+        assert_eq!(room(&app, &sid).composer.text(), "hello world");
+        to_composer(&mut app, &sid, "R1", Redo);
+        assert_eq!(room(&app, &sid).composer.text(), "hello world");
+        // The new visit has its own steps.
+        type_in(&mut app, &sid, "R1", "!");
+        to_composer(&mut app, &sid, "R1", Undo);
+        assert_eq!(room(&app, &sid).composer.text(), "hello world");
+    }
+
+    /// Shows the admin settings page of `sid` with an unsaved edit.
+    fn dirty_admin(app: &mut App, sid: &ServerId) {
+        use crate::screens::admin::{self, settings};
+        let mut ws = rustket_core::Workspace::new();
+        ws.apply_me(User {
+            id: "me".into(),
+            username: Some("admin".into()),
+            roles: Some(vec!["admin".into(), "user".into()]),
+            ..Default::default()
+        });
+        ws.apply_permission(
+            rustket_core::Change::Inserted,
+            rocketchat::models::Permission {
+                id: "edit-privileged-setting".into(),
+                roles: vec!["admin".into()],
+                updated_at: None,
+            },
+        );
+        let defs: Vec<rocketchat::models::admin::SettingDef> =
+            serde_json::from_value(serde_json::json!([
+                {"_id": "Accounts", "type": "group", "i18nLabel": "Accounts"},
+                {"_id": "A_bool", "type": "boolean", "group": "Accounts", "value": true,
+                 "packageValue": true, "sorter": 1},
+            ]))
+            .unwrap();
+        let url = rocketchat::ServerUrl::parse("http://localhost:3999").unwrap();
+        let images = crate::images::Images::new(None);
+        let config = rustket_core::AppConfig::default();
+        let mut ctx = crate::component::Ctx {
+            server_id: sid,
+            server: &url,
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            config: &config,
+        };
+        let i18n = rustket_core::admin::server_i18n::ServerI18n::default();
+        let mut cx = crate::screens::admin::common::Cx {
+            ctx: &mut ctx,
+            i18n: &i18n,
+            license: None,
+            effects: Vec::new(),
+            confirm: None,
+        };
+        let mut st = settings::State::new();
+        let _ = st.update(settings::Msg::Loaded(Ok(defs)), &mut cx);
+        let _ = st.update(settings::Msg::OpenGroup("Accounts".into()), &mut cx);
+        let _ = st.update(
+            settings::Msg::Set("A_bool".into(), serde_json::json!(false)),
+            &mut cx,
+        );
+        assert!(st.is_dirty());
+        let mut a = admin::Admin::new();
+        a.page = admin::Page::Settings(Box::new(st));
+        app.screen = Screen::Admin(sid.clone(), Box::new(a));
+    }
+
+    /// Review: with unsaved admin settings the Favorites click is held
+    /// back by the question; it jumped the room's open view meanwhile, and
+    /// after "Discard" `Go::Room` opened the room without the jump.
+    #[tokio::test]
+    async fn a_favorites_thread_waits_for_unsaved_admin_settings() {
+        use futures::{FutureExt, StreamExt};
+        let (mut app, sid) = app();
+        let _ = app.open_room(&sid, "R1");
+        assert!(room(&app, &sid).timeline.at_bottom());
+        dirty_admin(&mut app, &sid);
+        open_thread(&mut app, &sid, "H");
+        assert!(matches!(&app.screen, Screen::Admin(_, a) if a.confirm.is_some()));
+        let rv = room(&app, &sid);
+        assert_eq!(rv.timeline.selected(), None, "not before the answer");
+        assert!(rv.timeline.at_bottom());
+        let discard = app.update(Message::Admin(
+            sid.clone(),
+            crate::screens::admin::Message::DiscardAndLeave,
+        ));
+        let mut replayed = Vec::new();
+        if let Some(mut stream) = iced_runtime::task::into_stream(discard) {
+            while let Some(Some(a)) = stream.next().now_or_never() {
+                if let iced_runtime::Action::Output(m @ Message::Sidebar(..)) = a {
+                    replayed.push(m);
+                }
+            }
+        }
+        assert_eq!(replayed.len(), 1);
+        for m in replayed {
+            let _ = app.update(m);
+        }
+        assert!(matches!(app.screen, Screen::Server));
+        let rv = room(&app, &sid);
+        assert_eq!(
+            rv.panel.kind(),
+            Some(&crate::room::panel::Kind::Thread("H".into()))
+        );
+        assert_eq!(rv.timeline.selected(), Some("H"));
+        assert!(!rv.timeline.at_bottom());
     }
 }

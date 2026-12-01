@@ -322,7 +322,7 @@ impl App {
     }
 
     /// Runs `f` on the open view of `rid` and handles its effects.
-    fn room_run(
+    pub(super) fn room_run(
         &mut self,
         sid: &ServerId,
         rid: &str,

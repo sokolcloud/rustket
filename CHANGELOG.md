@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redo in the message editor of a
+  room and of a thread, also while editing a message (⌘Z and ⇧⌘Z on macOS),
+  with a Russian or other non-Latin keyboard layout too. Typing is undone
+  word by word; a paste, an autocomplete, an emoji or a format is undone in
+  one step; a sent message does not come back.
+- A starred thread opened from Favorites shows the room at the thread's
+  first message, highlighted, next to the thread, also when that message is
+  older than the loaded history; before, the room opened at its end. Any
+  jump from the bottom of a room to an older message (search, Activity,
+  Later, links) no longer falls back to the end of the room.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

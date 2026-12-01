@@ -135,6 +135,33 @@ fn format_on(
     })
 }
 
+/// Undo or redo in a message editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoKey {
+    Undo,
+    Redo,
+}
+
+/// Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z and (not on macOS) Ctrl+Y redo.
+/// Letters match as in the other chords (`is_char`): `я` on the Z key of a
+/// Russian layout is Z.
+pub fn undo(key: &Key, physical: Physical, m: Modifiers) -> Option<UndoKey> {
+    undo_on(key, physical, m, cfg!(target_os = "macos"))
+}
+
+fn undo_on(key: &Key, physical: Physical, m: Modifiers, mac: bool) -> Option<UndoKey> {
+    if !m.command() || m.alt() {
+        return None;
+    }
+    let is = |c| is_char(key, physical, c);
+    match m.shift() {
+        false if is('z') => Some(UndoKey::Undo),
+        true if is('z') => Some(UndoKey::Redo),
+        false if !mac && is('y') => Some(UndoKey::Redo),
+        _ => None,
+    }
+}
+
 /// The app listener (`listen_with`): app-wide chords at any capture status,
 /// except two that only count when no widget took the key:
 /// - "react to the last message": a focused composer handles it itself for
@@ -506,6 +533,8 @@ mod tests {
             's' => Code::KeyS,
             'u' => Code::KeyU,
             'x' => Code::KeyX,
+            'y' => Code::KeyY,
+            'z' => Code::KeyZ,
             '9' => Code::Digit9,
             '/' => Code::Slash,
             '\\' => Code::Backslash,
@@ -567,6 +596,49 @@ mod tests {
         assert_eq!(global(&ch("s"), NONE, cs), Some(Shortcut::Later));
         // Alt (AltGr) is never part of an app-wide chord.
         assert_eq!(global(&ch("k"), NONE, cmd | Modifiers::ALT), None);
+    }
+
+    #[test]
+    fn undo_chords() {
+        let cmd = Modifiers::COMMAND;
+        let cs = cmd | Modifiers::SHIFT;
+        for mac in [false, true] {
+            assert_eq!(undo_on(&ch("z"), NONE, cmd, mac), Some(UndoKey::Undo));
+            assert_eq!(undo_on(&ch("z"), NONE, cs, mac), Some(UndoKey::Redo));
+            assert_eq!(undo_on(&ch("Z"), NONE, cs, mac), Some(UndoKey::Redo));
+            // Russian layout: `я` on the Z key, `н` on the Y key.
+            let z = code_of('z');
+            assert_eq!(undo_on(&ch("я"), z, cmd, mac), Some(UndoKey::Undo));
+            assert_eq!(undo_on(&ch("Я"), z, cs, mac), Some(UndoKey::Redo));
+            // QWERTZ: the layout's own letter counts, not the key.
+            assert_eq!(
+                undo_on(&ch("z"), code_of('y'), cmd, mac),
+                Some(UndoKey::Undo)
+            );
+            assert_eq!(undo_on(&ch("y"), z, cmd | Modifiers::SHIFT, mac), None);
+            // Dvorak types `z` on the `/` key.
+            let slash = Physical::Code(Code::Slash);
+            assert_eq!(undo_on(&ch("z"), slash, cmd, mac), Some(UndoKey::Undo));
+            assert_eq!(undo_on(&ch("z"), NONE, Modifiers::empty(), mac), None);
+            assert_eq!(undo_on(&ch("z"), NONE, cmd | Modifiers::ALT, mac), None);
+            assert_eq!(undo_on(&ch("x"), NONE, cmd, mac), None);
+        }
+        // Ctrl+Y redoes on Linux and Windows only.
+        let y = code_of('y');
+        assert_eq!(undo_on(&ch("y"), NONE, cmd, false), Some(UndoKey::Redo));
+        assert_eq!(undo_on(&ch("н"), y, cmd, false), Some(UndoKey::Redo));
+        assert_eq!(undo_on(&ch("y"), NONE, cmd, true), None);
+        assert_eq!(undo_on(&ch("y"), NONE, cs, false), None);
+        // No other chord takes these keys.
+        for (k, p, m) in [
+            (ch("z"), NONE, cmd),
+            (ch("z"), NONE, cs),
+            (ch("y"), NONE, cmd),
+            (ch("я"), code_of('z'), cmd),
+        ] {
+            assert_eq!(global(&k, p, m), None);
+            assert_eq!(format(&k, p, m, None), None);
+        }
     }
 
     #[test]
