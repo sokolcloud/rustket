@@ -168,7 +168,9 @@ pub enum Error {
     },
     #[error("method error: {0}")]
     Method(Box<MethodError>),
-    #[error("invalid JSON: {0}")]
+    /// Displayed without payload text ([`crate::SafeJsonError`]); its
+    /// `Debug` and `source()` are serde's own text, so log it with `%`.
+    #[error("invalid JSON: {}", crate::SafeJsonError(.0))]
     Json(#[from] serde_json::Error),
     #[error("invalid URL: {0}")]
     Url(String),

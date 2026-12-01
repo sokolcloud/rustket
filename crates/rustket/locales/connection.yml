@@ -11,6 +11,12 @@ connection.reconnecting:
   es: "Conexión perdida. Reconectando (intento %{attempt})…"
   th: "การเชื่อมต่อขาดหาย กำลังเชื่อมต่อใหม่ (ครั้งที่ %{attempt})…"
   zh: "连接已断开，正在重新连接（第 %{attempt} 次尝试）…"
+connection.reconnecting_reason:
+  en: "Cannot connect. %{error} Reconnecting (attempt %{attempt})…"
+  ru: "Не удаётся подключиться. %{error} Переподключение (попытка %{attempt})…"
+  es: "No se puede conectar. %{error} Reconectando (intento %{attempt})…"
+  th: "เชื่อมต่อไม่ได้ %{error} กำลังเชื่อมต่อใหม่ (ครั้งที่ %{attempt})…"
+  zh: "无法连接。%{error}正在重新连接（第 %{attempt} 次尝试）…"
 connection.offline:
   en: "Offline"
   ru: "Нет соединения"

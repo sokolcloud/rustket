@@ -785,8 +785,8 @@ impl Driver {
     ) -> Option<Outcome> {
         let msg: ServerMessage = match serde_json::from_str(text) {
             Ok(m) => m,
-            Err(e) => {
-                log_unparsed(text, &e);
+            Err(_) => {
+                log_unparsed(text);
                 return None;
             }
         };
@@ -976,10 +976,12 @@ fn hook_panicked() -> HookError {
     HookError::retry("on_connected hook panicked")
 }
 
-fn log_unparsed(text: &str, error: &serde_json::Error) {
+fn log_unparsed(text: &str) {
     match serde_json::from_str::<Value>(text) {
-        // Syntax errors only carry a position, never content.
-        Err(_) => warn!(%error, len = text.len(), "ignoring malformed DDP frame"),
+        // The error of this parse, not of the `ServerMessage` one: that can
+        // fail on a value (an unknown `msg`) before it reaches the syntax
+        // error. Syntax errors only carry a position, never content.
+        Err(syntax) => warn!(error = %syntax, len = text.len(), "ignoring malformed DDP frame"),
         // Data errors may quote values (e.g. a result field), so no details.
         Ok(value) => match value.get("msg").and_then(Value::as_str) {
             None => trace!(len = text.len(), "ignoring DDP frame without msg"),
@@ -1235,6 +1237,37 @@ pub fn log_safe(text: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A frame that is not JSON but whose `ServerMessage` parse fails first
+    /// on a value: the warning quotes nothing of it.
+    #[test]
+    fn malformed_frames_are_logged_without_their_text() {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for text in [r#""MARKER message body" x"#, r#"{"msg":"MARKER", "x": }"#] {
+            assert!(serde_json::from_str::<ServerMessage>(text).is_err());
+            let buf = Buf::default();
+            let w = buf.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_max_level(tracing::Level::WARN)
+                .with_ansi(false)
+                .finish();
+            tracing::subscriber::with_default(sub, || log_unparsed(text));
+            let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+            assert!(out.contains("ignoring malformed DDP frame"), "{out}");
+            assert!(!out.contains("MARKER"), "{out}");
+        }
+    }
 
     #[test]
     fn sub_key_ignores_object_key_order() {

@@ -34,7 +34,8 @@
 //!   live DDP socket.
 //! - **Faults**: [`MockRc::kill`] drops the live DDP sockets;
 //!   [`MockRc::refuse`] drops every new connection (REST and DDP: the server is
-//!   unreachable); [`MockRc::stall`] accepts new DDP sockets and never reads
+//!   unreachable); [`MockRc::refuse_websocket`] answers the WebSocket with a
+//!   404 (a proxy that passes only REST); [`MockRc::stall`] accepts new DDP sockets and never reads
 //!   from them; [`MockRc::freeze`] stops reading the live ones;
 //!   [`MockRc::mute`] makes the live ones read and drop every frame, answer
 //!   nothing and notice only their end.
@@ -230,6 +231,9 @@ struct State {
     settings: BTreeMap<String, Value>,
     methods: HashMap<String, MethodHandler>,
     refuse: bool,
+    /// WebSocket upgrades are answered as REST (a 404): a proxy that passes
+    /// only REST.
+    no_websocket: bool,
     stall: bool,
     /// [`TOKEN`] is accepted (REST and the DDP resume).
     token_ok: bool,
@@ -298,6 +302,7 @@ impl MockRc {
                 settings: default_settings(),
                 methods: HashMap::new(),
                 refuse: false,
+                no_websocket: false,
                 stall: false,
                 token_ok: true,
                 requests: Vec::new(),
@@ -527,6 +532,12 @@ impl MockRc {
         self.shared.lock().refuse = on;
     }
 
+    /// While on, a WebSocket upgrade is answered like any unknown REST path
+    /// (404): a proxy in front that passes only REST.
+    pub fn refuse_websocket(&self, on: bool) {
+        self.shared.lock().no_websocket = on;
+    }
+
     /// While off, [`TOKEN`] is refused like a revoked token: REST answers 401
     /// and the DDP resume login a 403 (live sockets stay; [`Self::kill`]
     /// makes them resume).
@@ -655,7 +666,8 @@ async fn serve_plain(server: Arc<Shared>, stream: TcpStream) {
     let mut head = [0u8; 2048];
     let n = stream.peek(&mut head).await.unwrap_or(0);
     let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
-    if head.starts_with("get /websocket") || head.contains("upgrade: websocket") {
+    let websocket = head.starts_with("get /websocket") || head.contains("upgrade: websocket");
+    if websocket && !server.lock().no_websocket {
         serve_ddp(server, stream).await;
     } else {
         serve_http(&server, stream).await;

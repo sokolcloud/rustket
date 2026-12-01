@@ -859,7 +859,10 @@ fn connection_clears_typing() {
     let now = Instant::now();
     ws.apply_user_activity_at("r", "bob", &["user-typing".into()], None, now);
     ws.apply_connection(ConnectionState::Connected);
-    ws.apply_connection(ConnectionState::Reconnecting { attempt: 1 });
+    ws.apply_connection(ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    });
     assert!(ws.typing_label("r", None, now).is_none());
     ws.apply_logged_out();
     assert_eq!(ws.connection(), &ConnectionState::LoggedOut);

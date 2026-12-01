@@ -58,7 +58,9 @@ pub enum CacheError {
     Sqlite(#[from] rusqlite::Error),
     #[error("cache file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("cache data: {0}")]
+    /// Displayed without the stored text ([`rocketchat::SafeJsonError`]);
+    /// its `Debug` and `source()` are serde's own text, so log it with `%`.
+    #[error("cache data: {}", rocketchat::SafeJsonError(.0))]
     Json(#[from] serde_json::Error),
     #[error("cache schema {found} is newer than {supported}")]
     Incompatible { found: i64, supported: i64 },

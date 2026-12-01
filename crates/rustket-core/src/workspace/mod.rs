@@ -156,9 +156,12 @@ pub enum ConnectionState {
     Disconnected,
     Connecting,
     Connected,
-    /// Waiting before the next reconnect attempt.
+    /// Waiting before the next reconnect attempt. `reason`: why the last
+    /// attempt to start the session failed (safe to show and to log); `None`
+    /// while a running session reconnects.
     Reconnecting {
         attempt: u32,
+        reason: Option<rocketchat::ConnectFailure>,
     },
     /// The token was rejected; the user must log in again.
     LoggedOut,

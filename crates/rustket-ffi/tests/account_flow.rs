@@ -809,6 +809,59 @@ fn killed_connection_reconnects_and_resyncs_with_delta() {
     assert!(mock.ddp_connections() >= 2);
 }
 
+/// A session that cannot start says why in its reconnecting state: a
+/// WebSocket answered with HTTP 404 (a proxy that passes only REST), then an
+/// unreachable server; online again, no reason is left.
+#[test]
+fn reconnecting_says_why_the_session_cannot_start() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "reconnect-reason");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    mock.refuse_websocket(true);
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    let reason = |s: &AccountSnapshot| match &s.connection {
+        Connection::Reconnecting {
+            reason: Some(r), ..
+        } => Some(r.clone()),
+        _ => None,
+    };
+    let refused = rec.wait("a refused handshake", |s| s.states.iter().find_map(reason));
+    assert_eq!(refused.kind, ErrorKind::Server);
+    assert_eq!(
+        refused.reason.as_deref(),
+        Some("WebSocket handshake answered with HTTP 404")
+    );
+
+    let from = rec.seen.lock().unwrap().states.len();
+    mock.refuse_websocket(false);
+    mock.refuse(true);
+    account.reconnect();
+    let unreachable = rec.wait("an unreachable server", |s| {
+        s.states[from..]
+            .iter()
+            .filter_map(reason)
+            .find(|r| r.kind == ErrorKind::Network)
+    });
+    let text = format!("{unreachable:?}");
+    assert!(
+        !text.contains(TOKEN) && !text.contains("127.0.0.1"),
+        "{text}"
+    );
+
+    let from = rec.seen.lock().unwrap().states.len();
+    mock.refuse(false);
+    account.reconnect();
+    rec.wait("online", |s| {
+        s.states[from..].iter().find(|x| online(x)).cloned()
+    });
+    let last = rec.seen.lock().unwrap().states.last().cloned().unwrap();
+    assert_eq!(last.connection, Connection::Online);
+}
+
 // --- the token in the secret store ---------------------------------------------
 
 #[test]

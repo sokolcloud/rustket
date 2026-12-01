@@ -824,7 +824,13 @@ fn globals() {
         )]))
     );
     assert_eq!(
-        Connection::of(&ConnectionState::Reconnecting { attempt: 2 }, true),
+        Connection::of(
+            &ConnectionState::Reconnecting {
+                attempt: 2,
+                reason: None,
+            },
+            true
+        ),
         Connection::Offline { cache: true }
     );
 }
@@ -1439,7 +1445,10 @@ fn account_env_of_a_workspace() {
             },
         );
     }
-    ws.apply_connection(ConnectionState::Reconnecting { attempt: 1 });
+    ws.apply_connection(ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    });
     let sub = |rid: &str, open: bool, extra: serde_json::Value| -> Subscription {
         let mut v = serde_json::json!({
             "_id": format!("s-{rid}"), "rid": rid, "name": rid, "t": "c", "open": open,

@@ -1132,7 +1132,7 @@ fn map_connect_error(e: ConnectError) -> Error {
 
 fn map_ws_error(e: tokio_tungstenite::tungstenite::Error) -> Error {
     use tokio_tungstenite::tungstenite::Error as W;
-    use tokio_tungstenite::tungstenite::error::TlsError;
+    use tokio_tungstenite::tungstenite::error::{ProtocolError, TlsError};
     match e {
         W::Io(e) => Error::Io(e),
         W::Tls(TlsError::Rustls(e)) => match *e {
@@ -1147,6 +1147,16 @@ fn map_ws_error(e: tokio_tungstenite::tungstenite::Error) -> Error {
             status: response.status().as_u16(),
             body: String::new(),
         },
+        // The peer closed the connection before or during the handshake: a
+        // network failure, not an answer.
+        e @ (W::ConnectionClosed
+        | W::AlreadyClosed
+        | W::Protocol(
+            ProtocolError::HandshakeIncomplete | ProtocolError::ResetWithoutClosingHandshake,
+        )) => Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            format!("websocket: {e}"),
+        )),
         other => Error::Protocol(format!("websocket: {other}")),
     }
 }
@@ -1197,5 +1207,47 @@ mod me_retry_tests {
             code: None,
         };
         assert_eq!(me_retry_delay(&gone, 1), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod ws_error_tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::Error as W;
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+
+    /// A connection closed during the handshake is a network failure; the
+    /// handshake answered with a status keeps it.
+    #[test]
+    fn closed_handshake_is_a_network_failure() {
+        for e in [
+            W::ConnectionClosed,
+            W::AlreadyClosed,
+            W::Protocol(ProtocolError::HandshakeIncomplete),
+            W::Protocol(ProtocolError::ResetWithoutClosingHandshake),
+        ] {
+            let mapped = map_ws_error(e);
+            assert!(
+                matches!(&mapped, Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionAborted),
+                "{mapped:?}"
+            );
+            assert_eq!(
+                crate::ConnectFailure::of(&mapped).kind,
+                crate::ConnectFailureKind::Network
+            );
+        }
+        let response = tokio_tungstenite::tungstenite::http::Response::builder()
+            .status(404)
+            .body(None)
+            .unwrap();
+        assert!(matches!(
+            map_ws_error(W::Http(Box::new(response))),
+            Error::Status { status: 404, .. }
+        ));
+        assert!(matches!(
+            map_ws_error(W::Protocol(ProtocolError::WrongHttpMethod)),
+            Error::Protocol(_)
+        ));
     }
 }

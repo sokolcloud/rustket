@@ -125,7 +125,7 @@ impl SettingQuery {
             Value::String(s) => match serde_json::from_str::<Value>(&s) {
                 Ok(v) => v,
                 Err(e) => {
-                    tracing::debug!(error = %e, "invalid setting query");
+                    tracing::debug!(error = %crate::SafeJsonError(&e), "invalid setting query");
                     return None;
                 }
             },

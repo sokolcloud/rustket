@@ -325,6 +325,43 @@ async fn http_200_with_success_false() {
     assert_eq!(c.me().await.unwrap_err().api_error_code(), Some("error-x"));
 }
 
+/// A body that is not JSON (cut off, an HTML page) or that does not fit the
+/// type: the error text holds none of it.
+#[tokio::test]
+async fn invalid_json_errors_quote_no_body() {
+    for (body, want) in [
+        (
+            r#"{"messages":[{"msg":"SECRET-BODY"#,
+            "invalid JSON: EOF while parsing a string (eof at line 1 column 32); 32 bytes",
+        ),
+        (
+            "<html>SECRET-BODY</html>",
+            "invalid JSON: expected value (syntax at line 1 column 1); 24 bytes, an HTML page?",
+        ),
+    ] {
+        let (pa, _) = serve(move |_| Some(json_ok(body))).await;
+        let c = client(&format!("http://127.0.0.1:{pa}"));
+        let text = c.me().await.unwrap_err().to_string();
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
+    let (pa, _) = serve(|_| {
+        Some(json_ok(
+            r#"{"_id":"u1","username":"alice","active":"SECRET-BODY"}"#,
+        ))
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let e = c.me().await.unwrap_err();
+    assert!(matches!(e, Error::Json(_)), "{e:?}");
+    let text = e.to_string();
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(
+        text.starts_with("invalid JSON: invalid type: string, expected a boolean"),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn redirect_loops_and_protocol_relative() {
     let (pb, log_b) = serve(|_| Some(json_ok("{}"))).await;

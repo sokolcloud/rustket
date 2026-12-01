@@ -382,7 +382,10 @@ fn feeds_go_stale_and_join_rewrites() {
     }));
     assert!(ws.take_changes().areas.contains(Dirty::FEEDS));
     assert_eq!(ws.feeds().feed("r").unwrap().messages()[0].msg, "TEXT A");
-    ws.apply_connection(ConnectionState::Reconnecting { attempt: 1 });
+    ws.apply_connection(ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    });
     assert!(ws.feeds().feed("r").unwrap().is_stale());
     // Leaving the room drops its feed.
     ws.apply_subscription(Change::Removed, unread_sub("r", RoomType::Channel, 0));
@@ -731,7 +734,10 @@ fn thread_mentions_survive_a_reconnect() {
     };
     let st = LoadState::default();
     assert_eq!(load::plan(&ws, &wanted, &st, t0), Next::Idle);
-    ws.apply_connection(ConnectionState::Reconnecting { attempt: 1 });
+    ws.apply_connection(ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    });
     assert!(ws.feeds().thread_mention("c", "t1").is_some());
     ws.apply_connection(ConnectionState::Connected);
     let fm = Fetch::ThreadMentions { rid: "c".into() };
@@ -772,7 +778,10 @@ fn plan_reloads_stale_feeds_and_idles_from_cache() {
     };
     let st = LoadState::default();
     assert_eq!(load::plan(&ws, &wanted, &st, t0), Next::Idle, "loaded");
-    ws.apply_connection(ConnectionState::Reconnecting { attempt: 1 });
+    ws.apply_connection(ConnectionState::Reconnecting {
+        attempt: 1,
+        reason: None,
+    });
     ws.apply_connection(ConnectionState::Connected);
     let fa = Fetch::Feed {
         rid: "a".into(),

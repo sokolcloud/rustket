@@ -53,6 +53,10 @@ pub enum ConnectionState {
         attempt: u32,
         retry_in: Duration,
         reason: String,
+        /// Why the last attempt failed, when it is known as an error: set
+        /// by the start of a session (`rustket_core::session::runner`), not
+        /// by the reconnects of a running one.
+        failure: Option<crate::ConnectFailure>,
     },
     /// Stopped reconnecting (e.g. the server rejected the protocol version).
     /// [`Session::reconnect_now`](super::Session::reconnect_now) retries.
@@ -81,6 +85,7 @@ impl From<&meteor_ddp::ConnectionState> for ConnectionState {
                 attempt: *attempt,
                 retry_in: *retry_in,
                 reason: reason.clone(),
+                failure: None,
             },
             D::Failed { reason } => Self::Failed {
                 reason: reason.clone(),
@@ -473,7 +478,11 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
     match T::deserialize(v) {
         Ok(t) => Some(t),
         Err(e) => {
-            tracing::debug!(error = %e, ty = std::any::type_name::<T>(), "invalid event payload");
+            tracing::debug!(
+                error = %crate::SafeJsonError(&e),
+                ty = std::any::type_name::<T>(),
+                "invalid event payload"
+            );
             None
         }
     }
@@ -776,4 +785,21 @@ fn decode_notify_all(event: &str, args: &[Value]) -> Option<SessionEvent> {
         )),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// An event payload that does not parse is logged without its text.
+    #[test]
+    fn invalid_payloads_are_logged_without_their_text() {
+        let logged = crate::json_error::captured_logs(|| {
+            assert_eq!(parse::<u32>(&json!("SECRETMARK")), None);
+        });
+        assert!(logged.contains("invalid event payload"), "{logged}");
+        assert!(!logged.contains("SECRETMARK"), "{logged}");
+    }
 }

@@ -181,8 +181,15 @@ snapshot of the account, also across a restart of its actor.
 while it is signed in without a session: `Suspended`, or after the
 session ended and before a new one starts.
 Otherwise it is `Connecting`, `Online`, `Reconnecting { attempt,
-retry_in_ms }` or `Failed { error }` (the session could not start;
-`reconnect()` tries again). Choose the screen from `phase` and the
+retry_in_ms, reason }` or `Failed { error }` (the session could not start;
+`reconnect()` tries again). `reason` says why the last attempt to start the
+session failed: `Network` (unreachable), `Timeout`, `Server` (the server or
+its proxy refused; a WebSocket handshake answered with an HTTP status reads
+"WebSocket handshake answered with HTTP 404"), `RateLimited`, or `Internal`
+for anything else; `None` while a running session reconnects. The desktop
+shows it from the second attempt on, so that a one-off failure does not
+flash an error; a screen can do the same, with the attempt count, the
+countdown and the retry button as before. Choose the screen from `phase` and the
 connection banner from `connection`.
 `sync` is `Idle`, `Loading` (the initial load or a catch-up) or
 `Retrying { attempt, retry_in_ms, error }`. Both `retry_in_ms` count from
@@ -1296,10 +1303,11 @@ seen while the app is in the background, up to the suspension.
   ever: the core's session runner gives up only on a rejected token, a
   certificate, TLS or URL error (`rustket_core::session::runner`), and
   retries anything else with a back-off growing to 60 s. `connection` never
-  becomes `Failed`, the room list stays empty (the initial load needs a
-  session), and `Reconnecting` carries no reason; a screen can only show
-  the attempt count and the next retry (`retry_in_ms`), and perhaps a hint
-  after several attempts.
+  becomes `Failed` and the room list stays empty (the initial load needs a
+  session); `Reconnecting.reason` says why (`Server`, "WebSocket handshake
+  answered with HTTP 404"), so a screen can show it next to the attempt
+  count and the next retry (`retry_in_ms`). The reconnects of a session
+  that was up once carry no reason (the DDP client reports only a text).
 - `server_info` and `probe_server` use the default REST timeout (60 s per
   call); mobile may want a shorter probe.
 - A host store that calls back into `secrets_status` from inside a store
