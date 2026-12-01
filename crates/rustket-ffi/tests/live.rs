@@ -486,6 +486,210 @@ fn live_visible_room_is_marked_read() {
     assert_eq!(logout(&alice), Ok(()));
 }
 
+/// Proves the rule that waits for the first unread message
+/// (`mark_read_on_open` off) on the real server: a visible unread room
+/// stays unread until its first unread message is reported shown
+/// (`Room.message_shown`), then the server's subscription is read.
+#[test]
+fn live_room_is_read_once_its_first_unread_was_shown() {
+    let Some(server) = server() else { return };
+    let bob_rest = Rest::login(&server, "bob");
+    let room = bob_rest.group("read-b", &["alice"]);
+    let device = Device::new(&server, "live-read-b");
+    device.rk.set_mark_read_on_open(false);
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room read in the list", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    // A new room's subscription has no last seen time: read once first,
+    // so that the next message has a place after it.
+    bob_rest.post(&room.rid, &unique("earlier"));
+    wait_list(&rec, "the room unread", |l| {
+        row_of(l, &room.rid).is_some_and(unread)
+    });
+    let (earlier, _) = open(&alice, &room.rid);
+    let e = earlier.clone();
+    assert_eq!(
+        call("mark_read", async move { e.mark_read(false).await }),
+        Ok(())
+    );
+    wait_list(&rec, "the room read", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    earlier.detach();
+    bob_rest.post(&room.rid, &unique("first unread"));
+    wait_list(&rec, "the room unread again", |l| {
+        row_of(l, &room.rid).is_some_and(unread)
+    });
+    let (r, obs) = open(&alice, &room.rid);
+    let t = wait_timeline(&obs, "the divider", |t| {
+        !t.loading_before && t.unread_divider_id.is_some()
+    });
+    let first = t.unread_divider_id.clone().unwrap();
+    r.set_visible(true);
+    // Shown is not seen: still unread a moment later.
+    std::thread::sleep(Duration::from_secs(1));
+    let list = alice.room_list();
+    assert!(
+        row_of(&list, &room.rid).is_some_and(unread),
+        "marked on show"
+    );
+    r.message_shown(first);
+    wait_list(&rec, "the room read", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    let uid = alice.state().me.expect("me").user_id;
+    let alice_rest = device.rest_as(&alice.server_id(), &uid);
+    poll_until("the server's subscription read", || {
+        let sub = block(
+            "subscriptions.getOne",
+            alice_rest.subscriptions_get_one(&room.rid),
+        )
+        .unwrap_or_else(|e| panic!("subscriptions.getOne: {e}"));
+        sub.unread == 0 && !sub.alert
+    });
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves, against the order the real server sends things in (the
+/// subscription change of a plain message before the message itself), that
+/// under the rule that waits for the first unread message a visible room
+/// that is read and caught up is not marked when another user posts, until
+/// the facade is told the new message was shown.
+#[test]
+fn live_new_message_in_a_visible_room_waits_for_its_report() {
+    let Some(server) = server() else { return };
+    let bob_rest = Rest::login(&server, "bob");
+    let room = bob_rest.group("read-b-new", &["alice"]);
+    let device = Device::new(&server, "live-read-b-new");
+    device.rk.set_mark_read_on_open(false);
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room read in the list", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    // A last seen time first, as in the test above.
+    let earlier = bob_rest.post(&room.rid, &unique("earlier"));
+    wait_list(&rec, "the room unread", |l| {
+        row_of(l, &room.rid).is_some_and(unread)
+    });
+    let (r, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the earlier message", |t| {
+        !t.loading_before && t.rows.iter().any(|m| m.id == earlier)
+    });
+    let e = r.clone();
+    assert_eq!(
+        call("mark_read", async move { e.mark_read(false).await }),
+        Ok(())
+    );
+    wait_list(&rec, "the room read", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    r.set_visible(true);
+    r.message_shown(earlier);
+    let new = bob_rest.post(&room.rid, &unique("plain"));
+    wait_timeline(&obs, "the new message", |t| {
+        t.rows.iter().any(|m| m.id == new)
+    });
+    wait_list(&rec, "the room unread again", |l| {
+        row_of(l, &room.rid).is_some_and(unread)
+    });
+    // Not reported, not seen: still unread a moment later.
+    std::thread::sleep(Duration::from_secs(1));
+    let list = alice.room_list();
+    assert!(
+        row_of(&list, &room.rid).is_some_and(unread),
+        "marked without a report"
+    );
+    r.message_shown(new);
+    wait_list(&rec, "the room read after the report", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    let uid = alice.state().me.expect("me").user_id;
+    let alice_rest = device.rest_as(&alice.server_id(), &uid);
+    poll_until("the server's subscription read", || {
+        let sub = block(
+            "subscriptions.getOne",
+            alice_rest.subscriptions_get_one(&room.rid),
+        )
+        .unwrap_or_else(|e| panic!("subscriptions.getOne: {e}"));
+        sub.unread == 0 && !sub.alert
+    });
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Row (e) of the rule that waits for the first unread message, against
+/// the real server: a visible room that is read and caught up; another user
+/// posts a message and deletes it at once. Rocket.Chat keeps the alert of a
+/// deleted message, so the room turns unread with nothing behind it: the
+/// facade asks the server, which has nothing, and marks the room without
+/// any report (its last seen time on the server passes the message).
+#[test]
+fn live_message_deleted_at_once_leaves_the_room_read() {
+    let Some(server) = server() else { return };
+    let bob_rest = Rest::login(&server, "bob");
+    let room = bob_rest.group("read-b-deleted", &["alice"]);
+    let device = Device::new(&server, "live-read-b-deleted");
+    device.rk.set_mark_read_on_open(false);
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room read in the list", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    // A last seen time first, as in the tests above.
+    let earlier = bob_rest.post(&room.rid, &unique("earlier"));
+    wait_list(&rec, "the room unread", |l| {
+        row_of(l, &room.rid).is_some_and(unread)
+    });
+    let (r, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the earlier message", |t| {
+        !t.loading_before && t.rows.iter().any(|m| m.id == earlier)
+    });
+    let e = r.clone();
+    assert_eq!(
+        call("mark_read", async move { e.mark_read(false).await }),
+        Ok(())
+    );
+    wait_list(&rec, "the room read", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    r.set_visible(true);
+    r.message_shown(earlier);
+    let gone = block(
+        "chat.sendMessage",
+        bob_rest
+            .0
+            .send_message(&rocketchat::models::OutgoingMessage::new(
+                &room.rid,
+                unique("deleted at once"),
+            )),
+    )
+    .unwrap_or_else(|e| panic!("chat.sendMessage: {e}"));
+    block(
+        "chat.delete",
+        bob_rest.0.delete_message(&room.rid, &gone.id),
+    )
+    .unwrap_or_else(|e| panic!("chat.delete: {e}"));
+    let sent = gone.ts.expect("the message's time").timestamp_millis();
+    let uid = alice.state().me.expect("me").user_id;
+    let alice_rest = device.rest_as(&alice.server_id(), &uid);
+    poll_until("the server's subscription read past the message", || {
+        let sub = block(
+            "subscriptions.getOne",
+            alice_rest.subscriptions_get_one(&room.rid),
+        )
+        .unwrap_or_else(|e| panic!("subscriptions.getOne: {e}"));
+        sub.unread == 0 && !sub.alert && sub.ls.is_some_and(|ls| ls.timestamp_millis() >= sent)
+    });
+    wait_list(&rec, "the room read in the list", |l| {
+        row_of(l, &room.rid).is_some_and(|r| !unread(r))
+    });
+    let t = r.snapshot();
+    assert!(
+        t.rows.iter().all(|m| m.id != gone.id),
+        "the deleted message shown"
+    );
+    assert_eq!(logout(&alice), Ok(()));
+}
+
 /// Proves the probe against the real `/api/info`, settings and services,
 /// and that a real non-Rocket.Chat HTTP server is told apart.
 #[test]

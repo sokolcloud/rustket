@@ -89,6 +89,9 @@ pub(super) struct LifeState {
     /// The earliest suspension not caught up yet: the next ready session
     /// catches up from it, the first sync that completes clears it.
     resumed_from: Option<SystemTime>,
+    /// The next ready session is the one a resume started
+    /// ([`take_resume_ready`]).
+    resume_ready: bool,
     /// When a network change last made this account act.
     last_network: Option<Instant>,
     /// The deferred network action of the current interval: its number and
@@ -381,6 +384,7 @@ fn resume(actor: &mut Actor) {
     browser::resume(actor);
     if actor.is_signed_in() {
         actor.life.resumed_from = Some(actor.life.resumed_from.map_or(at, |r| r.min(at)));
+        actor.life.resume_ready = true;
         actor.ws.apply_connection(ConnectionState::Connecting);
     }
     match actor.life.closing.clone() {
@@ -490,6 +494,15 @@ pub(super) fn delta_allowed(actor: &Actor) -> bool {
 /// A sync completed: the account has caught up with every suspension.
 pub(super) fn caught_up(actor: &mut Actor) {
     actor.life.resumed_from = None;
+    actor.life.resume_ready = false;
+}
+
+/// A session is ready: whether it is the first one a resume started, before
+/// the account caught up. The suspension already started rule B's ranges
+/// over (`rooms::drop_watches`), so this one keeps the rows the host
+/// reported since the resume; any later session starts them over.
+pub(super) fn take_resume_ready(actor: &mut Actor) -> bool {
+    std::mem::take(&mut actor.life.resume_ready) && actor.life.resumed_from.is_some()
 }
 
 /// A delta suffices after a suspension from `suspended_at` until `now` when
@@ -577,9 +590,10 @@ impl Rustket {
     /// closed) and catches up with what it missed: a delta sync, or the full
     /// load when the app was suspended for 24 h or more; open rooms are
     /// brought up to date and watched again, and a visible room that is
-    /// unread is marked read. Without a `suspend` before it, every live
-    /// session reconnects now (a socket that died in the background may
-    /// still look connected). Does nothing before `start`.
+    /// unread is marked read (with `mark_read_on_open` off, once its first
+    /// unread message was reported, `Room.message_shown`). Without a
+    /// `suspend` before it, every live session reconnects now (a socket
+    /// that died in the background may still look connected). Does nothing before `start`.
     pub fn resume(&self) {
         if !self.shared.config.is_loaded() {
             return;
@@ -777,10 +791,12 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                started: rooms::SyncStart::default(),
                 delta: Box::new(Err(rocketchat::Error::Status {
                     status: 500,
                     body: String::new(),
                 })),
+                synced: Vec::new(),
                 rooms: Vec::new(),
             },
         );
@@ -789,7 +805,9 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation: generation - 1,
+                started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
+                synced: Vec::new(),
                 rooms: Vec::new(),
             },
         );
@@ -799,7 +817,9 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
+                synced: Vec::new(),
                 rooms: Vec::new(),
             },
         );
@@ -1041,6 +1061,25 @@ mod tests {
         assert!(was_closed, "suspend returned before the close");
     }
 
+    /// Only the first ready session after a resume skips rule B's restart:
+    /// the flag is taken once, and a completed sync drops it. Seen to
+    /// catch: `take_resume_ready` not consuming the flag (a second ready
+    /// session before the catch-up would keep the reports of the first).
+    #[test]
+    fn resume_ready_is_taken_once() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let _rt = runtime::runtime().unwrap().enter();
+        assert!(!take_resume_ready(&mut actor));
+        tell(&mut actor, &app, true);
+        tell(&mut actor, &app, false);
+        assert!(take_resume_ready(&mut actor));
+        assert!(!take_resume_ready(&mut actor));
+        tell(&mut actor, &app, true);
+        tell(&mut actor, &app, false);
+        caught_up(&mut actor);
+        assert!(!take_resume_ready(&mut actor));
+    }
+
     /// After a suspension too long for a delta, every sync is the full load
     /// until one completes: a failed full load is not retried as a delta.
     #[test]
@@ -1056,7 +1095,9 @@ mod tests {
             &mut actor,
             SessionDone::Resynced {
                 generation,
+                started: rooms::SyncStart::default(),
                 delta: Box::new(Ok(synced())),
+                synced: Vec::new(),
                 rooms: Vec::new(),
             },
         );

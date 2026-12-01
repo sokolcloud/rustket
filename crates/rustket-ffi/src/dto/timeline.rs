@@ -283,7 +283,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
 
 /// Whether the timeline of `rid` shows a message: not a system message the
 /// server's or the room's settings hide, nor a `command` message.
-fn shown_filter<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&Message) -> bool + 'a {
+pub(crate) fn shown_filter<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&Message) -> bool + 'a {
     let hidden = ws.settings().hide_system_messages();
     let room_sys = ws
         .room(rid)
@@ -324,7 +324,7 @@ fn unread_divider(t: &Timeline, me: &str, shown: impl Fn(&Message) -> bool) -> O
 }
 
 /// The order key of the core's timeline.
-fn ts_ms(m: &Message) -> i64 {
+pub(crate) fn ts_ms(m: &Message) -> i64 {
     m.ts.or(m.updated_at).map_or(0, |d| d.timestamp_millis())
 }
 

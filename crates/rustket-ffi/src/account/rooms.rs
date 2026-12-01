@@ -18,18 +18,21 @@ use futures::StreamExt as _;
 use rocketchat::models::{Message, OutgoingMessage, RoomType};
 use rocketchat::rest::HistoryCursor;
 use rocketchat::session::{RoomWatch, log_safe};
-use rocketchat::{RestClient, ServerUrl};
+use rocketchat::{RcDate, RestClient, ServerUrl};
 use rustket_core::Dirty;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::permissions::{self, PostBlock};
 use rustket_core::reads::{mark_clears, newest_from_others};
+use rustket_core::sync::RoomSync;
 use rustket_core::timeline::{DeliveryState, PageTicket};
 use rustket_core::typing::TypingLabel;
 use rustket_core::workspace::Changes;
 use tokio::sync::oneshot;
+use tokio::task::AbortHandle;
 
 use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
+use super::reading;
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
 use crate::error::ErrorInfo;
 use crate::room::{Room, RoomObserver, RoomShared};
@@ -44,6 +47,12 @@ const ASSET_DEADLINE: Duration = Duration::from_secs(120);
 /// Query parameters that carry credentials; removed from an asset URL so
 /// that the download always runs as this account.
 const CREDENTIAL_PARAMS: [&str; 4] = ["rc_uid", "rc_token", "rc_rid", "rc_room_type"];
+
+/// How long rule B's row (e) waits before it asks the server about an unread
+/// state no loaded row explains ([`ask`]): Rocket.Chat sends a message's
+/// subscription change before the message, which normally arrives within
+/// this time and explains the state by itself.
+const UNEXPLAINED_GRACE: Duration = Duration::from_secs(3);
 
 /// Room commands, sent by `Account.open_room` and the `Room` handles.
 pub(crate) enum RoomCmd {
@@ -87,6 +96,17 @@ pub(crate) enum RoomCmd {
     Rest {
         reply: Reply<RestClient>,
     },
+    /// `Room.message_shown`: message `id` was on screen.
+    Shown {
+        handle: u64,
+        id: String,
+    },
+    /// The facade's tests: row (e)'s grace period (`None` keeps it) and a
+    /// step of the rooms' clock ([`now`]).
+    TestClock {
+        grace: Option<Duration>,
+        advance: Duration,
+    },
 }
 
 /// Results of spawned room work. Watches are checked against the session
@@ -117,6 +137,22 @@ pub(crate) enum RoomDone {
         read: u64,
         result: rocketchat::Result<()>,
     },
+    /// The server's answer to rule B's question about an unread state no
+    /// loaded row explains ([`ask`]).
+    Answered {
+        epoch: u64,
+        rid: String,
+        /// The number of the question (`RoomsState::next_question`).
+        question: u64,
+        result: Box<rocketchat::Result<RoomSync>>,
+    },
+    /// Row (e)'s grace period of an open room ended ([`Grace`]).
+    GraceOver {
+        epoch: u64,
+        rid: String,
+        /// The number of the period (`RoomsState::next_grace`).
+        seq: u64,
+    },
 }
 
 type Answer = Box<dyn FnOnce() + Send>;
@@ -136,8 +172,27 @@ pub(super) struct RoomsState {
     next_read: u64,
     /// The shared settings read for `prefs_rev`.
     prefs: Option<(u64, Prefs)>,
+    /// The reading rule the open rooms last followed
+    /// (`ui.mark_read_on_open`), to act when it changes.
+    rule: Option<bool>,
     /// Replies and `on_closed` calls held until the batch is published.
     answers: Vec<Answer>,
+    /// Grows at every start of a catch-up ([`start_catch_up`]).
+    catch_up: u64,
+    /// The newest start of a catch-up no sync has ended yet: a room opened
+    /// meanwhile catches up too.
+    catching_up: Option<u64>,
+    /// Grows at every start of a sync ([`sync_started`]).
+    syncs: u64,
+    /// Numbers rule B's questions (`Question::asking`).
+    next_question: u64,
+    /// Numbers row (e)'s grace periods (`Grace::seq`).
+    next_grace: u64,
+    /// Row (e)'s grace period; [`UNEXPLAINED_GRACE`] unless the tests set
+    /// one (`RoomCmd::TestClock`).
+    grace: Option<Duration>,
+    /// How far the tests moved the rooms' clock ahead ([`now`]).
+    clock: Duration,
 }
 
 struct Handle {
@@ -187,6 +242,10 @@ struct OpenRoom {
     /// The timeline epoch at the first open: history loaded under it counts
     /// as seen by the read mark of the open.
     open_epoch: Option<(u64, u64)>,
+    /// `RoomsState::syncs` when the first page of the current timeline was
+    /// requested: a page requested before a sync started may miss what a
+    /// catch-up missed ([`sync_filled`]).
+    page_at: Option<u64>,
     read: ReadState,
 }
 
@@ -206,8 +265,69 @@ struct ReadState {
     on_show: bool,
     /// Newest message from others (ms) counted as read.
     marked_upto: Option<i64>,
-    /// `marked_upto` and `on_show` before the request in flight.
-    undo: Option<(Option<i64>, bool)>,
+    /// What the last read mark sent from here covered (ms), until the
+    /// subscription's `ls` reaches it: rule B measures the first unread from
+    /// it meanwhile (`reading::first_unread`), from `ls` alone afterwards.
+    ls_due: Option<i64>,
+    /// `marked_upto`, `on_show` and `ls_due` before the request in flight.
+    undo: Option<(Option<i64>, bool, Option<i64>)>,
+    /// The positions visible handles reported on screen during the room's
+    /// current viewing (`Room.message_shown`): rule B's evidence
+    /// (`reading`).
+    seen: reading::Seen,
+    /// The subscription's `ls` when `mark_read` was called: rule B waits
+    /// for nothing until `ls` changes (the desktop's `dismissed_ls`).
+    dismissed_ls: Option<Option<i64>>,
+    /// A catch-up that can still bring rows into the timeline is
+    /// outstanding since this start (`RoomsState::catch_up`): rule B waits
+    /// (row (a)) until a sync that began after it was applied
+    /// ([`sync_filled`]).
+    catching_up: Option<u64>,
+    /// Rule B's question to the server about an unread state no loaded row
+    /// explains (row (e), [`ask`]).
+    question: Question,
+}
+
+/// Row (e) of rule B (`reading`): what the server was asked, and answered,
+/// about the room's unread states.
+#[derive(Default)]
+struct Question {
+    /// The question in flight: its number (`RoomsState::next_question`) and
+    /// the unread state it asks about.
+    asking: Option<(u64, reading::UnreadState)>,
+    /// The unread state the server answered for: while the subscription
+    /// stays in it and no loaded row explains it, nothing was left to load,
+    /// and it counts as explained.
+    answered: Option<reading::UnreadState>,
+    /// The unread state whose question failed: asked again only at the next
+    /// occasion (a sync applied, a new viewing), not at every batch.
+    failed: Option<reading::UnreadState>,
+    /// The grace period of the unread state the room would ask about.
+    waiting: Option<Grace>,
+}
+
+/// Row (e) waits [`UNEXPLAINED_GRACE`] from when an unread state was first
+/// seen unexplained in a room that could ask about it before it asks: the
+/// message normally arrives meanwhile, and row (c) or (d) takes over. One
+/// per room; a new unread state restarts it, and it goes (its timer with
+/// it) once the room could no longer ask about it ([`ask`]: hidden, not
+/// unexplained any more, a catch-up after a reconnect or a suspension) or
+/// the room goes (closed, signed out).
+struct Grace {
+    state: reading::UnreadState,
+    /// When the state was first seen unexplained (the rooms' clock, [`now`]).
+    since: Instant,
+    /// The number of the period (`RoomsState::next_grace`).
+    seq: u64,
+    /// Its timer fired.
+    over: bool,
+    timer: AbortHandle,
+}
+
+impl Drop for Grace {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
 }
 
 impl OpenRoom {
@@ -267,6 +387,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             threads,
             reply,
         } => explicit_read(actor, handle, threads, reply),
+        RoomCmd::Shown { handle, id } => message_shown(actor, handle, &id),
+        RoomCmd::TestClock { grace, advance } => {
+            if grace.is_some() {
+                actor.rooms.grace = grace;
+            }
+            actor.rooms.clock += advance;
+        }
         RoomCmd::Rest { reply } => {
             // An asset is new traffic: refused for a cleartext server the
             // host does not allow (now), also during a running session.
@@ -319,6 +446,30 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
                 marked_read(actor, &rid, read, result);
             }
         }
+        RoomDone::Answered {
+            epoch,
+            rid,
+            question,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                answered(actor, &rid, question, *result);
+            }
+        }
+        RoomDone::GraceOver { epoch, rid, seq } => {
+            let waiting = actor
+                .rooms
+                .rooms
+                .get_mut(&rid)
+                .and_then(|r| r.read.question.waiting.as_mut())
+                .filter(|g| g.seq == seq);
+            if epoch == actor.epoch
+                && let Some(g) = waiting
+            {
+                // Asked by `ask` after this batch.
+                g.over = true;
+            }
+        }
     }
 }
 
@@ -331,9 +482,18 @@ pub(super) fn open_rids(actor: &Actor) -> Vec<String> {
 /// their watch back, reopen a timeline the workspace dropped, and load the
 /// first page again when it is missing or failed (`RoomView::on_reconnect`).
 /// A visible room that is unread is marked read (an automatic mark that
-/// failed offline is retried).
-pub(super) fn on_reconnect(actor: &mut Actor) {
+/// failed offline is retried), under rule B only once its first unread was
+/// seen after the reconnect or noted as seen before it (`readable`).
+/// `reconnected`: a new connection (a session ready, except the first one
+/// after a resume, `lifecycle::take_resume_ready`, whose suspension already
+/// started the ranges over; a reconnect after a loss), where what was
+/// reported before counts no more (rule B); not at the end of a sync, which
+/// keeps the range unless it filled it in ([`sync_filled`]).
+pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
     for rid in open_rids(actor) {
+        if reconnected {
+            new_viewing(actor, &rid);
+        }
         ensure_watch(actor, &rid);
         let needs_history = !permissions::preview_blocked(&actor.ws, &rid)
             && actor
@@ -352,13 +512,185 @@ pub(super) fn on_reconnect(actor: &mut Actor) {
     }
 }
 
+/// Events may have been missed (the connection was lost, a stream was
+/// degraded, a resync was asked for, a new session is ready, the app was
+/// suspended): every open room catches up until a sync that starts after
+/// this applied its room sync, or the full load (rule B waits meanwhile,
+/// [`sync_filled`]).
+pub(super) fn start_catch_up(actor: &mut Actor) {
+    actor.rooms.catch_up += 1;
+    let at = actor.rooms.catch_up;
+    actor.rooms.catching_up = Some(at);
+    for room in actor.rooms.rooms.values_mut() {
+        room.read.catching_up = Some(at);
+    }
+}
+
+/// When a sync starts: the catch-ups it ends and its number.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SyncStart {
+    /// The catch-ups started so far ([`start_catch_up`]).
+    catch_up: u64,
+    /// This sync's number (`RoomsState::syncs`).
+    sync: u64,
+}
+
+/// A sync starts now: it ends the catch-ups started so far ([`sync_filled`]).
+pub(super) fn sync_started(actor: &mut Actor) -> SyncStart {
+    actor.rooms.syncs += 1;
+    SyncStart {
+        catch_up: actor.rooms.catch_up,
+        sync: actor.rooms.syncs,
+    }
+}
+
+/// What the open rooms' timelines held before a sync is applied, to tell
+/// afterwards what it filled in ([`sync_filled`]), and the catch-ups the
+/// sync ends.
+pub(super) struct SyncBefore {
+    rooms: Vec<RoomBefore>,
+    started: SyncStart,
+}
+
+struct RoomBefore {
+    rid: String,
+    /// `Timeline::epoch`: it changes when the sync replaces the timeline.
+    epoch: Option<(u64, u64)>,
+    /// The messages of the sync that were no row the timeline showed (not
+    /// loaded, or not shown then; pending rows are held).
+    new: Vec<String>,
+    /// The sync brought the room's messages (a room sync of a resync).
+    covered: bool,
+    /// The room's sync failed: what it missed is not in the timeline.
+    failed: bool,
+}
+
+/// What the timeline of open room `rid` holds before `syncs` (messages of
+/// that room) are applied.
+fn room_before<'a>(
+    actor: &Actor,
+    rid: String,
+    syncs: impl IntoIterator<Item = &'a RoomSync>,
+) -> RoomBefore {
+    let t = actor.ws.timeline(&rid);
+    let held = |id: &str| {
+        t.and_then(|t| t.get(id)).is_some_and(|i| {
+            i.is_pending() || reading::shown_position(&actor.ws, &rid, id).is_some()
+        })
+    };
+    let new = syncs
+        .into_iter()
+        .filter(|rs| rs.rid == rid)
+        .flat_map(|rs| &rs.updated)
+        .filter(|m| !held(&m.id))
+        .map(|m| m.id.clone())
+        .collect();
+    RoomBefore {
+        epoch: t.map(|t| t.epoch()),
+        rid,
+        new,
+        covered: false,
+        failed: false,
+    }
+}
+
+/// Takes [`SyncBefore`] for every open room, before `syncs` (the room syncs
+/// of a resync, in the order of `synced`, their rooms; none for the full
+/// load) are applied. `started`: [`sync_started`] when the sync started.
+pub(super) fn before_sync(
+    actor: &Actor,
+    synced: &[String],
+    syncs: &[rocketchat::Result<RoomSync>],
+    started: SyncStart,
+) -> SyncBefore {
+    let rooms = open_rids(actor)
+        .into_iter()
+        .map(|rid| {
+            let mut b = room_before(actor, rid, syncs.iter().filter_map(|r| r.as_ref().ok()));
+            let mut results = synced.iter().zip(syncs).filter(|(r, _)| **r == b.rid);
+            b.covered = results.clone().next().is_some();
+            b.failed = results.any(|(_, result)| result.is_err());
+            b
+        })
+        .collect();
+    SyncBefore { rooms, started }
+}
+
+/// Rule B, after a sync was applied:
+/// - The catch-ups that started before the sync end for every open room
+///   (row (a)), and a question to the server that failed is asked again
+///   (row (e)).
+/// - A room whose room sync failed, or that the sync did not cover while
+///   its first page was requested before the sync started, during a
+///   catch-up the sync ends (that page may lack what the catch-up missed),
+///   loads its timeline again; until that page arrives unread messages may
+///   be older than the loaded history (row (b)).
+/// - A room whose timeline the sync replaced (or that loads it again)
+///   starts a new viewing: what was reported belonged to the old one, and
+///   the page loaded again may bring what was missing.
+/// - A room where it filled in a row at or below the newest report starts
+///   its range over (`reading::Seen::filled`): those reports were made
+///   while that message was missing, as after a reconnect before its resync
+///   ended. A sync that only changed or deleted rows the timeline held keeps
+///   the range (a first unread it moves was held, so the reports passed over
+///   it or not, as for any deletion).
+pub(super) fn sync_filled(actor: &mut Actor, before: SyncBefore) {
+    let SyncBefore { rooms, started } = before;
+    if actor
+        .rooms
+        .catching_up
+        .is_some_and(|c| c <= started.catch_up)
+    {
+        actor.rooms.catching_up = None;
+    }
+    for b in rooms {
+        let Some(room) = actor.rooms.rooms.get_mut(&b.rid) else {
+            continue;
+        };
+        let r = &mut room.read;
+        let ends = r.catching_up.is_some_and(|c| c <= started.catch_up);
+        if ends {
+            r.catching_up = None;
+        }
+        r.question.failed = None;
+        let stale = ends && !b.covered && room.page_at.is_some_and(|p| p < started.sync);
+        if b.failed || stale {
+            actor.ws.reset_room_timelines(&b.rid);
+            room_reset(actor, &b.rid);
+        }
+        room_filled(actor, &b);
+    }
+}
+
+/// The range of open room `b.rid` after messages were applied to its
+/// timeline (see [`sync_filled`]).
+fn room_filled(actor: &mut Actor, b: &RoomBefore) {
+    if actor.ws.timeline(&b.rid).map(|t| t.epoch()) != b.epoch {
+        new_viewing(actor, &b.rid);
+        return;
+    }
+    let filled = b
+        .new
+        .iter()
+        .filter_map(|id| reading::shown_position(&actor.ws, &b.rid, id))
+        .min();
+    if let (Some(at), Some(room)) = (filled, actor.rooms.rooms.get_mut(&b.rid)) {
+        room.read.seen.filled(at);
+    }
+}
+
 /// The session goes (the app is suspended): every open room drops its
 /// watch, which unsubscribes; the next session's [`on_reconnect`] watches
-/// again.
+/// again. What was reported before counts no more (rule B), and every open
+/// room catches up ([`start_catch_up`]).
 pub(super) fn drop_watches(actor: &mut Actor) {
-    for room in actor.rooms.rooms.values_mut() {
-        room.watch = None;
-        room.watching = None;
+    start_catch_up(actor);
+    for rid in open_rids(actor) {
+        new_viewing(actor, &rid);
+        if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
+            room.watch = None;
+            room.watching = None;
+        }
     }
 }
 
@@ -412,6 +744,7 @@ pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
     }
     for rid in open_rids(actor) {
         room_changed(actor, &rid, changes);
+        ask(actor, &rid);
     }
     if changes.areas.contains(Dirty::TIMELINES) || !changes.rooms.is_empty() {
         prune_failed(actor);
@@ -460,12 +793,18 @@ fn open(
     }
     actor.rooms.next_seq += 1;
     let seq = actor.rooms.next_seq;
+    if actor.rooms.rule.is_none() {
+        actor.rooms.rule = Some(mark_on_open(actor));
+    }
     if !actor.rooms.rooms.contains_key(&rid) {
         let epoch = actor.ws.open_room(&rid).epoch();
         let room = OpenRoom {
             open_epoch: Some(epoch),
             read: ReadState {
                 on_show: actor.ws.subscription(&rid).is_some_and(mark_clears),
+                // Opened during a catch-up: it catches up too (its first
+                // page may come before the streams are back).
+                catching_up: actor.rooms.catching_up,
                 ..ReadState::default()
             },
             ..OpenRoom::default()
@@ -615,9 +954,13 @@ fn start_page(actor: &mut Actor, rid: &str) -> PageStart {
     let Some(rest) = actor.rest.clone() else {
         return PageStart::NoRest;
     };
+    let first = actor.ws.timeline(rid).is_some_and(|t| !t.pagination.loaded);
     let Some((mut cursor, ticket)) = actor.ws.begin_load_older_ticket(rid) else {
         return PageStart::Nothing;
     };
+    if first && let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.page_at = Some(actor.rooms.syncs);
+    }
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
         let result = cursor.next_page(&rest).await;
@@ -956,7 +1299,10 @@ fn discard(actor: &mut Actor, rid: &str, id: &str) {
 
 /// `RoomView::wants_auto_read`: the room is unread and a message from someone
 /// else newer than the last read mark arrived, or only the alert is set
-/// without unread threads.
+/// without unread threads. Under rule B also an unread count the server
+/// answered with nothing to load for (row (e), `Question::answered`) while
+/// the subscription is still in that state: the room is marked whenever it
+/// can be, not only when the answer arrives.
 fn wants_auto_read(actor: &Actor, rid: &str) -> bool {
     let Some(sub) = actor.ws.subscription(rid) else {
         return false;
@@ -964,8 +1310,14 @@ fn wants_auto_read(actor: &Actor, rid: &str) -> bool {
     if sub.unread == 0 {
         return sub.alert && !sub.has_unread_threads();
     }
-    let upto = actor.rooms.rooms.get(rid).and_then(|r| r.read.marked_upto);
+    let room = actor.rooms.rooms.get(rid);
+    let upto = room.and_then(|r| r.read.marked_upto);
     newest_from_others(&actor.ws, rid) > upto
+        || !mark_on_open(actor)
+            && room.is_some_and(|r| {
+                r.read.question.answered.is_some()
+                    && r.read.question.answered == reading::unread_state(&actor.ws, rid)
+            })
 }
 
 /// The mark a handle's opening asked for is still due: the flag is armed and
@@ -975,12 +1327,220 @@ fn show_due(actor: &Actor, rid: &str) -> bool {
         && actor.ws.subscription(rid).is_some_and(mark_clears)
 }
 
-/// A handle of the room is visible, the user is a member and the workspace
-/// is not the offline cache.
+/// Rule B's evidence of `rid` starts over (`reading::Seen::restart`): a new
+/// viewing.
+fn new_viewing(actor: &mut Actor, rid: &str) {
+    let marked = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
+    let now = reading::first_unread(&actor.ws, rid, marked);
+    if let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.read.seen.restart(now);
+        // An occasion to ask again (row (e)).
+        room.read.question.failed = None;
+    }
+}
+
+/// A handle of the room is visible, the user is a member, the workspace is
+/// not the offline cache and, under rule B, the room does not wait for its
+/// first unread message to be seen (`reading`). Every automatic mark asks
+/// this first.
 fn readable(actor: &Actor, rid: &str) -> bool {
-    actor.rooms.rooms.get(rid).is_some_and(OpenRoom::visible)
-        && !actor.ws.from_cache()
+    let Some(room) = actor.rooms.rooms.get(rid).filter(|r| r.visible()) else {
+        return false;
+    };
+    !actor.ws.from_cache()
         && actor.ws.subscription(rid).is_some()
+        && (mark_on_open(actor) || wait(actor, rid, room) == reading::Wait::No)
+}
+
+/// Rule B's wait of open room `rid` (`reading`'s table).
+fn wait(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Wait {
+    reading::awaiting_first_unread(
+        &actor.ws,
+        rid,
+        reading::first_unread(&actor.ws, rid, room.read.ls_due),
+        &room.read.seen,
+        room.read.dismissed_ls,
+        room.read.catching_up.is_some(),
+        room.read.question.answered,
+    )
+}
+
+/// The rooms' clock: the monotonic one, moved ahead by the tests
+/// (`RoomCmd::TestClock`).
+fn now(actor: &Actor) -> Instant {
+    Instant::now() + actor.rooms.clock
+}
+
+/// The unread state open room `rid` would ask the server about (row (e) of
+/// rule B, `reading`): rule B, not the offline cache, a REST client, the
+/// room visible, no mark sent from here outstanding (in flight, or its `ls`
+/// not arrived: the subscription change it brings explains the state), the
+/// table at row (e) (so never while (a), (b) or (c) holds), and not the
+/// state whose question failed until the next occasion ([`Question`]).
+fn unexplained(actor: &Actor, rid: &str) -> Option<reading::UnreadState> {
+    if mark_on_open(actor) || actor.ws.from_cache() || actor.rest.is_none() {
+        return None;
+    }
+    let room = actor.rooms.rooms.get(rid).filter(|r| r.visible())?;
+    let r = &room.read;
+    if r.in_flight.is_some() || r.ls_due.is_some() {
+        return None;
+    }
+    if wait(actor, rid, room) != reading::Wait::Unexplained {
+        return None;
+    }
+    let state = reading::unread_state(&actor.ws, rid)?;
+    (Some(state) != r.question.failed).then_some(state)
+}
+
+/// Row (e) of rule B (`reading`), after every batch: a visible room whose
+/// unread state no loaded row explains ([`unexplained`]) waits its grace
+/// period ([`Grace`]) from when that state was first seen, then asks the
+/// server for its messages since the read position
+/// (`rustket_core::sync::sync_room`, the room sync of a resync), if the
+/// state is still current and still unexplained. One question at a time;
+/// a state seen while one runs is asked about after it, once its own
+/// period is over.
+fn ask(actor: &mut Actor, rid: &str) {
+    let state = unexplained(actor, rid);
+    let now = now(actor);
+    let grace = actor.rooms.grace.unwrap_or(UNEXPLAINED_GRACE);
+    let Some(room) = actor.rooms.rooms.get_mut(rid) else {
+        return;
+    };
+    let Some(state) = state else {
+        room.read.question.waiting = None;
+        return;
+    };
+    let asking = room.read.question.asking.map(|(_, s)| s);
+    if asking == Some(state) {
+        // Asked already: its answer decides.
+        room.read.question.waiting = None;
+        return;
+    }
+    let current = room
+        .read
+        .question
+        .waiting
+        .as_ref()
+        .filter(|g| g.state == state)
+        .map(|g| (g.since, g.over, !g.timer.is_finished()));
+    let (since, over, alive) = match current {
+        Some(c) => c,
+        None => {
+            room.read.question.waiting = None;
+            tracing::debug!(server = %actor.sid, rid, "the unread state waits for its message");
+            (now, false, false)
+        }
+    };
+    if !over && now < since + grace {
+        if !alive {
+            // A new period, or its timer went (`Actor::timers` aborted).
+            arm_grace(actor, rid, state, since, since + grace - now);
+        }
+        return;
+    }
+    if asking.is_some() {
+        return;
+    }
+    if let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.read.question.waiting = None;
+    }
+    let from = reading::first_unread(&actor.ws, rid, None).from();
+    let (Some(rest), Some(since)) = (actor.rest.clone(), RcDate::from_millis(from)) else {
+        return;
+    };
+    actor.rooms.next_question += 1;
+    let question = actor.rooms.next_question;
+    if let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.read.question.asking = Some((question, state));
+    }
+    let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
+    tokio::spawn(async move {
+        let result = Box::new(rustket_core::sync::sync_room(&rest, &rid, since).await);
+        let _ = tx.send(Done::Room(RoomDone::Answered {
+            epoch,
+            rid,
+            question,
+            result,
+        }));
+    });
+}
+
+/// Starts (or restarts) the grace period of `state` in open room `rid`, seen
+/// unexplained since `since`, with `left` of it to run.
+fn arm_grace(
+    actor: &mut Actor,
+    rid: &str,
+    state: reading::UnreadState,
+    since: Instant,
+    left: Duration,
+) {
+    actor.rooms.next_grace += 1;
+    let seq = actor.rooms.next_grace;
+    let (tx, epoch, r) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
+    let timer = actor.timers.spawn(async move {
+        tokio::time::sleep(left).await;
+        let _ = tx.send(Done::Room(RoomDone::GraceOver { epoch, rid: r, seq }));
+    });
+    let grace = Grace {
+        state,
+        since,
+        seq,
+        over: false,
+        timer,
+    };
+    match actor.rooms.rooms.get_mut(rid) {
+        Some(room) => room.read.question.waiting = Some(grace),
+        None => drop(grace),
+    }
+}
+
+/// The server answered question `question` of `rid` ([`ask`]), taken only
+/// by the room that asked it. Its messages are applied as a room sync's
+/// are, and `reading`'s table is read again: a loaded row that explains
+/// the unread state now makes it row (c) or (d); otherwise the state
+/// counts as explained (`Question::answered`, which matters only while no
+/// loaded row explains it) and the room is marked. A failure leaves it
+/// waiting until the next occasion.
+fn answered(actor: &mut Actor, rid: &str, question: u64, result: rocketchat::Result<RoomSync>) {
+    let Some(room) = actor.rooms.rooms.get_mut(rid) else {
+        return;
+    };
+    let Some((_, state)) = room.read.question.asking.filter(|(q, _)| *q == question) else {
+        return;
+    };
+    room.read.question.asking = None;
+    let rs = match result {
+        Ok(rs) => rs,
+        Err(e) => {
+            room.read.question.failed = Some(state);
+            tracing::debug!(server = %actor.sid, rid, error = %log_safe(&e), "the unread state could not be checked");
+            return;
+        }
+    };
+    tracing::debug!(
+        server = %actor.sid,
+        rid,
+        messages = rs.updated.len(),
+        "the unread state was checked"
+    );
+    let b = room_before(actor, rid.to_owned(), [&rs]);
+    actor.ws.apply_room_sync(rs);
+    if actor.ws.timeline(rid).map(|t| t.epoch()) != b.epoch {
+        // The sync replaced the timeline: its first page again.
+        room_reset(actor, rid);
+    }
+    room_filled(actor, &b);
+    if let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.read.question.answered = Some(state);
+    }
+    // Asked only while the room was unread: marked if a read still clears
+    // it and nothing else waits (`answered` also makes `wants_auto_read`
+    // true while the subscription stays in this state).
+    if readable(actor, rid) && actor.ws.subscription(rid).is_some_and(mark_clears) {
+        auto_read(actor, rid);
+    }
 }
 
 /// Sends `subscriptions.read` for `rid`, answered to `waiters`.
@@ -992,17 +1552,23 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
         return;
     };
     let newest = newest_from_others(&actor.ws, rid);
+    let due = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
+    let now = reading::first_unread(&actor.ws, rid, due);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
     actor.rooms.next_read += 1;
     let read = actor.rooms.next_read;
     let r = &mut room.read;
+    // Seen before the mark moves the first unread (rule B): it stays seen
+    // if the mark fails after a new viewing began.
+    r.seen.note(now);
     r.in_flight = Some(read);
     r.waiters = waiters;
-    r.undo = Some((r.marked_upto, r.on_show));
+    r.undo = Some((r.marked_upto, r.on_show, r.ls_due));
     r.on_show = false;
     r.marked_upto = r.marked_upto.max(newest);
+    r.ls_due = r.marked_upto;
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
         let result = rest.subscriptions_read_with(&rid, threads).await;
@@ -1042,9 +1608,16 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
     if actor.rest.is_none() {
         return answer(actor, reply, Err(FfiError::NotConnected));
     }
+    let ls = actor
+        .ws
+        .subscription(&rid)
+        .map(|s| s.ls.map(|d| d.timestamp_millis()));
     let Some(room) = actor.rooms.rooms.get_mut(&rid) else {
         return answer(actor, reply, Err(FfiError::UnknownRoom));
     };
+    // Asked for: rule B waits for nothing until `ls` changes (also when
+    // the mark fails; the automatic one then tries again).
+    room.read.dismissed_ls = ls;
     if room.read.in_flight.is_some() {
         let queued = room.read.queued.get_or_insert_with(|| (false, Vec::new()));
         queued.0 |= threads;
@@ -1059,6 +1632,11 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
         tracing::debug!(server = %actor.sid, rid, error = %log_safe(&e), "subscriptions.read failed");
         FfiError::from(&e)
     });
+    let ls = actor
+        .ws
+        .subscription(rid)
+        .and_then(|s| s.ls)
+        .map(|d| d.timestamp_millis());
     // A request of a room closed meanwhile settles nothing of a reopened one.
     let Some(room) = actor
         .rooms
@@ -1072,12 +1650,15 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
     r.in_flight = None;
     let undo = r.undo.take();
     if result.is_err()
-        && let Some((upto, on_show)) = undo
+        && let Some((upto, on_show, due)) = undo
     {
         // Not marked: the next change or reconnect tries again (not right
         // away, the network may be down).
         r.marked_upto = upto;
         r.on_show |= on_show;
+        // What an earlier mark covered, unless the server's `ls` reached it
+        // meanwhile (`room_changed` drops it then).
+        r.ls_due = due.filter(|d| ls < Some(*d));
     }
     let waiters = std::mem::take(&mut r.waiters);
     let queued = r.queued.take();
@@ -1098,8 +1679,11 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
 /// divider to the subscription's `ls`, then is marked read when it was
 /// unread when a handle was opened or is unread now. A handle shown while
 /// another already shows the room marks only what its own opening asked for.
-/// Without a viewport a visible room counts as seen, so `mark_read_on_open`
-/// plays no part.
+/// The mark asks `readable`: under rule A (`mark_read_on_open`) a visible
+/// room counts as seen; under rule B it waits until its first unread
+/// message was seen in this viewing (`reading`, `message_shown`), or noted
+/// as seen before while it is still the first unread: what was reported
+/// before the room was hidden counts no more.
 fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
     let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
         return;
@@ -1117,6 +1701,9 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     }
     if !was {
+        // Shown again: a new viewing (rule B; reports of hidden handles
+        // never count).
+        new_viewing(actor, &rid);
         actor.ws.refresh_unread_since(&rid);
     }
     let due = show_due(actor, &rid);
@@ -1129,6 +1716,60 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
     }
     if due || (!was && wants_auto_read(actor, &rid)) {
         auto_read(actor, &rid);
+    }
+}
+
+/// `Room.message_shown`: `handle` had message `id` of its room on screen.
+/// Counted only while that handle is visible and for a row it can show
+/// (`reading::shown_position`): it widens the range of what was seen
+/// (`reading::Seen`); an unknown message changes nothing. Under rule B a
+/// room that waited for this is marked now, as `set_visible` marks it
+/// under rule A; rule A only records it.
+fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
+    let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
+        return;
+    };
+    let Some(at) = reading::shown_position(&actor.ws, &rid, id) else {
+        return;
+    };
+    let Some(marked) = actor
+        .rooms
+        .rooms
+        .get(&rid)
+        .filter(|r| r.handles.get(&handle).is_some_and(|h| h.visible))
+        .map(|r| r.read.ls_due)
+    else {
+        return;
+    };
+    let now = reading::first_unread(&actor.ws, &rid, marked);
+    // Only a report that ends the wait marks: a mark that failed is tried
+    // again at the next change or reconnect, as under rule A.
+    let waited = !readable(actor, &rid);
+    if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
+        room.read.seen.report(now, at);
+    }
+    if waited
+        && !mark_on_open(actor)
+        && readable(actor, &rid)
+        && (show_due(actor, &rid) || wants_auto_read(actor, &rid))
+    {
+        auto_read(actor, &rid);
+    }
+}
+
+/// The shared settings changed (`ViewCmd::PrefsChanged`): when the reading
+/// rule became rule A, the visible rooms that waited under rule B are
+/// marked now, as rule A would have marked them.
+pub(super) fn prefs_changed(actor: &mut Actor) {
+    let rule = mark_on_open(actor);
+    let before = actor.rooms.rule.replace(rule);
+    if !rule || before != Some(false) {
+        return;
+    }
+    for rid in open_rids(actor) {
+        if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
+            auto_read(actor, &rid);
+        }
     }
 }
 
@@ -1145,11 +1786,21 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
             .and_then(|s| s.ls)
             .map(|d| d.timestamp_millis());
         let unread = sub.is_some_and(|s| s.unread > 0 || s.alert);
+        let ls = sub.and_then(|s| s.ls).map(|d| d.timestamp_millis());
         if let Some(room) = actor.rooms.rooms.get_mut(rid) {
             room.room_rev += 1;
             if read_ls.is_some() {
                 room.read.marked_upto = room.read.marked_upto.max(read_ls);
             }
+            // The server's `ls` came after the mark sent from here: the
+            // first unread is measured from `ls` again (a "mark unread"
+            // elsewhere moves it back).
+            if ls >= room.read.ls_due {
+                room.read.ls_due = None;
+            }
+            // A first unread noted as seen that `ls` reached is read: a
+            // "mark unread" from it waits for its row again.
+            room.read.seen.read_upto(ls);
         }
         // While nobody looks at the room, the unread divider follows `ls`.
         if !visible && unread {
@@ -1177,6 +1828,8 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
 #[derive(Clone, Copy, Default)]
 struct Prefs {
     real_names: Option<bool>,
+    /// `mark_read_on_open`: rule A (`reading`).
+    mark_read_on_open: bool,
 }
 
 /// The shared settings, read again when they changed.
@@ -1193,6 +1846,7 @@ fn prefs(actor: &mut Actor) -> Prefs {
                     app.config
                         .read(|c| Prefs {
                             real_names: c.ui.use_real_names,
+                            mark_read_on_open: c.ui.mark_read_on_open,
                         })
                         .ok()
                 })
@@ -1201,6 +1855,20 @@ fn prefs(actor: &mut Actor) -> Prefs {
             actor.rooms.prefs = Some((rev, p));
             p
         }
+    }
+}
+
+/// The reading rule (`reading`): `true` for rule A. Read with the other
+/// shared settings while they are current, otherwise from the config.
+fn mark_on_open(actor: &Actor) -> bool {
+    let rev = actor
+        .with_app(|app| app.prefs_rev.load(Ordering::Acquire))
+        .unwrap_or_default();
+    match actor.rooms.prefs {
+        Some((r, p)) if r == rev => p.mark_read_on_open,
+        _ => actor
+            .with_app(|app| app.mark_read_on_open())
+            .unwrap_or(false),
     }
 }
 
@@ -1349,6 +2017,29 @@ async fn download(rest: &RestClient, url: &str) -> Result<Asset, FfiError> {
 }
 
 // --- the exported calls -----------------------------------------------------
+
+/// For the facade's own tests (Rust only, not exported to the apps).
+impl Account {
+    /// Sets rule B's grace period before row (e) asks the server (three
+    /// seconds by default) for this account's actor; zero asks at once.
+    #[doc(hidden)]
+    pub fn set_unexplained_grace_for_tests(&self, grace: Duration) {
+        let _ = self.send(Cmd::Room(RoomCmd::TestClock {
+            grace: Some(grace),
+            advance: Duration::ZERO,
+        }));
+    }
+
+    /// Moves the clock of rule B's grace periods ahead by `by`; a period
+    /// that ends by it asks at the end of the actor's batch.
+    #[doc(hidden)]
+    pub fn advance_reading_clock_for_tests(&self, by: Duration) {
+        let _ = self.send(Cmd::Room(RoomCmd::TestClock {
+            grace: None,
+            advance: by,
+        }));
+    }
+}
 
 #[uniffi::export]
 impl Account {
@@ -1516,6 +2207,164 @@ mod tests {
             room.detach();
             assert_eq!(older(&room), Err(FfiError::UnknownRoom));
         }
+        drop(listener);
+    }
+
+    /// The full load (which has no room syncs) ends the catch-up of every
+    /// open room that started before it, not one that started after it.
+    /// Seen to catch: no `before_sync`/`sync_filled` around the full load
+    /// (an open room waits through row (a) until the next delta, which may
+    /// never come before the user leaves).
+    #[test]
+    fn full_load_ends_the_catch_up_of_an_open_room() {
+        use crate::account::actor::tests::{app, bare_actor};
+        use crate::account::session::{self, SessionDone};
+        use crate::dto::account::AccountPhase;
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
+        actor.phase = AccountPhase::SignedIn;
+        let _rt = runtime::runtime().unwrap().enter();
+        for rid in ["r1", "r2"] {
+            actor.rooms.rooms.insert(rid.into(), OpenRoom::default());
+        }
+        start_catch_up(&mut actor);
+        let started = sync_started(&mut actor);
+        let load = |actor: &mut Actor, started| {
+            let generation = actor.session.generation;
+            session::done(
+                actor,
+                SessionDone::InitialLoaded {
+                    generation,
+                    started,
+                    result: Box::new(Ok(rustket_core::sync::InitialData::default())),
+                },
+            );
+        };
+        load(&mut actor, started);
+        let flags = |actor: &Actor| {
+            actor
+                .rooms
+                .rooms
+                .values()
+                .map(|r| r.read.catching_up.is_some())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flags(&actor), [false, false]);
+        assert!(actor.rooms.catching_up.is_none());
+        // A catch-up that started after the load began outlives it.
+        let started = sync_started(&mut actor);
+        start_catch_up(&mut actor);
+        load(&mut actor, started);
+        assert_eq!(flags(&actor), [true, true]);
+        assert!(actor.rooms.catching_up.is_some());
+        drop(listener);
+    }
+
+    /// A sync that was applied (here the full load) is an occasion to ask a
+    /// failed question again: it clears `Question::failed` of every open
+    /// room. Seen to catch: `failed` kept at a sync (only a new viewing
+    /// clears it; no facade test separates the two, as a reconnect makes
+    /// both).
+    #[test]
+    fn applied_sync_clears_a_failed_question() {
+        use crate::account::actor::tests::{app, bare_actor};
+        use crate::account::session::{self, SessionDone};
+        use crate::dto::account::AccountPhase;
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
+        actor.phase = AccountPhase::SignedIn;
+        let _rt = runtime::runtime().unwrap().enter();
+        for rid in ["r1", "r2"] {
+            let mut room = OpenRoom::default();
+            room.read.question.failed = Some(reading::UnreadState::default());
+            actor.rooms.rooms.insert(rid.into(), room);
+        }
+        let started = sync_started(&mut actor);
+        let generation = actor.session.generation;
+        session::done(
+            &mut actor,
+            SessionDone::InitialLoaded {
+                generation,
+                started,
+                result: Box::new(Ok(rustket_core::sync::InitialData::default())),
+            },
+        );
+        assert!(
+            actor
+                .rooms
+                .rooms
+                .values()
+                .all(|r| r.read.question.failed.is_none())
+        );
+        drop(listener);
+    }
+
+    /// A `GraceOver` of an earlier period, or of another workspace, ends
+    /// nothing; the current one does. Seen to catch: the timer's number or
+    /// the epoch not checked.
+    #[test]
+    fn stale_grace_over_is_ignored() {
+        use crate::account::actor::tests::{app, bare_actor};
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        let rt = runtime::runtime().unwrap();
+        let _g = rt.enter();
+        let timer = rt.spawn(std::future::pending::<()>()).abort_handle();
+        let mut room = OpenRoom::default();
+        room.read.question.waiting = Some(Grace {
+            state: reading::UnreadState::default(),
+            since: Instant::now(),
+            seq: 2,
+            over: false,
+            timer,
+        });
+        actor.rooms.rooms.insert("r1".into(), room);
+        let epoch = actor.epoch;
+        let over = |a: &Actor| {
+            a.rooms.rooms["r1"]
+                .read
+                .question
+                .waiting
+                .as_ref()
+                .unwrap()
+                .over
+        };
+        let rid = || "r1".to_string();
+        done(
+            &mut actor,
+            RoomDone::GraceOver {
+                epoch,
+                rid: rid(),
+                seq: 1,
+            },
+        );
+        assert!(!over(&actor), "an earlier period's timer ended this one");
+        done(
+            &mut actor,
+            RoomDone::GraceOver {
+                epoch: epoch + 1,
+                rid: rid(),
+                seq: 2,
+            },
+        );
+        assert!(!over(&actor), "another workspace's timer ended it");
+        done(
+            &mut actor,
+            RoomDone::GraceOver {
+                epoch,
+                rid: rid(),
+                seq: 2,
+            },
+        );
+        assert!(over(&actor));
         drop(listener);
     }
 

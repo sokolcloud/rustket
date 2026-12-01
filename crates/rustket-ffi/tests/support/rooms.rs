@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rocketchat::RcDate;
 use rustket_ffi::room::{Room, RoomObserver};
@@ -251,6 +251,11 @@ pub struct RoomsMock {
     /// Fails the next n `subscriptions.read` requests (500).
     pub read_fail: AtomicUsize,
     pub read_gate: Mutex<Option<Gate>>,
+    /// Fails the next n `chat.syncMessages` requests (500), once
+    /// [`RoomsMock::answer_syncs`] installed them.
+    pub sync_fail: AtomicUsize,
+    /// Holds the next `chat.syncMessages` reply until the gate opens.
+    pub sync_gate: Mutex<Option<Gate>>,
 }
 
 fn server_error(text: &str) -> Reply {
@@ -297,6 +302,46 @@ impl RoomsMock {
             }
         });
         state
+    }
+
+    /// `chat.syncMessages` answered from the history store, as the server
+    /// answers it: the room's messages updated after `lastUpdate` (a test
+    /// that deletes a message removes it from the history too).
+    pub fn answer_syncs(self: &Arc<Self>, mock: &MockRc) {
+        let s = self.clone();
+        mock.route_fn("GET", "/api/v1/chat.syncMessages", move |r| s.sync_reply(r));
+    }
+
+    fn sync_reply(&self, r: &super::mock_rc::Request) -> Reply {
+        let gate = self.sync_gate.lock().unwrap().take();
+        let reply = if take_one(&self.sync_fail) {
+            server_error("syncing is broken")
+        } else {
+            let rid = r.query_param("roomId").unwrap_or_default();
+            let since = r
+                .query_param("lastUpdate")
+                .and_then(|d| RcDate::parse_iso(&d))
+                .map_or(i64::MIN, |d| d.timestamp_millis());
+            let updated: Vec<Value> = self
+                .history
+                .lock()
+                .unwrap()
+                .get(&rid)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(ts, _)| *ts > since)
+                .map(|(_, m)| m)
+                .collect();
+            Reply::json(
+                200,
+                json!({"result": {"updated": updated, "deleted": []}, "success": true}),
+            )
+        };
+        match gate {
+            Some(g) => reply.held(&g),
+            None => reply,
+        }
     }
 
     fn history_reply(&self, r: &super::mock_rc::Request) -> Reply {
@@ -381,15 +426,21 @@ pub struct Setup {
 }
 
 /// Starts the mock with the test rooms (`prepare` runs before the login) and
-/// signs in.
+/// signs in. The rooms follow the rule that marks a visible room read
+/// (`mark_read_on_open`, rule A), which these tests were written for; the
+/// config's default is the other one (`tests/reading.rs`).
 pub fn setup_with(name: &str, prepare: impl FnOnce(&MockRc)) -> Setup {
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     prepare(&mock);
     let (rk, account, _dirs) = account_on(&mock, name);
+    rk.set_mark_read_on_open(true);
     let rec = Recorder::new();
     account.set_observer(Some(rec.clone()));
     sign_in(&account, &rec);
+    // Rule B's row (e) asks at once (its grace period over the moment it
+    // starts); the tests of the period set it again (`tests/reading.rs`).
+    account.set_unexplained_grace_for_tests(Duration::ZERO);
     Setup {
         mock,
         rooms,

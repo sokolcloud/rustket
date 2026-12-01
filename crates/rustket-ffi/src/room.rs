@@ -176,16 +176,78 @@ impl Room {
     }
 
     /// Whether the room is on screen with the app in the foreground; handles
-    /// start hidden. The facade has no viewport: a visible room counts as
-    /// seen. It is marked read as messages arrive and after a reconnect when
-    /// it is unread. Becoming visible (no handle of the room visible before)
-    /// moves the unread divider to what arrived while the room was hidden,
-    /// then marks the room read when it was unread when this handle was
-    /// opened or is unread now.
+    /// start hidden. Becoming visible (no handle of the room visible before)
+    /// moves the unread divider to what arrived while the room was hidden.
+    /// What marks a visible room read depends on the rule
+    /// (`Rustket.mark_read_on_open`). On: the facade has no viewport, so a
+    /// visible room counts as seen: it is marked read as messages arrive,
+    /// after a reconnect when it is unread, and when it becomes visible if
+    /// it was unread when this handle was opened or is unread now. Off (the
+    /// default): the same, once nothing is left to wait for. An unread
+    /// visible room waits while a catch-up is outstanding (after a lost
+    /// connection, a resume or a failed message sync, until the room's
+    /// messages are synced); while unread messages may be older than the
+    /// loaded history (page back with `load_older`); until its first unread
+    /// message was seen since the room last became visible, or was seen
+    /// before and is still the first unread (see `message_shown`); and while
+    /// no loaded row explains the unread state: after three seconds without
+    /// the message (it normally arrives meanwhile) the facade asks the
+    /// server for the room's messages since the last seen time. What they
+    /// bring is waited for as above; if nothing explains the state (the
+    /// message was deleted, the user renamed the room) the room is marked,
+    /// then or when it can be. A question that failed is asked again, after
+    /// the wait, at the next sync, reconnect or show. Nothing is waited for
+    /// without a last seen time (such as a new group), or when the unread
+    /// messages are loaded but none is shown (hidden system messages).
+    /// `Room.mark_read` never waits.
     pub fn set_visible(&self, visible: bool) {
         self.send(RoomCmd::Visible {
             handle: self.handle,
             visible,
+        });
+    }
+
+    /// Reports that message `message_id` (a row's `id`) is on screen in this
+    /// handle's list. Report every row as it becomes visible, in any order
+    /// (Compose: the list's visible items; SwiftUI: `onAppear`), and again the
+    /// rows on screen right after `set_visible(true)`: reports made while the
+    /// handle is hidden are ignored, and those made before the room was last
+    /// hidden, before a suspension or a reconnect, or before a sync that filled
+    /// in messages among them count no more (a first unread they showed stays
+    /// seen while it is the first unread and the server has not marked it
+    /// read). Cheap and idempotent; an id no longer in the timeline, a pending
+    /// row or another room's id is ignored. It only matters under the rule
+    /// `Rustket.mark_read_on_open() == false`: an unread visible room is marked
+    /// read once its first unread message (`TimelineSnapshot.unread_divider_id`
+    /// names it while the divider is current) lies between the oldest and the
+    /// newest row reported since the room became visible, its own row included,
+    /// and nothing else is waited for (a catch-up, unread messages older than
+    /// the loaded history, the server's answer about an unread state no loaded
+    /// row explains: see `set_visible`): a list that opens at the bottom and
+    /// shows the newest rows leaves the room unread until the user scrolls up
+    /// to it, and a fast scroll that skips its row but reports rows on both
+    /// sides counts. The view need not be at the bottom (the desktop's
+    /// condition): a list opened at the divider is marked once its row is
+    /// reported. While unread messages may be older than the loaded history,
+    /// page back with `load_older` as the user scrolls up, while
+    /// `has_more_before` holds and no row from someone else precedes the
+    /// divider (or there is no divider while the room is unread); a page too
+    /// many is harmless. Then, as long as the room stays visible, each new
+    /// message is marked read once it is reported in turn. An unread bar
+    /// shows while the room is visible and its entry in the room list is
+    /// unread (`Indicator.marked`, its count from `Indicator.count`), unless
+    /// the divider's row has been reported since the room became visible. It
+    /// always offers "mark read" (`mark_read`, which never waits): a room can
+    /// wait with no divider (a catch-up, unread messages older than the
+    /// loaded rows, the server's answer on its way, or unread only by its
+    /// threads, which `mark_read(true)` clears). With an `unread_divider_id`,
+    /// or while `has_more_before` holds, it can also offer "jump to first
+    /// unread" (scroll to the divider, paging back as above while it is not
+    /// loaded).
+    pub fn message_shown(&self, message_id: String) {
+        self.send(RoomCmd::Shown {
+            handle: self.handle,
+            id: message_id,
         });
     }
 
@@ -248,8 +310,10 @@ impl Room {
     /// Marks the room read now, its unread threads too with
     /// `include_threads`, and returns the server's answer. One request runs
     /// at a time per room: a call meanwhile waits for the next one. Visible
-    /// rooms are marked automatically (see `set_visible`): the facade has no
-    /// viewport, so a visible room counts as seen.
+    /// rooms are marked automatically (see `set_visible` and
+    /// `message_shown`); this call marks under either rule, and under the
+    /// rule that waits for the first unread message the room waits for
+    /// nothing more until its last seen time changes.
     pub async fn mark_read(&self, include_threads: bool) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Read {
