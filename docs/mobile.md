@@ -285,24 +285,118 @@ the notice.
   browser login expires 15 minutes after it started; a polled one usually
   ends earlier, as above.
 - SAML on Rocket.Chat 8.9.1 stores the login under a token the server makes,
-  so the poll cannot succeed. The link comes only when the server has
-  `Accounts_OAuth_Use_Modern_Flow` on (off by default): the server's web
-  page at the end of the login then opens `rocketchat://auth?...` by script,
-  and the link completes the login after a confirmation. The server keeps
-  that token for 60 seconds, so pass the link to `handle_url` at once; by
-  the server's source a two-factor code for that login must come within the
-  same minute (not tested live). With the setting off the page signs the
-  browser into the web app instead, no link comes, and the login ends after
-  the 5 minutes of polling with `LoginFailed` (`Timeout`): a screen can only
-  say that the server's administrator has to switch the setting on. The
-  desktop app has the same limit (the login runs through the same core
-  code).
+  so the poll cannot succeed (seen live, with the setting below off and on).
+  The link comes only when the server has `Accounts_OAuth_Use_Modern_Flow`
+  on (off by default): the server's web page at the end of the login then
+  opens `rocketchat://auth?type=saml&...` by script, and the link completes
+  the login after a confirmation (by the server's source the page is on
+  `Site_Url` and the link names only its origin, so this holds only for an
+  account whose address is that `Site_Url`, at the root of its host;
+  otherwise the link is `Ignored`). Verified live: with the setting on, the
+  page carries `loginClient=desktop` and the link built as its script builds
+  it signs in after the confirmation; that the script opens it is known from
+  the server's source. The server keeps that token for 60 seconds, so pass
+  the link to `handle_url` at once; by the server's source a two-factor code
+  for that login must come within the same minute (not tested live). With
+  the setting off the page carries no `loginClient` and no link comes (seen
+  live); by the server's source its script signs the browser into the web
+  app instead. The SAML request's ID (the client's credential token) starts
+  with `id-`, as the web client's does, so that it is a valid XML ID.
+  `docs/protocol.md` ("SAML hand-off to the app (8.9.1+)") is the desktop
+  app's record of the same hand-off; its dating to 8.9.1's security hotfix
+  and its statement on 9.0 are not confirmed (below).
+- `LoginService.offer_browser_continue` is true for a SAML service on a
+  server older than 9.0 (or that reports no version) with the setting off:
+  such a server may not hand the sign-in back. 8.9.1 does not (seen live);
+  for older servers it is not known (`docs/protocol.md` dates the
+  server-made token to 8.9.1's security hotfix, which the changelog does not
+  confirm, so 8.8 and 8.9.0 may finish by the poll; `/api/info` reports only
+  `major.minor`, so 8.9.0 is flagged like 8.9.1), and there the flag means
+  "may not come back". By the server's changelog the setting exists from
+  8.7 and a SAML sign-in is handed back through it from 8.8; that 9.0 has
+  only that flow is inferred from its OAuth change (PR #42369), not seen in
+  SAML's code. The flag is false for OAuth and CAS and for SAML with the
+  modern flow (also on 8.7 with the setting on, where whether SAML comes
+  back is not known). For a flagged service a host does what the desktop
+  app does:
+  1. It starts the login as for any service (`begin_browser_login` starts
+     it, flagged or not).
+  2. While the login is pending and `LoginScreen.browser` is
+     `DeepLinkOrPolling` (on a phone, typically once the authentication
+     session has closed without a link: it keeps the login then and does
+     not call `cancel_login`), it shows a hint that the browser may have
+     signed in without the sign-in coming back to the app, with the action
+     "Continue from browser" (the desktop's texts: "Signed in, but the
+     browser stayed on the site? This server does not pass SAML sign-ins to
+     apps: continue with the browser session instead." and "Continue from
+     browser"). The action is `begin_browser_login(None)`: it replaces the
+     pending login (without `BrowserLoginEnded`) and returns the server's
+     web app (`/home?loginClient=desktop`, completion `DeepLink`) to open in
+     an authentication session as for any browser login. By the server's
+     source the web app, signed in there by the SAML login, passes that
+     session on as a Token link; `handle_url` answers `ConfirmAccount`. The
+     web app does so on any page whose URL carries `loginClient=desktop` or
+     `mobile` and no `resumeToken`, once it has a signed-in user and a login
+     token in the browser's storage (`useShareSessionWithOtherClients`, run
+     by the web app's layout), and it checks no setting. By the server's
+     source it works only for an account whose address is the server's
+     `Site_Url`, at the root of its host (the SAML login leaves its web-app
+     session on `Site_Url`'s origin, and the link names only that origin).
+  3. Only as a further remedy: the server's administrator can switch on
+     "Use Modern OAuth Flow" (`Accounts_OAuth_Use_Modern_Flow`; the setting
+     exists from Rocket.Chat 8.7, a SAML sign-in is handed back through it
+     from 8.8, and 9.0 is taken to have only that flow), after which the
+     login comes back by itself (for an account whose address is the
+     server's `Site_Url`, at the root of its host). Switching it on also moves every OAuth
+     service of the server to its modern flow (HTTPS, the `Site_Url`
+     address, and no return for a custom service in `popup` style: Open
+     items).
+  4. A login nobody continues ends after the 5 minutes of polling with
+     `LoginFailed` (`Timeout`).
+  5. If the continued login brings no link (the authentication session
+     closes without one; without the SAML login's web-app session the page
+     shows the web app's own login), it stays pending until `cancel_login`
+     or its 15-minute expiry, which ends it with `BrowserLoginEnded` only.
+     The host cancels it and offers the SAML login again.
+
+  Not verified: "Continue from browser" in a mobile authentication
+  session. It needs that session to share the browser's web-app session
+  with the session of the SAML login (so neither may be an ephemeral one on
+  iOS); live, only its first request was played (`/home?loginClient=desktop`
+  answers 200), not the web app's script. The field follows the login
+  options each time they are fetched (after a sign-out, by
+  `reload_login_options`), so an administrator's change shows on the next
+  fetch; a fetch in which the public settings fail counts the setting as
+  off.
+- With `Accounts_OAuth_Use_Modern_Flow` on (and always from Rocket.Chat
+  9.0, which removed the legacy flow: PR #42369, see `docs/protocol.md`) an
+  OAuth login does not return by a redirect
+  either: `url` is the server's `/oauth/<service>?loginClient=desktop`, and
+  the login ends on the server's page `/home?loginCode=...&loginClient=...`,
+  whose script redeems the one-time code (valid 60 seconds) for a new login
+  token and opens `rocketchat://auth?host=...&token=...&userId=...`;
+  `handle_url` asks for `ConfirmAccount`, and a refused link's token stays
+  valid on the server. Verified live against Keycloak, with the test playing
+  the script's redeem. The flow needs HTTPS (the server's OAuth session
+  cookie is `Secure` in production mode, which the released server images
+  run; behind a proxy, with `X-Forwarded-Proto: https`) and an account
+  address equal to the server's `Site_Url`, at the root of its host (the
+  identity provider returns to `Site_Url`, the flow's last page is `/home`
+  on its origin, the link names only that origin, and `handle_url` compares
+  the path too); by the server's source its OAuth session lasts 5 minutes.
+  Otherwise the login ends on the server's login page, on a page outside a
+  server under a sub-path, or with a link that is `Ignored`, and the login
+  expires after 15 minutes. Known only from the server's
+  source: a custom OAuth service in `popup` style cannot return at all
+  (Open items), and a browser already signed in to the web app may open
+  that browser session's own Token link instead (Open items).
 - A pending browser login lives only in the process: when the system ends
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
 - While pending, `LoginScreen.browser` shows it. It ends when the login
-  finishes or fails, on `cancel_login`, on a sign-in by any other path and
-  when it expires, each time with `BrowserLoginEnded`. A new
+  finishes or fails (not when an account link's account cannot be looked
+  up for good, below), on `cancel_login`, on a sign-in by any other path
+  and when it expires, each time with `BrowserLoginEnded`. A new
   `begin_browser_login` replaces it without that notice. Errors:
   `InvalidArgument` (signed in, an unknown service, one that cannot start),
   `NotConnected` (the login options for a named service are not loaded yet;
@@ -310,7 +404,9 @@ the notice.
 - `handle_url(url)` takes only `rocketchat://` links (anything else is
   `Ignored`). A login link is honoured only for the browser login an account
   started and that the link matches (the core's deep-link rules,
-  `rustket_core::deeplink::decide`):
+  `rustket_core::deeplink::decide`; a Token link carries nothing that ties
+  it to one login, so any Token link of that server reaches the
+  confirmation while a login that returns by one is pending):
 
 | `LinkOutcome` | Meaning | The host |
 |---|---|---|
@@ -330,8 +426,11 @@ the notice.
   with a server token) that failed for a transient reason may be handled
   again while its browser login is pending (a SAML link only within the 60
   seconds the server keeps its token); a legacy return is used by its first
-  try. The call runs to completion; an outcome nobody waits for
-  arrives as `LoginProgress` or `LoginFailed`.
+  try. An account link that failed for another reason keeps the browser
+  login pending but unable to finish (the same link is `Ignored`, another
+  link of its kind, Token for a Token login or SAML for a SAML login,
+  cancels it): cancel it and start again. The call runs to completion; an
+  outcome nobody waits for arrives as `LoginProgress` or `LoginFailed`.
 - The confirmation exists because any web page can open a `rocketchat://`
   link carrying a token of someone else's account: the facade never signs
   in from such a link without the user's answer. Show the account
@@ -341,8 +440,9 @@ the notice.
   answered, replaced by a newer one or its browser login ends. A
   confirmation lasts as long as its browser login and is answered once:
   `accept` signs in (`SignedIn`); a refusal ends the browser login with
-  `Cancelled` and `BrowserLoginEnded`, and a login obtained for it is
-  revoked; `NoLoginInProgress` for an unknown, answered or expired one. A
+  `Cancelled` and `BrowserLoginEnded`, and a login obtained for it (a SAML
+  link's) is revoked, the token a Token link carries is not;
+  `NoLoginInProgress` for an unknown, answered or expired one. A
   password login's two-factor prompt and a link's confirmation (Token or
   SAML) can show at once (a password login keeps the pending browser login until it
   succeeds); a sign-in through either ends the other.
@@ -863,9 +963,16 @@ room marked read, the probe, and an OAuth browser login through Keycloak
 `keycloak` service or Keycloak does not answer, also with
 `RUSTKET_REQUIRE_LIVE`). A SAML browser login through Keycloak runs only
 after `dev/setup-saml.sh` has switched SAML on (and skips itself
-otherwise); switch it off again with `dev/setup-saml.sh --off`. Without `RUSTKET_TEST_SERVER` every test prints a
-SKIPPED line and passes; with `RUSTKET_REQUIRE_LIVE` also set it fails
-instead:
+otherwise); switch it off again with `dev/setup-saml.sh --off`. The
+Keycloak and SAML tests follow the server's
+`Accounts_OAuth_Use_Modern_Flow` (off on the dev server):
+`dev/setup-modern-flow.sh` switches it on and
+`dev/setup-modern-flow.sh --off` restores it. Their browser sends
+`X-Forwarded-Proto: https` to the Rocket.Chat server, since the server, in
+production mode as the dev server runs, sets its OAuth session cookie only
+for HTTPS. Without
+`RUSTKET_TEST_SERVER` every test prints a SKIPPED line and passes; with
+`RUSTKET_REQUIRE_LIVE` also set it fails instead:
 
 ```sh
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
@@ -1101,17 +1208,71 @@ seen while the app is in the background, up to the suspension.
   24 h).
 - `retry_send` sends the same message id again; how the server answers a
   duplicate id when the first send did arrive is not verified.
-- Browser logins: OAuth and SAML run against Keycloak in the live tests
-  (SAML opt-in, after `dev/setup-saml.sh`; the dev server has
-  `Accounts_OAuth_Use_Modern_Flow` off, so the test builds the link the web
-  app's script would open). Not verified live: SAML with that setting on,
-  SAML two-factor, the legacy SAML return (a link with the client's own
-  token), CAS (mock server only).
-- SAML cannot finish on a Rocket.Chat 8.9.1 server with
-  `Accounts_OAuth_Use_Modern_Flow` off (Browser login, above): the facade
-  still offers the service and the login times out after 5 minutes. Whether
-  to flag or refuse the service there, and from which server version the
-  poll stopped working, is open.
+- Browser logins: OAuth (legacy and modern flow) and SAML (modern flow on
+  and off) run against Keycloak in the live tests (SAML after
+  `dev/setup-saml.sh`, the modern flow after `dev/setup-modern-flow.sh`; the
+  dev server has both off). The browser is played over HTTP and sends
+  `X-Forwarded-Proto: https`. In the legacy OAuth flow the server sends the
+  link; otherwise the test builds the link the web app's script opens with
+  the setting on (after `loginCode.redeem` for OAuth, from the
+  `/saml/<token>` page for SAML), and for SAML with the setting off a link
+  the server would not send. Not verified live: the web app's scripts
+  themselves and its own sign-in ("sign in with browser", "Continue from
+  browser"), popup-style custom OAuth, an address other than `Site_Url`,
+  OAuth and SAML two-factor, the legacy SAML return (a link with the
+  client's own token), CAS (mock server only).
+- SAML cannot finish by itself on a Rocket.Chat 8.9.1 server with
+  `Accounts_OAuth_Use_Modern_Flow` off (Browser login, above). Decided: the
+  facade flags the service there (`LoginService.offer_browser_continue`),
+  still starts it, and the host offers "Continue from browser" while it is
+  pending, as the desktop app does. Open: what servers before 8.9.1 do with
+  the poll (their source is not at hand; `docs/protocol.md` says the poll
+  works before 8.9.1's security hotfix, which the changelog does not
+  confirm), so from which version the poll stopped working; whether an 8.7
+  server with the setting on (not flagged) hands SAML back; whether a
+  mobile authentication session sees the web-app session the SAML login
+  left in the browser.
+- Popup-style custom OAuth in the modern flow (known from the server's
+  source): the facade opens `/oauth/<service>?loginClient=desktop` for
+  every OAuth service, but for a custom service whose login style is
+  `popup` (the server's default for a new one) the server ends the login on
+  a page that posts the result to `window.opener`, which an authentication
+  session does not have: no link comes, the login expires after 15
+  minutes, and each attempt of a user without two-factor leaves a login
+  token on the server.
+  On 9.0 this is the only OAuth flow. Not handled yet.
+- The modern OAuth flow needs an account whose address is the server's
+  `Site_Url`, at the root of its host (the server's OAuth callback and its
+  last page are built on `Site_Url`, the last page on its origin only, its
+  session cookie is set for the host the login started on, and the link
+  names only the web page's origin, which `handle_url` compares strictly,
+  path included) and a server reached over HTTPS (the session cookie is
+  `Secure` in production mode, which the released server images run; seen
+  live: over plain HTTP the login ends on `/login`). Otherwise the login
+  ends on the server's login page or its link is `Ignored`, and the login
+  expires after 15 minutes. The same address limit holds for SAML's own
+  link with the setting on (its `/saml/<token>` page is on `Site_Url`, and
+  the link names only that page's origin) and for "Continue from browser".
+  The Site_Url part is known from the server's source only (the
+  dev server's `Site_Url` is the address the tests use).
+- A second Token link (known from the server's source): the web app runs
+  the hook that passes its session on (`useShareSessionWithOtherClients`)
+  on every page, also on the modern OAuth flow's last page. When the
+  authentication session's browser already holds a signed-in web app of
+  that server, that hook may open a Token link with the browser session's
+  account while the page still redeems the code: the confirmation then
+  shows that account, and the redeemed token stays valid and unused. An
+  ephemeral authentication session avoids it, but "Continue from browser"
+  needs a shared one; which a host uses for which service is not decided.
+- A refused confirmation of a Token link leaves the link's token valid on
+  the server (seen live): the facade does not hold it, and in the modern
+  flow it is the user's own fresh login. Only a login the facade obtained
+  for a confirmation (a SAML link's) is revoked.
+- An account link whose lookup fails for good (`Unauthorized`, ...) keeps
+  the browser login pending until it expires or is cancelled, and the
+  login's own return is then cancelled as a second link (seen live with a
+  link naming another user's token). Intended: ending the browser login
+  there (`BrowserLoginEnded`).
 - Not in the records yet: the URLs of attachments (`AttachmentStub` has
   only `kind` and `title`, so images and files of messages cannot be shown
   or opened yet), the display format of a message timestamp (only

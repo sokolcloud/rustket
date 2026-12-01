@@ -236,8 +236,11 @@ pub fn modern_oauth_url(server: &ServerUrl, service: &str) -> String {
 
 /// SAML: open `{server}/_saml/authorize/{provider}/{credentialToken}?loginClient=desktop`,
 /// then `login_saml(credentialToken)` (after the `type=saml` deep link or by polling).
+/// The server makes the token the AuthnRequest's `ID`, an `xs:ID` that must start with a
+/// letter or `_`: like the server's web client it starts with `id-`, before 43 random
+/// characters.
 pub fn saml_login(server: &ServerUrl, provider: &str) -> BrowserLogin {
-    let token = random_secret(43);
+    let token = format!("id-{}", random_secret(43));
     BrowserLogin {
         url: format!(
             "{}/_saml/authorize/{}/{}?loginClient=desktop",
@@ -412,5 +415,26 @@ mod tests {
         );
         let saml_cfg = svc(r#"{"service":"saml","clientConfig":{"provider":"p"}}"#);
         assert!(oauth_login(&saml_cfg, &s, &OAuthOptions::default()).is_err());
+    }
+
+    /// The SAML token becomes the AuthnRequest `ID`: an XML NCName (here its ASCII part),
+    /// so it starts with a letter or `_`; 43 random characters follow `id-`.
+    #[test]
+    fn saml_token_is_an_xml_id() {
+        let s = server();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..2000 {
+            let tok = saml_login(&s, "p").credential_token.unwrap();
+            let first = tok.as_bytes()[0];
+            assert!(first.is_ascii_alphabetic() || first == b'_', "{tok}");
+            assert!(
+                tok.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+                "{tok}"
+            );
+            assert_eq!(tok.strip_prefix("id-").map(str::len), Some(43), "{tok}");
+            seen.insert(tok);
+        }
+        assert_eq!(seen.len(), 2000, "the tokens repeat");
     }
 }

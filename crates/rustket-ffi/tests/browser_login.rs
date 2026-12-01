@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use rustket_ffi::{
     Account, AccountConfirmation, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot,
-    BrowserCompletion, BrowserLoginRequest, Connection, FfiError, LinkOutcome, LoginOutcome,
-    RoomListSnapshot, Rustket,
+    BrowserCompletion, BrowserLoginRequest, Connection, FfiError, LinkOutcome, LoginOptions,
+    LoginOutcome, RoomListSnapshot, Rustket,
 };
 use serde_json::{Value, json};
 use support::account::*;
-use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID};
+use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, fixture};
 use support::{dirs, proxied};
 
 /// States and notices of an account in the order the observer got them.
@@ -581,6 +581,128 @@ fn saml_poll_signs_in_and_notifies() {
     let poll = mock.wait_request(|r| r.is("POST", "/api/v1/login"));
     assert_eq!(poll.json(), json!({"saml": true, "credentialToken": token}));
     rec.wait_state("online", online);
+}
+
+/// `offer_browser_continue` of every login service, by name.
+fn continue_flags(options: Option<LoginOptions>) -> Vec<(String, bool)> {
+    options
+        .expect("login options")
+        .services
+        .into_iter()
+        .map(|s| (s.name, s.offer_browser_continue))
+        .collect()
+}
+
+/// The flags of `settings_oauth.json`'s services when only SAML is flagged.
+fn only_saml_flagged() -> Vec<(String, bool)> {
+    ["cas", "gitlab", "google", "github", "keycloak", "saml"]
+        .into_iter()
+        .map(|n| (n.to_owned(), n == "saml"))
+        .collect()
+}
+
+fn none_flagged() -> Vec<(String, bool)> {
+    only_saml_flagged()
+        .into_iter()
+        .map(|(n, _)| (n, false))
+        .collect()
+}
+
+fn reload_options(account: &Arc<Account>) -> Result<LoginOptions, FfiError> {
+    let a = account.clone();
+    on_foreign(async move { a.reload_login_options().await })
+}
+
+/// A SAML service is flagged exactly when the server does not hand its login back by a
+/// link (`Accounts_OAuth_Use_Modern_Flow` off before 9.0); the flag follows each fetch of
+/// the login options, and a flagged or unflagged SAML login starts and polls as before.
+#[test]
+fn saml_browser_continue_follows_the_modern_flow() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    // No poll succeeds: the login stays pending.
+    logins_accept(&mock, None, false);
+    let (_rk, account, _dirs) = account_on(&mock, "bl-saml-flag");
+    // 8.9 with the setting unset: from the probe on.
+    let shown = || continue_flags(account.state().login.and_then(|l| l.options));
+    assert_eq!(shown(), only_saml_flagged());
+    let req = begin(&account, Some("saml")).unwrap();
+    assert_eq!(req.completion, BrowserCompletion::DeepLinkOrPolling);
+    account.cancel_login();
+    wait_until("the browser login ends", || {
+        shown_browser(&account).is_none()
+    });
+
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(false));
+    assert_eq!(
+        continue_flags(reload_options(&account).ok()),
+        only_saml_flagged()
+    );
+
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
+    assert_eq!(
+        continue_flags(reload_options(&account).ok()),
+        none_flagged()
+    );
+    assert_eq!(shown(), none_flagged());
+    // With the modern flow SAML still polls.
+    let token = saml_token(&begin(&account, Some("saml")).unwrap());
+    assert_eq!(
+        shown_browser(&account),
+        Some(BrowserCompletion::DeepLinkOrPolling)
+    );
+    mock.wait_request(|r| {
+        r.is("POST", "/api/v1/login") && r.json() == json!({"saml": true, "credentialToken": token})
+    });
+    account.cancel_login();
+    wait_until("the browser login ends", || {
+        shown_browser(&account).is_none()
+    });
+
+    // Switched off again: flagged again.
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(false));
+    assert_eq!(
+        continue_flags(reload_options(&account).ok()),
+        only_saml_flagged()
+    );
+
+    // 9.0 has the modern flow whatever the setting says.
+    let mut info: Value = serde_json::from_str(&fixture("info.json")).unwrap();
+    info["version"] = json!("9.0.0");
+    mock.route("GET", "/api/info", Reply::json(200, info));
+    assert_eq!(
+        continue_flags(reload_options(&account).ok()),
+        none_flagged()
+    );
+    assert_eq!(shown(), none_flagged());
+}
+
+/// The login options fetched after a sign-out show the server's setting at that time.
+#[test]
+fn offer_browser_continue_after_a_sign_out_follows_the_server() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    let (_rk, account, _dirs) = account_on(&mock, "bl-saml-flag-out");
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    assert_eq!(
+        continue_flags(account.state().login.and_then(|l| l.options)),
+        only_saml_flagged()
+    );
+    sign_in(&account, &rec);
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
+    let a = account.clone();
+    on_foreign(async move { a.logout(false).await }).unwrap();
+    rec.wait_state("the login options after the sign-out", |s| {
+        s.login
+            .as_ref()
+            .and_then(|l| l.options.clone())
+            .is_some_and(|o| continue_flags(Some(o)) == none_flagged())
+    });
 }
 
 #[test]

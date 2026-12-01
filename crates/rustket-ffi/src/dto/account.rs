@@ -2,7 +2,7 @@
 
 use rocketchat::models::{LoginServiceConfig, LoginServiceKind as RcServiceKind, UserStatus};
 use rustket_core::config::ServerEntry;
-use rustket_core::login::{LoginMeta, ServerProbe};
+use rustket_core::login::{LoginMeta, ServerProbe, saml_returns_by_link};
 
 use super::text::sanitize_bidi;
 use crate::error::ErrorInfo;
@@ -76,10 +76,15 @@ pub struct LoginOptions {
 
 impl From<&LoginMeta> for LoginOptions {
     fn from(meta: &LoginMeta) -> Self {
+        let saml_by_link = saml_returns_by_link(meta);
         Self {
             form: meta.show_form,
             ldap: meta.ldap,
-            services: meta.services.iter().map(LoginService::from).collect(),
+            services: meta
+                .services
+                .iter()
+                .map(|s| LoginService::new(s, saml_by_link))
+                .collect(),
         }
     }
 }
@@ -94,26 +99,70 @@ pub struct LoginService {
     /// The server's CSS colours, as configured (`#rrggbb` usually).
     pub button_color: Option<String>,
     pub text_color: Option<String>,
+    /// True only for a SAML service on a server older than 9.0 (or that reports no
+    /// version) whose "Use Modern OAuth Flow" (`Accounts_OAuth_Use_Modern_Flow`) is off:
+    /// such a server may not hand a SAML sign-in back to an app that signs in through the
+    /// external browser. Rocket.Chat 8.9.1 does not (seen live); by its source, its last
+    /// page signs the browser itself in to the web app instead. For older servers it is
+    /// not known (they may finish by the facade's poll), so there the flag means "may not
+    /// come back". The setting exists from Rocket.Chat 8.7, a SAML sign-in is handed back
+    /// through it from 8.8 (by the server's changelog), and 9.0 is taken as having only
+    /// that flow (from its OAuth change; not seen in SAML's code).
+    ///
+    /// What a host does, as the desktop app does: start the login as for any service.
+    /// While it is pending and `LoginScreen.browser` is `DeepLinkOrPolling` (on a phone,
+    /// typically once the authentication session has closed without a link: keep the
+    /// login then, do not call `cancel_login`), show a hint that the browser may have
+    /// signed in without the sign-in coming back to the app, with the action "Continue
+    /// from browser": `begin_browser_login(None)`. It replaces the pending login (without
+    /// `BrowserLoginEnded`) and returns the server's web app
+    /// (`/home?loginClient=desktop`, completion `DeepLink`) to open in an authentication
+    /// session as for any browser login. By the server's source the web app, signed in
+    /// there by the SAML login, passes that session on as a Token link, which
+    /// `Rustket.handle_url` answers with `ConfirmAccount`; this works only for an account
+    /// whose address is the server's `Site_Url`, at the root of its host. If the continued
+    /// login brings no link, it stays pending until `cancel_login` or its 15-minute
+    /// expiry, which ends it with `BrowserLoginEnded` only: cancel it and offer the SAML
+    /// login again. Only as a further remedy: the server's administrator can switch on
+    /// "Use Modern OAuth Flow" (Rocket.Chat 8.8 or later), after which the login comes
+    /// back by itself for an account whose address is the server's `Site_Url`, at the
+    /// root of its host. Switching it on also moves every OAuth service of the server to
+    /// its modern flow (HTTPS, an account address equal to `Site_Url` at the root of its
+    /// host, and no return for a custom service in `popup` style). A login nobody
+    /// continues ends after the five minutes of polling with `LoginFailed` (`Timeout`).
+    /// Not verified: "Continue from
+    /// browser" in a mobile authentication session. It needs the SAML login's session and
+    /// the continued one to share the browser's web-app session (on iOS neither may be
+    /// ephemeral).
+    ///
+    /// False for every other service and for SAML with the modern flow (also on 8.7 with
+    /// the setting on, where whether SAML comes back is not known). It follows the login
+    /// options each time they are fetched; a fetch in which the server's public settings
+    /// fail counts the setting as off.
+    pub offer_browser_continue: bool,
 }
 
-impl From<&LoginServiceConfig> for LoginService {
-    fn from(s: &LoginServiceConfig) -> Self {
+impl LoginService {
+    /// `saml_by_link`: [`saml_returns_by_link`] for the server's login meta.
+    fn new(s: &LoginServiceConfig, saml_by_link: bool) -> Self {
         let color = |c: &Option<String>| {
             c.as_deref()
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(str::to_owned)
         };
+        let kind = match s.kind() {
+            RcServiceKind::Saml => LoginServiceKind::Saml,
+            RcServiceKind::Cas => LoginServiceKind::Cas,
+            RcServiceKind::OAuth | RcServiceKind::CustomOAuth => LoginServiceKind::OAuth,
+        };
         Self {
             name: s.service_name().to_owned(),
             label: sanitize_bidi(&s.button_label()).into_owned(),
-            kind: match s.kind() {
-                RcServiceKind::Saml => LoginServiceKind::Saml,
-                RcServiceKind::Cas => LoginServiceKind::Cas,
-                RcServiceKind::OAuth | RcServiceKind::CustomOAuth => LoginServiceKind::OAuth,
-            },
+            kind,
             button_color: color(&s.button_color),
             text_color: color(&s.button_label_color),
+            offer_browser_continue: kind == LoginServiceKind::Saml && !saml_by_link,
         }
     }
 }
@@ -228,8 +277,11 @@ pub enum BrowserCompletion {
     Polling,
     /// Either (SAML): the facade polls, and a `rocketchat://` link passed to
     /// `Rustket.handle_url` also finishes it. On Rocket.Chat 8.9.1 only the
-    /// link can, and the server opens it only with its setting
-    /// `Accounts_OAuth_Use_Modern_Flow` on (see `Account.begin_browser_login`).
+    /// link can, and the server's web page opens it (by script) only with
+    /// its setting `Accounts_OAuth_Use_Modern_Flow` on (see
+    /// `Account.begin_browser_login`). `LoginService.offer_browser_continue`
+    /// says beforehand when the server may not hand the login back: offer
+    /// "Continue from browser" while such a login is pending.
     DeepLinkOrPolling,
 }
 
@@ -508,10 +560,13 @@ mod tests {
 
     #[test]
     fn services_map_kind_label_and_colors() {
-        let saml = LoginService::from(&service(serde_json::json!({
-            "service": "saml", "buttonLabelText": "\u{202E}SSO", "buttonColor": " #13679A ",
-            "buttonLabelColor": ""
-        })));
+        let saml = LoginService::new(
+            &service(serde_json::json!({
+                "service": "saml", "buttonLabelText": "\u{202E}SSO", "buttonColor": " #13679A ",
+                "buttonLabelColor": ""
+            })),
+            true,
+        );
         assert_eq!(
             saml,
             LoginService {
@@ -520,15 +575,51 @@ mod tests {
                 kind: LoginServiceKind::Saml,
                 button_color: Some("#13679A".into()),
                 text_color: None,
+                offer_browser_continue: false,
             }
         );
-        let custom = LoginService::from(&service(serde_json::json!({
-            "service": "keycloak", "custom": true
-        })));
+        let custom = LoginService::new(
+            &service(serde_json::json!({
+                "service": "keycloak", "custom": true
+            })),
+            true,
+        );
         assert_eq!(custom.kind, LoginServiceKind::OAuth);
         assert_eq!(custom.label, "Keycloak");
-        let cas = LoginService::from(&service(serde_json::json!({"service": "cas"})));
+        let cas = LoginService::new(&service(serde_json::json!({"service": "cas"})), true);
         assert_eq!(cas.kind, LoginServiceKind::Cas);
+    }
+
+    /// Only a SAML service on a server without the modern flow gets the offer.
+    #[test]
+    fn offer_browser_continue_only_for_saml_without_the_modern_flow() {
+        let services = vec![
+            service(serde_json::json!({"service": "saml"})),
+            service(serde_json::json!({"service": "cas"})),
+            service(serde_json::json!({"service": "keycloak", "custom": true})),
+            service(serde_json::json!({"name": "google", "clientId": "g"})),
+        ];
+        let flags = |modern_oauth: bool| {
+            LoginOptions::from(&LoginMeta {
+                modern_oauth,
+                services: services.clone(),
+                ..Default::default()
+            })
+            .services
+            .into_iter()
+            .map(|s| (s.name, s.offer_browser_continue))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flags(false),
+            [
+                ("saml".to_owned(), true),
+                ("cas".to_owned(), false),
+                ("keycloak".to_owned(), false),
+                ("google".to_owned(), false),
+            ]
+        );
+        assert!(flags(true).iter().all(|(_, flag)| !flag));
     }
 
     #[test]

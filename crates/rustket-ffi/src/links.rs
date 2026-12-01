@@ -421,7 +421,10 @@ impl Rustket {
     /// keep it.
     ///
     /// A login link is honoured only for the browser login an account
-    /// started (`Account.begin_browser_login`) and that the link matches:
+    /// started (`Account.begin_browser_login`) and that the link matches (a
+    /// Token link carries nothing that ties it to one login: any Token link
+    /// of that server reaches the confirmation while a login that returns by
+    /// one is pending):
     /// - `Login`: a legacy OAuth or SAML return signed the account in
     ///   (`SignedIn`), or asks for a two-factor code (`TwoFactorRequired`:
     ///   answer it with `Account.submit_two_factor_code`). A legacy SAML
@@ -464,6 +467,12 @@ impl Rustket {
     ///   server error, `RateLimited`): the same link may be handled again
     ///   while its browser login is pending (a SAML link only within the 60
     ///   seconds the server keeps its token);
+    /// - an account link refused for another reason (`Unauthorized`, ...)
+    ///   keeps its claim: the browser login stays pending but cannot finish
+    ///   (the same link again is `Ignored`, any other account link of its
+    ///   kind, a Token link for a Token login or a SAML link for a SAML
+    ///   login, cancels it with `LoginCancelled`); call
+    ///   `Account.cancel_login` and start a new one;
     /// - a legacy OAuth or SAML return is used by its first try: after any
     ///   failure the browser login is over, start a new one.
     ///

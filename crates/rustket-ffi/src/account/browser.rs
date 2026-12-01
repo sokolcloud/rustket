@@ -1016,9 +1016,11 @@ impl Account {
     /// (`rocketchat`) and pass the URL it returns with to
     /// `Rustket.handle_url`; `completion` says whether the facade also
     /// polls. While pending, `LoginScreen.browser` shows it; it ends when
-    /// the login finishes or fails, on `cancel_login`, on a sign-in by any
-    /// other path and when it expires, each time with the notice
-    /// `BrowserLoginEnded` (close the sheet then). A login that returns by a
+    /// the login finishes or fails (not when an account link's account
+    /// cannot be looked up for good: see `Rustket.handle_url`), on
+    /// `cancel_login`, on a sign-in by any other path and when it expires,
+    /// each time with the notice `BrowserLoginEnded` (close the sheet
+    /// then). A login that returns by a
     /// link expires after 15 minutes. A polled login (SAML, CAS) ends after
     /// 5 minutes of polling with `LoginFailed` (`Timeout`), unless a link
     /// took over first. A polled login that finishes reports its outcome as
@@ -1034,13 +1036,54 @@ impl Account {
     /// SAML on Rocket.Chat 8.9.1: the server stores the login under a token
     /// it makes itself, so the poll cannot succeed. Only a server with the
     /// setting `Accounts_OAuth_Use_Modern_Flow` on (it is off by default)
-    /// hands that token back: its web page at the end of the login then
-    /// opens a `rocketchat://auth` link, which completes the login through
-    /// `Rustket.handle_url` (after `ConfirmAccount`). The server keeps its
+    /// hands that token back: its web page at the end of the login (on the
+    /// server's `Site_Url`) then opens a `rocketchat://auth` link that names
+    /// only that page's origin. The link completes the login through
+    /// `Rustket.handle_url` (after `ConfirmAccount`) for an account whose
+    /// address is that `Site_Url`, at the root of its host; for any other
+    /// address the link is `Ignored` and the login ends after the 5 minutes
+    /// of polling with `LoginFailed` (`Timeout`). The server keeps its
     /// token for 60 seconds: pass the link on at once. With the setting off
-    /// that page signs the browser itself into the web app, no link comes,
-    /// and the login ends after the 5 minutes of polling with `LoginFailed`
-    /// (`Timeout`): only the server's administrator can change that.
+    /// no link comes (seen live); by the server's source that page signs
+    /// the browser itself into the web app instead.
+    /// `LoginService.offer_browser_continue` marks such a service
+    /// beforehand; start it all the same (a server older than 8.9.1 may
+    /// finish it by the poll; not known). While it is pending and
+    /// `LoginScreen.browser` is `DeepLinkOrPolling` (on a phone, typically
+    /// once the authentication session has closed without a link: keep the
+    /// login then, do not call `cancel_login`), offer "Continue from
+    /// browser", as the desktop app does: `begin_browser_login(None)`
+    /// replaces the pending login (without `BrowserLoginEnded`) and returns
+    /// the server's web app (`/home?loginClient=desktop`, completion
+    /// `DeepLink`) to open as for any browser login. By the server's source
+    /// the web app, signed in there by the SAML login, passes that session
+    /// on as a Token link (`ConfirmAccount`), whatever the setting; this
+    /// works only for an account whose address is the server's `Site_Url`,
+    /// at the root of its host (elsewhere the browser holds no such session
+    /// or the link is `Ignored`). A continued login that brings no link stays pending
+    /// until `cancel_login` or its 15-minute expiry (`BrowserLoginEnded`
+    /// only): cancel it and offer the SAML login again. Not verified in a
+    /// mobile authentication session: it needs the SAML login's session and
+    /// the continued one to share the browser's web-app session (on iOS
+    /// neither may be ephemeral). A login nobody continues ends after the 5
+    /// minutes of polling with `LoginFailed` (`Timeout`).
+    ///
+    /// OAuth with `Accounts_OAuth_Use_Modern_Flow` on (and always from
+    /// Rocket.Chat 9.0, which removed the legacy flow: PR #42369, see
+    /// `docs/protocol.md`): `url` is the server's
+    /// `/oauth/<service>?loginClient=desktop`, and the login ends on the
+    /// server's web page, whose script redeems a one-time code (valid 60
+    /// seconds) for a new login token and opens a Token link:
+    /// `Rustket.handle_url` answers `ConfirmAccount`. The server's session
+    /// cookie of this flow is `Secure` in production mode, which the
+    /// released server images run, so it needs HTTPS. The identity provider
+    /// returns to the server's `Site_Url` and the flow's last page is `/home`
+    /// on its origin: the account's address must be that `Site_Url`, at the
+    /// root of its host (the link names only the page's origin, and
+    /// `handle_url` compares the path too). Otherwise the login ends on the
+    /// server's login page, on a page outside a server under a sub-path, or
+    /// with a link that is `Ignored`, and the login expires after 15
+    /// minutes.
     ///
     /// Starting one ends the login in progress of this account (its caller
     /// gets `Cancelled`, a two-factor prompt goes) and replaces an earlier
@@ -1068,9 +1111,11 @@ impl Account {
     ///
     /// A refusal fails with `Cancelled`: the account stays signed out, the
     /// browser login ends (`BrowserLoginEnded`) and a login obtained for the
-    /// confirmation is signed out on the server. `NoLoginInProgress` for an
-    /// unknown, answered or expired confirmation (it lasts as long as its
-    /// browser login), also when the browser login ended meanwhile.
+    /// confirmation (a SAML link's) is signed out on the server; the token a
+    /// Token link carries is not, it stays valid until the server's expiry.
+    /// `NoLoginInProgress` for an unknown, answered or expired confirmation
+    /// (it lasts as long as its browser login), also when the browser login
+    /// ended meanwhile.
     pub async fn confirm_account(
         &self,
         confirmation_id: u64,

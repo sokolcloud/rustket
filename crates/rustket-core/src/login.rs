@@ -121,6 +121,26 @@ pub fn modern_oauth(info: &ServerInfo, setting: Option<bool>) -> bool {
     info.version_tuple().is_some_and(|(major, ..)| major >= 9) || setting == Some(true)
 }
 
+/// Whether the server hands a SAML login back to a client that signs in through an external
+/// browser, by a `rocketchat://auth?type=saml` link: only with the modern flow
+/// ([`LoginMeta::modern_oauth`]: `Accounts_OAuth_Use_Modern_Flow` on, or Rocket.Chat 9.0 or
+/// later).
+///
+/// Known for 8.9.1, from a live run and its source: the server stores the login under a
+/// token it makes itself, so the poll with the client's token never succeeds; only with the
+/// modern flow does its web page pass that token on in the link, otherwise the page signs
+/// the browser into the web app. `docs/protocol.md` dates the server-made token to 8.9.1's
+/// security hotfix (the changelog does not say what it changed), and `/api/info` reports
+/// only `major.minor`, so 8.9.0 is answered like 8.9.1. By the changelog the setting exists
+/// from 8.7.0 and the link flow from 8.8.0: 8.7 with the setting on counts as "by link",
+/// though whether its SAML login comes back is not known. That 9.0 counts as on comes from
+/// its OAuth change (PR #42369); 9.0's SAML code is not at hand. What servers before 8.9.1
+/// do with the poll is not known (their source is not at hand; they may finish by it), so
+/// [`start_service`] still polls and does not call this.
+pub fn saml_returns_by_link(meta: &LoginMeta) -> bool {
+    meta.modern_oauth
+}
+
 /// Checks a server for the add-server screen.
 pub async fn probe(
     url: ServerUrl,
@@ -291,6 +311,31 @@ mod tests {
         assert!(!modern_oauth(&info("8.9.1"), Some(false)));
         assert!(modern_oauth(&info("8.9.1"), Some(true)));
         assert!(!modern_oauth(&ServerInfo::default(), None));
+    }
+
+    #[test]
+    fn saml_returns_by_link_only_with_the_modern_flow() {
+        let meta = |v: Option<&str>, setting: Option<bool>| {
+            let info = ServerInfo {
+                version: v.map(Into::into),
+                ..Default::default()
+            };
+            LoginMeta {
+                modern_oauth: modern_oauth(&info, setting),
+                ..Default::default()
+            }
+        };
+        assert!(saml_returns_by_link(&meta(Some("9.0"), None)));
+        assert!(saml_returns_by_link(&meta(Some("9.1.0"), Some(false))));
+        assert!(saml_returns_by_link(&meta(Some("8.9.1"), Some(true))));
+        assert!(saml_returns_by_link(&meta(Some("8.8.0"), Some(true))));
+        // The setting exists from 8.7, the link flow from 8.8: 8.7 is taken as the setting says.
+        assert!(saml_returns_by_link(&meta(Some("8.7"), Some(true))));
+        assert!(!saml_returns_by_link(&meta(Some("8.7"), Some(false))));
+        assert!(!saml_returns_by_link(&meta(Some("8.9.1"), Some(false))));
+        assert!(!saml_returns_by_link(&meta(Some("8.9.1"), None)));
+        assert!(!saml_returns_by_link(&meta(None, None)));
+        assert!(!saml_returns_by_link(&LoginMeta::default()));
     }
 
     /// One row per service kind and OAuth flow: the URL shape, the pending

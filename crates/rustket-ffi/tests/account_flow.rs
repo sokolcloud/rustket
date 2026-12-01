@@ -60,6 +60,10 @@ fn probe_reads_meta_and_services() {
     );
     let saml: &LoginService = info.login.services.last().unwrap();
     assert_eq!(saml.label, "Company SSO");
+    // 8.9 without `Accounts_OAuth_Use_Modern_Flow`: only SAML gets the offer.
+    for s in &info.login.services {
+        assert_eq!(s.offer_browser_continue, s.name == "saml", "{}", s.name);
+    }
     // The public settings were asked for by id.
     let settings = mock.wait_request(|r| r.is("GET", "/api/v1/settings.public"));
     let ids = settings.query_param("_id").unwrap();
