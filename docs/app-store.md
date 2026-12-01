@@ -275,7 +275,8 @@ needs a new number.
 
 ## Xcode pin
 
-`DEVELOPER_DIR` in `app-store.yml` (and the macOS jobs of `release.yml`) pins a
+`DEVELOPER_DIR` in `app-store.yml` (and the macOS jobs of `release.yml` and the
+`ios` job of `mobile.yml`) pins a
 **release** Xcode of the `macos-26` image, currently Xcode 26.6 (17F113, macOS
 SDK 26.5). App Store Connect rejects builds from beta Xcodes, and both the
 build job and `build.sh` fail when the Xcode path or `xcodebuild -version`
@@ -283,7 +284,7 @@ says beta (the build number cannot tell: releases such as 16C5032a end in a
 letter too). Moving on: when the image
 lists a newer release Xcode
 (https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md),
-change the path in both workflows, push `app-store-dry-run`, and check the DT
+change the path in all three workflows, push `app-store-dry-run`, and check the DT
 probe. Move to Xcode 27 once it is a release on a stable (non-preview) runner
 image. Check the upcoming-requirements page yearly (step 23).
 

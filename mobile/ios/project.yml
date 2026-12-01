@@ -1,0 +1,110 @@
+# XcodeGen 2.49.0 spec: `xcodegen generate` in this directory writes Rustket.xcodeproj.
+# Run build-rust.sh first: it writes build/generated/RustketCore.swift and
+# build/RustketCoreFFI.xcframework, which the app target compiles and links.
+name: Rustket
+
+options:
+  deploymentTarget:
+    iOS: "17.0"
+
+settings:
+  base:
+    # The generated bindings compile in Swift 5 and 6 modes; stay on 5.
+    SWIFT_VERSION: "5.0"
+    # Overridable on the xcodebuild command line. MARKETING_VERSION follows
+    # [workspace.package] version in the root Cargo.toml.
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # The XCFramework has an arm64 simulator slice only (aarch64-apple-ios-sim).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+targets:
+  Rustket:
+    type: application
+    platform: iOS
+    sources:
+      - path: Rustket
+      - path: build/generated/RustketCore.swift
+        optional: true
+        type: file
+        buildPhase: sources
+    dependencies:
+      # Static library: linked into the app, never embedded.
+      - framework: build/RustketCoreFFI.xcframework
+        embed: false
+      # What the Rust static library needs; build-rust.sh prints the full list
+      # (rustc --print native-static-libs).
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+      - sdk: libiconv.tbd
+    info:
+      path: Rustket/Info.plist
+      properties:
+        CFBundleDisplayName: Rustket
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.sokolcloud.rustket
+            CFBundleURLSchemes:
+              - rocketchat
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: AccentColor
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_NAME: Rustket
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.sokolcloud.rustket
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+
+  RustketTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: RustketTests
+    dependencies:
+      - target: Rustket
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.sokolcloud.rustket.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Rustket.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Rustket"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        # The app module imports the RustketCoreFFI clang module; Xcode copies
+        # the XCFramework's headers (with module.modulemap) to this directory
+        # only for the target that links it.
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)/include"
+        HEADER_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)/include"
+        CODE_SIGN_STYLE: Automatic
+
+schemes:
+  Rustket:
+    build:
+      targets:
+        Rustket: all
+        RustketTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - RustketTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

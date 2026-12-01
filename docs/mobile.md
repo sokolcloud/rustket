@@ -1,0 +1,1320 @@
+# Mobile apps (iOS and Android)
+
+Rustket is getting iOS and Android apps that share the Rust core of the
+desktop client and draw their own native UI: SwiftUI on iOS, Jetpack Compose
+on Android. No web view, no cross-platform UI toolkit. The core is reached
+through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
+`crates/rustket-ui`) does not change for it; code the apps need moves from
+`crates/rustket` into `rustket-core` in separate desktop-first changes.
+
+| Part | What it is |
+|---|---|
+| `crates/meteor-ddp`, `crates/rocketchat` | Protocol (DDP, REST, auth, TLS, E2E primitives), shared |
+| `crates/rustket-core` | UI-agnostic state, secrets, cache; builds for Android and iOS |
+| `crates/rustket-ffi` | UniFFI 0.33.0 facade (proc-macros only), library `librustket_ffi` (cdylib for Android, staticlib for iOS) |
+| `crates/rustket-uniffi-bindgen` | Host tool that generates the Kotlin and Swift bindings from the built library |
+| `mobile/android` | Gradle project, app `io.github.sokolcloud.rustket` ([README](../mobile/android/README.md)) |
+| `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket` ([README](../mobile/ios/README.md)) |
+| `.github/workflows/mobile.yml` | CI for both apps |
+
+Bindings: Kotlin package `io.github.sokolcloud.rustket.ffi` (file
+`rustket_ffi.kt`), Swift module `RustketCore` (`RustketCore.swift`, plus the C
+module `RustketCoreFFI`: `RustketCoreFFI.h` and its module map). Both are
+generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
+
+## State
+
+| Milestone | Content | State on this branch |
+|---|---|---|
+| M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
+| M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core` on this branch (not on `main` yet). |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. The apps call none of it yet; Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`), so far used only by tests. |
+| M3 | Minimal UI | Diagnostic screens only (version, secrets backend, ping). |
+| M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
+| M5 | Push notifications | Designed (below), not implemented. |
+
+### The facade today
+
+Names below are the Rust ones; the bindings use camelCase. The generated
+bindings carry the doc comments of every exported item, with the details of
+each error; this section is how the pieces fit.
+
+#### Objects, observers, records
+
+| Object | What it is | From |
+|---|---|---|
+| `Rustket` | One per process: the config, the secret store, the accounts, the callback thread | its constructors |
+| `ServerCandidate` | An opaque probe result (`info()`): the host cannot forge the login metadata an account starts with | `Rustket.probe_server` |
+| `Account` | One configured server: its state, login, room list | `Rustket.account(id)` (the ids from `start` or `accounts()`), `add_server` |
+| `Room` | One open handle of a room: its timeline, sending, reading | `Account.open_room` |
+
+Foreign traits, implemented by the host: `AccountObserver` (`on_state`,
+`on_room_list`, `on_notice`), `RoomObserver` (`on_timeline`, `on_closed`),
+`HostSecretStore`, `LogSink`, and `ConnectionListener` (only for `ping`; an
+account's connection is in its state). Everything else is a record or an
+enum copied across: snapshots (`AccountSnapshot`, `RoomListSnapshot`,
+`TimelineSnapshot`), outcomes (`LoginOutcome`, `LinkOutcome`), notices
+(`AccountNotice`), errors.
+
+Each account runs one actor task that owns its workspace, session, sync and
+login state. `Account` and `Room` handles only send it commands and read the
+latest published snapshots; they do not keep the `Rustket` alive. Dropping the
+`Rustket` ends every actor (each closes its session) and the callback thread
+once the queued callbacks have run; handles kept after that answer
+`AccountStopped`.
+
+Text the facade composes (previews, system messages, the typing line, and
+section titles through `TextLabel`) is `LocalizedText { key, args }`: a key of the desktop
+locale files (`crates/rustket/locales`) with named arguments as there
+(`%{text}`, `%{author}`, …), an argument possibly itself a `LocalizedText`. A
+plural group crosses as its base key plus a `Count` argument. Two keys are
+mobile-only (`mobile.text`, `mobile.preview.named`). Until the generator
+(Localisation) exists, a debug UI can show the key. Names, previews and other
+server-controlled single-line labels arrive without bidi controls; message
+text keeps them.
+
+Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
+`NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
+`Tls`, `NotRocketChat`, `RateLimited { retry_after_ms }`,
+`Unauthorized { rejection }` with `AuthRejection` `InvalidCredentials`,
+`LoginBlocked`, `TwoFactorAttemptsExceeded` or `Other`, `TwoFactorInvalid`,
+`Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
+`UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
+`EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
+`AccountStopped`) and `HostSecretStoreError` (`Unavailable`,
+`Failure`). Inside records the same error travels as `ErrorInfo { kind,
+reason }`, `ErrorKind` being the variants without their text. Text fields are
+always named `reason`. `rocketchat::Error` maps to `FfiError` in
+`crates/rustket-ffi/src/error.rs`; every reason passes through
+`rocketchat::session::log_safe` (control characters escaped, capped). An
+unexpected foreign exception keeps only the first line of what the bindings
+pass (Kotlin passes the whole stack trace). `InvalidUrl` never echoes the
+input: an address with `user:password@` gets a fixed reason, other parse
+errors only the parser's text.
+
+Functions: `hello`, `ffi_version`, `set_log_sink`.
+
+`Rustket`, besides the calls of the sections below:
+
+- Constructors: `with_host_secrets(dirs, secrets)`,
+  `with_apple_keychain(dirs, access_group)` (`Unsupported` except on iOS),
+  `with_memory_secrets(dirs)` (tests and previews). They check that the
+  directories are absolute and start the runtime, the config writer and the
+  callback thread; they create and open nothing.
+- `dirs()`, `set_connection_listener(listener)`, `ping(delay_ms)` (a
+  binding check that reports Connecting and Online).
+- `secrets_status()`: opens the secret store on the first call (a probe
+  write/read/delete), later calls retry the platform store while secrets are
+  in memory. Once the platform store is usable, accounts in
+  `WaitingForSecrets` read their token and the deletes that failed are
+  retried. Call it at start, on return to the foreground and when protected
+  data becomes available.
+- `server_info(url)`: normalises user input and reads `/api/info`; a 404, an
+  answer that is not JSON (a web page) or one without a version is
+  `NotRocketChat`.
+
+Android only, plain JNI: `NativeBridge.initTls(context)` (below). Until it
+has succeeded, network calls return `NotInitialized`.
+
+#### Start-up
+
+1. Android: `NativeBridge.initTls(applicationContext)`; then `set_log_sink`.
+2. A constructor, then `start()`. It loads `<config_dir>/config.toml` (the
+   desktop's `AppConfig` format; a missing file gives the defaults, an
+   unparsable one is moved aside), opens the secret store, starts one
+   account per configured server and returns `accounts()`. In the background
+   it then deletes the tokens of accounts that signed out while the store
+   could not delete them. Calling it again is harmless. Before it,
+   `add_server`, `remove_server`, `handle_url` and `suspend` fail with
+   `NotInitialized`, `accounts()` is empty, `account(id)` fails with
+   `UnknownServer`, and `resume`, `network_changed` and
+   `set_room_list_prefs` do nothing.
+3. A saved account (a server entry with a user whose token is not marked
+   for deletion) starts `Restoring` and reads its token on a blocking
+   thread. It becomes `SignedIn` (the session starts), `SignedOut` (no
+   token stored) or `WaitingForSecrets` (the store cannot be read now:
+   Android keystore busy, iOS before the first unlock, or secrets kept in
+   memory because the platform store failed its probe, which may still hold
+   the token). `AccountInfo.signed_in` is false until then: choose each
+   account's screen from `state().phase`.
+4. A waiting account reads its token again only when the store is asked
+   for its status: `secrets_status()` (on unlock and on return to the
+   foreground), `Account.reconnect()` behind a retry button (a busy keystore
+   raises no event), or the token write of another account's login. Signing
+   in by hand also works (`reload_login_options`, then a login) and wins
+   over a token read later.
+
+Config edits go to one writer thread (`rustket-config`) that coalesces them
+and saves atomically (temp file and rename); `suspend` flushes it.
+
+#### Adding and removing a server
+
+- `probe_server(url)`: normalises user input, reads `/api/info`, the public
+  login settings and the login services with the platform trust store and no
+  pinned certificate. `InvalidUrl` (never echoing the input),
+  `Certificate { host }` (this version offers no way to trust it),
+  `NotRocketChat` or a transport error. Works before `start`, but only after
+  it does `ServerCandidate.info().existing_server_id` see the configured
+  servers.
+- `add_server(candidate)`: writes the server entry and returns its
+  `Account`, `SignedOut` with the probe's login options already in. One
+  account per server URL: `ServerExists { server_id }` otherwise.
+- `remove_server(server_id)`: see Signing out.
+
+#### Account state
+
+`AccountSnapshot { revision, server_id, phase, connection, sync, me, login }`
+is published whole on every change; `Account.state()` returns the latest,
+which exists from the moment the handle does. `revision` grows with every
+snapshot of the account, also across a restart of its actor.
+
+| `phase` | Meaning | Screen | The host may call |
+|---|---|---|---|
+| `Restoring` | A saved account reads its stored token | Progress, not the form (`login` is set, its options are not loaded) | Nothing is needed; `logout` forgets the account |
+| `WaitingForSecrets` | The token is stored but unreadable now | A waiting screen with a retry action | `Rustket.secrets_status()`, `reconnect()`, `reload_login_options` and a login, `logout` |
+| `SignedOut { reason }` | The login screen; `reason` (`SessionExpired`, `ForceLogout`, `Rejected`) when the server ended the session | The form from `login` (`LoginScreen`) | The login calls below |
+| `SignedIn` | Signed in; `connection` and `sync` describe the session | The room list | `open_room`, `fetch_asset`, `reconnect`, `logout`, `set_room_filter` |
+| `Suspended` | Signed in while the app is suspended: no session | As `SignedIn`, offline | The same; REST requests work, nothing connects until `Rustket.resume` |
+| `Failed { error }` | The actor stopped after an internal failure | An error with a retry action | `reconnect()` restarts it (restored from the stored token when there is one); other calls fail with `AccountStopped` |
+
+`connection` is `Offline` whenever the account is not signed in, and also
+while it is signed in without a session: `Suspended`, or after the
+session ended and before a new one starts.
+Otherwise it is `Connecting`, `Online`, `Reconnecting { attempt,
+retry_in_ms }` or `Failed { error }` (the session could not start;
+`reconnect()` tries again). Choose the screen from `phase` and the
+connection banner from `connection`.
+`sync` is `Idle`, `Loading` (the initial load or a catch-up) or
+`Retrying { attempt, retry_in_ms, error }`. Both `retry_in_ms` count from
+when the snapshot was published. `me` is the signed-in user with presence
+and avatar.
+
+`reconnect()`, signed in: the live session reconnects now and catches up with
+a delta sync, or a new session starts when there is none. Signed out or
+waiting: the login options are fetched again when missing or failed.
+
+`AccountNotice`, delivered in order: `SignedOut { reason }` (the
+server ended the session), `LoginProgress { outcome }` and
+`LoginFailed { error }` (a login with no waiting caller moved on: a poll, a
+link, a call whose caller stopped waiting), `BrowserLoginEnded` (close the
+authentication sheet), `AvatarChanged` (reload those avatars),
+`TokenNotSaved` (signed in, but the next start asks to sign in again),
+`SecretsNotDeleted` (signed out, the token's delete is retried later). A
+notice goes to the observer that is set when the callback thread delivers
+it, not when it is raised: one still queued when the observer is removed or
+replaced is lost or reaches the new one, one raised while none is set
+reaches an observer set before its turn, and `set_observer` re-sends the
+state and the room list, never a notice. Keep one observer set for as long
+as a login can report, read `state()` after setting an observer, and do not
+rely on a notice alone where the state can tell: `LoginScreen.browser` shows
+a pending browser login, `LoginScreen.confirmation` the confirmation it waits
+for, `LoginScreen.two_factor` a prompt, `phase` a sign-out. Show the
+confirmation dialog from `LoginScreen.confirmation` (the same record, same
+`id`, as the `ConfirmAccount` answer or notice, published before either), so
+a lost answer or notice loses nothing. A login's error, `TokenNotSaved`,
+`SecretsNotDeleted` and `AvatarChanged` exist only as a call's answer or as
+the notice.
+
+#### Password login and two-factor
+
+- A login needs the login options (`LoginScreen.options`): without them it
+  fails with `NotConnected` and a fetch starts; `reload_login_options()`
+  waits for them (it joins a fetch already running). A fetch that failed
+  shows as `LoginScreen.options_error`.
+- `login_password(user, password)` signs in through LDAP when the server's
+  form uses it. It returns `SignedIn` or `TwoFactorRequired { prompt }`;
+  wrong credentials are `Unauthorized { rejection }`, a server that slows
+  logins down `RateLimited { retry_after_ms }`. The password stays in Rust
+  and is forgotten when the login ends.
+- The two-factor round lasts until the account signs in or the login is
+  cancelled or replaced; `LoginScreen.two_factor` shows its prompt (`method`,
+  `available`, `email_or_username`, `code_sent`, `expires_at_ms`). Answer it
+  with `submit_two_factor_code(code)` (for the `Password` method, the account
+  password). A wrong code is `TwoFactorInvalid` and the prompt stays, as with
+  every error except `NoLoginInProgress`, `Cancelled` and `AccountStopped`;
+  when the server mailed a new code with that answer, the prompt shows it
+  (`code_sent`, and the new `expires_at_ms` or none), and a refusal that
+  names its code's expiry updates `expires_at_ms`, before the answer comes.
+  Too many wrong e-mailed codes is `Unauthorized` with
+  `TwoFactorAttemptsExceeded`: the prompt stays, the code mailed before can
+  no longer be counted on; offer `resend_email_code()` (otherwise the next
+  code submitted makes the server mail a new one, and is refused unless it
+  was the earlier code; with the server's default limit of five, that
+  refusal is `TwoFactorInvalid` and the prompt shows the mail, but a server
+  that allows a single wrong code answers `TwoFactorAttemptsExceeded`
+  again, and the mail it sent does not show in the prompt). A new challenge
+  replaces the prompt. A code is refused (`InvalidArgument`) while a request
+  is in flight (`LoginScreen.busy`). For `Email`, `resend_email_code()` asks
+  for a new code (allowed while a code is checked). For the prompt of a
+  SAML link (`LinkOutcome.Login` with `TwoFactorRequired`), the answer to
+  the code is `ConfirmAccount`, not `SignedIn`: handle it as the same
+  outcome of `handle_url`.
+- One login at a time per account: a newer `login_password`,
+  `begin_browser_login`, a link that sends a login request (a legacy OAuth
+  or SAML return, a SAML link), `cancel_login`, an accepted
+  `confirm_account` or a sign-in from the stored token ends the login in
+  progress; its caller gets `Cancelled`. `cancel_login()` also ends a
+  pending browser login.
+- A successful login records the user on the server entry (token kind
+  `Login`), writes the token to the secret store on a blocking thread and
+  starts the session. A failed write raises `TokenNotSaved`; the account
+  stays signed in.
+
+#### Browser login and links
+
+- `begin_browser_login(service)`: `service` is the `name` of one of
+  `LoginScreen.options.services` (`LoginServiceKind` `OAuth`, `Saml`,
+  `Cas`), or `None` to sign in through the server's web app by any method it
+  offers. It returns `BrowserLoginRequest { url, callback_scheme,
+  completion }`. Open `url` in an authentication session with
+  `callback_scheme` (`rocketchat`): `ASWebAuthenticationSession` on iOS, an
+  Auth Tab or the browser on Android. Pass the URL it returns with, and any
+  `rocketchat://` URL the app is opened with (the `VIEW` intent, the iOS URL
+  scheme), to `Rustket.handle_url`. `url` may embed a credential token
+  (OAuth, SAML, CAS): the Rust `Debug` leaves it out, but the
+  `toString`/`description` the bindings generate include it.
+- `completion`: `DeepLink` (OAuth and the web app: only a link finishes
+  it), `Polling` (CAS: the facade polls; keep the browser open until
+  `BrowserLoginEnded`), `DeepLinkOrPolling` (SAML: both; on 8.9.1 only the link finishes it, see
+  below). The poll waits 2 s,
+  growing by half up to 10 s, between requests. After 5 minutes of polling
+  it gives up, and that ends the whole browser login (`LoginFailed` with
+  `Timeout`, then `BrowserLoginEnded`) unless a SAML link's login is running
+  then; a link that comes later is `Ignored`. A poll's outcome arrives as a
+  notice, or as the answer of a legacy SAML return waiting for it. Every
+  browser login expires 15 minutes after it started; a polled one usually
+  ends earlier, as above.
+- SAML on Rocket.Chat 8.9.1 stores the login under a token the server makes,
+  so the poll cannot succeed (seen live, with the setting below off and on).
+  The link comes only when the server has `Accounts_OAuth_Use_Modern_Flow`
+  on (off by default): the server's web page at the end of the login then
+  opens `rocketchat://auth?type=saml&...` by script, and the link completes
+  the login after a confirmation (by the server's source the page is on
+  `Site_Url` and the link names only its origin, so this holds only for an
+  account whose address is that `Site_Url`, at the root of its host;
+  otherwise the link is `Ignored`). Verified live: with the setting on, the
+  page carries `loginClient=desktop` and the link built as its script builds
+  it signs in after the confirmation; that the script opens it is known from
+  the server's source. The server keeps that token for 60 seconds, so pass
+  the link to `handle_url` at once; by the server's source a two-factor code
+  for that login must come within the same minute (not tested live). With
+  the setting off the page carries no `loginClient` and no link comes (seen
+  live); by the server's source its script signs the browser into the web
+  app instead. The SAML request's ID (the client's credential token) starts
+  with `id-`, as the web client's does, so that it is a valid XML ID.
+  `docs/protocol.md` ("SAML hand-off to the app (8.9.1+)") is the desktop
+  app's record of the same hand-off; its dating to 8.9.1's security hotfix
+  and its statement on 9.0 are not confirmed (below).
+- `LoginService.offer_browser_continue` is true for a SAML service on a
+  server older than 9.0 (or that reports no version) with the setting off:
+  such a server may not hand the sign-in back. 8.9.1 does not (seen live);
+  for older servers it is not known (`docs/protocol.md` dates the
+  server-made token to 8.9.1's security hotfix, which the changelog does not
+  confirm, so 8.8 and 8.9.0 may finish by the poll; `/api/info` reports only
+  `major.minor`, so 8.9.0 is flagged like 8.9.1), and there the flag means
+  "may not come back". By the server's changelog the setting exists from
+  8.7 and a SAML sign-in is handed back through it from 8.8; that 9.0 has
+  only that flow is inferred from its OAuth change (PR #42369), not seen in
+  SAML's code. The flag is false for OAuth and CAS and for SAML with the
+  modern flow (also on 8.7 with the setting on, where whether SAML comes
+  back is not known). For a flagged service a host does what the desktop
+  app does:
+  1. It starts the login as for any service (`begin_browser_login` starts
+     it, flagged or not).
+  2. While the login is pending and `LoginScreen.browser` is
+     `DeepLinkOrPolling` (on a phone, typically once the authentication
+     session has closed without a link: it keeps the login then and does
+     not call `cancel_login`), it shows a hint that the browser may have
+     signed in without the sign-in coming back to the app, with the action
+     "Continue from browser" (the desktop's texts: "Signed in, but the
+     browser stayed on the site? This server does not pass SAML sign-ins to
+     apps: continue with the browser session instead." and "Continue from
+     browser"). The action is `begin_browser_login(None)`: it replaces the
+     pending login (without `BrowserLoginEnded`) and returns the server's
+     web app (`/home?loginClient=desktop`, completion `DeepLink`) to open in
+     an authentication session as for any browser login. By the server's
+     source the web app, signed in there by the SAML login, passes that
+     session on as a Token link; `handle_url` answers `ConfirmAccount`. The
+     web app does so on any page whose URL carries `loginClient=desktop` or
+     `mobile` and no `resumeToken`, once it has a signed-in user and a login
+     token in the browser's storage (`useShareSessionWithOtherClients`, run
+     by the web app's layout), and it checks no setting. By the server's
+     source it works only for an account whose address is the server's
+     `Site_Url`, at the root of its host (the SAML login leaves its web-app
+     session on `Site_Url`'s origin, and the link names only that origin).
+  3. Only as a further remedy: the server's administrator can switch on
+     "Use Modern OAuth Flow" (`Accounts_OAuth_Use_Modern_Flow`; the setting
+     exists from Rocket.Chat 8.7, a SAML sign-in is handed back through it
+     from 8.8, and 9.0 is taken to have only that flow), after which the
+     login comes back by itself (for an account whose address is the
+     server's `Site_Url`, at the root of its host). Switching it on also moves every OAuth
+     service of the server to its modern flow (HTTPS, the `Site_Url`
+     address, and no return for a custom service in `popup` style: Open
+     items).
+  4. A login nobody continues ends after the 5 minutes of polling with
+     `LoginFailed` (`Timeout`).
+  5. If the continued login brings no link (the authentication session
+     closes without one; without the SAML login's web-app session the page
+     shows the web app's own login), it stays pending until `cancel_login`
+     or its 15-minute expiry, which ends it with `BrowserLoginEnded` only.
+     The host cancels it and offers the SAML login again.
+
+  Not verified: "Continue from browser" in a mobile authentication
+  session. It needs that session to share the browser's web-app session
+  with the session of the SAML login (so neither may be an ephemeral one on
+  iOS); live, only its first request was played (`/home?loginClient=desktop`
+  answers 200), not the web app's script. The field follows the login
+  options each time they are fetched (after a sign-out, by
+  `reload_login_options`), so an administrator's change shows on the next
+  fetch; a fetch in which the public settings fail counts the setting as
+  off.
+- With `Accounts_OAuth_Use_Modern_Flow` on (and always from Rocket.Chat
+  9.0, which removed the legacy flow: PR #42369, see `docs/protocol.md`) an
+  OAuth login does not return by a redirect
+  either: `url` is the server's `/oauth/<service>?loginClient=desktop`, and
+  the login ends on the server's page `/home?loginCode=...&loginClient=...`,
+  whose script redeems the one-time code (valid 60 seconds) for a new login
+  token and opens `rocketchat://auth?host=...&token=...&userId=...`;
+  `handle_url` asks for `ConfirmAccount`, and a refused link's token stays
+  valid on the server. Verified live against Keycloak, with the test playing
+  the script's redeem. The flow needs HTTPS (the server's OAuth session
+  cookie is `Secure` in production mode, which the released server images
+  run; behind a proxy, with `X-Forwarded-Proto: https`) and an account
+  address equal to the server's `Site_Url`, at the root of its host (the
+  identity provider returns to `Site_Url`, the flow's last page is `/home`
+  on its origin, the link names only that origin, and `handle_url` compares
+  the path too); by the server's source its OAuth session lasts 5 minutes.
+  Otherwise the login ends on the server's login page, on a page outside a
+  server under a sub-path, or with a link that is `Ignored`, and the login
+  expires after 15 minutes. Known only from the server's
+  source: a custom OAuth service in `popup` style cannot return at all
+  (Open items), and a browser already signed in to the web app may open
+  that browser session's own Token link instead (Open items).
+- A pending browser login lives only in the process: when the system ends
+  the app while the browser is in front, the return link after the cold
+  start is `Ignored`; ask the user to sign in again.
+- While pending, `LoginScreen.browser` shows it. It ends when the login
+  finishes or fails (not when an account link's account cannot be looked
+  up for good, below), on `cancel_login`, on a sign-in by any other path
+  and when it expires, each time with `BrowserLoginEnded`. A new
+  `begin_browser_login` replaces it without that notice. Errors:
+  `InvalidArgument` (signed in, an unknown service, one that cannot start),
+  `NotConnected` (the login options for a named service are not loaded yet;
+  they are fetched).
+- `handle_url(url)` takes only `rocketchat://` links (anything else is
+  `Ignored`). A login link is honoured only for the browser login an account
+  started and that the link matches (the core's deep-link rules,
+  `rustket_core::deeplink::decide`; a Token link carries nothing that ties
+  it to one login, so any Token link of that server reaches the
+  confirmation while a login that returns by one is pending):
+
+| `LinkOutcome` | Meaning | The host |
+|---|---|---|
+| `Login { server_id, outcome }` | A legacy OAuth or SAML return: signed in, or a two-factor prompt; or the two-factor prompt of a SAML link's login | Shows the account, or asks for the code (for a SAML link, its answer is `ConfirmAccount`) |
+| `ConfirmAccount { confirmation }` | A Token link, or a SAML link with a token the server made, names an account that may not be the user's | Asks "sign in as …?", then `Account.confirm_account(id, accept)`; a SAML link's two-factor prompt may come first |
+| `LoginCancelled { server_id }` | A second account link for one browser login: someone else may be sending links | The browser login ended |
+| `AuthError { server_id, reason }` | The login page reported an error; the browser login goes on | Quotes `reason` (the sender's text: one line, cut after 120 characters) inside its own message |
+| `OpenRoom { server_id, rid, path }` | A room of a configured server | Resolves the identifiers against the account's rooms; shows the room's own name |
+| `OfferAddServer { url }` | A server that is not configured | Asks, then probes |
+| `OtherOrigin { server_id, url }` | A configured host under another scheme or port | Warns; never adds it |
+| `Unsupported` | An invite | |
+| `Ignored` | Not a link, or a login link nothing waits for | |
+
+- `handle_url` fails with `NotInitialized` before `start`, with the error of
+  a link's login request, or with `Cancelled` when the browser login ended
+  while the link's account was looked up. An account link (Token, or SAML
+  with a server token) that failed for a transient reason may be handled
+  again while its browser login is pending (a SAML link only within the 60
+  seconds the server keeps its token); a legacy return is used by its first
+  try. An account link that failed for another reason keeps the browser
+  login pending but unable to finish (the same link is `Ignored`, another
+  link of its kind, Token for a Token login or SAML for a SAML login,
+  cancels it): cancel it and start again. The call runs to completion; an
+  outcome nobody waits for arrives as `LoginProgress` or `LoginFailed`.
+- The confirmation exists because any web page can open a `rocketchat://`
+  link carrying a token of someone else's account: the facade never signs
+  in from such a link without the user's answer. Show the account
+  (`username`, `name`, `avatar_url`, which may not load before the sign-in)
+  for a moment before the accept button works. While it waits,
+  `LoginScreen.confirmation` shows it; it goes from there when it is
+  answered, replaced by a newer one or its browser login ends. A
+  confirmation lasts as long as its browser login and is answered once:
+  `accept` signs in (`SignedIn`); a refusal ends the browser login with
+  `Cancelled` and `BrowserLoginEnded`, and a login obtained for it (a SAML
+  link's) is revoked, the token a Token link carries is not;
+  `NoLoginInProgress` for an unknown, answered or expired one. A
+  password login's two-factor prompt and a link's confirmation (Token or
+  SAML) can show at once (a password login keeps the pending browser login until it
+  succeeds); a sign-in through either ends the other.
+
+#### The room list
+
+- Computed only while an `AccountObserver` is set; `room_list()` returns the
+  latest, or without an observer the list as it was when the observer went.
+  `RoomListSnapshot { revision, filter, sections }`; sections without rooms
+  are left out.
+- `RoomSection.id` is stable (`unread`, `favorites`, `channels`, …,
+  `group:<id>`), `kind` is `None` for a user-defined group, `title` a
+  `TextLabel` (a key, or the group's own name). `RoomRow.rid` is the row's
+  stable key. No thread rows; favorites are shown.
+- `set_room_filter(filter)`: a case-insensitive name filter, kept across a
+  restart of the actor.
+- `Rustket.room_list_prefs()` and `set_room_list_prefs(prefs)`:
+  `group_by_type`, `unread_on_top`, `sort`, `real_names`, stored in the
+  shared `UiPrefs` fields of the config and applied to every account. With
+  `unread_on_top` the room of the most recently opened visible handle stays
+  in the Unread section after it is read.
+- `Indicator` is one shape for both indicator schemes: `count` (0: no
+  badge), `variant`
+  (`Muted`, `Thread`, `Unread`, `GroupMention`, `Mention`; the badge's
+  colour), `dot` (a dot without a number, Rustket scheme only),
+  `highlighted` (draw the name bold), `marked` (the row counts as unread:
+  unread-first order, totals). Read each field on its own: a badge only when
+  `count > 0`, the bold name from `highlighted`, the unread look from
+  `marked`. A row can be unread without a number: in groups and channels
+  the server's default `Unread_Count` (`user_and_group_mentions_only`)
+  counts only mentions, so a plain message there sets only the
+  subscription's `alert`, and the Rocket.Chat scheme gives `count` 0 and no
+  `variant`, but `highlighted` and `marked` true. The scheme is the config's
+  `ui.indicator_scheme`, by default the Rocket.Chat one; the facade has no
+  setter for it.
+
+#### Rooms
+
+- `Account.open_room(rid, observer)` returns a `Room`; its first timeline is
+  published (`Room.snapshot()`) before the call returns and the first page
+  of history follows. `NotSignedIn`, or `UnknownRoom` for a room the account
+  does not have. Several handles may be open on one room, each with its own
+  observer and visibility; the room is watched over the session while it
+  has a handle.
+- `TimelineSnapshot`: `epoch` changes when the timeline is replaced
+  (reloaded, or the room closed and opened again): drop scroll anchors and
+  per-row state then. `version` counts changes within an epoch, but the
+  header, the typing line and names can change without it. `rows` are
+  oldest first; `MessageRow.id` is the row key and stays the same from
+  pending to sent; `MessageRow.revision` is a hash of the row's other
+  fields: re-render a row when it changes (comparable only within one run of
+  the app). Besides: `has_more_before`, `loading_before`, `history_error`,
+  `unread_divider_id` (draw the divider above that row), `typing`.
+- `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
+  disabled: `EncryptionRequired`, `NotJoined`, `Archived`, `Muted`,
+  `ReadOnly`, `YouBlocked`, `BlockedByPartner`.
+- `MessageBody`: `Rich { text }` (a flat `RichText`: blocks with a kind and a
+  quote depth, spans with style flags and an optional link, mention, emoji
+  or timestamp; links only `http`, `https`, `mailto`), `System { text }` (a
+  `LocalizedText`), `Encrypted` (not decrypted: a placeholder), `Removed`.
+  System types hidden by the server's or the room's settings, and `command`
+  messages, are not in `rows`.
+- `load_older()`: `true` once a page is loaded and published (pages that
+  show nothing, such as thread replies, are skipped); `false` at the start of
+  the room or while a page loads. A failure is returned and shown as
+  `history_error`; calling again retries.
+- `send_text(text)` returns the message id at once; the row is `Sending` in
+  the timeline published before it returns, then `Sent` or
+  `Failed { error }` under the same id. Refused: `InvalidArgument` (empty, or
+  the room does not accept the user's messages: the header says why),
+  `EncryptionRequired`, `MessageTooLong { max }` (UTF-16 units, the server's
+  limit). Sends use the account's REST client, not the session: they go out
+  while the session reconnects or the app is suspended, and settle after the
+  room is closed. `retry_send(id)` sends a `Failed` message again under the
+  same id (the room checks apply first); `discard(id)` removes a `Failed` or
+  `Sending` row (one on its way may still arrive).
+- `set_visible(visible)`: the room is on screen with the app in the
+  foreground; handles start hidden. The facade has no viewport, so a visible
+  room counts as seen: it is marked read as messages arrive, after a
+  reconnect when it is unread, and when it becomes visible if it was unread
+  when its handle was opened or is unread now. Becoming visible also moves
+  the unread divider to what arrived while the room was hidden. A hidden
+  room is never marked by itself. `mark_read(include_threads)` marks now;
+  one request runs per room at a time, a call meanwhile waits for the next
+  one.
+- Avatar and custom-emoji URLs in snapshots are same-origin and
+  carry no credentials. Load them with `Account.fetch_asset(url)`: this
+  server's file and image routes only (`InvalidArgument` otherwise), the
+  `rc_uid`, `rc_token`, `rc_rid` and `rc_room_type` parameters removed, at
+  most 8 MiB (`Unsupported` above), 120 s in all (`Timeout`), `NotSignedIn`
+  when signed out. The credentials are added in Rust and never reach the
+  host.
+- Ending a handle: `detach()` (idempotent). No callback starts afterwards
+  (one already running may finish), and the last handle of a room releases
+  its server-side subscriptions;
+  later calls answer `UnknownRoom` or do nothing. Kotlin's generated
+  `close()` (or `use {}`) releases the object, which detaches it once no call
+  on it is in flight: call `detach()` when callbacks must stop at once. In
+  Swift always call `detach()`: an observer that refers to its `Room` keeps
+  both alive. The account ends a handle with `on_closed(Gone)` (the room was
+  deleted or the user left) or `on_closed(SignedOut)` (signed out, the
+  server ended the session, or signed in again), its last call, at most
+  once; not when the `Rustket` goes or the account fails.
+
+#### Signing out and removing a server
+
+- `logout(everywhere)`: allowed while `SignedIn`, `Suspended`, `Restoring`
+  and `WaitingForSecrets`; `NotSignedIn` otherwise. The local part happens
+  at once: the session ends, the account's secret keys are marked for
+  deletion in the config (`pending_secret_deletions`) and the saved user is
+  forgotten, open rooms end with `on_closed(SignedOut)`, the state becomes
+  `SignedOut` with no reason (no `SignedOut` notice) and the login options
+  are fetched again. The token is revoked on the server when `everywhere` is
+  true or it came from a login (otherwise, as for a personal access token,
+  it is only forgotten),
+  through the session or over REST without one, within 10 s; while
+  `Restoring` or `WaitingForSecrets` it is unknown and nothing is revoked.
+  The call returns `Ok` when the token was revoked, was already invalid or
+  there was nothing to revoke, otherwise the error, which only means the
+  server did not confirm. Either way `state()` shows `SignedOut` when it
+  returns.
+- A session the server ends (a token rejected at start or by a sync, a
+  forced logout, an expiry) does the same local part without a revoke and
+  raises the `SignedOut { reason }` notice.
+- The purge deletes the marked keys from the secret store. When the store
+  fails, the keys stay marked, the account whose keys remain gets
+  `SecretsNotDeleted`, and the purge runs again at every `start` and whenever
+  `secrets_status()` finds the platform store usable. A marked key is never
+  used to restore an account.
+- `remove_server(server_id)` signs the account out as `logout(false)` does
+  (the revoke is not waited for), ends its actor, drops its pending browser
+  login, deletes the server entry and purges. Its observer's last state is
+  `SignedOut` (or `Failed` for a stopped account, which is not signed out
+  on the server; its secrets are only deleted). A handle kept afterwards
+  answers `AccountStopped`, `reconnect()` does nothing and `info()` has only
+  the `server_id`. `UnknownServer` for an id that is not configured or is
+  being removed. The server can be added again, under a new id.
+
+## Decisions
+
+### Identifiers and minimum versions
+
+- Bundle id and applicationId `io.github.sokolcloud.rustket`, the same as the
+  Mac app, so that iOS and macOS share one App Store record (universal
+  purchase). URL scheme `rocketchat` on both platforms (Info.plist
+  `CFBundleURLTypes`; an Android `VIEW` intent filter); the official app
+  handles it too (open items).
+- iOS 17.0 (`project.yml` deployment target, `IPHONEOS_DEPLOYMENT_TARGET`
+  in `build-rust.sh`). Android minSdk 26, targetSdk 36, compileSdk 37.1
+  (current AndroidX releases need it). Both minimums are the owner's choice;
+  the technical floors are API 24 for the platform verifier's revocation
+  checks and its `java_8_compatible` mode below API 28.
+- NDK 27.0.12077973, the NDK installed locally when the port started
+  (`build-rust.sh`, `ndkVersion`, CI). r27 does not align libraries to 16 KB
+  by itself: the alignment Google Play requires for 64-bit ABIs comes from
+  the `-z max-page-size` linker flags cargo-ndk 4.1.2 adds, and CI checks the
+  LOAD segments. A build without cargo-ndk needs those flags or NDK r28+.
+- App version: `[workspace.package] version` of the root `Cargo.toml`. Gradle
+  reads it for `versionName`; on iOS `MARKETING_VERSION` in `project.yml`
+  holds the same value by hand (CI fails when they differ) and can be
+  overridden on the xcodebuild command line. Build numbers: `rustket.versionCode` (Gradle property) and
+  `CURRENT_PROJECT_VERSION`, both 1 for now.
+
+### TLS crypto: aws-lc-rs only
+
+- The desktop already uses aws-lc-rs (`crates/rocketchat/src/tls.rs` sets the
+  provider explicitly; reqwest gets a preconfigured rustls config). Keeping it
+  means one tested provider and post-quantum key exchange on every platform.
+- aws-lc-sys 0.47 needs only a C compiler and an archiver on the mobile
+  targets: it uses its pregenerated bindings and the cc builder, no CMake, no
+  libclang, no NASM. Both build scripts set `AWS_LC_SYS_CMAKE_BUILDER=0`, so a
+  build that would need CMake fails instead of looking for it. The full
+  Android build (aws-lc-sys, bundled SQLite) passed for all three ABIs.
+- `ring` is in `Cargo.lock` (through quinn and rustls-webpki entries) but is
+  never compiled for any target; choosing it would add a C build, not save one.
+
+### Host directories
+
+The core never looks up directories on mobile (`directories` and `keyring` are
+desktop-only dependencies of `rustket-core`); the host passes `HostDirs`:
+
+| | config_dir | data_dir | cache_dir |
+|---|---|---|---|
+| Android | `<filesDir>/config` | `<filesDir>/data` | `<noBackupFilesDir>/cache` |
+| iOS | `<Application Support>/rustket` | `<Application Support>/rustket` | `<Caches>/rustket` |
+
+Config holds `config.toml`, data the per-server cache databases, cache what
+can be rebuilt. Config and data may later be shared with an app extension
+(an App Group container on iOS); the cache stays private to the app. The apps
+create the directories before the constructor. Android app backups are off
+(`allowBackup="false"` and the backup rules), because the secret entries are
+encrypted with a key that never leaves the device.
+
+### Secrets
+
+- The core keeps `keyring-core` entries behind `KeyringStore::with_store` and
+  opens them with `open_report_with(store, None, FilePolicy::Forbidden)`: no
+  directory, so no plaintext file, on mobile ever.
+- **Android:** `KeystoreSecretStore` (Kotlin) implements `HostSecretStore`;
+  the core wraps it as `HostStore::credential_store`. One AES-256-GCM key in
+  the AndroidKeyStore (alias `rustket.secrets.v1`, StrongBox when the device
+  has it, no user authentication); entries are Base64(IV‖ciphertext) in the
+  private SharedPreferences file `rustket_secrets`, keyed by a hash of
+  service and account, with service and account as associated data. An entry
+  that fails its authentication check or a damaged entry is reported as
+  `Failure` and removed.
+  Key errors (lookup, `Cipher.init` for decrypt and encrypt) go through one
+  pure function, `KeystoreErrors.classify` (unit-tested on the JVM): a
+  `KeyPermanentlyInvalidatedException` from `Cipher.init`, or on API 33+ an
+  `android.security.KeyStoreException` in the cause chain that is not
+  transient with `ERROR_KEY_CORRUPTED` or `ERROR_KEY_DOES_NOT_EXIST`, means
+  the key is permanently gone: every entry and then the key are deleted, the
+  call reports `Failure`, and the next write creates a new key. Every other
+  keystore error (a busy or restarting daemon, `IllegalBlockSizeException` at
+  `doFinal`) is `Unavailable` and leaves the key and the entries alone, so a
+  later retry can succeed. A lookup is never proof that the key is gone on
+  API 26 to 30: keystore 1 returns no key also when its daemon cannot be
+  reached, and generating deletes an existing key first. So `get` with no key
+  reports `Unavailable` and removes nothing, and while entries exist a write
+  repeats the lookup with a freshly loaded `KeyStore` and reports
+  `Unavailable` instead of generating, until the key has been missing for 3
+  such writes over at least 30 s in the process (`KeystoreErrors.mayGenerate`);
+  then it generates a new key and the old entries are removed as they fail
+  their authentication check. On API 31+ (keystore 2) no key means
+  `KEY_NOT_FOUND`, and with no entries generating is always right. All
+  instances share one lock and key cache (one alias, one file per process).
+- **iOS:** `secrets::protected_keyring(access_group)` uses the Data
+  Protection keychain (`apple-native-keyring-store`, `protected` feature),
+  device-local, with the access policy `after-first-unlock-this-device-only`:
+  a notification extension can read the token while the phone is locked, and
+  items never migrate to another device. The policy applies when an item is
+  created; changing it or the access group later needs a migration. The app
+  passes no access group yet.
+- **Fallback:** when the platform store fails its probe, secrets live in
+  memory (`SecretsBackend::Memory`) and each later `secrets_status` retries
+  the platform store (`SwitchableStore::retry_keyring`), moving the memory
+  entries into it once it works. Concurrent calls share one open or retry
+  job, which runs on a blocking thread; the facade's own state lock is never
+  held while the host store is called. `retry_keyring` copies the memory
+  entries without holding the `SwitchableStore` lock and switches under the
+  write lock only when memory still holds exactly what was copied (otherwise
+  it copies the difference again, at most 4 rounds). While in memory the
+  `SwitchableStore` also records every deleted key, and the retry deletes
+  those from the platform store before it switches: a platform-store entry
+  from before the memory phase or left by a failed retry does not come back
+  after the user signed out meanwhile. The record lives in the process: when
+  the process ends before a retry succeeds, a platform-store entry deleted in
+  memory comes back at the next start with a working store (a failed retry
+  deletes what it can at once, best effort).
+
+### TLS verification
+
+- Certificates are checked by `rustls-platform-verifier` (the OS trust store)
+  behind the core's pinning verifier, as on the desktop.
+- **Android** needs a JVM and a `Context` before the first handshake (without
+  them the first verification panics). UniFFI cannot pass either, so
+  `crates/rustket-ffi/src/android.rs` exports the JNI method
+  `Java_io_github_sokolcloud_rustket_NativeBridge_initTls` with
+  `jni::jni_mangle`; `RustketApp` calls `NativeBridge.initTls(applicationContext)`
+  once. A failure is thrown as a `RuntimeException`, which the app logs; the
+  core then returns `NotInitialized` for network calls. The verifier keeps
+  the JVM in a per-crate static, so the facade calls the init through
+  rocketchat's Android-only re-export `rocketchat::rustls_platform_verifier`
+  and has no dependency of its own on the crate: the init always reaches the
+  copy rocketchat verifies with.
+- The verifier's Kotlin part is the AAR `org.rustls:rustls-platform-verifier`,
+  served from a GitHub raw Maven URL. Gradle takes its version from the crate
+  `rustls-platform-verifier-android` in `Cargo.lock` (`strictly`; the build
+  fails when `Cargo.lock` holds more than one package of that name), limits that
+  repository to the group `org.rustls`, and pins the AAR and POM by sha256 in
+  `gradle/verification-metadata.xml`; the build fails on a missing or wrong
+  checksum. R8 keeps `org.rustls.platformverifier.**` and the native method of
+  `NativeBridge`.
+- **iOS** needs no initialisation (SecTrust). The app target links
+  `Security.framework`, `CoreFoundation.framework` and `libiconv.tbd`, because
+  `#[link]` attributes do not travel with a static library; `build-rust.sh`
+  prints the full list (`rustc --print native-static-libs`).
+
+### Facade rules
+
+- **One runtime.** A process-wide multi-thread tokio runtime (at most 4
+  workers, `crates/rustket-ffi/src/runtime.rs`). Swift and Kotlin poll exported
+  futures on their own executors, so every exported async fn spawns its work
+  on it and awaits only a join handle or a reply. Kotlin drops the future
+  when its coroutine is cancelled; Swift ignores `Task.cancel()`, so on iOS
+  every call runs to the end.
+- **Cancelling stops the wait, not the work.** `runtime::run` aborts its
+  task when the future is dropped: used only for reads (`probe_server`,
+  `server_info`, `ping`, `fetch_asset`, whose download stops) and for
+  waiting on a reply. `runtime::run_detached` runs on: `start`,
+  `secrets_status`, `suspend`, `remove_server`; `handle_url` spawns its
+  own task and answers through a channel, with the same effect.
+  Every `Account` and `Room` call sends a command to the account's actor and
+  awaits only its reply, so a cancelled caller never stops a login, a send,
+  a read mark or a sign-out halfway; a login outcome nobody waits for
+  arrives as `LoginProgress` or `LoginFailed`.
+- **One actor per account.** Commands to an account are handled one at a
+  time, in the order they were sent. The actor never awaits inside a
+  handler: requests run in spawned tasks that post their results back, so a
+  slow server never holds up other calls on the account. Synchronous methods
+  (`state`, `room_list`, `snapshot`, `set_observer`, `cancel_login`,
+  `set_visible`, `detach`, …) never wait for the actor and may be called
+  from any thread, a callback included. Those that change something
+  (`cancel_login`, `set_visible`, `discard`, `set_room_filter`, and
+  `reconnect` on a running account) only queue a command: their effect
+  shows in a later snapshot, not when they return.
+- **The answer follows the state.** Except for `AccountStopped`: when an
+  `Account` login call (`login_password`, `submit_two_factor_code`,
+  `resend_email_code`, `begin_browser_login`, `confirm_account`,
+  `reload_login_options`), `logout` or `handle_url` returns, `state()`
+  already shows its result (a login outcome, the signed-out state, a pending
+  browser login); the room list and the `on_closed` of open rooms may follow
+  a moment later. When `open_room` or a `Room` call returns,
+  `Room.snapshot()`, `state()` and `room_list()` all show it (a `Sending`
+  row, a loaded page); a read mark shows in the room list once the server's
+  update arrives. When `remove_server` returns, the account's last state is
+  published; when `suspend` returns, every signed-in account that took the
+  command in time (2.7 s) shows `Suspended`.
+- **Snapshots are whole; the newest wins.** `on_state`, `on_room_list` and
+  `on_timeline` carry complete snapshots, coalesced per target: a slow
+  observer gets only the newest and misses the ones in between. Notices and
+  `on_closed` are never coalesced and queue behind the callbacks already
+  queued: when one arrives, every snapshot published before it was raised
+  has been delivered, or a newer one. A notice goes to the observer set
+  when it is delivered; with none set then it is dropped (see Account
+  state). Rows carry stable ids
+  (`rid`, message `id`) for SwiftUI `ForEach` and Compose `key`.
+- **Callback threads.** `AccountObserver` and `RoomObserver` are called on
+  one Rust thread per `Rustket`, `rustket-cb`, one call at a time, never on
+  the UI thread: hop to the main thread (Swift) or set a `StateFlow`
+  (Kotlin). Such a callback may call into the facade, also to replace or
+  remove an observer, but should return quickly: every other observer
+  waits behind it. An error it returns is logged at debug level and
+  ignored; a panic is caught. The other foreign traits are called on other
+  Rust threads, also never the UI thread: `ConnectionListener` on a
+  runtime worker inside `ping`; `LogSink` on whichever thread logs (it
+  should only hand the line on; an event it causes itself on that thread
+  is dropped); `HostSecretStore` on a blocking thread, where it may block
+  (calling `secrets_status` from inside it waits for the probe timeout, see
+  Open items). In the Kotlin JVM tests (a desktop JVM, through JNA) every
+  callback reaches Kotlin on a Java thread JNA attaches for that one call,
+  under a generated name that changes from call to call; JNA is the same
+  library on Android, where this is not yet checked on a device. So
+  thread-local state does not survive between callbacks, and the Java
+  thread's name is not `rustket-cb` (the native thread's is).
+- **Callbacks return `Result`.** Every method of a foreign-implemented trait
+  (`AccountObserver`, `RoomObserver`, `ConnectionListener`, `LogSink`,
+  `HostSecretStore`) returns a `Result`; with a unit return a throwing host
+  implementation panics the Rust side.
+- **No synchronous lock held across a callback.** Observers and listeners are cloned out
+  of their mutex before they are called, and a replaced one is dropped after
+  the lock is released (its deinit or finalizer may call back in).
+  Synchronous locks guard only short sections: no `.await`, no logging (the
+  log sink is host code) and no host call inside them. The one async lock
+  serialises a token write and the purge around their secret-store calls.
+  The core's `retry_keyring` follows the same rule (Secrets, Fallback).
+- **A login that succeeds is used or revoked.** A login superseded or
+  cancelled while its request ran, a poll result that comes after its
+  browser login ended, a login obtained for a confirmation nobody accepts,
+  and a login that finishes after its account's actor ended are signed out
+  on the server again. The token a Token link carries is not revoked when
+  its confirmation is declined.
+- **Nothing secret leaves Rust.** Passwords, two-factor codes, auth and
+  credential tokens and login links never appear in a snapshot, an error
+  text, a `Debug` output or a log line; asset downloads add the credentials
+  in Rust. The one exception is `BrowserLoginRequest.url`, which the host
+  must open: its Rust `Debug` omits it, the bindings' text forms do not.
+- **DTOs live in `rustket-ffi`.** Records like `ServerInfo` and `HostDirs`
+  are defined in the facade and converted there; `rustket-core` and
+  `rocketchat` stay free of UniFFI.
+- **Errors** carry a `reason` field (Kotlin exceptions cannot have a field
+  named `message`) and never a secret value or token, nor user input echoed
+  back (a server address may carry a password).
+- **Tests on every desktop.** `rustket-ffi` is a workspace member, so its
+  tests run in `ci.yml` on Windows, macOS and Linux: paths come from
+  `std::env::temp_dir()`.
+
+### Logging
+
+`set_log_sink(sink, max_level)` installs the process-global tracing subscriber
+once; the apps forward to logcat (`AndroidLogSink`) and os_log
+(`LogForwarder`, debug and trace marked private). Debug builds pass `Debug`,
+release builds `Info`, because decode errors of malformed server payloads may
+quote payload values (message text, personal data), mostly at debug. The sink
+never gets the DDP driver's (`meteor_ddp::driver`) lines below `Info`, which
+quote whole protocol frames; the transport targets of
+`rocketchat::LOG_FILTER_PINS` (HTTP, TLS, WebSocket) are capped at their
+pinned level and never exceed `max_level`: they log credentials at trace. An
+event the sink itself causes on the same thread is dropped. Records of the `log` crate (rustls, the platform
+verifier's certificate failures, reqwest, tungstenite, keyring-core) reach the
+sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
+own target and the same filter.
+
+### Unsafe code
+
+The workspace denies `unsafe_code`. The lint does not fire on the code UniFFI
+generates (`setup_scaffolding!`, the export macros) nor on the
+`#[unsafe(export_name)]` that `jni_mangle` emits in `android.rs`: the crate,
+the Android build and Android clippy all pass under `deny` with no
+`allow(unsafe_code)` and no hand-written `unsafe` block in `rustket-ffi`.
+
+### Binding generator and the `mobile` profile
+
+- `crates/rustket-uniffi-bindgen` is a separate host binary (`uniffi` with
+  the `cli` feature), so clap, askama and goblin stay out of the mobile
+  library. Both crates pin `uniffi = "=0.33.0"`: the generated bindings check
+  the scaffolding contract of exactly that version.
+- The generator reads the metadata from the built library (library mode). The
+  Android script generates Kotlin from the host debug library, which gives the
+  same output as an Android library; iOS generates Swift from the device
+  static library.
+- `[profile.mobile]` inherits `dist` (thin LTO, one codegen unit,
+  `panic = "unwind"`, which UniFFI's panic catching relies on) and strips only
+  debug info: the bindgen reads its metadata from the symbol table (ELF
+  `.symtab`, Mach-O symbols), which `strip = "symbols"` would remove. Gradle
+  and Xcode strip the rest when packaging.
+
+## Build and test
+
+Details, prerequisites and the app structure are in the platform READMEs.
+
+**Android** (Linux or macOS; JDK 17, Android SDK, Rust Android targets,
+cargo-ndk 4.1.2, NDK 27.0.12077973):
+
+```sh
+mobile/android/build-rust.sh      # librustket_ffi.so for arm64-v8a, armeabi-v7a, x86_64 (API 26),
+                                  # the host library for JVM tests, the Kotlin bindings
+cd mobile/android
+./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest
+./gradlew connectedDebugAndroidTest   # needs a device or emulator
+```
+
+Gradle runs `build-rust.sh` itself before `preBuild` unless
+`-Prustket.skipRustBuild=true` is given, with `ANDROID_NDK_HOME` taken from
+AGP (`sdk.dir` or `ANDROID_HOME`, and `ndkVersion`) when it is not set. JVM
+unit tests load the host library through JNA; without it they skip
+themselves, unless `rustket.requireHostLib` is true (the default when
+`buildRust` runs; CI passes it), which fails the test task instead.
+Instrumented tests cover the Keystore store, `initTls`, a TLS handshake with
+a self-signed server on 127.0.0.1 that the platform verifier must reject
+(offline), and, with
+`-Pandroid.testInstrumentationRunnerArguments.rustket.liveServer=<url>`,
+`serverInfo` against a server.
+
+The JVM unit tests also drive the M2 API through the Kotlin bindings, against
+a REST stub they start on 127.0.0.1 (it serves the fixtures of
+`crates/rocketchat/tests/fixtures/`): probing, adding and removing servers,
+the observers and their thread, a two-factor round, links, suspend and
+resume, and a signed-in account's assets and logout. They exercise the two
+adapters the screens will use, `AccountFlows` and `RoomFlows` (state, room
+list and timeline as `StateFlow`s; notices kept until one collector takes
+them). The stub speaks only HTTP, so no session connects: rooms are covered
+by the opt-in live test, against the dev stack of `CLAUDE.md` only:
+
+```sh
+./gradlew testDebugUnitTest --tests '*LiveFlowTest' -Prustket.liveServer=http://localhost:3000
+```
+
+**iOS** (macOS with Xcode 26, Rust iOS targets, XcodeGen 2.49.0):
+
+```sh
+mobile/ios/build-rust.sh          # static libraries (device, arm64 simulator), Swift bindings,
+                                  # build/RustketCoreFFI.xcframework
+cd mobile/ios && xcodegen generate
+xcodebuild -project Rustket.xcodeproj -scheme Rustket -configuration Debug \
+  -destination "platform=iOS Simulator,id=<udid>" test
+```
+
+The XCTest suite covers the bindings, the secret stores and, for the M2 API,
+a workspace without servers and an account of a REST stub the test runs
+itself with Network.framework: an observer called from Rust, a wrong
+password, removing the server. It needs no server, and compiles only on a
+Mac or in CI.
+
+**On Linux without a Mac**, the iOS code can only be type-checked, with the
+fake C tools of `dev/cross` and `SDKROOT` set to an existing absolute path
+(otherwise cc runs `xcrun`):
+
+```sh
+t=aarch64-apple-ios; tu=$(echo $t | tr - _)
+env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc CXX_$tu=$PWD/dev/cross/fakecc \
+  AR_$tu=$PWD/dev/cross/fakear cargo clippy -p rustket-core -p rustket-ffi --lib --target $t -- -D warnings
+```
+
+**Facade tests** (`cargo test -p rustket-ffi`, any desktop host). Unit tests
+sit next to the code (the 24 h rule and the debounce intervals of the
+lifecycle, the actor's panic and restart, the rich-text model). The
+integration tests in `crates/rustket-ffi/tests` drive the exported API
+against `tests/support/mock_rc.rs`, a Rocket.Chat with REST and DDP on one
+127.0.0.1 port (routes from the fixtures of `crates/rocketchat/tests`, a
+request log, pushed stream events, killed sockets, a frozen reader):
+
+| File | Covers |
+|---|---|
+| `account_flow.rs` | The probe, adding a server, password login, the session, the room list and its settings, observers (slow, failing, replaced), token storage, ended sessions, sync retries, superseded logins |
+| `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
+| `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read |
+| `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
+| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading, room ends, two handles on a room, assets |
+| `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
+| `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
+| `mock_rc_session.rs` | The mock against a real `rocketchat` session |
+| `log_sink.rs` | `set_log_sink` under the real global dispatcher |
+
+They skip themselves when a proxy from the environment would carry their
+requests to 127.0.0.1.
+
+The live tests (`tests/live.rs`) drive the exported API against the dev
+stack of `CLAUDE.md`, one `Rustket` per simulated device, with REST calls
+only for set-up and checks (rooms are new, uniquely named and deleted
+afterwards): password login and the room list, the e-mailed two-factor code
+(read from Mailpit, `RUSTKET_TEST_MAILPIT`, which the probe test also uses
+as a server that is not Rocket.Chat), a message between two users,
+paging 60 messages, a suspension with a delta on resume, logout revoking the
+token and `remove_server`, a restore at start, a wrong password, a visible
+room marked read, the probe, and an OAuth browser login through Keycloak
+(`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
+`keycloak` service or Keycloak does not answer, also with
+`RUSTKET_REQUIRE_LIVE`). A SAML browser login through Keycloak runs only
+after `dev/setup-saml.sh` has switched SAML on (and skips itself
+otherwise); switch it off again with `dev/setup-saml.sh --off`. The
+Keycloak and SAML tests follow the server's
+`Accounts_OAuth_Use_Modern_Flow` (off on the dev server):
+`dev/setup-modern-flow.sh` switches it on and
+`dev/setup-modern-flow.sh --off` restores it. Their browser sends
+`X-Forwarded-Proto: https` to the Rocket.Chat server, since the server, in
+production mode as the dev server runs, sets its OAuth session cookie only
+for HTTPS. Without
+`RUSTKET_TEST_SERVER` every test prints a SKIPPED line and passes; with
+`RUSTKET_REQUIRE_LIVE` also set it fails instead:
+
+```sh
+RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
+```
+
+**CI** (`.github/workflows/mobile.yml`, on pushes and pull requests that touch
+the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock` or the workflow):
+
+- `android` (ubuntu-24.04): installs NDK 27.0.12077973 if absent and
+  cargo-ndk 4.1.2, validates the Gradle wrapper, runs clippy for
+  `aarch64-linux-android` with `-D warnings` (the Android-only code is
+  compiled out of `ci.yml`), `build-rust.sh` with `--locked`, then Gradle
+  with `skipRustBuild` and `requireHostLib`: `assembleDebug
+  assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest`.
+  Checks 16 KB alignment of `librustket_ffi.so` in the debug APK
+  (`zipalign -c -P 16`) and of the LOAD segments of the 64-bit libraries
+  (`llvm-readelf`, 0x4000), and uploads the debug APK (14 days).
+- `ios` (macos-26, Xcode 26.6 pinned as in `release.yml` and
+  `app-store.yml`): checks that `MARKETING_VERSION` in `project.yml` equals
+  the Cargo version; XcodeGen 2.49.0 from its release zip, verified by
+  sha256; clippy for `aarch64-apple-ios` with `-D warnings`; `build-rust.sh`
+  with `--locked`; `xcodegen generate`; `xcodebuild test` on the iPhone of
+  the newest iOS runtime the pinned Xcode's simulator SDK supports. The Xcode
+  pin moves together with the other workflows (docs/app-store.md, Xcode pin).
+- Every step that can fail appends its output to one log; on failure the
+  last step turns compiler errors (`path:line: error:`) and the
+  cargo-oriented patterns of `.github/scripts/test-annotations.py` into
+  annotations, readable without access to the job logs.
+- Instrumented Android tests do not run in CI (no emulator).
+- The workspace jobs of `ci.yml` build and test `rustket-ffi` on the desktop
+  hosts like any other member.
+
+## Push notifications (M5, designed)
+
+Facts that constrain the design (Rocket.Chat 8.9.1 server code,
+`apps/meteor/server/api/v1/push.ts`, `server/lib/notifications/push/`):
+
+- **The official gateway** (`https://gateway.rocket.chat`) holds only
+  Rocket.Chat's own APNs and Firebase credentials, so it delivers only to the
+  official apps (closed source; near certain, not verified). Gateway mode, the
+  default or a custom URL, needs cloud registration and the privacy terms;
+  only the first URL of `Push_gateway` is used, and the choice between gateway
+  and native is global for all tokens.
+- **Native mode** takes an APNs certificate, key and passphrase only, not a
+  `.p8` token key; sandbox or production is global (`Push_production`); the
+  APNs topic is the token's `appName`. FCM uses the HTTP v1 API with a service
+  account. Native FCM always adds a `notification {title, body}` block, so a
+  backgrounded Android app gets the message shown by the system and its
+  `FirebaseMessagingService` is not called: no decryption on Android without
+  data-only messages.
+- **`POST push.token`** takes `{type: 'apn'|'gcm', value, appName, id?,
+  voipToken?}`. The token is bound to the hashed auth token of the session, so
+  it is registered after every login and on every token rotation, and removed
+  with `DELETE push.token {token}` before logout. `appName` must equal the
+  bundle id on iOS (the APNs topic). The server keeps one document per
+  `{token, appName}` and per auth token: one account per server per device.
+  The client cannot read whether the server's pushes will reach it.
+- **The payload** (`ejson`) carries `host`, `messageId`,
+  `notificationType`, `rid`, `sender`, `senderName`, `type`, `name`,
+  `messageType`, `tmid`, and for E2E rooms the ciphertext (`msg`,
+  `content`). The title and text (truncated to 65 and 240 characters; the
+  placeholder "Encrypted message" for E2E rooms) travel outside `ejson`:
+  `aps.alert` on iOS, the FCM `notification` block on Android. `notId` is the
+  APNs `thread-id` on iOS and a separate FCM data key on Android.
+- **`push.get?id=`** is needed only in the id-only mode
+  (`Push_request_content_from_server`, an enterprise setting); Community
+  Edition always sends the content.
+- **The room key** must come from `subscriptions.getOne?roomId=`: the cache
+  strips room keys and the user's E2E keys from what it stores.
+
+Two server-side options:
+
+1. **Native mode with Rustket's credentials.** Works, but the server then
+   serves only Rustket: official apps' tokens are rejected and deleted. Every
+   admin would hold Rustket's APNs certificate (renewed yearly), and Android
+   still gets no background decryption (the `notification` block). It suits
+   organisations that build their own Rustket with their own identifiers,
+   which must therefore be configurable at build time.
+2. **A forwarding gateway** set as `Push_gateway`: it passes other apps'
+   requests to the official gateway unchanged, routes Rustket's (APNs by
+   topic; FCM by trying Rustket's Firebase project first or a token registry)
+   and can send data-only FCM messages. It still needs cloud registration and
+   sees titles, texts and E2E ciphertext of every workspace using it unless
+   id-only mode is on.
+
+Planned light entry point for the iOS notification service extension and the
+Android FCM service: a small separate facade (`resolve_push(ejson, env)`,
+reply and mark-read later) with REST only, no DDP, no sync and no cache
+database. It reads the config to match the payload's `host` to a server,
+reads the auth token and the E2E private key from the shared secret store
+(the iOS keychain access group with the after-first-unlock policy; on Android
+it initialises the secret store and `initTls` itself, since the service may
+cold-start the process), fetches the room key, decrypts, and falls back to the
+server's title and text on any error or near its deadline: on iOS the
+notification content's title and body (`aps.alert`), on Android
+`RemoteMessage.notification` (a data-only message from a forwarding gateway
+has to carry them as data keys). Memory use in the
+iOS extension has to be measured on a device.
+
+## Localisation (planned)
+
+Nothing is generated yet; the apps have a few English diagnostic strings.
+The plan:
+
+- A future workspace crate (e.g. `crates/rustket-l10n`) generates
+  `Localizable.xcstrings` and Android `strings.xml` from
+  `crates/rustket/locales/*.yml` (en, ru, es, th, zh), plus mobile-only files
+  outside that directory (the desktop loader reads it recursively), with
+  keys prefixed `mobile.`.
+- Only an allowlist of keys is exported (exact keys, plural bases,
+  `prefix.*`); desktop wording (windows, keyboard shortcuts, "click") and the
+  `_fmt` date formats stay out.
+- Plural groups (`_one`/`_few`/`_many`) map to CLDR categories per language
+  (en, es: one and other; ru: one, few, many and other; th, zh: other);
+  placeholders `%{name}` become numbered positional arguments, the count
+  argument numeric.
+- `zh` becomes `zh-Hans` on Apple and `values-zh` on Android.
+- A test checks that the checked-in output equals the generator's, as
+  `crates/rustket-core/tests/policy_templates.rs` does for the policy
+  templates.
+
+## Lifecycle
+
+The session runner, the session-event dispatcher and the sync driver live in
+`rustket-core`; each account's
+actor drives them as the desktop app does.
+
+| When | The host calls |
+|---|---|
+| The app goes to the background (iOS `applicationDidEnterBackground`, inside a background task; Android process-lifecycle `onStop`) | `Rustket.suspend()`, after `Room.set_visible(false)` for rooms on screen |
+| The app returns to the foreground | `Rustket.resume()`, `Rustket.secrets_status()`, then `Room.set_visible(true)` for the room on screen |
+| The platform's reachability callback | `Rustket.network_changed(online)` |
+
+A visible room means one on screen with the app in the foreground. A host
+that hides its rooms on the way out must show the one on screen again after
+`resume`: otherwise it stays hidden, is never marked read by itself and its
+unread divider does not move. A host that does not hide it lets the room count as
+seen while the app is in the background, up to the suspension.
+
+- **Suspend.** The app's flag is set first, then every account: its timers
+  stop (sync retry, a deferred network action), the poll of a pending
+  browser login pauses, room watches go, the runner is dropped and the
+  session closes in the background within 2 s (a close can otherwise block
+  on a full socket for the 60 s write timeout). A signed-in account becomes
+  `Suspended` (connection `Offline`, sync `Idle`); other accounts keep their
+  phase. The call waits up to 1 s for the config to reach the disk, and
+  goes on regardless. It returns within about 3 s whatever the network does
+  and runs to completion;
+  `NotInitialized` before `start`; again while suspended it changes nothing.
+- **While suspended** no account has, starts or restarts a session: a
+  login, a token read or `reconnect()` that completes meanwhile leaves the
+  account `Suspended`, and an account created or restarted meanwhile starts
+  suspended. Requests already running finish and new REST requests are
+  allowed (sending, history, read marks, assets); `logout` revokes over
+  REST. Results of a sync of the closed session are dropped; history pages,
+  sends and read marks still apply.
+- **Resume.** Returns at once. Each signed-in account starts a new session
+  (a closed DDP client cannot reconnect) once its old session has closed,
+  never two at once. When it is ready, the account catches up with a delta
+  sync since the last sync instead of the full load, unless nothing was
+  loaded yet or the app was suspended for 24 h or more (measured on the wall
+  clock, since the monotonic clock stops while the device sleeps); open
+  rooms are brought up to date, watched again, their failed first pages
+  reloaded, and a room visible again (or never hidden) is marked read when
+  it is unread. Without a `suspend` before it, every live session
+  reconnects now: after a freeze the old
+  socket may be silently dead while still reported as connected. Does
+  nothing before `start`.
+- **Network changes.** An offline report is ignored (the sessions notice by
+  themselves), except that it drops a report still waiting for the end of
+  the app's 2-second interval. Otherwise each signed-in account runs a
+  waiting sync retry now, reconnects its live
+  session and restarts a connection attempt waiting in its backoff. The app
+  acts at most once in 2 s and each account at most once in 10 s, since each
+  reconnect resets the session's backoff; a report inside such an interval
+  is acted on once at its end, so a handover from Wi-Fi to cellular is never
+  lost. Ignored while suspended, and a suspension drops what was waiting.
+- **A pending browser login across a suspension.** The poll stops between
+  its requests (a login that a request already sent obtains is used or
+  revoked); the pending login stays, with its 15-minute expiry, and its
+  links are handled as at any time (a sign-in from one leaves the account
+  `Suspended` until `resume`). `resume` starts the poll again with 5 more
+  minutes of polling, or ends the login (`BrowserLoginEnded`) when it
+  expired meanwhile.
+  A browser login started while suspended polls from the resume on.
+- **Cold start.** `start` restores each saved account from its stored token
+  and runs the full initial load: `last_sync` is not persisted.
+
+## Open items and unverified points
+
+- Not run on a device yet: the R8-minified release build (checked
+  statically in the dex) and the facade's M2 API (no app calls it). The
+  legacy PKCS12 of the Android TLS test (3DES, SHA-1 MAC) was chosen for
+  Android's PKCS12 loader; that it loads on API 26 is not verified (the
+  device runs Android 17).
+- Keychain on the simulator: the test for `withAppleKeychain` only prints the
+  backend it gets in an unsigned (ad hoc signed) simulator host; on a device
+  it is `platform`.
+- The `server_info` tests (Rust and Kotlin) and the facade's integration
+  tests use servers on 127.0.0.1 and skip themselves only when a proxy set
+  through environment variables would carry those requests (`HTTP_PROXY`,
+  `ALL_PROXY` and the like, with `NO_PROXY` lacking 127.0.0.1). reqwest also
+  uses the macOS and Windows system proxy, which they do not check: on a
+  developer machine with a system-wide proxy they fail instead of skipping.
+- Cleartext: the facade accepts `http://` servers (the mock and dev servers
+  rely on it), and Android's cleartext policy does not apply to the core's
+  sockets (the manifest has no `usesCleartextTraffic`; the platform verifier
+  AAR's network security config is the one that applies to Java code).
+  Whether release builds refuse `http://` except loopback is not decided.
+- Certificates: an untrusted certificate is `Certificate { host }`; mobile
+  offers no way to trust one (the presented chain is dropped), so a server
+  with a private CA works only when the device trusts that CA. Whether the
+  Android platform verifier honours user-installed CAs is not verified.
+- The shared `rocketchat://` scheme: the server hard-codes
+  `rocketchat://auth` for browser-login returns, so neither an app-specific
+  scheme nor a Universal Link / App Link is possible. With the official
+  Rocket.Chat app installed, a return outside an authentication session
+  (the browser fallback, a link opened elsewhere) may reach either app (iOS
+  picks a handler, Android shows a chooser or uses a default), and its
+  credential token with it. The facade limits what a stray or forged link
+  can do: a login link counts only for a matching pending browser login of
+  that account (the core's deep-link rules), a link carrying an account's
+  token needs the user's confirmation, and a second such link cancels the
+  login. That a token may reach the other app stays a risk. That
+  `ASWebAuthenticationSession` and the Auth Tab keep the return inside the
+  session is not verified on a device.
+- Marking read: the facade knows only whether a room is visible, not which
+  part of its timeline is on screen, so a visible room counts as read up to
+  its newest message (the desktop's `mark_read_on_open` plays no part).
+- A cold start runs the full initial load (`last_sync` is not persisted);
+  how long the server keeps the deletion records a delta after a long
+  suspension relies on is not verified (the facade loads in full after
+  24 h).
+- `retry_send` sends the same message id again; how the server answers a
+  duplicate id when the first send did arrive is not verified.
+- Browser logins: OAuth (legacy and modern flow) and SAML (modern flow on
+  and off) run against Keycloak in the live tests (SAML after
+  `dev/setup-saml.sh`, the modern flow after `dev/setup-modern-flow.sh`; the
+  dev server has both off). The browser is played over HTTP and sends
+  `X-Forwarded-Proto: https`. In the legacy OAuth flow the server sends the
+  link; otherwise the test builds the link the web app's script opens with
+  the setting on (after `loginCode.redeem` for OAuth, from the
+  `/saml/<token>` page for SAML), and for SAML with the setting off a link
+  the server would not send. Not verified live: the web app's scripts
+  themselves and its own sign-in ("sign in with browser", "Continue from
+  browser"), popup-style custom OAuth, an address other than `Site_Url`,
+  OAuth and SAML two-factor, the legacy SAML return (a link with the
+  client's own token), CAS (mock server only).
+- SAML cannot finish by itself on a Rocket.Chat 8.9.1 server with
+  `Accounts_OAuth_Use_Modern_Flow` off (Browser login, above). Decided: the
+  facade flags the service there (`LoginService.offer_browser_continue`),
+  still starts it, and the host offers "Continue from browser" while it is
+  pending, as the desktop app does. Open: what servers before 8.9.1 do with
+  the poll (their source is not at hand; `docs/protocol.md` says the poll
+  works before 8.9.1's security hotfix, which the changelog does not
+  confirm), so from which version the poll stopped working; whether an 8.7
+  server with the setting on (not flagged) hands SAML back; whether a
+  mobile authentication session sees the web-app session the SAML login
+  left in the browser.
+- Popup-style custom OAuth in the modern flow (known from the server's
+  source): the facade opens `/oauth/<service>?loginClient=desktop` for
+  every OAuth service, but for a custom service whose login style is
+  `popup` (the server's default for a new one) the server ends the login on
+  a page that posts the result to `window.opener`, which an authentication
+  session does not have: no link comes, the login expires after 15
+  minutes, and each attempt of a user without two-factor leaves a login
+  token on the server.
+  On 9.0 this is the only OAuth flow. Not handled yet.
+- The modern OAuth flow needs an account whose address is the server's
+  `Site_Url`, at the root of its host (the server's OAuth callback and its
+  last page are built on `Site_Url`, the last page on its origin only, its
+  session cookie is set for the host the login started on, and the link
+  names only the web page's origin, which `handle_url` compares strictly,
+  path included) and a server reached over HTTPS (the session cookie is
+  `Secure` in production mode, which the released server images run; seen
+  live: over plain HTTP the login ends on `/login`). Otherwise the login
+  ends on the server's login page or its link is `Ignored`, and the login
+  expires after 15 minutes. The same address limit holds for SAML's own
+  link with the setting on (its `/saml/<token>` page is on `Site_Url`, and
+  the link names only that page's origin) and for "Continue from browser".
+  The Site_Url part is known from the server's source only (the
+  dev server's `Site_Url` is the address the tests use).
+- A second Token link (known from the server's source): the web app runs
+  the hook that passes its session on (`useShareSessionWithOtherClients`)
+  on every page, also on the modern OAuth flow's last page. When the
+  authentication session's browser already holds a signed-in web app of
+  that server, that hook may open a Token link with the browser session's
+  account while the page still redeems the code: the confirmation then
+  shows that account, and the redeemed token stays valid and unused. An
+  ephemeral authentication session avoids it, but "Continue from browser"
+  needs a shared one; which a host uses for which service is not decided.
+- A refused confirmation of a Token link leaves the link's token valid on
+  the server (seen live): the facade does not hold it, and in the modern
+  flow it is the user's own fresh login. Only a login the facade obtained
+  for a confirmation (a SAML link's) is revoked.
+- An account link whose lookup fails for good (`Unauthorized`, ...) keeps
+  the browser login pending until it expires or is cancelled, and the
+  login's own return is then cancelled as a second link (seen live with a
+  link naming another user's token). Intended: ending the browser login
+  there (`BrowserLoginEnded`).
+- Not in the records yet: the URLs of attachments (`AttachmentStub` has
+  only `kind` and `title`, so images and files of messages cannot be shown
+  or opened yet), the display format of a message timestamp (only
+  the point in time, `TextSpan.timestamp_ms`), images of custom emoji in
+  reactions (`ReactionStub.emoji` is the `:shortcode:`), and the desktop's
+  own texts of omnichannel system messages (the facade shows the core's
+  texts for them).
+- Open questions, with the default the code implements: refuse `http://` in
+  release builds (accepted today); a way to trust a certificate (none); one
+  account per server (yes: `ServerExists`); the browser-login return (the
+  shared scheme, with the confirmation above); a full load after a long
+  suspension (24 h); an encrypted room whose server allows unencrypted
+  messages (refused like any encrypted room: `EncryptionRequired`); when a
+  room counts as read (visible means seen); the room-list settings offered
+  (group by type, unread on top, sort, real names; the Rocket.Chat
+  indicator scheme by default, no setter); when to suspend (every move to
+  the background, no grace period in the facade).
+- A server whose WebSocket endpoint answers with an error (for example a
+  404 from a proxy that passes only REST) leaves a signed-in account's
+  `connection` alternating between `Connecting` and `Reconnecting` for
+  ever: the core's session runner gives up only on a rejected token, a
+  certificate, TLS or URL error (`rustket_core::session::runner`), and
+  retries anything else with a back-off growing to 60 s. `connection` never
+  becomes `Failed`, the room list stays empty (the initial load needs a
+  session), and `Reconnecting` carries no reason; a screen can only show
+  the attempt count and the next retry (`retry_in_ms`), and perhaps a hint
+  after several attempts.
+- `server_info` and `probe_server` use the default REST timeout (60 s per
+  call); mobile may want a shorter probe.
+- A host store that calls back into `secrets_status` from inside a store
+  method waits until the core's probe timeout (20 s).
+- `initTls` keeps the `Context` it gets for the life of the process: pass the
+  application context.
+- Keystore key errors: on API 33+ a key blob the TEE rejects
+  (`KM_ERROR_INVALID_KEY_BLOB`) maps to `ERROR_KEYMINT_FAILURE`, not
+  `ERROR_KEY_CORRUPTED` (AOSP `KeyStoreException.java`), so it stays
+  `Unavailable` and the core stays on memory-only secrets; `isTransientFailure`
+  is false also for errors that may pass, so it alone is not a reason to drop
+  the key. An invalidated key at lookup arrives as a bare
+  `UnrecoverableKeyException` and is treated as transient (the key needs no
+  user authentication, so the keystore should not invalidate it). Below
+  API 33 only `KeyPermanentlyInvalidatedException` is recognised. The
+  instrumented tests do not reach these paths.
+- iOS app version: `MARKETING_VERSION` in `project.yml` is kept by hand; CI
+  only checks it against the Cargo version.

@@ -6,100 +6,11 @@ use rocketchat::models::{Message, UploadedFile};
 use rocketchat::rest::EncryptedMediaConfirm;
 use rust_i18n::t;
 use rustket_core::Workspace;
-use rustket_core::e2e::{E2eManager, E2eSettings, OutgoingEncrypted};
-
-/// How a message to a room goes out.
-#[derive(Debug, Clone)]
-pub enum Mode {
-    /// Not an encrypted room (or E2E is off on the server): plaintext.
-    Plain,
-    /// Encrypt with the room key.
-    Encrypt(E2eManager),
-    /// The room key is missing and unencrypted messages are not allowed.
-    Blocked,
-    /// The room key is missing but the server allows unencrypted messages:
-    /// plaintext, with the composer hint shown.
-    Unencrypted,
-}
-
-impl Mode {
-    pub fn manager(&self) -> Option<&E2eManager> {
-        match self {
-            Mode::Encrypt(m) => Some(m),
-            _ => None,
-        }
-    }
-}
-
-/// Whether `rid` is encrypted; `None` while only its subscription is known
-/// (the room object was dropped as unparsable, or a subscription insert
-/// arrived before the room). A subscription holding a room key means an
-/// encrypted room.
-fn encrypted_state(ws: &Workspace, rid: &str) -> Option<bool> {
-    let Some(e) = ws.room(rid) else {
-        return Some(false);
-    };
-    match &e.room {
-        Some(_) => Some(e.is_encrypted()),
-        None if e.sub.as_ref().is_some_and(|s| s.e2e_key.is_some()) => Some(true),
-        None => None,
-    }
-}
-
-fn room_encrypted(ws: &Workspace, rid: &str) -> bool {
-    encrypted_state(ws, rid) == Some(true)
-}
-
-/// Whether the room object of `rid` is loaded (see [`encrypted_state`]).
-pub fn room_known(ws: &Workspace, rid: &str) -> bool {
-    encrypted_state(ws, rid).is_some()
-}
-
-/// E2E settings as published by the server.
-pub fn settings(ws: &Workspace) -> E2eSettings {
-    E2eSettings::from_settings(ws.settings())
-}
-
-/// Whether the server's E2E settings are known (`settings.public` may have
-/// failed during the load; until they are, encrypted rooms fail closed).
-pub fn settings_loaded(ws: &Workspace) -> bool {
-    E2eSettings::loaded(ws.settings())
-}
-
-/// The send mode of `rid`.
-pub fn mode(ws: &Workspace, rid: &str) -> Mode {
-    let state = encrypted_state(ws, rid);
-    if state == Some(false) {
-        return Mode::Plain;
-    }
-    if !settings_loaded(ws) {
-        return Mode::Blocked;
-    }
-    let s = settings(ws);
-    if !s.enabled {
-        return Mode::Plain;
-    }
-    if state.is_none() {
-        // Whether the room is encrypted is not known yet: fail closed.
-        return Mode::Blocked;
-    }
-    if let Some(m) = ws.e2e().filter(|m| m.can_encrypt(rid)) {
-        return Mode::Encrypt(m.clone());
-    }
-    if s.allow_unencrypted {
-        Mode::Unencrypted
-    } else {
-        Mode::Blocked
-    }
-}
-
-/// Slash commands are not run in rooms that must stay encrypted (§2.1:
-/// `isSlashCommandAllowed`).
-pub fn slash_commands_blocked(ws: &Workspace, rid: &str) -> bool {
-    let s = settings(ws);
-    encrypted_state(ws, rid) != Some(false)
-        && (!settings_loaded(ws) || (s.enabled && !s.allow_unencrypted))
-}
+use rustket_core::e2e::outgoing::room_encrypted;
+pub use rustket_core::e2e::outgoing::{
+    Mode, mode, room_known, settings, settings_loaded, slash_commands_blocked,
+};
+use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
 /// Why sending to `rid` is refused ([`Mode::Blocked`]), for a toast.
 pub fn blocked_text(ws: &Workspace, rid: &str) -> String {

@@ -9,9 +9,9 @@ use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::{Credentials, RestClient};
 use rust_i18n::t;
 use rustket_core::ServerId;
+use rustket_core::accounts::{SecretPurge, account_secret_keys, purge_secrets};
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};
-use rustket_core::e2e::private_key_secret;
-use rustket_core::secrets::{SecretBackend, SecretStore, secret_key};
+use rustket_core::secrets::{SecretBackend, secret_key};
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
 
@@ -22,49 +22,6 @@ use crate::message::Message;
 use crate::screens::add_server;
 use crate::screens::login::{self, Login};
 use crate::workspace::{ServerState, rail};
-
-/// Failed deletes after which a purge stops (a blocked keyring makes every
-/// further call wait for its timeout).
-const MAX_PURGE_FAILURES: usize = 3;
-
-/// The secrets a sign-out of `user_id` on `sid` deletes: the auth token and
-/// the E2E private key.
-fn account_secret_keys(sid: &ServerId, user_id: &str) -> [String; 2] {
-    [secret_key(sid, user_id), private_key_secret(sid, user_id)]
-}
-
-/// Outcome of [`purge_secrets`].
-#[derive(Debug, Default, PartialEq, Eq)]
-struct SecretPurge {
-    /// Keys that need no further delete.
-    cleared: Vec<String>,
-    /// The first failure.
-    error: Option<String>,
-}
-
-/// Deletes `keys` from `store` (blocking). `durable`: the store is the
-/// keyring, so a deleted key is gone for good; with a fallback store the
-/// keyring may still hold a copy that is unreachable now, and the key stays
-/// pending.
-fn purge_secrets(store: &dyn SecretStore, keys: &[String], durable: bool) -> SecretPurge {
-    let mut out = SecretPurge::default();
-    let mut failures = 0;
-    for key in keys {
-        match store.delete(key) {
-            Ok(()) if durable => out.cleared.push(key.clone()),
-            Ok(()) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "cannot delete a secret of a signed-out account");
-                out.error.get_or_insert_with(|| e.to_string());
-                failures += 1;
-                if failures >= MAX_PURGE_FAILURES {
-                    break;
-                }
-            }
-        }
-    }
-    out
-}
 
 impl App {
     pub(super) fn show_login(&mut self, sid: &ServerId, reason: Option<String>) -> Task<Message> {
@@ -794,11 +751,10 @@ impl App {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use rocketchat::models::LoginServiceConfig;
     use rustket_core::config::AppConfig;
-    use rustket_core::secrets::{MemoryStore, SecretError, SwitchableStore};
+    use rustket_core::secrets::{MemoryStore, SecretStore, SwitchableStore};
 
     use super::*;
     use crate::app::{Flags, SecretsMode};
@@ -983,35 +939,6 @@ mod tests {
     }
 
     // --- F17 ---------------------------------------------------------------------
-
-    struct FailingStore {
-        deletes: AtomicUsize,
-    }
-
-    impl SecretStore for FailingStore {
-        fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
-            Ok(None)
-        }
-        fn set(&self, _: &str, _: &str) -> Result<(), SecretError> {
-            Ok(())
-        }
-        fn delete(&self, _: &str) -> Result<(), SecretError> {
-            self.deletes.fetch_add(1, Ordering::SeqCst);
-            Err(SecretError::Keyring("locked".into()))
-        }
-    }
-
-    #[test]
-    fn failed_deletes_are_reported_and_clear_nothing() {
-        let store = FailingStore {
-            deletes: AtomicUsize::new(0),
-        };
-        let keys: Vec<String> = (0..10).map(|i| format!("k{i}")).collect();
-        let p = purge_secrets(&store, &keys, true);
-        assert!(p.cleared.is_empty());
-        assert!(p.error.is_some());
-        assert_eq!(store.deletes.load(Ordering::SeqCst), MAX_PURGE_FAILURES);
-    }
 
     /// F17: a token still in the store for an account that signed out (the
     /// store was unreachable then, or the delete failed) is not a login.

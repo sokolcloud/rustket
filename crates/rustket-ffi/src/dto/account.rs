@@ -1,0 +1,653 @@
+//! Servers, login and account state.
+
+use rocketchat::models::{LoginServiceConfig, LoginServiceKind as RcServiceKind, UserStatus};
+use rustket_core::config::ServerEntry;
+use rustket_core::login::{LoginMeta, ServerProbe, saml_returns_by_link};
+
+use super::text::sanitize_bidi;
+use crate::error::ErrorInfo;
+
+/// A configured server and who is signed in there.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountInfo {
+    pub server_id: String,
+    /// The normalised server URL.
+    pub url: String,
+    /// The display name (usually the server's site name).
+    pub name: String,
+    pub username: Option<String>,
+    /// The account is signed in (`AccountPhase.SignedIn`). False also while
+    /// a saved account is still `Restoring` or `WaitingForSecrets`: choose
+    /// the screen from the account's `state().phase`, not from this.
+    pub signed_in: bool,
+}
+
+impl AccountInfo {
+    /// From the config entry; `signed_in` comes from the account's state.
+    pub(crate) fn from_entry(entry: &ServerEntry, signed_in: bool) -> Self {
+        Self {
+            server_id: entry.id.as_str().to_owned(),
+            url: entry.url.clone(),
+            name: sanitize_bidi(&entry.display_name).into_owned(),
+            username: entry.username.clone(),
+            signed_in,
+        }
+    }
+}
+
+/// What the add-server probe found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerCandidateInfo {
+    /// The normalised server URL.
+    pub url: String,
+    /// The server version as `/api/info` reports it without signing in:
+    /// usually only `major.minor` (a Rocket.Chat 8.9.1 server says `8.9`), so
+    /// do not expect a patch number. `None` when the server gives none.
+    pub version: Option<String>,
+    pub site_name: String,
+    pub login: LoginOptions,
+    /// Set when this server is configured already (adding it again fails with
+    /// `ServerExists`).
+    pub existing_server_id: Option<String>,
+}
+
+impl ServerCandidateInfo {
+    pub(crate) fn new(probe: &ServerProbe, existing_server_id: Option<String>) -> Self {
+        Self {
+            url: probe.url.as_str().to_owned(),
+            version: probe.info.best_version().map(str::to_owned),
+            site_name: sanitize_bidi(&probe.meta.site_name).into_owned(),
+            login: LoginOptions::from(&probe.meta),
+            existing_server_id,
+        }
+    }
+}
+
+/// The ways to sign in that the server offers.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LoginOptions {
+    /// The user name and password form (`Accounts_ShowFormLogin`).
+    pub form: bool,
+    /// The form signs in through LDAP.
+    pub ldap: bool,
+    /// Browser login services, in the server's order.
+    pub services: Vec<LoginService>,
+}
+
+impl From<&LoginMeta> for LoginOptions {
+    fn from(meta: &LoginMeta) -> Self {
+        let saml_by_link = saml_returns_by_link(meta);
+        Self {
+            form: meta.show_form,
+            ldap: meta.ldap,
+            services: meta
+                .services
+                .iter()
+                .map(|s| LoginService::new(s, saml_by_link))
+                .collect(),
+        }
+    }
+}
+
+/// A browser login button. `name` identifies the service: pass it to
+/// `Account.begin_browser_login`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LoginService {
+    pub name: String,
+    pub label: String,
+    pub kind: LoginServiceKind,
+    /// The server's CSS colours, as configured (`#rrggbb` usually).
+    pub button_color: Option<String>,
+    pub text_color: Option<String>,
+    /// True only for a SAML service on a server older than 9.0 (or that reports no
+    /// version) whose "Use Modern OAuth Flow" (`Accounts_OAuth_Use_Modern_Flow`) is off:
+    /// such a server may not hand a SAML sign-in back to an app that signs in through the
+    /// external browser. Rocket.Chat 8.9.1 does not (seen live); by its source, its last
+    /// page signs the browser itself in to the web app instead. For older servers it is
+    /// not known (they may finish by the facade's poll), so there the flag means "may not
+    /// come back". The setting exists from Rocket.Chat 8.7, a SAML sign-in is handed back
+    /// through it from 8.8 (by the server's changelog), and 9.0 is taken as having only
+    /// that flow (from its OAuth change; not seen in SAML's code).
+    ///
+    /// What a host does, as the desktop app does: start the login as for any service.
+    /// While it is pending and `LoginScreen.browser` is `DeepLinkOrPolling` (on a phone,
+    /// typically once the authentication session has closed without a link: keep the
+    /// login then, do not call `cancel_login`), show a hint that the browser may have
+    /// signed in without the sign-in coming back to the app, with the action "Continue
+    /// from browser": `begin_browser_login(None)`. It replaces the pending login (without
+    /// `BrowserLoginEnded`) and returns the server's web app
+    /// (`/home?loginClient=desktop`, completion `DeepLink`) to open in an authentication
+    /// session as for any browser login. By the server's source the web app, signed in
+    /// there by the SAML login, passes that session on as a Token link, which
+    /// `Rustket.handle_url` answers with `ConfirmAccount`; this works only for an account
+    /// whose address is the server's `Site_Url`, at the root of its host. If the continued
+    /// login brings no link, it stays pending until `cancel_login` or its 15-minute
+    /// expiry, which ends it with `BrowserLoginEnded` only: cancel it and offer the SAML
+    /// login again. Only as a further remedy: the server's administrator can switch on
+    /// "Use Modern OAuth Flow" (Rocket.Chat 8.8 or later), after which the login comes
+    /// back by itself for an account whose address is the server's `Site_Url`, at the
+    /// root of its host. Switching it on also moves every OAuth service of the server to
+    /// its modern flow (HTTPS, an account address equal to `Site_Url` at the root of its
+    /// host, and no return for a custom service in `popup` style). A login nobody
+    /// continues ends after the five minutes of polling with `LoginFailed` (`Timeout`).
+    /// Not verified: "Continue from
+    /// browser" in a mobile authentication session. It needs the SAML login's session and
+    /// the continued one to share the browser's web-app session (on iOS neither may be
+    /// ephemeral).
+    ///
+    /// False for every other service and for SAML with the modern flow (also on 8.7 with
+    /// the setting on, where whether SAML comes back is not known). It follows the login
+    /// options each time they are fetched; a fetch in which the server's public settings
+    /// fail counts the setting as off.
+    pub offer_browser_continue: bool,
+}
+
+impl LoginService {
+    /// `saml_by_link`: [`saml_returns_by_link`] for the server's login meta.
+    fn new(s: &LoginServiceConfig, saml_by_link: bool) -> Self {
+        let color = |c: &Option<String>| {
+            c.as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+        };
+        let kind = match s.kind() {
+            RcServiceKind::Saml => LoginServiceKind::Saml,
+            RcServiceKind::Cas => LoginServiceKind::Cas,
+            RcServiceKind::OAuth | RcServiceKind::CustomOAuth => LoginServiceKind::OAuth,
+        };
+        Self {
+            name: s.service_name().to_owned(),
+            label: sanitize_bidi(&s.button_label()).into_owned(),
+            kind,
+            button_color: color(&s.button_color),
+            text_color: color(&s.button_label_color),
+            offer_browser_continue: kind == LoginServiceKind::Saml && !saml_by_link,
+        }
+    }
+}
+
+/// How a browser login service signs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LoginServiceKind {
+    OAuth,
+    Saml,
+    Cas,
+}
+
+/// The result of a login step that did not fail.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LoginOutcome {
+    SignedIn,
+    /// Ask for a code and pass it to `Account.submit_two_factor_code`; the
+    /// prompt is also in `LoginScreen.two_factor` until the round ends.
+    TwoFactorRequired {
+        prompt: TwoFactorPrompt,
+    },
+    /// A browser login came back with an account that may not be the
+    /// user's: ask "sign in as …?" and pass the answer to
+    /// `Account.confirm_account`. The account stays signed out until then.
+    ConfirmAccount {
+        confirmation: AccountConfirmation,
+    },
+}
+
+/// A two-factor round in progress. It lasts until the account signs in, the
+/// login is cancelled (`Account.cancel_login`) or replaced by a new
+/// `login_password`; a wrong code or another failed answer keeps it. A new
+/// challenge from the server replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TwoFactorPrompt {
+    /// The method the code answers. For `Email`, offer
+    /// `Account.resend_email_code`.
+    pub method: TwoFactorMethod,
+    /// The methods the account has, as the server lists them.
+    pub available: Vec<TwoFactorMethod>,
+    /// Where an e-mailed code goes, as the server reports it (otherwise the
+    /// user name typed).
+    pub email_or_username: Option<String>,
+    /// The server sent a new code: with the challenge, with the
+    /// `TwoFactorInvalid` answer to a submitted code (Rocket.Chat mails one
+    /// with a check when it holds no code for the user, its code expired
+    /// more than five minutes ago, or the code took too many wrong answers),
+    /// or after `Account.resend_email_code` succeeded.
+    /// `false` for an e-mail code: no new mail was sent because the server
+    /// still holds an unexpired code from an earlier attempt; the code of
+    /// that earlier mail is the one to enter (or offer
+    /// `Account.resend_email_code`). Other refusals of a code (another
+    /// error, a `TwoFactorInvalid` that mailed nothing) leave it as it was.
+    pub code_sent: bool,
+    /// When an e-mailed code expires: a point in time, milliseconds since the
+    /// Unix epoch (unlike the relative `retry_in_ms` of `Connection`).
+    /// `None` when unknown, as after a resend or a refusal that mailed a new
+    /// code without its expiry. Updated when a `TwoFactorInvalid` answer
+    /// carries an expiry (not when a resend succeeded while that code was
+    /// checked: the expiry may then be the replaced code's).
+    pub expires_at_ms: Option<i64>,
+}
+
+/// How a two-factor code is obtained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TwoFactorMethod {
+    /// An authenticator app.
+    Totp,
+    Email,
+    /// The account password again (accounts without another method).
+    Password,
+}
+
+/// An unknown method is asked for as an authenticator code, as on the desktop.
+impl From<rocketchat::TwoFactorMethod> for TwoFactorMethod {
+    fn from(m: rocketchat::TwoFactorMethod) -> Self {
+        use rocketchat::TwoFactorMethod as M;
+        match m {
+            M::Email => Self::Email,
+            M::Password => Self::Password,
+            M::Totp | M::Unknown => Self::Totp,
+        }
+    }
+}
+
+/// An account a browser login returned with, waiting for the user's
+/// confirmation: the link may come from someone else. It lasts as long as
+/// its browser login (at most 15 minutes) and is answered once; while it
+/// waits, `LoginScreen.confirmation` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountConfirmation {
+    /// Pass it to `Account.confirm_account`.
+    pub id: u64,
+    pub server_id: String,
+    /// The account's user name, as the server reports it (single line).
+    pub username: Option<String>,
+    /// The account's display name (single line).
+    pub name: Option<String>,
+    /// Same-origin avatar URL; needs the account's credentials, which the
+    /// account does not have yet, so it may not load before the sign-in.
+    pub avatar_url: Option<String>,
+}
+
+/// How a browser login comes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BrowserCompletion {
+    /// Through a `rocketchat://` link passed to `Rustket.handle_url`.
+    DeepLink,
+    /// The facade polls the server (CAS): keep the browser open until the
+    /// notice `BrowserLoginEnded`, and pass any `rocketchat://` link on to
+    /// `Rustket.handle_url` all the same.
+    Polling,
+    /// Either (SAML): the facade polls, and a `rocketchat://` link passed to
+    /// `Rustket.handle_url` also finishes it. On Rocket.Chat 8.9.1 only the
+    /// link can, and the server's web page opens it (by script) only with
+    /// its setting `Accounts_OAuth_Use_Modern_Flow` on (see
+    /// `Account.begin_browser_login`). `LoginService.offer_browser_continue`
+    /// says beforehand when the server may not hand the login back: offer
+    /// "Continue from browser" while such a login is pending.
+    DeepLinkOrPolling,
+}
+
+/// What `Account.begin_browser_login` asks the host to open. Never log or
+/// print this record: `url` embeds a credential token, and the text forms
+/// the Kotlin and Swift bindings generate (`toString`, `description`)
+/// include it. Its Rust `Debug` leaves the URL out.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BrowserLoginRequest {
+    /// Open it in an authentication session (`ASWebAuthenticationSession`,
+    /// Auth Tab) or the browser. Do not log it.
+    pub url: String,
+    /// The scheme the login returns with: `rocketchat`. Pass the returning
+    /// URL to `Rustket.handle_url`.
+    pub callback_scheme: String,
+    pub completion: BrowserCompletion,
+}
+
+impl std::fmt::Debug for BrowserLoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserLoginRequest")
+            .field("callback_scheme", &self.callback_scheme)
+            .field("completion", &self.completion)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `Rustket.handle_url` did with a link.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkOutcome {
+    /// A browser login of `server_id` went on: signed in, or a two-factor
+    /// prompt.
+    Login {
+        server_id: String,
+        outcome: LoginOutcome,
+    },
+    /// Ask the user to confirm the account (`Account.confirm_account`).
+    ConfirmAccount { confirmation: AccountConfirmation },
+    /// The browser login of `server_id` was cancelled: a second account
+    /// link came for it.
+    LoginCancelled { server_id: String },
+    /// The browser login of `server_id` reported an error; it is still
+    /// pending. `reason` is untrusted text from the link (any web page can
+    /// send one): one line, without bidi controls, cut after 120 characters
+    /// (a cut one ends with `…`). Show it only quoted inside the app's own
+    /// message ("The sign-in page reported: “…”"), never as the app's words.
+    AuthError { server_id: String, reason: String },
+    /// Open a room of a configured server: by id, by path (such as
+    /// `channel/general` or `direct/bob`, maybe with `?msg=<id>`), or both.
+    /// Both are identifiers from the link, as it gave them (any length, any
+    /// characters): resolve them against the account's rooms and show the
+    /// room's own name, never the values themselves.
+    OpenRoom {
+        server_id: String,
+        rid: Option<String>,
+        path: Option<String>,
+    },
+    /// A server that is not configured: offer to add it (the address comes
+    /// from the link; probe it first).
+    OfferAddServer { url: String },
+    /// The link names configured server `server_id` under another scheme or
+    /// port (`url`): warn, never add it.
+    OtherOrigin { server_id: String, url: String },
+    /// A link this version cannot handle (an invite).
+    Unsupported,
+    /// Nothing to do: not a link, or a login link nothing waits for.
+    Ignored,
+}
+
+/// The state of one account, published whole on every change.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountSnapshot {
+    /// Grows with every snapshot of this account.
+    pub revision: u64,
+    pub server_id: String,
+    pub phase: AccountPhase,
+    pub connection: Connection,
+    pub sync: SyncStatus,
+    pub me: Option<Me>,
+    /// The login screen; set while the account is signed out, `Restoring`
+    /// or `WaitingForSecrets`, not when `Failed`. Look at `phase` first.
+    pub login: Option<LoginScreen>,
+}
+
+/// Where an account is in its life: signing in, signed in, failed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountPhase {
+    /// A saved account is reading its stored token to sign in again. Show a
+    /// progress screen rather than the login form (`login` is set but its
+    /// options are not loaded); it becomes `SignedIn`, `SignedOut` (no token
+    /// stored) or `WaitingForSecrets` by itself.
+    Restoring,
+    /// A token is stored but the secret store cannot be read yet (Android
+    /// keystore busy or locked, iOS before the first unlock). The account
+    /// reads the token again only when asked: call
+    /// `Rustket.secrets_status()` when the device is unlocked or the app
+    /// returns to the foreground, and offer a retry action (a busy keystore
+    /// raises no event) that calls `Account.reconnect()` or
+    /// `Rustket.secrets_status()`. Once the platform store is usable the
+    /// account reads the token and becomes `SignedIn`, or `SignedOut` when
+    /// no token is found. Signing in by hand also works:
+    /// `Account.reload_login_options()`, then `login_password`.
+    WaitingForSecrets,
+    /// The login screen; `reason` when the server ended the session.
+    SignedOut {
+        reason: Option<SignedOutReason>,
+    },
+    SignedIn,
+    /// Signed in while the app is in the background (`Rustket.suspend`):
+    /// the session is closed until `Rustket.resume`, which makes it
+    /// `SignedIn` again. Signing out works.
+    Suspended,
+    /// The account stopped after an internal error.
+    Failed {
+        error: ErrorInfo,
+    },
+}
+
+/// Why the server ended a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SignedOutReason {
+    /// The token expired or was revoked (a password change, a logout
+    /// elsewhere).
+    SessionExpired,
+    /// An administrator or another device ended every session.
+    ForceLogout,
+    /// The server rejected the stored token.
+    Rejected,
+}
+
+/// The live connection of a signed-in account (always `Offline` while
+/// signed out).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Connection {
+    Offline,
+    Connecting,
+    Online,
+    /// The connection was lost; attempt number `attempt` follows after
+    /// `retry_in_ms`, counted from when the snapshot was published.
+    Reconnecting {
+        attempt: u32,
+        retry_in_ms: Option<u64>,
+    },
+    /// The session could not start; `Account.reconnect` tries again.
+    Failed {
+        error: ErrorInfo,
+    },
+}
+
+/// Loading the rooms and settings of a signed-in account.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncStatus {
+    Idle,
+    /// The initial load or a catch-up after a reconnect.
+    Loading,
+    /// The last sync failed with `error`; attempt `attempt` follows after
+    /// `retry_in_ms`, counted from when the snapshot was published.
+    Retrying {
+        attempt: u32,
+        retry_in_ms: u64,
+        error: ErrorInfo,
+    },
+}
+
+/// The signed-in user.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Me {
+    pub user_id: String,
+    pub username: Option<String>,
+    pub name: Option<String>,
+    pub status: PresenceStatus,
+    /// The user's avatar: a same-origin URL that needs the account's
+    /// credentials, so load it with `Account.fetch_asset`.
+    pub avatar_url: Option<String>,
+}
+
+/// A user's presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PresenceStatus {
+    Online,
+    Away,
+    Busy,
+    Offline,
+}
+
+/// A status this version does not know is shown as offline.
+impl From<UserStatus> for PresenceStatus {
+    fn from(s: UserStatus) -> Self {
+        match s {
+            UserStatus::Online => Self::Online,
+            UserStatus::Away => Self::Away,
+            UserStatus::Busy => Self::Busy,
+            UserStatus::Offline | UserStatus::Unknown => Self::Offline,
+        }
+    }
+}
+
+/// What the login screen of a signed-out account shows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LoginScreen {
+    pub site_name: String,
+    /// `None` while the options are first loaded, or after that failed
+    /// (`options_error`). After a sign-out it can hold
+    /// the previous options while a new fetch runs, or next to
+    /// `options_error` after that fetch failed.
+    pub options: Option<LoginOptions>,
+    pub options_error: Option<ErrorInfo>,
+    /// A login request (a password or a two-factor code) is in flight.
+    pub busy: bool,
+    /// The two-factor round in progress: ask for a code and pass it to
+    /// `Account.submit_two_factor_code`.
+    pub two_factor: Option<TwoFactorPrompt>,
+    /// A browser login is pending (`Account.begin_browser_login`), until it
+    /// finishes, is cancelled or expires (15 minutes; a polled SAML or CAS
+    /// login ends after 5 minutes of polling).
+    pub browser: Option<BrowserCompletion>,
+    /// The confirmation the pending browser login waits for: the same
+    /// record (same `id`) as the `ConfirmAccount` answer or notice that
+    /// brought it, shown before that answer arrives. Show "sign in as …?"
+    /// from it and pass the answer to `Account.confirm_account`; it also
+    /// survives a lost answer or notice. It goes when it is answered,
+    /// replaced by a newer one, or its browser login ends (expiry, a second
+    /// link, `cancel_login`, a new browser login, a sign-in by another
+    /// path, the server's removal), or the account stops (after a panic no
+    /// login screen shows; when the `Rustket` is released the last state may
+    /// still show it, and `confirm_account` fails with `AccountStopped`).
+    pub confirmation: Option<AccountConfirmation>,
+}
+
+/// One-off events of an account, delivered in order and never coalesced.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountNotice {
+    SignedOut {
+        reason: SignedOutReason,
+    },
+    /// A login with no waiting call moved on: a browser login, a poll, or a
+    /// `login_password` or `submit_two_factor_code` whose caller stopped
+    /// waiting.
+    LoginProgress {
+        outcome: LoginOutcome,
+    },
+    /// Like `LoginProgress`, for a login that failed.
+    LoginFailed {
+        error: ErrorInfo,
+    },
+    /// The browser login ended (finished, failed, cancelled, expired or
+    /// replaced by a sign-in): close the authentication sheet. Not raised
+    /// when a new `begin_browser_login` replaces it.
+    BrowserLoginEnded,
+    /// Reload avatars of this user or room.
+    AvatarChanged {
+        username: Option<String>,
+        user_id: Option<String>,
+        rid: Option<String>,
+    },
+    /// Signed in, but the token could not be stored: the next start asks to
+    /// sign in again.
+    TokenNotSaved {
+        error: ErrorInfo,
+    },
+    /// Signed out, but the stored token could not be deleted yet; it is
+    /// retried later.
+    SecretsNotDeleted {
+        error: ErrorInfo,
+    },
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn service(json: serde_json::Value) -> LoginServiceConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn services_map_kind_label_and_colors() {
+        let saml = LoginService::new(
+            &service(serde_json::json!({
+                "service": "saml", "buttonLabelText": "\u{202E}SSO", "buttonColor": " #13679A ",
+                "buttonLabelColor": ""
+            })),
+            true,
+        );
+        assert_eq!(
+            saml,
+            LoginService {
+                name: "saml".into(),
+                label: "SSO".into(),
+                kind: LoginServiceKind::Saml,
+                button_color: Some("#13679A".into()),
+                text_color: None,
+                offer_browser_continue: false,
+            }
+        );
+        let custom = LoginService::new(
+            &service(serde_json::json!({
+                "service": "keycloak", "custom": true
+            })),
+            true,
+        );
+        assert_eq!(custom.kind, LoginServiceKind::OAuth);
+        assert_eq!(custom.label, "Keycloak");
+        let cas = LoginService::new(&service(serde_json::json!({"service": "cas"})), true);
+        assert_eq!(cas.kind, LoginServiceKind::Cas);
+    }
+
+    /// Only a SAML service on a server without the modern flow gets the offer.
+    #[test]
+    fn offer_browser_continue_only_for_saml_without_the_modern_flow() {
+        let services = vec![
+            service(serde_json::json!({"service": "saml"})),
+            service(serde_json::json!({"service": "cas"})),
+            service(serde_json::json!({"service": "keycloak", "custom": true})),
+            service(serde_json::json!({"name": "google", "clientId": "g"})),
+        ];
+        let flags = |modern_oauth: bool| {
+            LoginOptions::from(&LoginMeta {
+                modern_oauth,
+                services: services.clone(),
+                ..Default::default()
+            })
+            .services
+            .into_iter()
+            .map(|s| (s.name, s.offer_browser_continue))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flags(false),
+            [
+                ("saml".to_owned(), true),
+                ("cas".to_owned(), false),
+                ("keycloak".to_owned(), false),
+                ("google".to_owned(), false),
+            ]
+        );
+        assert!(flags(true).iter().all(|(_, flag)| !flag));
+    }
+
+    #[test]
+    fn method_and_status_fallbacks() {
+        assert_eq!(
+            TwoFactorMethod::from(rocketchat::TwoFactorMethod::Unknown),
+            TwoFactorMethod::Totp
+        );
+        assert_eq!(
+            TwoFactorMethod::from(rocketchat::TwoFactorMethod::Email),
+            TwoFactorMethod::Email
+        );
+        assert_eq!(
+            PresenceStatus::from(UserStatus::Unknown),
+            PresenceStatus::Offline
+        );
+        assert_eq!(PresenceStatus::from(UserStatus::Busy), PresenceStatus::Busy);
+    }
+
+    #[test]
+    fn account_info_from_entry() {
+        let mut entry = ServerEntry::new("https://chat.example.com", "\u{2066}Chat");
+        entry.username = Some("ann".into());
+        let info = AccountInfo::from_entry(&entry, false);
+        assert_eq!(info.name, "Chat");
+        assert_eq!(info.url, "https://chat.example.com");
+        assert_eq!(info.server_id, entry.id.as_str());
+        assert_eq!(info.username.as_deref(), Some("ann"));
+        assert!(!info.signed_in);
+    }
+}

@@ -1,12 +1,13 @@
 //! Server events and the initial load / resync of a server.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::Task;
-use rocketchat::RcDate;
 use rocketchat::session::{ChangeKind, SessionEvent};
+use rocketchat::{RcDate, RestClient};
 use rust_i18n::t;
 use rustket_core::notify::large_room;
+use rustket_core::sync::{After, Fetch, driver};
 use rustket_core::workspace::ConnectionState;
 use rustket_core::{ServerId, sync};
 use rustket_ui::widget::BannerKind;
@@ -16,6 +17,7 @@ use crate::error::Failure;
 use crate::message::Message;
 use crate::room;
 use crate::session::{self, Followup, ServerEvent};
+use crate::workspace::ServerState;
 
 impl App {
     pub(super) fn on_server_event(&mut self, sid: ServerId, ev: ServerEvent) -> Task<Message> {
@@ -167,6 +169,10 @@ impl App {
             ServerEvent::Ready(handle) => {
                 s.session = Some(handle);
                 s.start_error = None;
+                // A sync still running belongs to an older session (a sync
+                // needs a session, and a session is ready once): its result
+                // is dropped as stale and never finishes the driver.
+                s.drive_sync(driver::SyncDriver::restart);
                 // Room views opened before the session existed: watch + history.
                 self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx))
             }
@@ -255,26 +261,9 @@ impl App {
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
-        if s.syncing {
-            s.resync_pending = true;
-            return Task::none();
-        }
-        let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
-            return Task::none();
-        };
-        s.syncing = true;
-        s.threads.sync_started(&s.workspace);
-        let sid = sid.clone();
-        let epoch = s.generation;
-        Task::perform(
-            async move {
-                sync::initial_load(&rest)
-                    .await
-                    .map(Box::new)
-                    .map_err(Failure::from)
-            },
-            move |r| Message::InitialLoaded(sid.clone(), epoch, r),
-        )
+        let rest = s.session.as_ref().map(|h| h.rest().clone());
+        let fetch = s.drive_sync(|d| d.load(rest.is_some()));
+        start_sync(sid, s, fetch, rest)
     }
 
     /// Delta sync (initial load when nothing was loaded yet); coalesced while
@@ -283,44 +272,10 @@ impl App {
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
-        if s.syncing {
-            s.resync_pending = true;
-            return Task::none();
-        }
-        let Some(since) = s.workspace.last_sync() else {
-            return self.initial_load(sid);
-        };
-        let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
-            return Task::none();
-        };
-        s.syncing = true;
-        s.threads.sync_started(&s.workspace);
-        let rooms: Vec<(String, rocketchat::RcDate)> = s
-            .rooms
-            .keys()
-            .filter_map(|rid| Some((rid.clone(), s.workspace.timeline(rid)?.last_updated_at()?)))
-            .collect();
-        let sid = sid.clone();
-        let epoch = s.generation;
-        Task::perform(
-            async move {
-                let delta = sync::delta_sync(&rest, since)
-                    .await
-                    .map(Box::new)
-                    .map_err(Failure::from);
-                let rooms = iced::futures::future::join_all(rooms.into_iter().map(|(rid, ts)| {
-                    let rest = rest.clone();
-                    async move {
-                        sync::sync_room(&rest, &rid, ts)
-                            .await
-                            .map_err(Failure::from)
-                    }
-                }))
-                .await;
-                (delta, rooms)
-            },
-            move |(d, r)| Message::Resynced(sid.clone(), epoch, d, r),
-        )
+        let rest = s.session.as_ref().map(|h| h.rest().clone());
+        let last_sync = s.workspace.last_sync();
+        let fetch = s.drive_sync(|d| d.resync(last_sync, rest.is_some()));
+        start_sync(sid, s, fetch, rest)
     }
 
     /// Common tail of a finished sync: retry on failure, run a pending resync.
@@ -328,25 +283,21 @@ impl App {
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
-        s.syncing = false;
-        match error {
-            None => {
-                s.sync_attempt = 0;
+        match s.drive_sync(|d| d.finished(error.as_ref().map(Failure::error))) {
+            After::Idle => {
                 s.sync_error = None;
-                if std::mem::take(&mut s.resync_pending) {
-                    return self.resync(sid);
-                }
                 Task::none()
             }
-            Some(e) if e.error().is_unauthorized() => {
-                self.logged_out(sid, Some(String::from("rejected")))
+            After::Resync => {
+                s.sync_error = None;
+                self.resync(sid)
             }
-            Some(e) => {
-                s.resync_pending = false;
-                s.sync_attempt += 1;
-                s.sync_error = Some(e.user_text());
-                let delay = sync_backoff(s.sync_attempt);
-                tracing::warn!(server = %sid, attempt = s.sync_attempt, error = %e, "sync failed; retrying");
+            After::SignOut => self.logged_out(sid, Some(String::from("rejected"))),
+            After::Retry { attempt, delay } => {
+                if let Some(e) = &error {
+                    s.sync_error = Some(e.user_text());
+                    tracing::warn!(server = %sid, attempt, error = %e, "sync failed; retrying");
+                }
                 let (sid, epoch) = (sid.clone(), s.generation);
                 Task::perform(tokio::time::sleep(delay), move |_| {
                     Message::RetrySync(sid.clone(), epoch)
@@ -373,12 +324,7 @@ impl App {
             Ok(d) => d,
             Err(e) => return self.sync_done(&sid, Some(e)),
         };
-        for w in &data.warnings {
-            tracing::warn!(what = w.what, error = %w.error, "initial load warning");
-        }
-        // Realtime events received while the snapshot loaded are kept: the
-        // workspace merges by `_updatedAt` and drops only older entries.
-        s.workspace.apply_initial(*data);
+        driver::apply_initial_load(&mut s.workspace, *data);
         if let Some(username) = s.workspace.username().map(str::to_owned)
             && let Some(entry) = self.config.server_mut(&sid)
             && entry.username.as_deref() != Some(&username)
@@ -446,19 +392,7 @@ impl App {
         if !s.is_current(epoch) {
             return Task::none();
         }
-        let error = match delta {
-            Ok(d) => {
-                s.workspace.apply_delta(*d);
-                None
-            }
-            Err(e) => Some(e),
-        };
-        for r in rooms {
-            match r {
-                Ok(rs) => s.workspace.apply_room_sync(rs),
-                Err(e) => tracing::warn!(error = %e, "room sync failed"),
-            }
-        }
+        let error = driver::apply_resync(&mut s.workspace, delta.map(|d| *d), rooms);
         let done = self.sync_done(&sid, error);
         // Timelines whose first page never arrived are reloaded.
         let rooms = self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx));
@@ -466,19 +400,48 @@ impl App {
     }
 }
 
-fn sync_backoff(attempt: u32) -> Duration {
-    Duration::from_secs(2u64.saturating_pow(attempt.clamp(1, 6)).min(60))
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sync_backoff_grows_and_caps() {
-        assert_eq!(sync_backoff(1), Duration::from_secs(2));
-        assert_eq!(sync_backoff(2), Duration::from_secs(4));
-        assert_eq!(sync_backoff(30), Duration::from_secs(60));
+/// Starts what `fetch` asks for on `s`; its result comes back as
+/// `InitialLoaded` / `Resynced` tagged with the session generation.
+fn start_sync(
+    sid: &ServerId,
+    s: &mut ServerState,
+    fetch: Fetch,
+    rest: Option<RestClient>,
+) -> Task<Message> {
+    let Some(rest) = rest else {
+        return Task::none();
+    };
+    let sid = sid.clone();
+    let epoch = s.generation;
+    match fetch {
+        Fetch::Nothing => Task::none(),
+        Fetch::Initial => {
+            s.threads.sync_started(&s.workspace);
+            Task::perform(
+                async move {
+                    sync::initial_load(&rest)
+                        .await
+                        .map(Box::new)
+                        .map_err(Failure::from)
+                },
+                move |r| Message::InitialLoaded(sid.clone(), epoch, r),
+            )
+        }
+        Fetch::Delta(since) => {
+            s.threads.sync_started(&s.workspace);
+            let rooms = driver::room_marks(&s.workspace, s.rooms.keys().map(String::as_str));
+            Task::perform(
+                async move {
+                    let (delta, rooms) = driver::fetch_resync(&rest, since, rooms).await;
+                    let delta = delta.map(Box::new).map_err(Failure::from);
+                    let rooms = rooms
+                        .into_iter()
+                        .map(|r| r.map_err(Failure::from))
+                        .collect::<Vec<_>>();
+                    (delta, rooms)
+                },
+                move |(d, r)| Message::Resynced(sid.clone(), epoch, d, r),
+            )
+        }
     }
 }

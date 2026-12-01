@@ -1,0 +1,7 @@
+# Written by build-rust.sh: static libraries, XCFramework, Swift bindings.
+build/
+# Written by xcodegen generate.
+*.xcodeproj
+Rustket/Info.plist
+xcuserdata/
+DerivedData/

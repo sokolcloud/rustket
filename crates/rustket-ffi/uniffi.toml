@@ -1,0 +1,18 @@
+# Read by crates/rustket-uniffi-bindgen (uniffi_bindgen 0.33.0). Unknown keys are
+# ignored silently, so check new ones against the bindgen's Config structs.
+
+[bindings.kotlin]
+package_name = "io.github.sokolcloud.rustket.ffi"
+generate_immutable_records = true
+# Otherwise taken from the file name of the library the bindings are generated from.
+cdylib_name = "rustket_ffi"
+# With java_8_compatible the Android cleaner selection below never applies: the
+# JNA cleaner is used on every API level.
+android = true
+# minSdk 26: the default output calls java.lang.ref.Reference.reachabilityFence
+# (API 28); this replaces it with a volatile write.
+java_8_compatible = true
+
+[bindings.swift]
+module_name = "RustketCore"
+generate_immutable_records = true

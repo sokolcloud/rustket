@@ -1,0 +1,948 @@
+//! A Rocket.Chat on 127.0.0.1 for the facade tests: REST and DDP on one port,
+//! served by a thread of its own (the tests need no tokio runtime).
+//!
+//! ```ignore
+//! let mock = MockRc::start();                       // default routes from fixtures
+//! mock.push_login(Reply::fixture(401, "login_unauthorized.json"));
+//! let url = mock.url();                             // "http://127.0.0.1:<port>"
+//! // ... drive the facade ...
+//! mock.wait_request(|r| r.is("POST", "/api/v1/login"));
+//! mock.stream("stream-notify-user", "<uid>/subscriptions-changed", json!(["updated", sub]));
+//! mock.kill();                                      // drop the live DDP sockets
+//! ```
+//!
+//! - **Routes**: `(method, path)` without the query → a [`Reply`]. The
+//!   defaults answer what a session start and an initial load ask for, from
+//!   `crates/rocketchat/tests/fixtures/`; [`MockRc::route`] and
+//!   [`MockRc::route_fn`] replace or add one. Any other path is a plain-text
+//!   404, like a server without that route.
+//! - **Login**: `POST /api/v1/login` takes the next scripted reply
+//!   ([`MockRc::push_login`]), then `login_success.json` (user [`UID`]).
+//! - **Credentials**: every `/api/v1/` route but login and the public
+//!   settings needs `x-user-id` [`UID`] and `x-auth-token` [`TOKEN`], and the
+//!   DDP resume `login` needs [`TOKEN`]; otherwise REST answers 401
+//!   (`error_not_logged_in.json`) and DDP a 403, as Rocket.Chat 8.9 does.
+//!   [`MockRc::accept_token`] revokes the token (the server logged it out).
+//! - **Held replies**: [`Reply::held`] keeps a reply back until its [`Gate`]
+//!   opens (the request is logged at once).
+//! - **Public settings** come from a map ([`MockRc::set_setting`]), filtered by
+//!   the `_id` query like the server does.
+//! - **DDP**: `connect` → `connected`; the resume `login` → user [`UID`] (see
+//!   Credentials);
+//!   `sub` → `ready`; `ping` → `pong`; other methods → [`MockRc::method_result`]
+//!   or `null`. [`MockRc::push`] and [`MockRc::stream`] send frames to every
+//!   live DDP socket.
+//! - **Faults**: [`MockRc::kill`] drops the live DDP sockets;
+//!   [`MockRc::refuse`] drops every new connection (REST and DDP: the server is
+//!   unreachable); [`MockRc::stall`] accepts new DDP sockets and never reads
+//!   from them; [`MockRc::freeze`] stops reading the live ones;
+//!   [`MockRc::mute`] makes the live ones read and drop every frame, answer
+//!   nothing and notice only their end.
+//! - **Sockets over time**: when each DDP socket was accepted and when the
+//!   mock saw it end ([`MockRc::ddp_spans`], [`MockRc::ddp_overlap`]).
+//! - **Log**: every REST request ([`MockRc::requests`]) and every client DDP
+//!   frame ([`MockRc::ddp_frames`]), with bounded waits that fail the test
+//!   instead of hanging.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use futures::{SinkExt as _, StreamExt as _};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+/// The user of `login_success.json` and `me.json`.
+pub const UID: &str = "Er3h8XYKahaopbSA7";
+/// The token of `login_success.json`.
+pub const TOKEN: &str = "C5uOer_1-xJf6DBAgdPSOWfFWJPFL76k7wC_qx64k42";
+/// How long the `wait_*` helpers wait before failing the test.
+pub const WAIT: Duration = Duration::from_secs(10);
+
+/// A fixture of `crates/rocketchat/tests/fixtures/`.
+pub fn fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("rocketchat")
+        .join("tests")
+        .join("fixtures")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("fixture {}: {e}", path.display()))
+}
+
+/// Holds back the replies it was given to ([`Reply::held`]) until opened.
+#[derive(Clone, Debug)]
+pub struct Gate(Arc<watch::Sender<bool>>);
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gate {
+    pub fn new() -> Self {
+        Self(Arc::new(watch::Sender::new(false)))
+    }
+
+    /// Lets every held reply go, now and later.
+    pub fn open(&self) {
+        self.0.send_replace(true);
+    }
+
+    async fn wait(&self) {
+        let mut rx = self.0.subscribe();
+        let _ = rx.wait_for(|open| *open).await;
+    }
+}
+
+/// An HTTP answer.
+#[derive(Clone, Debug)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// Keep the connection open and never answer.
+    pub hang: bool,
+    /// Answer only once this gate opens.
+    pub gate: Option<Gate>,
+    /// Send no `content-length`: the body ends when the connection closes.
+    pub unsized_body: bool,
+}
+
+impl Reply {
+    pub fn json(status: u16, body: Value) -> Self {
+        Self::raw(status, "application/json", body.to_string())
+    }
+
+    pub fn fixture(status: u16, name: &str) -> Self {
+        Self::raw(status, "application/json", fixture(name))
+    }
+
+    pub fn raw(status: u16, content_type: &str, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), content_type.into())],
+            body: body.into(),
+            hang: false,
+            gate: None,
+            unsized_body: false,
+        }
+    }
+
+    /// The same reply without `content-length`, delimited by closing the
+    /// connection.
+    pub fn without_length(mut self) -> Self {
+        self.unsized_body = true;
+        self
+    }
+
+    /// The same reply, sent once `gate` opens.
+    pub fn held(mut self, gate: &Gate) -> Self {
+        self.gate = Some(gate.clone());
+        self
+    }
+
+    pub fn hang() -> Self {
+        Self {
+            hang: true,
+            ..Self::raw(200, "text/plain", "")
+        }
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// `429` with `x-ratelimit-reset` `retry_after_ms` from now.
+    pub fn rate_limited(retry_after_ms: i64) -> Self {
+        let reset = chrono_now_ms() + retry_after_ms;
+        Self::json(
+            429,
+            json!({"success": false, "error": "error-too-many-requests"}),
+        )
+        .header("x-ratelimit-reset", &reset.to_string())
+    }
+
+    fn not_found() -> Self {
+        Self::raw(404, "text/plain", "Not Found")
+    }
+}
+
+fn chrono_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A REST request as the mock received it.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    /// Without the query.
+    pub path: String,
+    /// The raw query, without `?`.
+    pub query: String,
+    /// Lowercased names.
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+    /// When the mock had read it.
+    pub at: Instant,
+}
+
+impl Request {
+    pub fn is(&self, method: &str, path: &str) -> bool {
+        self.method == method && self.path == path
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// A query parameter, percent-decoded.
+    pub fn query_param(&self, name: &str) -> Option<String> {
+        url::form_urlencoded::parse(self.query.as_bytes())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    }
+
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_default()
+    }
+}
+
+type Handler = Arc<dyn Fn(&Request) -> Reply + Send + Sync>;
+type MethodHandler = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+
+struct State {
+    routes: HashMap<(String, String), Handler>,
+    logins: VecDeque<Reply>,
+    settings: BTreeMap<String, Value>,
+    methods: HashMap<String, MethodHandler>,
+    refuse: bool,
+    stall: bool,
+    /// [`TOKEN`] is accepted (REST and the DDP resume).
+    token_ok: bool,
+    requests: Vec<Request>,
+    /// `(connection index, client frame)`; a `{"msg": "closed"}` entry when a
+    /// socket ended.
+    frames: Vec<(usize, Value)>,
+    /// Senders to the live DDP sockets.
+    conns: Vec<mpsc::UnboundedSender<Ctl>>,
+    /// The next client frame matching it freezes its socket (once).
+    freeze_after: Option<FramePred>,
+    ddp_connections: usize,
+    /// When each DDP socket was accepted and when it ended, by index.
+    spans: Vec<(Instant, Option<Instant>)>,
+}
+
+type FramePred = Box<dyn Fn(&Value) -> bool + Send>;
+
+/// What the test tells a live DDP socket.
+enum Ctl {
+    Frame(Value),
+    Kill,
+    Freeze,
+    Mute,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The mock server. Lives until the test process ends.
+#[derive(Clone)]
+pub struct MockRc {
+    port: u16,
+    tls: bool,
+    shared: Arc<Shared>,
+}
+
+impl MockRc {
+    /// Plain HTTP and WebSocket on a free port of 127.0.0.1.
+    pub fn start() -> Self {
+        Self::spawn(None)
+    }
+
+    /// HTTPS (REST only, no DDP) with a self-signed certificate for
+    /// `localhost`: every client that checks certificates rejects it. Use
+    /// [`Self::url_localhost`].
+    pub fn start_tls() -> Self {
+        Self::spawn(Some(self_signed(&["localhost"])))
+    }
+
+    fn spawn(cert: Option<(Vec<u8>, Vec<u8>)>) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                routes: HashMap::new(),
+                logins: VecDeque::new(),
+                settings: default_settings(),
+                methods: HashMap::new(),
+                refuse: false,
+                stall: false,
+                token_ok: true,
+                requests: Vec::new(),
+                frames: Vec::new(),
+                conns: Vec::new(),
+                freeze_after: None,
+                ddp_connections: 0,
+                spans: Vec::new(),
+            }),
+            changed: Condvar::new(),
+        });
+        let tls = cert.is_some();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        let server = shared.clone();
+        std::thread::Builder::new()
+            .name("mock-rc".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                    let acceptor = cert.map(|(c, k)| tls_acceptor(c, k));
+                    while let Ok((stream, _)) = listener.accept().await {
+                        let server = server.clone();
+                        let acceptor = acceptor.clone();
+                        tokio::spawn(async move {
+                            if server.lock().refuse {
+                                return;
+                            }
+                            match acceptor {
+                                Some(a) => {
+                                    if let Ok(s) = a.accept(stream).await {
+                                        serve_http(&server, s).await;
+                                    }
+                                }
+                                None => serve_plain(server, stream).await,
+                            }
+                        });
+                    }
+                });
+            })
+            .unwrap();
+        let mock = Self {
+            port: port_rx.recv().unwrap(),
+            tls,
+            shared,
+        };
+        mock.install_default_routes();
+        mock
+    }
+
+    fn install_default_routes(&self) {
+        for (method, path, fixture_name) in [
+            ("GET", "/api/info", "info.json"),
+            ("GET", "/api/v1/settings.oauth", "settings_oauth.json"),
+            ("GET", "/api/v1/me", "me.json"),
+            ("GET", "/api/v1/subscriptions.get", "subscriptions_get.json"),
+            ("GET", "/api/v1/rooms.get", "rooms_get.json"),
+            (
+                "GET",
+                "/api/v1/permissions.listAll",
+                "permissions_list_all.json",
+            ),
+            ("GET", "/api/v1/roles.list", "roles_list.json"),
+            ("GET", "/api/v1/rooms.history", "rooms_history_unread.json"),
+            (
+                "GET",
+                "/api/v1/chat.syncMessages",
+                "chat_sync_messages.json",
+            ),
+            ("POST", "/api/v1/chat.sendMessage", "chat_send_message.json"),
+        ] {
+            self.route(method, path, Reply::fixture(200, fixture_name));
+        }
+        self.route(
+            "POST",
+            "/api/v1/logout",
+            Reply::json(
+                200,
+                json!({"status": "success", "data": {"message": "You've been logged out!"}}),
+            ),
+        );
+        self.route(
+            "POST",
+            "/api/v1/users.setPreferences",
+            Reply::json(200, json!({"success": true})),
+        );
+        let shared = self.shared.clone();
+        self.route_fn("POST", "/api/v1/login", move |_| {
+            shared
+                .lock()
+                .logins
+                .pop_front()
+                .unwrap_or_else(|| Reply::fixture(200, "login_success.json"))
+        });
+        let shared = self.shared.clone();
+        self.route_fn("GET", "/api/v1/settings.public", move |r| {
+            let wanted: Vec<String> = r
+                .query_param("_id")
+                .map(|ids| ids.split(',').map(str::to_owned).collect())
+                .unwrap_or_default();
+            let st = shared.lock();
+            let settings: Vec<Value> = st
+                .settings
+                .iter()
+                .filter(|(id, _)| wanted.is_empty() || wanted.contains(id))
+                .map(|(id, v)| json!({"_id": id, "value": v}))
+                .collect();
+            let n = settings.len();
+            Reply::json(
+                200,
+                json!({"settings": settings, "count": n, "offset": 0, "total": n, "success": true}),
+            )
+        });
+    }
+
+    /// `http://127.0.0.1:<port>` (`https://` for [`Self::start_tls`]).
+    pub fn url(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://127.0.0.1:{}", self.port)
+    }
+
+    /// The same server under the name `localhost` (the TLS certificate's name).
+    pub fn url_localhost(&self) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        format!("{scheme}://localhost:{}", self.port)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Answers `method path` with `reply`.
+    pub fn route(&self, method: &str, path: &str, reply: Reply) {
+        self.route_fn(method, path, move |_| reply.clone());
+    }
+
+    /// Answers `method path` with what `f` returns for the request.
+    pub fn route_fn(
+        &self,
+        method: &str,
+        path: &str,
+        f: impl Fn(&Request) -> Reply + Send + Sync + 'static,
+    ) {
+        self.shared
+            .lock()
+            .routes
+            .insert((method.to_owned(), path.to_owned()), Arc::new(f));
+    }
+
+    /// Queues the answer to the next `POST /api/v1/login` (2FA, a wrong code,
+    /// rate limiting); after the queue, logins succeed.
+    pub fn push_login(&self, reply: Reply) {
+        self.shared.lock().logins.push_back(reply);
+    }
+
+    /// Sets a public setting (defaults: `Site_Name` "Mock Chat",
+    /// `Accounts_ShowFormLogin` true, `LDAP_Enable` false,
+    /// `UI_Use_Real_Name` false).
+    pub fn set_setting(&self, id: &str, value: Value) {
+        self.shared.lock().settings.insert(id.to_owned(), value);
+    }
+
+    /// The `result` of the DDP method `name` (`f` gets the method frame).
+    pub fn method_result(&self, name: &str, f: impl Fn(&Value) -> Value + Send + Sync + 'static) {
+        self.shared
+            .lock()
+            .methods
+            .insert(name.to_owned(), Arc::new(f));
+    }
+
+    /// Sends `frame` on every live DDP socket.
+    pub fn push(&self, frame: Value) {
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::Frame(frame.clone()));
+        }
+    }
+
+    /// A stream event (`changed` on `collection` with `eventName` and `args`),
+    /// e.g. `("stream-room-messages", "__my_messages__", json!([msg]))` or
+    /// `("stream-notify-user", "<uid>/subscriptions-changed", json!(["updated", sub]))`.
+    pub fn stream(&self, collection: &str, event: &str, args: Value) {
+        self.push(
+            json!({"msg": "changed", "collection": collection, "id": "id",
+                         "fields": {"eventName": event, "args": args}}),
+        );
+    }
+
+    /// Drops every live DDP socket (the client sees a network failure).
+    pub fn kill(&self) {
+        for c in self.shared.lock().conns.drain(..) {
+            let _ = c.send(Ctl::Kill);
+        }
+    }
+
+    /// The live DDP sockets stop reading; they stay open until
+    /// [`Self::kill`]. What the client writes then waits in the socket
+    /// buffers, so its close still finishes at once unless they are full
+    /// (see [`Self::freeze_after`]).
+    pub fn freeze(&self) {
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::Freeze);
+        }
+    }
+
+    /// The DDP socket that sends the next client frame matching `pred`
+    /// answers it, then stops reading (as [`Self::freeze`]); once. With
+    /// enough data still to write behind that frame, the client's writer
+    /// blocks on the full socket and its close waits behind it.
+    pub fn freeze_after(&self, pred: impl Fn(&Value) -> bool + Send + 'static) {
+        self.shared.lock().freeze_after = Some(Box::new(pred));
+    }
+
+    /// The live DDP sockets go on reading but drop every frame and answer
+    /// nothing (not even a close); each ends when the client drops it.
+    pub fn mute(&self) {
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::Mute);
+        }
+    }
+
+    /// While on, every new connection is dropped at once.
+    pub fn refuse(&self, on: bool) {
+        self.shared.lock().refuse = on;
+    }
+
+    /// While off, [`TOKEN`] is refused like a revoked token: REST answers 401
+    /// and the DDP resume login a 403 (live sockets stay; [`Self::kill`]
+    /// makes them resume).
+    pub fn accept_token(&self, on: bool) {
+        self.shared.lock().token_ok = on;
+    }
+
+    /// While on, new DDP sockets are accepted and then never read (a peer
+    /// whose window is full: closing them hangs).
+    pub fn stall(&self, on: bool) {
+        self.shared.lock().stall = on;
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.shared.lock().requests.clone()
+    }
+
+    pub fn requests_to(&self, method: &str, path: &str) -> Vec<Request> {
+        self.requests()
+            .into_iter()
+            .filter(|r| r.is(method, path))
+            .collect()
+    }
+
+    /// `(connection index, frame)` of every client DDP frame so far.
+    pub fn ddp_frames(&self) -> Vec<(usize, Value)> {
+        self.shared.lock().frames.clone()
+    }
+
+    /// DDP connections accepted so far.
+    pub fn ddp_connections(&self) -> usize {
+        self.shared.lock().ddp_connections
+    }
+
+    /// When each DDP socket was accepted and when the mock saw it end
+    /// (`None`: still open, or frozen), by connection index.
+    pub fn ddp_spans(&self) -> Vec<(Instant, Option<Instant>)> {
+        self.shared.lock().spans.clone()
+    }
+
+    /// Two DDP sockets were open at once: one was accepted before an
+    /// earlier one ended.
+    pub fn ddp_overlap(&self) -> bool {
+        let spans = self.ddp_spans();
+        spans.iter().enumerate().any(|(i, (opened, _))| {
+            spans[..i]
+                .iter()
+                .any(|(_, ended)| ended.is_none_or(|e| e > *opened))
+        })
+    }
+
+    /// Waits (at most [`WAIT`]) until the DDP socket `idx` has ended.
+    pub fn wait_ddp_end(&self, idx: usize) -> Instant {
+        self.wait(|st| st.spans.get(idx).and_then(|(_, end)| *end))
+            .expect("timed out waiting for a DDP socket to end")
+    }
+
+    /// Waits (at most [`WAIT`]) for a REST request matching `pred`.
+    pub fn wait_request(&self, pred: impl Fn(&Request) -> bool) -> Request {
+        self.wait(|st| st.requests.iter().find(|r| pred(r)).cloned())
+            .expect("timed out waiting for a request")
+    }
+
+    /// Waits (at most [`WAIT`]) for a client DDP frame matching `pred`.
+    pub fn wait_ddp(&self, pred: impl Fn(usize, &Value) -> bool) -> (usize, Value) {
+        self.wait(|st| st.frames.iter().find(|(i, v)| pred(*i, v)).cloned())
+            .expect("timed out waiting for a DDP frame")
+    }
+
+    fn wait<R>(&self, f: impl Fn(&State) -> Option<R>) -> Option<R> {
+        let deadline = Instant::now() + WAIT;
+        let mut st = self.shared.lock();
+        loop {
+            if let Some(r) = f(&st) {
+                return Some(r);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            st = self
+                .shared
+                .changed
+                .wait_timeout(st, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+fn default_settings() -> BTreeMap<String, Value> {
+    [
+        ("Site_Name", json!("Mock Chat")),
+        ("Accounts_ShowFormLogin", json!(true)),
+        ("LDAP_Enable", json!(false)),
+        ("UI_Use_Real_Name", json!(false)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
+/// A self-signed certificate for `names`: `(cert DER, PKCS#8 key DER)`.
+pub fn self_signed(names: &[&str]) -> (Vec<u8>, Vec<u8>) {
+    let ck = rcgen::generate_simple_self_signed(
+        names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    (ck.cert.der().to_vec(), ck.signing_key.serialize_der())
+}
+
+fn tls_acceptor(cert: Vec<u8>, key: Vec<u8>) -> tokio_rustls::TlsAcceptor {
+    use tokio_rustls::rustls::{self, pki_types};
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![pki_types::CertificateDer::from(cert)],
+            pki_types::PrivateKeyDer::Pkcs8(pki_types::PrivatePkcs8KeyDer::from(key)),
+        )
+        .unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
+/// A plain connection: a WebSocket upgrade becomes DDP, anything else REST.
+async fn serve_plain(server: Arc<Shared>, stream: TcpStream) {
+    let mut head = [0u8; 2048];
+    let n = stream.peek(&mut head).await.unwrap_or(0);
+    let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
+    if head.starts_with("get /websocket") || head.contains("upgrade: websocket") {
+        serve_ddp(server, stream).await;
+    } else {
+        serve_http(&server, stream).await;
+    }
+}
+
+/// One REST request (the answer closes the connection).
+async fn serve_http<S: AsyncRead + AsyncWrite + Unpin>(server: &Arc<Shared>, mut s: S) {
+    let Some(req) = read_request(&mut s).await else {
+        return;
+    };
+    let (handler, token_ok) = {
+        let st = server.lock();
+        let handler = st
+            .routes
+            .get(&(req.method.clone(), req.path.clone()))
+            .cloned();
+        (handler, st.token_ok)
+    };
+    let reply = match handler {
+        None => Reply::not_found(),
+        Some(_) if needs_credentials(&req.path) && !has_credentials(&req, token_ok) => {
+            Reply::fixture(401, "error_not_logged_in.json")
+        }
+        Some(h) => h(&req),
+    };
+    {
+        let mut st = server.lock();
+        st.requests.push(req);
+    }
+    server.changed.notify_all();
+    if let Some(gate) = &reply.gate {
+        gate.wait().await;
+    }
+    if reply.hang {
+        // Held until the client gives up.
+        let mut buf = [0u8; 64];
+        while matches!(s.read(&mut buf).await, Ok(n) if n > 0) {}
+        return;
+    }
+    let mut out = format!(
+        "HTTP/1.1 {} {}\r\nconnection: close\r\n",
+        reply.status,
+        reason_phrase(reply.status),
+    );
+    if !reply.unsized_body {
+        out.push_str(&format!("content-length: {}\r\n", reply.body.len()));
+    }
+    for (k, v) in &reply.headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str("\r\n");
+    out.push_str(&reply.body);
+    let _ = s.write_all(out.as_bytes()).await;
+    let _ = s.shutdown().await;
+}
+
+/// Routes a signed-out client may call, as on the server.
+fn needs_credentials(path: &str) -> bool {
+    path.starts_with("/api/v1/")
+        && !matches!(
+            path,
+            "/api/v1/login"
+                | "/api/v1/settings.public"
+                | "/api/v1/settings.oauth"
+                | "/api/v1/users.2fa.sendEmailCode"
+        )
+}
+
+fn has_credentials(req: &Request, token_ok: bool) -> bool {
+    token_ok && req.header("x-user-id") == Some(UID) && req.header("x-auth-token") == Some(TOKEN)
+}
+
+fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+/// Headers plus a `Content-Length` body.
+async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    // Where the search for the end of the head goes on (long URLs).
+    let mut scanned = 0;
+    let (head_end, len) = loop {
+        let n = s.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let found = buf[scanned..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + scanned);
+        scanned = buf.len().saturating_sub(3);
+        if let Some(end) = found {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let len = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            break (end, len);
+        }
+    };
+    while buf.len() < head_end + 4 + len {
+        let n = s.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let body_end = buf.len().min(head_end + 4 + len);
+    let body = String::from_utf8_lossy(&buf[head_end + 4..body_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let method = first.next()?.to_owned();
+    let target = first.next()?.to_owned();
+    let (path, query) = match target.split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (target, String::new()),
+    };
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    Some(Request {
+        method,
+        path,
+        query,
+        headers,
+        body,
+        at: Instant::now(),
+    })
+}
+
+async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
+    let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+        return;
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (idx, stall) = {
+        let mut st = server.lock();
+        st.ddp_connections += 1;
+        st.conns.push(tx);
+        st.spans.push((Instant::now(), None));
+        (st.ddp_connections - 1, st.stall)
+    };
+    server.changed.notify_all();
+    serve_ddp_socket(&server, ws, rx, idx, stall).await;
+    if let Some(span) = server.lock().spans.get_mut(idx) {
+        span.1 = Some(Instant::now());
+    }
+    server.changed.notify_all();
+}
+
+/// Until the socket ends or is killed.
+async fn serve_ddp_socket(
+    server: &Arc<Shared>,
+    mut ws: tokio_tungstenite::WebSocketStream<TcpStream>,
+    mut rx: mpsc::UnboundedReceiver<Ctl>,
+    idx: usize,
+    stall: bool,
+) {
+    if stall {
+        // Never read; ends when killed.
+        return frozen(&mut rx).await;
+    }
+    let text = |v: Value| Ws::text(v.to_string());
+    if ws.send(text(json!({"server_id": "0"}))).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => match cmd {
+                Some(Ctl::Frame(frame)) => {
+                    if ws.send(text(frame)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ctl::Freeze) => return frozen(&mut rx).await,
+                Some(Ctl::Mute) => return muted(ws.get_mut(), &mut rx).await,
+                // Killed: drop the socket without a close frame.
+                Some(Ctl::Kill) | None => return,
+            },
+            frame = ws.next() => {
+                let t = match frame {
+                    Some(Ok(Ws::Text(t))) => t,
+                    Some(Ok(Ws::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => continue,
+                };
+                let v: Value = serde_json::from_str(&t).unwrap_or_default();
+                let reply = reply_to(server, idx, &v);
+                server.changed.notify_all();
+                if let Some(r) = reply
+                    && ws.send(text(r)).await.is_err()
+                {
+                    break;
+                }
+                let freeze = {
+                    let mut st = server.lock();
+                    let hit = st.freeze_after.as_ref().is_some_and(|p| p(&v));
+                    if hit {
+                        st.freeze_after = None;
+                    }
+                    hit
+                };
+                if freeze {
+                    return frozen(&mut rx).await;
+                }
+            }
+        }
+    }
+    server.lock().frames.push((idx, json!({"msg": "closed"})));
+}
+
+/// Reads nothing until killed.
+async fn frozen(rx: &mut mpsc::UnboundedReceiver<Ctl>) {
+    while let Some(c) = rx.recv().await {
+        if matches!(c, Ctl::Kill) {
+            return;
+        }
+    }
+}
+
+/// Reads and drops raw bytes until the client ends the socket or it is
+/// killed.
+async fn muted(s: &mut TcpStream, rx: &mut mpsc::UnboundedReceiver<Ctl>) {
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            n = s.read(&mut buf) => {
+                if !matches!(n, Ok(n) if n > 0) {
+                    return;
+                }
+            }
+            c = rx.recv() => {
+                if matches!(c, Some(Ctl::Kill) | None) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {
+    let mut st = server.lock();
+    st.frames.push((idx, v.clone()));
+    let id = v["id"].clone();
+    match v["msg"].as_str().unwrap_or_default() {
+        "connect" => Some(json!({"msg": "connected", "session": format!("s{idx}")})),
+        "ping" => Some(json!({"msg": "pong", "id": id})),
+        "method" if v["method"] == "login" => {
+            if st.token_ok && v["params"][0]["resume"] == TOKEN {
+                Some(json!({
+                    "msg": "result", "id": id,
+                    "result": {"id": UID, "token": TOKEN, "type": "resume"}
+                }))
+            } else {
+                let reason = "You've been logged out by the server. Please log in again.";
+                Some(json!({
+                    "msg": "result", "id": id,
+                    "error": {"isClientSafe": true, "error": 403, "reason": reason,
+                              "message": format!("{reason} [403]"), "errorType": "Meteor.Error"}
+                }))
+            }
+        }
+        "method" => {
+            let name = v["method"].as_str().unwrap_or_default();
+            let result = st.methods.get(name).map_or(Value::Null, |f| f(v));
+            Some(json!({"msg": "result", "id": id, "result": result}))
+        }
+        "sub" => Some(json!({"msg": "ready", "subs": [id]})),
+        _ => None,
+    }
+}

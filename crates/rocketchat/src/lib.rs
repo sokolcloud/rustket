@@ -23,6 +23,10 @@ pub use session::{
 };
 pub use tls::{CertificateInfo, TlsConfig, TlsContext};
 
+/// The verifier crate `tls` builds with: hosts must call its Android `init` on this very copy.
+#[cfg(target_os = "android")]
+pub use rustls_platform_verifier;
+
 /// `User-Agent` sent with every HTTP request and the DDP upgrade. The platform
 /// comment lets the server's `ua-parser-js` record the OS of the session; it
 /// keeps no name for unknown apps, and a `Mozilla/5.0` prefix is avoided on
@@ -65,7 +69,25 @@ macro_rules! ua_platform {
         "Macintosh; Mac OS X"
     };
 }
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "android")]
+macro_rules! ua_platform {
+    () => {
+        "Linux; Android"
+    };
+}
+#[cfg(target_os = "ios")]
+macro_rules! ua_platform {
+    () => {
+        "iOS"
+    };
+}
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "android",
+    target_os = "ios"
+)))]
 macro_rules! ua_platform {
     () => {
         "Unknown"

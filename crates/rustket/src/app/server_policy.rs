@@ -9,6 +9,7 @@ use iced::Task;
 use rocketchat::{Credentials, ServerUrl};
 use rust_i18n::t;
 use rustket_core::ServerId;
+use rustket_core::accounts::late_token;
 use rustket_core::secrets::secret_key;
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
@@ -336,16 +337,14 @@ impl App {
         let same_user =
             self.config.server(&sid).and_then(|e| e.user_id.as_deref()) == Some(uid.as_str());
         let suspended = self.is_suspended(&sid);
-        let signed_out = self
-            .config
-            .is_secret_deletion_pending(&secret_key(&sid, &uid));
+        let creds = late_token(&self.config, &sid, &uid, creds);
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
         if suspended || !same_user || !s.restoring || s.credentials.is_some() || s.login.is_some() {
             return Task::none();
         }
-        match creds.filter(|c| !signed_out && c.user_id == uid) {
+        match creds {
             Some(c) => {
                 s.restoring = false;
                 s.credentials = Some(c);

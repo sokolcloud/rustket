@@ -1,0 +1,18 @@
+[package]
+name = "rustket-uniffi-bindgen"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+# Same pin as crates/rustket-ffi.
+uniffi = { version = "=0.33.0", features = ["cli"] }
+
+[lints]
+workspace = true

@@ -2,16 +2,13 @@
 //! (OAuth legacy/modern, SAML, CAS), "sign in with browser", personal access
 //! token. Strings: `locales/login.yml`.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::task::Handle;
 use iced::widget::{button, column, container, row, rule, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task, Theme};
-use rocketchat::auth::{
-    OAuthOptions, TwoFactorCode, browser_login_url, cas_login, modern_oauth_url, oauth_login,
-    saml_login,
-};
-use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo, User};
+use rocketchat::auth::{TwoFactorCode, browser_login_url};
+use rocketchat::models::{LoginServiceConfig, ServerInfo, User};
 use rocketchat::rest::{LdapLogin, LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{
@@ -31,8 +28,9 @@ use rustket_ui::widget::{
 
 use crate::deeplink::{PendingKind, PendingLogin};
 use crate::error::{Failure, Res};
-use crate::session::tls_for;
 use rustket_core::config::TokenKind;
+use rustket_core::login::StartError;
+pub use rustket_core::login::{LoginMeta, POLL_LIMIT, ServerProbe, fetch_meta};
 
 /// What the enterprise policy lets the screen offer (docs/policy.md
 /// section 9.4): it shapes the client only, the server still accepts every
@@ -83,33 +81,6 @@ fn sends_password(request: &LoginRequest) -> bool {
     )
 }
 
-/// How long SAML/CAS logins are polled.
-pub const POLL_LIMIT: Duration = Duration::from_secs(5 * 60);
-
-/// Public settings that shape the login screen.
-#[derive(Debug, Clone, Default)]
-pub struct LoginMeta {
-    pub site_name: String,
-    /// `Accounts_ShowFormLogin`.
-    pub show_form: bool,
-    /// `LDAP_Enable`: the form logs in with `{ldap: true}`.
-    pub ldap: bool,
-    /// `Accounts_OAuth_Use_Modern_Flow`.
-    pub modern_oauth: bool,
-    pub cas_login_url: Option<String>,
-    pub gitlab_url: Option<String>,
-    /// Visible login services (`settings.oauth`, filtered by `showButton`).
-    pub services: Vec<LoginServiceConfig>,
-}
-
-/// Result of checking a server before adding it.
-#[derive(Debug, Clone)]
-pub struct ServerProbe {
-    pub url: ServerUrl,
-    pub info: ServerInfo,
-    pub meta: LoginMeta,
-}
-
 #[derive(Debug, Clone)]
 pub enum ProbeError {
     /// Untrusted certificate; `chain` is what the server presented (leaf first).
@@ -131,71 +102,15 @@ impl ProbeError {
     }
 }
 
-const META_SETTINGS: &[&str] = &[
-    "Site_Name",
-    "Accounts_ShowFormLogin",
-    "LDAP_Enable",
-    "Accounts_OAuth_Use_Modern_Flow",
-    "CAS_enabled",
-    "CAS_login_url",
-    "API_Gitlab_URL",
-];
-
-/// `/api/info` + public settings + login services.
-pub async fn fetch_meta(rest: &RestClient) -> rocketchat::Result<(ServerInfo, LoginMeta)> {
-    let info = rest.info().await?;
-    let (settings, services) = tokio::join!(
-        rest.settings_public_by_ids(META_SETTINGS),
-        rest.settings_oauth()
-    );
-    let settings = settings.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "public settings unavailable");
-        Vec::new()
-    });
-    let services = services.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "login services unavailable");
-        Vec::new()
-    });
-    let get = |id: &str| settings.iter().find(|s| s.id == id);
-    let cas_enabled = get("CAS_enabled").and_then(|s| s.as_bool()) == Some(true);
-    let meta = LoginMeta {
-        site_name: get("Site_Name")
-            .and_then(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Rocket.Chat")
-            .to_owned(),
-        show_form: get("Accounts_ShowFormLogin")
-            .and_then(|s| s.as_bool())
-            .unwrap_or(true),
-        ldap: get("LDAP_Enable")
-            .and_then(|s| s.as_bool())
-            .unwrap_or(false),
-        modern_oauth: modern_oauth(
-            &info,
-            get("Accounts_OAuth_Use_Modern_Flow").and_then(|s| s.as_bool()),
-        ),
-        cas_login_url: cas_enabled
-            .then(|| {
-                get("CAS_login_url")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_owned)
-            })
-            .flatten()
-            .filter(|s| !s.is_empty()),
-        gitlab_url: get("API_Gitlab_URL")
-            .and_then(|s| s.as_str())
-            .map(str::to_owned)
-            .filter(|s| !s.is_empty()),
-        services: services.into_iter().filter(|s| s.is_visible()).collect(),
-    };
-    Ok((info, meta))
-}
-
-/// Whether OAuth buttons use the server-side flow (`/oauth/{service}?loginClient=desktop`).
-/// Rocket.Chat 9.0 removed the legacy Meteor flow together with
-/// `Accounts_OAuth_Use_Modern_Flow`; older servers follow the setting.
-fn modern_oauth(info: &ServerInfo, setting: Option<bool>) -> bool {
-    info.version_tuple().is_some_and(|(major, ..)| major >= 9) || setting == Some(true)
+impl From<rustket_core::login::ProbeError> for ProbeError {
+    fn from(e: rustket_core::login::ProbeError) -> Self {
+        match e {
+            rustket_core::login::ProbeError::Certificate { host, chain } => {
+                ProbeError::Certificate { host, chain }
+            }
+            rustket_core::login::ProbeError::Other(e) => ProbeError::Other(Failure(e)),
+        }
+    }
 }
 
 /// Checks a server for the add-server screen.
@@ -203,31 +118,9 @@ pub async fn probe(
     url: ServerUrl,
     pins: Vec<(String, Fingerprint)>,
 ) -> Result<ServerProbe, ProbeError> {
-    let tls = tls_for(&pins).map_err(|e| ProbeError::Other(e.into()))?;
-    let rest = RestClient::new(url.clone(), &tls).map_err(|e| ProbeError::Other(e.into()))?;
-    match fetch_meta(&rest).await {
-        Ok((info, meta)) => Ok(ServerProbe { url, info, meta }),
-        Err(RcError::Certificate { host, reason }) => {
-            let host = host.unwrap_or_else(|| url.url().host_str().unwrap_or_default().to_owned());
-            let chain = match tls.take_rejected_chain(&host) {
-                Some(c) => c,
-                None => rocketchat::tls::probe_certificate(&url)
-                    .await
-                    .unwrap_or_default(),
-            };
-            if chain.is_empty() {
-                return Err(ProbeError::Other(
-                    RcError::Certificate {
-                        host: Some(host),
-                        reason,
-                    }
-                    .into(),
-                ));
-            }
-            Err(ProbeError::Certificate { host, chain })
-        }
-        Err(e) => Err(ProbeError::Other(e.into())),
-    }
+    rustket_core::login::probe(url, pins)
+        .await
+        .map_err(ProbeError::from)
 }
 
 /// Widget ids of the sign-in form and the 2FA code field.
@@ -919,74 +812,25 @@ impl Login {
 
     fn start_service(&mut self, service: &LoginServiceConfig) -> (Task<Message>, Out) {
         let label = service.button_label();
-        let modern = self.meta.as_ref().is_some_and(|m| m.modern_oauth);
-        match service.kind() {
-            LoginServiceKind::Saml => {
-                let provider = service
-                    .client_config
-                    .as_ref()
-                    .and_then(|c| c.provider.clone())
-                    .unwrap_or_else(|| service.service_name().to_owned());
-                let bl = saml_login(&self.server, &provider);
-                let token = bl.credential_token.clone().unwrap_or_default();
-                let out = self.start_pending(
-                    PendingKind::Saml {
-                        credential_token: token.clone(),
-                    },
-                    label,
-                    bl.url,
-                );
-                let poll = self.start_poll(LoginRequest::Saml {
-                    credential_token: token,
-                });
+        let Some(meta) = self.meta.as_ref() else {
+            return (Task::none(), Out::None);
+        };
+        match rustket_core::login::start_service(&self.server, meta, service) {
+            Ok(start) => {
+                let out = self.start_pending(start.kind, label, start.url);
+                let poll = match start.poll {
+                    Some(request) => self.start_poll(request),
+                    None => Task::none(),
+                };
                 (poll, out)
             }
-            LoginServiceKind::Cas => {
-                let Some(cas_url) = service
-                    .login_url
-                    .clone()
-                    .or_else(|| self.meta.as_ref().and_then(|m| m.cas_login_url.clone()))
-                else {
-                    self.error = Some(t!("login.service_unavailable").into_owned());
-                    return (Task::none(), Out::None);
-                };
-                let bl = cas_login(&self.server, &cas_url);
-                let token = bl.credential_token.clone().unwrap_or_default();
-                let out = self.start_pending(
-                    PendingKind::Cas {
-                        credential_token: token.clone(),
-                    },
-                    label,
-                    bl.url,
-                );
-                let poll = self.start_poll(LoginRequest::Cas {
-                    credential_token: token,
-                });
-                (poll, out)
+            Err(StartError::Unavailable) => {
+                self.error = Some(t!("login.service_unavailable").into_owned());
+                (Task::none(), Out::None)
             }
-            LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth if modern => {
-                let url = modern_oauth_url(&self.server, service.service_name());
-                (
-                    Task::none(),
-                    self.start_pending(PendingKind::ModernOAuth, label, url),
-                )
-            }
-            LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth => {
-                let opts = OAuthOptions {
-                    gitlab_url: self.meta.as_ref().and_then(|m| m.gitlab_url.clone()),
-                };
-                match oauth_login(service, &self.server, &opts) {
-                    Ok(bl) => {
-                        let kind = PendingKind::OAuth {
-                            credential_token: bl.credential_token.clone().unwrap_or_default(),
-                        };
-                        (Task::none(), self.start_pending(kind, label, bl.url))
-                    }
-                    Err(e) => {
-                        self.error = Some(crate::error::user_text(&e));
-                        (Task::none(), Out::None)
-                    }
-                }
+            Err(StartError::Rc(e)) => {
+                self.error = Some(crate::error::user_text(&e));
+                (Task::none(), Out::None)
             }
         }
     }
@@ -1286,21 +1130,9 @@ fn meta_task(rest: RestClient) -> Task<Message> {
 
 /// Polls a SAML/CAS login until it succeeds, needs 2FA, or [`POLL_LIMIT`] passes.
 async fn poll_login(rest: RestClient, request: LoginRequest) -> Res<LoginResult> {
-    let started = Instant::now();
-    let mut delay = Duration::from_secs(2);
-    loop {
-        tokio::time::sleep(delay).await;
-        match rest.login(&request, None).await {
-            Ok(r) => return Ok(r),
-            Err(e @ RcError::TwoFactorRequired(_)) => return Err(e.into()),
-            Err(e) if e.is_certificate_error() => return Err(e.into()),
-            Err(e) => tracing::debug!(error = %e, "login poll: not finished yet"),
-        }
-        if started.elapsed() >= POLL_LIMIT {
-            return Err(RcError::Timeout("browser login").into());
-        }
-        delay = (delay.mul_f32(1.5)).min(Duration::from_secs(10));
-    }
+    rustket_core::login::poll_login(&rest, request)
+        .await
+        .map_err(Failure::from)
 }
 
 fn or_divider<'a>() -> Element<'a, Message> {
@@ -1388,20 +1220,6 @@ mod tests {
         assert_eq!(parse_color("#000"), Some(Color::BLACK));
         assert_eq!(parse_color("1d74f5"), None);
         assert_eq!(parse_color("#12"), None);
-    }
-
-    #[test]
-    fn modern_oauth_on_9_0_regardless_of_setting() {
-        let info = |v: &str| ServerInfo {
-            version: Some(v.into()),
-            ..Default::default()
-        };
-        assert!(modern_oauth(&info("9.0"), None));
-        assert!(modern_oauth(&info("9.0.0-rc.8"), Some(false)));
-        assert!(!modern_oauth(&info("8.9.1"), None));
-        assert!(!modern_oauth(&info("8.9.1"), Some(false)));
-        assert!(modern_oauth(&info("8.9.1"), Some(true)));
-        assert!(!modern_oauth(&ServerInfo::default(), None));
     }
 
     /// Review #14: no panic on multibyte input.

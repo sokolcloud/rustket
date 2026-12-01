@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/meteor-ddp", "crates/rocketchat", "crates/rustket-core", "crates/rustket", "crates/rustket-ui"]
+members = [
+    "crates/meteor-ddp",
+    "crates/rocketchat",
+    "crates/rustket-core",
+    "crates/rustket",
+    "crates/rustket-ui",
+    "crates/rustket-ffi",
+    "crates/rustket-uniffi-bindgen",
+]
 # Patched dependencies (vendor/*/README.rustket.md) are not workspace members.
 exclude = ["vendor/winit"]
 
@@ -28,6 +36,14 @@ lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 panic = "unwind"
+
+# Mobile libraries (crates/rustket-ffi). Only debug info is stripped here:
+# uniffi-bindgen reads its metadata from the ELF .symtab (Mach-O: the symbol table
+# and exports), which `strip = "symbols"` would remove; Gradle and Xcode strip the
+# rest when packaging.
+[profile.mobile]
+inherits = "dist"
+strip = "debuginfo"
 
 # winit without the private CGS* symbols the Mac App Store rejects (guideline
 # 2.5.1); vendor/winit/README.rustket.md has the diff and when to drop it.

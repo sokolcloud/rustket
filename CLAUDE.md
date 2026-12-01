@@ -24,20 +24,36 @@ docker compose -f dev/docker-compose.yml up -d     # Rocket.Chat 8.9.1 on http:/
 dev/seed.sh                                         # idempotent: test users and rooms
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rocketchat -- --test-threads=1   # incl. session_live
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-core
+RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live          # the mobile facade
 ```
 
 Dev accounts: `admin` / `adminpass` (admin), `alice` / `alicepass`, `bob` / `bobpass`,
 `carol` / `carolpass` (email 2FA). Mailpit (emails, e.g. 2FA codes): http://localhost:8025.
 OpenID: Keycloak on http://localhost:8081 (realm `rustket`, user `kcuser` / `kcpass`),
-wired as Custom OAuth `keycloak` by `dev/setup-oauth.sh` (idempotent). The dev
+wired as Custom OAuth `keycloak` by `dev/setup-oauth.sh` (idempotent). SAML is off on the dev
+server: `dev/setup-saml.sh` switches it on for the opt-in live test `live_saml_browser_login`
+and `dev/setup-saml.sh --off` restores what it changed (run it when done; every SAML login
+adds an entry to `kcuser`'s login tokens and the server keeps the newest 50, so SAML runs sign
+out older `kcuser` sessions). `Accounts_OAuth_Use_Modern_Flow` is off on the dev server too:
+`dev/setup-modern-flow.sh` switches it on (the Keycloak and SAML live tests follow it) and
+`dev/setup-modern-flow.sh --off` restores it (run it when done). The modern OAuth flow sets its
+session cookie only over HTTPS, so against the plain-HTTP dev server the live tests' browser
+sends `X-Forwarded-Proto: https` to Rocket.Chat (`Browser::for_server` in
+`crates/rustket-ffi/tests/support/live.rs`). The dev
 server is shared: never leave `Accounts_OAuth_Custom-Keycloak` disabled, revert any
 other global setting you change in a test. Setting writes (`POST settings/<id>`) need the
 headers `x-2fa-method: password` and `x-2fa-code: <sha256 hex of the admin password>`.
 Dev-server state: `Livechat_enabled` true (routing `Auto_Selection`, no departments),
-`E2E_Enable` false (only the opt-in `RUSTKET_TEST_E2E=1` live test turns it on briefly).
+`E2E_Enable` false (only the opt-in `RUSTKET_TEST_E2E=1` live test turns it on briefly),
+`Accounts_OAuth_Use_Modern_Flow` false.
 MongoDB is 7.0 because 8.0 refuses to start on Linux kernel ≥ 6.19.
 Live tests must create their own uniquely named rooms/messages and never depend on
-state left by other tests.
+state left by other tests. Two server facts they have to allow for: an e-mail 2FA code is
+one per user (a second login reuses it without a new mail, its first successful use deletes
+it, and after the fifth wrong code the next attempt makes the server mail a new one), so two
+clients signing in as `carol` at once disturb each other; and with the server's default
+`Unread_Count` a plain message in a channel or group marks the room unread without a number
+(only mentions count).
 
 Build directories: a full build of this workspace is ~2–10 GB. Agents must reuse the
 `CARGO_TARGET_DIR` they were given (never invent new ones per probe) and set
@@ -71,6 +87,87 @@ builds the sandboxed Mac App Store flavor; it refuses `self-update` at compile t
   network.client, files.user-selected.read-write and the identity keys; adding one is a review
   decision.
 
+## Mobile
+
+Full guide: `docs/mobile.md`. The iOS and Android apps use `crates/rustket-core` through the
+UniFFI facade `crates/rustket-ffi`. Desktop behaviour does not change for them; code the apps
+need moves from `crates/rustket` into `rustket-core` in separate desktop-first changes.
+
+- Only platform glue sits behind `cfg` (the JNI entry in `rustket-ffi/src/android.rs`, the iOS
+  keychain). Mobile logic and every UniFFI export compile on all targets: the Kotlin bindings
+  are generated from the host library and the facade tests run on desktop CI. A platform-only
+  export returns `Unsupported` elsewhere (as `with_apple_keychain`). Desktop-only dependencies
+  (`directories`, `keyring`, anything that looks up platform paths or desktop services) go in
+  rustket-core's `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`:
+  they may compile on mobile and fail silently. `default_dir`/`default_base` and `open_default`
+  do not exist on mobile. Hosts pass absolute directories (`HostDirs`) and the secret store
+  (`HostSecretStore` on Android, the iOS keychain through `with_apple_keychain`); the core
+  opens it with `dir: None` and `FilePolicy::Forbidden`. No plaintext secret file on mobile,
+  ever.
+- Facade rules: `runtime::run` aborts its task when Kotlin cancels (never on Swift), so it wraps
+  only reads and waits for a reply; work with side effects lives in the account's actor
+  (`Account`/`Room` calls send a command and await the reply) or runs to completion in a task of
+  its own (`runtime::run_detached`; `handle_url` spawns and answers through a oneshot), so a
+  cancelled caller never stops it halfway. Every method of a foreign-implemented trait returns a
+  `Result` (a throwing host otherwise panics the Rust side). No synchronous lock is held while a
+  host callback runs or while the last reference to a foreign object is dropped (its deinit or
+  finalizer may call back in). The text field of an error variant is named `reason` (Kotlin
+  exceptions cannot have a field named `message`); never a secret in an error text or a log line,
+  and no user input echoed into one (a server address may carry a password). UniFFI is pinned to
+  the same exact version (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- Account actor (`rustket-ffi/src/account/`): one per account, one input at a time; its handlers
+  never `.await` (requests run in spawned tasks that post a `Done` back), so no call waits
+  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (the sink is
+  host code), no host or secret-store call, no drop of a foreign object (its finalizer may call
+  back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
+  secret-store calls (on blocking threads) of a token write (`login::store_token`) and a purge
+  (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
+  it is taken with no other lock held, and the config and the secret store are taken inside it,
+  never the other way round. Lock order: `secret_writes`, then the app's `accounts`, then an
+  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links` and
+  the network debounce are leaves.
+- A caller gets its answer only after the state that shows it is published (`publish_state`
+  before the reply; room replies wait in `RoomsState::answers` until `rooms::flush`): hosts
+  rely on `state()` matching a returned call.
+- A login that succeeds is either used or revoked on every path (superseded or cancelled, an
+  unaccepted confirmation, a poll stopped mid-request, the actor's end or panic:
+  `login::revoke_queued`): a token nobody holds must not stay valid.
+- While the app is suspended no account has, starts or restarts a session: a runner starts
+  only in `session::start`, which asks `lifecycle::may_start`. Keep it the one place: a session
+  started elsewhere would live through the suspension.
+- Which `rocketchat://` link may sign a user in is decided only by the core's
+  `deeplink::decide`, under the `LinkState` lock that also takes the claim (`links.rs`): a
+  second decision path would reopen login CSRF and duplicate-link races.
+- Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
+  a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
+  carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
+- Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
+  assertion (machines differ in speed); a fixed wait only bounds a window in which something
+  must not happen, so correct code passes at any speed. A test that depends on socket buffer
+  sizes runs only on the systems it was measured on (`writer_can_be_stuck` in
+  `tests/lifecycle.rs`). Live tests:
+  `RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live` (the dev
+  stack above); they sign out with `logout(false)`, never everywhere, since the dev users are
+  shared.
+- `rustket-ffi` is a workspace member: its tests run in `ci.yml` on Windows, macOS and Linux
+  (build paths from `std::env::temp_dir()`, never a literal `/tmp`).
+- Mobile UI strings: until the generator (`docs/mobile.md`, Localisation) exists, only English
+  diagnostic strings in `strings.xml` or SwiftUI. Mobile-only keys never go under
+  `crates/rustket/locales` (the desktop loader reads it recursively).
+- Type-check the mobile targets on Linux with the fake C tools of `dev/cross`, plus an
+  existing absolute `SDKROOT` for iOS (otherwise cc runs `xcrun`):
+  `t=aarch64-apple-ios; tu=$(echo $t | tr - _); env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc
+  CXX_$tu=$PWD/dev/cross/fakecc AR_$tu=$PWD/dev/cross/fakear cargo clippy -p rustket-core
+  -p rustket-ffi --lib --target $t -- -D warnings` (same for `aarch64-apple-ios-sim` and the
+  Android triples, which need no `SDKROOT`).
+- Android builds for real on Linux: `mobile/android/build-rust.sh` (cargo-ndk 4.1.2, NDK
+  27.0.12077973), then Gradle in `mobile/android`. `mobile/ios` builds only on macOS with
+  Xcode (`mobile/ios/build-rust.sh`, XcodeGen) and in CI (`.github/workflows/mobile.yml`).
+- Android emulator (see the GPU note below): only
+  `emulator -avd <name> -no-window -gpu swiftshader_indirect -no-snapshot`, short-lived and
+  killed afterwards. The live instrumented test only against the dev server
+  (`http://10.0.2.2:3000` from the emulator), never a production server.
+
 ## Running the GUI from an agent
 
 The user's desktop is a live X11 session on an AMD GPU that has reset (taking the
@@ -86,9 +183,15 @@ spectacle -b -n -a -o <scratchpad>/shot.png
 
 ## Workspace
 
+- `crates/meteor-ddp` — generic Meteor DDP client over WebSocket (handshake, heartbeats, reconnects).
 - `crates/rocketchat` — protocol only (models, REST, DDP, auth, TLS). No UI, no persistence.
 - `crates/rustket-core` — UI-agnostic state, sync, reducers, accounts, secrets.
+- `crates/rustket-ui` — design system: theme, icons and reusable iced widgets.
 - `crates/rustket` — iced binary (screens, widgets, theme, i18n, desktop integration).
+- `crates/rustket-ffi` — UniFFI facade of the core for the mobile apps (`librustket_ffi`).
+- `crates/rustket-uniffi-bindgen` — host tool that generates the Swift and Kotlin bindings.
+- `mobile/android` — Jetpack Compose app (Gradle), `mobile/android/README.md`.
+- `mobile/ios` — SwiftUI app (XcodeGen spec), `mobile/ios/README.md`.
 
 ## Reference sources (read these instead of guessing APIs)
 
@@ -98,7 +201,7 @@ spectacle -b -n -a -o <scratchpad>/shot.png
 - `.ref/rocketchat` — Rocket.Chat 8.9.1, sparse: `packages/rest-typings` (every REST
   endpoint's params/response), `packages/core-typings` (IMessage, IRoom,
   ISubscription, IUser, …), `packages/ddp-client`, `packages/message-parser`
-  (the `md` AST), `packages/ui-kit`, `apps/meteor/app/api/server` (REST handlers),
+  (the `md` AST), `packages/ui-kit`, `apps/meteor/server/api/v1` (REST handlers),
   e2ee client code, oauth/saml server code.
 - `.ref/rn` — Rocket.Chat.ReactNative (`app/lib/encryption`, `app/lib/methods`,
   `app/lib/services`, login services, sagas) — a working native client to compare with.
@@ -119,7 +222,9 @@ spectacle -b -n -a -o <scratchpad>/shot.png
   (macOS notification backend through objc2) and `crates/rustket/src/desktop/autostart/macos.rs`
   (launch at login through `SMAppService`); each `#![allow(unsafe_code)]` at module
   level, a `// SAFETY:` comment on every unsafe block. Keep them that small. The vendored
-  `vendor/winit` keeps its own `unsafe` (see Mac App Store flavor below).
+  `vendor/winit` keeps its own `unsafe` (see Mac App Store flavor below). `crates/rustket-ffi`
+  needs no exception: the lint does not fire on the UniFFI scaffolding or on the
+  `#[unsafe(export_name)]` that `jni_mangle` generates in `src/android.rs`.
 - `tracing` for logs. Never log passwords, auth tokens, credential secrets, E2E keys
   or message bodies at info level or above.
 - Secrets (auth tokens) only through the secret store abstraction in `rustket-core`.
