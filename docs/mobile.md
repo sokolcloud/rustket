@@ -17,6 +17,7 @@ through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
 | `mobile/android` | Gradle project, app `io.github.sokolcloud.rustket` ([README](../mobile/android/README.md)) |
 | `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket` ([README](../mobile/ios/README.md)) |
 | `.github/workflows/mobile.yml` | CI for both apps |
+| `.github/workflows/android-release.yml` | Signed Android releases for GitHub and Google Play (Releasing for Android) |
 
 Bindings: Kotlin package `io.github.sokolcloud.rustket.ffi` (file
 `rustket_ffi.kt`), Swift module `RustketCore` (`RustketCore.swift`, plus the C
@@ -937,8 +938,10 @@ the notice.
 - App version: `[workspace.package] version` of the root `Cargo.toml`. Gradle
   reads it for `versionName`; on iOS `MARKETING_VERSION` in `project.yml`
   holds the same value by hand (CI fails when they differ) and can be
-  overridden on the xcodebuild command line. Build numbers: `rustket.versionCode` (Gradle property) and
-  `CURRENT_PROJECT_VERSION`, both 1 for now.
+  overridden on the xcodebuild command line. Build numbers: on Android the
+  Gradle property `rustket.buildNumber` of a release (Releasing for Android:
+  `versionName` `<version>+<build>`, `versionCode` from both; version code 1
+  without it), on iOS `CURRENT_PROJECT_VERSION`, 1 for now.
 
 ### TLS crypto: aws-lc-rs only
 
@@ -1357,17 +1360,25 @@ RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
 ```
 
 **CI** (`.github/workflows/mobile.yml`, on pushes and pull requests that touch
-the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock` or the workflow):
+the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock`, the workflow or the
+Android release's scripts and workflow):
 
 - `android` (ubuntu-24.04): installs NDK 27.0.12077973 if absent and
-  cargo-ndk 4.1.2, validates the Gradle wrapper, runs clippy for
+  cargo-ndk 4.1.2, validates the Gradle wrapper, runs the tests of the
+  release scripts (`test_play_upload.py`, `android-signing-init-test.sh`
+  with shellcheck), runs clippy for
   `aarch64-linux-android` with `-D warnings` (the Android-only code is
   compiled out of `ci.yml`), `build-rust.sh` with `--locked`, then Gradle
   with `skipRustBuild` and `requireHostLib`: `assembleDebug
   assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest`.
   Checks 16 KB alignment of `librustket_ffi.so` in the debug APK
   (`zipalign -c -P 16`) and of the LOAD segments of the 64-bit libraries
-  (`llvm-readelf`, 0x4000), and uploads the debug APK (14 days).
+  (`llvm-readelf`, 0x4000); proves the release signing path with a key made
+  in the job (`bundleRelease`, `release-artifacts.sh check`, `sign` and
+  `verify`, then the same through Gradle's signing configuration); uploads
+  the debug APK (14 days). The toolchain steps (Rust, rust-cache, JDK, the
+  wrapper check, the NDK, cargo-ndk) are the composite action
+  `.github/actions/android-toolchain`, shared with `android-release.yml`.
 - `ios` (macos-26, Xcode 26.6 pinned as in `release.yml` and
   `app-store.yml`): checks that `MARKETING_VERSION` in `project.yml` equals
   the Cargo version; XcodeGen 2.49.0 from its release zip, verified by
@@ -1382,6 +1393,324 @@ the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock` or the workflow):
 - Instrumented Android tests do not run in CI (no emulator).
 - The workspace jobs of `ci.yml` build and test `rustket-ffi` on the desktop
   hosts like any other member.
+
+## Releasing for Android
+
+One build, two places: every Android release is one workflow run
+(`.github/workflows/android-release.yml`) that builds, from one commit, a
+signed universal APK for a GitHub release and a signed app bundle (AAB) for
+Google Play, with one version and one certificate. A tester may install
+either; since both carry the package `io.github.sokolcloud.rustket`, the same
+signing certificate and comparable version codes, an installed copy takes an
+update from either place when the update has a higher version code (that Play
+offers its update to a copy installed from GitHub is still to be confirmed on
+a device, with a tester on the internal testing list). Android releases are
+independent of the desktop's `v*` releases.
+
+### Versions and tags
+
+- Tag `android-v<version>-<build>`, for example `android-v0.4.0-1`:
+  `<version>` must be the `[workspace.package] version` of `Cargo.toml`
+  (plain `MAJOR.MINOR.PATCH`), `<build>` a number from 1 to 99 without
+  leading zeros. The next build of the same version is `-2`; a new version
+  starts again at `-1`.
+- `versionName` is `<version>+<build>` (`0.4.0+1`); `versionCode` is
+  `major * 1_000_000 + minor * 10_000 + patch * 100 + build` (`40001`). Minor
+  and patch must stay at or below 99 and the code at or below Play's limit
+  2 100 000 000, so a later version or build always has a larger code. The
+  Gradle property `rustket.buildNumber` carries the build number; the
+  computation is `AppVersion` in `mobile/android/buildSrc` (unit tests run
+  whenever buildSrc is rebuilt). Without the property a build is an ordinary
+  one: the workspace version and version code 1.
+- A version code is used once. Never delete and recreate a release or a tag
+  to replace a build: tag the next build number.
+
+### The key
+
+- One RSA 4096 key (alias `rustket`, PKCS12 keystore, valid about 33 years)
+  signs the GitHub APK and the bundle uploaded to Play, and is given to Play
+  App Signing as the app signing key at the first upload, so the APKs Play
+  delivers carry the same certificate as the GitHub APK. Play then also
+  accepts uploads signed with it (no separate upload key).
+- The owner creates it in his own terminal, outside any repository:
+  `dev/android-signing-init.sh <new directory>` (for example
+  `~/keys/rustket-android`). `keytool` asks for the password itself (twice,
+  then once more to export the certificate); the script never sees it. The
+  directory gets mode 700, the keystore `rustket-release.p12` and the
+  certificate `rustket-release-cert.pem` mode 600. It refuses an existing key,
+  a non-empty directory and a directory inside a git repository, and prints
+  the certificate's SHA-256 fingerprint and the next steps.
+  `dev/android-signing-init.sh --secret <directory>` writes the keystore as
+  one line of base64 to `<directory>/keystore.b64` (mode 600) for the GitHub
+  secret, without printing it. `dev/android-signing-init-test.sh` tests both
+  with a throwaway key.
+- Keep an encrypted copy of the directory away from the machine (the script
+  prints a `gpg --symmetric` command) and the password in a password
+  manager. A lost key cannot be replaced for GitHub installs: an APK signed
+  with another key cannot update them (Play could rotate its key, GitHub
+  users would have to uninstall).
+- The key is never committed, never in a file of the repository, never on a
+  command line or in a log. Locally, Gradle signs a release build when the
+  environment has `RUSTKET_ANDROID_KEYSTORE` (path),
+  `RUSTKET_ANDROID_KEYSTORE_PASSWORD`, `RUSTKET_ANDROID_KEY_ALIAS` and
+  optionally `RUSTKET_ANDROID_KEY_PASSWORD` (default: the keystore's);
+  some but not all of the first three fail the build; none leaves it
+  unsigned (mobile/android/README.md).
+
+### GitHub settings
+
+In this order: the rulesets first, then the environments, the secrets last.
+The `gh` commands name the repository (`-R sokolcloud/rustket`), since they
+may be run from the key directory, which lies outside any repository.
+
+A job with the signing key runs for every `android-v*` tag and every push to
+`android-release-dry-run`, and the workflow file it runs comes from that
+commit: whoever can push such a tag or that branch can change the workflow
+and use the key (print the secret, or sign any code under a release's
+version code). Hence:
+
+- Settings → Rules → Rulesets → New ruleset → New tag ruleset, target
+  "Include by pattern" `android-v*`, rules "Restrict creations", "Restrict
+  updates", "Restrict deletions", bypass list: the owner only (Repository
+  admin).
+- New ruleset → New branch ruleset, target `android-release-dry-run`, the same
+  three restrictions, bypass list: the owner only.
+
+The environment rules keep every other branch, pull request and manual run on
+another ref away from the key. Settings → Environments (an environment that a
+run named before it was set up exists already, created by GitHub without any
+rule: open it and check its rules rather than assume them):
+
+- **`android-signing`**: Deployment branches and tags → Selected branches and
+  tags → the tag rule `android-v*` and the branch rule
+  `android-release-dry-run`. "Required reviewers": the owner, so that every
+  job with the key (dry runs included) waits for his click (leave "Prevent
+  self-review" off, or the owner's own tag would wait for somebody else;
+  the unsigned build is kept seven days for that wait). Secrets:
+  - `ANDROID_KEYSTORE_B64`: the content of `keystore.b64`
+    (`gh secret set ANDROID_KEYSTORE_B64 -R sokolcloud/rustket --env android-signing < <dir>/keystore.b64`,
+    then delete the file);
+  - `ANDROID_KEYSTORE_PASSWORD`: the keystore password
+    (`gh secret set ANDROID_KEYSTORE_PASSWORD -R sokolcloud/rustket --env android-signing`
+    asks for it).
+- **`google-play`**: Deployment branches and tags → the tag rule `android-v*`
+  only (the dry-run branch never publishes, so it never reaches the Play
+  key). Secret `PLAY_SERVICE_ACCOUNT_JSON`: the service account's JSON key
+  (`gh secret set PLAY_SERVICE_ACCOUNT_JSON -R sokolcloud/rustket --env google-play < key.json`,
+  then delete the file). Optionally a required reviewer, so that each upload
+  to Play waits for a click.
+
+Settings → Secrets and variables → Actions → Variables (repository):
+
+- `ANDROID_SIGNING_CERT_SHA256`: the fingerprint the key script printed
+  (colons optional;
+  `gh variable set ANDROID_SIGNING_CERT_SHA256 -R sokolcloud/rustket --body "<fingerprint>"`).
+  The sign job fails when the build's certificate is another one, so a wrong
+  keystore in the secret cannot produce a release.
+- `ANDROID_PLAY_RELEASE_STATUS` (optional): `draft` (default) or
+  `completed`, the status of the release the workflow puts on Play's internal
+  track. Set it to `completed` once the app is no longer a draft in Play
+  (below).
+
+### Google Play
+
+The service account (once):
+
+1. Google Cloud console, a project of the owner's: APIs & Services → Library →
+   "Google Play Android Developer API" → Enable.
+2. IAM & Admin → Service accounts → Create service account (no roles in the
+   project), then its Keys → Add key → JSON. The downloaded file is the
+   secret `PLAY_SERVICE_ACCOUNT_JSON`. (An organisation policy
+   `iam.disableServiceAccountKeyCreation` blocks this step; it has to be
+   lifted for this project.)
+3. Play Console → Users and permissions → Invite new users → the service
+   account's e-mail → App permissions → add Rustket → "Release apps to testing
+   tracks" (it includes viewing the app). Account permissions: none. Granted
+   permissions can take a while (hours) to reach the API.
+
+The first upload (by hand; Play's API refuses an app that never had a
+bundle):
+
+1. Tag the first build (`git tag android-v0.4.0-1 && git push origin
+   android-v0.4.0-1`). The workflow builds, signs, publishes the GitHub
+   prerelease and, in the play job, ends with a warning that names the
+   artifact `Rustket-0.4.0-1-android.aab`; download it from the run's
+   summary page (Artifacts).
+2. Play Console → Rustket → Test and release → Testing → Internal testing →
+   Testers: create an e-mail list with the testers.
+3. Internal testing → Create new release. **Choose and upload the key
+   first; add the bundle only when the page shows that releases are signed
+   with your key.** The first bundle uploaded fixes Play App Signing with the
+   choice the page has at that moment, and for a new app that is a
+   Google-generated key; afterwards Play offers only a key upgrade, never the
+   GitHub APK's key for everybody. Under app signing ("App integrity"),
+   choose to change the app signing key (the wording is "Choose signing key"
+   or "Change app signing key", then "Use a different key") → "Export and
+   upload a key from Java keystore". Download `pepk.jar` and the encryption
+   public key offered there, then run the PEPK command the key script printed
+   (it asks for the keystore and the key password, both the same):
+
+   ```sh
+   java -jar pepk.jar --keystore=<dir>/rustket-release.p12 --alias=rustket \
+     --output=<dir>/rustket-play-key.zip --include-cert \
+     --rsa-aes-encryption --encryption-key-path=<encryption_public_key.pem>
+   ```
+
+   and upload `rustket-play-key.zip`. Do not take "Use Google-generated
+   key": Play would then sign with a key the GitHub APK does not have, and
+   neither could update the other. If pepk refuses the PKCS12 file, make a
+   JKS copy inside the key directory, export from it and delete it:
+
+   ```sh
+   keytool -importkeystore -srckeystore <dir>/rustket-release.p12 -srcstoretype PKCS12 \
+     -destkeystore <dir>/rustket-release.jks -deststoretype JKS
+   java -jar pepk.jar --keystore=<dir>/rustket-release.jks --alias=rustket ...  # as above
+   rm <dir>/rustket-release.jks
+   ```
+
+4. Upload `Rustket-0.4.0-1-android.aab` (the artifact of the tag's run, not
+   of a dry run: those are named `…-dry-run`) to the release, give the
+   release name `0.4.0+1`, save.
+5. Before "Roll out": Test and release → App integrity → App signing: the app
+   signing key certificate's SHA-256 is the key script's fingerprint (and the
+   upload key certificate, if shown, the same). Only then review and roll the
+   release out to internal testing.
+6. Internal testing → Testers → "Copy link" and send it to the testers: a
+   tester has to open it and accept before Play offers the app, or an update
+   of a copy installed from GitHub.
+
+Later builds: tag `android-v<version>-<build>`; the play job uploads the
+bundle to the internal track. Play accepts only releases with status `draft`
+from the API while the app itself is a draft (never published on any track
+after review, including the store listing and the app content forms); with
+the default `draft` the release appears under Internal testing → Releases as
+a draft, and the owner opens it, reviews it and presses "Roll out to
+internal testing". Once the app has left draft state, set
+`ANDROID_PLAY_RELEASE_STATUS` to `completed` and the workflow rolls each build
+out to internal testers itself; a run with the status `completed` on a draft
+app fails with Play's message ("Only releases with status draft may be
+created on draft app") and the edit is discarded.
+
+Automatic protection (Play Console → App integrity → Automatic protection,
+a Play Integrity feature offered for apps that use Play App Signing) adds an
+installer check to the APKs Play builds from the bundle: a copy of Play's
+APK installed from elsewhere asks the user to get the app from Play. It does
+not touch the GitHub APK, which the owner signs himself, and Play's own
+installs keep working; it changes Play's APKs, though, so they are no longer
+the same code as the GitHub build. Whether it stays on is the owner's
+decision; Play may turn it on by default for new apps.
+
+### The workflow
+
+| Run | What happens |
+| --- | --- |
+| tag `android-v<version>-<build>` | build, sign, GitHub prerelease, Play internal track |
+| push to `android-release-dry-run` | build and sign (with a warning and unsigned when the environment has no secrets); nothing is published |
+| manual run from an `android-v*` tag | the same as the tag push when `publish` is ticked, else build and sign only; `play_status` overrides the variable |
+| manual run on another ref | build only (input `build`, default 1); signing needs one of the refs above |
+
+Jobs (ubuntu-24.04):
+
+- `build` (no environment, no secret): the tag against the workspace version
+  and the build number; the toolchain (composite action, no caches: a
+  release starts from nothing, as `release.yml` does); the tests of the
+  release scripts (`.github/scripts/test_play_upload.py`,
+  `dev/android-signing-init-test.sh`); `build-rust.sh --locked`; Gradle
+  `testDebugUnitTest lintDebug` (without the build number: the app's tests
+  expect the ordinary version name), then `assembleRelease bundleRelease`
+  with `rustket.buildNumber`; `mobile/android/release-artifacts.sh check` (the
+  APK and the bundle carry the package, the version name and the version
+  code expected (the workflow computes the code from the tag on its own, so a
+  change to `AppVersion` that disagrees fails here), the same libraries,
+  16 KB alignment and the bundle's 16 KB page-alignment setting). Artifact
+  `android-unsigned` (1 day).
+- `sign` (environment `android-signing`, tags and the dry-run branch only):
+  runs no cargo, no Gradle and none of the app's code. Checks the secrets and
+  the variable (a tag fails without them, the dry-run branch warns); checks
+  the artifact's files and checksums; decodes the keystore into the runner's
+  temporary directory (mode 600), signs the APK with `apksigner` (v2 and v3,
+  after `zipalign -P 16`) and the bundle with `jarsigner` (SHA256withRSA),
+  passwords only through the environment, then deletes the keystore (again
+  in an `always()` step). `release-artifacts.sh verify`: valid signatures,
+  one signer, v2 and v3, 16 KB alignment kept, the same certificate in both,
+  equal to `ANDROID_SIGNING_CERT_SHA256`; then `check` again on the signed
+  files. Artifacts (unarchived): `Rustket-<version>-<build>-android.apk`,
+  `.aab` and `.sha256`, kept 30 days; a run that publishes nothing (a dry
+  run) names them `Rustket-<version>-<build>-android-dry-run.*` and keeps
+  them 3 days, so that they are not taken for a release. Signing
+  here with the SDK tools rather than with Gradle keeps the key off the
+  machine that ran the build scripts of the dependencies and the app's tests,
+  as the desktop's signing jobs do.
+- `github-release` (no environment; `contents: write`): refuses a tag that
+  already has a release (a rerun of the whole workflow builds again and must
+  not replace a published version code), creates the release "Rustket for
+  Android `<version>+<build>`" with the APK and its checksum as a
+  **prerelease** with `--latest=false`, then checks that it is a prerelease
+  and that `releases/latest` does not name it.
+- `play` (environment `google-play`, after the GitHub release):
+  `.github/scripts/play_upload.py` (Python standard library; the token's RS256
+  signature with `openssl`, the key on its stdin): a token for the service
+  account, an edit, the bundle upload (Play must report the expected version
+  code and the file's SHA-256), the internal track set to that version code
+  with the status, commit; any failure after the edit was opened deletes it.
+  Exit 3 (Play does not know the package: the first upload, or no access)
+  ends the job with a warning naming the artifact to upload by hand while no
+  other `android-v*` release exists, and fails it otherwise; exit 4 (the
+  version code was used) and other failures fail the job; the GitHub release
+  stays. At the very first tag the job may also fail with Play's 403 instead
+  (the API not enabled for the project yet, or the service account's
+  permission not yet in force, which can take hours): the next step is the
+  same upload by hand, and the job is run again later to see the access work.
+- `github-release` and `play` each run one at a time across all tags
+  (concurrency groups), so two tags pushed together do not race in Play.
+  GitHub keeps at most one run waiting per group: of three tags pushed at
+  once, the middle one's job is cancelled and has to be re-run.
+
+To try it: push any commit to `android-release-dry-run`
+(`git push origin HEAD:android-release-dry-run`; a force push, `--force`, is
+fine for this branch): the run builds and, after the owner approves the sign
+job, signs and verifies; the signed files are the run's artifacts. The play
+job and the upload script are not exercised there; the script's tests pin
+their requests against a fake server.
+
+### When a release run fails
+
+- `build` or `sign` failed: nothing was published. If the cause was outside
+  the commit (a secret, the variable, the runner), fix it and use "Re-run
+  all jobs"; if the commit needs a change, tag the fixed commit with the next
+  build number.
+- `github-release` or `play` failed: use **"Re-run failed jobs"** only. It
+  reuses the run's signed artifacts, so the GitHub APK and the Play bundle
+  stay one build. Never "Re-run all jobs" once the release exists: it builds
+  again and stops at `github-release`, which refuses a tag that has a
+  release, and `play` is skipped.
+- For a manual upload to Play, take the `.aab` artifact of the run attempt
+  that created the GitHub release.
+- If `gh release create` failed while uploading the files it may leave a
+  **draft** release for the tag; `github-release` then refuses every re-run.
+  Delete that draft (Releases → the draft → Delete) and re-run the failed
+  jobs.
+
+### The desktop updater and Android releases
+
+The desktop app's self-updater (`crates/rustket/src/updater/github.rs`)
+reads `releases/latest` (stable channel) or the 20 newest releases
+(pre-releases on). An Android release must never be the repository's latest
+release:
+
+- As a prerelease (what the workflow creates) GitHub never returns it from
+  `releases/latest`; in the list the updater skips its tag
+  (`android-v…` is not a semantic version).
+- If it were an ordinary release and became "latest" (for example after a
+  hand edit that unticks "Set as a pre-release" and ticks "Set as the latest
+  release"), every desktop app's update check would fail with "bad release"
+  (its tag does not parse) until a desktop release is latest again. Do not
+  edit Android releases that way; if it happened, mark the newest desktop
+  release as latest.
+- Pre-release users see only the 20 newest releases: 20 or more Android
+  releases after the newest desktop release would hide it from them (the
+  check then finds no update). A guard in the updater (only tags `v` +
+  digit, or a longer list) is a separate decision.
 
 ## Push notifications (M5, designed)
 

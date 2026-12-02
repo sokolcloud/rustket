@@ -49,6 +49,36 @@ val appVersionName: String = providers
     .map(::cargoWorkspaceVersion)
     .get()
 
+// Release builds pass -Prustket.buildNumber=<1..99> (the tag android-v<version>-<build>):
+// versionName <version>+<build>, versionCode from both (buildSrc AppVersion). Without it:
+// the workspace version and version code 1.
+val appVersion: rustket.version.AppVersion = rustket.version.AppVersion.of(
+    appVersionName,
+    providers.gradleProperty("rustket.buildNumber").orNull,
+)
+
+// Release signing from the environment only (docs/mobile.md, Releasing for Android): the
+// keystore's path, its password, the key's alias and, optionally, the key's password (a PKCS12
+// keystore has one password for both). None set: the release build is unsigned. Some set: the
+// build fails, naming the missing ones.
+val releaseSigningVars = listOf(
+    "RUSTKET_ANDROID_KEYSTORE",
+    "RUSTKET_ANDROID_KEYSTORE_PASSWORD",
+    "RUSTKET_ANDROID_KEY_ALIAS",
+)
+val releaseSigningEnv: Map<String, String> = (releaseSigningVars + "RUSTKET_ANDROID_KEY_PASSWORD")
+    .mapNotNull { name ->
+        providers.environmentVariable(name).orNull?.takeIf(String::isNotEmpty)?.let { name to it }
+    }
+    .toMap()
+val releaseSigningMissing = releaseSigningVars.filterNot(releaseSigningEnv::containsKey)
+if (releaseSigningEnv.isNotEmpty() && releaseSigningMissing.isNotEmpty()) {
+    throw GradleException(
+        "release signing: ${releaseSigningMissing.joinToString()} not set " +
+            "(set all of ${releaseSigningVars.joinToString()} or none)",
+    )
+}
+
 val rustlsVerifierVersion: String = providers
     .fileContents(repoRoot.file("Cargo.lock")).asText
     .map { cargoLockVersion(it, "rustls-platform-verifier-android") }
@@ -68,11 +98,28 @@ android {
         applicationId = "io.github.sokolcloud.rustket"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("rustket.versionCode").map(String::toInt).getOrElse(1)
-        versionName = appVersionName
+        versionCode = appVersion.code
+        versionName = appVersion.name
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    if (releaseSigningMissing.isEmpty()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseSigningEnv.getValue("RUSTKET_ANDROID_KEYSTORE"))
+                storeType = "PKCS12"
+                storePassword = releaseSigningEnv.getValue("RUSTKET_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = releaseSigningEnv.getValue("RUSTKET_ANDROID_KEY_ALIAS")
+                keyPassword = releaseSigningEnv["RUSTKET_ANDROID_KEY_PASSWORD"]
+                    ?: releaseSigningEnv.getValue("RUSTKET_ANDROID_KEYSTORE_PASSWORD")
+                // minSdk 26: v2 and v3, no JAR signature (v1) in the APK.
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -86,7 +133,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Unsigned for now: signing is configured when releases are set up.
+            if (releaseSigningMissing.isEmpty()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

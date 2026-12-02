@@ -14,7 +14,13 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/mobile.yml'
+      - '.github/actions/android-toolchain/**'
       - '.github/scripts/test-annotations.py'
+      - '.github/scripts/play_upload.py'
+      - '.github/scripts/test_play_upload.py'
+      - '.github/workflows/android-release.yml'
+      - 'dev/android-signing-init.sh'
+      - 'dev/android-signing-init-test.sh'
   pull_request:
     paths:
       - 'crates/meteor-ddp/**'
@@ -26,7 +32,13 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/mobile.yml'
+      - '.github/actions/android-toolchain/**'
       - '.github/scripts/test-annotations.py'
+      - '.github/scripts/play_upload.py'
+      - '.github/scripts/test_play_upload.py'
+      - '.github/workflows/android-release.yml'
+      - 'dev/android-signing-init.sh'
+      - 'dev/android-signing-init-test.sh'
 
 permissions:
   contents: read
@@ -52,35 +64,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-          rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      # Runner image (not verifiable from this repository): ANDROID_HOME points at an SDK
-      # with accepted licenses and cmdline-tools/latest/bin/sdkmanager. AGP installs the
-      # missing SDK platform and build-tools itself (mobile/android/README.md).
+      # Rust with the Android targets, rust-cache, JDK 17, the wrapper check, the NDK and
+      # cargo-ndk (shared with android-release.yml).
       # Every step that can fail writes to test.log, which the last step annotates.
-      - name: Install the Android NDK
+      - uses: ./.github/actions/android-toolchain
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          cargo-ndk-version: ${{ env.CARGO_NDK_VERSION }}
+          rust-components: clippy
+      # The release workflow's scripts (android-release.yml runs the same tests before it
+      # builds): the Play upload against a fake server, the key script with a throwaway key
+      # (and shellcheck, which the runner image has).
+      - name: Test the release scripts
         shell: bash
         run: |
-          set -euo pipefail
-          [ -n "${ANDROID_HOME:-}" ] || { echo "::error::ANDROID_HOME is not set on this runner"; exit 1; }
-          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
-          if [ ! -f "$ndk/source.properties" ]; then
-            # yes stays out of the pipeline: it dies of SIGPIPE when sdkmanager exits.
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" \
-              < <(yes) 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-          fi
-          grep -F "Pkg.Revision = $NDK_VERSION" "$ndk/source.properties"
-          echo "ANDROID_NDK_HOME=$ndk" >>"$GITHUB_ENV"
-      # Already installed when rust-cache restored ~/.cargo/bin; cargo then does nothing.
-      - run: cargo install --locked cargo-ndk --version "$CARGO_NDK_VERSION"
+          set -o pipefail
+          { python3 -I -B -m unittest discover -s .github/scripts -p 'test_play_upload.py' \
+            && bash dev/android-signing-init-test.sh; } 2>&1 | tee -a "$RUNNER_TEMP/test.log"
       # The Android-only Rust code (src/android.rs, the core's mobile paths) is compiled out of
       # the desktop clippy runs of ci.yml.
       - name: Clippy for Android
@@ -137,6 +137,43 @@ jobs:
             echo "$abi LOAD alignment: $aligns"
             [ "$aligns" = 0x4000 ] || { echo "::error::$so: LOAD segments not aligned to 16 KB ($aligns)"; exit 1; }
           done
+      # The release signing path with a key made for this job (docs/mobile.md, Releasing for
+      # Android): the release workflow's way (unsigned APK and bundle from Gradle, signed by
+      # release-artifacts.sh) and Gradle's own (RUSTKET_ANDROID_* set), both verified.
+      - name: Sign the release build with a throwaway key
+        working-directory: mobile/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ks="$RUNNER_TEMP/throwaway.p12"
+          RUSTKET_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$RUSTKET_ANDROID_KEYSTORE_PASSWORD"
+          export RUSTKET_ANDROID_KEYSTORE_PASSWORD
+          keytool -genkeypair -keystore "$ks" -storetype PKCS12 -alias throwaway -keyalg RSA \
+            -keysize 2048 -validity 2 -dname "CN=Rustket CI throwaway" \
+            -storepass:env RUSTKET_ANDROID_KEYSTORE_PASSWORD 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          EXPECT_CERT_SHA256="$(keytool -list -v -keystore "$ks" -storetype PKCS12 \
+            -storepass:env RUSTKET_ANDROID_KEYSTORE_PASSWORD | sed -n 's/^[[:space:]]*SHA256: //p' | head -1)"
+          export EXPECT_CERT_SHA256
+          out="$RUNNER_TEMP/signed"
+          mkdir -p "$out"
+          # Unsigned: Gradle refuses a partial signing configuration.
+          env -u RUSTKET_ANDROID_KEYSTORE_PASSWORD ./gradlew --no-daemon -Prustket.skipRustBuild=true \
+            assembleRelease bundleRelease \
+            2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          ./release-artifacts.sh check app/build/outputs/apk/release/app-release-unsigned.apk \
+            app/build/outputs/bundle/release/app-release.aab 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          RUSTKET_ANDROID_KEYSTORE="$ks" RUSTKET_ANDROID_KEY_ALIAS=throwaway ./release-artifacts.sh sign \
+            app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/bundle/release/app-release.aab \
+            "$out/script.apk" "$out/script.aab" 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          ./release-artifacts.sh verify "$out/script.apk" "$out/script.aab" 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          RUSTKET_ANDROID_KEYSTORE="$ks" RUSTKET_ANDROID_KEY_ALIAS=throwaway \
+            ./gradlew --no-daemon --no-configuration-cache -Prustket.skipRustBuild=true assembleRelease bundleRelease \
+            2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          ./release-artifacts.sh verify app/build/outputs/apk/release/app-release.apk \
+            app/build/outputs/bundle/release/app-release.aab 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          rm -rf "$ks" "$out"
       - name: Upload the debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
