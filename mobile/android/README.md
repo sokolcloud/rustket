@@ -30,9 +30,40 @@ out of date (a no-op run takes a few seconds, a cold one several minutes). With
 `-Prustket.skipRustBuild=true` Gradle does not run it (CI runs the script itself first, with
 `RUSTKET_CARGO_FLAGS=--locked`); its outputs must then already exist.
 
-Outputs: `app/build/outputs/apk/debug/app-debug.apk` and
-`app/build/outputs/apk/release/app-release-unsigned.apk` (R8-minified, not signed yet).
+Outputs: `app/build/outputs/apk/debug/app-debug.apk`,
+`app/build/outputs/apk/release/app-release-unsigned.apk` (R8-minified, unsigned) and, with
+`bundleRelease`, `app/build/outputs/bundle/release/app-release.aab` (unsigned).
 After one online build everything is cached and `--offline` works.
+
+## Release builds
+
+Releases are built, signed and published by `.github/workflows/android-release.yml` from a
+tag `android-v<version>-<build>` (`docs/mobile.md`, Releasing for Android). Locally:
+
+```sh
+# The release's version: versionName 0.4.0+1, versionCode 40001 (unsigned).
+./gradlew -Prustket.buildNumber=1 assembleRelease bundleRelease
+# Signed by Gradle (app-release.apk with v2 and v3, app-release.aab): the key from the
+# environment only, never from a file in the repository or a command-line argument.
+# RUSTKET_ANDROID_KEY_PASSWORD is optional (default: the keystore's password).
+export RUSTKET_ANDROID_KEYSTORE=/path/outside/the/repo/rustket-release.p12
+export RUSTKET_ANDROID_KEY_ALIAS=rustket
+read -rs RUSTKET_ANDROID_KEYSTORE_PASSWORD && export RUSTKET_ANDROID_KEYSTORE_PASSWORD
+./gradlew --no-daemon --no-configuration-cache -Prustket.buildNumber=1 assembleRelease bundleRelease
+unset RUSTKET_ANDROID_KEYSTORE RUSTKET_ANDROID_KEY_ALIAS RUSTKET_ANDROID_KEYSTORE_PASSWORD
+```
+
+Setting some but not all of `RUSTKET_ANDROID_KEYSTORE`, `RUSTKET_ANDROID_KEYSTORE_PASSWORD` and
+`RUSTKET_ANDROID_KEY_ALIAS` fails the build; none leaves the release build unsigned.
+`--no-configuration-cache` keeps the passwords out of Gradle's configuration cache (it is
+encrypted, but stays on disk); `--no-daemon` and the `unset` keep them from staying in a Gradle
+daemon's environment (up to 3 hours) and in the shell.
+
+`release-artifacts.sh` checks, signs and verifies an APK and a bundle with the SDK tools
+(`check`: package, version, libraries and 16 KB alignment of both; `sign`: apksigner and
+jarsigner with the same `RUSTKET_ANDROID_*` variables; `verify`: signatures and the
+certificate's SHA-256 against `EXPECT_CERT_SHA256`). The release workflow signs with it, and
+`mobile.yml` runs all three with a key made for the job.
 
 Lint treats warnings as errors; checks that depend on newly published versions or on the
 date are disabled in `app/build.gradle.kts`.
@@ -44,8 +75,13 @@ date are disabled in `app/build.gradle.kts`.
   (checksum from `https://services.gradle.org/distributions/gradle-<v>-bin.zip.sha256`), then
   run it a second time so the wrapper jar and scripts come from the new version.
 - Plugins and libraries: `gradle/libs.versions.toml`, exact versions only.
-- App version: `versionName` is `[workspace.package] version` of the root `Cargo.toml`;
-  `versionCode` is the Gradle property `rustket.versionCode` (default 1).
+- App version: `versionName` is `[workspace.package] version` of the root `Cargo.toml` and
+  `versionCode` 1. A release passes the Gradle property `rustket.buildNumber` (1 to 99):
+  `versionName` `<version>+<build>`, `versionCode`
+  `major * 1_000_000 + minor * 10_000 + patch * 100 + build` (`buildSrc`, `AppVersion`; it
+  refuses a minor or patch above 99, a pre-release version and codes above Play's limit). Its
+  unit tests (`buildSrc/src/test`) run whenever buildSrc is rebuilt, or with
+  `./gradlew -p buildSrc test`.
 - rustls-platform-verifier AAR (`org.rustls:rustls-platform-verifier`): its version is the
   version of the crate `rustls-platform-verifier-android` in the root `Cargo.lock`. It comes
   from a GitHub raw URL, so `gradle/verification-metadata.xml` pins its sha256 (all other

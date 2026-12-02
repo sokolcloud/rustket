@@ -176,6 +176,17 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Android builds for real on Linux: `mobile/android/build-rust.sh` (cargo-ndk 4.1.2, NDK
   27.0.12077973), then Gradle in `mobile/android`. `mobile/ios` builds only on macOS with
   Xcode (`mobile/ios/build-rust.sh`, XcodeGen) and in CI (`.github/workflows/mobile.yml`).
+- Android releases (`docs/mobile.md`, Releasing for Android): one workflow run
+  (`android-release.yml`, tags `android-v<version>-<build>`) signs one build for a GitHub
+  release and for Play with the owner's one key. An Android GitHub release is always a
+  prerelease and never "latest" (`--latest=false`): the desktop updater reads
+  `releases/latest` and fails on an Android tag. The key and its passwords never enter the
+  repository, a command line or a log (Gradle and `release-artifacts.sh` read them from the
+  environment); the signing jobs run no cargo, no Gradle and none of the app's code.
+  `versionCode` is `major * 1_000_000 + minor * 10_000 + patch * 100 + build` (minor, patch and
+  build at most 99; `buildSrc` `AppVersion`, checked against the same formula in
+  `android-release.yml`): changing the formula can make Play and Android
+  refuse every later update, and a used version code is never reused.
 - Android emulator (see the GPU note below): only
   `emulator -avd <name> -no-window -gpu swiftshader_indirect -no-snapshot`, short-lived and
   killed afterwards. The live instrumented test only against the dev server

@@ -11,3 +11,4 @@
 /deploy/review-server/credentials.env*
 /deploy/review-server/admin.env
 /deploy/review-server/review-notes.txt
+__pycache__/
