@@ -480,7 +480,8 @@ async fn reconnect_emits_resync_and_events_keep_flowing() {
                 matches!(
                     e,
                     SessionEvent::Resync {
-                        reason: ResyncReason::Reconnected
+                        reason: ResyncReason::Reconnected,
+                        complete: true,
                     }
                 )
             },

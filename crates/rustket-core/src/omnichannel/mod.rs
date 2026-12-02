@@ -362,6 +362,7 @@ mod tests {
         assert!(!o.recompute_update(&ws).refetch_routing);
         let resync = SessionEvent::Resync {
             reason: ResyncReason::Reconnected,
+            complete: true,
         };
         let u = o.apply_event(&resync);
         assert!(u.refetch_routing && u.refetch_license);
@@ -474,6 +475,7 @@ mod tests {
         assert!(u.reinit_queue);
         let u = o.apply_event(&SessionEvent::Resync {
             reason: ResyncReason::Reconnected,
+            complete: true,
         });
         assert!(u.reinit_queue);
         let u = o.apply_event(&SessionEvent::SettingChanged {

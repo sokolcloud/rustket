@@ -121,8 +121,27 @@ pub struct Timeline {
     pub pagination: Pagination,
     /// Subscription `ls` captured when the room was opened.
     unread_since: Option<RcDate>,
-    /// Largest server `_updatedAt` applied (server clock) for `chat.syncMessages`.
+    /// The catch-up time (server clock): this timeline holds every change of
+    /// its loaded window up to it, so `chat.syncMessages` asks from here. Only
+    /// evidence of that moves it: a stream message while no event can have
+    /// been missed, the first page, a room sync asked from it
+    /// (`sync::driver::apply_resync`). A REST result (an own send, an older
+    /// page) proves nothing about the rest of the room and leaves it alone.
+    /// One fallback: after an empty or failed first page it is set from the
+    /// room's own times, else from the clock less a margin, if still unset
+    /// (`Workspace::finish_load_older_ticket`).
+    /// A thread timeline keeps it too, but nothing reads it there.
     last_updated_at: Option<RcDate>,
+    /// Events may have been missed since the catch-up time was set (a lost
+    /// connection or stream, a resync): stream messages no longer move it
+    /// until a catch-up that started afterwards ends ([`Self::release`]).
+    held: bool,
+    /// Newest `_updatedAt` of the stream messages applied while held.
+    held_newest: Option<RcDate>,
+    /// The catch-up generation in which the last page was requested while no
+    /// event could have been missed (`Workspace::begin_load_older_ticket`),
+    /// else `None`.
+    request_whole: Option<u64>,
     version: u64,
     id: u64,
     next_request: u64,
@@ -155,6 +174,9 @@ impl Timeline {
             },
             unread_since: None,
             last_updated_at: None,
+            held: false,
+            held_newest: None,
+            request_whole: None,
             version: 0,
             id: NEXT_TIMELINE_ID.fetch_add(1, Ordering::Relaxed),
             next_request: 0,
@@ -237,26 +259,79 @@ impl Timeline {
         }
     }
 
+    /// A stream message: the catch-up time moves to its `_updatedAt` unless
+    /// held.
     fn note_updated(&mut self, m: &Message) {
-        if let Some(u) = m.updated_at
-            && self.last_updated_at.is_none_or(|l| u > l)
-        {
-            self.last_updated_at = Some(u);
+        let Some(u) = m.updated_at else {
+            return;
+        };
+        if self.held {
+            self.held_newest = self.held_newest.max(Some(u));
+        } else {
+            self.advance(Some(u));
         }
+    }
+
+    /// Moves the catch-up time forward to `at`.
+    pub(crate) fn advance(&mut self, at: Option<RcDate>) {
+        if at > self.last_updated_at {
+            self.last_updated_at = at;
+        }
+    }
+
+    /// Whether events may have been missed since the catch-up time was set.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Events may have been missed from now on: the catch-up time stays
+    /// where it is until [`Self::release`].
+    pub(crate) fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// A catch-up that started after the last missed event ended (the client
+    /// has every change up to now): the stream messages applied meanwhile
+    /// move the catch-up time again.
+    pub(crate) fn release(&mut self) {
+        if std::mem::take(&mut self.held) {
+            let newest = self.held_newest.take();
+            self.advance(newest);
+        }
+    }
+
+    pub(crate) fn request_whole(&self) -> Option<u64> {
+        self.request_whole
+    }
+
+    pub(crate) fn set_request_whole(&mut self, generation: Option<u64>) {
+        self.request_whole = generation;
+    }
+
+    /// Inserts or replaces a message from the stream (see [`Self::upsert_from`]);
+    /// it moves the catch-up time unless held. Tests only: production code
+    /// says where a message came from.
+    #[cfg(test)]
+    pub(crate) fn upsert(&mut self, m: Message) -> bool {
+        self.upsert_from(m, true)
     }
 
     /// Inserts or replaces a server message. `_hidden` messages and copies older
     /// than the stored one are ignored; a message that no longer belongs here is
     /// removed; a room message outside the loaded window is only updated when
-    /// already shown. Returns whether anything changed.
-    pub fn upsert(&mut self, m: Message) -> bool {
+    /// already shown. `live`: it came from the stream, whose messages move the
+    /// catch-up time (a REST result, a page or a sync does not). Returns
+    /// whether anything changed.
+    pub(crate) fn upsert_from(&mut self, m: Message, live: bool) -> bool {
         if m.hidden == Some(true) || self.is_stale(&m) {
             return false;
         }
         if let TimelineKind::Thread { tmid } = &self.kind
             && &m.id == tmid
         {
-            self.note_updated(&m);
+            if live {
+                self.note_updated(&m);
+            }
             if self.parent.as_ref() == Some(&m) {
                 return false;
             }
@@ -267,7 +342,9 @@ impl Timeline {
         if !self.accepts(&m) {
             return self.remove(&m.id);
         }
-        self.note_updated(&m);
+        if live {
+            self.note_updated(&m);
+        }
         if !self.contains(&m.id) && !self.in_window(&m) {
             return false;
         }
@@ -322,16 +399,19 @@ impl Timeline {
         }
     }
 
-    /// Adds messages (any order) through [`Self::upsert`].
+    /// Adds messages (any order) like a page: through [`Self::upsert_from`],
+    /// leaving the catch-up time alone.
     pub fn extend(&mut self, messages: impl IntoIterator<Item = Message>) -> bool {
         self.extend_counting(messages) > 0
     }
 
+    /// Adds a page: its messages do not move the catch-up time (the first
+    /// page does that, [`Self::finish_older`]).
     fn extend_counting(&mut self, messages: impl IntoIterator<Item = Message>) -> usize {
         let mut added = 0;
         for m in messages {
             let new = !self.contains(&m.id);
-            if self.upsert(m) && new {
+            if self.upsert_from(m, false) && new {
                 added += 1;
             }
         }
@@ -474,6 +554,7 @@ impl Timeline {
             ..Default::default()
         };
         self.last_updated_at = None;
+        self.held_newest = None;
         self.resets += 1;
         self.seeded.clear();
         self.bump();
@@ -704,6 +785,9 @@ impl Timeline {
                     }
                 };
                 self.pagination.window_floor = Some(floor);
+                if first {
+                    self.advance(newest_update(&messages));
+                }
                 messages.retain(|m| !deleted.contains(&m.id));
                 self.pagination.last_page_added = self.extend_counting(messages);
                 if first {
@@ -812,6 +896,9 @@ impl Timeline {
                 };
                 self.pagination.window_floor = Some(floor);
                 self.pagination.dropped_total += page.dropped as u64;
+                if first {
+                    self.advance(newest_update(&page.items));
+                }
                 page.items.retain(|m| !deleted.contains(&m.id));
                 self.pagination.last_page_added = self.extend_counting(page.items);
                 if first {
@@ -833,6 +920,12 @@ impl Timeline {
             self.last_updated_at = Some(at);
         }
     }
+}
+
+/// The newest `_updatedAt` of `messages`: the client holds every change of
+/// their room up to it once a newest page or a room sync brought them.
+pub(crate) fn newest_update(messages: &[Message]) -> Option<RcDate> {
+    messages.iter().filter_map(|m| m.updated_at).max()
 }
 
 // --- grouping helpers ----------------------------------------------------------

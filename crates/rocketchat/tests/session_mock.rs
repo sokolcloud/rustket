@@ -549,7 +549,8 @@ async fn resync_after_reconnect_waits_for_renewed_streams() {
     assert_eq!(
         ev,
         SessionEvent::Resync {
-            reason: ResyncReason::Reconnected
+            reason: ResyncReason::Reconnected,
+            complete: true,
         }
     );
     session.close().await;
@@ -588,17 +589,32 @@ async fn resync_timeout_emits_again_when_streams_are_ready() {
     })
     .await;
     let t0 = tokio::time::Instant::now();
-    expect(&mut events, is_resync).await;
+    let ev = expect(&mut events, is_resync).await;
     assert!(
         t0.elapsed() >= Duration::from_millis(300),
         "{:?}",
         t0.elapsed()
     );
+    // Sent at the deadline with a stream still pending: not complete.
+    assert_eq!(
+        ev,
+        SessionEvent::Resync {
+            reason: ResyncReason::Reconnected,
+            complete: false,
+        }
+    );
     let held = mock
         .wait_frames(1, |i, v| i == 1 && is_sub("user-status")(i, v))
         .await;
     mock.ready(&held[0].1["id"]);
-    expect(&mut events, is_resync).await;
+    let ev = expect(&mut events, is_resync).await;
+    assert_eq!(
+        ev,
+        SessionEvent::Resync {
+            reason: ResyncReason::Reconnected,
+            complete: true,
+        }
+    );
     session.close().await;
 }
 
@@ -627,7 +643,8 @@ async fn stopped_stream_is_resubscribed_and_reported() {
     assert_eq!(
         expect(&mut events, is_resync).await,
         SessionEvent::Resync {
-            reason: ResyncReason::StreamsRestored
+            reason: ResyncReason::StreamsRestored,
+            complete: true,
         }
     );
     assert!(session.degraded_streams().is_empty());
@@ -959,7 +976,8 @@ async fn watch_room_offline_subscribes_when_back() {
     assert_eq!(
         ev,
         SessionEvent::Resync {
-            reason: ResyncReason::Reconnected
+            reason: ResyncReason::Reconnected,
+            complete: true,
         }
     );
     let got = collect_for(&mut events, Duration::from_millis(300)).await;
@@ -1049,12 +1067,14 @@ async fn restoration_resyncs_while_another_stream_stays_down() {
     .await;
     for round in 0..2 {
         stop(&mock, "calendar");
-        // calendar comes back (after one refusal in the first round).
+        // calendar comes back (after one refusal in the first round); the
+        // Resync comes at the deadline, webdav still down: not complete.
         let ev = expect(&mut events, is_resync).await;
         assert_eq!(
             ev,
             SessionEvent::Resync {
-                reason: ResyncReason::StreamsRestored
+                reason: ResyncReason::StreamsRestored,
+                complete: false,
             },
             "round {round}"
         );

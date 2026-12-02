@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Messages, edits and deletions made while Rustket was disconnected (the
+  computer asleep, the network away) are no longer missing from an open
+  room after it reconnects. Before, a message sent or a page of history
+  loaded right after waking, or a new message arriving at the moment of the
+  reconnect, could make the room catch up only from that moment, and what
+  was written during the outage stayed missing until the room was loaded
+  again. A room whose catch-up fails is now loaded again instead of waiting
+  for the next reconnect.
 - Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redo in the message editor of a
   room and of a thread, also while editing a message (⌘Z and ⇧⌘Z on macOS),
   with a Russian or other non-Latin keyboard layout too. Typing is undone

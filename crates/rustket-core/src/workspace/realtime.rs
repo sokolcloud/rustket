@@ -415,15 +415,26 @@ impl Workspace {
 
     // --- realtime: messages -------------------------------------------------------
 
-    /// A new or changed message from the stream (or a REST call result). Updates
-    /// the room timeline and the thread timeline if they are open; a parent update
-    /// (`tcount`, `tlm`, `replies`) reaches both. Confirms a pending message with
-    /// the same `_id`. A newly created message stops its author's typing indicator.
+    /// A new or changed message from a REST call result (a send, an edit, an
+    /// upload, a fetched message). Updates the room timeline and the thread
+    /// timeline if they are open; a parent update (`tcount`, `tlm`, `replies`)
+    /// reaches both. Confirms a pending message with the same `_id`. A newly
+    /// created message stops its author's typing indicator. It does not move
+    /// the room's catch-up time (`Timeline::last_updated_at`): that it reached
+    /// the client says nothing about the rest of the room.
     pub fn apply_message(&mut self, m: Message) {
-        self.apply_message_from(m, true);
+        self.apply_message_from(m, true, false);
     }
 
-    pub(super) fn apply_message_from(&mut self, m: Message, realtime: bool) {
+    /// [`Self::apply_message`] for a message from the stream
+    /// (`__my_messages__`): it also moves the catch-up time of its timelines
+    /// unless events may have been missed (`Timeline::is_held`).
+    pub fn apply_stream_message(&mut self, m: Message) {
+        self.apply_message_from(m, true, true);
+    }
+
+    /// `live`: the message came from the stream ([`Self::apply_stream_message`]).
+    pub(super) fn apply_message_from(&mut self, m: Message, realtime: bool, live: bool) {
         // Before the hidden check: a parent that becomes hidden leaves the
         // index, a hidden message leaves the inbox feeds.
         self.index_message(&m);
@@ -459,18 +470,18 @@ impl Workspace {
         }
         if let Some(tmid) = m.tmid.clone()
             && let Some(t) = self.threads.get_mut(&tmid)
-            && t.upsert(m.clone())
+            && t.upsert_from(m.clone(), live)
         {
             self.mark_thread(&tmid);
         }
         if let Some(t) = self.threads.get_mut(&m.id)
-            && t.upsert(m.clone())
+            && t.upsert_from(m.clone(), live)
         {
             let id = m.id.clone();
             self.mark_thread(&id);
         }
         if let Some(t) = self.timelines.get_mut(&rid)
-            && t.upsert(m)
+            && t.upsert_from(m, live)
         {
             self.mark_timeline(&rid);
         }
@@ -540,7 +551,7 @@ impl Workspace {
             let mut changed = false;
             for mut m in ids {
                 m.unread = None;
-                changed |= t.upsert(m);
+                changed |= t.upsert_from(m, false);
             }
             changed
         };
@@ -610,7 +621,7 @@ impl Workspace {
         let (rid, id) = (m.rid.clone(), m.id.clone());
         let tmid = m.tmid.clone();
         let shown = m.clone();
-        self.apply_message_from(m, true);
+        self.apply_message_from(m, true, false);
         let stored = |t: Option<&Timeline>| {
             t.and_then(|t| t.get(&id))
                 .is_some_and(|i| i.message == shown)

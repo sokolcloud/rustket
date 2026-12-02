@@ -8,6 +8,7 @@ use std::time::Duration;
 use rocketchat::session::{ConnectionState as RcConn, log_safe};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{RestClient, SessionEvent};
+use rustket_core::ServerId;
 use rustket_core::session::runner::{self, RunnerEvent, RunnerHandle};
 use rustket_core::session::{
     Followup, SessionHandle, SessionSpec, apply_event_for, parse_pins, tls_for,
@@ -18,11 +19,11 @@ use rustket_core::workspace::ConnectionState;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
-use super::actor::{Actor, Done};
+use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, rooms, signout};
-use crate::FfiError;
 use crate::dto::account::{AccountNotice, Connection, SyncStatus};
 use crate::error::{ErrorInfo, ErrorKind};
+use crate::{Account, FfiError};
 
 /// How long closing a dropped session may take before it is abandoned (a
 /// close can block on a full socket for the 60 s write timeout).
@@ -46,6 +47,8 @@ pub(super) struct SessionState {
     retry: Option<(u32, u64, ErrorInfo)>,
     /// The timer of `retry`.
     retry_timer: Option<AbortHandle>,
+    /// Replaces the retry delay of a failed sync (the facade's tests).
+    retry_delay: Option<Duration>,
 }
 
 impl SessionState {
@@ -100,6 +103,21 @@ pub(super) fn set_retry_for_test(actor: &mut Actor) -> AbortHandle {
         .spawn(tokio::time::sleep(Duration::from_secs(3_600)));
     actor.session.retry_timer = Some(timer.clone());
     timer
+}
+
+/// Sets the retry delay of a failed sync ([`Account::set_sync_retry_delay_for_tests`]).
+pub(super) fn set_retry_delay_for_tests(actor: &mut Actor, delay: Duration) {
+    actor.session.retry_delay = Some(delay);
+}
+
+/// For the facade's own tests (Rust only, not exported to the apps).
+impl Account {
+    /// Sets the delay before a failed sync of this account's actor is
+    /// retried (`sync::driver::backoff` by default) for every later failure.
+    #[doc(hidden)]
+    pub fn set_sync_retry_delay_for_tests(&self, delay: Duration) {
+        let _ = self.send(Cmd::Life(lifecycle::LifeCmd::TestRetryDelay(delay)));
+    }
 }
 
 /// Results of sync work, tagged with the session generation.
@@ -208,18 +226,21 @@ pub(super) fn stop(actor: &mut Actor) -> Option<Closing> {
     s.generation += 1;
     s.driver.restart();
     let handle = s.handle.take().or(queued)?;
+    Some(close_in_background(sid, async move {
+        handle.session().close().await;
+    }))
+}
+
+/// Runs `close` in a task of its own, given up after [`CLOSE_TIMEOUT`].
+fn close_in_background(sid: ServerId, close: impl Future<Output = ()> + Send + 'static) -> Closing {
     let (done, closing) = watch::channel(false);
     tokio::spawn(async move {
-        if tokio::time::timeout(CLOSE_TIMEOUT, handle.session().close())
-            .await
-            .is_err()
-        {
+        if tokio::time::timeout(CLOSE_TIMEOUT, close).await.is_err() {
             tracing::debug!(server = %sid, "closing a dropped session timed out");
         }
-        drop(handle);
         done.send_replace(true);
     });
-    Some(Closing(closing))
+    Closing(closing)
 }
 
 /// The runner waits in its start backoff (a start attempt failed).
@@ -379,7 +400,7 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             actor.session.clear_retry();
             let started = rooms::sync_started(actor);
             let open = rooms::open_rids(actor);
-            let marks = driver::room_marks(&actor.ws, open.iter().map(String::as_str));
+            let marks = driver::room_marks(&mut actor.ws, open.iter().map(String::as_str));
             let synced = marks.iter().map(|(rid, _)| rid.clone()).collect();
             tokio::spawn(async move {
                 let (delta, rooms) = driver::fetch_resync(&rest, since, marks).await;
@@ -490,6 +511,7 @@ fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
             if let Some(e) = error {
                 tracing::warn!(server = %actor.sid, attempt, error = %log_safe(e), "sync failed; retrying");
             }
+            let delay = actor.session.retry_delay.unwrap_or(delay);
             actor.session.clear_retry();
             actor.session.retry = Some((attempt, millis(delay), info));
             let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
@@ -546,5 +568,35 @@ pub(super) fn sync_status(actor: &Actor) -> SyncStatus {
         SyncStatus::Loading
     } else {
         SyncStatus::Idle
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::runtime;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A close that never ends is given up: the close is `pending`, so only
+    /// the timeout can end the `Closing`, and not before it. The integration
+    /// tests that block a real socket's writer run only where a write is
+    /// sure to block.
+    #[test]
+    fn a_close_that_never_ends_is_given_up() {
+        let rt = runtime::runtime().unwrap();
+        let _rt = rt.enter();
+        let started = std::time::Instant::now();
+        let closing = close_in_background(ServerId("s".into()), std::future::pending());
+        rt.block_on(tokio::time::timeout(WAIT, closing.clone().wait()))
+            .unwrap();
+        assert!(closing.is_done());
+        // A lower bound on a timer holds at any machine speed.
+        assert!(
+            started.elapsed() >= CLOSE_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

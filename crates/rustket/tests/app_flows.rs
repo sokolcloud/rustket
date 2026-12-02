@@ -583,6 +583,7 @@ async fn sync_failure_retries_and_resync_coalesces() {
         &sid,
         SessionEvent::Resync {
             reason: ResyncReason::Overflow,
+            complete: true,
         },
     );
     let _ = app.update(m);
@@ -1747,6 +1748,101 @@ async fn unread_elsewhere_after_quiet_history_is_kept() {
             .is_some()
     );
     assert!(!unread_elsewhere_wants_read(&mut app, &sid, T0 + 12));
+}
+
+/// A resync whose delta arrives but whose room sync for the open room fails:
+/// the room would wait for the next resync with the outage's messages
+/// missing, so its timeline is reset and its first page asked again
+/// (`reset_left_behind`).
+#[tokio::test]
+async fn open_room_whose_room_sync_failed_is_loaded_again() {
+    use rocketchat::session::ConnectionState as Conn;
+    use rustket_core::sync::{DeltaData, driver};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = loaded_app(dir.path());
+    let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+    let (cursor, ticket) = ws.begin_load_older_ticket("r1").unwrap();
+    let page = vec![rc_msg("h1", "r1", T0 - 50, "B")];
+    let _ = app.update(room_msg(
+        &app,
+        &sid,
+        "r1",
+        rustket::room::Message::HistoryPage(cursor, ticket, Ok(page)),
+    ));
+    let m = ev(&app, &sid, SessionEvent::Connection(Conn::Connecting));
+    let _ = app.update(m);
+    let m = ev(
+        &app,
+        &sid,
+        SessionEvent::Resync {
+            reason: ResyncReason::Reconnected,
+            complete: true,
+        },
+    );
+    let _ = app.update(m);
+    // What `start_sync` reads for the room syncs (no session in this test).
+    let s = app.servers.get_mut(&sid).unwrap();
+    let marks = driver::room_marks(&mut s.workspace, ["r1"]);
+    assert_eq!(marks.len(), 1, "r1 is synced from its time");
+    let epoch = s.generation;
+    let _ = app.update(Message::Resynced(
+        sid.clone(),
+        epoch,
+        Ok(Box::new(DeltaData::default())),
+        vec![Err(Failure::from(rocketchat::Error::Timeout(
+            "chat.syncMessages",
+        )))],
+    ));
+    let t = app.servers[&sid].workspace.timeline("r1").unwrap();
+    assert!(t.get("h1").is_none(), "timeline reset");
+    assert!(!t.pagination.loaded);
+    // The first page was asked again; with no session it fails at once.
+    assert_eq!(t.pagination.error.as_deref(), Some("not connected"));
+}
+
+/// The delta fails too: the room is not reset, since the whole resync is
+/// tried again.
+#[tokio::test]
+async fn open_room_is_not_reset_when_the_delta_failed() {
+    use rocketchat::session::ConnectionState as Conn;
+    use rustket_core::sync::driver;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = loaded_app(dir.path());
+    let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+    let (cursor, ticket) = ws.begin_load_older_ticket("r1").unwrap();
+    let page = vec![rc_msg("h1", "r1", T0 - 50, "B")];
+    let _ = app.update(room_msg(
+        &app,
+        &sid,
+        "r1",
+        rustket::room::Message::HistoryPage(cursor, ticket, Ok(page)),
+    ));
+    let m = ev(&app, &sid, SessionEvent::Connection(Conn::Connecting));
+    let _ = app.update(m);
+    let m = ev(
+        &app,
+        &sid,
+        SessionEvent::Resync {
+            reason: ResyncReason::Reconnected,
+            complete: true,
+        },
+    );
+    let _ = app.update(m);
+    let s = app.servers.get_mut(&sid).unwrap();
+    let _ = driver::room_marks(&mut s.workspace, ["r1"]);
+    let epoch = s.generation;
+    let _ = app.update(Message::Resynced(
+        sid.clone(),
+        epoch,
+        Err(Failure::from(rocketchat::Error::Timeout(
+            "subscriptions.get",
+        ))),
+        vec![Err(Failure::from(rocketchat::Error::Timeout(
+            "chat.syncMessages",
+        )))],
+    ));
+    let t = app.servers[&sid].workspace.timeline("r1").unwrap();
+    assert!(t.get("h1").is_some(), "reset although a retry is due");
 }
 
 /// Own messages never count as unread: marked unread elsewhere after an own

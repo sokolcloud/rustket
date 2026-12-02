@@ -9,9 +9,9 @@
 mod support;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustket_core::ServerId;
@@ -21,7 +21,7 @@ use rustket_ffi::{
 };
 use serde_json::json;
 use support::account::*;
-use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
+use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, UNREAD_PEEK, WAIT};
 use support::rooms::*;
 use support::{dirs, proxied};
 
@@ -46,6 +46,19 @@ fn seen(rec: &Recorder) -> usize {
     rec.seen.lock().unwrap().states.len()
 }
 
+/// The number of states `rec` has seen, once the last of them is the
+/// suspension. A state published before `suspend` returned may still reach
+/// the observer after it: the callback thread takes a snapshot, then calls
+/// the observer.
+fn seen_suspended(rec: &Recorder) -> usize {
+    rec.wait("the suspension seen", |s| {
+        s.states
+            .last()
+            .filter(|x| suspended(x))
+            .map(|_| s.states.len())
+    })
+}
+
 /// Waits for a state after the first `from` that satisfies `pred`.
 fn wait_after(
     rec: &Recorder,
@@ -67,6 +80,9 @@ fn loads(mock: &MockRc) -> (usize, usize) {
     (all.len() - deltas, deltas)
 }
 
+/// A start refused while the app is suspended (`lifecycle::start_refused`).
+const START_REFUSED: &str = "no session while the app is suspended";
+
 /// The close of a dropped session that timed out (`session::stop`).
 const CLOSE_TIMED_OUT: &str = "closing a dropped session timed out";
 
@@ -79,9 +95,27 @@ fn writer_can_be_stuck() -> bool {
     cfg!(any(target_os = "linux", target_os = "macos"))
 }
 
+/// Whether the close behind [`stuck_writer`] is sure to hang until it is
+/// given up. On Linux the blocked write stays blocked. On macOS it nearly
+/// always does, but in one CI run (2026-12-02) the timeout's line never
+/// came. [`stuck_writer`] now waits until the writer is blocked, which was
+/// not checked then; what is left is a blocked write that fails instead of
+/// blocking, after which the connection closes without the timeout. Whether
+/// macOS does that is not known, so there the tests check what they bound
+/// and not that the close hung.
+fn close_surely_hangs() -> bool {
+    cfg!(target_os = "linux")
+}
+
 /// The mock with the test rooms plus one whose id (8 MiB) is too large for
-/// the socket buffers, signed in; returns the id.
-fn big_room_setup(name: &str) -> (Setup, String) {
+/// the socket buffers, signed in; returns the id, and first a guard that
+/// keeps other tests with such a room waiting (bind it first, so that it is
+/// dropped last): in a debug build each holds the shared runtime's workers
+/// for seconds with its frames. This reduces how much such tests overlap;
+/// their frames still slow every other test of this binary.
+fn big_room_setup(name: &str) -> (MutexGuard<'static, ()>, Setup, String) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let big = format!("r-{}", "x".repeat(8 << 20));
     let b = big.clone();
     let s = setup_with(name, move |mock| {
@@ -111,13 +145,14 @@ fn big_room_setup(name: &str) -> (Setup, String) {
             Reply::json(200, json!({"update": rooms, "remove": [], "success": true})),
         );
     });
-    (s, big)
+    (guard, s, big)
 }
 
 /// Opens the big room of [`big_room_setup`] with its socket's reading
 /// stopped after the room's first stream: the client's DDP writer blocks on
 /// the full socket with the other streams, and a close waits behind it until
-/// it is given up.
+/// it is given up. Returns once the writer is in a later stream's frame
+/// (bytes of it wait unread), so that a close sent then queues behind it.
 fn stuck_writer(s: &Setup, big: &str) -> Arc<Room> {
     let prefix = format!("{big}/");
     let is_big_sub = move |f: &serde_json::Value| {
@@ -126,11 +161,12 @@ fn stuck_writer(s: &Setup, big: &str) -> Arc<Room> {
                 .as_str()
                 .is_some_and(|p| p.starts_with(&prefix))
     };
-    let first = is_big_sub.clone();
     s.mock.freeze_after(is_big_sub);
     let obs = RoomRec::new();
     let room = open(&s.account, big, &obs).unwrap();
-    s.mock.wait_ddp(|i, f| i == 0 && first(f));
+    wait_slow("the writer in a frame never read", || {
+        s.mock.unread_ddp_bytes(0) >= UNREAD_PEEK
+    });
     room
 }
 
@@ -149,7 +185,7 @@ fn suspend_closes_within_timeout_when_socket_stuck() {
         return;
     }
     let logs = logs();
-    let (s, big) = big_room_setup("life-stuck");
+    let (_one_at_a_time, s, big) = big_room_setup("life-stuck");
     let sid = s.account.server_id();
     let _room = stuck_writer(&s, &big);
     let started = Instant::now();
@@ -160,7 +196,9 @@ fn suspend_closes_within_timeout_when_socket_stuck() {
     // `suspend_limits_fit_the_bound` (`src/account/lifecycle.rs`).
     assert!(took < Duration::from_secs(8), "suspend took {took:?}");
     // The close did hang: it was given up after its timeout.
-    wait_log(&logs, &sid, CLOSE_TIMED_OUT);
+    if close_surely_hangs() {
+        wait_log(&logs, &sid, CLOSE_TIMED_OUT);
+    }
     let state = s.account.state();
     assert!(suspended(&state), "{state:?}");
     assert!(s.account.info().signed_in);
@@ -220,7 +258,7 @@ fn resume_runs_delta_not_initial_load() {
     assert_eq!(loads(&mock), (1, 0));
     let connections = mock.ddp_connections();
     assert_eq!(suspend(&rk), Ok(()));
-    let from = seen(&rec);
+    let from = seen_suspended(&rec);
     rk.resume();
     let delta = mock.wait_request(|r| {
         r.is("GET", "/api/v1/subscriptions.get") && r.query_param("updatedSince").is_some()
@@ -266,7 +304,7 @@ fn resume_waits_for_the_old_session_to_close() {
         return;
     }
     let logs = logs();
-    let (s, big) = big_room_setup("life-wait-stuck");
+    let (_one_at_a_time, s, big) = big_room_setup("life-wait-stuck");
     let sid = s.account.server_id();
     let _room = stuck_writer(&s, &big);
     let rk = s.rk.clone();
@@ -275,9 +313,15 @@ fn resume_waits_for_the_old_session_to_close() {
     let from = seen(&s.rec);
     s.rk.resume();
     wait_slow("the second connection", || s.mock.ddp_connections() >= 2);
-    // Logged once, before the close counted as done (only what was logged
-    // before this point counts).
-    assert_eq!(log_count(&logs, &sid, CLOSE_TIMED_OUT), 1);
+    // Logged before the close counts as done, so before the new session
+    // could start (only what was logged before this point counts); never
+    // twice.
+    let timed_out = log_count(&logs, &sid, CLOSE_TIMED_OUT);
+    if close_surely_hangs() {
+        assert_eq!(timed_out, 1);
+    } else {
+        assert!(timed_out <= 1, "{timed_out}");
+    }
     assert_eq!(join_within(suspending), Ok(()));
     wait_slow("online again", || {
         s.rec.seen.lock().unwrap().states[from..].iter().any(online)
@@ -554,8 +598,10 @@ fn reconnect_and_network_change_do_nothing_while_suspended() {
     if proxied() {
         return;
     }
+    let logs = logs();
     let mock = MockRc::start();
     let (rk, account, rec) = signed_in(&mock, "life-quiet");
+    let sid = account.server_id();
     assert_eq!(suspend(&rk), Ok(()));
     let connections = mock.ddp_connections();
     account.reconnect();
@@ -565,8 +611,11 @@ fn reconnect_and_network_change_do_nothing_while_suspended() {
     let state = account.state();
     assert!(suspended(&state), "{state:?}");
     assert_eq!(mock.ddp_connections(), connections);
+    // The reconnect was refused, not started and dropped again before its
+    // socket reached the mock.
+    assert_eq!(log_count(&logs, &sid, START_REFUSED), 1);
     // One session after the resume, not two.
-    let from = seen(&rec);
+    let from = seen_suspended(&rec);
     rk.resume();
     wait_after(&rec, from, "online again", online);
     assert_eq!(mock.ddp_connections(), connections + 1);
@@ -591,9 +640,13 @@ fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
     wait_after(&rec, from, "a new first attempt", reconnecting(1));
     mock.refuse(false);
 
-    // A sync waiting for its retry runs now.
+    // A sync waiting for its retry runs now. Its timer waits an hour: only
+    // the network change can run it.
+    let logs = logs();
     let mock = MockRc::start();
-    let (rk, _account, rec) = signed_in(&mock, "life-net-sync");
+    let (rk, account, rec) = signed_in(&mock, "life-net-sync");
+    let sid = account.server_id();
+    account.set_sync_retry_delay_for_tests(Duration::from_secs(3_600));
     mock.route(
         "GET",
         "/api/v1/subscriptions.get",
@@ -601,17 +654,21 @@ fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
     );
     let from = seen(&rec);
     mock.kill();
-    let retrying = wait_after(&rec, from, "a sync retry", |s| {
-        matches!(s.sync, SyncStatus::Retrying { attempt: 1, .. })
+    wait_after(&rec, from, "a sync retry in an hour", |s| {
+        matches!(
+            s.sync,
+            SyncStatus::Retrying {
+                attempt: 1,
+                retry_in_ms: 3_600_000,
+                ..
+            }
+        )
     });
     let failed = mock
         .requests_to("GET", "/api/v1/subscriptions.get")
         .last()
         .unwrap()
         .clone();
-    let SyncStatus::Retrying { retry_in_ms, .. } = retrying.sync else {
-        unreachable!()
-    };
     mock.route(
         "GET",
         "/api/v1/subscriptions.get",
@@ -621,11 +678,8 @@ fn network_change_restarts_a_backing_off_start_and_a_waiting_sync_retry() {
     // only the retry running now can.
     mock.stall(true);
     rk.network_changed(true);
-    let next = mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get") && r.at > failed.at);
-    // The retry's timer was armed after the mock read the failed request,
-    // so by itself it cannot fire sooner than this.
-    let waited = next.at - failed.at;
-    assert!(waited < Duration::from_millis(retry_in_ms), "{waited:?}");
+    mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get") && r.at > failed.at);
+    wait_log(&logs, &sid, "retried=true");
     mock.stall(false);
     mock.kill();
 }

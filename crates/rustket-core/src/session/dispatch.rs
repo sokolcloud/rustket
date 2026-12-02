@@ -90,6 +90,9 @@ pub fn apply_event_for(
     use SessionEvent as E;
     match ev {
         E::Connection(s) => {
+            if !s.is_connected() {
+                ws.connection_lost();
+            }
             // A closed session after logout keeps the LoggedOut state.
             if *ws.connection() != ConnectionState::LoggedOut {
                 ws.apply_connection(map_connection(s));
@@ -97,12 +100,16 @@ pub fn apply_event_for(
             Followup::None
         }
         E::Ready { me } => {
+            // A new session: what happened before it was not streamed; its
+            // streams are subscribed.
+            ws.session_ready();
             ws.apply_me((**me).clone());
             ws.apply_connection(ConnectionState::Connected);
             Followup::InitialLoad
         }
-        E::Resync { reason } => {
-            tracing::debug!(?reason, "resync requested");
+        E::Resync { reason, complete } => {
+            tracing::debug!(?reason, complete, "resync requested");
+            ws.resync_sign(reason, *complete);
             let reconnected = matches!(reason, ResyncReason::Reconnected);
             if reconnected {
                 ws.apply_connection(ConnectionState::Connected);
@@ -136,13 +143,16 @@ pub fn apply_event_for(
                 || ws.subscription(&message.rid).is_some()
                 || ws.timeline(&message.rid).is_some()
             {
-                ws.apply_message((**message).clone());
+                ws.apply_stream_message((**message).clone());
             }
             Followup::None
         }
         // Streams that are down are re-subscribed by the session, which sends
-        // a Resync once they are back; nothing to change in the state here.
-        E::Degraded { .. } => Followup::None,
+        // a Resync once they are back; until then events may be missing.
+        E::Degraded { streams } => {
+            ws.streams_down(streams);
+            Followup::None
+        }
         // An import replaced history in bulk: reload the room from scratch.
         E::MessagesImported { rid } => {
             ws.reset_room_timelines(rid);
@@ -735,7 +745,8 @@ mod tests {
             apply_event(
                 &mut ws,
                 &SessionEvent::Resync {
-                    reason: ResyncReason::Reconnected
+                    reason: ResyncReason::Reconnected,
+                    complete: true,
                 }
             ),
             Followup::Resync { reconnected: true }
@@ -744,7 +755,8 @@ mod tests {
             apply_event(
                 &mut ws,
                 &SessionEvent::Resync {
-                    reason: ResyncReason::Overflow
+                    reason: ResyncReason::Overflow,
+                    complete: true,
                 }
             ),
             Followup::Resync { reconnected: false }

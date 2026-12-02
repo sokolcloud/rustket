@@ -52,6 +52,7 @@ impl Out {
             self.overflow_queued = true;
             self.pending.push_back(SessionEvent::Resync {
                 reason: ResyncReason::Overflow,
+                complete: true,
             });
         }
     }
@@ -124,7 +125,7 @@ pub(super) async fn run(
             permit = sender.reserve(), if has_pending => match permit {
                 Ok(permit) => {
                     if let Some(event) = out.pending.pop_front() {
-                        if matches!(event, SessionEvent::Resync { reason: ResyncReason::Overflow }) {
+                        if matches!(event, SessionEvent::Resync { reason: ResyncReason::Overflow, .. }) {
                             out.overflow_queued = false;
                         }
                         permit.send(event);
@@ -167,6 +168,7 @@ pub(super) async fn run(
                             stream: "ddp".into(),
                             dropped: n,
                         },
+                        complete: true,
                     })
                 }
                 Err(broadcast::error::RecvError::Closed) => {
@@ -259,7 +261,8 @@ mod tests {
         assert_eq!(
             h.rx.recv().await,
             Some(SessionEvent::Resync {
-                reason: ResyncReason::Overflow
+                reason: ResyncReason::Overflow,
+                complete: true,
             })
         );
         h.feed.send(del("after")).unwrap();
@@ -278,6 +281,7 @@ mod tests {
             conn(ConnectionState::Connected),
             SessionEvent::Resync {
                 reason: ResyncReason::Reconnected,
+                complete: true,
             },
             SessionEvent::Degraded { streams: vec![] },
         ];
@@ -300,7 +304,8 @@ mod tests {
                     e,
                     SessionEvent::MessageDeleted { .. }
                         | SessionEvent::Resync {
-                            reason: ResyncReason::Overflow
+                            reason: ResyncReason::Overflow,
+                            complete: true,
                         }
                 )
             })
@@ -310,7 +315,8 @@ mod tests {
         expected.push(conn(ConnectionState::Closed));
         assert_eq!(controls, expected);
         assert!(got.contains(&SessionEvent::Resync {
-            reason: ResyncReason::Overflow
+            reason: ResyncReason::Overflow,
+            complete: true,
         }));
     }
 
@@ -386,7 +392,8 @@ mod tests {
                 reason: ResyncReason::Lagged {
                     stream: "ddp".into(),
                     dropped: 2
-                }
+                },
+                complete: true,
             })
         );
         for i in 2..6 {

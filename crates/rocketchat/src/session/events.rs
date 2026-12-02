@@ -280,6 +280,13 @@ pub enum SessionEvent {
     /// were dropped. Only sent while connected.
     Resync {
         reason: ResyncReason,
+        /// `false` only for the `Resync` sent after `resync_wait` while some
+        /// stream subscriptions are not renewed yet (down or still pending):
+        /// events of those streams may still be missed until the next
+        /// `Resync`, which follows once they are. A `Lagged` or `Overflow`
+        /// `Resync` reports dropped events and says nothing about the
+        /// subscriptions; it is always `true`.
+        complete: bool,
     },
     /// The token was rejected (revoked, expired, user deactivated). The session
     /// stopped; log in again. Always the last event.

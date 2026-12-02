@@ -13,10 +13,15 @@ impl Workspace {
     /// the unread divider and restores the room's pending messages.
     pub fn open_room(&mut self, rid: &str) -> &Timeline {
         let ls = self.subscription(rid).and_then(|s| s.ls);
-        let t = self
-            .timelines
-            .entry(rid.to_owned())
-            .or_insert_with(|| Timeline::new_room(rid));
+        let whole = self.streams_are_whole();
+        let t = self.timelines.entry(rid.to_owned()).or_insert_with(|| {
+            let mut t = Timeline::new_room(rid);
+            // Opened while events may be missing: like the open rooms.
+            if !whole {
+                t.hold();
+            }
+            t
+        });
         t.set_unread_since(ls);
         for item in self.outbox.values() {
             if t.accepts(&item.message) {
@@ -91,7 +96,7 @@ impl Workspace {
             .entry(tmid.to_owned())
             .or_insert_with(|| Timeline::new_thread(rid, tmid));
         if let Some(p) = parent.as_ref() {
-            t.upsert(p.clone());
+            t.upsert_from(p.clone(), false);
         }
         for item in self.outbox.values() {
             if t.accepts(&item.message) {
@@ -120,8 +125,11 @@ impl Workspace {
 
     /// Starts a history request; pass the ticket to [`Self::finish_load_older_ticket`].
     pub fn begin_load_older_ticket(&mut self, rid: &str) -> Option<(HistoryCursor, PageTicket)> {
-        let c = self.timelines.get_mut(rid)?.begin_load_older_ticket();
+        let whole = self.whole_generation();
+        let t = self.timelines.get_mut(rid)?;
+        let c = t.begin_load_older_ticket();
         if c.is_some() {
+            t.set_request_whole(whole);
             self.mark_timeline(rid);
         }
         c
@@ -158,9 +166,13 @@ impl Workspace {
         result: Result<Vec<Message>, String>,
     ) -> bool {
         let watermark = self.room_watermark(rid);
+        let whole = self.whole_since(self.timelines.get(rid).and_then(Timeline::request_whole));
         let Some(t) = self.timelines.get_mut(rid) else {
             return false;
         };
+        // The newest page, asked while no event could be missed and none was
+        // since: the room's catch-up ends with it.
+        let ends = whole && !t.pagination.loaded && result.is_ok();
         let ids: Vec<String> = result
             .as_ref()
             .map(|ms| ms.iter().map(|m| m.id.clone()).collect())
@@ -185,6 +197,9 @@ impl Workspace {
         if applied {
             if let Some(w) = watermark {
                 t.set_sync_watermark_if_missing(w);
+            }
+            if ends {
+                t.release();
             }
             self.confirm_delivered(&ids);
             self.mark_timeline(rid);

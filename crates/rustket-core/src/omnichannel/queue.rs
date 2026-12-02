@@ -566,7 +566,8 @@ mod tests {
         use rocketchat::session::{ChangeKind, ResyncReason};
         use serde_json::json;
         assert!(needs_reinit(&SessionEvent::Resync {
-            reason: ResyncReason::Reconnected
+            reason: ResyncReason::Reconnected,
+            complete: true,
         }));
         // Availability changes are detected by `OmnichannelState::apply_event`
         // (it compares the `/me` status); a raw `userData` is never trusted.
