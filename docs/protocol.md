@@ -111,6 +111,40 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 - `loadHistory` returns `result: false` (not an error) for a missing room or a room the user cannot
   access. The client maps it to `Error::Api{error_type: "error-not-allowed"}`.
 - `chat.syncMessages?roomId&lastUpdate=ISO` → `{result: {updated: [...], deleted: [{_id, _deletedAt}]}}`.
+  The server returns every message of the room (thread replies included, `_hidden` not) with
+  `_updatedAt > lastUpdate` and every trashed one with `_deletedAt > lastUpdate`, without a limit
+  or paging. The stamps come from the app server's clock at write time, so a write can become
+  visible after a later one; the client asks from 30 s (`sync::SAFETY_MARGIN`) before the room's
+  catch-up time.
+- The catch-up time of an open room (`Timeline::last_updated_at`, `rustket-core`) is a server time
+  up to which the client holds every change of the room's loaded window; it may lag, it must
+  never lead. Only evidence moves it: the newest `_updatedAt` of the first page (the newest
+  window), of a resync's room sync (asked from it), and of a stream message while no event can
+  have been missed; the one fallback, after an empty or failed first page, sets it from the
+  room's own times, else from the clock less a margin, if still unset
+  (`Timeline::set_sync_watermark_if_missing`). A REST result (an own send, an edit, an upload, a
+  fetched message, an older page) leaves it alone: the socket may be dead without the client
+  knowing yet (after sleep the heartbeat notices it only later). From every sign of missed
+  events (a connection that is not connected, a `Degraded` naming a stream that brings timeline
+  changes, every `Resync`, a new session's `Ready`; the core's dispatcher sees them all) every
+  open room is held: stream messages no longer move its time. The streams count as whole again
+  only after a new session's `Ready` or a `Resync` sent while nothing is missing: the session's
+  `Resync` with `complete: true` after a loss (the one sent at `resync_wait` while
+  subscriptions are still down or pending has `complete: false`), and no
+  `stream-room-messages` or room
+  `deleteMessage`/`deleteMessageBulk`/`messagesImported` stream down in the last `Degraded`
+  (other streams, such as typing or user notifications, do not hold the rooms). A pump's
+  `Lagged`/`Overflow` `Resync` says nothing about the subscriptions and does not end a loss.
+  The hold ends for a room when a resync whose room times were read after the last sign, while
+  the streams were whole, applies its room sync, or when its first page, asked under the same
+  condition, arrives. A room whose room sync failed keeps its time for the next resync; the
+  desktop resets and reloads it when no further resync is coming
+  (`sync::driver::reset_left_behind`), and a first page asked before a new session and still in
+  flight at its full load is dropped and asked again. A down timeline stream that is removed
+  rather than restored (a room left while its watch is rate limited) is followed by no
+  `Resync`, so the rooms stay held until the next `Resync` of any kind (at the latest the next
+  reconnect): no hole, larger room syncs then
+  (`docs/mobile.md`, Open items). The value is not stored in the offline cache.
 - `method.call` body: `{"message": "<stringified {msg:'method', id, method, params}>"}`. The response
   is `{"message": "<stringified {msg:'result', id, result|error}>", "success": bool}`. Errors look like
   `{"isClientSafe":true,"error":404,"reason":"Method 'x' not found","errorType":"Meteor.Error"}`.
@@ -313,7 +347,8 @@ test cannot trigger without changing global server state).
   `Resync`, `Degraded`) are never dropped and keep their order; when the event channel is full,
   stream events are dropped and a `Resync { Overflow }` is queued. `Resync { Reconnected }` is
   emitted only while connected, once every subscription (global and watched rooms) is renewed;
-  if that takes longer than `resync_wait` (15 s) it is emitted anyway and again once they are.
+  if that takes longer than `resync_wait` (15 s) it is emitted anyway (`complete: false`) and
+  again once they are (`complete: true`).
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.
 - Limits: DDP frames are capped at 16 MiB. Any user can submit a message with an empty `msg` and
   an arbitrary `md`, which the server relays verbatim (also through REST history). The models

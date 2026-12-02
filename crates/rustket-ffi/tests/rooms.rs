@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use rustket_ffi::{
-    AccountPhase, Delivery, ErrorKind, FfiError, MessageBody, RoomClosedReason, SendAvailability,
-    SignedOutReason,
+    AccountPhase, Connection, Delivery, ErrorKind, FfiError, MessageBody, Room, RoomClosedReason,
+    SendAvailability, SignedOutReason, SyncStatus,
 };
 use serde_json::json;
 use support::account::*;
@@ -925,6 +925,193 @@ fn reconnect_rewatches_and_reloads_open_rooms() {
     assert!(t.has_more_before);
 }
 
+/// `id`, a message from bob at `ts`, stored on the server: in the history
+/// and in what `chat.syncMessages` answers, not streamed.
+fn store(s: &Setup, rid: &str, id: &str, ts: i64) {
+    s.rooms
+        .history
+        .lock()
+        .unwrap()
+        .entry(rid.to_owned())
+        .or_default()
+        .push((ts, message(rid, id, ts, (BOB, "bob"), "written meanwhile")));
+}
+
+/// The `lastUpdate` of every `chat.syncMessages` request of `rid`.
+fn room_syncs(mock: &MockRc, rid: &str) -> Vec<String> {
+    mock.requests_to("GET", "/api/v1/chat.syncMessages")
+        .into_iter()
+        .filter(|r| r.query_param("roomId").as_deref() == Some(rid))
+        .filter_map(|r| r.query_param("lastUpdate"))
+        .collect()
+}
+
+/// Waits until a sync started and ended after the first `from` account
+/// states: a `Loading` state, then an `Idle` one (its result is applied and
+/// the room timelines published).
+fn wait_sync_after(rec: &Recorder, from: usize) {
+    rec.wait("a sync started and applied", |s| {
+        let states = &s.states[from.min(s.states.len())..];
+        let started = states.iter().position(|x| x.sync == SyncStatus::Loading)?;
+        states[started..]
+            .iter()
+            .any(|x| x.sync == SyncStatus::Idle)
+            .then_some(())
+    });
+}
+
+/// The message `id` bob wrote at `ts` while the session was down reaches
+/// the timeline after the resync was applied (at most [`WAIT`]: also when
+/// the room loads its timeline again instead).
+fn assert_resynced(s: &Setup, room: &Room, id: &str, ts: i64) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while row(&room.snapshot(), id).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{id}, written while the session was down, is missing after the resync; its room \
+             sync asked for changes after {:?} ({id} at {})",
+            room_syncs(&s.mock, MAIN),
+            iso(ts)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The connection drops and bob writes g-gap meanwhile. After the reconnect
+/// `__my_messages__` is renewed at once, but one of the room's streams is
+/// confirmed late (the session's `Resync { Reconnected }` waits for every
+/// renewed subscription, up to 15 s), and m-live streams in before it. The
+/// resync's room sync must still bring g-gap (it asks from m-live less 30 s
+/// instead: the core's `Timeline::last_updated_at` moved with m-live).
+#[test]
+fn resync_gap_live_message_before_the_resync_of_a_reconnect() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-gap-live");
+    s.rooms.answer_syncs(&s.mock);
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let deletes = format!("{MAIN}/deleteMessage");
+    let (conn, _) = s
+        .mock
+        .wait_ddp(|_, f| f["msg"] == "sub" && f["params"][0] == deletes);
+    let renewed = Gate::new();
+    let held = deletes.clone();
+    s.mock.hold_ready(move |f| f["params"][0] == held, &renewed);
+    s.mock.kill();
+    store(&s, MAIN, "g-gap", T0 + 200_000);
+    s.mock
+        .wait_ddp(|i, f| i > conn && f["msg"] == "sub" && f["params"][0] == "__my_messages__");
+    s.mock
+        .wait_ddp(|i, f| i > conn && f["msg"] == "sub" && f["params"][0] == deletes);
+    store(&s, MAIN, "m-live", T0 + 300_000);
+    push_message(
+        &s.mock,
+        live_message(MAIN, "m-live", T0 + 300_000, "written meanwhile"),
+    );
+    obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
+    assert!(room_syncs(&s.mock, MAIN).is_empty(), "no resync yet");
+    let from = s.rec.seen.lock().unwrap().states.len();
+    renewed.open();
+    wait_until("the room sync", || !room_syncs(&s.mock, MAIN).is_empty());
+    wait_sync_after(&s.rec, from);
+    assert_resynced(&s, &room, "g-gap", T0 + 200_000);
+}
+
+/// The connection drops and the WebSocket stays refused while REST works
+/// (a proxy, or a session waiting in its reconnect backoff); bob writes
+/// g-gap, then the user sends a message, which goes out over REST. Back
+/// online, the resync's room sync must still bring g-gap (it asks from the
+/// send's echo less 30 s instead).
+#[test]
+fn resync_gap_message_sent_while_the_session_is_down() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-gap-send");
+    s.rooms.answer_syncs(&s.mock);
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let from = s.rec.seen.lock().unwrap().states.len();
+    s.mock.refuse_websocket(true);
+    s.mock.kill();
+    s.rec.wait("the session down", |st| {
+        st.states[from..]
+            .iter()
+            .find(|x| x.connection != Connection::Online)
+            .cloned()
+    });
+    store(&s, MAIN, "g-gap", T0 + 200_000);
+    let id = send(&room, "sent while the session is down").unwrap();
+    obs.wait_timeline("the sent message", |t| is_sent(t, &id));
+    assert!(room_syncs(&s.mock, MAIN).is_empty(), "no resync yet");
+    let from = s.rec.seen.lock().unwrap().states.len();
+    s.mock.refuse_websocket(false);
+    s.account.reconnect();
+    wait_until("the room sync", || !room_syncs(&s.mock, MAIN).is_empty());
+    wait_sync_after(&s.rec, from);
+    assert_resynced(&s, &room, "g-gap", T0 + 200_000);
+}
+
+/// The app is suspended (the session closes, REST still works); bob writes
+/// g-gap and a message the user sent settles meanwhile. After the resume the
+/// resync's room sync must still bring g-gap.
+#[test]
+fn resync_gap_message_sent_while_suspended() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-gap-suspended");
+    s.rooms.answer_syncs(&s.mock);
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let rk = s.rk.clone();
+    assert_eq!(call("suspend", async move { rk.suspend().await }), Ok(()));
+    store(&s, MAIN, "g-gap", T0 + 200_000);
+    let id = send(&room, "sent while suspended").unwrap();
+    obs.wait_timeline("the sent message", |t| is_sent(t, &id));
+    assert!(room_syncs(&s.mock, MAIN).is_empty(), "no resync yet");
+    let from = s.rec.seen.lock().unwrap().states.len();
+    s.rk.resume();
+    wait_until("the room sync", || !room_syncs(&s.mock, MAIN).is_empty());
+    wait_sync_after(&s.rec, from);
+    assert_resynced(&s, &room, "g-gap", T0 + 200_000);
+}
+
+/// The normal case: messages came live while the streams were whole. A
+/// reconnect with nothing new asks from the last of them (less 30 s), and
+/// after it the time moves on with the next live message.
+#[test]
+fn quiet_reconnect_resyncs_from_the_last_live_message() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-quiet");
+    s.rooms.answer_syncs(&s.mock);
+    let obs = RoomRec::new();
+    let _room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    for (id, at) in [("m-live", T0 + 300_000), ("m-next", T0 + 400_000)] {
+        store(&s, MAIN, id, at);
+        push_message(&s.mock, live_message(MAIN, id, at, "live"));
+        obs.wait_timeline("the live message", |t| row(t, id).is_some());
+        let before = room_syncs(&s.mock, MAIN).len();
+        let from = s.rec.seen.lock().unwrap().states.len();
+        s.mock.kill();
+        wait_until("the room sync", || room_syncs(&s.mock, MAIN).len() > before);
+        wait_sync_after(&s.rec, from);
+        assert_eq!(
+            room_syncs(&s.mock, MAIN)[before..],
+            [iso(at - 30_000)],
+            "the room sync after {id}"
+        );
+    }
+}
+
 #[test]
 fn hidden_system_types_filtered() {
     if proxied() {
@@ -1155,4 +1342,175 @@ fn no_message_body_or_token_in_logs() {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
     }
+}
+
+/// `chat.syncMessages` answered like the server: messages whose
+/// `_updatedAt` is after `lastUpdate` and trash entries deleted after it.
+fn sync_route_with_trash(s: &Setup, trash: Arc<std::sync::Mutex<Vec<(String, i64)>>>) {
+    let rooms = s.rooms.clone();
+    s.mock
+        .route_fn("GET", "/api/v1/chat.syncMessages", move |r| {
+            let rid = r.query_param("roomId").unwrap_or_default();
+            let since = r
+                .query_param("lastUpdate")
+                .and_then(|d| rocketchat::RcDate::parse_iso(&d))
+                .map_or(i64::MIN, |d| d.timestamp_millis());
+            let at = |v: &serde_json::Value| {
+                v.as_str()
+                    .and_then(rocketchat::RcDate::parse_iso)
+                    .map_or(i64::MIN, |d| d.timestamp_millis())
+            };
+            let updated: Vec<serde_json::Value> = rooms
+                .history
+                .lock()
+                .unwrap()
+                .get(&rid)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, m)| m)
+                .filter(|m| at(&m["_updatedAt"]) > since)
+                .collect();
+            let deleted: Vec<serde_json::Value> = trash
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, d)| *d > since)
+                .map(|(id, d)| json!({"_id": id, "_deletedAt": iso(*d)}))
+                .collect();
+            Reply::json(
+                200,
+                json!({"result": {"updated": updated, "deleted": deleted}, "success": true}),
+            )
+        });
+}
+
+/// While the session is down bob edits one message and deletes another;
+/// after the reconnect a live message streams in before the resync (one of
+/// the room's renewed streams is confirmed late). The open room must show
+/// the edit and lose the deleted message.
+#[test]
+fn edit_and_deletion_while_the_session_is_down() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-edit-delete");
+    let trash = Arc::new(std::sync::Mutex::new(Vec::new()));
+    sync_route_with_trash(&s, trash.clone());
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let (edited, deleted) = (mid(MAIN, 118), mid(MAIN, 117));
+    let t = room.snapshot();
+    assert!(row(&t, &edited).is_some_and(|r| !r.edited) && row(&t, &deleted).is_some());
+    let deletes = format!("{MAIN}/deleteMessage");
+    let (conn, _) = s
+        .mock
+        .wait_ddp(|_, f| f["msg"] == "sub" && f["params"][0] == deletes);
+    let renewed = Gate::new();
+    let held = deletes.clone();
+    s.mock.hold_ready(move |f| f["params"][0] == held, &renewed);
+    s.mock.kill();
+    {
+        let mut h = s.rooms.history.lock().unwrap();
+        let list = h.get_mut(MAIN).unwrap();
+        for (_, m) in list.iter_mut() {
+            if m["_id"] == edited.as_str() {
+                m["msg"] = json!("edited meanwhile");
+                m["_updatedAt"] = json!(iso(T0 + 200_000));
+                m["editedAt"] = json!(iso(T0 + 200_000));
+                m["editedBy"] = json!({"_id": BOB, "username": "bob"});
+            }
+        }
+        list.retain(|(_, m)| m["_id"] != deleted.as_str());
+    }
+    trash.lock().unwrap().push((deleted.clone(), T0 + 210_000));
+    s.mock
+        .wait_ddp(|i, f| i > conn && f["msg"] == "sub" && f["params"][0] == "__my_messages__");
+    s.mock
+        .wait_ddp(|i, f| i > conn && f["msg"] == "sub" && f["params"][0] == deletes);
+    store(&s, MAIN, "m-live", T0 + 300_000);
+    push_message(
+        &s.mock,
+        live_message(MAIN, "m-live", T0 + 300_000, "written meanwhile"),
+    );
+    obs.wait_timeline("the live message", |t| row(t, "m-live").is_some());
+    let from = s.rec.seen.lock().unwrap().states.len();
+    renewed.open();
+    wait_until("the room sync", || !room_syncs(&s.mock, MAIN).is_empty());
+    wait_sync_after(&s.rec, from);
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let t = room.snapshot();
+        if row(&t, &deleted).is_none() && row(&t, &edited).is_some_and(|r| r.edited) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the edit or the deletion made while the session was down is missing; the room sync \
+             asked for changes after {:?}",
+            room_syncs(&s.mock, MAIN)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The cost of reconnects for rooms that were whole: three open rooms, a
+/// reconnect after the first pages, after twenty live messages in MAIN, and
+/// once more. Each asks one room sync per room; MAIN from its last live
+/// message, and a reconnect with nothing new asks what the one before did.
+#[test]
+fn reconnects_of_whole_rooms_ask_once_each_from_where_they_are() {
+    if proxied() {
+        return;
+    }
+    let s = setup("resync-cost");
+    s.rooms.answer_syncs(&s.mock);
+    let obs: Vec<_> = (0..3).map(|_| RoomRec::new()).collect();
+    let _rooms: Vec<_> = [MAIN, QUIET, OTHER]
+        .iter()
+        .zip(&obs)
+        .map(|(rid, o)| open(&s.account, rid, o).unwrap())
+        .collect();
+    for o in &obs {
+        o.wait_timeline("the first page", first_page);
+    }
+    let all = |mock: &MockRc| mock.requests_to("GET", "/api/v1/chat.syncMessages");
+    let reconnect = || {
+        let before = all(&s.mock).len();
+        let from = s.rec.seen.lock().unwrap().states.len();
+        s.mock.kill();
+        wait_until("the room syncs", || all(&s.mock).len() >= before + 3);
+        wait_sync_after(&s.rec, from);
+        // A window in which no further room sync may come.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut asked: Vec<(String, String)> = all(&s.mock)[before..]
+            .iter()
+            .map(|r| {
+                (
+                    r.query_param("roomId").unwrap_or_default(),
+                    r.query_param("lastUpdate").unwrap_or_default(),
+                )
+            })
+            .collect();
+        asked.sort();
+        asked
+    };
+    let first = reconnect();
+    assert_eq!(first.len(), 3, "{first:?}");
+    let last = T0 + 300_000 + 19 * 60_000;
+    for i in 0..20 {
+        let (id, at) = (format!("m-live{i}"), T0 + 300_000 + i * 60_000);
+        store(&s, MAIN, &id, at);
+        push_message(&s.mock, live_message(MAIN, &id, at, "live"));
+        obs[0].wait_timeline("the live message", |t| row(t, &id).is_some());
+    }
+    let after_live = reconnect();
+    assert_eq!(after_live.len(), 3, "{after_live:?}");
+    assert!(after_live.contains(&(MAIN.to_owned(), iso(last - 30_000))));
+    let others = |v: &[(String, String)]| -> Vec<(String, String)> {
+        v.iter().filter(|(rid, _)| rid != MAIN).cloned().collect()
+    };
+    assert_eq!(others(&after_live), others(&first));
+    assert_eq!(reconnect(), after_live);
 }

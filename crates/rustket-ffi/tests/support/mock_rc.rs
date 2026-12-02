@@ -29,9 +29,10 @@
 //!   the `_id` query like the server does.
 //! - **DDP**: `connect` → `connected`; the resume `login` → user [`UID`] (see
 //!   Credentials);
-//!   `sub` → `ready`; `ping` → `pong`; other methods → [`MockRc::method_result`]
-//!   or `null`. [`MockRc::push`] and [`MockRc::stream`] send frames to every
-//!   live DDP socket.
+//!   `sub` → `ready` (held until a gate opens for the subs that
+//!   [`MockRc::hold_ready`] names); `ping` → `pong`; other methods →
+//!   [`MockRc::method_result`] or `null`. [`MockRc::push`] and
+//!   [`MockRc::stream`] send frames to every live DDP socket.
 //! - **Faults**: [`MockRc::kill`] drops the live DDP sockets;
 //!   [`MockRc::refuse`] drops every new connection (REST and DDP: the server is
 //!   unreachable); [`MockRc::refuse_websocket`] answers the WebSocket with a
@@ -245,6 +246,8 @@ struct State {
     conns: Vec<mpsc::UnboundedSender<Ctl>>,
     /// The next client frame matching it freezes its socket (once).
     freeze_after: Option<FramePred>,
+    /// `sub` frames matching a predicate get their `ready` once its gate opens.
+    held_ready: Vec<(FramePred, Gate)>,
     ddp_connections: usize,
     /// When each DDP socket was accepted and when it ended, by index.
     spans: Vec<(Instant, Option<Instant>)>,
@@ -309,6 +312,7 @@ impl MockRc {
                 frames: Vec::new(),
                 conns: Vec::new(),
                 freeze_after: None,
+                held_ready: Vec::new(),
                 ddp_connections: 0,
                 spans: Vec::new(),
             }),
@@ -517,6 +521,18 @@ impl MockRc {
     /// blocks on the full socket and its close waits behind it.
     pub fn freeze_after(&self, pred: impl Fn(&Value) -> bool + Send + 'static) {
         self.shared.lock().freeze_after = Some(Box::new(pred));
+    }
+
+    /// Every later `sub` frame matching `pred` is answered with `ready` only
+    /// once `gate` opens (a subscription the server is slow to confirm, e.g.
+    /// one renewed after a reconnect); the other frames are answered as
+    /// usual meanwhile. A held frame is never checked against
+    /// [`Self::freeze_after`].
+    pub fn hold_ready(&self, pred: impl Fn(&Value) -> bool + Send + 'static, gate: &Gate) {
+        self.shared
+            .lock()
+            .held_ready
+            .push((Box::new(pred), gate.clone()));
     }
 
     /// The live DDP sockets go on reading but drop every frame and answer
@@ -823,6 +839,7 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
         return;
     };
     let (tx, rx) = mpsc::unbounded_channel();
+    let own = tx.clone();
     let (idx, stall) = {
         let mut st = server.lock();
         st.ddp_connections += 1;
@@ -831,7 +848,7 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
         (st.ddp_connections - 1, st.stall)
     };
     server.changed.notify_all();
-    serve_ddp_socket(&server, ws, rx, idx, stall).await;
+    serve_ddp_socket(&server, ws, rx, &own, idx, stall).await;
     if let Some(span) = server.lock().spans.get_mut(idx) {
         span.1 = Some(Instant::now());
     }
@@ -843,6 +860,7 @@ async fn serve_ddp_socket(
     server: &Arc<Shared>,
     mut ws: tokio_tungstenite::WebSocketStream<TcpStream>,
     mut rx: mpsc::UnboundedReceiver<Ctl>,
+    own: &mpsc::UnboundedSender<Ctl>,
     idx: usize,
     stall: bool,
 ) {
@@ -874,6 +892,15 @@ async fn serve_ddp_socket(
                     Some(Ok(_)) => continue,
                 };
                 let v: Value = serde_json::from_str(&t).unwrap_or_default();
+                if let Some(gate) = held_ready(server, idx, &v) {
+                    server.changed.notify_all();
+                    let (own, id) = (own.clone(), v["id"].clone());
+                    tokio::spawn(async move {
+                        gate.wait().await;
+                        let _ = own.send(Ctl::Frame(json!({"msg": "ready", "subs": [id]})));
+                    });
+                    continue;
+                }
                 let reply = reply_to(server, idx, &v);
                 server.changed.notify_all();
                 if let Some(r) = reply
@@ -925,6 +952,22 @@ async fn muted(s: &mut TcpStream, rx: &mut mpsc::UnboundedReceiver<Ctl>) {
             }
         }
     }
+}
+
+/// The gate of a `sub` frame whose `ready` is held ([`MockRc::hold_ready`]);
+/// the frame is logged then.
+fn held_ready(server: &Shared, idx: usize, v: &Value) -> Option<Gate> {
+    if v["msg"] != "sub" {
+        return None;
+    }
+    let mut st = server.lock();
+    let gate = st
+        .held_ready
+        .iter()
+        .find(|(pred, _)| pred(v))
+        .map(|(_, gate)| gate.clone())?;
+    st.frames.push((idx, v.clone()));
+    Some(gate)
 }
 
 fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {

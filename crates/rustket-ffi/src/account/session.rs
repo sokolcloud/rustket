@@ -379,7 +379,7 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             actor.session.clear_retry();
             let started = rooms::sync_started(actor);
             let open = rooms::open_rids(actor);
-            let marks = driver::room_marks(&actor.ws, open.iter().map(String::as_str));
+            let marks = driver::room_marks(&mut actor.ws, open.iter().map(String::as_str));
             let synced = marks.iter().map(|(rid, _)| rid.clone()).collect();
             tokio::spawn(async move {
                 let (delta, rooms) = driver::fetch_resync(&rest, since, marks).await;

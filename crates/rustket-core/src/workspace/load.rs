@@ -97,11 +97,16 @@ impl Workspace {
             .collect();
         self.snapshot_presence(&presence, false, started_at);
         // Loaded timelines may have missed messages while no stream was
-        // connected (a reload over an earlier session): load them again.
+        // connected (a reload over an earlier session): load them again. So
+        // are those whose first page was asked before this session's streams
+        // and is still in flight: its answer would not end the catch-up.
         let stale: Vec<String> = self
             .timelines
             .iter()
-            .filter(|(_, t)| t.pagination.loaded)
+            .filter(|(_, t)| {
+                t.pagination.loaded
+                    || (t.pagination.loading_before && !self.whole_since(t.request_whole()))
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for rid in stale {
@@ -470,7 +475,7 @@ impl Workspace {
             self.reset_room_timelines(&s.rid);
         }
         for m in s.updated {
-            self.apply_message_from(m, false);
+            self.apply_message_from(m, false, false);
         }
         for id in &s.deleted {
             self.apply_message_deleted(&s.rid, id);
