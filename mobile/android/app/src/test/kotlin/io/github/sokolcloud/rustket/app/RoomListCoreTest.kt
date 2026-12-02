@@ -9,6 +9,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -120,6 +121,54 @@ class RoomListCoreTest {
     }
 
     @Test
+    fun theTextTypedIsKeptPerRoomAndDroppedAtSignOut() = runBlocking<Unit> {
+        val id = entry.serverId
+        val r1 = OpenRoom(id, "R1")
+        val r2 = OpenRoom(id, "R2")
+        core.composer(r1).type("draft one")
+        assertEquals("draft one", core.composer(r1).state.value.text)
+        assertEquals("", core.composer(r2).state.value.text)
+        // Leaving the room and coming back keeps it; the activity saves it for a process death.
+        core.openRoom(id, row("R1"))
+        core.back(Screen.Room(id, "R1"))
+        assertEquals("draft one", core.draft(r1))
+        assertNull(core.draft(r2))
+        core.restoreDraft(r2, "saved")
+        assertEquals("saved", core.composer(r2).state.value.text)
+        core.logout(id)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        waitFor { core.draft(r1) == null && core.draft(r2) == null }
+    }
+
+    @Test
+    fun aRoomScreenHasOneSessionEndedWhenTheScreenIsLeft() = runBlocking<Unit> {
+        val id = entry.serverId
+        core.openRoom(id, row("R1"))
+        val first = core.session.await("a session") { it?.key == OpenRoom(id, "R1") }!!
+        core.openRoom(id, row("R1"))
+        assertTrue("the same room keeps its session", core.session.value === first)
+        core.back(Screen.Room(id, "R1"))
+        core.session.await("ended") { it == null }
+        // The stub has no such room: the session never opened a handle, and nothing is visible.
+        assertFalse(first.visible.value)
+    }
+
+    @Test
+    fun theSearchFieldTakesTheFocusOncePerOpenedSearch() {
+        val id = entry.serverId
+        assertFalse("no search open", core.takeSearchFocus(id))
+        core.openSearch(id)
+        assertTrue(core.takeSearchFocus(id))
+        // A rotation, or back from a room opened from the search: not again.
+        assertFalse(core.takeSearchFocus(id))
+        core.openSearch(id)
+        assertFalse(core.takeSearchFocus(id))
+        core.closeSearch(id)
+        core.openSearch(id)
+        assertTrue(core.takeSearchFocus(id))
+    }
+
+    @Test
     fun sectionsFoldAndUnfoldPerAccount() {
         val id = entry.serverId
         core.toggleSection(id, "channels")
@@ -130,12 +179,20 @@ class RoomListCoreTest {
     }
 
     @Test
-    fun aSearchFoldsOnlyForItselfAndStartsUnfolded() {
+    fun aSearchFoldsOnlyForItselfAndStartsUnfolded() = runBlocking<Unit> {
         val id = entry.serverId
         core.toggleSection(id, "channels")
         core.openSearch(id)
         // The search's list starts with every section open.
         assertEquals(emptySet<String>(), entry.searchFoldedFlow.value)
+        // Open with an empty field, the list on screen is the account's: a tap folds there.
+        core.toggleSection(id, "teams")
+        assertEquals(setOf("channels", "teams"), entry.folded.value)
+        assertEquals(emptySet<String>(), entry.searchFoldedFlow.value)
+        core.toggleSection(id, "teams")
+        // Once the search's list is on screen, a tap folds only for the search.
+        core.typeSearch(id, "gen")
+        entry.view.await("the search's list") { it.filter == "gen" }
         core.toggleSection(id, "direct")
         assertEquals(setOf("direct"), entry.searchFoldedFlow.value)
         assertEquals(setOf("channels"), entry.folded.value)

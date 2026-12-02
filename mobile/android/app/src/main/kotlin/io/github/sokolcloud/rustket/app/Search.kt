@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -34,11 +35,18 @@ class FilterSender(
 
     val sent: StateFlow<String?> = sentFlow.asStateFlow()
 
-    init {
-        scope.launch {
-            for (filter in queue) {
+    /** The sending loop; its owner cancels it with the account's other jobs. */
+    val job: Job = scope.launch {
+        for (filter in queue) {
+            // One failed call (an account closed meanwhile) must not end the loop: every later
+            // filter would wait in the queue for good.
+            try {
                 send(filter)
                 sentFlow.value = filter
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The facade's error says nothing the search could show; the next one is sent.
             }
         }
     }

@@ -39,6 +39,8 @@ import androidx.core.graphics.scale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.app.AvatarLoader
 import io.github.sokolcloud.rustket.app.KindIcon
+import io.github.sokolcloud.rustket.app.LetterAvatar
+import io.github.sokolcloud.rustket.app.LetterAvatars
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import kotlin.math.max
 import kotlinx.coroutines.delay
@@ -49,8 +51,26 @@ import kotlinx.coroutines.delay
  */
 val AVATAR_DECODE_SIZE: Dp = 44.dp
 
+/** A loaded avatar: a picture, or Rocket.Chat's letter avatar drawn by the app. */
+sealed interface AvatarPicture {
+    data class Bitmap(val image: ImageBitmap) : AvatarPicture
+
+    data class Letter(val avatar: LetterAvatar) : AvatarPicture
+
+    companion object {
+        /** A letter avatar's SVG, else an image Android decodes at about [sizePx]; null otherwise. */
+        fun decode(bytes: ByteArray, sizePx: Int): AvatarPicture? =
+            LetterAvatars.parse(bytes)?.let(::Letter) ?: decodeAvatar(bytes, sizePx)?.let(::Bitmap)
+
+        fun sizeOf(picture: AvatarPicture): Int = when (picture) {
+            is Bitmap -> picture.image.width * picture.image.height * 4
+            is Letter -> 64
+        }
+    }
+}
+
 /** The app's avatar loader (one per process, [io.github.sokolcloud.rustket.RustketApp]). */
-val LocalAvatars = staticCompositionLocalOf<AvatarLoader<ImageBitmap>?> { null }
+val LocalAvatars = staticCompositionLocalOf<AvatarLoader<AvatarPicture>?> { null }
 
 /** Decodes [bytes] at about [sizePx] square (never much larger); null when it is not an image Android decodes. */
 fun decodeAvatar(bytes: ByteArray, sizePx: Int): ImageBitmap? {
@@ -114,16 +134,15 @@ fun Avatar(
     }
     val shape = RoundedCornerShape(size / 5)
     Box(modifier = Modifier.size(size)) {
-        val shown = image
-        if (shown != null) {
-            Image(
-                bitmap = shown,
+        when (val shown = image) {
+            is AvatarPicture.Bitmap -> Image(
+                bitmap = shown.image,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(shape),
             )
-        } else {
-            Placeholder(name, kind, size, shape)
+            is AvatarPicture.Letter -> Letter(shown.avatar, size, shape)
+            null -> Placeholder(name, kind, size, shape)
         }
         if (presence != null) {
             val dot = size / 3.5f
@@ -138,6 +157,18 @@ fun Avatar(
                     .semantics { presenceLabel?.let { contentDescription = it } },
             )
         }
+    }
+}
+
+/** Rocket.Chat's letter avatar, with its own colours (the same as on the desktop and the web). */
+@Composable
+private fun Letter(avatar: LetterAvatar, size: Dp, shape: RoundedCornerShape) {
+    Box(
+        modifier = Modifier.fillMaxSize().clip(shape).background(Color(avatar.background)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val scale = if (avatar.text.length > 1) 0.36f else 0.5f
+        Text(avatar.text, color = Color(avatar.foreground), fontWeight = FontWeight.Medium, fontSize = (size.value * scale).sp, maxLines = 1)
     }
 }
 

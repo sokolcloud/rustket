@@ -243,7 +243,8 @@ class RoomListTest {
     @Test
     fun eachUserOfAWorkspaceHasTheirOwnFolds() {
         val m = FoldMemory()
-        assertEquals(emptySet<String>(), m.signedIn("alice", emptySet()))
+        // The first user keeps what is folded (folded before the sign-in was noticed).
+        assertNull(m.signedIn("alice", setOf("channels")))
         // The same user again (another state, a sign-in after a sign-out): unchanged.
         assertNull(m.signedIn("alice", setOf("channels")))
         // Bob does not get alice's folds; alice gets hers back.
@@ -386,6 +387,45 @@ class RoomListTest {
     }
 
     @Test
+    fun theReplacementStaysAtThePixelWhereItWas() {
+        val old = listOf("s:c", "r:a", "r:b", "r:x", "r:y", "r:z")
+        val moved = listOf("s:c", "r:x", "r:a", "r:b", "r:y", "r:z")
+        // x (100 px) is scrolled 30 px past the top: y starts 70 px down. In the new list b is
+        // above y; b is a room like x, so 100 px: b scrolled 30 px keeps y at 70 px.
+        val sizes = mapOf("r:x" to 100, "r:y" to 100, "r:z" to 100)
+        assertEquals(ScrollAnchor.Placement(3, 30), ScrollAnchor.placement(old, moved, 3, 30, sizes, "r:y"))
+        // A header under the first room: it stays 40 px down, under the room now above it.
+        val header = listOf("r:a", "r:x", "s:d", "r:y")
+        val afterHeader = listOf("r:x", "r:a", "s:d", "r:y")
+        assertEquals(
+            ScrollAnchor.Placement(1, 60),
+            ScrollAnchor.placement(header, afterHeader, 1, 60, mapOf("r:x" to 100, "s:d" to 40), "s:d"),
+        )
+        // The line above known from the screen wins over the guess.
+        assertEquals(
+            ScrollAnchor.Placement(1, 20),
+            ScrollAnchor.placement(header, afterHeader, 1, 60, mapOf("r:x" to 100, "r:a" to 60), "s:d"),
+        )
+        // Not the line under the first one, or no line above it that big: no placement.
+        assertNull(ScrollAnchor.placement(old, moved, 3, 30, sizes, "r:z"))
+        assertNull(ScrollAnchor.placement(old, listOf("r:y", "r:x"), 3, 30, sizes, "r:y"))
+        assertNull(ScrollAnchor.placement(old, listOf("s:c", "s:q", "r:y"), 3, 30, sizes, "r:y"))
+    }
+
+    @Test
+    fun anOpenSearchWithAnEmptyFieldShowsTheAccountsFolds() {
+        val list = snapshot(1u, "", section("c", row("a")))
+        // Only a filtered list folds by the search's set; the rule toggleSection uses too.
+        assertFalse(RoomListView.searchFolds(""))
+        assertFalse(RoomListView.searchFolds("  "))
+        assertTrue(RoomListView.searchFolds("a"))
+        assertEquals(listOf("s:c"), RoomListView.of(list, setOf("c"), emptySet()).items.map { it.key })
+        val filtered = snapshot(2u, "a", section("c", row("a")))
+        assertEquals(listOf("s:c", "r:a"), RoomListView.of(filtered, setOf("c"), emptySet()).items.map { it.key })
+        assertEquals(listOf("s:c"), RoomListView.of(filtered, emptySet(), setOf("c")).items.map { it.key })
+    }
+
+    @Test
     fun badgesKeepTheDesktopsColoursInBothThemes() {
         // rustket-ui theme.rs rc_sidebar_*: fixed, white digits, whatever the wallpaper.
         for (dark in listOf(false, true)) {
@@ -399,11 +439,18 @@ class RoomListTest {
 
     @Test
     fun badgesAndUnreadRowsSayWhatTheyMean() {
-        assertEquals(text("sidebar.rc_mentions", "count" to 3L), RowRules.badgeText(Badge(3u, BadgeTone.MENTION)))
-        assertEquals("sidebar.rc_group", RowRules.badgeText(Badge(1u, BadgeTone.GROUP_MENTION)).key)
-        assertEquals("sidebar.rc_threads", RowRules.badgeText(Badge(1u, BadgeTone.THREAD)).key)
-        assertEquals("sidebar.rc_unread", RowRules.badgeText(Badge(2u, BadgeTone.UNREAD)).key)
-        BadgeTone.entries.forEach { assertResolvable(RowRules.badgeText(Badge(2u, it))) }
+        // The number is the room's unread messages whatever the colour (1 mention + 2 plain = 3).
+        BadgeTone.entries.forEach {
+            assertEquals(text("sidebar.rc_unread", "count" to 3L), RowRules.badgeText(Badge(3u, it)))
+            assertResolvable(RowRules.badgeText(Badge(3u, it)))
+        }
+        // The colour's meaning is said apart from the number.
+        assertEquals(text("mobile.room_mark.mention"), RowRules.badgeKindText(Badge(3u, BadgeTone.MENTION)))
+        assertEquals(text("mobile.room_mark.group_mention"), RowRules.badgeKindText(Badge(1u, BadgeTone.GROUP_MENTION)))
+        assertEquals(text("mobile.room_mark.thread"), RowRules.badgeKindText(Badge(1u, BadgeTone.THREAD)))
+        assertNull(RowRules.badgeKindText(Badge(2u, BadgeTone.UNREAD)))
+        assertNull(RowRules.badgeKindText(Badge(2u, BadgeTone.MUTED)))
+        BadgeTone.entries.mapNotNull { RowRules.badgeKindText(Badge(1u, it)) }.forEach(::assertResolvable)
         // Unread without a number (bold only): said; read: nothing; with a badge: the badge says it.
         assertEquals(text("mobile.room_mark.unread"), RowRules.unreadText(look(NONE.copy(highlighted = true, marked = true))))
         assertNull(RowRules.unreadText(look(NONE)))
@@ -511,6 +558,10 @@ class RoomListTest {
         // Loaded and not there: left or deleted.
         assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null, true))
         assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R9"), true))
+        // Archived while open: the list dropped it, its handle is still open: the room stays.
+        assertEquals(RoomScreenState.Shown(row("R9")), RoomScreenRules.state("R9", loadedList, row("R9"), true, held = true))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R8"), true, held = true))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null, true, held = true))
     }
 
     @Test

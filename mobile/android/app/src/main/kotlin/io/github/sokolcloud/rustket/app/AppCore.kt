@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -38,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 /** A snapshot and when it arrived ([AppCore.clock]), for the countdowns that count from then. */
 class TimedSnapshot(val snapshot: AccountSnapshot, val receivedAtMs: Long)
@@ -89,6 +91,9 @@ class AccountEntry internal constructor(
     /** The folded sections of each user who signed in here. */
     internal val foldMemory = FoldMemory()
     internal val searchFlow = MutableStateFlow<SearchState?>(null)
+
+    /** The open search's field took the focus once (the keyboard comes up when it opens, not again). */
+    internal var searchFocusTaken = false
     internal val viewFlow = MutableStateFlow(RoomListView.EMPTY)
     internal val loadFlow = MutableStateFlow(LoadTracker())
     internal val openRowFlow = MutableStateFlow<RoomRow?>(null)
@@ -194,6 +199,9 @@ class AppCore(
         Channel(Channel.BUFFERED, onUndeliveredElement = { requeueBrowserOpen(it) })
     private val prefsFlow = MutableStateFlow<RoomListPrefs?>(null)
     private val prefsWrites = Channel<RoomListPrefs>(Channel.CONFLATED)
+    private val sessionFlow = MutableStateFlow<RoomSession?>(null)
+    private val composers = HashMap<OpenRoom, Composer>()
+    private val draftOwners = DraftOwners()
     private val ids = AtomicLong(1)
 
     /** Links handed to [handleLink] (for the instrumented tests). */
@@ -235,6 +243,12 @@ class AppCore(
     /** A room a link asked for, until it is opened or found missing. */
     val roomRequest: StateFlow<RoomRequest?> = roomRequestFlow.asStateFlow()
 
+    /**
+     * The open room of the room screen ([NavState.room]): one session per room screen, opened
+     * when the screen asks for a room and ended when it leaves it for good.
+     */
+    val session: StateFlow<RoomSession?> = sessionFlow.asStateFlow()
+
     /** How every account's room list is shown (shared); null until the core has started. */
     val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
@@ -247,6 +261,7 @@ class AppCore(
     fun launch() {
         lifecycle.launch()
         scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
+        scope.launch { navFlow.map { it.room }.distinctUntilChanged().collect(::switchRoom) }
         scope.launch {
             // One writer, in order; a burst of changes writes the last.
             for (prefs in prefsWrites) rustket.setRoomListPrefs(prefs)
@@ -294,25 +309,111 @@ class AppCore(
         navFlow.update { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null) }
     }
 
+    // The open room
+
+    /** Ends the session of the room left, starts one for [room]. */
+    private fun switchRoom(room: OpenRoom?) {
+        val old = sessionFlow.value
+        if (old?.key == room) return
+        sessionFlow.value = null
+        old?.close()
+        if (room == null) return
+        // The session's own work ends with it; an error in it is reported as the app's are.
+        val sessionScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        val session = RoomSession(
+            key = room,
+            scope = sessionScope,
+            appScope = scope,
+            open = { observer -> FfiRoomHandle(roomAccount(room).openRoom(room.rid, observer)) },
+            zone = ZoneId::systemDefault,
+            post = ::post,
+            log = log,
+        )
+        sessionFlow.value = session
+        session.start { roomReady(room) }
+        sessionScope.launch {
+            val closed = session.phase.first { it is RoomPhase.Closed } as RoomPhase.Closed
+            // The facade ended it (deleted, left, signed out) or it could not be opened.
+            if (navFlow.value.room == room) {
+                post(closed.why)
+                navFlow.update { it.copy(room = it.room?.takeIf { r -> r != room }) }
+            }
+        }
+    }
+
+    private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()
+
+    /**
+     * Waits until [room] can be opened: its account exists and its list knows the room (after a
+     * restart the list loads first); false when the list says it is gone (the screen leaves).
+     */
+    private suspend fun roomReady(room: OpenRoom): Boolean {
+        val entry = accountsFlow.map { list -> list.firstOrNull { it.serverId == room.serverId } }.first { it != null }
+            ?: return false
+        val state = combine(entry.viewFlow, entry.loadFlow, entry.openRowFlow) { view, load, row ->
+            RoomScreenRules.state(room.rid, view, row, load.loadedFor(view))
+        }.first { it != RoomScreenState.Waiting }
+        return state is RoomScreenState.Shown
+    }
+
+    /**
+     * The composer of [room]: what was typed there, while the process lives; dropped when the
+     * user signs out here, the server is removed, or another user signs in there.
+     */
+    fun composer(room: OpenRoom): Composer = synchronized(composers) { composers.getOrPut(room) { Composer() } }
+
+    /** The unsent text of [room], for the activity's saved state; null when there is none. */
+    fun draft(room: OpenRoom): String? =
+        synchronized(composers) { composers[room] }?.state?.value?.text?.takeIf { it.isNotEmpty() }
+
+    /** Puts a saved draft back after the process was killed. */
+    fun restoreDraft(room: OpenRoom, text: String) = composer(room).restore(text)
+
+    private fun dropDrafts(serverId: String) = synchronized(composers) {
+        draftOwners.forget(serverId)
+        composers.keys.removeAll { it.serverId == serverId }
+    }
+
+    /** [userId] is signed in at [serverId]: another user's drafts there go. */
+    private fun draftsOf(serverId: String, userId: String) = synchronized(composers) {
+        if (draftOwners.signedIn(serverId, userId)) composers.keys.removeAll { it.serverId == serverId }
+    }
+
     fun openAccountScreen(serverId: String) {
         dropRoomRequest()
         navFlow.update { it.copy(selected = serverId, accountScreen = serverId) }
     }
 
     /**
-     * Folds or unfolds a section: during a search only for that search (a list folded before
-     * the search shows its matches), otherwise for the account.
+     * Folds or unfolds a section of the list on screen: a search's list only for that search (a
+     * list folded before the search shows its matches), otherwise the account's list (also while
+     * an open search's field is empty: that is the list shown then).
      */
     fun toggleSection(serverId: String, sectionId: String) {
         val entry = entry(serverId) ?: return
-        val set = if (entry.searchFlow.value != null) entry.searchFoldedFlow else entry.foldedFlow
+        val searching = RoomListView.searchFolds(entry.viewFlow.value.filter)
+        val set = if (searching) entry.searchFoldedFlow else entry.foldedFlow
         set.update { if (sectionId in it) it - sectionId else it + sectionId }
     }
 
     fun openSearch(serverId: String) {
         val entry = entry(serverId) ?: return
-        if (entry.searchFlow.value == null) entry.searchFoldedFlow.value = emptySet()
+        if (entry.searchFlow.value == null) {
+            entry.searchFoldedFlow.value = emptySet()
+            entry.searchFocusTaken = false
+        }
         entry.searchFlow.update { it ?: SearchState("") }
+    }
+
+    /**
+     * Whether the search field of [serverId] should take the focus now: once per opened search,
+     * not again after a rotation or a room visited from it. Main thread.
+     */
+    fun takeSearchFocus(serverId: String): Boolean {
+        val entry = entry(serverId) ?: return false
+        if (entry.searchFlow.value == null || entry.searchFocusTaken) return false
+        entry.searchFocusTaken = true
+        return true
     }
 
     /** The search field of [serverId] holds [query]; it is sent once typing pauses. */
@@ -501,6 +602,7 @@ class AppCore(
         }
         val entry = AccountEntry(info, account, AccountFlows(account), clock())
         entry.filter = FilterSender(scope, searchPauseMs) { account.setRoomFilter(it) }
+        entry.jobs += entry.filter.job
         // The search starts closed: a filter the facade kept (a search open when the process
         // ended) is cleared.
         entry.filter.now("")
@@ -513,7 +615,12 @@ class AppCore(
             }
                 .conflate()
                 .collect { (list, folded, searchFolded) ->
-                    entry.viewFlow.value = RoomListView.of(list, folded, searchFolded)
+                    val view = RoomListView.of(list, folded, searchFolded)
+                    entry.viewFlow.value = view
+                    // The open room's latest row, for when the list no longer holds it (archived).
+                    navFlow.value.room?.takeIf { it.serverId == entry.serverId }?.let { room ->
+                        view.row(room.rid)?.let { entry.openRowFlow.value = it }
+                    }
                 }
         }
         return entry
@@ -521,6 +628,8 @@ class AppCore(
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
+        navFlow.update { it.copy(room = it.room?.takeIf { r -> r.serverId != entry.serverId }) }
+        dropDrafts(entry.serverId)
         avatarEvents.dropAccount(entry.serverId)
         roomRequestFlow.update { it?.takeIf { request -> request.serverId != entry.serverId } }
         // AccountFlows first: it removes the observer, which a closed account cannot.
@@ -551,6 +660,7 @@ class AppCore(
             val user = snapshot.me?.userId
             // Signed out, or another user signed in between two states this saw.
             if (wasSignedIn && (!signedIn || user != null && lastUser != null && user != lastUser)) signedOut(entry)
+            if (signedIn && user != null) draftsOf(entry.serverId, user)
             // Signed in (again), or back online: avatars that failed meanwhile are asked again.
             val online = signedIn && snapshot.connection is Connection.Online
             if (signedIn && !wasSignedIn || online && !wasOnline) avatarEvents.retry(entry.serverId)
@@ -570,7 +680,8 @@ class AppCore(
 
     /**
      * The account left the signed-in phases (or another user signed in): its search, its open
-     * room and account screen, and its images go.
+     * room and account screen, and its images go. The drafts stay for the same user's next
+     * sign-in ([draftsOf]; a sign-out of the user's own drops them, [logout]).
      */
     private fun signedOut(entry: AccountEntry) {
         closeSearch(entry)
@@ -700,6 +811,7 @@ class AppCore(
     fun logout(serverId: String) {
         val entry = entry(serverId) ?: return
         if (!entry.signingOutFlow.compareAndSet(expect = false, update = true)) return
+        dropDrafts(serverId)
         scope.launch {
             try {
                 entry.account.logout(false)

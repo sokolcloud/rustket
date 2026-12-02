@@ -1,0 +1,203 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageBody
+import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.PreviewKind
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** How a day separator is labelled: "Today", "Yesterday", or the date ([TimelineItem.Day.atMs]). */
+enum class DayLabel { TODAY, YESTERDAY, DATE }
+
+object DayRules {
+    /** The label of [day] on [today] (both in the device's zone), as the desktop's `day_label`. */
+    fun label(day: LocalDate, today: LocalDate): DayLabel = when (day) {
+        today -> DayLabel.TODAY
+        today.minusDays(1) -> DayLabel.YESTERDAY
+        else -> DayLabel.DATE
+    }
+
+    fun today(nowMs: Long, zone: ZoneId): LocalDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+}
+
+/** What the top of the list shows (above the oldest loaded message). */
+sealed interface TopState {
+    /** Older messages exist and none are loading: reaching here asks for them. */
+    data object More : TopState
+
+    data object Loading : TopState
+
+    /** Loading the last older page failed: its sentence and "retry". */
+    data class Failed(val error: ErrorInfo) : TopState
+
+    /** The start of the room is loaded: "This is the start of the conversation". */
+    data object Start : TopState
+}
+
+/** One line of a room's list. [key] is stable across snapshots of one epoch. */
+sealed interface TimelineItem {
+    val key: String
+
+    /**
+     * A message. [grouped]: it continues the previous message's group (no avatar, no name),
+     * as the desktop groups them (`timeline::is_sequential`).
+     */
+    data class Message(val row: MessageRow, val grouped: Boolean) : TimelineItem {
+        override val key: String get() = messageKey(row.id)
+    }
+
+    /** The separator above the first message of a day ([atMs] is that message's time). */
+    data class Day(val day: LocalDate, val atMs: Long, val nth: Int = 0) : TimelineItem {
+        // [nth]: a day met again after another (rows out of order) gets a key of its own.
+        override val key: String get() = if (nth == 0) "d:$day" else "d:$day/$nth"
+    }
+
+    /** "Unread messages" above the row `unread_divider_id` names ([id]: that row, so the key moves with it). */
+    data class Divider(val id: String) : TimelineItem {
+        override val key: String get() = "unread:$id"
+    }
+
+    data class Top(val state: TopState) : TimelineItem {
+        override val key: String get() = "top"
+    }
+
+    companion object {
+        fun messageKey(id: String) = "m:$id"
+
+        /** The message id of a list key, null for a separator or the top. */
+        fun messageId(key: String): String? = key.takeIf { it.startsWith("m:") }?.substring(2)
+    }
+}
+
+/**
+ * A room's list as the screen draws it, computed off the main thread from a snapshot: the
+ * items newest first (the list is laid out from the bottom, `reverseLayout`), with the day
+ * separators, the unread divider and the grouping.
+ */
+data class TimelineView(
+    val epoch: ULong,
+    val items: List<TimelineItem>,
+    /** Message rows, newest first. */
+    val messages: Int,
+    val snapshot: TimelineSnapshot?,
+    /** The ids of the rows still being sent (computed once per view, not per scroll frame). */
+    val pending: Set<String> = emptySet(),
+) {
+    /** The list index of message [id], null when it is not loaded. */
+    fun indexOf(id: String): Int? = index[TimelineItem.messageKey(id)]
+
+    /** The list index of the line keyed [key], null when there is none. */
+    fun indexOfKey(key: String): Int? = index[key]
+
+    private val index: Map<String, Int> by lazy { items.withIndex().associate { (i, item) -> item.key to i } }
+
+    companion object {
+        val EMPTY = TimelineView(0u, emptyList(), 0, null)
+
+        /**
+         * The view of [snapshot]. [zone] decides the days; [groupingMs] how close two messages of one author must be to share a header (the
+         * server's `Message_GroupingPeriod`, 300 s by default, which the facade does not pass); [divider] the row the unread
+         * divider is drawn above (the facade's by default).
+         */
+        fun of(
+            snapshot: TimelineSnapshot,
+            zone: ZoneId,
+            groupingMs: Long = GROUPING_MS,
+            divider: String? = snapshot.unreadDividerId,
+        ): TimelineView {
+            val rows = snapshot.rows
+            val out = ArrayList<TimelineItem>(rows.size * 2 + 2)
+            // Built oldest first, then reversed.
+            out += TimelineItem.Top(top(snapshot))
+            var previous: MessageRow? = null
+            var previousDay: LocalDate? = null
+            val days = HashMap<LocalDate, Int>()
+            for (row in rows) {
+                val day = Instant.ofEpochMilli(row.tsMs).atZone(zone).toLocalDate()
+                if (day != previousDay) {
+                    val nth = (days[day] ?: 0).also { days[day] = it + 1 }
+                    out += TimelineItem.Day(day, row.tsMs, nth)
+                }
+                val above = row.id == divider
+                if (above) out += TimelineItem.Divider(row.id)
+                val grouped = !above && previous != null && day == previousDay &&
+                    GroupingRules.continues(previous, row, groupingMs)
+                out += TimelineItem.Message(row, grouped)
+                previous = row
+                previousDay = day
+            }
+            out.reverse()
+            val pending = rows.filter { it.delivery == Delivery.Sending }.mapTo(HashSet()) { it.id }
+            return TimelineView(snapshot.epoch, out, rows.size, snapshot, pending)
+        }
+
+        fun top(snapshot: TimelineSnapshot): TopState {
+            if (snapshot.loadingBefore) return TopState.Loading
+            snapshot.historyError?.let { return TopState.Failed(it) }
+            return if (snapshot.hasMoreBefore) TopState.More else TopState.Start
+        }
+
+        /** Rocket.Chat's default `Message_GroupingPeriod`. */
+        const val GROUPING_MS = 300_000L
+    }
+}
+
+object GroupingRules {
+    /**
+     * Whether [cur] continues [prev]'s group, as the desktop decides (`is_sequential`): same
+     * author (id, shown name, avatar: an integration's alias or avatar starts a new group),
+     * less than [groupingMs] apart and not backwards, neither a system message. The same day
+     * and the unread divider are checked by the caller.
+     */
+    fun continues(prev: MessageRow, cur: MessageRow, groupingMs: Long): Boolean {
+        if (prev.body is MessageBody.System || cur.body is MessageBody.System) return false
+        val a = prev.author
+        val b = cur.author
+        if (a.userId != b.userId || a.name != b.name || a.avatarUrl != b.avatarUrl) return false
+        val diff = cur.tsMs - prev.tsMs
+        return diff in 0 until groupingMs
+    }
+}
+
+/** What a row says besides its body. */
+object RowTexts {
+    /** The chip of an attachment: its title, or its kind's name when it has none. */
+    fun attachment(kind: PreviewKind, title: String?): LocalizedText =
+        title?.takeIf { it.isNotBlank() }?.let { text("mobile.text", "text" to it) } ?: kindName(kind)
+
+    fun kindName(kind: PreviewKind): LocalizedText = text(
+        when (kind) {
+            PreviewKind.IMAGE -> "preview.image"
+            PreviewKind.VIDEO -> "preview.video"
+            PreviewKind.AUDIO -> "preview.audio"
+            PreviewKind.FILE -> "preview.file"
+            PreviewKind.ENCRYPTED -> "preview.encrypted"
+            PreviewKind.TEXT -> "preview.text"
+            PreviewKind.SYSTEM, PreviewKind.ATTACHMENT -> "preview.attachment"
+        },
+    )
+
+    fun replies(count: ULong): LocalizedText = text("room_timeline.replies", "count" to count.toLong())
+
+    /** The placeholder of a body that is not text; null for text and system messages. */
+    fun placeholder(body: MessageBody): LocalizedText? = when (body) {
+        MessageBody.Encrypted -> text("preview.encrypted")
+        MessageBody.Removed -> text("room_render.sys.rm")
+        is MessageBody.Rich, is MessageBody.System -> null
+    }
+
+    /** A reaction read out: its emoji and count, and whether the user is among them. */
+    fun reaction(emoji: String, count: UInt, mine: Boolean): LocalizedText =
+        text(if (mine) "mobile.room.reaction_mine" else "mobile.room.reaction", "emoji" to emoji, "count" to count.toString())
+
+    /** A failed row's two lines: "not sent" and why. */
+    fun failed(delivery: Delivery): List<LocalizedText> = when (delivery) {
+        is Delivery.Failed -> listOf(text("room_timeline.not_sent"), SendText.failure(delivery.error))
+        Delivery.Sending, Delivery.Sent -> emptyList()
+    }
+}

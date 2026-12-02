@@ -114,7 +114,7 @@ fun ErrorLine(text: String) {
 fun rememberNow(clock: () -> Long, enabled: Boolean, periodMs: Long = 1_000): Long {
     var now by remember { mutableLongStateOf(clock()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(enabled, lifecycle) {
+    LaunchedEffect(enabled, lifecycle, periodMs) {
         now = clock()
         if (!enabled) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

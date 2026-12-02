@@ -29,8 +29,8 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 |---|---|---|
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core` on this branch (not on `main` yet). |
-| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts and the room list (M3); open rooms and the iOS app are called by no app yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
-| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and a room screen that is still a stub ([README](../mobile/android/README.md), App structure); messages follow. iOS: diagnostic screens only. |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app calls none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments as chips, reactions, thread reply counts, delivery), paging, reading under rule B with the unread bar, and the composer ([README](../mobile/android/README.md), App structure). iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -1540,10 +1540,10 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 - Not run on a device yet: the R8-minified release build (checked
   statically in the dex) and the facade's M2 API. The Android app calls its
-  server, login, link and lifecycle parts and the room list (with
-  `fetch_asset` for avatars), run so far on an API 34 emulator against the
-  dev server only (no HTTPS server, no SAML or CAS login); open rooms no app
-  calls yet. The
+  server, login, link and lifecycle parts, the room list (with
+  `fetch_asset` for avatars) and open rooms, run so far on an API 34
+  emulator against the dev server only (no HTTPS server, no SAML or CAS
+  login). The
   legacy PKCS12 of the Android TLS test (3DES, SHA-1 MAC) was chosen for
   Android's PKCS12 loader; that it loads on API 26 is not verified (the
   device runs Android 17).
@@ -1582,8 +1582,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   `ASWebAuthenticationSession` and the Auth Tab keep the return inside the
   session is not verified on a device.
 - Marking read: both rules are implemented (Rooms, above); rule B is
-  checked against the mock server and live, not yet with a real Compose or
-  SwiftUI list reporting its rows. The desktop's rule is implemented again
+  checked against the mock server and live, and on an API 34 emulator with
+  the Android app's Compose list reporting its rows (not on a device, not
+  with SwiftUI yet). The desktop's rule is implemented again
   in `rustket-ffi` (`account/reading.rs`), not shared with
   `crates/rustket`. Open points of rule B:
   - A live message applied after a connection loss but before the
@@ -1711,7 +1712,14 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- Not in the records yet: the URLs of attachments (`AttachmentStub` has
+- Drafts: the room list's `has_draft` reads the core's drafts, which the
+  facade gives no host a way to write; the Android app keeps what is typed
+  itself (per room while the process lives, and for the room on screen in
+  the activity's saved state), so `has_draft` never shows it.
+- Not in the records yet: the server's `Message_GroupingPeriod` (the
+  Android app groups messages with Rocket.Chat's default, 300 s), whether
+  the server counts every message of a room in `unread` (the app's unread bar
+  gives a number only for direct conversations), the URLs of attachments (`AttachmentStub` has
   only `kind` and `title`, so images and files of messages cannot be shown
   or opened yet), the display format of a message timestamp (only
   the point in time, `TextSpan.timestamp_ms`), images of custom emoji in

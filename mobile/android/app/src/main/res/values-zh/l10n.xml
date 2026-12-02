@@ -95,6 +95,8 @@
     <string name="mobile_add_server_version_unknown">服务器未报告其版本。</string>
     <string name="mobile_app_start_failed">应用无法启动：%1$s</string>
     <string name="mobile_app_starting">正在启动…</string>
+    <string name="mobile_composer_encrypted">此聊天室已启用端到端加密：本应用暂时无法发送加密消息。</string>
+    <string name="mobile_composer_refused">消息未发送：该聊天室现在不接受你的消息。</string>
     <string name="mobile_confirm_server">服务器：%1$s</string>
     <string name="mobile_confirm_username">用户名：%1$s</string>
     <string name="mobile_confirm_warning">仅当你刚刚在浏览器中登录时才继续。</string>
@@ -142,13 +144,23 @@
     <string name="mobile_notice_browser_login_timeout">在浏览器中登录 %1$s 未及时完成，请重新开始。</string>
     <string name="mobile_notice_login_failed">登录 %2$s 失败：%1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
-    <string name="mobile_room_later">消息将在应用的下一个版本中提供。</string>
+    <string name="mobile_room_closed_gone">该聊天室已不可用：它已被删除，或你已不再是成员。</string>
+    <string name="mobile_room_closed_signed_out">由于你已退出登录，聊天室已关闭。</string>
+    <string name="mobile_room_no_app_for_link">没有可以打开此链接的应用。</string>
+    <string name="mobile_room_open_failed">无法打开聊天室：%1$s</string>
+    <string name="mobile_room_reaction">%2$s：%1$s</string>
+    <string name="mobile_room_reaction_mine">%2$s：%1$s，包括你</string>
+    <string name="mobile_room_sending">正在发送…</string>
+    <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>
     <string name="mobile_room_mark_draft">草稿</string>
     <string name="mobile_room_mark_favorite">已收藏</string>
+    <string name="mobile_room_mark_group_mention">有人提及所有人</string>
     <string name="mobile_room_mark_invited">邀请</string>
+    <string name="mobile_room_mark_mention">有人提及你</string>
     <string name="mobile_room_mark_muted">通知已关闭</string>
+    <string name="mobile_room_mark_thread">讨论串中有未读消息</string>
     <string name="mobile_room_mark_unread">有未读消息</string>
     <string name="mobile_rooms_view_title">聊天室列表显示方式</string>
     <string name="mobile_settings_read_rule">将聊天室标记为已读</string>
@@ -185,8 +197,18 @@
     <string name="preview_video">视频</string>
     <string name="preview_you">你：%1$s</string>
     <string name="rail_add_server">添加工作区</string>
+    <string name="room_composer_block_archived">此聊天室已归档。</string>
+    <string name="room_composer_block_blocked">此用户已屏蔽你。</string>
+    <string name="room_composer_block_muted">你在此聊天室中已被禁言。</string>
+    <string name="room_composer_block_not_subscribed">加入此聊天室后才能发送消息。</string>
+    <string name="room_composer_block_read_only">此聊天室为只读。</string>
+    <string name="room_composer_block_you_blocked">你已屏蔽此用户。</string>
+    <string name="room_composer_placeholder">消息</string>
+    <string name="room_composer_send">发送</string>
+    <string name="room_composer_too_long">消息最多可包含 %1$s 个字符。</string>
     <string name="room_panel_encrypted">已加密</string>
     <string name="room_panel_status_offline">离线</string>
+    <string name="room_render_edited">（已编辑）</string>
     <string name="room_render_role_leader">负责人</string>
     <string name="room_render_role_moderator">版主</string>
     <string name="room_render_role_owner">所有者</string>
@@ -249,6 +271,29 @@
     <string name="room_render_sys_ut">%1$s 加入了会话</string>
     <string name="room_render_sys_videoconf">%1$s 发起了视频会议</string>
     <string name="room_render_sys_wm">欢迎，%1$s</string>
+    <string name="room_timeline_act_copy_text">复制文本</string>
+    <string name="room_timeline_copied">已复制到剪贴板</string>
+    <string name="room_timeline_discard">丢弃</string>
+    <string name="room_timeline_empty_title">暂无消息</string>
+    <string name="room_timeline_history_failed">无法加载更早的消息。</string>
+    <string name="room_timeline_jump_first_unread">跳到第一条未读</string>
+    <string name="room_timeline_jump_to_latest">跳到最新</string>
+    <string name="room_timeline_loading">正在加载消息…</string>
+    <string name="room_timeline_loading_older">正在加载更早的消息…</string>
+    <string name="room_timeline_mark_read">标记为已读</string>
+    <string name="room_timeline_new_messages">新消息：%1$s</string>
+    <string name="room_timeline_not_sent">消息未发送</string>
+    <plurals name="room_timeline_replies">
+        <item quantity="other">%1$d 条回复</item>
+    </plurals>
+    <string name="room_timeline_retry">重试</string>
+    <string name="room_timeline_start_of_conversation">这是会话的开始</string>
+    <string name="room_timeline_today">今天</string>
+    <string name="room_timeline_unread">未读消息</string>
+    <plurals name="room_timeline_unread_count">
+        <item quantity="other">%1$d 条未读消息</item>
+    </plurals>
+    <string name="room_timeline_yesterday">昨天</string>
     <string name="search_clear">清除</string>
     <string name="settings_group_by_type">按类型分组</string>
     <string name="settings_names">用户显示方式</string>
@@ -277,15 +322,6 @@
     <string name="sidebar_no_rooms">暂无会话</string>
     <string name="sidebar_omnichannel">全渠道</string>
     <string name="sidebar_private_groups">私人组</string>
-    <plurals name="sidebar_rc_group">
-        <item quantity="other">%1$d 条群组提及</item>
-    </plurals>
-    <plurals name="sidebar_rc_mentions">
-        <item quantity="other">%1$d 条提及</item>
-    </plurals>
-    <plurals name="sidebar_rc_threads">
-        <item quantity="other">%1$d 条未读讨论串消息</item>
-    </plurals>
     <plurals name="sidebar_rc_unread">
         <item quantity="other">%1$d 条未读消息</item>
     </plurals>

@@ -135,17 +135,21 @@ object RowRules {
     )
 
     /**
-     * What a badge says to a screen reader, by its colour's meaning (the desktop's Rocket.Chat
-     * tooltips `sidebar.rc_*`): the number alone would not tell a mention from a plain unread.
+     * What a badge's number says to a screen reader: the room's unread messages. The number is
+     * their total whatever the colour (`rc_badge_of`), so it is never read as that many
+     * mentions; the colour's meaning is [badgeKindText].
      */
-    fun badgeText(badge: Badge): LocalizedText {
-        val base = when (badge.tone) {
-            BadgeTone.MENTION -> "sidebar.rc_mentions"
-            BadgeTone.GROUP_MENTION -> "sidebar.rc_group"
-            BadgeTone.THREAD -> "sidebar.rc_threads"
-            BadgeTone.UNREAD, BadgeTone.MUTED -> "sidebar.rc_unread"
-        }
-        return text(base, "count" to badge.count.toLong())
+    fun badgeText(badge: Badge): LocalizedText = text("sidebar.rc_unread", "count" to badge.count.toLong())
+
+    /**
+     * What a badge's colour says, read after its number: the loudest kind among the unread
+     * messages (a mention of the user, of everyone, threads); null for a plain or muted badge.
+     */
+    fun badgeKindText(badge: Badge): LocalizedText? = when (badge.tone) {
+        BadgeTone.MENTION -> text("mobile.room_mark.mention")
+        BadgeTone.GROUP_MENTION -> text("mobile.room_mark.group_mention")
+        BadgeTone.THREAD -> text("mobile.room_mark.thread")
+        BadgeTone.UNREAD, BadgeTone.MUTED -> null
     }
 
     /** What an unread row without a number (bold, or with a dot) says to a screen reader; null when read. */
@@ -240,13 +244,21 @@ data class RoomListView(
         val EMPTY = RoomListView(0u, "", emptyList(), 0)
 
         /**
+         * Whether a list computed with [filter] folds by the search's set: only a filtered list
+         * is a search's list. An open search whose field is empty shows the account's list, and
+         * a tap on its headers folds the account's sections ([AppCore.toggleSection] decides by
+         * the list on screen with this same rule).
+         */
+        fun searchFolds(filter: String): Boolean = filter.isNotBlank()
+
+        /**
          * The lines of [snapshot]: without a filter the sections in [folded] are folded; a
          * filtered list (a search) folds only the sections in [searchFolded], which a search
          * starts empty, so that a match is never hidden behind a header folded before (the
          * desktop's `search_collapsed`).
          */
         fun of(snapshot: RoomListSnapshot, folded: Set<String>, searchFolded: Set<String> = emptySet()): RoomListView {
-            val foldedHere = if (snapshot.filter.isBlank()) folded else searchFolded
+            val foldedHere = if (searchFolds(snapshot.filter)) searchFolded else folded
             val items = ArrayList<RoomItem>()
             val seen = HashSet<String>()
             var count = 0
@@ -283,10 +295,15 @@ class FoldMemory {
 
     /**
      * [username] is signed in and [current] is folded now; returns the folds to show instead
-     * when the user changed (theirs from before, or none), null when it is the same user.
+     * when the user changed (theirs from before, or none), null when it is the same user. The
+     * first user seen keeps what is folded: a fold made before the sign-in was noticed is theirs.
      */
     fun signedIn(username: String, current: Set<String>): Set<String>? {
         if (username == user) return null
+        if (user == null && byUser.isEmpty()) {
+            user = username
+            return null
+        }
         user?.let { byUser[it] = current }
         user = username
         return byUser[username] ?: emptySet()
@@ -443,6 +460,38 @@ object ScrollAnchor {
         val moved = new.getOrNull(at - 1) != prevOld && new.getOrNull(at + 1) != nextOld
         return if (moved) nextOld?.takeIf { it in new } else null
     }
+
+    /** Where to scroll: the line at [index], scrolled [offset] pixels past the top. */
+    data class Placement(val index: Int, val offset: Int)
+
+    /**
+     * The scroll position that keeps the [replacement] line at the pixel where it was: the first
+     * visible line (at [firstIndex] in [old], scrolled [firstOffset] pixels past the top, [sizes]
+     * of the lines on screen by key) moved away, so the line after it sat at its size less that
+     * offset. The position is given by the line above it in [new], scrolled by its own size less
+     * that pixel; its size is known when it was on screen, else taken as the first line's when
+     * both are of one kind (a room under a room). Null when the replacement is not under the
+     * first line or no such position exists (then the replacement goes to the top).
+     */
+    fun placement(
+        old: List<String>,
+        new: List<String>,
+        firstIndex: Int,
+        firstOffset: Int,
+        sizes: Map<String, Int>,
+        replacement: String,
+    ): Placement? {
+        val first = old.getOrNull(firstIndex) ?: return null
+        if (old.getOrNull(firstIndex + 1) != replacement) return null
+        val firstSize = sizes[first] ?: return null
+        val pixel = firstSize - firstOffset
+        val at = new.indexOf(replacement)
+        if (at <= 0 || pixel <= 0) return null
+        val above = new[at - 1]
+        val aboveSize = sizes[above] ?: firstSize.takeIf { above.take(2) == first.take(2) } ?: return null
+        if (aboveSize < pixel) return null
+        return Placement(at - 1, aboveSize - pixel)
+    }
 }
 
 /** A room a link asked for, against the account's list. */
@@ -514,13 +563,17 @@ sealed interface RoomScreenState {
 
 object RoomScreenRules {
     /**
-     * [remembered] is the row the user tapped (the list may be filtered since); [view] the latest
-     * list. The list's row wins (fresh name and avatar).
+     * [remembered] is the row the user tapped, or the list's latest row of the open room (the
+     * list may be filtered since); [view] the latest list. The list's row wins (fresh name and
+     * avatar). [held]: the room's handle is open; a room the list dropped (archived) stays on
+     * screen then, with its composer's line, until the facade closes it (deleted, left).
      */
-    fun state(rid: String, view: RoomListView, remembered: RoomRow?, loaded: Boolean): RoomScreenState {
+    fun state(rid: String, view: RoomListView, remembered: RoomRow?, loaded: Boolean, held: Boolean = false): RoomScreenState {
         view.row(rid)?.let { return RoomScreenState.Shown(it) }
         val unfiltered = view.filter.isBlank() && view.revision > 0u
-        if (unfiltered && loaded) return RoomScreenState.Gone
+        if (unfiltered && loaded) {
+            return remembered?.takeIf { held && it.rid == rid }?.let { RoomScreenState.Shown(it) } ?: RoomScreenState.Gone
+        }
         remembered?.takeIf { it.rid == rid }?.let { return RoomScreenState.Shown(it) }
         return RoomScreenState.Waiting
     }

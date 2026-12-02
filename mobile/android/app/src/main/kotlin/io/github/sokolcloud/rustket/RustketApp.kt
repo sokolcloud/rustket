@@ -7,7 +7,6 @@ import android.net.Network
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import androidx.compose.ui.graphics.ImageBitmap
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.AvatarErrors
 import io.github.sokolcloud.rustket.app.AvatarEvents
@@ -19,7 +18,7 @@ import io.github.sokolcloud.rustket.ffi.HostDirs
 import io.github.sokolcloud.rustket.ffi.LogLevel
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.setLogSink
-import io.github.sokolcloud.rustket.ui.decodeAvatar
+import io.github.sokolcloud.rustket.ui.AvatarPicture
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +34,7 @@ class RustketApp : Application() {
         private set
 
     /** The room list's avatars, loaded through each account. */
-    lateinit var avatars: AvatarLoader<ImageBitmap>
+    lateinit var avatars: AvatarLoader<AvatarPicture>
         private set
 
     override fun onCreate() {
@@ -57,8 +56,8 @@ class RustketApp : Application() {
         avatars = AvatarLoader(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             fetch = { serverId, url -> core.fetchAsset(serverId, url) },
-            decode = ::decodeAvatar,
-            sizeOf = { it.width * it.height * 4 },
+            decode = AvatarPicture::decode,
+            sizeOf = AvatarPicture::sizeOf,
             classify = AvatarErrors::classify,
             maxBytes = (Runtime.getRuntime().maxMemory() / 32).coerceAtMost(16L shl 20),
             clock = SystemClock::elapsedRealtime,

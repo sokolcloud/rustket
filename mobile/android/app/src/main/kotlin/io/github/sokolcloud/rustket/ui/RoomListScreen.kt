@@ -133,9 +133,18 @@ private fun HeldList(
         if (atTop) {
             listState.requestScrollToItem(0)
         } else if (before.filter == after.filter) {
+            val oldKeys = before.items.map { it.key }
             val newKeys = after.items.map { it.key }
-            ScrollAnchor.replacement(before.items.map { it.key }, newKeys, listState.firstVisibleItemIndex)
-                ?.let { listState.requestScrollToItem(newKeys.indexOf(it)) }
+            val first = listState.firstVisibleItemIndex
+            ScrollAnchor.replacement(oldKeys, newKeys, first)?.let { key ->
+                val sizes = listState.layoutInfo.visibleItemsInfo.associate { (it.key as? String ?: "") to it.size }
+                val place = ScrollAnchor.placement(oldKeys, newKeys, first, listState.firstVisibleItemScrollOffset, sizes, key)
+                if (place != null) {
+                    listState.requestScrollToItem(place.index, place.offset)
+                } else {
+                    listState.requestScrollToItem(newKeys.indexOf(key))
+                }
+            }
         }
     }
     LaunchedEffect(view) { if (hold.offer(view)) swap() }
@@ -314,10 +323,14 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
                 )
                 look.badge?.let { badge ->
                     val description = tr(RowRules.badgeText(badge))
+                    val kind = RowRules.badgeKindText(badge)?.let { tr(it) }
                     Pill(
                         badge.count.toString(),
                         badge.tone,
-                        Modifier.padding(start = 8.dp).clearAndSetSemantics { contentDescription = description },
+                        Modifier.padding(start = 8.dp).clearAndSetSemantics {
+                            contentDescription = description
+                            kind?.let { stateDescription = it }
+                        },
                     )
                 }
                 look.dot?.let { Dot(it, Modifier.padding(start = 8.dp)) }
@@ -369,7 +382,9 @@ private fun Strip(core: AppCore, entry: AccountEntry, timed: TimedSnapshot) {
     val waiting = offline && delayMs > 0
     val now = rememberNow(core.clock, enabled = counting || waiting, periodMs = if (waiting && !counting) 250 else 1_000)
     val lines = ListRules.strip(snapshot, (now - timed.receivedAtMs).coerceAtLeast(0))
-    if (lines.isEmpty() || now - since < delayMs) return
+    // The delay is measured on the clock read now: `now` is refreshed only while it ticks, and a
+    // state without a delay must not wait for a tick that never comes.
+    if (lines.isEmpty() || delayMs > 0 && core.clock() - since < delayMs) return
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             for (line in lines) {

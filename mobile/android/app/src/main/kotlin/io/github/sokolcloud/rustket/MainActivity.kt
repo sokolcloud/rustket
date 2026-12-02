@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.SavedNav
@@ -47,7 +48,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // After the process was killed in the background: back to the screen the user left.
-        savedInstanceState?.let { core.restoreNav(readNav(it)) }
+        savedInstanceState?.let { state ->
+            val nav = readNav(state)
+            core.restoreNav(nav)
+            // The text typed in the room that was open (kept over the process's death).
+            val draft = state.getString(KEY_DRAFT)
+            if (nav.room != null && draft != null) core.restoreDraft(nav.room, draft)
+        }
         takeLink(intent, restored = savedInstanceState != null)
         lifecycleScope.launch {
             // Resumed, not only started: a launch while the app is on its way to the background
@@ -79,12 +86,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        // Ids only: the workspace, the room on screen, the account screen.
+        // Ids: the workspace, the room on screen, the account screen.
         val nav = SavedNav.of(core.nav.value)
         outState.putString(KEY_SELECTED, nav.selected)
         outState.putString(KEY_ROOM_SERVER, nav.room?.serverId)
         outState.putString(KEY_ROOM, nav.room?.rid)
         outState.putString(KEY_ACCOUNT, nav.accountScreen)
+        // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
+        // the saved state can carry.
+        outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
     }
 
     private fun readNav(state: Bundle): SavedNav {
@@ -202,3 +212,4 @@ private const val KEY_SELECTED = "nav.selected"
 private const val KEY_ROOM_SERVER = "nav.room.server"
 private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
+private const val KEY_DRAFT = "nav.room.draft"

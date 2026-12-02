@@ -52,6 +52,23 @@ object AppIcons {
             "1.99,0 5.97,1.09 6,3.08 -1.29,1.94 -3.5,3.22 -6,3.22z",
     )
     val Expanded = filled("expanded", "M16.59,8.59L12,13.17 7.41,8.59 6,10l6,6 6,-6z")
+    val Send = filled("send", "M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z")
+    val ArrowDown = filled("arrow_down", "M20,12l-1.41,-1.41L13,16.17V4h-2v12.17l-5.58,-5.59L4,12l8,8 8,-8z")
+    val Attachment = filled(
+        "attachment",
+        "M16.5,6v11.5c0,2.21 -1.79,4 -4,4s-4,-1.79 -4,-4V5c0,-1.38 1.12,-2.5 2.5,-2.5s2.5,1.12 2.5,2.5v10.5" +
+            "c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1V6H10v9.5c0,1.38 1.12,2.5 2.5,2.5s2.5,-1.12 2.5,-2.5V5" +
+            "c0,-2.21 -1.79,-4 -4,-4S7,2.79 7,5v12.5c0,3.04 2.46,5.5 5.5,5.5s5.5,-2.46 5.5,-5.5V6h-1.5z",
+    )
+    val Error = filled(
+        "error",
+        "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM13,17h-2v-2h2v2zM13,13h-2V7h2v6z",
+    )
+    val Pending = filled(
+        "pending",
+        "M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20" +
+            "c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zM12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z",
+    )
     val Folded = filled("folded", "M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z")
 
     private val Hash = stroked("channel", "M10,4L8,20M16,4L14,20M5,9H20M4,15H19")
@@ -120,6 +137,9 @@ object AppIcons {
         "M20,4H4c-1.1,0 -1.99,0.9 -1.99,2L2,18c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2z" +
             "M20,8l-8,5 -8,-5V6l8,5 8,-5v2z",
     )
+
+    /** A thread's replies under a message. */
+    val Thread: ImageVector get() = Bubbles
 
     fun kind(kind: KindIcon): ImageVector = when (kind) {
         KindIcon.CHANNEL -> Hash

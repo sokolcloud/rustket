@@ -95,6 +95,8 @@
     <string name="mobile_add_server_version_unknown">เซิร์ฟเวอร์ไม่ได้แจ้งเวอร์ชัน</string>
     <string name="mobile_app_start_failed">ไม่สามารถเริ่มแอปได้: %1$s</string>
     <string name="mobile_app_starting">กำลังเริ่มต้น…</string>
+    <string name="mobile_composer_encrypted">ห้องนี้เข้ารหัสแบบต้นทางถึงปลายทาง: แอปยังส่งข้อความที่เข้ารหัสไม่ได้</string>
+    <string name="mobile_composer_refused">ไม่ได้ส่งข้อความ: ห้องนี้ไม่รับข้อความของคุณในขณะนี้</string>
     <string name="mobile_confirm_server">เซิร์ฟเวอร์: %1$s</string>
     <string name="mobile_confirm_username">ชื่อผู้ใช้: %1$s</string>
     <string name="mobile_confirm_warning">ดำเนินการต่อเฉพาะเมื่อคุณเพิ่งลงชื่อเข้าใช้ในเบราว์เซอร์เท่านั้น</string>
@@ -142,13 +144,23 @@
     <string name="mobile_notice_browser_login_timeout">การลงชื่อเข้าใช้ %1$s ผ่านเบราว์เซอร์ไม่เสร็จทันเวลา โปรดเริ่มใหม่</string>
     <string name="mobile_notice_login_failed">ลงชื่อเข้าใช้ %2$s ไม่สำเร็จ: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
-    <string name="mobile_room_later">ข้อความจะมาในแอปเวอร์ชันถัดไป</string>
+    <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
+    <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
+    <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
+    <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
+    <string name="mobile_room_reaction">%2$s: %1$s</string>
+    <string name="mobile_room_reaction_mine">%2$s: %1$s รวมถึงคุณ</string>
+    <string name="mobile_room_sending">กำลังส่ง…</string>
+    <string name="mobile_room_spoiler">สปอยเลอร์ — แตะเพื่อแสดง</string>
     <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
     <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>
     <string name="mobile_room_mark_draft">ฉบับร่าง</string>
     <string name="mobile_room_mark_favorite">รายการโปรด</string>
+    <string name="mobile_room_mark_group_mention">มีการกล่าวถึงทุกคน</string>
     <string name="mobile_room_mark_invited">คำเชิญ</string>
+    <string name="mobile_room_mark_mention">มีการกล่าวถึงคุณ</string>
     <string name="mobile_room_mark_muted">ปิดการแจ้งเตือนแล้ว</string>
+    <string name="mobile_room_mark_thread">มีข้อความที่ยังไม่ได้อ่านในเธรด</string>
     <string name="mobile_room_mark_unread">มีข้อความที่ยังไม่ได้อ่าน</string>
     <string name="mobile_rooms_view_title">มุมมองรายการห้อง</string>
     <string name="mobile_settings_read_rule">ทำเครื่องหมายห้องว่าอ่านแล้ว</string>
@@ -185,8 +197,18 @@
     <string name="preview_video">วิดีโอ</string>
     <string name="preview_you">คุณ: %1$s</string>
     <string name="rail_add_server">เพิ่มเวิร์กสเปซ</string>
+    <string name="room_composer_block_archived">ห้องนี้ถูกเก็บถาวรแล้ว</string>
+    <string name="room_composer_block_blocked">ผู้ใช้นี้ได้บล็อกคุณ</string>
+    <string name="room_composer_block_muted">คุณถูกปิดเสียงในห้องนี้</string>
+    <string name="room_composer_block_not_subscribed">เข้าร่วมห้องนี้เพื่อส่งข้อความ</string>
+    <string name="room_composer_block_read_only">ห้องนี้เป็นแบบอ่านอย่างเดียว</string>
+    <string name="room_composer_block_you_blocked">คุณได้บล็อกผู้ใช้นี้</string>
+    <string name="room_composer_placeholder">ข้อความ</string>
+    <string name="room_composer_send">ส่ง</string>
+    <string name="room_composer_too_long">ข้อความมีได้ไม่เกิน %1$s ตัวอักษร</string>
     <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
     <string name="room_panel_status_offline">ออฟไลน์</string>
+    <string name="room_render_edited">(แก้ไขแล้ว)</string>
     <string name="room_render_role_leader">ผู้นำ</string>
     <string name="room_render_role_moderator">ผู้ดูแล</string>
     <string name="room_render_role_owner">เจ้าของ</string>
@@ -249,6 +271,29 @@
     <string name="room_render_sys_ut">%1$s เข้าร่วมบทสนทนาแล้ว</string>
     <string name="room_render_sys_videoconf">%1$s เริ่มการประชุมทางวิดีโอ</string>
     <string name="room_render_sys_wm">ยินดีต้อนรับ %1$s</string>
+    <string name="room_timeline_act_copy_text">คัดลอกข้อความ</string>
+    <string name="room_timeline_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>
+    <string name="room_timeline_discard">ทิ้ง</string>
+    <string name="room_timeline_empty_title">ยังไม่มีข้อความ</string>
+    <string name="room_timeline_history_failed">โหลดข้อความก่อนหน้าไม่ได้</string>
+    <string name="room_timeline_jump_first_unread">ไปที่ข้อความแรกที่ยังไม่ได้อ่าน</string>
+    <string name="room_timeline_jump_to_latest">ไปที่ล่าสุด</string>
+    <string name="room_timeline_loading">กำลังโหลดข้อความ…</string>
+    <string name="room_timeline_loading_older">กำลังโหลดข้อความก่อนหน้า…</string>
+    <string name="room_timeline_mark_read">ทำเครื่องหมายว่าอ่านแล้ว</string>
+    <string name="room_timeline_new_messages">ข้อความใหม่: %1$s</string>
+    <string name="room_timeline_not_sent">ส่งข้อความไม่สำเร็จ</string>
+    <plurals name="room_timeline_replies">
+        <item quantity="other">ตอบกลับ %1$d รายการ</item>
+    </plurals>
+    <string name="room_timeline_retry">ลองอีกครั้ง</string>
+    <string name="room_timeline_start_of_conversation">นี่คือจุดเริ่มต้นของบทสนทนา</string>
+    <string name="room_timeline_today">วันนี้</string>
+    <string name="room_timeline_unread">ข้อความที่ยังไม่ได้อ่าน</string>
+    <plurals name="room_timeline_unread_count">
+        <item quantity="other">%1$d ข้อความที่ยังไม่ได้อ่าน</item>
+    </plurals>
+    <string name="room_timeline_yesterday">เมื่อวาน</string>
     <string name="search_clear">ล้าง</string>
     <string name="settings_group_by_type">จัดกลุ่มตามประเภท</string>
     <string name="settings_names">แสดงผู้ใช้เป็น</string>
@@ -277,15 +322,6 @@
     <string name="sidebar_no_rooms">ยังไม่มีบทสนทนา</string>
     <string name="sidebar_omnichannel">Omnichannel</string>
     <string name="sidebar_private_groups">กลุ่มส่วนตัว</string>
-    <plurals name="sidebar_rc_group">
-        <item quantity="other">การกล่าวถึงกลุ่ม %1$d รายการ</item>
-    </plurals>
-    <plurals name="sidebar_rc_mentions">
-        <item quantity="other">การกล่าวถึง %1$d รายการ</item>
-    </plurals>
-    <plurals name="sidebar_rc_threads">
-        <item quantity="other">ข้อความในเธรดที่ยังไม่ได้อ่าน %1$d รายการ</item>
-    </plurals>
     <plurals name="sidebar_rc_unread">
         <item quantity="other">ข้อความที่ยังไม่ได้อ่าน %1$d รายการ</item>
     </plurals>

@@ -95,6 +95,8 @@
     <string name="mobile_add_server_version_unknown">The server does not report its version.</string>
     <string name="mobile_app_start_failed">The app could not start: %1$s</string>
     <string name="mobile_app_starting">Starting…</string>
+    <string name="mobile_composer_encrypted">This room is end-to-end encrypted: this app cannot send encrypted messages yet.</string>
+    <string name="mobile_composer_refused">The message was not sent: the room does not accept your messages now.</string>
     <string name="mobile_confirm_server">Server: %1$s</string>
     <string name="mobile_confirm_username">User name: %1$s</string>
     <string name="mobile_confirm_warning">Only continue if you have just signed in with your browser.</string>
@@ -145,13 +147,23 @@
     <string name="mobile_notice_browser_login_timeout">The sign-in to %1$s in the browser was not finished in time. Start it again.</string>
     <string name="mobile_notice_login_failed">Sign-in to %2$s failed: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
-    <string name="mobile_room_later">Messages come in the next version of the app.</string>
+    <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
+    <string name="mobile_room_closed_signed_out">The room was closed because you were signed out.</string>
+    <string name="mobile_room_no_app_for_link">No app can open this link.</string>
+    <string name="mobile_room_open_failed">Couldn\'t open the room: %1$s</string>
+    <string name="mobile_room_reaction">%2$s: %1$s</string>
+    <string name="mobile_room_reaction_mine">%2$s: %1$s, including you</string>
+    <string name="mobile_room_sending">Sending…</string>
+    <string name="mobile_room_spoiler">Spoiler — tap to reveal</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>
     <string name="mobile_room_mark_draft">Draft</string>
     <string name="mobile_room_mark_favorite">Favorite</string>
+    <string name="mobile_room_mark_group_mention">Mentions everyone</string>
     <string name="mobile_room_mark_invited">Invitation</string>
+    <string name="mobile_room_mark_mention">Mentions you</string>
     <string name="mobile_room_mark_muted">Notifications off</string>
+    <string name="mobile_room_mark_thread">Unread messages in threads</string>
     <string name="mobile_room_mark_unread">Unread messages</string>
     <string name="mobile_rooms_view_title">Room list display</string>
     <string name="mobile_settings_read_rule">Mark rooms as read</string>
@@ -188,8 +200,18 @@
     <string name="preview_video">Video</string>
     <string name="preview_you">You: %1$s</string>
     <string name="rail_add_server">Add workspace</string>
+    <string name="room_composer_block_archived">This room is archived.</string>
+    <string name="room_composer_block_blocked">This user has blocked you.</string>
+    <string name="room_composer_block_muted">You have been muted in this room.</string>
+    <string name="room_composer_block_not_subscribed">Join this room to send messages.</string>
+    <string name="room_composer_block_read_only">This room is read only.</string>
+    <string name="room_composer_block_you_blocked">You have blocked this user.</string>
+    <string name="room_composer_placeholder">Message</string>
+    <string name="room_composer_send">Send</string>
+    <string name="room_composer_too_long">Messages may have at most %1$s characters.</string>
     <string name="room_panel_encrypted">Encrypted</string>
     <string name="room_panel_status_offline">Offline</string>
+    <string name="room_render_edited">(edited)</string>
     <string name="room_render_role_leader">leader</string>
     <string name="room_render_role_moderator">moderator</string>
     <string name="room_render_role_owner">owner</string>
@@ -252,6 +274,31 @@
     <string name="room_render_sys_ut">%1$s joined the conversation</string>
     <string name="room_render_sys_videoconf">%1$s started a video conference</string>
     <string name="room_render_sys_wm">Welcome, %1$s</string>
+    <string name="room_timeline_act_copy_text">Copy text</string>
+    <string name="room_timeline_copied">Copied to clipboard</string>
+    <string name="room_timeline_discard">Discard</string>
+    <string name="room_timeline_empty_title">No messages yet</string>
+    <string name="room_timeline_history_failed">Couldn\'t load older messages.</string>
+    <string name="room_timeline_jump_first_unread">Jump to first unread</string>
+    <string name="room_timeline_jump_to_latest">Jump to latest</string>
+    <string name="room_timeline_loading">Loading messages…</string>
+    <string name="room_timeline_loading_older">Loading older messages…</string>
+    <string name="room_timeline_mark_read">Mark as read</string>
+    <string name="room_timeline_new_messages">New messages: %1$s</string>
+    <string name="room_timeline_not_sent">Message not sent</string>
+    <plurals name="room_timeline_replies">
+        <item quantity="one">%1$d reply</item>
+        <item quantity="other">%1$d replies</item>
+    </plurals>
+    <string name="room_timeline_retry">Retry</string>
+    <string name="room_timeline_start_of_conversation">This is the start of the conversation</string>
+    <string name="room_timeline_today">Today</string>
+    <string name="room_timeline_unread">Unread messages</string>
+    <plurals name="room_timeline_unread_count">
+        <item quantity="one">%1$d unread message</item>
+        <item quantity="other">%1$d unread messages</item>
+    </plurals>
+    <string name="room_timeline_yesterday">Yesterday</string>
     <string name="search_clear">Clear</string>
     <string name="settings_group_by_type">Group by type</string>
     <string name="settings_names">Show users as</string>
@@ -280,18 +327,6 @@
     <string name="sidebar_no_rooms">No conversations yet</string>
     <string name="sidebar_omnichannel">Omnichannel</string>
     <string name="sidebar_private_groups">Private groups</string>
-    <plurals name="sidebar_rc_group">
-        <item quantity="one">%1$d group mention</item>
-        <item quantity="other">%1$d group mentions</item>
-    </plurals>
-    <plurals name="sidebar_rc_mentions">
-        <item quantity="one">%1$d mention</item>
-        <item quantity="other">%1$d mentions</item>
-    </plurals>
-    <plurals name="sidebar_rc_threads">
-        <item quantity="one">%1$d unread threaded message</item>
-        <item quantity="other">%1$d unread threaded messages</item>
-    </plurals>
     <plurals name="sidebar_rc_unread">
         <item quantity="one">%1$d unread message</item>
         <item quantity="other">%1$d unread messages</item>
