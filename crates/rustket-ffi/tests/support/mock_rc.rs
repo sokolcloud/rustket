@@ -66,6 +66,8 @@ pub const UID: &str = "Er3h8XYKahaopbSA7";
 pub const TOKEN: &str = "C5uOer_1-xJf6DBAgdPSOWfFWJPFL76k7wC_qx64k42";
 /// How long the `wait_*` helpers wait before failing the test.
 pub const WAIT: Duration = Duration::from_secs(10);
+/// The most unread bytes [`MockRc::unread_ddp_bytes`] counts.
+pub const UNREAD_PEEK: usize = 64 << 10;
 
 /// A fixture of `crates/rocketchat/tests/fixtures/`.
 pub fn fixture(name: &str) -> String {
@@ -251,6 +253,9 @@ struct State {
     ddp_connections: usize,
     /// When each DDP socket was accepted and when it ended, by index.
     spans: Vec<(Instant, Option<Instant>)>,
+    /// The most bytes seen waiting unread on a frozen or stalled DDP
+    /// socket, by index (at most [`UNREAD_PEEK`]).
+    unread: HashMap<usize, usize>,
 }
 
 type FramePred = Box<dyn Fn(&Value) -> bool + Send>;
@@ -315,6 +320,7 @@ impl MockRc {
                 held_ready: Vec::new(),
                 ddp_connections: 0,
                 spans: Vec::new(),
+                unread: HashMap::new(),
             }),
             changed: Condvar::new(),
         });
@@ -581,6 +587,14 @@ impl MockRc {
     /// `(connection index, frame)` of every client DDP frame so far.
     pub fn ddp_frames(&self) -> Vec<(usize, Value)> {
         self.shared.lock().frames.clone()
+    }
+
+    /// The most bytes the client had written to the frozen or stalled DDP
+    /// socket `idx` that waited unread in it at once, at most
+    /// [`UNREAD_PEEK`]: with that many, the client is writing a frame that
+    /// the mock will never read.
+    pub fn unread_ddp_bytes(&self, idx: usize) -> usize {
+        self.shared.lock().unread.get(&idx).copied().unwrap_or(0)
     }
 
     /// DDP connections accepted so far.
@@ -866,7 +880,7 @@ async fn serve_ddp_socket(
 ) {
     if stall {
         // Never read; ends when killed.
-        return frozen(&mut rx).await;
+        return frozen(server, idx, ws.get_ref(), &mut rx).await;
     }
     let text = |v: Value| Ws::text(v.to_string());
     if ws.send(text(json!({"server_id": "0"}))).await.is_err() {
@@ -880,7 +894,7 @@ async fn serve_ddp_socket(
                         break;
                     }
                 }
-                Some(Ctl::Freeze) => return frozen(&mut rx).await,
+                Some(Ctl::Freeze) => return frozen(server, idx, ws.get_ref(), &mut rx).await,
                 Some(Ctl::Mute) => return muted(ws.get_mut(), &mut rx).await,
                 // Killed: drop the socket without a close frame.
                 Some(Ctl::Kill) | None => return,
@@ -917,7 +931,7 @@ async fn serve_ddp_socket(
                     hit
                 };
                 if freeze {
-                    return frozen(&mut rx).await;
+                    return frozen(server, idx, ws.get_ref(), &mut rx).await;
                 }
             }
         }
@@ -925,11 +939,37 @@ async fn serve_ddp_socket(
     server.lock().frames.push((idx, json!({"msg": "closed"})));
 }
 
-/// Reads nothing until killed.
-async fn frozen(rx: &mut mpsc::UnboundedReceiver<Ctl>) {
-    while let Some(c) = rx.recv().await {
-        if matches!(c, Ctl::Kill) {
-            return;
+/// Reads nothing until killed; notes the bytes waiting unread in `sock`
+/// ([`MockRc::unread_ddp_bytes`]).
+async fn frozen(
+    server: &Shared,
+    idx: usize,
+    sock: &TcpStream,
+    rx: &mut mpsc::UnboundedReceiver<Ctl>,
+) {
+    let mut buf = vec![0u8; UNREAD_PEEK];
+    let mut peeking = true;
+    loop {
+        tokio::select! {
+            c = rx.recv() => {
+                if matches!(c, Some(Ctl::Kill) | None) {
+                    return;
+                }
+            }
+            n = sock.peek(&mut buf), if peeking => match n {
+                Ok(n) if n > 0 => {
+                    {
+                        let mut st = server.lock();
+                        let unread = st.unread.entry(idx).or_default();
+                        *unread = (*unread).max(n);
+                    }
+                    server.changed.notify_all();
+                    // The bytes stay: peek again after a while.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // The client closed its side, or the socket failed.
+                _ => peeking = false,
+            },
         }
     }
 }

@@ -63,6 +63,8 @@ pub(crate) enum LifeCmd {
     Resume,
     /// The network is back or changed (already debounced for the app).
     Network,
+    /// The facade's tests: the retry delay of a failed sync.
+    TestRetryDelay(Duration),
 }
 
 /// Results of spawned lifecycle work.
@@ -258,6 +260,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
             }
         }
         LifeCmd::Network => network_changed(actor, Instant::now()),
+        LifeCmd::TestRetryDelay(delay) => session::set_retry_delay_for_tests(actor, delay),
     }
     ControlFlow::Continue(())
 }
