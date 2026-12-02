@@ -38,12 +38,16 @@ die() {
     exit 1
 }
 
-# The absolute path of $1, whose parent must exist.
+# The absolute path of $1. A missing parent is created (private) when a new key
+# is being made; otherwise it must exist.
 absolute() {
     local parent base
     parent="$(dirname -- "$1")"
     base="$(basename -- "$1")"
-    [ -d "$parent" ] || die "$parent does not exist"
+    if [ ! -d "$parent" ]; then
+        [ "$cmd" = init ] || die "$parent does not exist"
+        (umask 077 && mkdir -p -- "$parent") || die "cannot create $parent"
+    fi
     parent="$(cd -- "$parent" && pwd -P)"
     if [ "$parent" = / ]; then
         printf '/%s\n' "$base"
