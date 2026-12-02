@@ -30,7 +30,7 @@ out="$tmp/out.txt"
     for _ in $(seq 600); do [ -s "$key/rustket-release.p12" ] && break; sleep 0.1; done
     sleep 1
     printf '%s\n' "$pass"
-} | bash "$script" --dname "CN=Rustket test" "$key" >"$out" 2>&1 || { cat "$out"; fail "init failed"; }
+} | RUSTKET_SIGNING_INIT_STDIN=test bash "$script" --dname "CN=Rustket test" "$key" >"$out" 2>&1 || { cat "$out"; fail "init failed"; }
 
 ks="$key/rustket-release.p12"
 cert="$key/rustket-release-cert.pem"
@@ -66,14 +66,20 @@ grep -q 'ANDROID_SIGNING_CERT_SHA256' "$out" || fail "variable name"
 sum="$(sha256sum <"$ks")"
 
 # No overwrite, no non-empty or nested directory, nothing inside a git repository.
-feed | bash "$script" "$key" >/dev/null 2>&1 && fail "a second run overwrote the key"
+feed | RUSTKET_SIGNING_INIT_STDIN=test bash "$script" "$key" >/dev/null 2>&1 && fail "a second run overwrote the key"
 [ "$(sha256sum <"$ks")" = "$sum" ] || fail "the keystore changed"
 mkdir "$tmp/full" && touch "$tmp/full/x"
-feed | bash "$script" "$tmp/full" >/dev/null 2>&1 && fail "accepted a non-empty directory"
+feed | RUSTKET_SIGNING_INIT_STDIN=test bash "$script" "$tmp/full" >/dev/null 2>&1 && fail "accepted a non-empty directory"
 mkdir -p "$tmp/repo/.git" "$tmp/repo/sub"
-feed | bash "$script" "$tmp/repo/sub/key" >/dev/null 2>&1 && fail "accepted a directory inside a git repository"
+feed | RUSTKET_SIGNING_INIT_STDIN=test bash "$script" "$tmp/repo/sub/key" >/dev/null 2>&1 && fail "accepted a directory inside a git repository"
 [ -e "$tmp/repo/sub/key" ] && fail "created a directory inside a git repository"
-feed | bash "$script" "$tmp/missing/key" >/dev/null 2>&1 && fail "accepted a missing parent"
+# A missing parent is created, private (the fed input cannot complete this run: see above).
+feed | RUSTKET_SIGNING_INIT_STDIN=test bash "$script" "$tmp/missing/key" >/dev/null 2>&1 || true
+[ "$(mode "$tmp/missing")" = 700 ] || fail "a missing parent is not created with mode 700"
+# Without a terminal the script stops before keytool and leaves nothing.
+bash "$script" "$tmp/notty" </dev/null >"$out" 2>&1 && fail "ran without a terminal"
+grep -q 'not a terminal' "$out" || fail "no message about the terminal"
+[ -z "$(find "$tmp/notty" -mindepth 1 2>/dev/null)" ] || fail "left files without a terminal"
 bash "$script" >/dev/null 2>&1 && fail "accepted no argument"
 bash "$script" --password x "$tmp/k2" >/dev/null 2>&1 && fail "accepted an unknown option"
 

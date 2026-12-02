@@ -123,6 +123,12 @@ else
     chmod 700 "$dir"
 fi
 
+# keytool reads the password from the keyboard. Without a terminal it reads nothing, says
+# "password is too short" three times and leaves no key (and still exits with success).
+if [ ! -t 0 ] && [ "${RUSTKET_SIGNING_INIT_STDIN:-}" != test ]; then
+    die "standard input is not a terminal: run this script in a terminal window of your own, where keytool can ask for the password"
+fi
+
 cat <<EOF
 Creating $keystore
 (PKCS12, RSA $KEY_SIZE, alias $ALIAS, $VALIDITY_DAYS days, subject "$dname").
@@ -132,11 +138,13 @@ EOF
 keytool -genkeypair -keystore "$keystore" -storetype PKCS12 -alias "$ALIAS" \
     -keyalg RSA -keysize "$KEY_SIZE" -sigalg SHA256withRSA -validity "$VALIDITY_DAYS" \
     -dname "$dname"
+[ -s "$keystore" ] || die "keytool made no keystore (was the password entered twice, at least 6 characters?); nothing was created, run the script again"
 chmod 600 "$keystore"
 
 echo
 echo "keytool asks for the password once more, to export the certificate (public) to $cert."
-keytool -exportcert -rfc -keystore "$keystore" -storetype PKCS12 -alias "$ALIAS" -file "$cert"
+keytool -exportcert -rfc -keystore "$keystore" -storetype PKCS12 -alias "$ALIAS" -file "$cert" || true
+[ -s "$cert" ] || die "the certificate was not exported (a mistyped password?). The new key is unused: remove $dir and run the script again"
 chmod 600 "$cert"
 
 sha256="$(fingerprint "$cert")"
