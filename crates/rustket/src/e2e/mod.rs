@@ -13,7 +13,7 @@
 //! Strings: `locales/e2e.yml` (`e2e.*`).
 
 pub mod files;
-pub mod markdown;
+pub use rustket_core::markdown;
 pub mod notify;
 pub mod outgoing;
 pub mod room;
