@@ -193,7 +193,9 @@ object StatusText {
         connection is Connection.Online -> StatusLine(text("mobile.connection.online"))
         connection is Connection.Reconnecting -> {
             val attempt = connection.attempt.toString()
-            val line = connection.reason?.let {
+            // The reason from the second attempt on, as the desktop: a one-off failure does
+            // not flash an error (docs/mobile.md, "Account state").
+            val line = connection.reason?.takeIf { connection.attempt >= 2u }?.let {
                 text("connection.reconnecting_reason", "error" to ErrorText.of(it), "attempt" to attempt)
             } ?: text("connection.reconnecting", "attempt" to attempt)
             StatusLine(line, nextAttempt(connection.retryInMs, elapsedMs), retry = true)

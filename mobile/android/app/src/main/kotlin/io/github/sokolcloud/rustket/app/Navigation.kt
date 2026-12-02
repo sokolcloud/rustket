@@ -16,12 +16,36 @@ data class AddServerRequest(val id: Long, val prefill: String?, val fromLink: Bo
         prefill?.takeIf { fromLink }?.let { text("mobile.add_server.link_notice", "server" to it) }
 }
 
+/** A room opened from the list (its screen), of account [serverId]. */
+data class OpenRoom(val serverId: String, val rid: String)
+
 /** What the user chose to look at; the screen itself follows from this and the core's state. */
 data class NavState(
     val selected: String? = null,
     val addServer: AddServerRequest? = null,
     val diagnostics: Boolean = false,
+    /** The room on screen, over the room list of its account. */
+    val room: OpenRoom? = null,
+    /** The account screen of this server, over its room list. */
+    val accountScreen: String? = null,
 )
+
+/**
+ * What survives the process being killed in the background (the activity's saved state): the
+ * workspace, the room on screen, the account screen. Ids only, no name.
+ */
+data class SavedNav(val selected: String?, val room: OpenRoom?, val accountScreen: String?) {
+    companion object {
+        fun of(nav: NavState) = SavedNav(nav.selected, nav.room, nav.accountScreen)
+    }
+
+    /** [nav] with this restored; a room or account screen only for the restored workspace. */
+    fun applyTo(nav: NavState): NavState = nav.copy(
+        selected = selected,
+        room = room?.takeIf { it.serverId == selected },
+        accountScreen = accountScreen?.takeIf { it == selected },
+    )
+}
 
 sealed interface Screen {
     data object Starting : Screen
@@ -37,8 +61,14 @@ sealed interface Screen {
 
     data class Login(val serverId: String) : Screen
 
-    /** Signed in, or signed in while the app is suspended. */
+    /** The room list: signed in, or signed in while the app is suspended. */
     data class Home(val serverId: String) : Screen
+
+    /** A room opened from the list (signed in or suspended). */
+    data class Room(val serverId: String, val rid: String) : Screen
+
+    /** Who is signed in where, sign-out, removing the workspace (signed in or suspended). */
+    data class Account(val serverId: String) : Screen
 
     data class Failed(val serverId: String, val error: ErrorInfo) : Screen
 
@@ -83,7 +113,11 @@ object ScreenRules {
             null, AccountPhase.Restoring -> Screen.Restoring(id)
             AccountPhase.WaitingForSecrets -> Screen.WaitingForSecrets(id)
             is AccountPhase.SignedOut -> Screen.Login(id)
-            AccountPhase.SignedIn, AccountPhase.Suspended -> Screen.Home(id)
+            AccountPhase.SignedIn, AccountPhase.Suspended -> when {
+                nav.accountScreen == id -> Screen.Account(id)
+                nav.room?.serverId == id -> Screen.Room(id, nav.room.rid)
+                else -> Screen.Home(id)
+            }
             is AccountPhase.Failed -> Screen.Failed(id, phase.error)
         }
     }
@@ -96,6 +130,8 @@ object ScreenRules {
     fun back(nav: NavState, screen: Screen): NavState? = when (screen) {
         Screen.Diagnostics -> nav.copy(diagnostics = false)
         is Screen.AddServer -> if (screen.cancellable) nav.copy(addServer = null) else null
+        is Screen.Room -> nav.copy(room = null)
+        is Screen.Account -> nav.copy(accountScreen = null)
         // The account's own screens and the start: back leaves the app, as from a home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,
         is Screen.Login, is Screen.Home, is Screen.Failed,

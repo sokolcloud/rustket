@@ -3,6 +3,7 @@
 <!-- Language: es. -->
 <resources>
     <string name="l10n_language">es</string>
+    <string name="account_title">Mi cuenta</string>
     <string name="add_server_cancel">Cancelar</string>
     <string name="add_server_connect">Conectar</string>
     <string name="add_server_duplicate">Este espacio de trabajo ya está añadido.</string>
@@ -12,6 +13,7 @@
     <string name="add_server_url_help">Se usa https:// si no se indica un esquema.</string>
     <string name="add_server_url_label">Dirección del servidor</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_rooms_t_private">Grupo privado</string>
     <string name="app_cancel">Cancelar</string>
     <string name="app_close">Cerrar</string>
     <string name="app_error">Algo salió mal</string>
@@ -25,6 +27,14 @@
     <string name="app_session_expired">Tu sesión ha caducado. Vuelve a iniciar sesión.</string>
     <string name="app_token_not_saved">No se pudo guardar el inicio de sesión</string>
     <string name="app_url_refused">Este enlace no se puede abrir</string>
+    <string name="app_weekday_0">Lunes</string>
+    <string name="app_weekday_1">Martes</string>
+    <string name="app_weekday_2">Miércoles</string>
+    <string name="app_weekday_3">Jueves</string>
+    <string name="app_weekday_4">Viernes</string>
+    <string name="app_weekday_5">Sábado</string>
+    <string name="app_weekday_6">Domingo</string>
+    <string name="app_yesterday">Ayer</string>
     <string name="connection_connecting">Conectando…</string>
     <string name="connection_failed">No se puede conectar: %1$s</string>
     <string name="connection_offline">Sin conexión</string>
@@ -32,6 +42,9 @@
     <string name="connection_reconnecting_reason">No se puede conectar. %2$s Reconectando (intento %1$s)…</string>
     <string name="connection_retry">Reintentar ahora</string>
     <string name="connection_sync_failed">No se pudo cargar el espacio de trabajo (%1$s). Reintentando…</string>
+    <string name="create_room_kind_channel">Canal</string>
+    <string name="create_room_kind_discussion">Discusión</string>
+    <string name="create_room_kind_dm">Mensaje directo</string>
     <string name="deeplink_add_server_confirm">Añadir</string>
     <string name="deeplink_confirm_display_name">Nombre para mostrar: %1$s</string>
     <string name="deeplink_confirm_question">¿Iniciar sesión en esta cuenta?</string>
@@ -116,11 +129,10 @@
     <string name="mobile_error_two_factor_attempts">Demasiados códigos incorrectos: el código enviado antes ya no sirve. Envía un código nuevo e introdúcelo.</string>
     <string name="mobile_error_unauthorized_other">El servidor rechazó el inicio de sesión.</string>
     <string name="mobile_error_unknown_server">Este espacio de trabajo ya no está en la aplicación.</string>
-    <string name="mobile_home_rooms_later">La lista de salas llegará en una versión posterior de la aplicación.</string>
     <string name="mobile_home_signed_in_as">Sesión iniciada como %1$s</string>
     <string name="mobile_link_auth_error">El navegador informó de un error de inicio de sesión: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">No se pudo completar el inicio de sesión desde el navegador: %1$s Empieza de nuevo.</string>
-    <string name="mobile_link_room_later">Esta versión de la aplicación aún no puede abrir salas.</string>
+    <string name="mobile_link_room_not_found">Esta sala no está en tu lista: puede que no seas miembro.</string>
     <string name="mobile_login_no_browser">No hay ningún navegador instalado para iniciar sesión.</string>
     <string name="mobile_login_options_failed">No se pudieron cargar las opciones de inicio de sesión: %1$s</string>
     <string name="mobile_login_options_loading">Cargando las opciones de inicio de sesión…</string>
@@ -136,6 +148,15 @@
     <string name="mobile_notice_browser_login_timeout">El inicio de sesión en %1$s desde el navegador no se completó a tiempo. Empieza de nuevo.</string>
     <string name="mobile_notice_login_failed">No se pudo iniciar sesión en %2$s: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_room_later">Los mensajes llegarán en la próxima versión de la aplicación.</string>
+    <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
+    <string name="mobile_room_kind_private_team">Equipo privado</string>
+    <string name="mobile_room_mark_draft">Borrador</string>
+    <string name="mobile_room_mark_favorite">Favorito</string>
+    <string name="mobile_room_mark_invited">Invitación</string>
+    <string name="mobile_room_mark_muted">Notificaciones desactivadas</string>
+    <string name="mobile_room_mark_unread">Mensajes no leídos</string>
+    <string name="mobile_rooms_view_title">Vista de la lista de salas</string>
     <string name="mobile_settings_read_rule">Marcar las salas como leídas</string>
     <string name="mobile_settings_read_rule_on_open">Al abrirlas</string>
     <string name="mobile_settings_read_rule_on_seen">Cuando haya visto el primer mensaje no leído (como en Rocket.Chat)</string>
@@ -170,6 +191,8 @@
     <string name="preview_video">Vídeo</string>
     <string name="preview_you">Tú: %1$s</string>
     <string name="rail_add_server">Añadir espacio de trabajo</string>
+    <string name="room_panel_encrypted">Cifrada</string>
+    <string name="room_panel_status_offline">Fuera de línea</string>
     <string name="room_render_role_leader">líder</string>
     <string name="room_render_role_moderator">moderador</string>
     <string name="room_render_role_owner">propietario</string>
@@ -232,6 +255,16 @@
     <string name="room_render_sys_ut">%1$s se unió a la conversación</string>
     <string name="room_render_sys_videoconf">%1$s inició una videoconferencia</string>
     <string name="room_render_sys_wm">Bienvenido, %1$s</string>
+    <string name="search_clear">Borrar</string>
+    <string name="settings_group_by_type">Agrupar por tipo</string>
+    <string name="settings_names">Mostrar usuarios como</string>
+    <string name="settings_names_real">Nombres completos</string>
+    <string name="settings_names_server">Predeterminado del espacio de trabajo</string>
+    <string name="settings_names_usernames">Nombres de usuario</string>
+    <string name="settings_sort_alpha">A–Z</string>
+    <string name="settings_sort_newest">Actividad más reciente</string>
+    <string name="settings_sort_oldest">Actividad más antigua</string>
+    <string name="settings_unread_on_top">Conversaciones no leídas en un grupo aparte</string>
     <string name="sidebar_channels">Canales</string>
     <string name="sidebar_conversations">Conversaciones</string>
     <string name="sidebar_direct_messages">Mensajes directos</string>
@@ -243,13 +276,44 @@
     <string name="sidebar_flag_purple">Morado</string>
     <string name="sidebar_flag_red">Rojo</string>
     <string name="sidebar_flag_yellow">Amarillo</string>
+    <string name="sidebar_menu_collapse">Contraer</string>
+    <string name="sidebar_menu_expand">Expandir</string>
+    <string name="sidebar_menu_sort">Ordenar</string>
+    <string name="sidebar_no_results">No se encontró nada</string>
+    <string name="sidebar_no_rooms">Aún no hay conversaciones</string>
     <string name="sidebar_omnichannel">Omnichannel</string>
     <string name="sidebar_private_groups">Grupos privados</string>
+    <plurals name="sidebar_rc_group">
+        <item quantity="one">%1$d mención de grupo</item>
+        <item quantity="many">%1$d menciones de grupo</item>
+        <item quantity="other">%1$d menciones de grupo</item>
+    </plurals>
+    <plurals name="sidebar_rc_mentions">
+        <item quantity="one">%1$d mención</item>
+        <item quantity="many">%1$d menciones</item>
+        <item quantity="other">%1$d menciones</item>
+    </plurals>
+    <plurals name="sidebar_rc_threads">
+        <item quantity="one">%1$d mensaje de hilo no leído</item>
+        <item quantity="many">%1$d mensajes de hilo no leídos</item>
+        <item quantity="other">%1$d mensajes de hilo no leídos</item>
+    </plurals>
+    <plurals name="sidebar_rc_unread">
+        <item quantity="one">%1$d mensaje no leído</item>
+        <item quantity="many">%1$d mensajes no leídos</item>
+        <item quantity="other">%1$d mensajes no leídos</item>
+    </plurals>
+    <string name="sidebar_search">Buscar</string>
     <string name="sidebar_teams">Equipos</string>
     <string name="sidebar_threads">Hilos</string>
     <string name="sidebar_unread">No leídos</string>
+    <string name="sidebar_unread_collapsed">No leídos: %1$s</string>
+    <string name="status_menu_away">Ausente</string>
+    <string name="status_menu_busy">Ocupado</string>
     <string name="status_menu_logout">Cerrar sesión</string>
+    <string name="status_menu_online">En línea</string>
     <string name="status_menu_remove_server">Quitar espacio de trabajo</string>
+    <string name="teams_team">Equipo</string>
     <string name="typing_and">%1$s y %2$s</string>
     <plurals name="typing_and_others">
         <item quantity="one">%2$s y %1$d más</item>

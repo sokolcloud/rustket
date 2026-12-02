@@ -27,6 +27,11 @@ sealed interface AddServerPhase {
     data class Found(val info: ServerCandidateInfo, val adding: Boolean = false) : AddServerPhase
 }
 
+object AddServerRules {
+    /** Whether leaving "add server" stops what it does: everything but an add under way. */
+    fun leavingCancels(phase: AddServerPhase): Boolean = !(phase is AddServerPhase.Found && phase.adding)
+}
+
 /**
  * The "add server" screen: the address (kept in memory only: an address may carry a
  * password), the probe and the candidate it found, which is released when it is replaced or
@@ -118,6 +123,9 @@ class AddServerViewModel(application: Application) : AndroidViewModel(applicatio
      * at the next request.
      */
     fun clear() {
+        // An add that has started is let finish (the server is being written to the config);
+        // it empties the screen itself when it ends.
+        if (!AddServerRules.leavingCancels(phaseFlow.value)) return
         reset()
         addressFlow.value = ""
     }

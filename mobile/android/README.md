@@ -100,7 +100,10 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `AppLifecycleTest` (rotation is no move to the background, the order of the lifecycle calls,
   network reports), `AppCoreTest` (the app's core object over the REST stub: a login call's
   error, a sign-out's error, a refused link ending the pending browser login, a queued browser
-  URL of an ended login).
+  URL of an ended login), `RoomListTest` (each field of a row to what is drawn, folded sections,
+  a list and its filter, the first load, the strip, links to rooms, the room screen, the
+  settings), `RoomTimeTest`, `AvatarLoaderTest`, `SearchTest`, `RoomListCoreTest` (search, sign-out,
+  rooms and links over the stub).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -154,8 +157,21 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   browser logins in a Custom Tab, and draws `ui/AppShell`. The screen follows from the state
   (`ScreenRules`): add server, restoring, waiting for secrets, login (password form, services,
   "sign in with browser", two-factor, the pending browser login, the account confirmation),
-  home placeholder, failed. The diagnostics screen (`DiagnosticsViewModel`) is in the workspace
-  menu of debug builds.
+  the room list, a room (a stub without messages), the account screen, failed. The diagnostics
+  screen (`DiagnosticsViewModel`) is in the workspace menu and on the account screen of debug
+  builds. The screen on display (workspace, room, account screen; ids only) is kept in the
+  activity's saved state and restored after the process was killed in the background.
+- The room list (`ui/RoomListScreen`): the account's `RoomListSnapshot` turned into lines off the
+  main thread (`app/RoomList`: `RoomListView`, `RowRules`, `SectionRules`), held still while a
+  finger is on the list (`ListHold`); the search sends `set_room_filter` after a pause
+  (`FilterSender`) and shows only a list computed for its own filter (`ListRules`), with every
+  section open; folded sections per account and user for the life of the process; the room-list
+  settings in a bottom sheet (`set_room_list_prefs`). Avatars come through `Account.fetch_asset`
+  only (`AvatarLoader` in `app/Avatars.kt`:
+  per-account memory cache bounded in bytes, one download per image, cancelled when no row waits,
+  failures paused; Android decodes PNG, JPEG, GIF and WebP, not SVG: Rocket.Chat's default letter
+  avatars show the app's own placeholder). A `rocketchat://room` link opens its room once the
+  account's list has it.
 - The logic of the screens (which screen, which sentence for an error or a state, where a link
   goes, the confirmation's accept delay, the lifecycle order) is in plain classes under `app/`,
   tested on the JVM (`app/*Test`).

@@ -3,6 +3,7 @@
 <!-- Language: th. -->
 <resources>
     <string name="l10n_language">th</string>
+    <string name="account_title">บัญชีของฉัน</string>
     <string name="add_server_cancel">ยกเลิก</string>
     <string name="add_server_connect">เชื่อมต่อ</string>
     <string name="add_server_duplicate">เพิ่มเวิร์กสเปซนี้ไว้แล้ว</string>
@@ -12,6 +13,7 @@
     <string name="add_server_url_help">หากไม่ระบุ scheme จะใช้ https://</string>
     <string name="add_server_url_label">ที่อยู่เซิร์ฟเวอร์</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_rooms_t_private">กลุ่มส่วนตัว</string>
     <string name="app_cancel">ยกเลิก</string>
     <string name="app_close">ปิด</string>
     <string name="app_error">เกิดข้อผิดพลาดบางอย่าง</string>
@@ -25,6 +27,14 @@
     <string name="app_session_expired">เซสชันของคุณหมดอายุแล้ว โปรดลงชื่อเข้าใช้อีกครั้ง</string>
     <string name="app_token_not_saved">บันทึกการเข้าสู่ระบบไม่ได้</string>
     <string name="app_url_refused">เปิดลิงก์นี้ไม่ได้</string>
+    <string name="app_weekday_0">วันจันทร์</string>
+    <string name="app_weekday_1">วันอังคาร</string>
+    <string name="app_weekday_2">วันพุธ</string>
+    <string name="app_weekday_3">วันพฤหัสบดี</string>
+    <string name="app_weekday_4">วันศุกร์</string>
+    <string name="app_weekday_5">วันเสาร์</string>
+    <string name="app_weekday_6">วันอาทิตย์</string>
+    <string name="app_yesterday">เมื่อวาน</string>
     <string name="connection_connecting">กำลังเชื่อมต่อ…</string>
     <string name="connection_failed">เชื่อมต่อไม่ได้: %1$s</string>
     <string name="connection_offline">ออฟไลน์</string>
@@ -32,6 +42,9 @@
     <string name="connection_reconnecting_reason">เชื่อมต่อไม่ได้ %2$s กำลังเชื่อมต่อใหม่ (ครั้งที่ %1$s)…</string>
     <string name="connection_retry">ลองใหม่ตอนนี้</string>
     <string name="connection_sync_failed">โหลดเวิร์กสเปซไม่ได้ (%1$s) กำลังลองใหม่…</string>
+    <string name="create_room_kind_channel">ช่อง</string>
+    <string name="create_room_kind_discussion">การสนทนา</string>
+    <string name="create_room_kind_dm">ข้อความส่วนตัว</string>
     <string name="deeplink_add_server_confirm">เพิ่ม</string>
     <string name="deeplink_confirm_display_name">ชื่อที่แสดง: %1$s</string>
     <string name="deeplink_confirm_question">ลงชื่อเข้าใช้บัญชีนี้หรือไม่</string>
@@ -110,11 +123,10 @@
     <string name="mobile_error_two_factor_attempts">ใส่รหัสผิดหลายครั้งเกินไป รหัสที่ส่งไปก่อนหน้านี้ใช้ไม่ได้แล้ว โปรดส่งรหัสใหม่แล้วกรอกรหัสนั้น</string>
     <string name="mobile_error_unauthorized_other">เซิร์ฟเวอร์ปฏิเสธการลงชื่อเข้าใช้</string>
     <string name="mobile_error_unknown_server">เวิร์กสเปซนี้ไม่อยู่ในแอปแล้ว</string>
-    <string name="mobile_home_rooms_later">รายการห้องจะมาในแอปเวอร์ชันถัดไป</string>
     <string name="mobile_home_signed_in_as">ลงชื่อเข้าใช้เป็น %1$s</string>
     <string name="mobile_link_auth_error">เบราว์เซอร์แจ้งข้อผิดพลาดในการลงชื่อเข้าใช้: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">ไม่สามารถลงชื่อเข้าใช้จากเบราว์เซอร์ให้เสร็จได้: %1$s โปรดเริ่มใหม่</string>
-    <string name="mobile_link_room_later">แอปเวอร์ชันนี้ยังเปิดห้องไม่ได้</string>
+    <string name="mobile_link_room_not_found">ห้องนี้ไม่อยู่ในรายการของคุณ: คุณอาจไม่ได้เป็นสมาชิก</string>
     <string name="mobile_login_no_browser">ไม่มีเบราว์เซอร์สำหรับลงชื่อเข้าใช้</string>
     <string name="mobile_login_options_failed">โหลดตัวเลือกการลงชื่อเข้าใช้ไม่สำเร็จ: %1$s</string>
     <string name="mobile_login_options_loading">กำลังโหลดตัวเลือกการลงชื่อเข้าใช้…</string>
@@ -130,6 +142,15 @@
     <string name="mobile_notice_browser_login_timeout">การลงชื่อเข้าใช้ %1$s ผ่านเบราว์เซอร์ไม่เสร็จทันเวลา โปรดเริ่มใหม่</string>
     <string name="mobile_notice_login_failed">ลงชื่อเข้าใช้ %2$s ไม่สำเร็จ: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_room_later">ข้อความจะมาในแอปเวอร์ชันถัดไป</string>
+    <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
+    <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>
+    <string name="mobile_room_mark_draft">ฉบับร่าง</string>
+    <string name="mobile_room_mark_favorite">รายการโปรด</string>
+    <string name="mobile_room_mark_invited">คำเชิญ</string>
+    <string name="mobile_room_mark_muted">ปิดการแจ้งเตือนแล้ว</string>
+    <string name="mobile_room_mark_unread">มีข้อความที่ยังไม่ได้อ่าน</string>
+    <string name="mobile_rooms_view_title">มุมมองรายการห้อง</string>
     <string name="mobile_settings_read_rule">ทำเครื่องหมายห้องว่าอ่านแล้ว</string>
     <string name="mobile_settings_read_rule_on_open">เมื่อเปิด</string>
     <string name="mobile_settings_read_rule_on_seen">เมื่อเห็นข้อความแรกที่ยังไม่ได้อ่าน (เหมือน Rocket.Chat)</string>
@@ -164,6 +185,8 @@
     <string name="preview_video">วิดีโอ</string>
     <string name="preview_you">คุณ: %1$s</string>
     <string name="rail_add_server">เพิ่มเวิร์กสเปซ</string>
+    <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
+    <string name="room_panel_status_offline">ออฟไลน์</string>
     <string name="room_render_role_leader">ผู้นำ</string>
     <string name="room_render_role_moderator">ผู้ดูแล</string>
     <string name="room_render_role_owner">เจ้าของ</string>
@@ -226,6 +249,16 @@
     <string name="room_render_sys_ut">%1$s เข้าร่วมบทสนทนาแล้ว</string>
     <string name="room_render_sys_videoconf">%1$s เริ่มการประชุมทางวิดีโอ</string>
     <string name="room_render_sys_wm">ยินดีต้อนรับ %1$s</string>
+    <string name="search_clear">ล้าง</string>
+    <string name="settings_group_by_type">จัดกลุ่มตามประเภท</string>
+    <string name="settings_names">แสดงผู้ใช้เป็น</string>
+    <string name="settings_names_real">ชื่อเต็ม</string>
+    <string name="settings_names_server">ตามค่าเริ่มต้นของเวิร์กสเปซ</string>
+    <string name="settings_names_usernames">ชื่อผู้ใช้</string>
+    <string name="settings_sort_alpha">ก–ฮ</string>
+    <string name="settings_sort_newest">กิจกรรมล่าสุด</string>
+    <string name="settings_sort_oldest">กิจกรรมเก่าสุด</string>
+    <string name="settings_unread_on_top">แยกบทสนทนาที่ยังไม่ได้อ่านเป็นกลุ่ม</string>
     <string name="sidebar_channels">ช่อง</string>
     <string name="sidebar_conversations">บทสนทนา</string>
     <string name="sidebar_direct_messages">ข้อความส่วนตัว</string>
@@ -237,13 +270,36 @@
     <string name="sidebar_flag_purple">ม่วง</string>
     <string name="sidebar_flag_red">แดง</string>
     <string name="sidebar_flag_yellow">เหลือง</string>
+    <string name="sidebar_menu_collapse">ยุบ</string>
+    <string name="sidebar_menu_expand">ขยาย</string>
+    <string name="sidebar_menu_sort">เรียงลำดับ</string>
+    <string name="sidebar_no_results">ไม่พบผลลัพธ์</string>
+    <string name="sidebar_no_rooms">ยังไม่มีบทสนทนา</string>
     <string name="sidebar_omnichannel">Omnichannel</string>
     <string name="sidebar_private_groups">กลุ่มส่วนตัว</string>
+    <plurals name="sidebar_rc_group">
+        <item quantity="other">การกล่าวถึงกลุ่ม %1$d รายการ</item>
+    </plurals>
+    <plurals name="sidebar_rc_mentions">
+        <item quantity="other">การกล่าวถึง %1$d รายการ</item>
+    </plurals>
+    <plurals name="sidebar_rc_threads">
+        <item quantity="other">ข้อความในเธรดที่ยังไม่ได้อ่าน %1$d รายการ</item>
+    </plurals>
+    <plurals name="sidebar_rc_unread">
+        <item quantity="other">ข้อความที่ยังไม่ได้อ่าน %1$d รายการ</item>
+    </plurals>
+    <string name="sidebar_search">ค้นหา</string>
     <string name="sidebar_teams">ทีม</string>
     <string name="sidebar_threads">เธรด</string>
     <string name="sidebar_unread">ยังไม่ได้อ่าน</string>
+    <string name="sidebar_unread_collapsed">ยังไม่ได้อ่าน: %1$s</string>
+    <string name="status_menu_away">ไม่อยู่</string>
+    <string name="status_menu_busy">ไม่ว่าง</string>
     <string name="status_menu_logout">ออกจากระบบ</string>
+    <string name="status_menu_online">ออนไลน์</string>
     <string name="status_menu_remove_server">นำเวิร์กสเปซออก</string>
+    <string name="teams_team">ทีม</string>
     <string name="typing_and">%1$s และ %2$s</string>
     <plurals name="typing_and_others">
         <item quantity="other">%2$s และอีก %1$d คน</item>

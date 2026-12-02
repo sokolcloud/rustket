@@ -194,8 +194,10 @@ class TextsTest {
         assertTrue(plain.retry)
 
         val why = ErrorInfo(ErrorKind.Server, "WebSocket handshake answered with HTTP 404")
-        val reason = StatusText.connection(signedIn, Connection.Reconnecting(1u, null, why), 0)
+        val reason = StatusText.connection(signedIn, Connection.Reconnecting(2u, null, why), 0)
         assertEquals("connection.reconnecting_reason", reason.text.key)
+        // The first attempt's reason is not shown (the desktop's rule): a one-off failure.
+        assertEquals("connection.reconnecting", StatusText.connection(signedIn, Connection.Reconnecting(1u, null, why), 0).text.key)
         assertNull("no countdown without retry_in_ms", reason.detail)
         // The countdown is gone once the time has passed.
         assertNull(StatusText.connection(signedIn, Connection.Reconnecting(3u, 1_000u, null), 1_000).detail)

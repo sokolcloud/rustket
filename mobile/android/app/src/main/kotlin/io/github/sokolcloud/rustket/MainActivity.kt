@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,21 +30,29 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.sokolcloud.rustket.app.LinkGate
+import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.SavedNav
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.ConnectionState
 import io.github.sokolcloud.rustket.ui.AppShell
+import io.github.sokolcloud.rustket.ui.LocalAvatars
 import io.github.sokolcloud.rustket.ui.RustketTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val core get() = (application as RustketApp).core
+    private val app get() = application as RustketApp
+    private val core get() = app.core
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // After the process was killed in the background: back to the screen the user left.
+        savedInstanceState?.let { core.restoreNav(readNav(it)) }
         takeLink(intent, restored = savedInstanceState != null)
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Resumed, not only started: a launch while the app is on its way to the background
+            // is blocked by Android and would use the URL up; it waits for the return instead.
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 core.browserOpens.collect { open ->
                     // A URL that waited while the app was in the background opens only if its
                     // login is still pending.
@@ -53,17 +62,39 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             RustketTheme {
-                AppShell(core) {
+                CompositionLocalProvider(LocalAvatars provides app.avatars) {
+                    AppShell(core) {
                     val model: DiagnosticsViewModel = viewModel()
                     val state by model.state.collectAsStateWithLifecycle()
-                    DiagnosticsScreen(
-                        versionName = BuildConfig.VERSION_NAME,
-                        state = state,
-                        onPing = model::ping,
-                    )
+                        DiagnosticsScreen(
+                            versionName = BuildConfig.VERSION_NAME,
+                            state = state,
+                            onPing = model::ping,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Ids only: the workspace, the room on screen, the account screen.
+        val nav = SavedNav.of(core.nav.value)
+        outState.putString(KEY_SELECTED, nav.selected)
+        outState.putString(KEY_ROOM_SERVER, nav.room?.serverId)
+        outState.putString(KEY_ROOM, nav.room?.rid)
+        outState.putString(KEY_ACCOUNT, nav.accountScreen)
+    }
+
+    private fun readNav(state: Bundle): SavedNav {
+        val server = state.getString(KEY_ROOM_SERVER)
+        val rid = state.getString(KEY_ROOM)
+        return SavedNav(
+            selected = state.getString(KEY_SELECTED),
+            room = if (server != null && rid != null) OpenRoom(server, rid) else null,
+            accountScreen = state.getString(KEY_ACCOUNT),
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -166,3 +197,8 @@ private fun DiagnosticsScreenPreview() {
         )
     }
 }
+
+private const val KEY_SELECTED = "nav.selected"
+private const val KEY_ROOM_SERVER = "nav.room.server"
+private const val KEY_ROOM = "nav.room.rid"
+private const val KEY_ACCOUNT = "nav.account"

@@ -6,12 +6,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -30,6 +37,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +52,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.RoomScreenRules
+import io.github.sokolcloud.rustket.app.RoomScreenState
+import io.github.sokolcloud.rustket.app.SearchState
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ScreenRules
 import io.github.sokolcloud.rustket.app.StartState
@@ -66,33 +83,60 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
         }
 
         var removing by rememberSaveable { mutableStateOf<String?>(null) }
+        var prefsOpen by rememberSaveable { mutableStateOf(false) }
+        // The sheet belongs to the list: leaving it (a link opening a room) closes it.
+        if (screen !is Screen.Home && prefsOpen) prefsOpen = false
         val snackbar = remember { SnackbarHostState() }
         Messages(core, snackbar)
+        val search = entry?.let { e -> key(e) { e.search.collectAsStateWithLifecycle().value } }
+        val roomState = if (screen is Screen.Room && entry != null) roomState(entry, screen.rid) else null
 
         Scaffold(
             topBar = {
-                TopAppBar(
-                    title = {
-                        val title = when (screen) {
-                            is Screen.AddServer -> str(R.string.add_server_title)
-                            else -> entry?.let(core::label) ?: str(R.string.app_name)
-                        }
-                        // The title is the workspace switcher: no action beside it squeezes the
-                        // name (long labels, large fonts).
-                        if (start == StartState.Started && (accounts.isNotEmpty() || core.debug)) {
-                            // Removing applies to the account on screen, not one hidden behind
-                            // "add server".
-                            val removable = entry?.takeIf { screen !is Screen.AddServer }
-                            WorkspaceMenu(core, title, accounts, entry, removable, onRemove = { removing = it.serverId })
-                        } else {
-                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    },
-                )
+                val switcher: @Composable () -> Unit = {
+                    val title = when (screen) {
+                        is Screen.AddServer -> str(R.string.add_server_title)
+                        else -> entry?.let(core::label) ?: str(R.string.app_name)
+                    }
+                    // The title is the workspace switcher.
+                    if (start == StartState.Started && (accounts.isNotEmpty() || core.debug)) {
+                        // Removing applies to the account on screen, not one hidden behind
+                        // "add server" or a room.
+                        val removable = entry?.takeIf { screen !is Screen.AddServer && screen !is Screen.Room }
+                        WorkspaceMenu(core, title, accounts, entry, removable, onRemove = { removing = it.serverId })
+                    } else {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                when {
+                    screen is Screen.Home && entry != null && search != null -> SearchBar(core, entry, search)
+                    screen is Screen.Home && entry != null -> TopAppBar(
+                        title = switcher,
+                        actions = {
+                            IconAction(AppIcons.Search, str(R.string.sidebar_search)) { core.openSearch(entry.serverId) }
+                            IconAction(AppIcons.Tune, str(R.string.mobile_rooms_view_title)) { prefsOpen = true }
+                            IconAction(AppIcons.Account, str(R.string.account_title)) { core.openAccountScreen(entry.serverId) }
+                        },
+                    )
+                    screen is Screen.Room && roomState != null -> TopAppBar(
+                        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+                        title = { RoomTitle(core, screen.serverId, roomState) },
+                    )
+                    screen is Screen.Account -> TopAppBar(
+                        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+                        title = switcher,
+                    )
+                    else -> TopAppBar(title = switcher)
+                }
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            Body(core, screen, entry, timed, padding, onRemove = { removing = it })
+            Body(core, screen, entry, timed, roomState, padding, onRemove = { removing = it })
+        }
+        val prefs by core.prefs.collectAsStateWithLifecycle()
+        val shownPrefs = prefs
+        if (prefsOpen && shownPrefs != null && screen is Screen.Home) {
+            PrefsSheet(shownPrefs, onChange = core::setPrefs, onDismiss = { prefsOpen = false })
         }
 
         // A confirmation shows over the account's screens, from its state (never from a notice
@@ -117,12 +161,76 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
     }
 }
 
+/** The room screen's room, from the account's list or the row that was tapped. */
+@Composable
+private fun roomState(entry: AccountEntry, rid: String): RoomScreenState = key(entry) {
+    val view by entry.view.collectAsStateWithLifecycle()
+    val load by entry.load.collectAsStateWithLifecycle()
+    val openRow by entry.openRow.collectAsStateWithLifecycle()
+    RoomScreenRules.state(rid, view, openRow, load.loadedFor(view))
+}
+
+@Composable
+private fun IconAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(icon, contentDescription = label) }
+}
+
+/** The search field in place of the top bar; back and the arrow close the search. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState) {
+    val close = { core.closeSearch(entry.serverId) }
+    BackHandler(onBack = close)
+    // The field's own state, so that typing never waits for a flow; the core gets each change.
+    var value by remember(entry) { mutableStateOf(TextFieldValue(search.query, TextRange(search.query.length))) }
+    val focus = remember { FocusRequester() }
+    // The keyboard comes up when the search opens, not again after a rotation.
+    var focused by rememberSaveable(entry.serverId) { mutableStateOf(false) }
+    LaunchedEffect(entry) {
+        if (!focused) {
+            focus.requestFocus()
+            focused = true
+        }
+    }
+    TopAppBar(
+        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back), close) },
+        title = {
+            TextField(
+                value = value,
+                onValueChange = {
+                    value = it
+                    core.typeSearch(entry.serverId, it.text)
+                },
+                placeholder = { Text(str(R.string.sidebar_search)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        actions = {
+            if (value.text.isNotEmpty()) {
+                IconAction(AppIcons.Close, str(R.string.search_clear)) {
+                    value = TextFieldValue("")
+                    core.typeSearch(entry.serverId, "")
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun Body(
     core: AppCore,
     screen: Screen,
     entry: AccountEntry?,
     timed: TimedSnapshot?,
+    roomState: RoomScreenState?,
     padding: PaddingValues,
     onRemove: (String) -> Unit,
 ) {
@@ -133,10 +241,12 @@ private fun Body(
         is Screen.WaitingForSecrets -> screen.serverId
         is Screen.Login -> screen.serverId
         is Screen.Home -> screen.serverId
+        is Screen.Room -> screen.serverId
+        is Screen.Account -> screen.serverId
         is Screen.Failed -> screen.serverId
         Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics -> null
     }
-    key(account) { Screens(core, screen, entry, timed, padding, onRemove) }
+    key(account) { Screens(core, screen, entry, timed, roomState, padding, onRemove) }
 }
 
 @Composable
@@ -145,9 +255,15 @@ private fun Screens(
     screen: Screen,
     entry: AccountEntry?,
     timed: TimedSnapshot?,
+    roomState: RoomScreenState?,
     padding: PaddingValues,
     onRemove: (String) -> Unit,
 ) {
+    // Held above the screens of this account: the list keeps its place while a room or the
+    // account screen is in front, across rotation and a process restart; a new user signed in
+    // here starts at the top.
+    val user = entry?.let { e -> key(e) { e.infoFlow.collectAsStateWithLifecycle().value.username } }
+    val listState = rememberSaveable(user, saver = LazyListState.Saver) { LazyListState() }
     when (screen) {
         Screen.Starting -> ScreenColumn(padding) { Progress(str(R.string.mobile_app_starting)) }
         is Screen.StartFailed -> ScreenColumn(padding) {
@@ -165,8 +281,10 @@ private fun Screens(
         is Screen.WaitingForSecrets -> WaitingForSecretsScreen(core, screen.serverId, padding)
         is Screen.Failed -> FailedScreen(core, screen.serverId, screen.error, padding)
         is Screen.Login -> if (entry != null && timed != null) LoginScreen(core, entry, timed.snapshot, padding)
-        is Screen.Home -> if (entry != null && timed != null) {
-            HomeScreen(core, entry, timed, onRemove = { onRemove(entry.serverId) }, padding = padding)
+        is Screen.Home -> if (entry != null && timed != null) RoomListScreen(core, entry, timed, listState, padding)
+        is Screen.Room -> if (roomState != null) RoomScreen(core, screen, roomState, padding)
+        is Screen.Account -> if (entry != null && timed != null) {
+            AccountScreen(core, entry, timed, onRemove = { onRemove(entry.serverId) }, padding = padding)
         }
         Screen.Diagnostics -> Unit
     }

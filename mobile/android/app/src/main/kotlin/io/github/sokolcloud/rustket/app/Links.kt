@@ -45,7 +45,7 @@ object LinkGate {
     }
 }
 
-/** A room a link asked for; the room list of a later version takes it from [AppCore]. */
+/** A room a link asked for; [AppCore] opens it once its account's list has it. */
 data class RoomRequest(val serverId: String, val rid: String?, val path: String?)
 
 /** What the app does with one `LinkOutcome` (or the error `handle_url` threw). */
@@ -80,10 +80,10 @@ object LinkRouter {
             LinkRoute(select = outcome.serverId, message = text("deeplink.duplicate_token"))
         is LinkOutcome.AuthError ->
             LinkRoute(select = outcome.serverId, message = text("mobile.link.auth_error", "error" to outcome.reason))
+        // The room opens once the account's list has it (AppCore.resolve).
         is LinkOutcome.OpenRoom -> LinkRoute(
             select = outcome.serverId,
             room = RoomRequest(outcome.serverId, outcome.rid, outcome.path),
-            message = text("mobile.link.room_later"),
         )
         is LinkOutcome.OfferAddServer -> LinkRoute(addServer = outcome.url)
         is LinkOutcome.OtherOrigin -> LinkRoute(

@@ -204,4 +204,57 @@ class NavigationTest {
         assertFalse(gate.acceptEnabled(2u, 5_999))
         assertTrue(gate.acceptEnabled(2u, 6_000))
     }
+
+    @Test
+    fun aRoomOrTheAccountScreenShowsOverTheListOfItsWorkspace() {
+        val room = NavState(selected = "a", room = OpenRoom("a", "R1"))
+        assertEquals(Screen.Room("a", "R1"), decide(AccountPhase.SignedIn, room))
+        assertEquals(Screen.Room("a", "R1"), decide(AccountPhase.Suspended, room))
+        // Another workspace's room is not shown here.
+        assertEquals(Screen.Home("a"), decide(AccountPhase.SignedIn, NavState(selected = "a", room = OpenRoom("b", "R1"))))
+        // Signed out: the login screen, whatever was open.
+        assertEquals(Screen.Login("a"), decide(AccountPhase.SignedOut(null), room))
+        val account = NavState(selected = "a", accountScreen = "a", room = OpenRoom("a", "R1"))
+        assertEquals(Screen.Account("a"), decide(AccountPhase.SignedIn, account))
+        assertEquals(Screen.Home("a"), decide(AccountPhase.SignedIn, NavState(selected = "a", accountScreen = "b")))
+    }
+
+    @Test
+    fun backFromARoomOrTheAccountScreenReturnsToTheList() {
+        val room = NavState(selected = "a", room = OpenRoom("a", "R1"))
+        val afterRoom = ScreenRules.back(room, Screen.Room("a", "R1"))
+        assertEquals(NavState(selected = "a"), afterRoom)
+        assertEquals(Screen.Home("a"), decide(AccountPhase.SignedIn, afterRoom!!))
+        val account = NavState(selected = "a", accountScreen = "a")
+        assertEquals(NavState(selected = "a"), ScreenRules.back(account, Screen.Account("a")))
+        // From the list, back leaves the app.
+        assertNull(ScreenRules.back(NavState(selected = "a"), Screen.Home("a")))
+    }
+
+    @Test
+    fun theSavedNavigationRestoresTheRoomOfItsWorkspaceOnly() {
+        val nav = NavState(selected = "a", room = OpenRoom("a", "R1"), diagnostics = true, addServer = AddServerRequest(4, null))
+        val saved = SavedNav.of(nav)
+        assertEquals(SavedNav("a", OpenRoom("a", "R1"), null), saved)
+        assertEquals(NavState(selected = "a", room = OpenRoom("a", "R1")), saved.applyTo(NavState()))
+        assertEquals(Screen.Room("a", "R1"), decide(AccountPhase.SignedIn, saved.applyTo(NavState())))
+        // A room of another workspace than the selected one is not restored.
+        assertEquals(NavState(selected = "b"), SavedNav("b", OpenRoom("a", "R1"), "a").applyTo(NavState()))
+        assertEquals(NavState(selected = "a", accountScreen = "a"), SavedNav("a", null, "a").applyTo(NavState()))
+    }
+
+    @Test
+    fun leavingAddServerLetsAnAddUnderWayFinish() {
+        assertTrue(AddServerRules.leavingCancels(AddServerPhase.Edit()))
+        assertTrue(AddServerRules.leavingCancels(AddServerPhase.Probing))
+        val info = io.github.sokolcloud.rustket.ffi.ServerCandidateInfo(
+            url = "https://chat.example.com",
+            version = "8.9",
+            siteName = "Chat",
+            login = io.github.sokolcloud.rustket.ffi.LoginOptions(form = true, ldap = false, services = emptyList()),
+            existingServerId = null,
+        )
+        assertTrue(AddServerRules.leavingCancels(AddServerPhase.Found(info)))
+        assertFalse(AddServerRules.leavingCancels(AddServerPhase.Found(info, adding = true)))
+    }
 }

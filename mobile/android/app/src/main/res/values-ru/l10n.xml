@@ -3,6 +3,7 @@
 <!-- Language: ru. -->
 <resources>
     <string name="l10n_language">ru</string>
+    <string name="account_title">Мой аккаунт</string>
     <string name="add_server_cancel">Отмена</string>
     <string name="add_server_connect">Подключиться</string>
     <string name="add_server_duplicate">Это рабочее пространство уже добавлено.</string>
@@ -12,6 +13,7 @@
     <string name="add_server_url_help">Если схема не указана, используется https://.</string>
     <string name="add_server_url_label">Адрес сервера</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_rooms_t_private">Приватная группа</string>
     <string name="app_cancel">Отмена</string>
     <string name="app_close">Закрыть</string>
     <string name="app_error">Что-то пошло не так</string>
@@ -25,6 +27,14 @@
     <string name="app_session_expired">Сеанс истёк. Войдите снова.</string>
     <string name="app_token_not_saved">Не удалось сохранить вход</string>
     <string name="app_url_refused">Эту ссылку нельзя открыть</string>
+    <string name="app_weekday_0">Понедельник</string>
+    <string name="app_weekday_1">Вторник</string>
+    <string name="app_weekday_2">Среда</string>
+    <string name="app_weekday_3">Четверг</string>
+    <string name="app_weekday_4">Пятница</string>
+    <string name="app_weekday_5">Суббота</string>
+    <string name="app_weekday_6">Воскресенье</string>
+    <string name="app_yesterday">Вчера</string>
     <string name="connection_connecting">Подключение…</string>
     <string name="connection_failed">Не удаётся подключиться: %1$s</string>
     <string name="connection_offline">Нет соединения</string>
@@ -32,6 +42,9 @@
     <string name="connection_reconnecting_reason">Не удаётся подключиться. %2$s Переподключение (попытка %1$s)…</string>
     <string name="connection_retry">Повторить</string>
     <string name="connection_sync_failed">Не удалось загрузить рабочее пространство (%1$s). Повтор…</string>
+    <string name="create_room_kind_channel">Канал</string>
+    <string name="create_room_kind_discussion">Обсуждение</string>
+    <string name="create_room_kind_dm">Личное сообщение</string>
     <string name="deeplink_add_server_confirm">Добавить</string>
     <string name="deeplink_confirm_display_name">Отображаемое имя: %1$s</string>
     <string name="deeplink_confirm_question">Войти в этот аккаунт?</string>
@@ -119,11 +132,10 @@
     <string name="mobile_error_two_factor_attempts">Слишком много неверных кодов: отправленный ранее код больше не действует. Отправьте новый код и введите его.</string>
     <string name="mobile_error_unauthorized_other">Сервер отклонил вход.</string>
     <string name="mobile_error_unknown_server">Этого рабочего пространства больше нет в приложении.</string>
-    <string name="mobile_home_rooms_later">Список комнат появится в следующей версии приложения.</string>
     <string name="mobile_home_signed_in_as">Вы вошли как %1$s</string>
     <string name="mobile_link_auth_error">Браузер сообщил об ошибке входа: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">Не удалось завершить вход через браузер: %1$s Начните вход заново.</string>
-    <string name="mobile_link_room_later">Эта версия приложения пока не умеет открывать комнаты.</string>
+    <string name="mobile_link_room_not_found">Этой комнаты нет в вашем списке: возможно, вы в ней не состоите.</string>
     <string name="mobile_login_no_browser">Не найден браузер, через который можно войти.</string>
     <string name="mobile_login_options_failed">Не удалось загрузить способы входа: %1$s</string>
     <string name="mobile_login_options_loading">Загрузка способов входа…</string>
@@ -139,6 +151,15 @@
     <string name="mobile_notice_browser_login_timeout">Вход в %1$s через браузер не был завершён вовремя. Начните вход заново.</string>
     <string name="mobile_notice_login_failed">Не удалось войти в %2$s: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_room_later">Сообщения появятся в следующей версии приложения.</string>
+    <string name="mobile_room_kind_group_direct">Групповая переписка</string>
+    <string name="mobile_room_kind_private_team">Приватная команда</string>
+    <string name="mobile_room_mark_draft">Черновик</string>
+    <string name="mobile_room_mark_favorite">В избранном</string>
+    <string name="mobile_room_mark_invited">Приглашение</string>
+    <string name="mobile_room_mark_muted">Уведомления выключены</string>
+    <string name="mobile_room_mark_unread">Есть непрочитанные сообщения</string>
+    <string name="mobile_rooms_view_title">Вид списка комнат</string>
     <string name="mobile_settings_read_rule">Отмечать комнаты прочитанными</string>
     <string name="mobile_settings_read_rule_on_open">При открытии</string>
     <string name="mobile_settings_read_rule_on_seen">Когда я увижу первое непрочитанное сообщение (как в Rocket.Chat)</string>
@@ -173,6 +194,8 @@
     <string name="preview_video">Видео</string>
     <string name="preview_you">Вы: %1$s</string>
     <string name="rail_add_server">Добавить рабочее пространство</string>
+    <string name="room_panel_encrypted">Зашифрована</string>
+    <string name="room_panel_status_offline">Не в сети</string>
     <string name="room_render_role_leader">лидер</string>
     <string name="room_render_role_moderator">модератор</string>
     <string name="room_render_role_owner">владелец</string>
@@ -235,6 +258,16 @@
     <string name="room_render_sys_ut">%1$s присоединился к беседе</string>
     <string name="room_render_sys_videoconf">%1$s начал видеоконференцию</string>
     <string name="room_render_sys_wm">Добро пожаловать, %1$s</string>
+    <string name="search_clear">Очистить</string>
+    <string name="settings_group_by_type">Группировать по типу</string>
+    <string name="settings_names">Показывать пользователей</string>
+    <string name="settings_names_real">По именам</string>
+    <string name="settings_names_server">Как на сервере</string>
+    <string name="settings_names_usernames">По логинам</string>
+    <string name="settings_sort_alpha">По алфавиту</string>
+    <string name="settings_sort_newest">Сначала новые</string>
+    <string name="settings_sort_oldest">Сначала старые</string>
+    <string name="settings_unread_on_top">Непрочитанные беседы отдельной группой</string>
     <string name="sidebar_channels">Каналы</string>
     <string name="sidebar_conversations">Беседы</string>
     <string name="sidebar_direct_messages">Личные сообщения</string>
@@ -246,13 +279,48 @@
     <string name="sidebar_flag_purple">Фиолетовый</string>
     <string name="sidebar_flag_red">Красный</string>
     <string name="sidebar_flag_yellow">Жёлтый</string>
+    <string name="sidebar_menu_collapse">Свернуть</string>
+    <string name="sidebar_menu_expand">Развернуть</string>
+    <string name="sidebar_menu_sort">Сортировка</string>
+    <string name="sidebar_no_results">Ничего не найдено</string>
+    <string name="sidebar_no_rooms">Пока нет бесед</string>
     <string name="sidebar_omnichannel">Омниканал</string>
     <string name="sidebar_private_groups">Приватные группы</string>
+    <plurals name="sidebar_rc_group">
+        <item quantity="one">%1$d групповое упоминание</item>
+        <item quantity="few">%1$d групповых упоминания</item>
+        <item quantity="many">%1$d групповых упоминаний</item>
+        <item quantity="other">%1$d групповых упоминаний</item>
+    </plurals>
+    <plurals name="sidebar_rc_mentions">
+        <item quantity="one">%1$d упоминание</item>
+        <item quantity="few">%1$d упоминания</item>
+        <item quantity="many">%1$d упоминаний</item>
+        <item quantity="other">%1$d упоминаний</item>
+    </plurals>
+    <plurals name="sidebar_rc_threads">
+        <item quantity="one">%1$d непрочитанное сообщение в тредах</item>
+        <item quantity="few">%1$d непрочитанных сообщения в тредах</item>
+        <item quantity="many">%1$d непрочитанных сообщений в тредах</item>
+        <item quantity="other">%1$d непрочитанных сообщений в тредах</item>
+    </plurals>
+    <plurals name="sidebar_rc_unread">
+        <item quantity="one">%1$d непрочитанное сообщение</item>
+        <item quantity="few">%1$d непрочитанных сообщения</item>
+        <item quantity="many">%1$d непрочитанных сообщений</item>
+        <item quantity="other">%1$d непрочитанных сообщений</item>
+    </plurals>
+    <string name="sidebar_search">Поиск</string>
     <string name="sidebar_teams">Команды</string>
     <string name="sidebar_threads">Треды</string>
     <string name="sidebar_unread">Непрочитанные</string>
+    <string name="sidebar_unread_collapsed">Непрочитанных: %1$s</string>
+    <string name="status_menu_away">Отошёл</string>
+    <string name="status_menu_busy">Занят</string>
     <string name="status_menu_logout">Выйти</string>
+    <string name="status_menu_online">В сети</string>
     <string name="status_menu_remove_server">Удалить рабочее пространство</string>
+    <string name="teams_team">Команда</string>
     <string name="typing_and">%1$s и %2$s</string>
     <plurals name="typing_and_others">
         <item quantity="one">%2$s и ещё %1$d</item>

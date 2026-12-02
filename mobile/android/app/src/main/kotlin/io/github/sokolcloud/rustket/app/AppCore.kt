@@ -6,9 +6,12 @@ import io.github.sokolcloud.rustket.ffi.AccountInfo
 import io.github.sokolcloud.rustket.ffi.AccountNotice
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.AccountSnapshot
+import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginService
+import io.github.sokolcloud.rustket.ffi.RoomListPrefs
+import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
 import java.util.concurrent.atomic.AtomicInteger
@@ -17,18 +20,24 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** A snapshot and when it arrived ([AppCore.clock]), for the countdowns that count from then. */
 class TimedSnapshot(val snapshot: AccountSnapshot, val receivedAtMs: Long)
@@ -72,6 +81,18 @@ class AccountEntry internal constructor(
     internal val browserFlow = MutableStateFlow<BrowserPending?>(null)
     internal val signingOutFlow = MutableStateFlow(false)
     internal val resendingFlow = MutableStateFlow(false)
+    internal val foldedFlow = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The sections folded during the open search (starts empty with each search). */
+    internal val searchFoldedFlow = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The folded sections of each user who signed in here. */
+    internal val foldMemory = FoldMemory()
+    internal val searchFlow = MutableStateFlow<SearchState?>(null)
+    internal val viewFlow = MutableStateFlow(RoomListView.EMPTY)
+    internal val loadFlow = MutableStateFlow(LoadTracker())
+    internal val openRowFlow = MutableStateFlow<RoomRow?>(null)
+    internal lateinit var filter: FilterSender
     internal val jobs = mutableListOf<Job>()
 
     /** Whether the last login this app started here was a browser login (for its timeout). */
@@ -95,8 +116,46 @@ class AccountEntry internal constructor(
     /** A `resend_email_code` of ours has not answered yet. */
     val resending: StateFlow<Boolean> = resendingFlow.asStateFlow()
 
+    /**
+     * The ids of the sections folded in this account's list (for the life of the process, per
+     * user signed in here).
+     */
+    val folded: StateFlow<Set<String>> = foldedFlow.asStateFlow()
+
+    /** The room search; null while closed. */
+    val search: StateFlow<SearchState?> = searchFlow.asStateFlow()
+
+    /** The room list as the screen draws it, computed off the main thread. */
+    val view: StateFlow<RoomListView> = viewFlow.asStateFlow()
+
+    /** Whether the first room load since the sign-in has finished. */
+    val load: StateFlow<LoadTracker> = loadFlow.asStateFlow()
+
+    /** The row of the room opened from the list (its screen keeps it while the list is filtered). */
+    val openRow: StateFlow<RoomRow?> = openRowFlow.asStateFlow()
+
     /** The server's name, or its address when it has none. */
     val label: String get() = info.name.ifBlank { info.url }
+}
+
+/** Where the app's avatar cache hears about sign-outs and changed avatars. */
+interface AvatarEvents {
+    fun dropAccount(serverId: String)
+
+    fun changed(serverId: String, username: String?, userId: String?, rid: String?)
+
+    /** The account signed in or came back online: what failed meanwhile may be asked again. */
+    fun retry(serverId: String)
+
+    companion object {
+        val NONE = object : AvatarEvents {
+            override fun dropAccount(serverId: String) = Unit
+
+            override fun changed(serverId: String, username: String?, userId: String?, rid: String?) = Unit
+
+            override fun retry(serverId: String) = Unit
+        }
+    }
 }
 
 /** Something to tell the user once (a snackbar). */
@@ -113,6 +172,9 @@ class AppCore(
     val debug: Boolean,
     val clock: () -> Long,
     private val log: (String) -> Unit,
+    private val avatarEvents: AvatarEvents = AvatarEvents.NONE,
+    /** The pause in typing after which a search is sent. */
+    private val searchPauseMs: Long = SEARCH_PAUSE_MS,
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
@@ -126,7 +188,12 @@ class AppCore(
     private val messagesFlow = MutableStateFlow<List<UserMessage>>(emptyList())
     private val warningFlow = MutableStateFlow<LinkRoute.Warning?>(null)
     private val roomRequestFlow = MutableStateFlow<RoomRequest?>(null)
-    private val browserOpenChannel = Channel<BrowserOpen>(Channel.BUFFERED)
+    // A URL taken by a collector that is cancelled before it could use it (the activity left
+    // RESUMED at that moment) goes back into the channel, for the next collector.
+    private val browserOpenChannel: Channel<BrowserOpen> =
+        Channel(Channel.BUFFERED, onUndeliveredElement = { requeueBrowserOpen(it) })
+    private val prefsFlow = MutableStateFlow<RoomListPrefs?>(null)
+    private val prefsWrites = Channel<RoomListPrefs>(Channel.CONFLATED)
     private val ids = AtomicLong(1)
 
     /** Links handed to [handleLink] (for the instrumented tests). */
@@ -137,6 +204,7 @@ class AppCore(
             override suspend fun start() {
                 rustket.start()
                 refreshAccounts()
+                prefsFlow.value = rustket.roomListPrefs()
             }
 
             override suspend fun suspendAll() {
@@ -164,8 +232,11 @@ class AppCore(
     val messages: StateFlow<List<UserMessage>> = messagesFlow.asStateFlow()
     val warning: StateFlow<LinkRoute.Warning?> = warningFlow.asStateFlow()
 
-    /** A room a link asked for, kept for the room list of a later version. */
+    /** A room a link asked for, until it is opened or found missing. */
     val roomRequest: StateFlow<RoomRequest?> = roomRequestFlow.asStateFlow()
+
+    /** How every account's room list is shown (shared); null until the core has started. */
+    val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
     /**
      * Browser-login URLs to open; the activity takes each once, while it is started, and opens
@@ -173,7 +244,14 @@ class AppCore(
      */
     val browserOpens: Flow<BrowserOpen> = browserOpenChannel.receiveAsFlow()
 
-    fun launch() = lifecycle.launch()
+    fun launch() {
+        lifecycle.launch()
+        scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
+        scope.launch {
+            // One writer, in order; a burst of changes writes the last.
+            for (prefs in prefsWrites) rustket.setRoomListPrefs(prefs)
+        }
+    }
 
     /** From the connectivity callback (not the main thread); the core returns at once. */
     fun networkChanged(online: Boolean) = rustket.networkChanged(online)
@@ -194,10 +272,126 @@ class AppCore(
 
     // Navigation
 
-    fun select(serverId: String) = navFlow.update { it.copy(selected = serverId, addServer = null, diagnostics = false) }
+    fun select(serverId: String) {
+        navFlow.update { it.copy(selected = serverId, addServer = null, diagnostics = false) }
+        // A room a link asked for in another workspace is no longer wanted.
+        roomRequestFlow.update { it?.takeIf { request -> request.serverId == serverId } }
+    }
 
-    fun openAddServer(prefill: String? = null, fromLink: Boolean = false) = navFlow.update {
-        it.copy(addServer = AddServerRequest(ids.getAndIncrement(), prefill, fromLink), diagnostics = false)
+    /**
+     * The activity's saved navigation after the process was killed in the background: applied
+     * once, only while nothing has changed the navigation since the start.
+     */
+    fun restoreNav(saved: SavedNav) = navFlow.update { if (it == NavState()) saved.applyTo(it) else it }
+
+    // The room list
+
+    /** Opens the room of [row] (tapped in the list of [serverId]). */
+    fun openRoom(serverId: String, row: RoomRow) {
+        val entry = entry(serverId) ?: return
+        entry.openRowFlow.value = row
+        roomRequestFlow.value = null
+        navFlow.update { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null) }
+    }
+
+    fun openAccountScreen(serverId: String) {
+        dropRoomRequest()
+        navFlow.update { it.copy(selected = serverId, accountScreen = serverId) }
+    }
+
+    /**
+     * Folds or unfolds a section: during a search only for that search (a list folded before
+     * the search shows its matches), otherwise for the account.
+     */
+    fun toggleSection(serverId: String, sectionId: String) {
+        val entry = entry(serverId) ?: return
+        val set = if (entry.searchFlow.value != null) entry.searchFoldedFlow else entry.foldedFlow
+        set.update { if (sectionId in it) it - sectionId else it + sectionId }
+    }
+
+    fun openSearch(serverId: String) {
+        val entry = entry(serverId) ?: return
+        if (entry.searchFlow.value == null) entry.searchFoldedFlow.value = emptySet()
+        entry.searchFlow.update { it ?: SearchState("") }
+    }
+
+    /** The search field of [serverId] holds [query]; it is sent once typing pauses. */
+    fun typeSearch(serverId: String, query: String) {
+        val entry = entry(serverId) ?: return
+        if (entry.searchFlow.value == null) return
+        entry.searchFlow.value = SearchState(query)
+        entry.filter.typed(query.trim())
+    }
+
+    /** Closes the search of [entry] and clears its filter at once. */
+    fun closeSearch(serverId: String) {
+        val entry = entry(serverId) ?: return
+        closeSearch(entry)
+    }
+
+    private fun closeSearch(entry: AccountEntry) {
+        entry.searchFlow.value = null
+        entry.searchFoldedFlow.value = emptySet()
+        entry.filter.now("")
+    }
+
+    /** Shows [prefs] in every account's list (`set_room_list_prefs`, off the main thread). */
+    fun setPrefs(prefs: RoomListPrefs) {
+        prefsFlow.value = prefs
+        prefsWrites.trySend(prefs)
+    }
+
+    /** Downloads an image of [serverId] through its account (credentials stay in Rust). */
+    suspend fun fetchAsset(serverId: String, url: String): ByteArray {
+        val entry = entry(serverId) ?: throw AccountGone()
+        return entry.account.fetchAsset(url).bytes
+    }
+
+    /** The account of an image is gone (removed). */
+    class AccountGone : Exception()
+
+    /** Waits until [request] can be decided against its account's list, then carries it out. */
+    private suspend fun resolve(request: RoomRequest) {
+        val entry = accountsFlow.map { list -> list.firstOrNull { it.serverId == request.serverId } }.first { it != null }
+            ?: return
+        val signedIn = entry.timedFlow.map { timed ->
+            val phase = timed.snapshot.phase
+            phase == AccountPhase.SignedIn || phase == AccountPhase.Suspended
+        }
+        val decision = RoomRequestResolver.await(request, entry.viewFlow, entry.loadFlow, signedIn)
+        // The request may have been replaced while this waited.
+        if (!roomRequestFlow.compareAndSet(request, null)) return
+        when (val d = decision.first) {
+            is RoomRequestDecision.Open -> {
+                entry.openRowFlow.value = decision.second.row(d.rid)
+                navFlow.update {
+                    it.copy(
+                        selected = request.serverId,
+                        room = OpenRoom(request.serverId, d.rid),
+                        accountScreen = null,
+                        addServer = null,
+                        diagnostics = false,
+                    )
+                }
+            }
+            RoomRequestDecision.NotFound -> post(text("mobile.link.room_not_found"))
+            RoomRequestDecision.Wait -> Unit
+        }
+    }
+
+    fun openAddServer(prefill: String? = null, fromLink: Boolean = false) {
+        if (!fromLink) dropRoomRequest()
+        navFlow.update {
+            it.copy(addServer = AddServerRequest(ids.getAndIncrement(), prefill, fromLink), diagnostics = false)
+        }
+    }
+
+    /**
+     * The user went elsewhere while a link's room waited for its list: the link no longer takes
+     * over the screen when the list arrives.
+     */
+    private fun dropRoomRequest() {
+        roomRequestFlow.value = null
     }
 
     fun closeAddServer() = navFlow.update { it.copy(addServer = null) }
@@ -205,7 +399,10 @@ class AppCore(
     /** The system back button on [screen]; false when the app has nothing to close. */
     fun back(screen: Screen) = navFlow.update { ScreenRules.back(it, screen) ?: it }
 
-    fun showDiagnostics(show: Boolean) = navFlow.update { it.copy(diagnostics = show && debug) }
+    fun showDiagnostics(show: Boolean) {
+        if (show) dropRoomRequest()
+        navFlow.update { it.copy(diagnostics = show && debug) }
+    }
 
     fun post(text: LocalizedText) = messagesFlow.update { it + UserMessage(ids.getAndIncrement(), text) }
 
@@ -242,7 +439,11 @@ class AppCore(
         }
         route.select?.let(::select)
         route.addServer?.let { openAddServer(it, fromLink = true) }
-        route.room?.let { roomRequestFlow.value = it }
+        route.room?.let { request ->
+            // Resolved against the whole list: a search left open would hide the room.
+            entry(request.serverId)?.let(::closeSearch)
+            roomRequestFlow.value = request
+        }
         route.cancelLogin?.let(::cancelLogin)
         route.message?.let(::post)
     }
@@ -257,9 +458,12 @@ class AppCore(
     /** Adds the probed server and shows its login; throws the facade's error. */
     suspend fun addServer(candidate: ServerCandidate) {
         val account = rustket.addServer(candidate)
-        val id = account.serverId()
-        refreshAccounts(mapOf(id to account))
-        select(id)
+        // Added: entering and selecting it finish even if the caller leaves meanwhile.
+        withContext(NonCancellable) {
+            val id = account.serverId()
+            refreshAccounts(mapOf(id to account))
+            select(id)
+        }
     }
 
     fun removeServer(serverId: String) {
@@ -296,13 +500,29 @@ class AppCore(
             return null
         }
         val entry = AccountEntry(info, account, AccountFlows(account), clock())
+        entry.filter = FilterSender(scope, searchPauseMs) { account.setRoomFilter(it) }
+        // The search starts closed: a filter the facade kept (a search open when the process
+        // ended) is cleared.
+        entry.filter.now("")
         entry.jobs += scope.launch { watchState(entry) }
         entry.jobs += scope.launch { entry.flows.notices.collect { onNotice(entry, it) } }
+        entry.jobs += scope.launch {
+            // Off the main thread; a slow screen gets the newest list, not every one.
+            combine(entry.flows.roomList, entry.foldedFlow, entry.searchFoldedFlow) { list, folded, searchFolded ->
+                Triple(list, folded, searchFolded)
+            }
+                .conflate()
+                .collect { (list, folded, searchFolded) ->
+                    entry.viewFlow.value = RoomListView.of(list, folded, searchFolded)
+                }
+        }
         return entry
     }
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
+        avatarEvents.dropAccount(entry.serverId)
+        roomRequestFlow.update { it?.takeIf { request -> request.serverId != entry.serverId } }
         // AccountFlows first: it removes the observer, which a closed account cannot.
         entry.flows.close()
         entry.account.close()
@@ -310,6 +530,9 @@ class AppCore(
 
     private suspend fun watchState(entry: AccountEntry) {
         var lastPhase: String? = null
+        var wasSignedIn = false
+        var lastUser: String? = null
+        var wasOnline = false
         entry.flows.state.collect { snapshot ->
             val phase = snapshot.phase.javaClass.simpleName
             if (phase != lastPhase) {
@@ -322,17 +545,52 @@ class AppCore(
             }
             entry.timedFlow.value = TimedSnapshot(snapshot, clock())
             if (snapshot.phase is AccountPhase.SignedIn) entry.errorFlow.value = null
+            // The account's latest list when the load ends: a list from before it is not "loaded".
+            entry.loadFlow.value = entry.loadFlow.value.next(snapshot) { entry.account.roomList().revision }
+            val signedIn = snapshot.phase == AccountPhase.SignedIn || snapshot.phase == AccountPhase.Suspended
+            val user = snapshot.me?.userId
+            // Signed out, or another user signed in between two states this saw.
+            if (wasSignedIn && (!signedIn || user != null && lastUser != null && user != lastUser)) signedOut(entry)
+            // Signed in (again), or back online: avatars that failed meanwhile are asked again.
+            val online = signedIn && snapshot.connection is Connection.Online
+            if (signedIn && !wasSignedIn || online && !wasOnline) avatarEvents.retry(entry.serverId)
+            wasOnline = online
+            wasSignedIn = signedIn
+            // Each user who signs in here gets their own folded sections back.
+            val username = entry.info.username
+            if (signedIn && username != null) {
+                entry.foldMemory.signedIn(username, entry.foldedFlow.value)?.let { entry.foldedFlow.value = it }
+            }
+            if (!signedIn) lastUser = null else if (user != null) lastUser = user
             entry.browserFlow.update { pending ->
                 pending?.takeIf { BrowserRules.stillPending(it, snapshot.revision, snapshot.login?.browser) }
             }
         }
     }
 
+    /**
+     * The account left the signed-in phases (or another user signed in): its search, its open
+     * room and account screen, and its images go.
+     */
+    private fun signedOut(entry: AccountEntry) {
+        closeSearch(entry)
+        entry.openRowFlow.value = null
+        navFlow.update {
+            it.copy(
+                room = it.room?.takeIf { room -> room.serverId != entry.serverId },
+                accountScreen = it.accountScreen?.takeIf { id -> id != entry.serverId },
+            )
+        }
+        avatarEvents.dropAccount(entry.serverId)
+    }
+
     private fun onNotice(entry: AccountEntry, notice: AccountNotice) {
         when (notice) {
             // The state shows these: the sign-out reason on the login screen, the end of a
             // browser login in LoginScreen.browser.
-            is AccountNotice.SignedOut, AccountNotice.BrowserLoginEnded, is AccountNotice.AvatarChanged -> Unit
+            is AccountNotice.SignedOut, AccountNotice.BrowserLoginEnded -> Unit
+            is AccountNotice.AvatarChanged ->
+                avatarEvents.changed(entry.serverId, notice.username, notice.userId, notice.rid)
             is AccountNotice.LoginProgress -> apply(LinkRouter.progress(entry.serverId, notice.outcome))
             is AccountNotice.LoginFailed ->
                 ErrorText.loginFailed(label(entry), notice.error, entry.lastLoginInBrowser)?.let(::post)
@@ -418,6 +676,10 @@ class AppCore(
     /** "Continue from browser": the server's web app replaces the pending SAML login. */
     fun continueFromBrowser(serverId: String) = beginBrowserLogin(serverId, null)
 
+    private fun requeueBrowserOpen(open: BrowserOpen) {
+        browserOpenChannel.trySend(open)
+    }
+
     fun openBrowserAgain(serverId: String) {
         val pending = entry(serverId)?.browser?.value ?: return
         browserOpenChannel.trySend(BrowserOpen(serverId, pending.url))
@@ -448,5 +710,10 @@ class AppCore(
                 entry.signingOutFlow.value = false
             }
         }
+    }
+
+    companion object {
+        /** A search is sent this long after the last keystroke. */
+        const val SEARCH_PAUSE_MS = 300L
     }
 }

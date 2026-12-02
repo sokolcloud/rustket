@@ -15,8 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
@@ -31,9 +33,12 @@ import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 
-/** The placeholder of a signed-in account until the room list exists. */
+/**
+ * The account screen, from the room list's top bar: who is signed in where, the connection,
+ * sign-out, removing the workspace and (debug builds) the diagnostics.
+ */
 @Composable
-fun HomeScreen(
+fun AccountScreen(
     core: AppCore,
     entry: AccountEntry,
     timed: TimedSnapshot,
@@ -51,6 +56,13 @@ fun HomeScreen(
     val signingOut by entry.signingOut.collectAsStateWithLifecycle()
 
     ScreenColumn(padding) {
+        // The top bar keeps the workspace switcher; the screen says what it is.
+        Text(
+            str(R.string.account_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { heading() },
+        )
         val me = snapshot.me
         HomeText.who(me, info)?.let {
             Text(str(R.string.mobile_home_signed_in_as, it), style = MaterialTheme.typography.headlineSmall)
@@ -73,14 +85,12 @@ fun HomeScreen(
                 sync?.let { Status(it) }
             }
         }
-        Text(
-            str(R.string.mobile_home_rooms_later),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         LogoutButton(core, entry.serverId, signingOut)
         OutlinedButton(onClick = onRemove, modifier = Modifier.fillMaxWidth()) {
             Text(str(R.string.status_menu_remove_server))
+        }
+        if (core.debug) {
+            TextButton(onClick = { core.showDiagnostics(true) }) { Text(str(R.string.diag_title)) }
         }
     }
 }

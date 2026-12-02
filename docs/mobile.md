@@ -29,8 +29,8 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 |---|---|---|
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core` on this branch (not on `main` yet). |
-| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts (M3); rooms and the iOS app call none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
-| M3 | Minimal UI | Android, first slice: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), a home placeholder with the connection state, sign-out and removing a server ([README](../mobile/android/README.md), App structure); the room list and rooms follow. iOS: diagnostic screens only. |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts and the room list (M3); open rooms and the iOS app are called by no app yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and a room screen that is still a stub ([README](../mobile/android/README.md), App structure); messages follow. iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -1540,9 +1540,10 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 - Not run on a device yet: the R8-minified release build (checked
   statically in the dex) and the facade's M2 API. The Android app calls its
-  server, login, link and lifecycle parts, run so far on an API 34 emulator
-  against the dev server only (no HTTPS server, no SAML or CAS login); the
-  rooms part no app calls yet. The
+  server, login, link and lifecycle parts and the room list (with
+  `fetch_asset` for avatars), run so far on an API 34 emulator against the
+  dev server only (no HTTPS server, no SAML or CAS login); open rooms no app
+  calls yet. The
   legacy PKCS12 of the Android TLS test (3DES, SHA-1 MAC) was chosen for
   Android's PKCS12 loader; that it loads on API 26 is not verified (the
   device runs Android 17).
@@ -1560,8 +1561,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   still does not apply to the core's sockets (the manifest has no
   `usesCleartextTraffic`; the platform verifier AAR's network security
   config is the one that applies to Java code), so the switch is the only
-  guard; no app calls it yet (the instrumented live test does, for
-  `http://10.0.2.2:3000`).
+  guard; the Android app turns it on only in its debug build
+  (`setAllowCleartext(BuildConfig.DEBUG)` at start), so a release build
+  refuses `http://10.0.2.2:3000` with `mobile.add_server.https_only`.
 - Certificates: an untrusted certificate is `Certificate { host }`; mobile
   offers no way to trust one (the presented chain is dropped), so a server
   with a private CA works only when the device trusts that CA. Whether the

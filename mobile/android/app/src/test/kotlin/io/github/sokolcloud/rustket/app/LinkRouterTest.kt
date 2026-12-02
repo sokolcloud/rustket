@@ -51,7 +51,8 @@ class LinkRouterTest {
         val r = route(LinkOutcome.OpenRoom("s1", "R1", "channel/general"))
         assertEquals("s1", r.select)
         assertEquals(RoomRequest("s1", "R1", "channel/general"), r.room)
-        assertResolvable(r.message!!)
+        // The room itself opens once the list has it; nothing to tell before.
+        assertNull(r.message)
     }
 
     @Test

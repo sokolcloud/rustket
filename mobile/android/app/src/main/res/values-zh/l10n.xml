@@ -3,6 +3,7 @@
 <!-- Language: zh. -->
 <resources>
     <string name="l10n_language">zh</string>
+    <string name="account_title">我的账户</string>
     <string name="add_server_cancel">取消</string>
     <string name="add_server_connect">连接</string>
     <string name="add_server_duplicate">该工作区已添加。</string>
@@ -12,6 +13,7 @@
     <string name="add_server_url_help">未指定协议时使用 https://。</string>
     <string name="add_server_url_label">服务器地址</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_rooms_t_private">私人组</string>
     <string name="app_cancel">取消</string>
     <string name="app_close">关闭</string>
     <string name="app_error">出现错误</string>
@@ -25,6 +27,14 @@
     <string name="app_session_expired">会话已过期，请重新登录。</string>
     <string name="app_token_not_saved">无法保存登录信息</string>
     <string name="app_url_refused">无法打开此链接</string>
+    <string name="app_weekday_0">星期一</string>
+    <string name="app_weekday_1">星期二</string>
+    <string name="app_weekday_2">星期三</string>
+    <string name="app_weekday_3">星期四</string>
+    <string name="app_weekday_4">星期五</string>
+    <string name="app_weekday_5">星期六</string>
+    <string name="app_weekday_6">星期日</string>
+    <string name="app_yesterday">昨天</string>
     <string name="connection_connecting">正在连接…</string>
     <string name="connection_failed">无法连接：%1$s</string>
     <string name="connection_offline">离线</string>
@@ -32,6 +42,9 @@
     <string name="connection_reconnecting_reason">无法连接。%2$s正在重新连接（第 %1$s 次尝试）…</string>
     <string name="connection_retry">立即重试</string>
     <string name="connection_sync_failed">无法加载工作区（%1$s），正在重试…</string>
+    <string name="create_room_kind_channel">频道</string>
+    <string name="create_room_kind_discussion">讨论</string>
+    <string name="create_room_kind_dm">私聊消息</string>
     <string name="deeplink_add_server_confirm">添加</string>
     <string name="deeplink_confirm_display_name">显示名称：%1$s</string>
     <string name="deeplink_confirm_question">登录此账户？</string>
@@ -110,11 +123,10 @@
     <string name="mobile_error_two_factor_attempts">错误验证码次数过多：之前发送的验证码已失效。请发送新验证码并输入。</string>
     <string name="mobile_error_unauthorized_other">服务器拒绝了登录。</string>
     <string name="mobile_error_unknown_server">此工作区已不在应用中。</string>
-    <string name="mobile_home_rooms_later">聊天室列表将在后续版本中提供。</string>
     <string name="mobile_home_signed_in_as">已登录为 %1$s</string>
     <string name="mobile_link_auth_error">浏览器报告登录错误：“%1$s”</string>
     <string name="mobile_link_browser_login_failed">无法完成来自浏览器的登录：%1$s请重新开始。</string>
-    <string name="mobile_link_room_later">此版本的应用暂时无法打开聊天室。</string>
+    <string name="mobile_link_room_not_found">此聊天室不在你的列表中：你可能不是其成员。</string>
     <string name="mobile_login_no_browser">没有可用于登录的浏览器。</string>
     <string name="mobile_login_options_failed">无法加载登录选项：%1$s</string>
     <string name="mobile_login_options_loading">正在加载登录选项…</string>
@@ -130,6 +142,15 @@
     <string name="mobile_notice_browser_login_timeout">在浏览器中登录 %1$s 未及时完成，请重新开始。</string>
     <string name="mobile_notice_login_failed">登录 %2$s 失败：%1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_room_later">消息将在应用的下一个版本中提供。</string>
+    <string name="mobile_room_kind_group_direct">群组私信</string>
+    <string name="mobile_room_kind_private_team">私人团队</string>
+    <string name="mobile_room_mark_draft">草稿</string>
+    <string name="mobile_room_mark_favorite">已收藏</string>
+    <string name="mobile_room_mark_invited">邀请</string>
+    <string name="mobile_room_mark_muted">通知已关闭</string>
+    <string name="mobile_room_mark_unread">有未读消息</string>
+    <string name="mobile_rooms_view_title">聊天室列表显示方式</string>
     <string name="mobile_settings_read_rule">将聊天室标记为已读</string>
     <string name="mobile_settings_read_rule_on_open">打开时</string>
     <string name="mobile_settings_read_rule_on_seen">看到第一条未读消息时（与 Rocket.Chat 相同）</string>
@@ -164,6 +185,8 @@
     <string name="preview_video">视频</string>
     <string name="preview_you">你：%1$s</string>
     <string name="rail_add_server">添加工作区</string>
+    <string name="room_panel_encrypted">已加密</string>
+    <string name="room_panel_status_offline">离线</string>
     <string name="room_render_role_leader">负责人</string>
     <string name="room_render_role_moderator">版主</string>
     <string name="room_render_role_owner">所有者</string>
@@ -226,6 +249,16 @@
     <string name="room_render_sys_ut">%1$s 加入了会话</string>
     <string name="room_render_sys_videoconf">%1$s 发起了视频会议</string>
     <string name="room_render_sys_wm">欢迎，%1$s</string>
+    <string name="search_clear">清除</string>
+    <string name="settings_group_by_type">按类型分组</string>
+    <string name="settings_names">用户显示方式</string>
+    <string name="settings_names_real">全名</string>
+    <string name="settings_names_server">工作区默认</string>
+    <string name="settings_names_usernames">用户名</string>
+    <string name="settings_sort_alpha">A–Z</string>
+    <string name="settings_sort_newest">最近活动优先</string>
+    <string name="settings_sort_oldest">最早活动优先</string>
+    <string name="settings_unread_on_top">未读会话单独分组</string>
     <string name="sidebar_channels">频道</string>
     <string name="sidebar_conversations">会话</string>
     <string name="sidebar_direct_messages">私聊消息</string>
@@ -237,13 +270,36 @@
     <string name="sidebar_flag_purple">紫色</string>
     <string name="sidebar_flag_red">红色</string>
     <string name="sidebar_flag_yellow">黄色</string>
+    <string name="sidebar_menu_collapse">折叠</string>
+    <string name="sidebar_menu_expand">展开</string>
+    <string name="sidebar_menu_sort">排序</string>
+    <string name="sidebar_no_results">未找到结果</string>
+    <string name="sidebar_no_rooms">暂无会话</string>
     <string name="sidebar_omnichannel">全渠道</string>
     <string name="sidebar_private_groups">私人组</string>
+    <plurals name="sidebar_rc_group">
+        <item quantity="other">%1$d 条群组提及</item>
+    </plurals>
+    <plurals name="sidebar_rc_mentions">
+        <item quantity="other">%1$d 条提及</item>
+    </plurals>
+    <plurals name="sidebar_rc_threads">
+        <item quantity="other">%1$d 条未读讨论串消息</item>
+    </plurals>
+    <plurals name="sidebar_rc_unread">
+        <item quantity="other">%1$d 条未读消息</item>
+    </plurals>
+    <string name="sidebar_search">搜索</string>
     <string name="sidebar_teams">团队</string>
     <string name="sidebar_threads">讨论串</string>
     <string name="sidebar_unread">未读</string>
+    <string name="sidebar_unread_collapsed">未读：%1$s</string>
+    <string name="status_menu_away">离开</string>
+    <string name="status_menu_busy">忙碌</string>
     <string name="status_menu_logout">退出登录</string>
+    <string name="status_menu_online">在线</string>
     <string name="status_menu_remove_server">移除工作区</string>
+    <string name="teams_team">团队</string>
     <string name="typing_and">%1$s 和 %2$s</string>
     <plurals name="typing_and_others">
         <item quantity="other">%2$s 和另外 %1$d 人</item>

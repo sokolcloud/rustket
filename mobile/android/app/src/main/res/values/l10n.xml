@@ -3,6 +3,7 @@
 <!-- Language: en. -->
 <resources>
     <string name="l10n_language">en</string>
+    <string name="account_title">My account</string>
     <string name="add_server_cancel">Cancel</string>
     <string name="add_server_connect">Connect</string>
     <string name="add_server_duplicate">This workspace is already added.</string>
@@ -12,6 +13,7 @@
     <string name="add_server_url_help">https:// is used when no scheme is given.</string>
     <string name="add_server_url_label">Server address</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_rooms_t_private">Private group</string>
     <string name="app_cancel">Cancel</string>
     <string name="app_close">Close</string>
     <string name="app_error">Something went wrong</string>
@@ -25,6 +27,14 @@
     <string name="app_session_expired">Your session has expired. Please sign in again.</string>
     <string name="app_token_not_saved">The login could not be saved</string>
     <string name="app_url_refused">This link cannot be opened</string>
+    <string name="app_weekday_0">Monday</string>
+    <string name="app_weekday_1">Tuesday</string>
+    <string name="app_weekday_2">Wednesday</string>
+    <string name="app_weekday_3">Thursday</string>
+    <string name="app_weekday_4">Friday</string>
+    <string name="app_weekday_5">Saturday</string>
+    <string name="app_weekday_6">Sunday</string>
+    <string name="app_yesterday">Yesterday</string>
     <string name="connection_connecting">Connecting…</string>
     <string name="connection_failed">Cannot connect: %1$s</string>
     <string name="connection_offline">Offline</string>
@@ -32,6 +42,9 @@
     <string name="connection_reconnecting_reason">Cannot connect. %2$s Reconnecting (attempt %1$s)…</string>
     <string name="connection_retry">Retry now</string>
     <string name="connection_sync_failed">Could not load the workspace (%1$s). Retrying…</string>
+    <string name="create_room_kind_channel">Channel</string>
+    <string name="create_room_kind_discussion">Discussion</string>
+    <string name="create_room_kind_dm">Direct message</string>
     <string name="deeplink_add_server_confirm">Add</string>
     <string name="deeplink_confirm_display_name">Display name: %1$s</string>
     <string name="deeplink_confirm_question">Sign in to this account?</string>
@@ -113,11 +126,10 @@
     <string name="mobile_error_two_factor_attempts">Too many wrong codes: the code sent earlier no longer works. Send a new code and enter it.</string>
     <string name="mobile_error_unauthorized_other">The server refused the sign-in.</string>
     <string name="mobile_error_unknown_server">This workspace is no longer in the app.</string>
-    <string name="mobile_home_rooms_later">The room list comes in a later version of the app.</string>
     <string name="mobile_home_signed_in_as">Signed in as %1$s</string>
     <string name="mobile_link_auth_error">The browser reported a sign-in error: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">The sign-in from the browser could not be completed: %1$s Start it again.</string>
-    <string name="mobile_link_room_later">This version of the app cannot open rooms yet.</string>
+    <string name="mobile_link_room_not_found">This room is not in your list: you may not be a member of it.</string>
     <string name="mobile_login_no_browser">No browser is installed to sign in with.</string>
     <string name="mobile_login_options_failed">Could not load the sign-in options: %1$s</string>
     <string name="mobile_login_options_loading">Loading sign-in options…</string>
@@ -133,6 +145,15 @@
     <string name="mobile_notice_browser_login_timeout">The sign-in to %1$s in the browser was not finished in time. Start it again.</string>
     <string name="mobile_notice_login_failed">Sign-in to %2$s failed: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_room_later">Messages come in the next version of the app.</string>
+    <string name="mobile_room_kind_group_direct">Group direct message</string>
+    <string name="mobile_room_kind_private_team">Private team</string>
+    <string name="mobile_room_mark_draft">Draft</string>
+    <string name="mobile_room_mark_favorite">Favorite</string>
+    <string name="mobile_room_mark_invited">Invitation</string>
+    <string name="mobile_room_mark_muted">Notifications off</string>
+    <string name="mobile_room_mark_unread">Unread messages</string>
+    <string name="mobile_rooms_view_title">Room list display</string>
     <string name="mobile_settings_read_rule">Mark rooms as read</string>
     <string name="mobile_settings_read_rule_on_open">When I open them</string>
     <string name="mobile_settings_read_rule_on_seen">When I have seen the first unread message (like Rocket.Chat)</string>
@@ -167,6 +188,8 @@
     <string name="preview_video">Video</string>
     <string name="preview_you">You: %1$s</string>
     <string name="rail_add_server">Add workspace</string>
+    <string name="room_panel_encrypted">Encrypted</string>
+    <string name="room_panel_status_offline">Offline</string>
     <string name="room_render_role_leader">leader</string>
     <string name="room_render_role_moderator">moderator</string>
     <string name="room_render_role_owner">owner</string>
@@ -229,6 +252,16 @@
     <string name="room_render_sys_ut">%1$s joined the conversation</string>
     <string name="room_render_sys_videoconf">%1$s started a video conference</string>
     <string name="room_render_sys_wm">Welcome, %1$s</string>
+    <string name="search_clear">Clear</string>
+    <string name="settings_group_by_type">Group by type</string>
+    <string name="settings_names">Show users as</string>
+    <string name="settings_names_real">Full names</string>
+    <string name="settings_names_server">Workspace default</string>
+    <string name="settings_names_usernames">Usernames</string>
+    <string name="settings_sort_alpha">A–Z</string>
+    <string name="settings_sort_newest">Newest activity</string>
+    <string name="settings_sort_oldest">Oldest activity</string>
+    <string name="settings_unread_on_top">Unread conversations in a separate group</string>
     <string name="sidebar_channels">Channels</string>
     <string name="sidebar_conversations">Conversations</string>
     <string name="sidebar_direct_messages">Direct messages</string>
@@ -240,13 +273,40 @@
     <string name="sidebar_flag_purple">Purple</string>
     <string name="sidebar_flag_red">Red</string>
     <string name="sidebar_flag_yellow">Yellow</string>
+    <string name="sidebar_menu_collapse">Collapse</string>
+    <string name="sidebar_menu_expand">Expand</string>
+    <string name="sidebar_menu_sort">Sort</string>
+    <string name="sidebar_no_results">Nothing found</string>
+    <string name="sidebar_no_rooms">No conversations yet</string>
     <string name="sidebar_omnichannel">Omnichannel</string>
     <string name="sidebar_private_groups">Private groups</string>
+    <plurals name="sidebar_rc_group">
+        <item quantity="one">%1$d group mention</item>
+        <item quantity="other">%1$d group mentions</item>
+    </plurals>
+    <plurals name="sidebar_rc_mentions">
+        <item quantity="one">%1$d mention</item>
+        <item quantity="other">%1$d mentions</item>
+    </plurals>
+    <plurals name="sidebar_rc_threads">
+        <item quantity="one">%1$d unread threaded message</item>
+        <item quantity="other">%1$d unread threaded messages</item>
+    </plurals>
+    <plurals name="sidebar_rc_unread">
+        <item quantity="one">%1$d unread message</item>
+        <item quantity="other">%1$d unread messages</item>
+    </plurals>
+    <string name="sidebar_search">Search</string>
     <string name="sidebar_teams">Teams</string>
     <string name="sidebar_threads">Threads</string>
     <string name="sidebar_unread">Unread</string>
+    <string name="sidebar_unread_collapsed">Unread: %1$s</string>
+    <string name="status_menu_away">Away</string>
+    <string name="status_menu_busy">Busy</string>
     <string name="status_menu_logout">Log out</string>
+    <string name="status_menu_online">Online</string>
     <string name="status_menu_remove_server">Remove workspace</string>
+    <string name="teams_team">Team</string>
     <string name="typing_and">%1$s and %2$s</string>
     <plurals name="typing_and_others">
         <item quantity="one">%2$s and %1$d other</item>

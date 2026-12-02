@@ -214,6 +214,13 @@ tasks.withType<Test>().configureEach {
         .withPathSensitivity(PathSensitivity.NONE)
         .optional()
     jvmArgumentProviders.add(FixturesDir(fixturesDir))
+    // GeneratedStringsTest reads the locale files in place: a change to them runs it again.
+    inputs.dir(repoRoot.dir("crates/rustket/locales"))
+        .withPropertyName("desktopLocales")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(repoRoot.dir("mobile/locales"))
+        .withPropertyName("mobileLocales")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     environment("NO_PROXY", noProxyForTests)
     environment("no_proxy", noProxyForTests)
     if (liveServer != null) {
