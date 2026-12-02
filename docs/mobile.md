@@ -1173,7 +1173,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
-| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets |
+| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
@@ -1443,13 +1443,40 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   SwiftUI list reporting its rows. The desktop's rule is implemented again
   in `rustket-ffi` (`account/reading.rs`), not shared with
   `crates/rustket`. Open points of rule B:
-  - A live message applied after a connection loss but before the
-    reconnect's resync starts moves the core's sync position of its room
-    (`Timeline::last_updated_at`) past the gap, so the room sync asks only
-    from that message on (less 30 s) and older gap messages may never be
-    fetched. The room is then judged against a timeline without them. Found
-    by reading `rustket-core` (`timeline.rs` `upsert`, `sync.rs`), not
-    tested; the fix belongs to the core's sync (the desktop has the same).
+  - The core's catch-up time (`Timeline::last_updated_at`, `docs/protocol.md`,
+    History) counts a new session's `Ready` as "streams whole", but the open
+    rooms' watches (their `deleteMessage` streams) are subscribed only after
+    it (`rooms::on_reconnect`, beside `resync_on_ready`; on the desktop the
+    full load races `watch_task`). A deletion made between the server's read
+    of the resume's room sync or first page and the watch's `ready` is in
+    neither: a window of a few hundred ms. Not handled.
+  - A `Degraded` whose down timeline stream is removed rather than restored
+    is followed by no `Resync` (the session counts only a restoration), so
+    the core's "events may be missing" stays set and every open room stays
+    held until the next `Resync` of any kind (at the latest the next
+    reconnect or resume). The desktop reaches it by
+    ordinary room switching against a server with the DDP rate limiter
+    (`docs/protocol.md`, Rate limiting): a room watch is seven
+    `stream-notify-room` subs and a connection may make 40 per 40 s, so
+    the sixth room opened within 40 s gets its last subs refused
+    (`messagesImported` among them, a timeline stream); the user then leaves
+    that room before the retry, its watch is dropped, `Degraded([])`
+    follows and no `Resync`. From then on every room opened stays held,
+    its first page does not end the hold, and its live messages no longer
+    move its time. The cost, at the next reconnect: each open room's room
+    sync asks from the time the room was opened or last caught up instead
+    of from its last live message, so the answers are larger (every change
+    the client already has since then; `chat.syncMessages` has no limit).
+    No hole, and one request per room as before. Two ways to close it, not
+    done: (a) in the core, remember the timeline streams of the last
+    `Degraded`; when a new one lists none of them, all were
+    `stream-notify-room:<rid>/…` of rooms with no open timeline (removed,
+    not restored) and nothing else is missing, take a whole sign and have
+    the dispatcher ask for one resync (`Followup::Resync`), whose room
+    syncs end the holds; (b) in the session, count the removal of a visible
+    Down stream like a restoration, so the monitor sends
+    `Resync { StreamsRestored, complete: true }`, which reverses the
+    contract `failed_watch_room_reports_nothing` pins on purpose.
   - Rows that enter a timeline outside a sync keep the range: messages an
     import brings (`messagesImported`, the timeline reloaded) and rows
     unhidden by a setting or the room's hidden system message types. Such

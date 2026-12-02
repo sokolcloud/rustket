@@ -393,8 +393,12 @@ impl App {
             return Task::none();
         }
         let error = driver::apply_resync(&mut s.workspace, delta.map(|d| *d), rooms);
+        if error.is_none() {
+            driver::reset_left_behind(&mut s.workspace, s.rooms.keys().map(String::as_str));
+        }
         let done = self.sync_done(&sid, error);
-        // Timelines whose first page never arrived are reloaded.
+        // Timelines whose first page never arrived (or were reset above) are
+        // reloaded.
         let rooms = self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx));
         Task::batch([done, rooms])
     }
@@ -429,7 +433,7 @@ fn start_sync(
         }
         Fetch::Delta(since) => {
             s.threads.sync_started(&s.workspace);
-            let rooms = driver::room_marks(&s.workspace, s.rooms.keys().map(String::as_str));
+            let rooms = driver::room_marks(&mut s.workspace, s.rooms.keys().map(String::as_str));
             Task::perform(
                 async move {
                     let (delta, rooms) = driver::fetch_resync(&rest, since, rooms).await;

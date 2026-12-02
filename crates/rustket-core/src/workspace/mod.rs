@@ -29,6 +29,7 @@ use crate::timeline::{Timeline, TimelineItem};
 use crate::typing::{TypingLabel, TypingState};
 use crate::uikit::UiKitStore;
 
+mod catch_up;
 mod later;
 mod load;
 
@@ -298,6 +299,8 @@ pub struct Workspace {
     realtime: RealtimeMarks,
     connection: ConnectionState,
     last_sync: Option<RcDate>,
+    /// Signs of missed events for the open rooms' catch-up times.
+    catch_up: catch_up::CatchUp,
     changes: Changes,
     revisions: [u64; Dirty::BITS],
     /// Ids of messages per room whose shown version arrived as an ephemeral

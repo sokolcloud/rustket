@@ -234,8 +234,8 @@ pub struct SessionOptions {
     pub call_timeout: Duration,
     pub subscribe_timeout: Duration,
     /// After a reconnect, how long to wait for the renewed subscriptions before
-    /// emitting [`ResyncReason::Reconnected`] anyway (another follows once they
-    /// are ready).
+    /// emitting [`ResyncReason::Reconnected`] anyway (with `complete: false`;
+    /// another follows once they are ready).
     pub resync_wait: Duration,
     /// First retry delay of a stream the server stopped (doubles per attempt,
     /// jittered, never before the server's `timeToReset`).

@@ -481,12 +481,18 @@ pub(super) async fn monitor(
 
         if connected && let Some(reason) = need_resync.clone() {
             if core.registry.all_ready() {
-                core.emit(SessionEvent::Resync { reason });
+                core.emit(SessionEvent::Resync {
+                    reason,
+                    complete: true,
+                });
                 need_resync = None;
                 deadline = None;
             } else if timed_out {
                 tracing::warn!("subscriptions not renewed in time; resyncing now and again later");
-                core.emit(SessionEvent::Resync { reason });
+                core.emit(SessionEvent::Resync {
+                    reason,
+                    complete: false,
+                });
                 deadline = None;
             }
         }
