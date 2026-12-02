@@ -2,13 +2,14 @@
 //! pagination, unread divider, typing line) built from the workspace by
 //! [`snapshot`], and the values the `Room` object passes besides it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 use rocketchat::ServerUrl;
-use rocketchat::models::{Message, MessageAttachment};
+use rocketchat::models::Message;
 use rustket_core::Workspace;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::emoji::ResolvedEmoji;
@@ -19,8 +20,9 @@ use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem};
 use rustket_core::typing::TypingLabel;
 
 use super::account::PresenceStatus;
-use super::rich::{RichContext, RichText, rich_text};
-use super::room_list::{AVATAR_PX, PreviewKind, RoomKind, avatar_url};
+use super::attachment::{Attachment, AttachmentContext, attachments};
+use super::rich::{MAX_TEXT_WEIGHT, RichContext, RichText, rich_text, weight};
+use super::room_list::{AVATAR_PX, RoomKind, avatar_url};
 use super::text::{LocalizedText, TextValue, sanitize_bidi};
 use crate::error::{ErrorInfo, ErrorKind};
 
@@ -44,6 +46,11 @@ pub struct TimelineSnapshot {
     pub has_more_before: bool,
     /// An older page is being loaded.
     pub loading_before: bool,
+    /// The room's first page of history is in (this epoch). Until then the
+    /// rows are what arrived meanwhile (a live message, the user's own
+    /// send), not the room: show no unread bar while it is false and
+    /// `loading_before` is true.
+    pub first_page_loaded: bool,
     /// Loading the last older page failed; `Room.load_older` retries.
     pub history_error: Option<ErrorInfo>,
     /// Draw the "new messages" divider above the row with this id. It stays
@@ -57,13 +64,14 @@ pub struct TimelineSnapshot {
     /// guide's table (Rooms, Marking read) sees it now. A visible room shows
     /// an unread bar under `OlderMessages`, and under `FirstUnread` while the
     /// row of `first_unread_id` is neither on screen nor below the rows on
-    /// screen (as the desktop's bar shows); none while the first page loads
-    /// (`rows` empty and `loading_before`; the state is `OlderMessages` until
-    /// that page is in). `CatchingUp` (until the reconnect's resync is
-    /// in) and `AskingServer` (a message's subscription change comes before
-    /// the message) are short waits as a rule: a bar that is not on screen
-    /// yet shows only after a moment, and a bar already on screen stays; see
-    /// `Room.message_shown`.
+    /// screen (as the desktop's bar shows); none while the first page loads,
+    /// `loading_before` and not `first_page_loaded` (the state is
+    /// `OlderMessages` until that page is in, also when a live message or an
+    /// own send already gave the room rows). `CatchingUp` (until the
+    /// reconnect's resync is in) and `AskingServer` (a message's
+    /// subscription change comes before the message) are short waits as a
+    /// rule: a bar that is not on screen yet shows only after a moment, and a
+    /// bar already on screen stays; see `Room.message_shown`.
     pub reading: RoomReading,
     /// The row the reading rule takes for the first unread message, when it
     /// is loaded and shown: the oldest shown message from someone else after
@@ -120,6 +128,10 @@ pub struct RoomHeader {
     pub topic: Option<String>,
     /// Whether the composer may send, and why not.
     pub send: SendAvailability,
+    /// Whether the user may react to messages here (a member, not muted,
+    /// and in a read-only room only where reacting is allowed): whether
+    /// reaction chips can be tapped.
+    pub can_react: bool,
     /// Presence of the other user of a one-to-one conversation.
     pub dm_status: Option<PresenceStatus>,
 }
@@ -176,11 +188,17 @@ pub struct MessageRow {
     pub edited: bool,
     /// Replies in the message's thread; `None` when it starts no thread.
     pub thread_replies: Option<u64>,
-    /// Files and other attachments, one stub each, in order.
-    pub attachments: Vec<AttachmentStub>,
-    /// Reactions, sorted by shortcode.
+    /// Pictures, files, quoted messages, cards and link previews, in the
+    /// order the desktop shows them (nested ones flattened with their
+    /// `depth`); none for a system, removed or undecrypted message.
+    pub attachments: Vec<Attachment>,
+    /// Reactions, sorted by their key.
     pub reactions: Vec<ReactionStub>,
     pub delivery: Delivery,
+    /// The message exists only on this device (an ephemeral message of the
+    /// server, such as a refusal or a command's answer): it is not in the
+    /// room's history, so offer no actions for it.
+    pub ephemeral: bool,
 }
 
 /// Who sent a message.
@@ -228,26 +246,34 @@ pub enum Delivery {
     },
 }
 
-/// An attachment of a message (an upload, a quote, an integration's card).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AttachmentStub {
-    /// What it is (the host may draw an icon): `Image`, `Video`, `Audio`,
-    /// `File` or `Attachment` (a quote or an integration's card).
-    pub kind: PreviewKind,
-    /// Its title or file name on one line.
-    pub title: Option<String>,
-}
-
 /// One reaction under a message.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ReactionStub {
+    /// The server's own key of the reaction (`:+1:`, `:party_parrot:`),
+    /// exactly as stored: what a reaction call passes back. Aliases are
+    /// separate keys (`:+1:` and `:thumbsup:` can both be there). Not for
+    /// display.
+    pub key: String,
     /// The Unicode emoji, or the `:shortcode:` of a custom emoji of the
-    /// server or of an unknown one.
+    /// server or of an unknown one (cleaned of bidi controls).
     pub emoji: String,
+    /// A custom emoji of the server: its picture (same-origin, loaded with
+    /// `Account.fetch_asset`); show `emoji` until it is loaded.
+    pub image_url: Option<String>,
     /// How many users reacted with it.
     pub count: u32,
     /// The signed-in user is one of them.
     pub mine: bool,
+}
+
+/// What `Room.send` takes besides the text; later versions add fields with
+/// defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct SendOptions {
+    /// Ids of messages of this room to quote (a quote reply): sent messages
+    /// shown in the timeline. Their permalinks go before the text.
+    #[uniffi(default)]
+    pub quoting: Vec<String>,
 }
 
 /// Why an open room ended (`RoomObserver.on_closed`).
@@ -310,11 +336,15 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         real_names,
     };
     let shown = shown_filter(ws, input.rid);
-    let rows: Vec<MessageRow> = t
+    let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
+    // The newest rows, which a room shows first, draw on the pool first.
+    let pool = Cell::new(PUBLISH_POOL);
+    let mut rows: Vec<MessageRow> = items
         .iter()
-        .filter(|i| shown(&i.message))
-        .map(|i| message_row(i, &cx))
+        .rev()
+        .map(|i| message_row(i, &cx, &pool))
         .collect();
+    rows.reverse();
     let (id, resets) = t.epoch();
     let pagination = &t.pagination;
     let history_error = pagination.error.as_deref().map(|e| {
@@ -332,6 +362,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         rows,
         has_more_before: pagination.has_more_before,
         loading_before: pagination.loading_before,
+        first_page_loaded: pagination.loaded,
         history_error,
         typing: ws
             .typing()
@@ -341,6 +372,21 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         first_unread_id: input.first_unread_id.clone(),
     })
 }
+
+/// The heaviest a row's content (its text and its attachments, as UniFFI
+/// writes them) may be: a body of [`MAX_TEXT_WEIGHT`] and as much again for
+/// its attachments.
+pub(crate) const MAX_ROW_WEIGHT: usize = 2 * MAX_TEXT_WEIGHT;
+
+/// What every row's content may weigh, whatever the other rows weigh: more
+/// than an ordinary message with a long quote and a few pictures needs.
+pub(crate) const ROW_ALLOWANCE: usize = 32 * 1024;
+
+/// What the rows of one snapshot may weigh above their allowance together;
+/// newer rows draw on it first. Every publish copies every row, so one
+/// snapshot's rows weigh at most `rows * ROW_ALLOWANCE + PUBLISH_POOL`
+/// besides their fixed fields, whatever the messages hold.
+pub(crate) const PUBLISH_POOL: usize = 4 * 1024 * 1024;
 
 /// Whether the timeline of `rid` shows a message: not a system message the
 /// server's or the room's settings hide, nor a `command` message.
@@ -412,6 +458,7 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
             ),
             topic: None,
             send,
+            can_react: permissions::can_react(ws, rid),
             dm_status: None,
         };
     };
@@ -431,6 +478,7 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
             .map(one_line)
             .filter(|t| !t.is_empty()),
         send,
+        can_react: permissions::can_react(ws, rid),
         dm_status: item.dm_status.map(Into::into),
     }
 }
@@ -443,19 +491,6 @@ fn one_line(s: &str) -> String {
         .join(" ")
 }
 
-/// [`one_line`], cut to the room list's preview length.
-fn short_line(s: &str) -> String {
-    let flat = one_line(s);
-    let max = core_list::PREVIEW_MAX_CHARS;
-    if flat.chars().count() <= max {
-        flat
-    } else {
-        let mut t: String = flat.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    }
-}
-
 /// What every row needs besides its item.
 struct RowContext<'a> {
     ws: &'a Workspace,
@@ -464,9 +499,14 @@ struct RowContext<'a> {
     real_names: bool,
 }
 
-fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
+/// The row of `item`. Its content weighs at most [`MAX_ROW_WEIGHT`] and
+/// [`ROW_ALLOWANCE`] plus what is left of `pool`, which takes what it
+/// weighs above the allowance.
+fn message_row(item: &TimelineItem, cx: &RowContext<'_>, pool: &Cell<usize>) -> MessageRow {
     let m = &item.message;
-    let body = body(m, cx);
+    let limit = MAX_ROW_WEIGHT.min(ROW_ALLOWANCE.saturating_add(pool.get()));
+    let budget = Cell::new(limit);
+    let body = body(m, cx, &budget);
     let rich = matches!(body, MessageBody::Rich { .. });
     let mut row = MessageRow {
         id: m.id.clone(),
@@ -477,12 +517,17 @@ fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
         thread_replies: m.tcount.filter(|n| *n > 0),
         // A system or removed message shows none; an undecrypted one may
         // carry plaintext next to its envelope that must not be shown.
-        attachments: if rich { attachments(m) } else { Vec::new() },
+        attachments: if rich {
+            attachments(m, &cx.attachment_context(), &budget)
+        } else {
+            Vec::new()
+        },
         reactions: if matches!(body, MessageBody::System { .. }) {
             Vec::new()
         } else {
-            reactions(m, cx.ws)
+            reactions(m, cx.ws, cx.url)
         },
+        ephemeral: cx.ws.is_ephemeral(&m.rid, &m.id),
         delivery: match &item.state {
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
@@ -496,13 +541,34 @@ fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
         },
         body,
     };
+    let used = limit - budget.get();
+    pool.set(pool.get() - used.saturating_sub(ROW_ALLOWANCE));
     let mut h = DefaultHasher::new();
     row.hash(&mut h);
     row.revision = h.finish();
     row
 }
 
-fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
+impl RowContext<'_> {
+    fn rich(&self) -> RichContext<'_> {
+        RichContext {
+            emoji: self.ws.emoji(),
+            url: self.url,
+            real_names: self.real_names,
+        }
+    }
+
+    fn attachment_context(&self) -> AttachmentContext<'_> {
+        AttachmentContext {
+            url: self.url,
+            site: self.ws.settings().str("Site_Url"),
+            rich: self.rich(),
+        }
+    }
+}
+
+/// The body of `m`; its text takes its weight from `budget`.
+fn body(m: &Message, cx: &RowContext<'_>, budget: &Cell<usize>) -> MessageBody {
     if m.t.as_deref() == Some("rm") {
         MessageBody::Removed
     } else if m.is_system() {
@@ -512,14 +578,9 @@ fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
     } else if m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m) {
         MessageBody::Encrypted
     } else {
-        let rich = RichContext {
-            emoji: cx.ws.emoji(),
-            url: cx.url,
-            real_names: cx.real_names,
-        };
-        MessageBody::Rich {
-            text: rich_text(m, &rich),
-        }
+        let text = rich_text(m, &cx.rich(), MAX_TEXT_WEIGHT.min(budget.get()));
+        budget.set(budget.get().saturating_sub(weight(&text)));
+        MessageBody::Rich { text }
     }
 }
 
@@ -570,72 +631,25 @@ fn author(m: &Message, cx: &RowContext<'_>) -> Author {
     }
 }
 
-/// One stub per attachment; an upload without attachments gives one per
-/// file. Classified as the room list's preview classifies the first one.
-fn attachments(m: &Message) -> Vec<AttachmentStub> {
-    let title = |s: Option<&str>| s.map(short_line).filter(|t| !t.is_empty());
-    if let Some(list) = m.attachments.as_ref().filter(|l| !l.is_empty()) {
-        return list
-            .iter()
-            .map(|a: &MessageAttachment| AttachmentStub {
-                kind: if a.image_url.is_some() {
-                    PreviewKind::Image
-                } else if a.video_url.is_some() {
-                    PreviewKind::Video
-                } else if a.audio_url.is_some() {
-                    PreviewKind::Audio
-                } else if a.kind.as_deref() == Some("file") {
-                    PreviewKind::File
-                } else {
-                    PreviewKind::Attachment
-                },
-                title: title(
-                    a.title
-                        .as_deref()
-                        .or(a.text.as_deref())
-                        .or(a.description.as_deref()),
-                ),
-            })
-            .collect();
-    }
-    let files = match (&m.files, &m.file) {
-        (Some(list), _) if !list.is_empty() => list.iter().collect::<Vec<_>>(),
-        (_, Some(f)) => vec![f],
-        _ => Vec::new(),
-    };
-    files
-        .into_iter()
-        .map(|f| {
-            let mime = f.mime.as_deref().unwrap_or_default();
-            AttachmentStub {
-                kind: if mime.starts_with("image/") {
-                    PreviewKind::Image
-                } else if mime.starts_with("video/") {
-                    PreviewKind::Video
-                } else if mime.starts_with("audio/") {
-                    PreviewKind::Audio
-                } else {
-                    PreviewKind::File
-                },
-                title: title(Some(&f.name)),
-            }
-        })
-        .collect()
-}
-
 /// A custom emoji of the server wins over a Unicode emoji of the same name,
 /// as on the desktop.
-fn reactions(m: &Message, ws: &Workspace) -> Vec<ReactionStub> {
+fn reactions(m: &Message, ws: &Workspace, url: &ServerUrl) -> Vec<ReactionStub> {
     let me = ws.username();
     m.reactions
         .iter()
         .flatten()
         .filter(|(_, r)| !r.usernames.is_empty())
-        .map(|(code, r)| ReactionStub {
-            emoji: match ws.emoji().resolve(code) {
-                Some(ResolvedEmoji::Unicode(u)) => u.to_owned(),
+        .map(|(code, r)| {
+            let resolved = ws.emoji().resolve(code);
+            (code, r, resolved)
+        })
+        .map(|(code, r, resolved)| ReactionStub {
+            key: code.clone(),
+            emoji: match &resolved {
+                Some(ResolvedEmoji::Unicode(u)) => (*u).to_owned(),
                 _ => sanitize_bidi(code).into_owned(),
             },
+            image_url: resolved.as_ref().and_then(|e| e.custom_url(url)),
             count: u32::try_from(r.usernames.len()).unwrap_or(u32::MAX),
             mine: me.is_some_and(|me| r.usernames.iter().any(|u| u == me)),
         })
@@ -786,6 +800,7 @@ pub(crate) fn locale_samples() -> Vec<LocalizedText> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::attachment::{AttachmentContent, FileMedia};
     use super::*;
     use rocketchat::RcDate;
     use rocketchat::models::{Room, Setting, Subscription, User};
@@ -1040,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn attachments_and_reactions_stubs() {
+    fn attachments_and_reactions() {
         let mut ws = open();
         // A custom emoji named like a Unicode one (`:parrot:` is 🦜).
         ws.apply_custom_emoji(
@@ -1084,51 +1099,76 @@ mod tests {
                              {"_id": "f2", "name": "b.mp3", "type": "audio/mpeg"}]}),
         ));
         let s = snap(&ws);
-        let stub = |kind, title: Option<&str>| AttachmentStub {
-            kind,
-            title: title.map(Into::into),
+        let file = |media, url: &str, name: &str| AttachmentContent::File {
+            url: format!("https://chat.example.com/file-upload/x/{url}"),
+            name: Some(name.into()),
+            mime: None,
+            size: None,
+            media,
+            caption: None,
         };
+        let top = |content| Attachment { depth: 0, content };
         assert_eq!(
             row(&s, "att").attachments,
             vec![
-                stub(PreviewKind::Image, Some("pic .png")),
-                stub(PreviewKind::Video, Some("clip")),
-                stub(PreviewKind::Audio, Some("voice")),
-                stub(PreviewKind::File, Some("report.pdf")),
-                stub(PreviewKind::Attachment, Some("a quoted message")),
-                stub(PreviewKind::Attachment, None),
+                top(AttachmentContent::Image {
+                    url: "https://chat.example.com/file-upload/x/pic.png".into(),
+                    full_url: "https://chat.example.com/file-upload/x/pic.png".into(),
+                    width: None,
+                    height: None,
+                    mime: None,
+                    size: None,
+                    // A control character in a file name becomes `_`.
+                    name: Some("pic_.png".into()),
+                    caption: None,
+                }),
+                top(file(FileMedia::Video, "c.mp4", "clip")),
+                top(file(FileMedia::Audio, "v.ogg", "voice")),
+                top(file(FileMedia::Other, "r.pdf", "report.pdf")),
+                top(AttachmentContent::Quote {
+                    author: String::new(),
+                    avatar_url: None,
+                    ts_ms: None,
+                    text: Some(super::super::rich::plain("a quoted message")),
+                    // A link of this server, but no message named.
+                    message_id: None,
+                }),
+                top(AttachmentContent::Card {
+                    title: None,
+                    link: None,
+                    author: None,
+                    text: None,
+                }),
             ]
         );
-        assert_eq!(
-            row(&s, "upload").attachments,
-            vec![
-                stub(PreviewKind::File, Some("a.zip")),
-                stub(PreviewKind::Audio, Some("b.mp3")),
-            ]
-        );
+        // As on the desktop, files show only through their attachments.
+        assert_eq!(row(&s, "upload").attachments, Vec::new());
+        let reaction = |key: &str, emoji: &str, image: Option<&str>, count, mine| ReactionStub {
+            key: key.into(),
+            emoji: emoji.into(),
+            image_url: image.map(Into::into),
+            count,
+            mine,
+        };
         assert_eq!(
             row(&s, "att").reactions,
             vec![
-                ReactionStub {
-                    emoji: ":evil:".into(),
-                    count: 1,
-                    mine: false
-                },
-                ReactionStub {
-                    emoji: ":no_such_emoji_zz:".into(),
-                    count: 1,
-                    mine: true
-                },
-                ReactionStub {
-                    emoji: ":parrot:".into(),
-                    count: 1,
-                    mine: false
-                },
-                ReactionStub {
-                    emoji: rustket_core::emoji::to_unicode("thumbsup").unwrap().into(),
-                    count: 2,
-                    mine: true
-                },
+                reaction(":ev\u{202E}il:", ":evil:", None, 1, false),
+                reaction(":no_such_emoji_zz:", ":no_such_emoji_zz:", None, 1, true),
+                reaction(
+                    ":parrot:",
+                    ":parrot:",
+                    Some("https://chat.example.com/emoji-custom/parrot.gif"),
+                    1,
+                    false
+                ),
+                reaction(
+                    ":thumbsup:",
+                    rustket_core::emoji::to_unicode("thumbsup").unwrap(),
+                    None,
+                    2,
+                    true
+                ),
             ]
         );
     }
@@ -1144,24 +1184,36 @@ mod tests {
         ws.apply_message(serde_json::from_value(v).unwrap());
         let s = snap(&ws);
         let r = row(&s, &id);
-        // The permalinks are left out; the forwarded messages are the stubs.
+        // The permalinks are left out; the forwarded messages are quotes.
         assert_eq!(
             r.body,
             MessageBody::Rich {
                 text: RichText { blocks: Vec::new() }
             }
         );
+        let texts: Vec<_> = r
+            .attachments
+            .iter()
+            .map(|a| match &a.content {
+                AttachmentContent::Quote { author, text, .. } => {
+                    (a.depth, author.clone(), text.clone())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
         assert_eq!(
-            r.attachments,
+            texts,
             vec![
-                AttachmentStub {
-                    kind: PreviewKind::Attachment,
-                    title: Some("first forwarded".into())
-                },
-                AttachmentStub {
-                    kind: PreviewKind::Attachment,
-                    title: Some("second forwarded".into())
-                },
+                (
+                    0,
+                    "alice".into(),
+                    Some(super::super::rich::plain("first forwarded"))
+                ),
+                (
+                    0,
+                    "alice".into(),
+                    Some(super::super::rich::plain("second forwarded"))
+                ),
             ]
         );
     }
@@ -1366,6 +1418,7 @@ mod tests {
                 avatar_url: "https://chat.example.com/avatar/room/r?size=128".into(),
                 topic: Some("Release notes and plans".into()),
                 send: SendAvailability::Allowed,
+                can_react: true,
                 dm_status: None,
             }
         );
@@ -1480,6 +1533,7 @@ mod tests {
                 avatar_url: "https://chat.example.com/avatar/room/r?size=128".into(),
                 topic: None,
                 send: SendAvailability::NotJoined,
+                can_react: false,
                 dm_status: None,
             }
         );
@@ -1592,7 +1646,44 @@ mod tests {
             out.push(r.author.name.clone());
             out.extend(r.author.username.clone());
             out.extend(r.author.avatar_url.clone());
-            out.extend(r.attachments.iter().filter_map(|a| a.title.clone()));
+            for a in &r.attachments {
+                match &a.content {
+                    AttachmentContent::Image {
+                        url,
+                        full_url,
+                        name,
+                        ..
+                    } => out.extend(
+                        [url.clone(), full_url.clone()]
+                            .into_iter()
+                            .chain(name.clone()),
+                    ),
+                    AttachmentContent::File { url, name, .. } => {
+                        out.extend(std::iter::once(url.clone()).chain(name.clone()));
+                    }
+                    AttachmentContent::Quote {
+                        author, avatar_url, ..
+                    } => out.extend(std::iter::once(author.clone()).chain(avatar_url.clone())),
+                    AttachmentContent::Card {
+                        title,
+                        link,
+                        author,
+                        ..
+                    } => out.extend(title.iter().chain(link).chain(author).cloned()),
+                    AttachmentContent::LinkPreview {
+                        url,
+                        title,
+                        description,
+                        site,
+                    } => out.extend(
+                        std::iter::once(url.clone())
+                            .chain(title.clone())
+                            .chain(description.clone())
+                            .chain(site.clone()),
+                    ),
+                    AttachmentContent::Removed => {}
+                }
+            }
             match &r.body {
                 MessageBody::System { text } => args(text, &mut out),
                 // Every span's text (mentions, link-host hints), link and
@@ -1682,6 +1773,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a row's content weighs: its text and its attachments.
+    fn content_weight(r: &MessageRow) -> usize {
+        let body = match &r.body {
+            MessageBody::Rich { text } => weight(text),
+            _ => 0,
+        };
+        body + r
+            .attachments
+            .iter()
+            .map(super::super::attachment::attachment_weight)
+            .sum::<usize>()
+    }
+
+    /// The worst message the facade can be sent, as far as the rendered
+    /// size goes: a body and sixteen cards of the re-review's link probe
+    /// (a 20 000-byte target in each of 2000 label spans: 40 MB each before
+    /// the meter). One row's content weighs at most `MAX_ROW_WEIGHT`; a
+    /// snapshot of 24 of them and an ordinary long message at most
+    /// `rows * ROW_ALLOWANCE + PUBLISH_POOL`, and the ordinary row is the
+    /// same as without them.
+    #[test]
+    fn rows_and_publishes_are_bounded() {
+        use crate::dto::lowered;
+        let label: Vec<Value> = (0..2000)
+            .map(|_| json!({"type": "PLAIN_TEXT", "value": "x"}))
+            .collect();
+        let link = json!([{"type": "PARAGRAPH", "value": [{"type": "LINK", "value": {
+            "src": {"type": "PLAIN_TEXT", "value": format!("https://e.example/{}", "l".repeat(20_000))},
+            "label": label}}]}]);
+        let cards: Vec<Value> = (0..16).map(|_| json!({"title": "c", "md": link})).collect();
+        let worst = |i: i64| {
+            msg(
+                &format!("w{i:02}"),
+                10 + i,
+                "mallory",
+                json!({"msg": "", "md": link, "attachments": cards}),
+            )
+        };
+        let text = crate::dto::rich::tests::ordinary_long_text();
+        let tree = rustket_core::markdown::parse(&text);
+        let mut ws = open();
+        ws.apply_message(msg(
+            "ordinary",
+            0,
+            "alice",
+            json!({"msg": text, "md": tree}),
+        ));
+        let alone = row(&snap(&ws), "ordinary").clone();
+        ws.apply_message(worst(0));
+        let s = snap(&ws);
+        let one = row(&s, "w00");
+        let content = content_weight(one);
+        assert!(content <= MAX_ROW_WEIGHT, "{content}");
+        let bytes = lowered(one.clone());
+        assert!(bytes <= MAX_ROW_WEIGHT + 1024, "{bytes}");
+        eprintln!("one worst row: content {content}, row {bytes} bytes");
+        for i in 1..24 {
+            ws.apply_message(worst(i));
+        }
+        let s = snap(&ws);
+        let rows = s.rows.len();
+        assert_eq!(rows, 25);
+        let content: usize = s.rows.iter().map(content_weight).sum();
+        assert!(content <= rows * ROW_ALLOWANCE + PUBLISH_POOL, "{content}");
+        let bytes = lowered(s.clone());
+        assert!(
+            bytes <= rows * (ROW_ALLOWANCE + 1024) + PUBLISH_POOL + 4096,
+            "{bytes}"
+        );
+        eprintln!("25 rows: content {content}, snapshot {bytes} bytes");
+        // The newest rows drew on the pool, every row is cut cleanly, and
+        // the ordinary one is whole.
+        assert_eq!(content_weight(row(&s, "w23")), content_weight(one));
+        assert!(content_weight(row(&s, "w00")) <= ROW_ALLOWANCE);
+        assert_eq!(row(&s, "ordinary"), &alone);
     }
 
     #[test]

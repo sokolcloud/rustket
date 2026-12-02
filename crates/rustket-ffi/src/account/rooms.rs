@@ -20,8 +20,9 @@ use rocketchat::rest::HistoryCursor;
 use rocketchat::session::{RoomWatch, log_safe};
 use rocketchat::{RcDate, RestClient, ServerUrl};
 use rustket_core::Dirty;
+use rustket_core::compose;
 use rustket_core::e2e::outgoing::{self, Mode};
-use rustket_core::permissions::{self, PostBlock};
+use rustket_core::permissions;
 use rustket_core::reads::{mark_clears, newest_from_others};
 use rustket_core::sync::RoomSync;
 use rustket_core::timeline::{DeliveryState, PageTicket};
@@ -34,7 +35,7 @@ use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::reading;
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
-use crate::error::ErrorInfo;
+use crate::error::{ErrorInfo, Refusal};
 use crate::room::{Room, RoomObserver, RoomShared};
 use crate::{FfiError, runtime};
 
@@ -73,9 +74,12 @@ pub(crate) enum RoomCmd {
         handle: u64,
         reply: Reply<bool>,
     },
+    /// No `Debug`: the text is the user's.
     Send {
         handle: u64,
         text: String,
+        /// Ids of the messages the text quotes (`SendOptions.quoting`).
+        quoting: Vec<String>,
         reply: Reply<String>,
     },
     Retry {
@@ -388,9 +392,10 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         RoomCmd::Send {
             handle,
             text,
+            quoting,
             reply,
         } => {
-            let r = send(actor, handle, &text);
+            let r = send(actor, handle, &text, &quoting);
             answer(actor, reply, r);
         }
         RoomCmd::Retry { handle, id, reply } => {
@@ -1051,9 +1056,11 @@ fn page_done(
     let (result, error) = match result {
         Ok(ms) => (Ok(ms), None),
         Err(e) => {
-            tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "history page failed");
-            let text = crate::logging::redact_urls(&log_safe(&e)).into_owned();
-            (Err(text), Some(FfiError::from(&e)))
+            // Not the server's text (as for a send).
+            let error = FfiError::of_action(&e);
+            let kind = ErrorInfo::from(&error).kind;
+            tracing::warn!(server = %actor.sid, rid, kind = ?kind, "history page failed");
+            (Err("loading the page failed".to_owned()), Some(error))
         }
     };
     let shown_before = dto::shown_count(&actor.ws, rid);
@@ -1130,49 +1137,103 @@ fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
         .ok_or(FfiError::UnknownRoom)
 }
 
-/// Why a room state blocks posting, for `InvalidArgument`.
-fn block_reason(b: PostBlock) -> &'static str {
-    match b {
-        PostBlock::NotSubscribed => "the user is not a member of the room",
-        PostBlock::Archived => "the room is archived",
-        PostBlock::Muted => "the user is muted in the room",
-        PostBlock::ReadOnly => "the room is read-only",
-        PostBlock::Blocker => "the user blocked the other user",
-        PostBlock::Blocked => "the other user blocked the user",
-    }
-}
-
-fn send(actor: &mut Actor, handle: u64, text: &str) -> Result<String, FfiError> {
+/// Sends `raw` as the composer's rules make it (`rustket_core::compose`):
+/// trimmed, an unclosed code block closed, a slash command refused, the
+/// links of the quoted messages before it and the limit checked on the whole
+/// text. The text checks come first, so that a command is refused (and the
+/// host keeps its text) whatever the room's state.
+fn send(actor: &mut Actor, handle: u64, raw: &str, quoting: &[String]) -> Result<String, FfiError> {
     let rid = handle_rid(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    let text = text.trim();
-    if text.is_empty() {
+    let typed = compose::typed(raw);
+    if typed.is_empty() {
         return Err(FfiError::invalid_argument("the message is empty"));
     }
-    room_accepts(actor, &rid)?;
-    let max = actor.ws.settings().max_message_size();
-    if text.encode_utf16().count() > max {
-        return Err(FfiError::MessageTooLong {
-            max: u32::try_from(max).unwrap_or(u32::MAX),
-        });
+    if compose::parse_slash(&typed).is_some() {
+        return Err(command_refused());
     }
+    room_accepts(actor, &rid)?;
+    let links = quote_links(actor, &rid, quoting)?;
+    let max = actor.ws.settings().max_message_size();
+    let text = compose::message_text(raw, &links, max).map_err(|r| match r {
+        compose::Refused::Empty => FfiError::invalid_argument("the message is empty"),
+        compose::Refused::Command => command_refused(),
+        compose::Refused::TooLong { max } => FfiError::MessageTooLong {
+            max: u32::try_from(max).unwrap_or(u32::MAX),
+        },
+    })?;
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let m = actor.ws.new_local_message(&rid, text, None, false);
+    let m = actor.ws.new_local_message(&rid, &text, None, false);
     let id = m.id.clone();
     spawn_send(actor, rest, &m);
     actor.ws.add_pending(m);
     Ok(id)
 }
 
+fn command_refused() -> FfiError {
+    FfiError::Refused {
+        refusal: Refusal::CommandNotSent,
+    }
+}
+
+/// The permalinks of the quoted messages `ids` (duplicates dropped, order
+/// kept): each must be a sent message this room's timeline shows (not
+/// pending, system, removed, ephemeral or undecrypted).
+fn quote_links(actor: &Actor, rid: &str, ids: &[String]) -> Result<Vec<String>, FfiError> {
+    let mut wanted = std::collections::HashSet::new();
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| wanted.insert(*id))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ws = &actor.ws;
+    let shown = dto::shown_filter(ws, rid);
+    // One pass over the timeline, whatever the number of ids.
+    let quotable: std::collections::HashSet<&str> = ws
+        .timeline(rid)
+        .map(|t| {
+            t.iter()
+                .map(|i| (i, &i.message))
+                .filter(|(i, m)| {
+                    wanted.contains(m.id.as_str())
+                        && matches!(i.state, DeliveryState::Sent)
+                        && shown(m)
+                        && !m.is_system()
+                        && m.t.as_deref() != Some("rm")
+                        && !(m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m))
+                        && !ws.is_ephemeral(rid, &m.id)
+                })
+                .map(|(_, m)| m.id.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.into_iter()
+        .map(|id| {
+            if quotable.contains(id) {
+                Ok(compose::message_link(ws, &actor.url, rid, id))
+            } else {
+                Err(FfiError::invalid_argument(
+                    "a quoted message is not a sent message shown in this room",
+                ))
+            }
+        })
+        .collect()
+}
+
 /// The rule of the header's `SendAvailability`: the room accepts posts from
 /// this user and is not encrypted.
 fn room_accepts(actor: &Actor, rid: &str) -> Result<(), FfiError> {
-    if let Some(block) = permissions::post_block(&actor.ws, rid) {
-        return Err(FfiError::invalid_argument(block_reason(block)));
+    if permissions::post_block(&actor.ws, rid).is_some() {
+        return Err(FfiError::Refused {
+            refusal: Refusal::RoomNotWritable,
+        });
     }
     if !matches!(outgoing::mode(&actor.ws, rid), Mode::Plain) {
         return Err(FfiError::EncryptionRequired);
@@ -1280,16 +1341,16 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: rocketchat::Result<Messa
             actor.ws.apply_message(echo);
         }
         Err(e) => {
-            tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "sending a message failed");
+            // Neither the server's text nor the message's: the server's
+            // refusal may repeat what the user typed.
+            let info = ErrorInfo::from(&FfiError::of_action(&e));
+            tracing::warn!(server = %actor.sid, rid, kind = ?info.kind, "sending a message failed");
             // Discarded meanwhile: nothing to mark.
             if let Some(p) = pending(actor, rid, id) {
-                actor.ws.mark_pending_failed(
-                    rid,
-                    p.tmid.as_deref(),
-                    id,
-                    &crate::logging::redact_urls(&log_safe(&e)),
-                );
-                set_failed(actor, rid, id, Some(ErrorInfo::from(&e)));
+                actor
+                    .ws
+                    .mark_pending_failed(rid, p.tmid.as_deref(), id, "sending failed");
+                set_failed(actor, rid, id, Some(info));
             }
         }
     }
@@ -1308,6 +1369,12 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     if !p.failed {
         // Still on its way.
         return Ok(());
+    }
+    // Only `send` makes pending messages, and it refuses commands; this
+    // checks the stored text again as a guard. It sees the whole text: a
+    // quote reply's command line after its links was refused by `send`.
+    if compose::parse_slash(&compose::typed(&p.message.msg)).is_some() {
+        return Err(command_refused());
     }
     // The room may have changed since the first attempt; the row stays
     // failed when it refuses.
@@ -1736,8 +1803,10 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
 
 fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Result<()>) {
     let result = result.map_err(|e| {
-        tracing::debug!(server = %actor.sid, rid, error = %log_safe(&e), "subscriptions.read failed");
-        FfiError::from(&e)
+        let error = FfiError::of_action(&e);
+        let kind = ErrorInfo::from(&error).kind;
+        tracing::debug!(server = %actor.sid, rid, kind = ?kind, "subscriptions.read failed");
+        error
     });
     let ls = actor
         .ws
@@ -2114,7 +2183,7 @@ fn publish(actor: &mut Actor) {
 
 /// `raw` without credential parameters, when it is one of this server's
 /// file or image routes. The URL is never echoed: it may carry credentials.
-fn asset_url(server: &ServerUrl, raw: &str) -> Result<String, FfiError> {
+pub(crate) fn asset_url(server: &ServerUrl, raw: &str) -> Result<String, FfiError> {
     let refused = || FfiError::invalid_argument("not a file or image address of this server");
     let mut u = url::Url::parse(raw.trim()).map_err(|_| refused())?;
     let all: Vec<(String, String)> = u
@@ -2363,7 +2432,7 @@ mod tests {
             assert_eq!(older(&room), Err(FfiError::UnknownRoom));
             let r = room.clone();
             assert_eq!(
-                block_on(async move { r.send_text("hi".into()).await }),
+                block_on(async move { r.send("hi".into(), Default::default()).await }),
                 Err(FfiError::UnknownRoom)
             );
             let r = room.clone();
@@ -2381,6 +2450,37 @@ mod tests {
             room.detach();
             assert_eq!(older(&room), Err(FfiError::UnknownRoom));
         }
+        drop(listener);
+    }
+
+    /// A failed pending message whose text is a command (whatever made it:
+    /// `send` refuses one) is not posted by a retry. Seen to catch: the
+    /// retry's command check removed (review B's mutation M2).
+    #[test]
+    fn a_retry_never_posts_a_command() {
+        use crate::account::actor::tests::{app, bare_actor};
+        use crate::dto::account::AccountPhase;
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
+        actor.phase = AccountPhase::SignedIn;
+        let _rt = runtime::runtime().unwrap().enter();
+        actor.ws.open_room("r1");
+        actor.rooms.handles.insert(7, "r1".into());
+        let m = actor.ws.new_local_message("r1", "  /leave", None, false);
+        let id = m.id.clone();
+        actor.ws.add_pending(m);
+        actor
+            .ws
+            .mark_pending_failed("r1", None, &id, "sending failed");
+        assert_eq!(
+            retry(&mut actor, 7, &id),
+            Err(FfiError::Refused {
+                refusal: Refusal::CommandNotSent
+            })
+        );
         drop(listener);
     }
 

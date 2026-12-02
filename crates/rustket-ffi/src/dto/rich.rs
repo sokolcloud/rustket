@@ -135,50 +135,329 @@ pub(crate) struct RichContext<'a> {
 /// when the tree is absent, empty or has a node this version does not know.
 /// Message text is multi-line user text: bidi controls are kept (names in
 /// mentions are labels and lose them). The `[ ](permalink)` link of a quote
-/// or forward is left out: its attachment shows it.
-pub(crate) fn rich_text(m: &Message, cx: &RichContext<'_>) -> RichText {
+/// or forward is left out: its attachment shows it. The result weighs at
+/// most `limit` (see [`weight`]; at least [`MIN_WEIGHT`]): a longer text is
+/// cut and ends with a `…` span.
+pub(crate) fn rich_text(m: &Message, cx: &RichContext<'_>, limit: usize) -> RichText {
     let tree =
         m.md.as_deref()
             .filter(|root| !root.is_empty() && !md::contains_unknown(root));
     let Some(root) = tree else {
-        return plain(&m.msg);
+        // A quote reply on its way has no tree yet: its quote links are not
+        // shown (the echo's quote attachments show them).
+        if m.temp == Some(true) {
+            return plain_within(without_quote_lines(&m.msg), limit);
+        }
+        return plain_within(&m.msg, limit);
     };
+    let source = Source {
+        msg: &m.msg,
+        mentions: m.mentions.as_deref().unwrap_or_default(),
+        links: Links::Attachments(m.attachments.as_deref().unwrap_or_default()),
+    };
+    render(root, &source, cx, limit)
+}
+
+/// What a tree's nodes refer to besides the tree.
+struct Source<'a> {
+    /// The message text, which timestamp fallback ranges index.
+    msg: &'a str,
+    /// Resolved user mentions, for real names.
+    mentions: &'a [rocketchat::models::Mention],
+    /// Where the quote links to leave out come from.
+    links: Links<'a>,
+}
+
+enum Links<'a> {
+    /// The `message_link` of each attachment (a message's own).
+    Attachments(&'a [rocketchat::models::MessageAttachment]),
+    /// Given (an attachment's nested quotes).
+    Given(&'a [String]),
+}
+
+fn render(root: &[Block], source: &Source<'_>, cx: &RichContext<'_>, limit: usize) -> RichText {
     let mut w = Walker {
-        m,
+        source,
         cx,
         out: Vec::new(),
         trim_next: Cell::new(false),
         utf16: OnceCell::new(),
         quote_links: OnceCell::new(),
+        meter: Meter::new(limit),
+        marked: false,
     };
     w.blocks(root, 0, false);
     RichText { blocks: w.out }
 }
 
-/// One paragraph of plain text per line of `text`.
-pub(crate) fn plain(text: &str) -> RichText {
-    if text.is_empty() {
-        return RichText { blocks: Vec::new() };
+/// The bytes UniFFI writes for a string: its length (4) and its UTF-8.
+fn str_weight(s: &str) -> usize {
+    4 + s.len()
+}
+
+fn opt_str_weight(s: Option<&str>) -> usize {
+    1 + s.map_or(0, str_weight)
+}
+
+/// What a span weighs: the bytes UniFFI writes for it (strings with their
+/// lengths, one per flag and option tag, 8 for a number).
+pub(crate) fn span_weight(s: &TextSpan) -> usize {
+    str_weight(&s.text)
+        + 5
+        + opt_str_weight(s.link.as_deref())
+        + 1
+        + s.mention.as_ref().map_or(0, |m| 4 + str_weight(&m.target))
+        + 1
+        + s.emoji.as_ref().map_or(0, |e| {
+            str_weight(&e.shortcode)
+                + opt_str_weight(e.unicode.as_deref())
+                + opt_str_weight(e.image_url.as_deref())
+        })
+        + 1
+        + s.timestamp_ms.map_or(0, |_| 8)
+}
+
+/// What a block weighs without its spans: its kind, depth and span count.
+fn block_weight(kind: &BlockKind) -> usize {
+    let fields = match kind {
+        BlockKind::Paragraph | BlockKind::BigEmoji | BlockKind::Rule => 0,
+        BlockKind::Heading { .. } | BlockKind::Task { .. } => 1,
+        BlockKind::Code { language } => opt_str_weight(language.as_deref()),
+        BlockKind::ListItem { number, .. } => 1 + 1 + number.map_or(0, |_| 8) + 1,
+    };
+    4 + fields + 1 + 4
+}
+
+/// What a rich text weighs: exactly the bytes UniFFI writes for it, which
+/// the host's binding then turns into objects. Every renderer here keeps it
+/// within its limit.
+pub(crate) fn weight(r: &RichText) -> usize {
+    4 + r
+        .blocks
+        .iter()
+        .map(|b| block_weight(&b.kind) + b.spans.iter().map(span_weight).sum::<usize>())
+        .sum::<usize>()
+}
+
+/// The mark that ends a cut text.
+const MARK: &str = "…";
+
+/// What the mark weighs as a paragraph of its own: the least a cut text
+/// weighs, besides its block list.
+const MARK_WEIGHT: usize = 4 + 1 + 4 + (4 + 3 + 5 + 4);
+
+/// The least weight a text is given: an empty one, or the mark alone.
+pub(crate) const MIN_WEIGHT: usize = 4 + MARK_WEIGHT;
+
+fn mark_span() -> TextSpan {
+    TextSpan {
+        text: MARK.to_owned(),
+        ..TextSpan::default()
     }
-    let blocks = text
-        .split('\n')
-        .map(|line| {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            TextBlock {
+}
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+fn cut_at(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The weight a renderer may still produce. It keeps [`MARK_WEIGHT`] back,
+/// so that a text cut anywhere still has room for its mark.
+struct Meter {
+    left: Cell<usize>,
+    cut: Cell<bool>,
+}
+
+impl Meter {
+    fn new(limit: usize) -> Self {
+        Self {
+            left: Cell::new(limit.saturating_sub(MIN_WEIGHT)),
+            cut: Cell::new(false),
+        }
+    }
+
+    fn is_cut(&self) -> bool {
+        self.cut.get()
+    }
+
+    /// Takes the weight of a block of `kind`; false (and the text cut) when
+    /// it does not fit, or the text is cut already.
+    fn open(&self, kind: &BlockKind) -> bool {
+        if self.cut.get() {
+            return false;
+        }
+        let w = block_weight(kind);
+        match self.left.get().checked_sub(w) {
+            Some(left) => {
+                self.left.set(left);
+                true
+            }
+            None => {
+                self.cut.set(true);
+                false
+            }
+        }
+    }
+
+    /// Adds `span` to `out` when it fits; otherwise its text cut to what is
+    /// left, then the mark (out of the weight kept back), and nothing after.
+    fn span(&self, out: &mut Vec<TextSpan>, span: TextSpan) {
+        self.span_costing(out, span, 0);
+    }
+
+    /// [`Meter::span`] for a span that costs at least `cost` besides what
+    /// it weighs without its text (work that is not shown).
+    fn span_costing(&self, out: &mut Vec<TextSpan>, mut span: TextSpan, cost: usize) {
+        if self.cut.get() {
+            return;
+        }
+        let w = span_weight(&span).max(span_weight(&span) - span.text.len() + cost);
+        let left = self.left.get();
+        if w <= left {
+            self.left.set(left - w);
+            out.push(span);
+            return;
+        }
+        self.cut.set(true);
+        self.left.set(0);
+        let fixed = w - span.text.len();
+        if let Some(room) = left.checked_sub(fixed) {
+            let keep = cut_at(&span.text, room).len();
+            if keep > 0 {
+                span.text.truncate(keep);
+                out.push(span);
+            }
+        }
+        out.push(mark_span());
+    }
+}
+
+/// One paragraph of plain text per line of `text`, weighing at most
+/// `limit` (at least [`MIN_WEIGHT`]).
+pub(crate) fn plain_within(text: &str, limit: usize) -> RichText {
+    let meter = Meter::new(limit);
+    let mut blocks = Vec::new();
+    if text.is_empty() {
+        return RichText { blocks };
+    }
+    for line in text.split('\n') {
+        // Not cut yet (the loop ends at a cut): the mark goes in a
+        // paragraph of its own.
+        if !meter.open(&BlockKind::Paragraph) {
+            blocks.push(TextBlock {
                 kind: BlockKind::Paragraph,
                 quote_depth: 0,
-                spans: if line.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![TextSpan {
-                        text: line.to_owned(),
-                        ..TextSpan::default()
-                    }]
+                spans: vec![mark_span()],
+            });
+            break;
+        }
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let mut spans = Vec::new();
+        if !line.is_empty() {
+            meter.span(
+                &mut spans,
+                TextSpan {
+                    text: cut_at(line, limit).to_owned(),
+                    ..TextSpan::default()
                 },
-            }
-        })
-        .collect();
+            );
+        }
+        blocks.push(TextBlock {
+            kind: BlockKind::Paragraph,
+            quote_depth: 0,
+            spans,
+        });
+        if meter.is_cut() {
+            break;
+        }
+    }
     RichText { blocks }
+}
+
+/// `text` without the `[ ](link)` lines a quote reply starts with.
+fn without_quote_lines(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(line_end) = rest.strip_prefix("[ ](").and_then(|r| r.find(")\n")) {
+        let line = &rest[4..4 + line_end];
+        if line.contains(char::is_whitespace) {
+            break;
+        }
+        rest = &rest[4 + line_end + 2..];
+    }
+    rest
+}
+
+/// The heaviest one text may be ([`weight`]): a message's body, or one
+/// attachment's text. A message at the server's default limit (5000
+/// characters) weighs at most about 90 KiB in any shape (one emoji and one
+/// space after another); a plain one about its length.
+pub(crate) const MAX_TEXT_WEIGHT: usize = 256 * 1024;
+
+/// An attachment's text to render.
+pub(crate) struct TextSource<'a> {
+    /// Its `md` tree, when it has one.
+    pub md: Option<&'a md::Root>,
+    pub text: Option<&'a str>,
+    /// Parse `text` as Rocket.Chat markdown when there is no tree.
+    pub parse: bool,
+    /// The quote links its own `[ ](link)` lines name (the nested quotes'
+    /// `message_link`), left out as in a message.
+    pub links: Vec<String>,
+}
+
+/// The rich text of an attachment's text: its `md` tree when usable, else
+/// `text` parsed as Rocket.Chat markdown (`rustket_core::markdown`, as the
+/// desktop parses a quote's text) when `parse`, else `text` as plain lines.
+/// It weighs at most [`MAX_TEXT_WEIGHT`] and what is left of `budget`, which
+/// it takes its weight from: a longer one is cut and ends with `…`. `None`
+/// when there is nothing to show, or no room left even for the mark.
+pub(crate) fn attachment_text(
+    src: &TextSource<'_>,
+    cx: &RichContext<'_>,
+    budget: &Cell<usize>,
+) -> Option<RichText> {
+    let limit = MAX_TEXT_WEIGHT.min(budget.get());
+    if limit < MIN_WEIGHT {
+        return None;
+    }
+    let text = src.text.unwrap_or_default();
+    let usable = |root: &&md::Root| !root.is_empty() && !md::contains_unknown(root);
+    let source = Source {
+        msg: text,
+        mentions: &[],
+        links: Links::Given(&src.links),
+    };
+    let rich = match src.md {
+        Some(root) if usable(&root) => render(root, &source, cx, limit),
+        // A text longer than the limit is cut in any case: it is not parsed.
+        None if src.parse && !text.is_empty() && text.len() <= limit => {
+            let tree = rustket_core::markdown::parse(text);
+            if usable(&&tree) {
+                render(&tree, &source, cx, limit)
+            } else {
+                plain_within(text, limit)
+            }
+        }
+        _ => plain_within(text, limit),
+    };
+    if rich.blocks.iter().all(|b| b.spans.is_empty()) {
+        return None;
+    }
+    budget.set(budget.get() - weight(&rich));
+    Some(rich)
+}
+
+/// One paragraph of plain text per line of `text`.
+#[cfg(test)]
+pub(crate) fn plain(text: &str) -> RichText {
+    plain_within(text, usize::MAX)
 }
 
 /// The URL to open for a link target: `http`, `https` and `mailto` (any
@@ -267,25 +546,59 @@ impl Style {
 }
 
 struct Walker<'a, 'c> {
-    m: &'a Message,
+    source: &'a Source<'a>,
     cx: &'a RichContext<'c>,
     out: Vec<TextBlock>,
     /// A quote link was left out: the next plain text loses its leading
     /// whitespace.
     trim_next: Cell<bool>,
-    /// `m.msg` in UTF-16 units, for timestamp fallback ranges; encoded once.
+    /// `msg` in UTF-16 units, for timestamp fallback ranges; encoded once.
     utf16: OnceCell<Vec<u16>>,
-    /// The attachments' `message_link` values; collected once.
+    /// The quote links to leave out; collected once.
     quote_links: OnceCell<HashSet<&'a str>>,
+    /// What is left of the weight the result may have.
+    meter: Meter,
+    /// The mark that the text was cut is out.
+    marked: bool,
 }
 
 impl Walker<'_, '_> {
+    /// Takes the weight of a block of `kind`; when it does not fit, the
+    /// text ends here with the mark in a paragraph of its own.
+    fn open(&mut self, kind: &BlockKind, depth: u8) -> bool {
+        if self.meter.open(kind) {
+            return true;
+        }
+        if !self.marked {
+            self.marked = true;
+            self.out.push(TextBlock {
+                kind: BlockKind::Paragraph,
+                quote_depth: depth,
+                spans: vec![mark_span()],
+            });
+        }
+        false
+    }
+
+    /// Adds an opened block.
     fn push(&mut self, kind: BlockKind, depth: u8, spans: Vec<TextSpan>) {
+        if self.meter.is_cut() {
+            // The mark is the last span of this block.
+            self.marked = true;
+        }
         self.out.push(TextBlock {
             kind,
             quote_depth: depth,
             spans,
         });
+    }
+
+    /// Opens a block of `kind`, renders `value` into it and adds it.
+    fn line_block(&mut self, kind: BlockKind, depth: u8, value: &[Inline], spoiler: bool) {
+        if self.open(&kind, depth) {
+            let spans = self.line(value, spoiler);
+            self.push(kind, depth, spans);
+        }
     }
 
     fn line(&self, value: &[Inline], spoiler: bool) -> Vec<TextSpan> {
@@ -299,17 +612,30 @@ impl Walker<'_, '_> {
         spans
     }
 
-    fn code(text: String, spoiler: bool) -> Vec<TextSpan> {
-        vec![TextSpan {
-            text,
-            code: true,
-            spoiler,
-            ..TextSpan::default()
-        }]
+    /// A block of preformatted `text`.
+    fn code_block(&mut self, kind: BlockKind, depth: u8, text: &str, spoiler: bool) {
+        if !self.open(&kind, depth) {
+            return;
+        }
+        let mut spans = Vec::new();
+        self.meter.span(
+            &mut spans,
+            TextSpan {
+                // Never more than can be kept: the rest is cut anyway.
+                text: cut_at(text, self.meter.left.get()).to_owned(),
+                code: true,
+                spoiler,
+                ..TextSpan::default()
+            },
+        );
+        self.push(kind, depth, spans);
     }
 
     fn blocks(&mut self, blocks: &[Block], depth: u8, spoiler: bool) {
         for b in blocks {
+            if self.meter.is_cut() {
+                return;
+            }
             self.block(b, depth, spoiler);
         }
     }
@@ -317,19 +643,21 @@ impl Walker<'_, '_> {
     fn list(&mut self, items: &[ListItem], depth: u8, spoiler: bool, ordered: bool) {
         for (i, item) in items.iter().enumerate() {
             let number = ordered.then(|| item.number.unwrap_or(i as u64 + 1));
-            let spans = self.line(&item.value, spoiler);
             let kind = BlockKind::ListItem {
                 ordered,
                 number,
                 level: 0,
             };
-            self.push(kind, depth, spans);
+            self.line_block(kind, depth, &item.value, spoiler);
         }
     }
 
     fn block(&mut self, b: &Block, depth: u8, spoiler: bool) {
         match b {
             Block::Paragraph { value } => {
+                if !self.open(&BlockKind::Paragraph, depth) {
+                    return;
+                }
                 let spans = self.line(value, spoiler);
                 // Only a left-out quote link: no blank line.
                 if spans.is_empty() && !value.is_empty() {
@@ -338,20 +666,13 @@ impl Walker<'_, '_> {
                 self.push(BlockKind::Paragraph, depth, spans);
             }
             Block::BigEmoji { value } => {
-                let spans = self.line(value, spoiler);
-                self.push(BlockKind::BigEmoji, depth, spans);
+                self.line_block(BlockKind::BigEmoji, depth, value, spoiler);
             }
             Block::Heading { level, value } => {
-                let spans = self.line(value, spoiler);
                 let level = (*level).clamp(1, 4);
-                self.push(BlockKind::Heading { level }, depth, spans);
+                self.line_block(BlockKind::Heading { level }, depth, value, spoiler);
             }
             Block::Code { language, value } => {
-                let text = value
-                    .iter()
-                    .map(|l| l.value.value.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 // The parser writes `none` for a block without a language.
                 let language = language
                     .as_deref()
@@ -362,11 +683,12 @@ impl Walker<'_, '_> {
                             .join(" ")
                     })
                     .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("none"));
-                self.push(
-                    BlockKind::Code { language },
-                    depth,
-                    Self::code(text, spoiler),
-                );
+                let text = value
+                    .iter()
+                    .map(|l| l.value.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.code_block(BlockKind::Code { language }, depth, &text, spoiler);
             }
             Block::Quote { value } | Block::Blockquote { value } => {
                 self.blocks(value, depth.saturating_add(1), spoiler);
@@ -375,31 +697,39 @@ impl Walker<'_, '_> {
             Block::UnorderedList { value } => self.list(value, depth, spoiler, false),
             Block::OrderedList { value } => self.list(value, depth, spoiler, true),
             Block::ListItem { value, number } => {
-                let spans = self.line(value, spoiler);
                 let kind = BlockKind::ListItem {
                     ordered: number.is_some(),
                     number: *number,
                     level: 0,
                 };
-                self.push(kind, depth, spans);
+                self.line_block(kind, depth, value, spoiler);
             }
             Block::Tasks { value } => {
                 for task in value {
-                    let spans = self.line(&task.value, spoiler);
-                    self.push(BlockKind::Task { done: task.status }, depth, spans);
+                    let kind = BlockKind::Task { done: task.status };
+                    self.line_block(kind, depth, &task.value, spoiler);
                 }
             }
-            Block::LineBreak => self.push(BlockKind::Paragraph, depth, Vec::new()),
-            Block::HorizontalRule { .. } => self.push(BlockKind::Rule, depth, Vec::new()),
-            Block::Katex { value } => self.push(
-                BlockKind::Code { language: None },
-                depth,
-                Self::code(value.clone(), spoiler),
-            ),
+            Block::LineBreak => {
+                if self.open(&BlockKind::Paragraph, depth) {
+                    self.push(BlockKind::Paragraph, depth, Vec::new());
+                }
+            }
+            Block::HorizontalRule { .. } => {
+                if self.open(&BlockKind::Rule, depth) {
+                    self.push(BlockKind::Rule, depth, Vec::new());
+                }
+            }
+            Block::Katex { value } => {
+                self.code_block(BlockKind::Code { language: None }, depth, value, spoiler);
+            }
             Block::Table { value, .. } => {
                 let rows =
                     std::iter::once(&value.header).chain(value.rows.iter().map(|r| &r.value));
                 for row in rows.filter(|r| !r.is_empty()) {
+                    if self.meter.is_cut() {
+                        return;
+                    }
                     let text = row
                         .iter()
                         .map(|cell| {
@@ -409,11 +739,7 @@ impl Walker<'_, '_> {
                         })
                         .collect::<Vec<_>>()
                         .join(" | ");
-                    self.push(
-                        BlockKind::Code { language: None },
-                        depth,
-                        Self::code(text, spoiler),
-                    );
+                    self.code_block(BlockKind::Code { language: None }, depth, &text, spoiler);
                 }
             }
             // Not reached: a tree with unknown nodes falls back to `msg`.
@@ -428,6 +754,9 @@ impl Walker<'_, '_> {
     }
 
     fn inline(&self, i: &Inline, style: &Style, out: &mut Vec<TextSpan>) {
+        if self.meter.is_cut() {
+            return;
+        }
         match i {
             Inline::PlainText { value } => {
                 let value = if self.trim_next.replace(false) {
@@ -436,7 +765,7 @@ impl Walker<'_, '_> {
                     value.as_str()
                 };
                 if !value.is_empty() {
-                    out.push(style.span(value));
+                    self.meter.span(out, style.span(value));
                 }
             }
             Inline::Bold { value } => {
@@ -467,14 +796,20 @@ impl Walker<'_, '_> {
                 };
                 self.nested(value, &s, out);
             }
-            Inline::InlineCode { value } => out.push(TextSpan {
-                code: true,
-                ..style.span(value.value.as_str())
-            }),
-            Inline::InlineKatex { value } => out.push(TextSpan {
-                code: true,
-                ..style.span(value.as_str())
-            }),
+            Inline::InlineCode { value } => self.meter.span(
+                out,
+                TextSpan {
+                    code: true,
+                    ..style.span(value.value.as_str())
+                },
+            ),
+            Inline::InlineKatex { value } => self.meter.span(
+                out,
+                TextSpan {
+                    code: true,
+                    ..style.span(value.as_str())
+                },
+            ),
             Inline::Link { value } => {
                 let src = value.src.value.as_str();
                 let label = value.label.as_slice();
@@ -498,15 +833,15 @@ impl Walker<'_, '_> {
                 }
                 if out[before..].iter().all(|s| s.text.trim().is_empty()) {
                     out.truncate(before);
-                    out.push(inner.span(sanitize_bidi(src)));
+                    self.meter.span(out, inner.span(sanitize_bidi(src)));
                     // The target itself is shown: user info can pose as its host.
                     if let Some(real) = deceptive_host(src, src) {
-                        out.push(style.span(format!(" ({real})")));
+                        self.meter.span(out, style.span(format!(" ({real})")));
                     }
                 } else {
                     let shown: String = out[before..].iter().map(|s| s.text.as_str()).collect();
                     if let Some(real) = deceptive_host(&shown, src) {
-                        out.push(style.span(format!(" ({real})")));
+                        self.meter.span(out, style.span(format!(" ({real})")));
                     }
                 }
             }
@@ -533,48 +868,62 @@ impl Walker<'_, '_> {
                     link: safe_url(src),
                     ..style.clone()
                 };
-                out.push(inner.span(text));
+                self.meter.span(out, inner.span(text));
                 if let Some(real) = hint {
-                    out.push(style.span(format!(" ({real})")));
+                    self.meter.span(out, style.span(format!(" ({real})")));
                 }
             }
-            Inline::MentionUser { value } => out.push(self.mention_user(&value.value, style)),
-            Inline::MentionChannel { value } => out.push(TextSpan {
-                mention: Some(MentionRef {
-                    kind: MentionKind::Room,
-                    target: value.value.clone(),
-                }),
-                ..style.span(format!("#{}", sanitize_bidi(&value.value)))
-            }),
+            Inline::MentionUser { value } => {
+                self.meter.span(out, self.mention_user(&value.value, style))
+            }
+            Inline::MentionChannel { value } => self.meter.span(
+                out,
+                TextSpan {
+                    mention: Some(MentionRef {
+                        kind: MentionKind::Room,
+                        target: value.value.clone(),
+                    }),
+                    ..style.span(format!("#{}", sanitize_bidi(&value.value)))
+                },
+            ),
             Inline::Emoji(e) => {
                 if let Some(span) = self.emoji(e, style) {
-                    out.push(span);
+                    self.meter.span(out, span);
                 }
             }
-            Inline::Color { value } => {
-                out.push(style.span(format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)))
-            }
+            Inline::Color { value } => self.meter.span(
+                out,
+                style.span(format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)),
+            ),
             Inline::Timestamp { value, fallback } => {
                 let date = value.date();
                 // A `PLAIN_TEXT` node, or a `[start, end]` range of `msg`.
                 let given = fallback.as_ref().and_then(|f| {
                     if let Some(v) = f.get("value").and_then(|v| v.as_str()) {
-                        return Some(v.to_owned());
+                        return Some(cut_at(v, self.meter.left.get()).to_owned());
                     }
                     let range = f.as_array()?;
                     let units = self
                         .utf16
-                        .get_or_init(|| self.m.msg.encode_utf16().collect());
-                    utf16_slice(units, range.first()?.as_u64()?, range.get(1)?.as_u64()?)
+                        .get_or_init(|| self.source.msg.encode_utf16().collect());
+                    let start = range.first()?.as_u64()?;
+                    // No more than can be kept: every unit is at least a byte.
+                    let room = u64::try_from(self.meter.left.get()).unwrap_or(u64::MAX);
+                    let end = range.get(1)?.as_u64()?.min(start.saturating_add(room));
+                    utf16_slice(units, start, end)
                 });
+                // A blank fallback is read but not shown: it costs what it
+                // would have, so that many of them cannot take unbounded work.
+                let read = given.as_ref().map_or(0, String::len);
                 let text = given
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| date.map(|d| d.to_iso()))
                     .unwrap_or_else(|| value.timestamp.clone());
-                out.push(TextSpan {
+                let span = TextSpan {
                     timestamp_ms: date.map(|d| d.timestamp_millis()),
                     ..style.span(text)
-                });
+                };
+                self.meter.span_costing(out, span, read);
             }
             // Not reached: a tree with unknown nodes falls back to `msg`.
             Inline::Unknown(_) => {}
@@ -592,13 +941,11 @@ impl Walker<'_, '_> {
         blank
             && self
                 .quote_links
-                .get_or_init(|| {
-                    self.m
-                        .attachments
-                        .iter()
-                        .flatten()
-                        .filter_map(|a| a.message_link.as_deref())
-                        .collect()
+                .get_or_init(|| match self.source.links {
+                    Links::Attachments(a) => {
+                        a.iter().filter_map(|a| a.message_link.as_deref()).collect()
+                    }
+                    Links::Given(l) => l.iter().map(String::as_str).collect(),
                 })
                 .contains(src)
     }
@@ -611,10 +958,9 @@ impl Walker<'_, '_> {
         };
         let resolved = (kind == MentionKind::User && self.cx.real_names)
             .then(|| {
-                self.m
+                self.source
                     .mentions
                     .iter()
-                    .flatten()
                     .find(|x| x.username.as_deref() == Some(name))
                     .and_then(|x| x.name.as_deref())
                     .filter(|n| !n.trim().is_empty())
@@ -728,8 +1074,9 @@ fn looks_like_url(label: &str) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::dto::lowered;
     use rocketchat::models::CustomEmoji;
     use serde_json::{Value, json};
 
@@ -770,7 +1117,7 @@ mod tests {
             url: &url,
             real_names,
         };
-        rich_text(&message(md), &cx).blocks
+        rich_text(&message(md), &cx, MAX_TEXT_WEIGHT).blocks
     }
 
     fn render(md: Value) -> Vec<TextBlock> {
@@ -1087,7 +1434,198 @@ mod tests {
             ),
         ];
         for (name, md, want) in cases {
-            assert_eq!(render(md), want, "{name}");
+            let got = render(md);
+            assert_eq!(got, want, "{name}");
+            let r = RichText { blocks: got };
+            assert_eq!(weight(&r), lowered(r.clone()), "{name}: weight");
+        }
+    }
+
+    /// The text of rich text, a line per block.
+    fn flat(r: &RichText) -> String {
+        r.blocks
+            .iter()
+            .map(|b| b.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn cx_parts() -> (ServerUrl, EmojiRegistry) {
+        (server(), registry())
+    }
+
+    fn body(m: &Message, limit: usize) -> RichText {
+        let (url, emoji) = cx_parts();
+        let cx = RichContext {
+            emoji: &emoji,
+            url: &url,
+            real_names: true,
+        };
+        rich_text(m, &cx, limit)
+    }
+
+    /// `text` with `tree` rendered as a message body, without any limit.
+    pub(crate) fn unlimited(text: &str, tree: Option<md::Root>) -> RichText {
+        let m = Message {
+            msg: text.to_owned(),
+            md: tree,
+            ..Message::default()
+        };
+        body(&m, usize::MAX)
+    }
+
+    /// An ordinary long message: as long as the server's default limit
+    /// (5000 characters) allows, with the markup people use.
+    pub(crate) fn ordinary_long_text() -> String {
+        let chunk = "Release notes for **version 2.4**: see [the changelog](https://example.com/changelog), \
+            ask @alice or #general, `cargo test` passes :tada: and the rest is plain prose about it.\n\
+            > As the docs say, _keep it simple_ and ~~never~~ always test.\n\
+            - an item with a link https://rust-lang.org/learn and more words\n\
+            1. a numbered step, then <t:1794067677:f> as the deadline\n\n";
+        let mut s = String::new();
+        while s.chars().count() + chunk.chars().count() <= 5000 {
+            s.push_str(chunk);
+        }
+        s
+    }
+
+    /// The densest message of 5000 UTF-16 units in spans: one emoji and
+    /// one space after another, as the server's parser gives it.
+    fn dense() -> (String, md::Root) {
+        let n = 5000 / 3;
+        let nodes: Vec<Value> = (0..n)
+            .flat_map(|_| {
+                [
+                    json!({"type": "EMOJI", "value": null, "unicode": "🎉"}),
+                    plain(" "),
+                ]
+            })
+            .collect();
+        let tree = serde_json::from_value(para(json!(nodes))).unwrap();
+        ("🎉 ".repeat(n), tree)
+    }
+
+    /// An ordinary long message, a dense one and a long plain one render
+    /// as they did without a limit; the ordinary one fits a row's
+    /// allowance.
+    #[test]
+    fn ordinary_long_messages_are_unchanged() {
+        let parsed = |t: String| {
+            let tree = rustket_core::markdown::parse(&t);
+            (t, tree)
+        };
+        for (name, (text, tree)) in [
+            ("ordinary", parsed(ordinary_long_text())),
+            ("dense", dense()),
+            ("plain", parsed("Lorem ipsum dolor sit amet. ".repeat(178))),
+        ] {
+            let m = Message {
+                msg: text.clone(),
+                md: Some(tree.clone()),
+                ..Message::default()
+            };
+            let got = body(&m, MAX_TEXT_WEIGHT);
+            assert_eq!(got, unlimited(&text, Some(tree)), "{name}");
+            assert!(!flat(&got).ends_with('…'), "{name}");
+            let w = weight(&got);
+            assert_eq!(w, lowered(got.clone()), "{name}");
+            eprintln!("{name}: {} characters, {w} bytes", text.chars().count());
+            if name != "dense" {
+                assert!(w < crate::dto::timeline::ROW_ALLOWANCE, "{name}: {w}");
+            }
+        }
+    }
+
+    /// Cut anywhere, a text weighs at most its limit, ends with the mark
+    /// and is cut at a character; at its own weight or more it is whole.
+    #[test]
+    fn cuts_are_clean_at_every_limit() {
+        let text = ordinary_long_text().replace("prose", "прозa 🎉");
+        let tree = rustket_core::markdown::parse(&text);
+        let whole = unlimited(&text, Some(tree.clone()));
+        let full = weight(&whole);
+        let m = Message {
+            msg: text.clone(),
+            md: Some(tree),
+            ..Message::default()
+        };
+        let mut limit = 0;
+        while limit <= full + 64 {
+            let got = body(&m, limit);
+            let w = weight(&got);
+            assert!(w <= limit.max(MIN_WEIGHT), "limit {limit}: {w}");
+            assert_eq!(w, lowered(got.clone()), "limit {limit}");
+            if limit >= full {
+                assert_eq!(got, whole, "limit {limit}");
+            } else {
+                let last = got.blocks.last().and_then(|b| b.spans.last());
+                assert_eq!(last.map(|s| s.text.as_str()), Some(MARK), "limit {limit}");
+            }
+            limit += if limit < 2000 { 1 } else { 97 };
+        }
+        // Plain text: after its block (9) and a span's fixed part (13), 11
+        // bytes are left, which end in the middle of the sixth `я`.
+        let limit = MIN_WEIGHT + 9 + 13 + 11;
+        let p = plain_within(&"я".repeat(100), limit);
+        assert!(weight(&p) <= limit);
+        assert_eq!(flat(&p), format!("{}…", "я".repeat(5)));
+    }
+
+    /// P1 and N1 on a message's own body: trees small on the wire that
+    /// rendered into hundreds of megabytes (the link probe gave 200 038 000
+    /// bytes), a megabyte of plain text and of empty lines, and timestamps
+    /// whose fallback is a range of the text.
+    #[test]
+    fn message_bodies_are_bounded() {
+        let leaf = |t: String| json!({"type": "PLAIN_TEXT", "value": t});
+        let label: Vec<Value> = (0..2000).map(|_| leaf("x".into())).collect();
+        let link = para(json!([{"type": "LINK", "value": {
+            "src": leaf(format!("https://e.example/{}", "l".repeat(100_000))),
+            "label": label}}]));
+        let image = para(json!([{"type": "IMAGE", "value": {
+            "src": leaf(format!("https://e.example/{}", "i".repeat(200_000))),
+            "label": leaf(String::new())}}]));
+        let stamp = para(json!([{"type": "TIMESTAMP",
+            "value": {"timestamp": "1", "format": "t"},
+            "fallback": leaf("T".repeat(300_000))}]));
+        let ranges = |n: usize| -> Value {
+            let nodes: Vec<Value> = (0..n)
+                .map(|_| {
+                    json!({"type": "TIMESTAMP", "value": {"timestamp": "1"},
+                    "fallback": [0, 100_000]})
+                })
+                .collect();
+            para(json!(nodes))
+        };
+        let cases: Vec<(&str, String, Option<Value>)> = vec![
+            ("link target in every label span", String::new(), Some(link)),
+            ("image without a label", String::new(), Some(image)),
+            ("timestamp fallback", String::new(), Some(stamp)),
+            ("timestamp ranges", "T".repeat(100_000), Some(ranges(2000))),
+            (
+                "blank timestamp ranges",
+                " ".repeat(100_000),
+                Some(ranges(2000)),
+            ),
+            ("plain megabyte", "x".repeat(1 << 20), None),
+            ("empty lines", "\n".repeat(1 << 20), None),
+        ];
+        for (name, msg, md) in cases {
+            let m: Message = serde_json::from_value(json!({
+                "_id": "m", "rid": "r", "msg": msg, "md": md
+            }))
+            .unwrap();
+            assert_eq!(
+                m.md.is_some(),
+                name != "plain megabyte" && name != "empty lines"
+            );
+            let got = body(&m, MAX_TEXT_WEIGHT);
+            let w = weight(&got);
+            assert!(w <= MAX_TEXT_WEIGHT, "{name}: {w}");
+            assert_eq!(w, lowered(got.clone()), "{name}");
+            let last = got.blocks.last().and_then(|b| b.spans.last());
+            assert_eq!(last.map(|s| s.text.as_str()), Some(MARK), "{name}");
+            eprintln!("{name}: {w} bytes");
         }
     }
 
@@ -1109,9 +1647,13 @@ mod tests {
             p(vec![]),
             p(vec![s("line **three**")]),
         ];
-        assert_eq!(rich_text(&m, &cx).blocks, want, "md absent");
+        assert_eq!(
+            rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks,
+            want,
+            "md absent"
+        );
         m.md = Some(Vec::new());
-        assert_eq!(rich_text(&m, &cx).blocks, want, "md empty");
+        assert_eq!(rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks, want, "md empty");
         // A node this version does not know, deep inside: the whole tree is
         // replaced by `msg`.
         m.md = serde_json::from_value(json!([
@@ -1122,9 +1664,13 @@ mod tests {
         ]))
         .unwrap();
         assert!(md::contains_unknown(m.md.as_deref().unwrap()));
-        assert_eq!(rich_text(&m, &cx).blocks, want, "unknown node");
+        assert_eq!(
+            rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks,
+            want,
+            "unknown node"
+        );
         m.msg.clear();
-        assert!(rich_text(&m, &cx).blocks.is_empty());
+        assert!(rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks.is_empty());
     }
 
     fn link(src: &str, label: Value) -> Value {
@@ -1375,7 +1921,7 @@ mod tests {
             url: &url,
             real_names: false,
         };
-        rich_text(&m, &cx).blocks
+        rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks
     }
 
     #[test]
@@ -1425,7 +1971,10 @@ mod tests {
             url: &url,
             real_names: false,
         };
-        assert_eq!(rich_text(&m, &cx).blocks, Vec::<TextBlock>::new());
+        assert_eq!(
+            rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks,
+            Vec::<TextBlock>::new()
+        );
     }
 
     fn mention(text: &str, kind: MentionKind, target: &str) -> TextSpan {
@@ -1522,7 +2071,7 @@ mod tests {
             real_names: false,
         };
         assert_eq!(
-            rich_text(&m, &cx).blocks,
+            rich_text(&m, &cx, MAX_TEXT_WEIGHT).blocks,
             vec![p(vec![s("plain text message")])]
         );
     }

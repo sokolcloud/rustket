@@ -51,7 +51,10 @@ pub enum FfiError {
     /// The two-factor code was wrong or expired; the prompt stays.
     #[error("invalid two-factor code")]
     TwoFactorInvalid,
-    /// The server refused the request; `reason` is its message.
+    /// The server refused the request; `reason` is its message. For an
+    /// action (a send, a history page, a read mark) only a failure of the
+    /// server (HTTP 5xx), with the fixed reason "the server failed (HTTP
+    /// <status>)": its refusals are `Refused`.
     #[error("server error: {reason}")]
     Server { reason: String },
     /// A two-factor code or a confirmation came with no login waiting for it.
@@ -91,6 +94,39 @@ pub enum FfiError {
     /// HTTPS. `reason` never quotes the address.
     #[error("cleartext not allowed: {reason}")]
     CleartextNotAllowed { reason: String },
+    /// The server or one of the facade's rules refused this action; nothing
+    /// was done. No text: the server's would repeat what the user typed,
+    /// so a screen puts its own sentence to `refusal`.
+    #[error("refused ({refusal:?})")]
+    Refused { refusal: Refusal },
+}
+
+/// Why an action was refused (`FfiError::Refused`). Later versions add kinds;
+/// the bindings come with the library, so a new kind breaks an exhaustive
+/// `when`/`switch` at compile time: give each its own sentence (no `else`
+/// branch that would hide one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Refusal {
+    /// The user may not do this here: a permission is missing or a server
+    /// rule forbids it (Rocket.Chat's `error-not-allowed`,
+    /// `error-action-not-allowed`, `error-not-authorized`, an HTTP 403, or
+    /// an HTTP 401 that is not about the session).
+    NotAllowed,
+    /// The message can no longer be edited or deleted: the server's time
+    /// limit passed (`error-message-editing-blocked`). A delete past the
+    /// limit is answered as `NotAllowed`: the server does not tell them apart.
+    MessageLocked,
+    /// The room does not take the user's messages now (read-only, archived,
+    /// muted, blocked; not a member when the facade knows it first: the
+    /// server answers that as `NotAllowed`): the room header's `send` says
+    /// why once the room's state has arrived.
+    RoomNotWritable,
+    /// The text is a slash command (`/leave`, `/remind …`), which this
+    /// version does not run and never posts as a message (it may carry
+    /// private parameters). Nothing was sent: keep the text in the field.
+    CommandNotSent,
+    /// Another refusal of the server, without a kind of its own.
+    Other,
 }
 
 /// Why the server refused credentials or a token.
@@ -213,6 +249,10 @@ pub enum ErrorKind {
     AccountStopped,
     /// See `FfiError::CleartextNotAllowed`.
     CleartextNotAllowed,
+    /// See `FfiError::Refused`.
+    Refused {
+        refusal: Refusal,
+    },
 }
 
 /// An [`FfiError`] as a value, for records (snapshots, notices, failed sends):
@@ -269,6 +309,7 @@ impl From<&FfiError> for ErrorInfo {
             F::Cancelled => (K::Cancelled, None),
             F::AccountStopped => (K::AccountStopped, None),
             F::CleartextNotAllowed { reason } => (K::CleartextNotAllowed, Some(reason)),
+            F::Refused { refusal } => (K::Refused { refusal: *refusal }, None),
         };
         Self {
             kind,
@@ -379,6 +420,93 @@ impl From<&rocketchat::Error> for FfiError {
 impl From<rocketchat::Error> for FfiError {
     fn from(e: rocketchat::Error) -> Self {
         Self::from(&e)
+    }
+}
+
+/// The prefix of the server's answer to a request without a valid session
+/// (`authenticationHono.ts`, also before 8.x).
+const NOT_LOGGED_IN: &str = "You must be logged in";
+
+/// The refusal a Rocket.Chat error code names (`errorType`, else `error`, of
+/// a REST answer; a DDP method error's `error`).
+fn refusal_of(code: Option<&str>) -> Refusal {
+    let Some(code) = code.map(str::trim) else {
+        return Refusal::Other;
+    };
+    match code {
+        "error-not-allowed"
+        | "error-action-not-allowed"
+        | "error-not-authorized"
+        | "not-authorized"
+        | "error-unauthorized"
+        | "unauthorized"
+        | "error-forbidden"
+        | "forbidden"
+        | "error-app-prevented-deleting" => Refusal::NotAllowed,
+        "error-message-editing-blocked" | "error-message-deleting-blocked" => {
+            Refusal::MessageLocked
+        }
+        "room_is_archived" | "error-room-archived" | "room_is_blocked" | "You_have_been_muted" => {
+            Refusal::RoomNotWritable
+        }
+        c if c.ends_with("[error-unauthorized]") || c.ends_with("[error-not-allowed]") => {
+            Refusal::NotAllowed
+        }
+        c if c.starts_with("You can't send messages because the room is readonly")
+            || c.starts_with("You can't delete messages because the room is readonly") =>
+        {
+            Refusal::RoomNotWritable
+        }
+        _ => Refusal::Other,
+    }
+}
+
+impl FfiError {
+    /// The error of an action on the server (a send, a history page, a read
+    /// mark): as [`From<&rocketchat::Error>`], except that nothing of the
+    /// server's text crosses and that a refusal is told from a rejected
+    /// session where the answer tells them apart.
+    ///
+    /// - A REST refusal (HTTP 4xx with Rocket.Chat's error body) or a DDP
+    ///   method error is `Refused` with its kind (`Other` when the code has
+    ///   none), never `Server` with the server's text.
+    /// - An HTTP 401 whose answer is JSON and not "You must be logged in" is
+    ///   a missing permission (`API.v1.unauthorized()`, e.g. `rooms.hide` of a
+    ///   room the user cannot see): `Refused { NotAllowed }`. "You must be
+    ///   logged in" stays `Unauthorized { Other }` (the session is gone), and
+    ///   so does a 401 whose body is not JSON (a proxy's): it cannot be told.
+    /// - An HTTP 5xx answer is `Server` with a fixed reason naming the
+    ///   status; any other error answer that is not Rocket.Chat's (a proxy's
+    ///   page, whose text may quote the request) is `Refused { Other }`.
+    pub(crate) fn of_action(e: &rocketchat::Error) -> Self {
+        use rocketchat::Error as E;
+        let refused = |refusal| Self::Refused { refusal };
+        match e {
+            E::Unauthorized { code, message } => {
+                let logged_out = [code, message]
+                    .iter()
+                    .any(|s| s.as_deref().is_some_and(|s| s.starts_with(NOT_LOGGED_IN)));
+                if logged_out || code.is_none() {
+                    Self::from(e)
+                } else {
+                    refused(Refusal::NotAllowed)
+                }
+            }
+            E::Api { status, .. } | E::Status { status, .. } if *status >= 500 => Self::Server {
+                reason: format!("the server failed (HTTP {status})"),
+            },
+            E::Status { .. } => refused(Refusal::Other),
+            E::Api { status: 403, .. } => refused(Refusal::NotAllowed),
+            E::Api { .. } => match e.api_error_code() {
+                Some(c) if c == TOTP_MAX_ATTEMPTS => Self::from(e),
+                code => refused(refusal_of(code)),
+            },
+            E::Method(m) => match m.code().as_deref() {
+                Some(TOTP_MAX_ATTEMPTS) => Self::from(e),
+                code => refused(refusal_of(code)),
+            },
+            _ => Self::from(e),
+        }
     }
 }
 
@@ -719,5 +847,156 @@ mod tests {
                 reason: None
             }
         );
+    }
+
+    /// A captured answer of the dev server (`tests/fixtures/f1/refusal_*`).
+    fn captured(name: &str) -> E {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/f1")
+            .join(name);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let status = u16::try_from(v["status"].as_u64().unwrap()).unwrap();
+        E::from_response(status, None, v["body"].to_string().as_bytes())
+    }
+
+    /// Each refusal kind from the server answer that causes it; no server
+    /// text in any of them, and the session's own 401 stays what it was.
+    #[test]
+    fn actions_are_refused_without_the_servers_text() {
+        let refused = |refusal| FfiError::Refused { refusal };
+        for (file, want) in [
+            ("refusal_read_only.json", Refusal::RoomNotWritable),
+            ("refusal_not_member.json", Refusal::NotAllowed),
+            ("refusal_permission.json", Refusal::NotAllowed),
+            ("refusal_forbidden.json", Refusal::NotAllowed),
+            ("refusal_unauthorized_hide.json", Refusal::NotAllowed),
+            ("refusal_edit_other.json", Refusal::NotAllowed),
+            ("refusal_delete_other.json", Refusal::NotAllowed),
+        ] {
+            let e = captured(file);
+            let mapped = FfiError::of_action(&e);
+            assert_eq!(mapped, refused(want), "{file}");
+            assert_eq!(ErrorInfo::from(&mapped).reason, None, "{file}");
+            assert_eq!(format!("{mapped}"), format!("refused ({want:?})"), "{file}");
+            assert_eq!(
+                format!("{mapped:?}"),
+                format!("Refused {{ refusal: {want:?} }}")
+            );
+        }
+        // The same 401 of `rooms.hide` read as before: a rejected login.
+        assert_eq!(
+            FfiError::from(&captured("refusal_unauthorized_hide.json")),
+            FfiError::Unauthorized {
+                rejection: AuthRejection::InvalidCredentials
+            }
+        );
+        // Formed as the server forms them (`api.failure` of a Meteor error,
+        // `server/meteor-methods/messages/updateMessage.ts`,
+        // `server/lib/authorization/canSendMessage.ts`); the dev server's
+        // settings do not produce them.
+        for (body, want) in [
+            (
+                r#"{"success":false,"error":"Message editing is blocked [error-message-editing-blocked]","errorType":"error-message-editing-blocked"}"#,
+                Refusal::MessageLocked,
+            ),
+            (
+                r#"{"success":false,"error":"room_is_archived"}"#,
+                Refusal::RoomNotWritable,
+            ),
+            (
+                r#"{"success":false,"error":"You_have_been_muted"}"#,
+                Refusal::RoomNotWritable,
+            ),
+            (
+                r#"{"success":false,"error":"room_is_blocked"}"#,
+                Refusal::RoomNotWritable,
+            ),
+            (
+                r#"{"success":false,"error":"You can't delete messages because the room is readonly."}"#,
+                Refusal::RoomNotWritable,
+            ),
+            (
+                r#"{"success":false,"error":"User does not have the permissions required for this action [error-unauthorized]"}"#,
+                Refusal::NotAllowed,
+            ),
+            (
+                r#"{"success":false,"error":"A channel with name 'secret plans' exists [error-duplicate-channel-name]","errorType":"error-duplicate-channel-name"}"#,
+                Refusal::Other,
+            ),
+        ] {
+            let mapped = FfiError::of_action(&E::from_response(400, None, body.as_bytes()));
+            assert_eq!(mapped, refused(want), "{body}");
+            assert!(!format!("{mapped} {mapped:?}").contains("secret"), "{body}");
+        }
+        // A DDP method error: its code only.
+        assert_eq!(
+            FfiError::of_action(&E::from_method_error(rocketchat::MethodError {
+                error: Some(serde_json::json!("error-action-not-allowed")),
+                reason: Some("Not allowed to touch 'secret plans'".into()),
+                ..Default::default()
+            })),
+            refused(Refusal::NotAllowed)
+        );
+        // The session is gone: unchanged.
+        let logged_out = E::from_response(
+            401,
+            None,
+            fixture_body("error_not_logged_in.json").as_bytes(),
+        );
+        assert_eq!(
+            FfiError::of_action(&logged_out),
+            FfiError::from(&logged_out)
+        );
+        assert_eq!(
+            FfiError::of_action(&logged_out),
+            FfiError::Unauthorized {
+                rejection: AuthRejection::Other
+            }
+        );
+        // A 401 that is not JSON (a proxy's) cannot be told: unchanged.
+        let proxy = E::from_response(401, None, b"Authorization Required");
+        assert_eq!(FfiError::of_action(&proxy), FfiError::from(&proxy));
+        // A failure of the server: a fixed text with the status.
+        let failed = E::from_response(
+            500,
+            None,
+            br#"{"success":false,"error":"boom with 'secret plans'"}"#,
+        );
+        assert_eq!(
+            FfiError::of_action(&failed),
+            FfiError::Server {
+                reason: "the server failed (HTTP 500)".into()
+            }
+        );
+        // An answer that is not Rocket.Chat's (a proxy's or a firewall's
+        // page, which may quote the request): no text either.
+        for status in [404, 413] {
+            let page = E::from_response(status, None, b"<html>blocked: 'secret plans'</html>");
+            assert_eq!(
+                FfiError::of_action(&page),
+                refused(Refusal::Other),
+                "{status}"
+            );
+        }
+        let page = E::from_response(502, None, b"<html>bad gateway: 'secret plans'</html>");
+        assert_eq!(
+            FfiError::of_action(&page),
+            FfiError::Server {
+                reason: "the server failed (HTTP 502)".into()
+            }
+        );
+        // Transport errors keep their mapping.
+        assert_eq!(
+            FfiError::of_action(&E::Timeout("request")),
+            FfiError::Timeout
+        );
+    }
+
+    fn fixture_body(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../rocketchat/tests/fixtures")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
     }
 }
