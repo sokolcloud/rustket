@@ -361,7 +361,7 @@ impl From<&rocketchat::Error> for FfiError {
                 reason: log_safe(m),
             },
             E::Http(_) if e.is_transient() => Self::Network {
-                reason: log_safe(e),
+                reason: crate::logging::redact_urls(&log_safe(e)).into_owned(),
             },
             E::Status { status: 404, .. } => Self::NotRocketChat,
             E::Api { message, error, .. } => Self::Server {
@@ -370,7 +370,8 @@ impl From<&rocketchat::Error> for FfiError {
                     .or(error.as_deref())
                     .map_or_else(|| log_safe(e), log_safe),
             },
-            _ => Self::internal(log_safe(e)),
+            // reqwest's texts quote the request's address.
+            _ => Self::internal(crate::logging::redact_urls(&log_safe(e)).into_owned()),
         }
     }
 }

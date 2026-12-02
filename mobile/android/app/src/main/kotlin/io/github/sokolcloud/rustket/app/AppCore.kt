@@ -73,7 +73,7 @@ class AccountEntry internal constructor(
 ) {
     val serverId: String = info.serverId
 
-    /** The server as configured; read again when the phase changes (the user after a sign-in). */
+    /** The server as configured and its version; read again with each state (the facade sets the version before it). */
     internal val infoFlow = MutableStateFlow(info)
     val info: AccountInfo get() = infoFlow.value
 
@@ -95,7 +95,6 @@ class AccountEntry internal constructor(
     /** The open search's field took the focus once (the keyboard comes up when it opens, not again). */
     internal var searchFocusTaken = false
     internal val viewFlow = MutableStateFlow(RoomListView.EMPTY)
-    internal val loadFlow = MutableStateFlow(LoadTracker())
     internal val openRowFlow = MutableStateFlow<RoomRow?>(null)
     internal lateinit var filter: FilterSender
     internal val jobs = mutableListOf<Job>()
@@ -132,9 +131,6 @@ class AccountEntry internal constructor(
 
     /** The room list as the screen draws it, computed off the main thread. */
     val view: StateFlow<RoomListView> = viewFlow.asStateFlow()
-
-    /** Whether the first room load since the sign-in has finished. */
-    val load: StateFlow<LoadTracker> = loadFlow.asStateFlow()
 
     /** The row of the room opened from the list (its screen keeps it while the list is filtered). */
     val openRow: StateFlow<RoomRow?> = openRowFlow.asStateFlow()
@@ -199,6 +195,8 @@ class AppCore(
         Channel(Channel.BUFFERED, onUndeliveredElement = { requeueBrowserOpen(it) })
     private val prefsFlow = MutableStateFlow<RoomListPrefs?>(null)
     private val prefsWrites = Channel<RoomListPrefs>(Channel.CONFLATED)
+    private val readRuleFlow = MutableStateFlow<Boolean?>(null)
+    private val readRuleWrites = Channel<Boolean>(Channel.CONFLATED)
     private val sessionFlow = MutableStateFlow<RoomSession?>(null)
     private val composers = HashMap<OpenRoom, Composer>()
     private val draftOwners = DraftOwners()
@@ -213,6 +211,7 @@ class AppCore(
                 rustket.start()
                 refreshAccounts()
                 prefsFlow.value = rustket.roomListPrefs()
+                readRuleFlow.value = rustket.markReadOnOpen()
             }
 
             override suspend fun suspendAll() {
@@ -253,6 +252,13 @@ class AppCore(
     val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
     /**
+     * The rule for marking rooms read, shared by every account and the desktop
+     * (`mark_read_on_open`): true marks a room when it is on screen, false once its first
+     * unread message was on screen. Null until the core has started.
+     */
+    val markReadOnOpen: StateFlow<Boolean?> = readRuleFlow.asStateFlow()
+
+    /**
      * Browser-login URLs to open; the activity takes each once, while it is started, and opens
      * it only if [stillOpens] (it may have waited while the app was in the background).
      */
@@ -265,6 +271,9 @@ class AppCore(
         scope.launch {
             // One writer, in order; a burst of changes writes the last.
             for (prefs in prefsWrites) rustket.setRoomListPrefs(prefs)
+        }
+        scope.launch {
+            for (on in readRuleWrites) rustket.setMarkReadOnOpen(on)
         }
     }
 
@@ -328,6 +337,7 @@ class AppCore(
             zone = ZoneId::systemDefault,
             post = ::post,
             log = log,
+            composer = composer(room),
         )
         sessionFlow.value = session
         session.start { roomReady(room) }
@@ -350,8 +360,8 @@ class AppCore(
     private suspend fun roomReady(room: OpenRoom): Boolean {
         val entry = accountsFlow.map { list -> list.firstOrNull { it.serverId == room.serverId } }.first { it != null }
             ?: return false
-        val state = combine(entry.viewFlow, entry.loadFlow, entry.openRowFlow) { view, load, row ->
-            RoomScreenRules.state(room.rid, view, row, load.loadedFor(view))
+        val state = combine(entry.viewFlow, entry.openRowFlow) { view, row ->
+            RoomScreenRules.state(room.rid, view, row)
         }.first { it != RoomScreenState.Waiting }
         return state is RoomScreenState.Shown
     }
@@ -442,6 +452,12 @@ class AppCore(
         prefsWrites.trySend(prefs)
     }
 
+    /** Sets the rule for marking rooms read ([markReadOnOpen]): every account and open room follow it at once. */
+    fun setMarkReadOnOpen(on: Boolean) {
+        readRuleFlow.value = on
+        readRuleWrites.trySend(on)
+    }
+
     /** Downloads an image of [serverId] through its account (credentials stay in Rust). */
     suspend fun fetchAsset(serverId: String, url: String): ByteArray {
         val entry = entry(serverId) ?: throw AccountGone()
@@ -459,7 +475,7 @@ class AppCore(
             val phase = timed.snapshot.phase
             phase == AccountPhase.SignedIn || phase == AccountPhase.Suspended
         }
-        val decision = RoomRequestResolver.await(request, entry.viewFlow, entry.loadFlow, signedIn)
+        val decision = RoomRequestResolver.await(request, entry.viewFlow, signedIn)
         // The request may have been replaced while this waited.
         if (!roomRequestFlow.compareAndSet(request, null)) return
         when (val d = decision.first) {
@@ -647,15 +663,14 @@ class AppCore(
             if (phase != lastPhase) {
                 lastPhase = phase
                 log("account ${entry.serverId}: $phase")
-                // The saved user changes with a sign-in or a sign-out; a removed server's info
-                // is empty and kept from before.
-                val info = entry.account.info()
-                if (info.url.isNotEmpty()) entry.infoFlow.value = info
             }
+            // The saved user changes with a sign-in or a sign-out, the server's version once the
+            // account knows it (set before this state); a removed server's info is empty and kept
+            // from before.
+            val info = entry.account.info()
+            if (info.url.isNotEmpty() && info != entry.infoFlow.value) entry.infoFlow.value = info
             entry.timedFlow.value = TimedSnapshot(snapshot, clock())
             if (snapshot.phase is AccountPhase.SignedIn) entry.errorFlow.value = null
-            // The account's latest list when the load ends: a list from before it is not "loaded".
-            entry.loadFlow.value = entry.loadFlow.value.next(snapshot) { entry.account.roomList().revision }
             val signedIn = snapshot.phase == AccountPhase.SignedIn || snapshot.phase == AccountPhase.Suspended
             val user = snapshot.me?.userId
             // Signed out, or another user signed in between two states this saw.
@@ -700,8 +715,11 @@ class AppCore(
             // The state shows these: the sign-out reason on the login screen, the end of a
             // browser login in LoginScreen.browser.
             is AccountNotice.SignedOut, AccountNotice.BrowserLoginEnded -> Unit
-            is AccountNotice.AvatarChanged ->
+            is AccountNotice.AvatarChanged -> {
                 avatarEvents.changed(entry.serverId, notice.username, notice.userId, notice.rid)
+                // A discussion shows its parent's picture under its own address.
+                for (rid in notice.discussions) avatarEvents.changed(entry.serverId, null, null, rid)
+            }
             is AccountNotice.LoginProgress -> apply(LinkRouter.progress(entry.serverId, notice.outcome))
             is AccountNotice.LoginFailed ->
                 ErrorText.loginFailed(label(entry), notice.error, entry.lastLoginInBrowser)?.let(::post)

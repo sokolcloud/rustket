@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.PreviewKind
+import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.time.Instant
 import java.time.LocalDate
@@ -87,7 +88,21 @@ data class TimelineView(
     val snapshot: TimelineSnapshot?,
     /** The ids of the rows still being sent (computed once per view, not per scroll frame). */
     val pending: Set<String> = emptySet(),
+    /**
+     * The unread bar's inputs besides [snapshot] ([UnreadBarRules.bar]), judged against this
+     * view's [snapshot] and published with it, so that a frame never reads one state's
+     * snapshot with another state's inputs: whether the first unread row is below the rows on
+     * screen ([UnreadBarRules.firstBelow]), among them ([UnreadBarRules.firstShown]), and
+     * whether the room's short wait lasted or began under a bar on screen ([RoomSession]).
+     */
+    val firstBelow: Boolean = false,
+    val firstShown: Boolean = false,
+    val waitedLong: Boolean = false,
 ) {
+    /** The unread bar of this view while the room is [visible] ([UnreadBarRules.bar]). */
+    fun bar(row: RoomRow?, visible: Boolean): UnreadBar? =
+        UnreadBarRules.bar(row, snapshot, visible, firstBelow, firstShown, waitedLong)
+
     /** The list index of message [id], null when it is not loaded. */
     fun indexOf(id: String): Int? = index[TimelineItem.messageKey(id)]
 

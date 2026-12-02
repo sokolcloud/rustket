@@ -5,7 +5,10 @@ import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -80,7 +83,7 @@ class RoomListCoreTest {
         core.typeSearch(id, " gen")
         assertEquals(SearchState(" gen"), entry.search.value)
         entry.view.await("the list of the search") { it.filter == "gen" }
-        assertEquals(ListContent.NothingFound, ListRules.content(entry.view.value, entry.search.value!!.filter, false))
+        assertEquals(ListContent.NothingFound, ListRules.content(entry.view.value, entry.search.value!!.filter))
         core.closeSearch(id)
         assertNull(entry.search.value)
         entry.view.await("the list without a filter") { it.filter == "" }
@@ -143,13 +146,27 @@ class RoomListCoreTest {
     @Test
     fun aRoomScreenHasOneSessionEndedWhenTheScreenIsLeft() = runBlocking<Unit> {
         val id = entry.serverId
+        // The stub has no such room: its session may end by itself as soon as its open fails,
+        // so every session is recorded as it is set (an unconfined collector runs in the
+        // setter's call), not awaited as the flow's current value.
+        val sessions = CopyOnWriteArrayList<RoomSession>()
+        val recorder = launch(Dispatchers.Unconfined) {
+            core.session.collect { s -> if (s != null && sessions.none { it === s }) sessions += s }
+        }
         core.openRoom(id, row("R1"))
-        val first = core.session.await("a session") { it?.key == OpenRoom(id, "R1") }!!
+        waitUntil("a session") { sessions.isNotEmpty() }
+        val first = sessions.first()
+        assertEquals(OpenRoom(id, "R1"), first.key)
         core.openRoom(id, row("R1"))
-        assertTrue("the same room keeps its session", core.session.value === first)
         core.back(Screen.Room(id, "R1"))
         core.session.await("ended") { it == null }
-        // The stub has no such room: the session never opened a handle, and nothing is visible.
+        // A second session for the same room only once the first had ended (its open failed).
+        assertTrue(
+            "the same room keeps its session",
+            sessions.size == 1 || sessions.size == 2 && first.phase.value is RoomPhase.Closed,
+        )
+        recorder.cancel()
+        // The session never opened a handle, and nothing is visible.
         assertFalse(first.visible.value)
     }
 

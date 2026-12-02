@@ -26,7 +26,7 @@ object SendText {
 
     /** Why `send_text` or `retry_send` refused (thrown), or why a row failed (`Delivery.Failed`). */
     fun failure(error: ErrorInfo): LocalizedText = when (val kind = error.kind) {
-        is ErrorKind.MessageTooLong -> text("room_composer.too_long", "max" to kind.max.toString())
+        is ErrorKind.MessageTooLong -> text("room_composer.too_long", "count" to kind.max.toLong())
         ErrorKind.EncryptionRequired -> text("mobile.composer.encrypted")
         // Refused by the room checks (the header says why) or an empty text.
         ErrorKind.InvalidArgument -> text("mobile.composer.refused")

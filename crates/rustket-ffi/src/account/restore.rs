@@ -85,9 +85,12 @@ pub(super) fn done(actor: &mut Actor, done: RestoreDone) {
 
 /// What an account starts with.
 pub(crate) enum StartMode {
-    /// Signed out; `meta` from the add-server probe, otherwise the login
-    /// options are fetched.
-    SignedOut { meta: Option<LoginMeta> },
+    /// Signed out with the add-server probe's login options and the server
+    /// version it read (`AccountInfo.server_version`).
+    SignedOut {
+        meta: LoginMeta,
+        version: Option<String>,
+    },
     /// Decided from the config and the secret store: signs in with the stored
     /// token of the saved user, otherwise signed out.
     Restore,
@@ -101,7 +104,10 @@ pub(crate) enum StartMode {
 /// task ([`start`]).
 pub(super) fn prepare(actor: &mut Actor, mode: &StartMode) {
     match mode {
-        StartMode::SignedOut { meta } => actor.login.meta.clone_from(meta),
+        StartMode::SignedOut { meta, version } => {
+            actor.login.meta = Some(meta.clone());
+            actor.login.server_version.clone_from(version);
+        }
         StartMode::Restore => {
             let sid = actor.sid.clone();
             // A user whose token is marked for deletion signed out.
@@ -128,9 +134,9 @@ pub(super) fn prepare(actor: &mut Actor, mode: &StartMode) {
 /// First thing in the actor task.
 pub(super) fn start(actor: &mut Actor, mode: StartMode) {
     match mode {
-        StartMode::SignedOut { meta: Some(_) } => {}
-        _ if actor.phase == AccountPhase::Restoring => read_token(actor),
-        StartMode::SignedOut { meta: None } | StartMode::Restore => login::reload_options(actor),
+        StartMode::SignedOut { .. } => {}
+        StartMode::Restore if actor.phase == AccountPhase::Restoring => read_token(actor),
+        StartMode::Restore => login::reload_options(actor),
     }
 }
 

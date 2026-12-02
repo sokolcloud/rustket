@@ -56,13 +56,13 @@ pub use account::{Account, AccountObserver};
 pub use dto::account::*;
 pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};
 pub use dto::room_list::{
-    BadgeVariant, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot, RoomPreview,
-    RoomRow, RoomSection, RoomSort, SectionKind,
+    BadgeVariant, FoldedMark, Indicator, PreviewKind, RoomKind, RoomListPrefs, RoomListSnapshot,
+    RoomPreview, RoomRow, RoomSection, RoomSort, SectionKind,
 };
 pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
 pub use dto::timeline::{
     Asset, AttachmentStub, Author, Delivery, MessageBody, MessageRow, ReactionStub,
-    RoomClosedReason, RoomHeader, SendAvailability, TimelineSnapshot,
+    RoomClosedReason, RoomHeader, RoomReading, SendAvailability, TimelineSnapshot,
 };
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError};
 pub use logging::{LogLevel, LogSink, set_log_sink};
@@ -366,17 +366,26 @@ impl AppShared {
 
     /// The configured servers in display order; empty before `start`.
     pub(crate) fn accounts(&self) -> Vec<AccountInfo> {
-        let signed_in: BTreeMap<ServerId, bool> = self
+        let known: BTreeMap<ServerId, (bool, Option<String>)> = self
             .accounts_lock()
             .iter()
-            .map(|(sid, a)| (sid.clone(), a.shared.is_signed_in()))
+            .map(|(sid, a)| {
+                (
+                    sid.clone(),
+                    (a.shared.is_signed_in(), a.shared.server_version()),
+                )
+            })
             .collect();
         self.config
             .read(|c| {
                 c.sorted_servers()
                     .into_iter()
                     .map(|e| {
-                        AccountInfo::from_entry(e, signed_in.get(&e.id).copied().unwrap_or(false))
+                        let (signed_in, version) = known.get(&e.id).cloned().unwrap_or_default();
+                        AccountInfo {
+                            server_version: version,
+                            ..AccountInfo::from_entry(e, signed_in)
+                        }
                     })
                     .collect()
             })
@@ -406,7 +415,8 @@ impl AppShared {
         self.spawn_account(
             sid,
             StartMode::SignedOut {
-                meta: Some(probe.meta.clone()),
+                meta: probe.meta.clone(),
+                version: probe.info.best_version().map(str::to_owned),
             },
         )
     }

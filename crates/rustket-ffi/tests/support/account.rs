@@ -161,15 +161,12 @@ pub fn sign_in(account: &Arc<Account>, rec: &Recorder) {
     });
 }
 
-/// The lines the sink got, and whether the facade reported dropped lines.
+/// The process-wide log sink of a test binary: every line it got.
 #[derive(Default)]
-pub struct Logs(pub Mutex<Vec<String>>, AtomicBool);
+pub struct Sink(Mutex<Vec<String>>);
 
-impl LogSink for Logs {
+impl LogSink for Sink {
     fn log(&self, level: LogLevel, target: String, message: String) -> Result<(), FfiError> {
-        if target == "rustket_ffi::logging" && message.contains("log lines dropped") {
-            self.1.store(true, Ordering::SeqCst);
-        }
         self.0
             .lock()
             .unwrap()
@@ -178,22 +175,60 @@ impl LogSink for Logs {
     }
 }
 
+/// Whether `line` is the facade's report of lines it dropped because the
+/// sink fell behind (`logging::deliver`).
+fn reports_dropped(line: &str) -> bool {
+    line.contains("rustket_ffi::logging") && line.contains("log lines dropped")
+}
+
+/// A test's view of the sink ([`logs`]): every line, and the first one the
+/// sink got after the view was made. A report of dropped lines from there on
+/// fails the test when it reads the lines: a count or an absence could be
+/// wrong, and a dropped marker would look like a timeout. A report that came
+/// before is another test's.
+pub struct Logs {
+    sink: Arc<Sink>,
+    start: usize,
+}
+
 impl Logs {
+    /// Fails when the facade reported dropped lines among `lines` since the
+    /// view was made.
+    fn check_dropped(&self, lines: &[String], reading: &str) {
+        if let Some(report) = lines
+            .get(self.start..)
+            .and_then(|l| l.iter().find(|l| reports_dropped(l)))
+        {
+            panic!(
+                "the log sink dropped lines while this test ran ({report}): {reading} cannot be trusted"
+            );
+        }
+    }
+
     /// Runs `f` on every line logged before this call, and on no later one.
     /// The sink gets lines on its own thread in queue order: this logs a
-    /// marker and waits until it is in. Fails when the facade dropped lines
-    /// (the sink fell behind): a count or an absence could not be trusted.
+    /// marker and waits until it is in. The facade reports dropped lines
+    /// before the next line queued after them, so a marker that was dropped
+    /// shows as such: the marker is logged again until one arrives.
     pub fn with_flushed<R>(&self, f: impl FnOnce(&[String]) -> R) -> R {
         static MARKERS: AtomicUsize = AtomicUsize::new(0);
         let marker = format!("flush marker {}", MARKERS.fetch_add(1, Ordering::SeqCst));
-        let from = self.0.lock().unwrap().len();
-        tracing::info!(target: "rustket_test::flush", "{marker}");
+        let from = self.sink.0.lock().unwrap().len();
         let deadline = Instant::now() + WAIT;
+        let mut next_marker = Instant::now();
         loop {
-            let lines = self.0.lock().unwrap();
-            if let Some(at) = lines[from..].iter().position(|l| l.ends_with(&marker)) {
-                assert!(!self.1.load(Ordering::SeqCst), "the log sink dropped lines");
-                return f(&lines[..from + at]);
+            if Instant::now() >= next_marker {
+                tracing::info!(target: "rustket_test::flush", "{marker}");
+                next_marker = Instant::now() + Duration::from_millis(100);
+            }
+            let lines = self.sink.0.lock().unwrap();
+            let at = lines[from..]
+                .iter()
+                .position(|l| l.ends_with(&marker))
+                .map(|at| from + at);
+            self.check_dropped(&lines[..at.unwrap_or(lines.len())], "what it read");
+            if let Some(at) = at {
+                return f(&lines[..at]);
             }
             drop(lines);
             assert!(
@@ -204,21 +239,38 @@ impl Logs {
         }
     }
 
+    /// Holds the sink's lines: the facade's sink thread blocks in its next
+    /// line, and lines queued meanwhile beyond its queue are dropped (the
+    /// test of this helper, `tests/log_helper.rs`).
+    pub fn hold_sink(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.sink.0.lock().unwrap()
+    }
+
     /// Every line logged before this call.
     pub fn flushed(&self) -> Vec<String> {
         self.with_flushed(<[String]>::to_vec)
     }
+
+    /// The lines logged after the view was made ([`logs`]) and before this
+    /// call.
+    pub fn flushed_since_start(&self) -> Vec<String> {
+        self.with_flushed(|lines| lines.get(self.start..).unwrap_or_default().to_vec())
+    }
 }
 
-/// The process-wide log sink at trace level, installed once for this binary.
-pub fn logs() -> Arc<Logs> {
-    static LOGS: OnceLock<Arc<Logs>> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let logs = Arc::new(Logs::default());
-        set_log_sink(logs.clone(), LogLevel::Trace).unwrap();
-        logs
-    })
-    .clone()
+/// The process-wide log sink at trace level, installed once for this binary,
+/// seen from now on.
+pub fn logs() -> Logs {
+    static SINK: OnceLock<Arc<Sink>> = OnceLock::new();
+    let sink = SINK
+        .get_or_init(|| {
+            let sink = Arc::new(Sink::default());
+            set_log_sink(sink.clone(), LogLevel::Trace).unwrap();
+            sink
+        })
+        .clone();
+    let start = sink.0.lock().unwrap().len();
+    Logs { sink, start }
 }
 
 /// Polls `cond` until it holds (at most [`WAIT`]).
@@ -252,13 +304,23 @@ pub fn join_within<T>(handle: std::thread::JoinHandle<T>) -> T {
 /// sink of [`logs`] must be installed before the line is logged).
 pub fn wait_log(logs: &Logs, sid: &str, needle: &str) {
     let server = format!("server={sid}");
-    wait_until(needle, || {
-        logs.0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|l| l.contains(needle) && l.contains(&server))
-    });
+    let deadline = Instant::now() + WAIT;
+    loop {
+        {
+            let lines = logs.sink.0.lock().unwrap();
+            if lines
+                .iter()
+                .any(|l| l.contains(needle) && l.contains(&server))
+            {
+                return;
+            }
+            if Instant::now() >= deadline {
+                logs.check_dropped(&lines, &format!("the absence of {needle}"));
+                panic!("timed out waiting for {needle}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Polls `fut` once from a foreign thread and drops it, as Kotlin does when

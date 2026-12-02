@@ -23,6 +23,12 @@ mobile.settings.read_rule:
   es: "Marcar las salas como leídas"
   th: "ทำเครื่องหมายห้องว่าอ่านแล้ว"
   zh: "将聊天室标记为已读"
+mobile.settings.read_rule_scope:
+  en: "For every workspace on this device"
+  ru: "Для всех рабочих пространств на этом устройстве"
+  es: "Para todos los espacios de trabajo de este dispositivo"
+  th: "สำหรับทุกเวิร์กสเปซบนอุปกรณ์นี้"
+  zh: "适用于此设备上的所有工作区"
 mobile.settings.read_rule_on_open:
   en: "When I open them"
   ru: "При открытии"

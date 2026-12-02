@@ -1506,15 +1506,34 @@ fn saml_poll_pauses_while_suspended_and_signs_in_after_resume() {
         return;
     }
     let mock = MockRc::start();
-    logins_accept(&mock, None, false);
+    // The first poll (after two seconds) is refused once the suspension
+    // took effect: until then no second poll can be on its way.
+    let gate = Gate::new();
+    let first = Reply::fixture(401, "login_unauthorized.json").held(&gate);
+    let polled = AtomicUsize::new(0);
+    mock.route_fn("POST", "/api/v1/login", move |_| {
+        if polled.fetch_add(1, Ordering::SeqCst) == 0 {
+            first.clone()
+        } else {
+            Reply::fixture(401, "login_unauthorized.json")
+        }
+    });
     let (rk, account, _dirs) = account_on(&mock, "bl-saml-suspend");
     let rec = Recorder::new();
     account.set_observer(Some(rec.clone()));
     let token = saml_token(&begin(&account, Some("saml")).unwrap());
-    // The first poll (after two seconds) is refused.
     mock.wait_request(|r| r.is("POST", "/api/v1/login"));
     assert_eq!(suspend(&rk), Ok(()));
+    // A barrier: the actor took the suspension before it answers this
+    // (`suspend` may return at its deadline before that).
+    let a = account.clone();
+    assert_eq!(
+        on_foreign(async move { a.resend_email_code().await }),
+        Err(FfiError::NoLoginInProgress)
+    );
+    gate.open();
     let polls = mock.requests_to("POST", "/api/v1/login").len();
+    assert_eq!(polls, 1);
     // Longer than the poll's next delay (3 s). A smoke check: correct code
     // passes whatever the machine's speed; the unit test
     // `suspension_pauses_the_poll_and_resume_restarts_it` is the guard.

@@ -1255,7 +1255,13 @@ mod tests {
             ..LoginMeta::default()
         };
         let account = app
-            .spawn_account(sid, StartMode::SignedOut { meta: Some(meta) })
+            .spawn_account(
+                sid,
+                StartMode::SignedOut {
+                    meta,
+                    version: None,
+                },
+            )
             .unwrap();
         let (tx, notices) = channel();
         account.set_observer(Some(Arc::new(Notices(Mutex::new(tx)))));

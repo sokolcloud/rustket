@@ -130,8 +130,9 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
   it is taken with no other lock held, and the config and the secret store are taken inside it,
   never the other way round. Lock order: `secret_writes`, then the app's `accounts`, then an
-  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links` and
-  the network debounce are leaves.
+  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links`,
+  the network debounce and the value mutexes of `AccountShared` (`filter`, `server_version`) are
+  leaves.
 - A caller gets its answer only after the state that shows it is published (`publish_state`
   before the reply; room replies wait in `RoomsState::answers` until `rooms::flush`): hosts
   rely on `state()` matching a returned call.
@@ -156,7 +157,7 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   assertion (machines differ in speed); a fixed wait only bounds a window in which something
   must not happen, so correct code passes at any speed. A test that depends on socket buffer
   sizes runs only on the systems it was measured on (`writer_can_be_stuck` in
-  `tests/lifecycle.rs`). Live tests:
+  `tests/stuck_writer.rs`). Live tests:
   `RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live` (the dev
   stack above); they sign out with `logout(false)`, never everywhere, since the dev users are
   shared.

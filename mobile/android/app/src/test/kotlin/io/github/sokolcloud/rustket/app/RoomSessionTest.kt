@@ -5,10 +5,10 @@ import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
-import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import io.github.sokolcloud.rustket.waitUntil
@@ -19,10 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -83,6 +85,23 @@ class FakeRoom : RoomHandle {
         check()
     }
 
+    /** The core's draft of the room. */
+    @Volatile
+    var coreDraft = ""
+
+    override suspend fun draft(): String {
+        check()
+        return coreDraft
+    }
+
+    /** Every text the app set as the core's draft, in order. */
+    val drafts = CopyOnWriteArrayList<String>()
+
+    override fun setDraft(text: String) {
+        coreDraft = text
+        drafts += text
+    }
+
     override fun detach() {
         calls += "detach"
     }
@@ -97,10 +116,15 @@ class RoomSessionTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun session(ready: suspend () -> Boolean = { true }, open: suspend (RoomObserver) -> RoomHandle = {
-        room.observer = it
-        room
-    }): RoomSession {
+    private fun session(
+        ready: suspend () -> Boolean = { true },
+        composer: Composer = Composer(),
+        draftPauseMs: Long = 10,
+        open: suspend (RoomObserver) -> RoomHandle = {
+            room.observer = it
+            room
+        },
+    ): RoomSession {
         val s = RoomSession(
             OpenRoom("S", "R"),
             CoroutineScope(scope.coroutineContext + SupervisorJob()),
@@ -109,6 +133,8 @@ class RoomSessionTest {
             { ZoneId.of("UTC") },
             { posted += it },
             {},
+            composer,
+            draftPauseMs,
         )
         s.start(ready)
         return s
@@ -263,7 +289,7 @@ class RoomSessionTest {
         refuse.complete(Unit)
         val refused = c.state.await("refused") { !it.sending && it.error != null }
         assertEquals("long text\nmore", refused.text)
-        assertEquals(text("room_composer.too_long", "max" to "5000"), refused.error)
+        assertEquals(text("room_composer.too_long", "count" to 5000L), refused.error)
         // Typing again clears the reason.
         c.type("long tex")
         assertNull(c.state.value.error)
@@ -280,10 +306,10 @@ class RoomSessionTest {
         val back = c.state.await("given back") { !it.sending }
         assertEquals("hello", back.text)
         assertEquals(text("room_timeline.not_sent"), back.error)
-        // "Mark read" on it: the bar comes back, nothing breaks.
-        val unread = row("R", indicator = Indicator(0u, null, dot = false, highlighted = true, marked = true))
-        s.markRead(unread)
-        s.dismissed.await("not dismissed") { it == null }
+        // "Mark read" on it: nothing breaks, nothing is said.
+        s.markRead()
+        waitUntil("asked") { "read:false" in room.calls }
+        assertTrue(posted.isEmpty())
     }
 
     @Test
@@ -322,33 +348,35 @@ class RoomSessionTest {
     }
 
     @Test
-    fun markReadLeavesThreadsAndHidesTheBarUntilSomethingNewComes() = runBlocking<Unit> {
+    fun markReadLeavesThreads() = runBlocking<Unit> {
         val s = opened()
-        val unread = row("R", indicator = Indicator(0u, null, dot = false, highlighted = true, marked = true))
-        s.markRead(unread)
-        assertEquals(Dismissal.of(unread), s.dismissed.value)
-        // As the desktop's bar: without threads, which the phone cannot show.
+        s.markRead()
+        // As the desktop's bar: without threads, which the phone cannot show. The bar goes when
+        // the facade says the room waits for nothing (`reading`), not by a memory of the app.
         waitUntil("marked") { "read:false" in room.calls }
-        // Read: the mark is done; the same unread look again later is a new unread state.
-        s.rowChanged(unread.copy(indicator = unread.indicator.copy(marked = false, highlighted = false)))
-        assertNull(s.dismissed.value)
-        s.markRead(unread)
-        s.rowChanged(unread)
-        assertEquals(Dismissal.of(unread), s.dismissed.value)
-        s.rowChanged(unread.copy(lastActivityMs = 2_000L))
-        assertNull(s.dismissed.value)
     }
 
     @Test
     fun theJumpLoadsOlderPagesUntilTheFirstUnreadIsLoaded() = runBlocking<Unit> {
         val s = opened()
-        room.publish(timeline(message("mine", 2, me = true), message("u", 3), divider = "u", more = true))
+        // Only the user's own row before the divider: the first unread may be older (row (b)).
+        room.publish(
+            timeline(message("mine", 2, me = true), message("u", 3), divider = "u", more = true, reading = RoomReading.OLDER_MESSAGES),
+        )
         s.view.await("view") { it.messages == 2 }
         // The page reaches the observer only after `load_older` returned.
         room.older = {
             Thread {
                 Thread.sleep(200)
-                room.publish(timeline(message("o", 1), message("mine", 2, me = true), message("u", 3), divider = "u", more = true))
+                room.publish(
+                    timeline(
+                        message("o", 1), message("mine", 2, me = true), message("u", 3),
+                        divider = "u",
+                        more = true,
+                        reading = RoomReading.FIRST_UNREAD,
+                        firstUnread = "u",
+                    ),
+                )
             }.start()
         }
         s.jumpToFirstUnread()
@@ -363,7 +391,9 @@ class RoomSessionTest {
     @Test
     fun aJumpWhosePageNeverComesStopsWithoutLooping() = runBlocking<Unit> {
         val s = opened()
-        room.publish(timeline(message("mine", 2, me = true), message("u", 3), divider = "u", more = true))
+        room.publish(
+            timeline(message("mine", 2, me = true), message("u", 3), divider = "u", more = true, reading = RoomReading.OLDER_MESSAGES),
+        )
         s.view.await("view") { it.messages == 2 }
         // `false`: nothing loaded (a page loading elsewhere, which never ends here).
         room.olderAnswer = false
@@ -380,13 +410,11 @@ class RoomSessionTest {
         s.screen(true)
         room.publish(timeline(message("a", 1), message("u", 2), divider = "u"))
         s.view.await("view") { it.messages == 2 }
-        assertFalse(s.dividerSeen.value)
         s.layout(listOf(OnScreen("u", false)), 1u)
-        assertTrue(s.dividerSeen.value)
+        assertEquals(1, room.calls.count { it == "shown:u" })
         // A reset: the first view of the new timeline has no rows yet.
         room.publish(timeline(epoch = 2u, loading = true, divider = "u"))
         s.view.await("epoch 2") { it.epoch == 2uL }
-        assertFalse(s.dividerSeen.value)
         assertEquals(1, room.calls.count { it == "shown:u" })
         // The old list still on screen is no report about the new timeline.
         s.layout(listOf(OnScreen("u", false)), 1u)
@@ -396,19 +424,137 @@ class RoomSessionTest {
         s.view.await("rows") { it.messages == 2 && it.epoch == 2uL }
         s.layout(listOf(OnScreen("u", false)), 2u)
         assertEquals(2, room.calls.count { it == "shown:u" })
-        assertTrue(s.dividerSeen.value)
     }
 
     @Test
-    fun theDividerBelowTheRowsOnScreenIsTracked() = runBlocking<Unit> {
+    fun theFirstUnreadBelowTheRowsOnScreenIsTracked() = runBlocking<Unit> {
         val s = opened()
         s.screen(true)
-        room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), divider = "u"))
+        room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), divider = "u", firstUnread = "u"))
         s.view.await("view") { it.messages == 3 }
         s.layout(listOf(OnScreen("a", false)), 1u)
-        assertTrue(s.dividerBelow.value)
+        assertTrue(s.view.value.firstBelow)
         s.layout(listOf(OnScreen("b", false), OnScreen("u", false)), 1u)
-        assertFalse(s.dividerBelow.value)
+        assertFalse(s.view.value.firstBelow)
+        // After a mark and a new message the facade's first unread is the new row, while its
+        // divider stays on the read one: "below" follows the first unread.
+        s.layout(listOf(OnScreen("u", false)), 1u)
+        room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), message("n", 4), divider = "u", firstUnread = "n"))
+        s.view.await("the new row below") { it.firstBelow }
+        // Read (the facade names none): nothing below.
+        room.publish(timeline(message("a", 1), message("b", 2), message("u", 3), message("n", 4), divider = "u"))
+        s.view.await("nothing below") { it.epoch == 1uL && it.messages == 4 && !it.firstBelow }
+    }
+
+    @Test
+    fun theFirstUnreadOnScreenAndALastingWaitAreTracked() = runBlocking<Unit> {
+        val s = opened()
+        s.screen(true)
+        room.publish(timeline(message("a", 1), message("u", 2), divider = "u", firstUnread = "u", reading = RoomReading.FIRST_UNREAD))
+        s.view.await("view") { it.messages == 2 }
+        s.layout(listOf(OnScreen("a", false)), 1u)
+        assertFalse(s.view.value.firstShown)
+        s.layout(listOf(OnScreen("a", false), OnScreen("u", false)), 1u)
+        assertTrue(s.view.value.firstShown)
+        // A short wait shows as lasting only after a moment; any other state ends it.
+        assertFalse(s.view.value.waitedLong)
+        room.publish(timeline(message("a", 1), message("u", 2), reading = RoomReading.ASKING_SERVER))
+        s.view.await("the wait lasted") { it.waitedLong }
+        room.publish(timeline(message("a", 1), message("u", 2), reading = RoomReading.NOT_WAITING))
+        s.view.await("no wait") { it.snapshot?.reading == RoomReading.NOT_WAITING && !it.waitedLong }
+    }
+
+    @Test
+    fun aBarOnScreenStaysWhenItsRoomStartsCatchingUpAndANewOneWaits() = runBlocking<Unit> {
+        val s = opened()
+        s.screen(true)
+        fun bar() = s.view.value.bar(null, s.visible.value)
+        suspend fun show(reading: RoomReading, firstUnread: String? = null) {
+            room.publish(timeline(message("u", 1), message("a", 2), divider = "u", firstUnread = firstUnread, reading = reading))
+            s.view.await("view in $reading") { it.snapshot?.reading == reading }
+        }
+        // The first unread "u" is above the row on screen: the bar shows.
+        show(RoomReading.FIRST_UNREAD, "u")
+        s.layout(listOf(OnScreen("a", false)), 1u)
+        assertNotNull(bar())
+        // A connection drop and its catch-up: the bar on screen stays, in the first view drawn
+        // in the new state too, also when the reason changes again.
+        show(RoomReading.CATCHING_UP, "u")
+        assertNotNull("the bar stays at the drop", bar())
+        show(RoomReading.ASKING_SERVER, "u")
+        assertNotNull(bar())
+        show(RoomReading.OLDER_MESSAGES)
+        assertNotNull(bar())
+        show(RoomReading.CATCHING_UP)
+        assertNotNull("the bar stays at the drop", bar())
+        // A bar not on screen yet shows a short wait only after a moment: a catch-up after a
+        // second, a question to the server after the facade's three seconds.
+        for (r in listOf(RoomReading.CATCHING_UP, RoomReading.ASKING_SERVER)) {
+            show(RoomReading.NOT_WAITING)
+            assertNull(bar())
+            val began = System.nanoTime()
+            show(r)
+            assertNull("not at once in $r", bar())
+            s.view.await("the wait in $r lasted") { it.waitedLong }
+            val waited = (System.nanoTime() - began) / 1_000_000
+            assertTrue("$r waited $waited ms", waited >= UnreadBarRules.waitMs(r) - 50)
+            assertNotNull(bar())
+        }
+        assertEquals(UnreadBarRules.SHORT_WAIT_MS, UnreadBarRules.waitMs(RoomReading.CATCHING_UP))
+        assertTrue(UnreadBarRules.waitMs(RoomReading.ASKING_SERVER) > 3_000)
+    }
+
+    @Test
+    fun aBarOnScreenNeverDropsOutForAFrameWhenItsRoomChangesState() = runBlocking<Unit> {
+        // Every frame reads the bar from the latest value of each of its inputs. Sampled at every
+        // emission of every input (unconfined: in the emitting thread, before anything else runs),
+        // a bar on screen before and after a change of the room's state is never missing in
+        // between: neither when a catch-up or a question to the server ends nor when one begins.
+        fun snap(r: RoomReading) = when (r) {
+            RoomReading.NOT_WAITING -> timeline(message("u", 1), message("a", 2), divider = "u", reading = r)
+            RoomReading.OLDER_MESSAGES -> timeline(message("u", 1), message("a", 2), divider = "u", more = true, reading = r)
+            else -> timeline(message("u", 1), message("a", 2), divider = "u", reading = r, firstUnread = "u")
+        }
+        val checked = mutableListOf<String>()
+        for (p in RoomReading.entries) for (n in RoomReading.entries) {
+            if (p == n || p == RoomReading.NOT_WAITING) continue
+            val fake = FakeRoom()
+            val s = session(open = { fake.observer = it; fake })
+            s.phase.await("open") { it == RoomPhase.Open }
+            s.screen(true)
+            fun bar() = s.view.value.bar(null, s.visible.value) != null
+            suspend fun show(r: RoomReading) {
+                fake.publish(snap(r))
+                s.view.await("view in $r") { it.snapshot?.reading == r }
+            }
+            show(RoomReading.NOT_WAITING)
+            // The first unread "u" above the row on screen.
+            s.layout(listOf(OnScreen("a", false)), 1u)
+            // A short wait with its bar on screen begins under a bar.
+            if (UnreadBarRules.shortWait(p)) show(RoomReading.FIRST_UNREAD)
+            show(p)
+            assertTrue("a bar in $p", bar())
+            val seen = CopyOnWriteArrayList<Boolean>()
+            val sampler = CoroutineScope(Dispatchers.Unconfined).launch {
+                launch { s.view.collect { seen += bar() } }
+                launch { s.visible.collect { seen += bar() } }
+            }
+            fake.publish(snap(n))
+            s.view.await("view in $n") { it.snapshot?.reading == n }
+            sampler.cancel()
+            if (n == RoomReading.NOT_WAITING) {
+                assertFalse("no bar once read", bar())
+            } else {
+                assertTrue("the bar stays from $p to $n", bar())
+                assertFalse("no frame without the bar from $p to $n: $seen", false in seen)
+                checked += "$p>$n"
+            }
+            s.close()
+        }
+        // Among them the four ends of a short wait under a bar.
+        for (p in listOf(RoomReading.CATCHING_UP, RoomReading.ASKING_SERVER)) {
+            for (n in listOf(RoomReading.FIRST_UNREAD, RoomReading.OLDER_MESSAGES)) assertTrue("$p>$n" in checked)
+        }
     }
 
     @Test
@@ -523,29 +669,58 @@ class RoomSessionTest {
     }
 
     @Test
-    fun afterMarkReadANewMessageBelowIsTheFirstUnreadNotTheOldDivider() = runBlocking<Unit> {
-        val s = opened()
+    fun theCoreDraftComesInAndFollowsTheField() = runBlocking<Unit> {
+        // Typed on another screen of this process: the core's draft fills the empty field.
+        room.coreDraft = "kept in the core"
+        val composer = Composer()
+        val s = session(composer = composer)
+        s.phase.await("open") { it == RoomPhase.Open }
+        composer.state.await("the core's draft") { it.text == "kept in the core" }
+        // The field's text goes to the core (the room list's mark), a send clears it.
+        composer.type("typed here")
+        waitUntil("the draft set") { room.coreDraft == "typed here" }
+        s.send(composer, SendAvailability.ALLOWED)
+        waitUntil("the draft cleared") { room.coreDraft == "" }
+        // A field with text keeps it: the core's draft does not replace what was typed.
+        room.coreDraft = "other"
+        val typed = Composer().also { it.type("mine") }
+        val t = session(composer = typed)
+        t.phase.await("open") { it == RoomPhase.Open }
+        waitUntil("mine set") { room.coreDraft == "mine" }
+        assertEquals("mine", typed.state.value.text)
+    }
+
+    /**
+     * Each change of the core's draft recomputes the room list: the field's text goes to the core
+     * once typing pauses, when the room is hidden or left, and an emptied field at once, never
+     * at every keystroke.
+     */
+    @Test
+    fun theCoreDraftFollowsTheFieldWhenTypingPauses() = runBlocking<Unit> {
+        val composer = Composer()
+        // A pause longer than the test: only hiding, leaving or emptying the field sends.
+        val s = session(composer = composer, draftPauseMs = 60_000)
+        s.phase.await("open") { it == RoomPhase.Open }
         s.screen(true)
-        val rows = (1..5).map { message("r$it", it.toLong()) }.toTypedArray()
-        room.publish(timeline(*rows, divider = "r2"))
-        s.view.await("view") { it.messages == 5 }
-        assertEquals(FirstUnread("r2", false), s.firstUnread.value)
-        s.markRead(row("R", indicator = Indicator(0u, null, dot = false, highlighted = true, marked = true)))
-        waitUntil("marked") { "read:false" in room.calls }
-        assertEquals(FirstUnread(null, false), s.firstUnread.value)
-        // Scrolled up to r2..r3; bob posts; the facade keeps its divider on r2 while the room is visible.
-        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
-        room.publish(timeline(*rows, message("n", 6), divider = "r2"))
-        s.firstUnread.await("after the mark") { it.id == "n" }
-        // Below the rows on screen: no bar (the button to the bottom counts it); not seen yet.
-        assertTrue(s.dividerBelow.value)
-        assertFalse(s.dividerSeen.value)
-        // Its row on screen: seen.
-        s.layout(listOf(OnScreen("r5", false), OnScreen("n", false)), 1u)
-        assertTrue(s.dividerSeen.value)
-        // The facade moves its divider (the room shown again): the mark is over.
-        room.publish(timeline(*rows, message("n", 6), message("m", 7), divider = "m"))
-        s.firstUnread.await("facade's") { it.id == "m" }
+        composer.type("h")
+        composer.type("he")
+        composer.type("hel")
+        Thread.sleep(300)
+        assertTrue("sent while typing: ${room.drafts}", room.drafts.isEmpty())
+        // Hidden (another screen over the room, the app in the background): sent now.
+        s.screen(false)
+        waitUntil("the draft on hiding") { room.drafts.toList() == listOf("hel") }
+        s.screen(true)
+        composer.type("hello")
+        // An emptied field (a send, cleared by hand) at once.
+        composer.type("")
+        waitUntil("the draft cleared") { room.drafts.lastOrNull() == "" }
+        assertEquals(listOf("hel", ""), room.drafts.toList())
+        // Left: what was typed goes before the handle is released.
+        composer.type("bye")
+        s.close()
+        assertEquals(listOf("hel", "", "bye"), room.drafts.toList())
+        assertEquals("detach", room.calls.last())
     }
 
     @Test
@@ -557,7 +732,6 @@ class RoomSessionTest {
         room.publish(timeline(message("a", 1), message("u", 2), message("b", 3)))
         val kept = s.view.await("kept") { it.messages == 3 }
         assertTrue(kept.items.any { it == TimelineItem.Divider("u") })
-        assertNull(s.firstUnread.value.id)
         // A new timeline starts without it.
         room.publish(timeline(message("a", 1), message("u", 2), epoch = 2u))
         val fresh = s.view.await("epoch 2") { it.epoch == 2uL }

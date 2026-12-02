@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that refuses the live connection with an HTTP status (for example 404
   from a proxy that passes only plain HTTP requests, not WebSocket
   connections). Rustket keeps retrying as before.
+- The notice about a message that is too long uses the right plural form of
+  "characters" for its limit. An external locale file that translated it
+  needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with
+  `%{count}`) in place of `room_composer.too_long`; until then that notice
+  shows the bundled text.
 
 ### Fixed
 

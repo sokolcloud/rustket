@@ -177,32 +177,15 @@ sealed interface FoldMark {
 
 object SectionRules {
     /**
-     * The mark of a folded section, as the desktop's Rocket.Chat look counts it
-     * (`indicators::rc_collapsed`, Rocket.Chat's `useRoomList`): the sum of the hidden rooms'
-     * numbers plus one for each room that is unread without a number (`marked` with no count:
-     * a plain channel message). Otherwise a dot when a hidden room has one (the Rustket scheme);
-     * nothing when no hidden room counts as unread. A muted room's badge (the Rustket scheme's
-     * quiet grey) does not count (`room_list::collapsed_unread`). The colour is the loudest among
-     * the counted rooms, in Rocket.Chat's order (`rc_variant`: a mention, threads, `@all`, a
-     * plain unread); a room unread without a number counts as a plain unread.
+     * The mark of a folded section as the facade computes it for the scheme in force
+     * ([RoomSection.folded]: Rocket.Chat's sum, rooms that hide their unread state skipped; the
+     * Rustket scheme's dot with the number of counted rooms).
      */
-    fun foldMark(rows: List<RoomRow>): FoldMark? {
-        val counted = rows.filter { it.indicator.variant != BadgeVariant.MUTED }
-        val numbered = counted.filter { it.indicator.count > 0u }
-        val unnumbered = counted.filter { it.indicator.count == 0uL && it.indicator.marked && !it.indicator.dot }
-        if (numbered.isNotEmpty() || unnumbered.isNotEmpty()) {
-            val tones = numbered.map { RowRules.tone(it.indicator.variant) } +
-                unnumbered.map { BadgeTone.UNREAD }
-            val count = numbered.sumOf { it.indicator.count } + unnumbered.size.toULong()
-            return FoldMark.Count(count, loudest(tones) ?: BadgeTone.UNREAD)
-        }
-        val dots = counted.filter { it.indicator.dot }
-        return loudest(dots.map { RowRules.tone(it.indicator.variant) })?.let { FoldMark.Dot(it, dots.size) }
+    fun foldMark(section: RoomSection): FoldMark? {
+        val mark = section.folded ?: return null
+        val tone = RowRules.tone(mark.variant)
+        return if (mark.dot) FoldMark.Dot(tone, mark.rooms.toInt()) else FoldMark.Count(mark.count, tone)
     }
-
-    private val ORDER = listOf(BadgeTone.MENTION, BadgeTone.THREAD, BadgeTone.GROUP_MENTION, BadgeTone.UNREAD, BadgeTone.MUTED)
-
-    fun loudest(tones: Collection<BadgeTone>): BadgeTone? = ORDER.firstOrNull { it in tones }
 }
 
 /** One line of the room list: a section header or a room. [key] is stable across snapshots. */
@@ -234,6 +217,11 @@ data class RoomListView(
     val roomCount: Int,
     /** The snapshot's sections, folded ones included. */
     val sections: List<RoomSection> = emptyList(),
+    /**
+     * The account's first load of this sign-in was applied when the list was computed
+     * (`RoomListSnapshot.loaded`): an empty list is "no rooms" only then.
+     */
+    val loaded: Boolean = false,
 ) {
     /** The row of room [rid] in this list, folded sections included. */
     fun row(rid: String): RoomRow? = rows[rid]
@@ -269,7 +257,7 @@ data class RoomListView(
                     kind = section.kind,
                     title = section.title,
                     folded = isFolded,
-                    mark = if (isFolded) SectionRules.foldMark(section.rooms) else null,
+                    mark = if (isFolded) SectionRules.foldMark(section) else null,
                 )
                 count += section.rooms.size
                 if (isFolded) continue
@@ -280,7 +268,7 @@ data class RoomListView(
                     items += RoomItem.Room(section.id, row, RowRules.look(row), key)
                 }
             }
-            return RoomListView(snapshot.revision, snapshot.filter, items, count, snapshot.sections)
+            return RoomListView(snapshot.revision, snapshot.filter, items, count, snapshot.sections, snapshot.loaded)
         }
     }
 }
@@ -328,16 +316,16 @@ sealed interface ListContent {
 object ListRules {
     /**
      * [view] is the latest list; [wanted] the filter the screen asks for ("" without a search;
-     * compared trimmed, as the core filters); [loaded] whether the account's first load has
-     * finished ([LoadTracker]). A list computed for another filter is never shown as the result
-     * of this one.
+     * compared trimmed, as the core filters). An empty list is "no rooms" only once the
+     * account's first load was applied ([RoomListView.loaded]). A list computed for another
+     * filter is never shown as the result of this one.
      */
-    fun content(view: RoomListView, wanted: String, loaded: Boolean): ListContent = when {
+    fun content(view: RoomListView, wanted: String): ListContent = when {
         view.filter.trim() != wanted.trim() -> ListContent.Searching
         view.revision == 0uL -> if (wanted.isBlank()) ListContent.Loading else ListContent.Searching
         view.roomCount > 0 -> ListContent.Rooms(view)
         wanted.isNotBlank() -> ListContent.NothingFound
-        loaded -> ListContent.NoRooms
+        view.loaded -> ListContent.NoRooms
         else -> ListContent.Loading
     }
 
@@ -372,40 +360,6 @@ object ListRules {
         }
         return lines
     }
-}
-
-/**
- * Whether an account's first room load has finished since it signed in: a sync that was
- * `Loading` and then went `Idle` while signed in. Before that an empty list is not "no rooms".
- * Starts over when the account leaves the signed-in phases or another user signs in.
- *
- * The state that ends the load reaches the app before the room list computed after it (the
- * list is computed in another coroutine, and the facade may deliver either first), so the load
- * counts as finished only for a list at least as new as [listRevision]: the account's latest
- * list (`Account.room_list()`) when the end of the load was seen ([loadedFor]).
- */
-data class LoadTracker(
-    val userId: String? = null,
-    val sawLoading: Boolean = false,
-    val loaded: Boolean = false,
-    val listRevision: ULong = 0u,
-) {
-    /** [latestList]: the revision of the account's latest list, read when the load ends. */
-    fun next(snapshot: AccountSnapshot, latestList: () -> ULong = { 0u }): LoadTracker {
-        val signedIn = snapshot.phase == AccountPhase.SignedIn || snapshot.phase == AccountPhase.Suspended
-        if (!signedIn) return LoadTracker()
-        val user = snapshot.me?.userId
-        val base = if (user != null && userId != null && user != userId) LoadTracker(user) else copy(userId = user ?: userId)
-        return when (snapshot.sync) {
-            is SyncStatus.Loading -> base.copy(sawLoading = true)
-            is SyncStatus.Idle ->
-                if (base.sawLoading && !base.loaded) base.copy(loaded = true, listRevision = latestList()) else base
-            is SyncStatus.Retrying -> base
-        }
-    }
-
-    /** Whether the first load has finished as far as [view] shows it. */
-    fun loadedFor(view: RoomListView): Boolean = loaded && view.revision >= listRevision
 }
 
 /**
@@ -506,46 +460,44 @@ sealed interface RoomRequestDecision {
 
 object RoomRequestResolver {
     /**
-     * Waits until [request] can be decided against the account's list ([views]), its first load
-     * ([loads]) and whether it is signed in ([signedIn]); a [RoomRequestDecision.Wait] never ends
-     * the wait. Returns the decision with the list it was taken on.
+     * Waits until [request] can be decided against the account's list ([views]) and whether it
+     * is signed in ([signedIn]); a [RoomRequestDecision.Wait] never ends the wait. Returns the
+     * decision with the list it was taken on.
      */
     suspend fun await(
         request: RoomRequest,
         views: Flow<RoomListView>,
-        loads: Flow<LoadTracker>,
         signedIn: Flow<Boolean>,
     ): Pair<RoomRequestDecision, RoomListView> =
-        combine(views, loads, signedIn) { view, load, isIn ->
-            RoomRequestRules.decide(request, view, load.loadedFor(view), isIn) to view
+        combine(views, signedIn) { view, isIn ->
+            RoomRequestRules.decide(request, view, isIn) to view
         }.first { it.first != RoomRequestDecision.Wait }
 }
 
 object RoomRequestRules {
     /**
-     * Resolves [request] against [view] (the account's unfiltered list) once the first load has
-     * finished ([loaded]); until then, and while the list is filtered or not signed in, waits.
-     * By id first; a link with only a path (`channel/<name>`, `group/<name>`) matches a channel,
-     * group or team whose shown name is that name (the facade gives no other name).
+     * Resolves [request] against [view] (the account's unfiltered list) as the guide says the
+     * desktop does (docs/mobile.md, The room list): by id first; otherwise the room the link's
+     * path names (`channel/<name>`, `group/<name>`, `direct/<username>`, or by its id, as in
+     * Rocket.Chat's `direct/<rid>`) by its id, then by its own name ([RoomRow.roomName]), then by
+     * its shown name ([RoomRow.name]). Waits while the list is filtered, not signed in or not
+     * loaded ([RoomListView.loaded]) and the room is not found.
      */
-    fun decide(request: RoomRequest, view: RoomListView, loaded: Boolean, signedIn: Boolean): RoomRequestDecision {
+    fun decide(request: RoomRequest, view: RoomListView, signedIn: Boolean): RoomRequestDecision {
         if (!signedIn || view.filter.isNotBlank()) return RoomRequestDecision.Wait
         request.rid?.let { rid -> if (view.row(rid) != null) return RoomRequestDecision.Open(rid) }
         nameOf(request.path)?.let { name ->
-            view.sections.flatMap { it.rooms }
-                .firstOrNull { it.name == name && it.kind.byName() }
-                ?.let { return RoomRequestDecision.Open(it.rid) }
+            val rows = view.sections.flatMap { it.rooms }
+            val found = view.row(name) ?: rows.firstOrNull { it.roomName == name } ?: rows.firstOrNull { it.name == name }
+            found?.let { return RoomRequestDecision.Open(it.rid) }
         }
-        return if (loaded) RoomRequestDecision.NotFound else RoomRequestDecision.Wait
+        return if (view.loaded) RoomRequestDecision.NotFound else RoomRequestDecision.Wait
     }
 
-    private fun RoomKind.byName(): Boolean =
-        this == RoomKind.Channel || this == RoomKind.Private || this is RoomKind.Team || this == RoomKind.Discussion
-
-    /** The room name of a `channel/<name>` or `group/<name>` path (more segments may follow). */
+    /** The room name a path names: its second segment, percent-decoded (`?msg=…` and further segments cut). */
     fun nameOf(path: String?): String? {
-        val parts = path?.trim('/')?.split('/') ?: return null
-        if (parts.size < 2 || parts[0] !in setOf("channel", "group")) return null
+        val parts = path?.substringBefore('?')?.trim('/')?.split('/') ?: return null
+        if (parts.size < 2) return null
         return percentDecode(parts[1]).takeIf { it.isNotEmpty() }
     }
 }
@@ -566,12 +518,13 @@ object RoomScreenRules {
      * [remembered] is the row the user tapped, or the list's latest row of the open room (the
      * list may be filtered since); [view] the latest list. The list's row wins (fresh name and
      * avatar). [held]: the room's handle is open; a room the list dropped (archived) stays on
-     * screen then, with its composer's line, until the facade closes it (deleted, left).
+     * screen then, with its composer's line, until the facade closes it (deleted, left). Gone
+     * only once the account's first load was applied ([RoomListView.loaded]).
      */
-    fun state(rid: String, view: RoomListView, remembered: RoomRow?, loaded: Boolean, held: Boolean = false): RoomScreenState {
+    fun state(rid: String, view: RoomListView, remembered: RoomRow?, held: Boolean = false): RoomScreenState {
         view.row(rid)?.let { return RoomScreenState.Shown(it) }
         val unfiltered = view.filter.isBlank() && view.revision > 0u
-        if (unfiltered && loaded) {
+        if (unfiltered && view.loaded) {
             return remembered?.takeIf { held && it.rid == rid }?.let { RoomScreenState.Shown(it) } ?: RoomScreenState.Gone
         }
         remembered?.takeIf { it.rid == rid }?.let { return RoomScreenState.Shown(it) }

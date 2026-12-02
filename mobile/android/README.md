@@ -95,19 +95,19 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   changes), `SignedInTest` (a REST sign-in whose session cannot connect, `fetchAsset` and its
   cancellation, `logout`). Rooms need a connected session and are covered by the live test.
 - The screens' logic without the library (`app/`): `NavigationTest` (every phase to its screen,
-  back, the confirmation's delay), `TextsTest` (every error, connection, sync and login state to
-  a generated sentence), `LinkRouterTest` (every `LinkOutcome`, a link handled once),
+  back, the confirmation's delay), `TextsTest` (every error, connection, sync and login state to a
+  generated sentence), `LinkRouterTest` (every `LinkOutcome`, a link handled once),
   `AppLifecycleTest` (rotation is no move to the background, the order of the lifecycle calls,
-  network reports), `AppCoreTest` (the app's core object over the REST stub: a login call's
-  error, a sign-out's error, a refused link ending the pending browser login, a queued browser
-  URL of an ended login), `RoomListTest` (each field of a row to what is drawn, folded sections,
-  a list and its filter, the first load, the strip, links to rooms, the room screen, the
-  settings), `RoomTimeTest`, `AvatarLoaderTest`, `LetterAvatarTest`, `SearchTest`,
-  `RoomListCoreTest` (search, sign-out, rooms, drafts, the room's session and links over the
-  stub), `RoomTimelineTest` (a message's text to what is drawn, grouping, days, the divider, the
-  top), `RoomReadingTest` (rows on screen and their reports, paging, staying in place, the
-  unread bar, the jump), `RoomSessionTest` (the open room over a fake handle: visibility,
-  detaching once, sending, retry and discard, mark read, the jump, a new epoch).
+  network reports), `AppCoreTest` (the app's core object over the REST stub: a login call's error, a
+  sign-out's error, a refused link ending the pending browser login, a queued browser URL of an
+  ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
+  is drawn, folded sections, a list and its filter, the first load, the strip, links to rooms, the
+  room screen, the settings), `RoomTimeTest`, `AvatarLoaderTest`, `LetterAvatarTest`, `SearchTest`,
+  `RoomListCoreTest` (search, sign-out, rooms, drafts, the room's session and links over the stub),
+  `RoomTimelineTest` (a message's text to what is drawn, grouping, days, the divider, the top),
+  `RoomReadingTest` (rows on screen and their reports, paging, staying in place, the unread bar, the
+  jump), `RoomSessionTest` (the open room over a fake handle: visibility, detaching once, sending,
+  retry and discard, mark read, the jump, a new epoch, the core's draft).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -175,7 +175,10 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   per-account memory cache bounded in bytes, one download per image, cancelled when no row waits,
   failures paused; Android decodes PNG, JPEG, GIF and WebP, not SVG: Rocket.Chat's default letter
   avatars are read for their colour and letter, `LetterAvatars`, and drawn by the app). A
-  `rocketchat://room` link opens its room once the account's list has it.
+  `rocketchat://room` link opens its room by id, or by the path's room name against the rows'
+  `room_name` (then their shown name), as the desktop does; "not in your list" only once the
+  facade says the list is loaded (`RoomListSnapshot.loaded`, which also tells "loading" from "no
+  rooms"). A folded section's header shows the facade's mark (`RoomSection.folded`).
 - The room (`ui/RoomScreen`, `ui/MessageRow`): one `RoomSession` per room screen in `AppCore`
   (`app/RoomSession`: the `Room` handle opened once the account's list knows the room and
   detached when the screen is left for good, so a rotation keeps it), its timeline turned into
@@ -186,22 +189,30 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   as plain data (`ListMemory`), the list's Compose state only in its composition, so nothing
   outlives the screen or holds an activity. The unread divider stays where it was drawn while
   the facade names none (a jump to the bottom shows the room again), as the desktop keeps it
-  while the room is open (`DividerRules`). Reading (`app/Reading`): the room is visible to the facade only while the screen
-  is on top, the activity resumed, its window focused and no dialog over it (`RoomPresence`);
-  the rows at least half on screen are reported once per appearance, only from layouts made
-  while visible, not during a fling (`VisibleRows`, `ShownReporter`, `ReportGate`); a jump to
-  the bottom (the button, an own message sent while scrolled up) starts a new viewing, so the
-  rows it passed over are never counted as seen; reaching the top loads older messages once per
-  reach (`PagingTrigger`); the unread bar follows the room list's unread state (none while the
-  first unread is below the view: the button to the bottom counts it), with "jump to the first
-  unread" (paging back while the first unread may be older) and "mark read" (without threads,
-  as the desktop's bar; afterwards the first unread is the first message from someone else
-  after the mark, not the divider the facade keeps on a read row while the room stays visible:
-  `MarkPoint`). The composer (`app/Composer`): the field empties when a send starts and
-  stays editable, one send at a time, a refused send puts its text back with the reason (kept
-  until the text changes or the next send), the
-  text kept per room and user while the process lives and for the room on screen in the
-  activity's saved state. A room archived while open stays on screen with its composer's line.
+  while the room is open (`DividerRules`). Reading (`app/Reading`): the room is visible to the
+  facade only while the screen is on top, the activity resumed, its window focused and no dialog
+  over it (`RoomPresence`); the rows at least half on screen are reported once per appearance, only
+  from layouts made while visible, not during a fling (`VisibleRows`, `ShownReporter`,
+  `ReportGate`); a jump to the bottom (the button, an own message sent while scrolled up) starts a
+  new viewing, so the rows it passed over are never counted as seen; reaching the top loads older
+  messages once per reach (`PagingTrigger`); the unread bar (`UnreadBarRules`) shows under the
+  facade's `OlderMessages`, and under `FirstUnread` while the row of `first_unread_id` is neither on
+  screen nor below the view (the button to the bottom counts it), never while the first page loads;
+  under `CatchingUp` and `AskingServer` a bar not on screen yet shows after a second, or four while
+  the facade asks the server, so that an incoming message does not flash it, and a bar on screen
+  stays (a reconnect makes the room catch up). Its inputs travel inside the published `TimelineView`
+  (`waitedLong`, `firstBelow`, `firstShown`), so that no frame mixes two states. It offers "jump to
+  the first unread" (to the facade's `first_unread_id`, paging back while the state is
+  `OlderMessages`) and "mark read" (without threads, as the desktop's bar). The composer
+  (`app/Composer`): the field empties when a send starts and stays editable, one send at a time, a
+  refused send puts its text back with the reason (kept until the text changes or the next send),
+  the text kept per room and user while the process lives and for the room on screen in the
+  activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
+  draft mark) when typing pauses (half a second), when the room is hidden or left and at once when
+  the field empties, and fills an empty field when the room opens. The account screen shows the
+  server's version (`AccountInfo.server_version`) and the rule for marking rooms read
+  (`mark_read_on_open`, shared by every account and the desktop). A room archived while open stays
+  on screen with its composer's line.
 - The logic of the screens (which screen, which sentence for an error or a state, where a link
   goes, the confirmation's accept delay, the lifecycle order) is in plain classes under `app/`,
   tested on the JVM (`app/*Test`).

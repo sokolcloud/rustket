@@ -155,6 +155,8 @@ impl Room {
             history_error: None,
             unread_divider_id: None,
             typing: None,
+            reading: crate::dto::timeline::RoomReading::NotWaiting,
+            first_unread_id: None,
         }
     }
 }
@@ -218,32 +220,37 @@ impl Room {
     /// read). Cheap and idempotent; an id no longer in the timeline, a pending
     /// row or another room's id is ignored. It only matters under the rule
     /// `Rustket.mark_read_on_open() == false`: an unread visible room is marked
-    /// read once its first unread message (`TimelineSnapshot.unread_divider_id`
-    /// names it while the divider is current) lies between the oldest and the
-    /// newest row reported since the room became visible, its own row included,
-    /// and nothing else is waited for (a catch-up, unread messages older than
-    /// the loaded history, the server's answer about an unread state no loaded
-    /// row explains: see `set_visible`): a list that opens at the bottom and
-    /// shows the newest rows leaves the room unread until the user scrolls up
-    /// to it, and a fast scroll that skips its row but reports rows on both
-    /// sides counts. The view need not be at the bottom (the desktop's
-    /// condition): a list opened at the divider is marked once its row is
-    /// reported. While unread messages may be older than the loaded history,
-    /// page back with `load_older` as the user scrolls up, while
-    /// `has_more_before` holds and no row from someone else precedes the
-    /// divider (or there is no divider while the room is unread); a page too
-    /// many is harmless. Then, as long as the room stays visible, each new
-    /// message is marked read once it is reported in turn. An unread bar
-    /// shows while the room is visible and its entry in the room list is
-    /// unread (`Indicator.marked`, its count from `Indicator.count`), unless
-    /// the divider's row has been reported since the room became visible. It
-    /// always offers "mark read" (`mark_read`, which never waits): a room can
-    /// wait with no divider (a catch-up, unread messages older than the
-    /// loaded rows, the server's answer on its way, or unread only by its
-    /// threads, which `mark_read(true)` clears). With an `unread_divider_id`,
-    /// or while `has_more_before` holds, it can also offer "jump to first
-    /// unread" (scroll to the divider, paging back as above while it is not
-    /// loaded).
+    /// read once its first unread message (`TimelineSnapshot.first_unread_id`)
+    /// lies between the oldest and the newest row reported since the room
+    /// became visible, its own row included, and nothing else is waited for (a
+    /// catch-up, unread messages older than the loaded history, the server's
+    /// answer about an unread state no loaded row explains: see `set_visible`):
+    /// a list that opens at the bottom and shows the newest rows leaves the
+    /// room unread until the user scrolls up to it, and a fast scroll that
+    /// skips its row but reports rows on both sides counts. The view need not
+    /// be at the bottom (the desktop's condition): a list opened at the divider
+    /// is marked once its row is reported. While unread messages may be older
+    /// than the loaded history (the timeline's `reading` is `OlderMessages`),
+    /// page back with `load_older` as the user scrolls up; a page too many is
+    /// harmless. Then, as long as the room stays visible, each new message is
+    /// marked read once it is reported in turn. What the room waits for is the
+    /// timeline's `reading` (`RoomReading`), the row it takes for the first
+    /// unread `first_unread_id`. A visible room shows an unread bar under
+    /// `OlderMessages`, and under `FirstUnread` while the row of
+    /// `first_unread_id` is neither on screen (its report makes the state
+    /// `NotWaiting` a round trip later) nor below the rows on screen (the way
+    /// to the newest rows counts it then), as the desktop's bar shows; none
+    /// while the first page loads (`rows` empty and `loading_before`: the state
+    /// is `OlderMessages` until the page is in, also for a room whose unread
+    /// rows will all be on screen). Under `CatchingUp` and `AskingServer`,
+    /// short waits as a rule, a bar that is not on screen yet shows only after
+    /// a moment (the Android app waits a second, and under `AskingServer` past
+    /// the three seconds before the facade asks), so that each incoming message
+    /// does not flash it, and a bar already on screen stays. The bar always
+    /// offers "mark read" (`mark_read`, which never waits); with a
+    /// `first_unread_id`, or under `OlderMessages`, also "jump to first unread"
+    /// (scroll to that row, paging back with `load_older` while the state is
+    /// `OlderMessages`). The guide (Rooms, Marking read) has the whole rule.
     pub fn message_shown(&self, message_id: String) {
         self.send(RoomCmd::Shown {
             handle: self.handle,
@@ -313,7 +320,11 @@ impl Room {
     /// rooms are marked automatically (see `set_visible` and
     /// `message_shown`); this call marks under either rule, and under the
     /// rule that waits for the first unread message the room waits for
-    /// nothing more until its last seen time changes.
+    /// nothing more until its last seen time changes: `reading` says
+    /// `NotWaiting` and the bar goes, also when the call fails (offline, for
+    /// one). The room then stays unread on the server and is marked by
+    /// itself at the next change of its subscription or the next reconnect
+    /// while it is visible.
     pub async fn mark_read(&self, include_threads: bool) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Read {
@@ -322,6 +333,31 @@ impl Room {
             reply,
         })
         .await
+    }
+
+    /// The room's draft: the text the core keeps for it (`set_draft`), empty
+    /// when there is none. Drafts live in the account's memory only: they go
+    /// with the process, with a sign-out and with a sign-in (a new
+    /// workspace); a host that must keep them across a process death saves
+    /// its own copy. `UnknownRoom` after `detach` or once the room ended.
+    pub async fn draft(&self) -> Result<String, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::Draft { handle, reply }).await
+    }
+
+    /// Sets the room's draft to `text` (as typed; a text of white space
+    /// only, or an empty one, clears it). The room list's `has_draft`
+    /// follows. Only queues the change, in call order. Every change of the
+    /// text recomputes the room list (and the open room's timeline), so call
+    /// it when the user pauses typing, when the room is left and when the app
+    /// goes to the background, and at once when the field is emptied (a
+    /// send); not at every keystroke. Nothing after `detach` or once the
+    /// room ended; the draft itself stays when the room is closed.
+    pub fn set_draft(&self, text: String) {
+        self.send(RoomCmd::SetDraft {
+            handle: self.handle,
+            text,
+        });
     }
 
     /// Ends this handle; idempotent. No callback starts afterwards, also

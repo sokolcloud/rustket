@@ -166,6 +166,7 @@
     <string name="mobile_settings_read_rule">将聊天室标记为已读</string>
     <string name="mobile_settings_read_rule_on_open">打开时</string>
     <string name="mobile_settings_read_rule_on_seen">看到第一条未读消息时（与 Rocket.Chat 相同）</string>
+    <string name="mobile_settings_read_rule_scope">适用于此设备上的所有工作区</string>
     <string name="mobile_sync_idle">已是最新</string>
     <string name="mobile_text">%1$s</string>
     <string name="preview_attachment">附件</string>
@@ -205,7 +206,9 @@
     <string name="room_composer_block_you_blocked">你已屏蔽此用户。</string>
     <string name="room_composer_placeholder">消息</string>
     <string name="room_composer_send">发送</string>
-    <string name="room_composer_too_long">消息最多可包含 %1$s 个字符。</string>
+    <plurals name="room_composer_too_long">
+        <item quantity="other">消息最多可包含 %1$d 个字符。</item>
+    </plurals>
     <string name="room_panel_encrypted">已加密</string>
     <string name="room_panel_status_offline">离线</string>
     <string name="room_render_edited">（已编辑）</string>

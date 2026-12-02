@@ -72,7 +72,9 @@ plural group crosses as its base key plus a `Count` argument. Two keys are
 mobile-only (`mobile.text`, `mobile.preview.named`). The apps resolve them
 with the generated strings (Localisation). Names, previews and other
 server-controlled single-line labels arrive without bidi controls; message
-text keeps them.
+text keeps them, except a link's label and an image's alternative text,
+which lose them (an override could make a label read as another address
+than the one it opens) and are judged for the host hint without them.
 
 Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
@@ -249,6 +251,19 @@ connection banner from `connection`.
 when the snapshot was published. `me` is the signed-in user with presence
 and avatar.
 
+`Account.info()` (`AccountInfo`) is the configured server, its saved user and
+`server_version`: once the account knows it, signed in the version
+`/api/info` reports with the session once the first load brought it (the
+full version, `8.9.1`, where the server tells it to the user, otherwise
+`major.minor`, `8.9`) and the login options' until then, signed out the one
+of the login options' last fetch or of the add-server probe (usually
+`major.minor`); `None` before either (a restored account before its first
+load). The actor sets it before it publishes the state of the same change,
+so a host reads `info()` again when a state arrives. A version that changes
+without a state (the options fetched again from an upgraded server whose
+login screen stays the same) is not signalled; it shows with the next
+state.
+
 `reconnect()`, signed in: the live session reconnects now and catches up with
 a delta sync, or a new session starts when there is none. Signed out or
 waiting: the login options are fetched again when missing or failed.
@@ -257,7 +272,10 @@ waiting: the login options are fetched again when missing or failed.
 server ended the session), `LoginProgress { outcome }` and
 `LoginFailed { error }` (a login with no waiting caller moved on: a poll, a
 link, a call whose caller stopped waiting), `BrowserLoginEnded` (close the
-authentication sheet), `AvatarChanged` (reload those avatars),
+authentication sheet), `AvatarChanged { username, user_id, rid, discussions }`
+(reload those avatars: a user's, a room's, and the rows of `discussions`,
+the account's discussions of that room and theirs, whose pictures the server
+serves from the parent room while their URLs stay the same),
 `TokenNotSaved` (signed in, but the next start asks to sign in again),
 `SecretsNotDeleted` (signed out, the token's delete is retried later). A
 notice goes to the observer that is set when the callback thread delivers
@@ -522,14 +540,58 @@ the notice.
 
 - Computed only while an `AccountObserver` is set; `room_list()` returns the
   latest, or without an observer the list as it was when the observer went.
-  `RoomListSnapshot { revision, filter, sections }`; sections without rooms
-  are left out.
+  `RoomListSnapshot { revision, filter, loaded, sections }`; sections without
+  rooms are left out.
+- `loaded`: the list was computed after the account's first load of this
+  sign-in was applied (after a login, and after a restore from a saved
+  account, whose start always loads in full). Until then an empty list means
+  "not loaded yet", not "no rooms"; choose between a progress indicator and
+  "no rooms" by it alone. It stays true through reconnects, catch-ups and
+  suspensions of the same sign-in, and is false when signed out and for a new
+  sign-in until its load. A list shown from saved data before the first sync
+  (an offline cache, M4) will not be `loaded`.
+- Order at the end of a batch of the actor: the open rooms' timelines are
+  published first, then the account state, then the room list, then the
+  replies of the calls the batch answers. A few commands publish the state
+  themselves before that (suspend, which also replies before the batch's
+  timelines, a sign-in, a sign-out, a removal): their state comes before the
+  timelines of the same batch. So a state can arrive before the list of the
+  same change (the state that ends a load before the loaded list): never
+  derive the list's state from the account state.
 - `RoomSection.id` is stable (`unread`, `favorites`, `channels`, …,
   `group:<id>`, `flag:<color>`), `kind` is `None` for a user-defined group
   and a flag section, `title` a `TextLabel` (a key, such as
   `sidebar.flag.red` for a flag the user has not named, or the group's or
   flag's own name). `RoomRow.rid` is the row's
   stable key. No thread rows; favorites are shown.
+- `RoomSection.folded` (`FoldedMark { count, variant, dot, rooms }`): what the
+  section's header shows while the host folds it, computed by the core for
+  the scheme in force; `None` when no room of it counts. Rocket.Chat scheme
+  (`indicators::rc_collapsed`, Rocket.Chat's `useRoomList`): rooms that hide
+  their unread state (`hideUnreadStatus`, which a row's `Indicator` does not
+  tell) are skipped, the others' numbers summed, a room unread without a
+  number adds one, the colour Rocket.Chat's for that sum; `dot` false.
+  Rustket scheme (`room_list::collapsed_unread`): a dot (`dot` true, `count`
+  0) of the strongest counted room's kind, muted rooms not counted. `rooms`
+  is the number of rooms that count (under the Rustket scheme the desktop's
+  "Unread: N" beside the dot; under the Rocket.Chat scheme a number of the
+  facade's own, the desktop's tooltip there lists the counts instead).
+- `RoomRow.name` is the display name, `RoomRow.room_name` the room's own name
+  as the server has it: what a link's path names (`channel/<name>`,
+  `group/<name>`; for a direct message the other user's user name,
+  `direct/<username>`; a group direct message carries the server's `name`,
+  its members' user names joined, which no path names: Rocket.Chat links it
+  as `direct/<rid>`). Not for display. `LinkOutcome.OpenRoom { rid, path }`
+  is matched as the desktop matches it, as far as a row tells: the row of
+  `rid` when the list has it; otherwise the path's second segment,
+  percent-decoded (`?msg=…` and further segments cut), against a row's `rid`
+  (Rocket.Chat's own address of a direct message is `direct/<rid>`), then
+  against `room_name` of any row, then against `name`. The desktop compares
+  the room's full name (`fname`) last; a row's `name` is the full name only
+  where the list shows full names (special characters allowed in room names,
+  real names for direct messages), so a link naming a full name the list
+  does not show is not found on the phone. Decide only once `loaded` is
+  true (before, wait); no row then: the room is not in the account's list.
 - `set_room_filter(filter)`: a case-insensitive name filter, kept across a
   restart of the actor.
 - `Rustket.room_list_prefs()` and `set_room_list_prefs(prefs)`:
@@ -570,7 +632,19 @@ the notice.
   pending to sent; `MessageRow.revision` is a hash of the row's other
   fields: re-render a row when it changes (comparable only within one run of
   the app). Besides: `has_more_before`, `loading_before`, `history_error`,
-  `unread_divider_id` (draw the divider above that row), `typing`.
+  `unread_divider_id` (draw the divider above that row; it stays where the
+  user began to read while the room stays visible), `typing`, and the
+  reading state (Marking read, below): `reading` and `first_unread_id`.
+- `Room.draft()` and `Room.set_draft(text)`: the room's draft as the core
+  keeps it (the desktop's drafts), whose `RoomRow.has_draft` the room list
+  shows. `set_draft` only queues the change, in call order; every change of
+  the text recomputes the room list, so call it when the user pauses typing
+  (the desktop waits for a pause too), when the room is left and when the app
+  goes to the background, and at once when the field is emptied (a send),
+  not at every keystroke. White space only clears it; the draft stays when
+  the room is closed. The core keeps drafts in memory only: they go with
+  the process, a sign-out and a sign-in; a host that must keep them across
+  a process death saves its own copy and sets it again.
 - `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
   disabled: `EncryptionRequired`, `NotJoined`, `Archived`, `Muted`,
   `ReadOnly`, `YouBlocked`, `BlockedByPartner`.
@@ -612,22 +686,21 @@ the notice.
     first unread message is the oldest shown message from someone else
     after the last seen time (or after what a read mark sent from here
     covered, until the server's new last seen time arrives; a "mark
-    unread" elsewhere moves it back to that message): the row
-    `unread_divider_id` names while the divider is current. The host
-    reports each row as it becomes visible with `message_shown(message_id)`
-    through a visible handle; the facade keeps the oldest and the newest
-    row reported in the current viewing, and the first unread counts as
-    seen when it lies between them, its own row included. So a list that
-    opens at the bottom (Compose `reverseLayout`, a SwiftUI list scrolled
-    to its end) and shows the newest rows leaves a room with more unread
-    messages than one screen unread until the user scrolls up to the first
-    one; a fast scroll that skips its row but reports rows on both sides
-    of it counts. This is the desktop's rule: it keeps such a room unread
-    until the first unread row has been in view. Unlike the desktop, which
-    marks only while the view is at the bottom, the facade has no viewport:
-    a list that opens at the divider, or jumps to it, is marked as soon as
-    the first unread row is reported, the rows below the first screen
-    included.
+    unread" elsewhere moves it back to that message): the timeline's
+    `first_unread_id` names it once it is loaded. The host reports each row
+    as it becomes visible with `message_shown(message_id)` through a visible
+    handle; the facade keeps the oldest and the newest row reported in the
+    current viewing, and the first unread counts as seen when it lies
+    between them, its own row included. So a list that opens at the bottom
+    (Compose `reverseLayout`, a SwiftUI list scrolled to its end) and shows
+    the newest rows leaves a room with more unread messages than one screen
+    unread until the user scrolls up to the first one; a fast scroll that
+    skips its row but reports rows on both sides of it counts. This is the
+    desktop's rule: it keeps such a room unread until the first unread row
+    has been in view. Unlike the desktop, which marks only while the view is
+    at the bottom, the facade has no viewport: a list that opens at the
+    divider, or jumps to it, is marked as soon as the first unread row is
+    reported, the rows below the first screen included.
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden
@@ -679,11 +752,9 @@ the notice.
     timeline again, and waits under (b) until that page arrived.
 
     (b) As on the desktop, the host pages back with `load_older` as the
-    user scrolls up, while `has_more_before` holds and no row from someone
-    else precedes the divider (or there is no divider while the room is
-    unread; a page too many is harmless), and the range is judged once the
-    first unread is loaded (rows reported before count with those reported
-    after).
+    user scrolls up while `reading` is `OlderMessages` (a page too many is
+    harmless), and the range is judged once the first unread is loaded
+    (rows reported before count with those reported after).
 
     (c) and (d): rows the timeline does not show (thread replies, hidden
     system messages, a deleted message) are never the first unread: the
@@ -733,21 +804,51 @@ the notice.
     under rule A. Switching to rule A marks a visible room that waited;
     switching to rule B makes new messages wait.
 
-    An unread bar (the desktop shows one exactly while the room waits)
-    shows while the room is visible and its entry in the room list is
-    unread (`Indicator.marked`, the count from `Indicator.count`), unless
-    the snapshot's `unread_divider_id` row has been reported since the room
-    became visible. It always offers "mark read" (`mark_read`, below, which
-    never waits): a room can wait with no divider, under (a), (b) or (e),
-    and the user must have a way to mark it. With an `unread_divider_id`,
-    or while `has_more_before` holds and no row from someone else precedes
-    the divider (the first unread may be older still), it can also offer
-    "jump to first unread" (scroll to `unread_divider_id`, paging back with
-    `load_older` as above while it is not loaded). A room unread only by
-    its threads looks the same (it waits for nothing; `Indicator.variant`
-    cannot tell it apart, as `Thread` also shows next to unread messages
-    under the Rocket.Chat scheme): its bar goes once its threads are read,
-    or with `mark_read(true)`.
+    The timeline snapshot says what the room waits for, as this table sees
+    it now (`TimelineSnapshot.reading`, `RoomReading`): `FirstUnread` (c),
+    `OlderMessages` (b), `CatchingUp` (a), `AskingServer` (e, while the room
+    waits for the message or the server's answer; also when the unread state
+    changed after a mark sent from here before that mark's last seen time
+    arrived, such as a "mark unread" elsewhere: nothing is asked then, the
+    room waits for the next change or `mark_read`), or `NotWaiting` (read,
+    or marked as soon as it is visible and a mark can go out; also under
+    rule A, after `mark_read` until the last seen time changes, while a mark
+    sent from here is on its way and the unread state is the one it was sent
+    at, for a room unread only by its threads and for a room without a last
+    seen time). `first_unread_id` is the row the
+    table takes for the first unread when it is loaded and shown (and no
+    unread message may be older than the page): it follows marks and new
+    messages at once, unlike `unread_divider_id`. Both are part of the
+    timeline and published with it, also for a hidden handle.
+
+    The desktop shows its unread bar under (b), and under (c) while the
+    first unread is above the view; it shows none under (e), none while the
+    room's first page loads, and none while the first unread is below the
+    view (its "jump to latest" counts it); it has no catch-up state: during
+    (a) its bar stays as (b) and (c) say. A host's bar shows while the room
+    is visible and `reading` is `OlderMessages`, or `FirstUnread` while the
+    row of `first_unread_id` is neither on screen (the facade's `NotWaiting`
+    follows its report one round trip later) nor below the rows on screen (a
+    list scrolled up when new messages arrive: the host's way to the newest
+    rows counts them instead); and never while the first page loads (`rows`
+    empty and `loading_before`: the facade says `OlderMessages` until that
+    page is in, also for a room whose unread rows will all be on screen).
+    Under `CatchingUp` and `AskingServer`, short waits as a rule (a catch-up
+    ends once the reconnect's resync is in; a message's subscription change
+    comes before the message), a bar that is not on screen yet shows only
+    after a moment, so that a message that arrives does not flash it (the
+    Android app waits a second under `CatchingUp` and four under
+    `AskingServer`, past the three seconds before the facade asks, so that a
+    message deleted before it arrived shows no bar); a bar already on screen
+    stays (every lost connection and reconnect makes a room catch up). The
+    bar always offers "mark read" (`mark_read`, below, which never waits).
+    With a `first_unread_id`, or under `OlderMessages`, it can also offer
+    "jump to first unread" (scroll to `first_unread_id`, paging back with
+    `load_older` while the state is `OlderMessages`). The bar's count can
+    come from the room list's `Indicator.count` (in channels and groups the
+    server's default counts only mentions). A room unread only by its
+    threads shows no bar (it waits for nothing): `mark_read(true)` clears
+    its threads.
 
   `message_shown` is cheap, idempotent and safe for any id (one no longer
   in the timeline, a pending row or a hidden handle's report changes
@@ -756,9 +857,11 @@ the notice.
   `LazyListState.layoutInfo`; SwiftUI: `onAppear`), and again for the rows
   on screen right after `set_visible(true)`.
   `mark_read(include_threads)` marks now under either rule (under rule B
-  the room then waits for nothing until its last seen time changes); one
-  request runs per room at a time, a call meanwhile waits for the next
-  one.
+  the room then waits for nothing until its last seen time changes, also
+  when the call fails: the bar goes, the room stays unread on the server
+  and is marked by itself, while visible, at the next change or reconnect,
+  as the desktop does); one request runs per room at a time, a call
+  meanwhile waits for the next one.
 - Avatar and custom-emoji URLs in snapshots are same-origin and
   carry no credentials. Load them with `Account.fetch_asset(url)`: this
   server's file and image routes only (`InvalidArgument` otherwise), the
@@ -1093,7 +1196,12 @@ pinned level and never exceed `max_level`: they log credentials at trace. An
 event the sink itself causes on `rustket-log` is dropped. Records of the `log`
 crate (rustls, the platform verifier's certificate failures, the `jni` crate,
 reqwest, tungstenite, keyring-core) reach the sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
-own target and the same filter.
+own target and the same filter. Every line has its addresses (`scheme://…`)
+replaced by `<url>` before it is queued, whatever logged it (reqwest's errors
+quote the request's URL, and the core logs server addresses); host names
+without a scheme remain where a line names one (a certificate pin warning).
+The reasons of network and internal errors (`ErrorInfo.reason`) are cleaned
+the same way.
 
 ### Unsafe code
 
@@ -1207,8 +1315,11 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
-| `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
+| `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes |
+| `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
+| `stuck_writer.rs` | Suspend and resume with a close that hangs behind a DDP writer blocked on a full socket (8 MiB frames: a binary of its own, so that they do not slow the others) |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `mock_rc_session.rs` | The mock against a real `rocketchat` session |
 | `log_sink.rs` | `set_log_sink` under the real global dispatcher |
@@ -1529,6 +1640,14 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
+- The unread bar while a room's first page loads: a host hides the bar
+  while `rows` is empty and `loading_before` is set, but a live message or
+  the user's own send during that load makes `rows` non-empty while the
+  facade still reports `OlderMessages`, so the bar then shows over a room
+  that is not loaded. The desktop asks its timeline whether the first page
+  was loaded (`loading_before && !loaded`); the snapshot has no such field
+  yet (seen on the emulator with a slowed network; the next change of the
+  timeline record adds it).
 - Nested callbacks on Android: a callback that runs on a Rust thread JNA
   attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
   makes Rust call another foreign callback on the same thread before it
@@ -1648,10 +1767,19 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     preview) followed within the wait by a faster one from someone else;
     reporting the faster one at the bottom marks the room and with it the
     slow message, which was never on screen.
-  - The host cannot see that a room waits, or for what: a flag in the
-    timeline snapshot would let an unread bar show exactly while it waits,
-    as the desktop's does (an API change). Until then the bar follows the
-    room list's unread state (Rooms, above).
+  - Every automatic mark logs a debug line (target
+    `rustket_ffi::account::rooms`, "automatic mark") with what asked for it
+    (`cause`: open, shown, report, change, sync, reconnect, answer, again,
+    rule switched), the rule, the table's row that let it through and the
+    positions it judged by (the first unread's id and time, the oldest and
+    newest row reported in this viewing with their ids, the first unread
+    noted as seen, `ls`, what a mark sent from here covers); an explicit
+    mark ("explicit mark"), each change of a handle's visibility ("handle
+    visibility") and, at trace level, every reported row ("row reported")
+    have theirs. Ids and times only. A walk on the emulator (S12, its
+    report) saw only marks the table allows; a room read on the server by
+    the same user elsewhere (a message posted from another client marks
+    the room read there) changes `ls` with no such line.
   - Row (e) costs one `chat.syncMessages` per unread state that stays
     unexplained for three seconds while the room is visible: a deleted
     message, an alert with another cause, a message slower than that.
@@ -1739,10 +1867,6 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- Drafts: the room list's `has_draft` reads the core's drafts, which the
-  facade gives no host a way to write; the Android app keeps what is typed
-  itself (per room while the process lives, and for the room on screen in
-  the activity's saved state), so `has_draft` never shows it.
 - Not in the records yet: the server's `Message_GroupingPeriod` (the
   Android app groups messages with Rocket.Chat's default, 300 s), whether
   the server counts every message of a room in `unread` (the app's unread bar

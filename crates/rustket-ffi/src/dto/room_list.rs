@@ -93,6 +93,15 @@ pub struct RoomListSnapshot {
     pub revision: u64,
     /// The filter it was computed with (`Account.set_room_filter`).
     pub filter: String,
+    /// Computed after the account's first load of this sign-in was applied
+    /// (a full load from the server: after a login, and after a restore
+    /// from a saved account, whose start always loads in full). Until then
+    /// an empty list means "not loaded yet", not "no rooms". Stays true
+    /// through reconnects and suspensions of the same sign-in; false when
+    /// signed out and for a new sign-in until its load. A list shown from
+    /// saved data before the first sync (an offline cache, when there is
+    /// one) is not loaded.
+    pub loaded: bool,
     pub sections: Vec<RoomSection>,
 }
 
@@ -101,6 +110,7 @@ impl RoomListSnapshot {
         Self {
             revision: 0,
             filter: String::new(),
+            loaded: false,
             sections: Vec::new(),
         }
     }
@@ -115,6 +125,62 @@ pub struct RoomSection {
     pub kind: Option<SectionKind>,
     pub title: TextLabel,
     pub rooms: Vec<RoomRow>,
+    /// The mark the section's header shows while it is folded, computed by
+    /// the core for the indicator scheme in force over its rooms; `None`
+    /// when no room of it counts. Under the Rocket.Chat scheme
+    /// (`indicators::rc_collapsed`, Rocket.Chat's `useRoomList`): rooms that
+    /// hide their unread state are skipped, the others' numbers are summed
+    /// and a room unread without a number adds one; the badge's colour is
+    /// Rocket.Chat's for that sum. Under the Rustket scheme
+    /// (`room_list::collapsed_unread`): a dot of the strongest counted
+    /// room's kind (a muted room does not count), with the number of
+    /// counted rooms in `rooms`.
+    pub folded: Option<FoldedMark>,
+}
+
+/// What a folded section's header shows (`RoomSection.folded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FoldedMark {
+    /// The number on the badge (Rocket.Chat scheme); 0 with a dot.
+    pub count: u64,
+    /// The badge's or the dot's colour.
+    pub variant: BadgeVariant,
+    /// A dot without a number (the Rustket scheme).
+    pub dot: bool,
+    /// The rooms that count: under the Rustket scheme the desktop's
+    /// "Unread: N" next to a dot; under the Rocket.Chat scheme a number of
+    /// the facade's own (the desktop's tooltip there lists the counts).
+    pub rooms: u64,
+}
+
+impl FoldedMark {
+    fn of(items: &[RoomListItem], scheme: IndicatorScheme) -> Option<Self> {
+        match scheme {
+            IndicatorScheme::RocketChat => {
+                let b = rustket_core::indicators::rc_collapsed(items.iter().map(|i| i.rc.info))?;
+                let rooms = items
+                    .iter()
+                    .filter(|i| !i.rc.info.hide_unread)
+                    .filter(|i| i.rc.info.total() > 0 || i.rc.info.alert)
+                    .count();
+                Some(Self {
+                    count: b.count,
+                    variant: b.variant.into(),
+                    dot: false,
+                    rooms: rooms as u64,
+                })
+            }
+            IndicatorScheme::Rustket => {
+                let (kind, rooms) = core::collapsed_unread(items.iter().map(|i| i.badge.kind()))?;
+                Some(Self {
+                    count: 0,
+                    variant: kind.into(),
+                    dot: true,
+                    rooms: rooms as u64,
+                })
+            }
+        }
+    }
 }
 
 /// The built-in sections (the host may draw an icon per kind).
@@ -156,6 +222,13 @@ pub struct RoomRow {
     pub kind: RoomKind,
     /// The display name (real or user name as configured).
     pub name: String,
+    /// The room's own name as the server has it (`name`): what a room link's
+    /// path names (`channel/<name>`, `group/<name>`), for a direct message
+    /// the other user's user name (`direct/<username>`). A group direct
+    /// message carries the server's `name` (its members' user names joined),
+    /// which no link path names: such a room is reached by `direct/<rid>`.
+    /// Not for display.
+    pub room_name: String,
     /// The room's avatar: a same-origin URL that needs the account's
     /// credentials, so load it with `Account.fetch_asset`.
     pub avatar_url: String,
@@ -383,6 +456,7 @@ impl RoomRow {
             rid: item.rid.clone(),
             kind: item.kind.into(),
             name: sanitize_bidi(&item.display_name).into_owned(),
+            room_name: sanitize_bidi(&item.name).into_owned(),
             avatar_url: avatar_url(server, &item.avatar),
             indicator: Indicator::of(item, scheme),
             favorite: item.favorite,
@@ -414,6 +488,7 @@ impl RoomSection {
                 .iter()
                 .map(|i| RoomRow::of(i, server, scheme))
                 .collect(),
+            folded: FoldedMark::of(&s.items, scheme),
         }
     }
 }

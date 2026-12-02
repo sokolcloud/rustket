@@ -172,6 +172,7 @@
     <string name="mobile_settings_read_rule">Marcar las salas como leídas</string>
     <string name="mobile_settings_read_rule_on_open">Al abrirlas</string>
     <string name="mobile_settings_read_rule_on_seen">Cuando haya visto el primer mensaje no leído (como en Rocket.Chat)</string>
+    <string name="mobile_settings_read_rule_scope">Para todos los espacios de trabajo de este dispositivo</string>
     <string name="mobile_sync_idle">Actualizado</string>
     <string name="mobile_text">%1$s</string>
     <string name="preview_attachment">Adjunto</string>
@@ -211,7 +212,11 @@
     <string name="room_composer_block_you_blocked">Has bloqueado a este usuario.</string>
     <string name="room_composer_placeholder">Mensaje</string>
     <string name="room_composer_send">Enviar</string>
-    <string name="room_composer_too_long">Los mensajes pueden tener como máximo %1$s caracteres.</string>
+    <plurals name="room_composer_too_long">
+        <item quantity="one">Los mensajes pueden tener como máximo %1$d carácter.</item>
+        <item quantity="many">Los mensajes pueden tener como máximo %1$d caracteres.</item>
+        <item quantity="other">Los mensajes pueden tener como máximo %1$d caracteres.</item>
+    </plurals>
     <string name="room_panel_encrypted">Cifrada</string>
     <string name="room_panel_status_offline">Fuera de línea</string>
     <string name="room_render_edited">(editado)</string>

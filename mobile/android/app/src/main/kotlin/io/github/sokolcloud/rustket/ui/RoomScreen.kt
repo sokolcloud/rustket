@@ -88,7 +88,6 @@ import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.TopState
 import io.github.sokolcloud.rustket.app.UnreadBar
-import io.github.sokolcloud.rustket.app.UnreadBarRules
 import io.github.sokolcloud.rustket.app.VisibleRows
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
@@ -165,11 +164,6 @@ private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: 
     val phase by session.phase.collectAsStateWithLifecycle()
     val view by session.view.collectAsStateWithLifecycle()
     val visible by session.visible.collectAsStateWithLifecycle()
-    val dividerSeen by session.dividerSeen.collectAsStateWithLifecycle()
-    val dismissed by session.dismissed.collectAsStateWithLifecycle()
-    val dividerBelow by session.dividerBelow.collectAsStateWithLifecycle()
-    val firstUnread by session.firstUnread.collectAsStateWithLifecycle()
-    LaunchedEffect(session, row) { session.rowChanged(row) }
     val timed by entry.timed.collectAsStateWithLifecycle()
     val me = timed.snapshot.me?.username ?: entry.info.username
     val snapshot = view.snapshot
@@ -180,8 +174,8 @@ private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: 
             .consumeWindowInsets(padding)
             .imePadding(),
     ) {
-        UnreadBarRules.bar(row, snapshot, visible, dividerSeen, dismissed, dividerBelow, firstUnread)?.let { bar ->
-            UnreadBarLine(bar, onJump = session::jumpToFirstUnread, onMarkRead = { session.markRead(row) })
+        view.bar(row, visible)?.let { bar ->
+            UnreadBarLine(bar, onJump = session::jumpToFirstUnread, onMarkRead = session::markRead)
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {

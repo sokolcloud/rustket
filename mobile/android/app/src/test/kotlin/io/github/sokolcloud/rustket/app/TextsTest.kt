@@ -168,7 +168,7 @@ class TextsTest {
 
     @Test
     fun homeShowsTheSavedUserUntilTheSessionKnowsIt() {
-        val info = AccountInfo("s1", "https://chat.example.com", "Chat", "alice", true)
+        val info = AccountInfo("s1", "https://chat.example.com", "Chat", "alice", true, null)
         assertEquals("alice", HomeText.who(null, info))
         assertNull(HomeText.who(null, info.copy(username = null)))
         val me = Me("U1", "alice2", "Alice", PresenceStatus.ONLINE, null)

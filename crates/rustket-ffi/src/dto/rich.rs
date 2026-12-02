@@ -3,6 +3,7 @@
 //! Compose `AnnotatedString`. Built from the message's `md` tree
 //! (`@rocket.chat/message-parser`), or from `msg` when there is no usable tree.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::collections::HashSet;
 
@@ -487,9 +488,17 @@ impl Walker<'_, '_> {
                 };
                 let before = out.len();
                 self.nested(label, &inner, out);
+                // A link's label is judged and shown without bidi controls,
+                // as names are: an override could make it read as another
+                // address than the one it opens.
+                for span in &mut out[before..] {
+                    if let Cow::Owned(clean) = sanitize_bidi(&span.text) {
+                        span.text = clean;
+                    }
+                }
                 if out[before..].iter().all(|s| s.text.trim().is_empty()) {
                     out.truncate(before);
-                    out.push(inner.span(src));
+                    out.push(inner.span(sanitize_bidi(src)));
                     // The target itself is shown: user info can pose as its host.
                     if let Some(real) = deceptive_host(src, src) {
                         out.push(style.span(format!(" ({real})")));
@@ -509,13 +518,14 @@ impl Walker<'_, '_> {
                     .as_slice()
                     .iter()
                     .for_each(|i| i.plain_text(&mut alt));
+                let alt = sanitize_bidi(&alt).into_owned();
                 let hint = if alt.trim().is_empty() {
                     None
                 } else {
                     deceptive_host(&alt, src)
                 };
                 let text = if alt.trim().is_empty() {
-                    src.to_owned()
+                    sanitize_bidi(src).into_owned()
                 } else {
                     alt
                 };
@@ -1187,6 +1197,43 @@ mod tests {
         assert_eq!(
             safe_url("https://bank.example\\@evil.example").as_deref(),
             Some("https://bank.example/@evil.example")
+        );
+    }
+
+    /// A link's label (and an image's alternative text) loses its bidi
+    /// controls, as names do, and is judged without them: a label that an
+    /// override makes read as another address gets the host hint. Plain
+    /// text keeps them. Seen to catch: the label kept as given (A-17).
+    #[test]
+    fn link_labels_lose_bidi_controls() {
+        let blocks = render(para(json!([
+            link(
+                "https://evil.example/x",
+                json!([plain("\u{202E}moc.elpmaxe.knab//:sptth")])
+            ),
+            link(
+                "https://evil.example/y",
+                json!([plain("https://bank.example\u{2066}")])
+            ),
+            link("https://plain.example/\u{202E}z", json!([])),
+            {"type": "IMAGE", "value": {
+                "src": plain("https://evil.example/login"),
+                "label": plain("\u{2067}https://bank.example")
+            }},
+            plain(" \u{202E}kept"),
+        ])));
+        let texts: Vec<&str> = blocks[0].spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "moc.elpmaxe.knab//:sptth",
+                "https://bank.example",
+                " (evil.example)",
+                "https://plain.example/z",
+                "https://bank.example",
+                " (evil.example)",
+                " \u{202E}kept",
+            ]
         );
     }
 

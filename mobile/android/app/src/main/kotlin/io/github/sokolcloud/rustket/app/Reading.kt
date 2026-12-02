@@ -1,9 +1,9 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.Delivery
-import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 
@@ -55,17 +55,13 @@ class ShownReporter(private val report: (String) -> Unit) {
     private var visible = false
     private var paused = false
     private val reported = HashSet<OnScreen>()
-    private val sinceShown = HashSet<String>()
 
     /** The rows on screen now. */
     fun layout(rows: List<OnScreen>) {
         if (!visible || paused) return
         reported.retainAll(rows.toSet())
         for (row in rows) {
-            if (reported.add(row)) {
-                sinceShown += row.id
-                report(row.id)
-            }
+            if (reported.add(row)) report(row.id)
         }
     }
 
@@ -74,7 +70,6 @@ class ShownReporter(private val report: (String) -> Unit) {
         if (this.visible == visible) return
         this.visible = visible
         reported.clear()
-        sinceShown.clear()
     }
 
     /** The list that reported left the composition. */
@@ -85,7 +80,6 @@ class ShownReporter(private val report: (String) -> Unit) {
     /** The timeline was replaced: nothing reported before counts. */
     fun newEpoch() {
         reported.clear()
-        sinceShown.clear()
     }
 
     /** An app-made jump starts: layouts are not reported until [restart]. */
@@ -97,80 +91,13 @@ class ShownReporter(private val report: (String) -> Unit) {
     fun restart(rows: List<OnScreen>?) {
         paused = false
         reported.clear()
-        sinceShown.clear()
         rows?.let(::layout)
     }
-
-    /** Whether row [id] was reported since the room last became visible. */
-    fun reportedSinceShown(id: String): Boolean = id in sinceShown
 }
 
 /** When the list's layout counts as on screen: settled, or following a finger (not in a fling or a jump). */
 object ReportGate {
     fun settled(scrolling: Boolean, touching: Boolean): Boolean = !scrolling || touching
-}
-
-/** "Mark read" was asked while the room's row was [indicator], its last activity [lastActivityMs]. */
-data class Dismissal(val indicator: Indicator, val lastActivityMs: Long?) {
-    /**
-     * Whether the bar stays hidden for [row]: it is still unread and nothing new came since (a
-     * room unread only by its threads stays unread after the mark). A row read since, or a new
-     * message, ends it.
-     */
-    fun holds(row: RoomRow): Boolean {
-        if (!row.indicator.marked) return false
-        return if (lastActivityMs != null) row.lastActivityMs == lastActivityMs else row.indicator == indicator
-    }
-
-    companion object {
-        fun of(row: RoomRow) = Dismissal(row.indicator, row.lastActivityMs)
-    }
-}
-
-/**
- * The first unread message as the app goes by it: [id] (null: none loaded), and whether it may
- * be older than the loaded rows ([mayBeOlder]: the guide's row (b)).
- */
-data class FirstUnread(val id: String?, val mayBeOlder: Boolean) {
-    companion object {
-        /** The facade's divider. */
-        fun of(snapshot: TimelineSnapshot): FirstUnread =
-            FirstUnread(snapshot.unreadDividerId, snapshot.hasMoreBefore && JumpRules.firstUnreadMayBeOlder(snapshot))
-
-        /**
-         * The facade's divider, unless a "mark read" of ours left it behind ([mark]): while the
-         * room stays visible the facade keeps the divider on the row it named before the mark,
-         * which is read now; the first unread is then the first message from someone else
-         * after the newest row of the mark, and it cannot be older than the loaded rows.
-         */
-        fun of(snapshot: TimelineSnapshot, mark: MarkPoint?): FirstUnread =
-            if (mark != null && mark.holds(snapshot)) FirstUnread(mark.firstAfter(snapshot), false) else of(snapshot)
-    }
-}
-
-/**
- * A "mark read" of ours: the divider then ([divider], null when there was none) and the newest
- * row then ([newest]), in timeline [epoch]. It [holds] while the facade's divider is still that
- * one in that timeline (the facade moves it only when the room becomes visible again).
- */
-data class MarkPoint(val epoch: ULong, val divider: String?, val newest: String?) {
-    fun holds(snapshot: TimelineSnapshot): Boolean = snapshot.epoch == epoch && snapshot.unreadDividerId == divider
-
-    /** The first message from someone else after [newest] (null: none loaded, or that row is gone). */
-    fun firstAfter(snapshot: TimelineSnapshot): String? {
-        val rows = snapshot.rows
-        val from = if (newest == null) 0 else rows.indexOfFirst { it.id == newest }.takeIf { it >= 0 }?.plus(1) ?: return null
-        for (i in from until rows.size) {
-            val row = rows[i]
-            if (!row.author.isMe && row.delivery == Delivery.Sent) return row.id
-        }
-        return null
-    }
-
-    companion object {
-        fun of(snapshot: TimelineSnapshot): MarkPoint =
-            MarkPoint(snapshot.epoch, snapshot.unreadDividerId, snapshot.rows.lastOrNull()?.id)
-    }
 }
 
 object DividerRules {
@@ -199,52 +126,83 @@ data class UnreadBar(
 
 object UnreadBarRules {
     /**
-     * The bar while the room is [visible] and its row in the room list ([row]) is unread
-     * (`Indicator.marked`), unless the divider's row was reported since the room became visible
-     * ([dividerReported]), the divider's row is below the rows on screen ([dividerBelow]: the
-     * button to the bottom counts it, as the desktop shows no bar for unread rows below the
-     * view), or the user asked to mark it read and nothing came since ([dismissed]). The guide's
-     * rule (docs/mobile.md, Rooms): the app cannot see whether the room waits, so it follows the
-     * room list.
+     * The bar while the room is [visible] and waits to be marked read
+     * ([TimelineSnapshot.reading]), as the desktop shows its bar: under `OlderMessages` (row (b));
+     * under `FirstUnread` (row (c)) while the first unread row is not on screen ([firstShown]: its
+     * report makes the facade say `NotWaiting` a round trip later) and not below the rows on
+     * screen ([firstBelow]: the button to the bottom counts it, as the desktop shows no bar for
+     * unread rows below the view). As on the desktop, no bar while the room's first page is still
+     * loading (no rows and `loading_before`): the facade says `OlderMessages` until that page is
+     * in, also for a room whose unread rows will all be on screen. The desktop has no catch-up
+     * state (its bar stays as the rows say) and shows none while a state is unexplained; these
+     * waits are short as a rule (a catch-up ends once the reconnect's resync is in; a message's
+     * subscription change comes before the message), so under `CatchingUp` and `AskingServer` a
+     * bar that is not on screen yet shows only once the wait lasted ([TimelineView.waitedLong]),
+     * so that each incoming message does not flash it; a bar already on screen stays.
      *
      * The number is said only where the server counts every message: a direct conversation
-     * (Rocket.Chat's default `Unread_Count_DM`); in a channel or group the count is the mentions
-     * alone, so the bar says "Unread messages" there.
-     *
-     * [first]: the first unread as the session goes by it (the facade's divider, or the first
-     * message after a mark of ours, [FirstUnread.of]); [dividerReported] and [dividerBelow]
-     * are about that row.
+     * (Rocket.Chat's default `Unread_Count_DM`), from the room list's [row]; in a channel or
+     * group the count is the mentions alone, so the bar says "Unread messages" there. It offers
+     * "jump to the first unread" when the facade names that row or while it may be older than
+     * the loaded rows.
      */
     fun bar(
         row: RoomRow?,
         snapshot: TimelineSnapshot?,
         visible: Boolean,
-        dividerReported: Boolean,
-        dismissed: Dismissal?,
-        dividerBelow: Boolean = false,
-        first: FirstUnread? = null,
+        firstBelow: Boolean = false,
+        firstShown: Boolean = false,
+        waitedLong: Boolean = false,
     ): UnreadBar? {
-        if (!visible || row == null || snapshot == null) return null
-        val indicator = row.indicator
-        if (!indicator.marked || dividerReported || dividerBelow || dismissed?.holds(row) == true) return null
-        val counted = row.kind == RoomKind.Direct || row.kind == RoomKind.GroupDirect || row.kind == RoomKind.Omnichannel
-        val count = indicator.count.toLong().takeIf { counted && it > 0 }
-        val unread = first ?: FirstUnread.of(snapshot)
-        return UnreadBar(count, canJump = unread.id != null || unread.mayBeOlder)
+        if (!visible || snapshot == null || snapshot.rows.isEmpty() && snapshot.loadingBefore) return null
+        if (!shows(snapshot.reading, firstBelow, firstShown, waitedLong)) return null
+        val counted = row != null &&
+            (row.kind == RoomKind.Direct || row.kind == RoomKind.GroupDirect || row.kind == RoomKind.Omnichannel)
+        val count = row?.indicator?.count?.toLong()?.takeIf { counted && it > 0 }
+        return UnreadBar(count, canJump = snapshot.firstUnreadId != null || snapshot.reading == RoomReading.OLDER_MESSAGES)
     }
 
-    /** Whether the row [divider] (the facade's divider by default) is newer than every row on screen ([onScreen], message ids). */
-    fun dividerBelow(
-        snapshot: TimelineSnapshot?,
-        onScreen: Collection<String>,
-        divider: String? = snapshot?.unreadDividerId,
-    ): Boolean {
-        if (snapshot == null || divider == null) return false
+    /** Whether a visible room's bar shows in [reading] ([bar], which gives the other values' meaning). */
+    fun shows(reading: RoomReading, firstBelow: Boolean, firstShown: Boolean, waitedLong: Boolean): Boolean {
+        val firstOff = !firstBelow && !firstShown
+        return when (reading) {
+            RoomReading.NOT_WAITING -> false
+            RoomReading.OLDER_MESSAGES -> true
+            RoomReading.FIRST_UNREAD -> firstOff
+            RoomReading.CATCHING_UP, RoomReading.ASKING_SERVER -> waitedLong && firstOff
+        }
+    }
+
+    /** Whether the room's wait is one the bar shows only once it lasted ([bar]). */
+    fun shortWait(reading: RoomReading?): Boolean =
+        reading == RoomReading.CATCHING_UP || reading == RoomReading.ASKING_SERVER
+
+    /** How long the short wait [reading] lasts before a bar not on screen shows it ([shortWait]). */
+    fun waitMs(reading: RoomReading): Long =
+        if (reading == RoomReading.ASKING_SERVER) ASKING_WAIT_MS else SHORT_WAIT_MS
+
+    /** How long a catch-up lasts before a bar not on screen shows it. */
+    const val SHORT_WAIT_MS = 1_000L
+
+    /**
+     * How long a room asking the server lasts before a bar not on screen shows it: past the
+     * facade's three seconds before it asks, so that a message deleted before it arrived (the
+     * answer then marks the room) shows no bar over a room with nothing to read.
+     */
+    const val ASKING_WAIT_MS = 4_000L
+
+    /** Whether the first unread row ([TimelineSnapshot.firstUnreadId]) is among the rows on screen ([onScreen], message ids). */
+    fun firstShown(snapshot: TimelineSnapshot?, onScreen: Collection<String>): Boolean =
+        snapshot?.firstUnreadId?.let { it in onScreen } ?: false
+
+    /** Whether the first unread row ([TimelineSnapshot.firstUnreadId]) is newer than every row on screen ([onScreen], message ids). */
+    fun firstBelow(snapshot: TimelineSnapshot?, onScreen: Collection<String>): Boolean {
+        val first = snapshot?.firstUnreadId ?: return false
         if (onScreen.isEmpty()) return false
         var at = -1
         var newest = -1
         snapshot.rows.forEachIndexed { i, row ->
-            if (row.id == divider) at = i
+            if (row.id == first) at = i
             if (row.id in onScreen) newest = i
         }
         return at >= 0 && newest >= 0 && at > newest
@@ -265,25 +223,16 @@ sealed interface JumpStep {
 
 object JumpRules {
     /**
-     * Whether the first unread may be older than the loaded rows (the guide's row (b)): no row
-     * from someone else precedes the divider, or there is no divider while the room is unread.
+     * The next step towards the first unread row as the facade names it
+     * ([TimelineSnapshot.firstUnreadId]): load older pages while it may be older than them
+     * (`OlderMessages`, the guide's row (b)), then scroll to it; the oldest row when it names
+     * none.
      */
-    fun firstUnreadMayBeOlder(snapshot: TimelineSnapshot): Boolean {
-        val divider = snapshot.unreadDividerId ?: return true
-        for (row in snapshot.rows) {
-            if (row.id == divider) return true
-            if (!row.author.isMe) return false
-        }
-        return true
-    }
-
-    /** The next step towards [first] (the facade's divider by default). */
-    fun next(snapshot: TimelineSnapshot, first: FirstUnread = FirstUnread.of(snapshot)): JumpStep {
-        val divider = first.id
-        val loaded = divider != null && snapshot.rows.any { it.id == divider }
+    fun next(snapshot: TimelineSnapshot): JumpStep {
+        val first = snapshot.firstUnreadId
         return when {
-            first.mayBeOlder -> JumpStep.LoadOlder
-            loaded -> JumpStep.ScrollTo(divider)
+            snapshot.reading == RoomReading.OLDER_MESSAGES && snapshot.hasMoreBefore -> JumpStep.LoadOlder
+            first != null && snapshot.rows.any { it.id == first } -> JumpStep.ScrollTo(first)
             else -> JumpStep.Oldest
         }
     }
@@ -293,7 +242,8 @@ object JumpRules {
         before.epoch != after.epoch ||
             before.rows.firstOrNull()?.id != after.rows.firstOrNull()?.id ||
             before.hasMoreBefore != after.hasMoreBefore ||
-            before.unreadDividerId != after.unreadDividerId
+            before.reading != after.reading ||
+            before.firstUnreadId != after.firstUnreadId
 
     /** At most this many pages are loaded for one jump. */
     const val MAX_PAGES = 40

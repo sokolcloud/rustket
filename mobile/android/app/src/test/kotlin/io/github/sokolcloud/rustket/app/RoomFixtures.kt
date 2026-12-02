@@ -11,6 +11,7 @@ import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.RichText
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TextBlock
 import io.github.sokolcloud.rustket.ffi.TextSpan
@@ -61,4 +62,6 @@ fun timeline(
     error: ErrorInfo? = null,
     divider: String? = null,
     send: SendAvailability = SendAvailability.ALLOWED,
-) = TimelineSnapshot("R", epoch, 1u, header(send), rows.toList(), more, loading, error, divider, null)
+    reading: RoomReading = RoomReading.NOT_WAITING,
+    firstUnread: String? = null,
+) = TimelineSnapshot("R", epoch, 1u, header(send), rows.toList(), more, loading, error, divider, null, reading, firstUnread)

@@ -393,7 +393,10 @@ fn too_long(max: usize) -> Effect {
     Effect::Toast(
         BannerKind::Error,
         t!("room_composer.too_long_title").into_owned(),
-        t!("room_composer.too_long", max = max).into_owned(),
+        crate::teams::count_text(
+            "room_composer.too_long",
+            u64::try_from(max).unwrap_or(u64::MAX),
+        ),
     )
 }
 

@@ -1,5 +1,6 @@
 //! Forwards Rust `tracing` events to a host-implemented sink (os_log, logcat).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::{self, Write as _};
 use std::panic::AssertUnwindSafe;
@@ -256,10 +257,11 @@ impl<S: Subscriber> Layer<S> for SinkLayer {
         }
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
+        let message = visitor.finish();
         let line = Line {
             level: (*metadata.level()).into(),
             target: metadata.target().to_owned(),
-            message: visitor.finish(),
+            message: redact_urls(&message).into_owned(),
             dropped_before: self.dropped.load(Ordering::SeqCst),
         };
         // Never waits: a full queue drops the line (counted), a sink thread
@@ -268,6 +270,62 @@ impl<S: Subscriber> Layer<S> for SinkLayer {
             self.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
+}
+
+/// `text` with every address (`scheme://…`, up to the next white space or
+/// quote) replaced by `<url>`: no line reaches the sink with an address, at
+/// any level. reqwest's errors quote the request's URL (`for url (…)`), and
+/// the core and the protocol crate log such errors and server addresses; an
+/// address may carry query parameters or, typed by a user, credentials.
+pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
+    if !text.contains("://") {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(found) = text[i..].find("://") {
+        let sep = i + found;
+        // The scheme: letters, digits, `+`, `-`, `.`, starting with a letter.
+        let mut start = sep;
+        while start > copied
+            && (bytes[start - 1].is_ascii_alphanumeric() || b"+-.".contains(&bytes[start - 1]))
+        {
+            start -= 1;
+        }
+        while start < sep && !bytes[start].is_ascii_alphabetic() {
+            start += 1;
+        }
+        let mut end = sep + 3;
+        while end < bytes.len()
+            && !bytes[end].is_ascii_whitespace()
+            && !b"\"'<>`".contains(&bytes[end])
+        {
+            end += 1;
+        }
+        if start == sep {
+            // No scheme in front: not an address.
+            i = sep + 3;
+            continue;
+        }
+        // A `)` that closes the text around the address (`for url (…)`).
+        let opened = text[start..end].matches('(').count();
+        let mut closed = text[start..end].matches(')').count();
+        while closed > opened && text[..end].ends_with(')') {
+            end -= 1;
+            closed -= 1;
+        }
+        out.push_str(&text[copied..start]);
+        out.push_str("<url>");
+        copied = end;
+        i = end;
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 /// The metadata fields (`log.target`, `log.file`, ...) of a `log` record.
@@ -666,6 +724,41 @@ mod tests {
             tracing::warn!(target: "reqwest", "kept");
         });
         assert_eq!(recorder.messages(), ["kept"]);
+    }
+
+    /// Addresses never reach the sink, whatever logs them; other text stays.
+    /// Seen to catch: a line passed as it is (the history page warning
+    /// quoted the REST address through reqwest's error, B-12).
+    #[test]
+    fn addresses_are_redacted() {
+        let cases = [
+            (
+                "history page failed error=HTTP request failed: error sending request for url (http://10.0.2.2:3000/api/v1/channels.history?roomId=r1&count=50)",
+                "history page failed error=HTTP request failed: error sending request for url (<url>)",
+            ),
+            (
+                "session start failed; retrying server=https://u:p@chat.example.com/sub attempt=2",
+                "session start failed; retrying server=<url> attempt=2",
+            ),
+            (
+                "ws url \"wss://x.example/websocket\" closed",
+                "ws url \"<url>\" closed",
+            ),
+            ("a (https://x.example/a_(b)) b", "a (<url>) b"),
+            ("no address here: a://", "no address here: <url>"),
+            ("ratio 3://4 and ://x", "ratio 3://4 and ://x"),
+            ("plain line", "plain line"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact_urls(input), want, "{input}");
+        }
+        let recorder = Arc::new(Recorder::default());
+        with_layer(&recorder, LogLevel::Trace, || {
+            tracing::warn!(target: "t", error = "for url (https://chat.example.com/api/v1/x)", "failed");
+        });
+        let records = recorder.records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].2, "failed error=for url (<url>)");
     }
 
     #[test]

@@ -107,12 +107,24 @@ room_composer.too_long_title:
   es: "Mensaje demasiado largo"
   th: "ข้อความยาวเกินไป"
   zh: "消息过长"
-room_composer.too_long:
-  en: "Messages may have at most %{max} characters."
-  ru: "Сообщение может содержать не более %{max} символов."
-  es: "Los mensajes pueden tener como máximo %{max} caracteres."
-  th: "ข้อความมีได้ไม่เกิน %{max} ตัวอักษร"
-  zh: "消息最多可包含 %{max} 个字符。"
+room_composer.too_long_one:
+  en: "Messages may have at most %{count} character."
+  ru: "Сообщение может содержать не более %{count} символа."
+  es: "Los mensajes pueden tener como máximo %{count} carácter."
+  th: "ข้อความมีได้ไม่เกิน %{count} ตัวอักษร"
+  zh: "消息最多可包含 %{count} 个字符。"
+room_composer.too_long_few:
+  en: "Messages may have at most %{count} characters."
+  ru: "Сообщение может содержать не более %{count} символов."
+  es: "Los mensajes pueden tener como máximo %{count} caracteres."
+  th: "ข้อความมีได้ไม่เกิน %{count} ตัวอักษร"
+  zh: "消息最多可包含 %{count} 个字符。"
+room_composer.too_long_many:
+  en: "Messages may have at most %{count} characters."
+  ru: "Сообщение может содержать не более %{count} символов."
+  es: "Los mensajes pueden tener como máximo %{count} caracteres."
+  th: "ข้อความมีได้ไม่เกิน %{count} ตัวอักษร"
+  zh: "消息最多可包含 %{count} 个字符。"
 room_composer.join:
   en: "Join"
   ru: "Присоединиться"

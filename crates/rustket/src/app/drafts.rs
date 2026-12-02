@@ -103,7 +103,10 @@ impl App {
             Out::Refused(Refusal::TooLong(max)) => self.toast(
                 BannerKind::Error,
                 t!("room_composer.too_long_title"),
-                t!("room_composer.too_long", max = max),
+                crate::teams::count_text(
+                    "room_composer.too_long",
+                    u64::try_from(max).unwrap_or(u64::MAX),
+                ),
             ),
             Out::Refused(Refusal::Command) => self.toast(
                 BannerKind::Warning,

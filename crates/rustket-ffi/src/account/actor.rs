@@ -338,8 +338,20 @@ impl Actor {
         }
     }
 
-    /// Publishes the state when it differs from the last one published.
+    /// Publishes the state when it differs from the last one published;
+    /// the server version of `AccountInfo` goes first.
     pub(super) fn publish_state(&mut self) {
+        // Signed in, the session's version once the load brought it, the
+        // login options' until then.
+        let session = if self.is_signed_in() {
+            self.ws
+                .server_info()
+                .and_then(rocketchat::models::ServerInfo::best_version)
+        } else {
+            None
+        };
+        let version = session.or(self.login.server_version.as_deref());
+        self.shared.set_server_version(version);
         let snapshot = self.snapshot();
         if self.last_state.as_ref() != Some(&snapshot) {
             self.last_state = Some(snapshot.clone());
@@ -474,7 +486,8 @@ pub(super) mod tests {
 
     fn signed_out() -> StartMode {
         StartMode::SignedOut {
-            meta: Some(LoginMeta::default()),
+            meta: LoginMeta::default(),
+            version: None,
         }
     }
 

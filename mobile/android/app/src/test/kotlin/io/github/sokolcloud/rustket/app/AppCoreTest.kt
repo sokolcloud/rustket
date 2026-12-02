@@ -69,6 +69,39 @@ class AppCoreTest {
     }
 
     @Test
+    fun theReadingRuleIsTheCoresAndChangesAtOnce() = runBlocking<Unit> {
+        // Read at the start: the desktop's default, the first unread must be seen.
+        assertEquals(false, core.markReadOnOpen.value)
+        core.setMarkReadOnOpen(true)
+        assertEquals(true, core.markReadOnOpen.value)
+        withTimeout(5_000) { while (!checkNotNull(rustket).markReadOnOpen()) kotlinx.coroutines.delay(10) }
+        core.setMarkReadOnOpen(false)
+        withTimeout(5_000) { while (checkNotNull(rustket).markReadOnOpen()) kotlinx.coroutines.delay(10) }
+    }
+
+    @Test
+    fun theAccountKnowsItsServersVersion() = runBlocking<Unit> {
+        // The probe's version (the stub's `/api/info`) while signed out, read with the states.
+        entry.infoFlow.await("the version") { it.serverVersion != null }
+        assertEquals(checkNotNull(rustket).serverInfo(s.url).version, entry.info.serverVersion)
+        // The server was upgraded: the options fetched again bring its new version with a state
+        // of the same phase (a new site name), and the account screen reads it.
+        s.route("GET", "/api/info", RestStub.Reply.json(200, """{"version":"9.1","success":true}"""))
+        s.route(
+            "GET",
+            "/api/v1/settings.public",
+            RestStub.Reply.json(
+                200,
+                """{"settings":[{"_id":"Site_Name","value":"Upgraded"},""" +
+                    """{"_id":"Accounts_ShowFormLogin","value":true}],""" +
+                    """"count":2,"offset":0,"total":2,"success":true}""",
+            ),
+        )
+        core.reloadLoginOptions(entry.serverId)
+        entry.infoFlow.await("the new version") { it.serverVersion == "9.1" }
+    }
+
+    @Test
     fun aWrongPasswordShowsOnTheLoginScreenAndASignInClearsIt() = runBlocking<Unit> {
         logins += RestStub.Reply.fixture(401, "login_unauthorized.json")
         core.loginPassword(entry.serverId, "alice", "wrong")

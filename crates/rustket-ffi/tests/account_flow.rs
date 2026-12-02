@@ -193,7 +193,14 @@ fn add_server_writes_entry_and_refuses_duplicate() {
     ));
     let r = restarted.clone();
     let listed = block_on_foreign(async move { r.start().await }).unwrap();
-    assert_eq!(listed, [info]);
+    // The server's version is not saved: known again once the login options are fetched.
+    assert_eq!(
+        listed,
+        [rustket_ffi::AccountInfo {
+            server_version: None,
+            ..info
+        }]
+    );
     assert_eq!(restarted.account(sid.clone()).unwrap().server_id(), sid);
 }
 

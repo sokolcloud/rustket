@@ -175,6 +175,7 @@
     <string name="mobile_settings_read_rule">Отмечать комнаты прочитанными</string>
     <string name="mobile_settings_read_rule_on_open">При открытии</string>
     <string name="mobile_settings_read_rule_on_seen">Когда я увижу первое непрочитанное сообщение (как в Rocket.Chat)</string>
+    <string name="mobile_settings_read_rule_scope">Для всех рабочих пространств на этом устройстве</string>
     <string name="mobile_sync_idle">Данные актуальны</string>
     <string name="mobile_text">%1$s</string>
     <string name="preview_attachment">Вложение</string>
@@ -214,7 +215,12 @@
     <string name="room_composer_block_you_blocked">Вы заблокировали этого пользователя.</string>
     <string name="room_composer_placeholder">Сообщение</string>
     <string name="room_composer_send">Отправить</string>
-    <string name="room_composer_too_long">Сообщение может содержать не более %1$s символов.</string>
+    <plurals name="room_composer_too_long">
+        <item quantity="one">Сообщение может содержать не более %1$d символа.</item>
+        <item quantity="few">Сообщение может содержать не более %1$d символов.</item>
+        <item quantity="many">Сообщение может содержать не более %1$d символов.</item>
+        <item quantity="other">Сообщение может содержать не более %1$d символов.</item>
+    </plurals>
     <string name="room_panel_encrypted">Зашифрована</string>
     <string name="room_panel_status_offline">Не в сети</string>
     <string name="room_render_edited">(изменено)</string>

@@ -101,6 +101,16 @@ pub(crate) enum RoomCmd {
         handle: u64,
         id: String,
     },
+    /// `Room.draft`.
+    Draft {
+        handle: u64,
+        reply: Reply<String>,
+    },
+    /// `Room.set_draft`. No `Debug`: the text is the user's.
+    SetDraft {
+        handle: u64,
+        text: String,
+    },
     /// The facade's tests: row (e)'s grace period (`None` keeps it) and a
     /// step of the rooms' clock ([`now`]).
     TestClock {
@@ -220,6 +230,8 @@ struct Key {
     failed_rev: u64,
     history_error: Option<ErrorInfo>,
     real_names: Option<bool>,
+    reading: dto::RoomReading,
+    first_unread_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -269,8 +281,13 @@ struct ReadState {
     /// subscription's `ls` reaches it: rule B measures the first unread from
     /// it meanwhile (`reading::first_unread`), from `ls` alone afterwards.
     ls_due: Option<i64>,
-    /// `marked_upto`, `on_show` and `ls_due` before the request in flight.
-    undo: Option<(Option<i64>, bool, Option<i64>)>,
+    /// The subscription's unread state when the mark of `ls_due` was sent:
+    /// while it is still the current one, the mark's own subscription change
+    /// is what the room waits for ([`reading_of`]).
+    due_state: Option<reading::UnreadState>,
+    /// `marked_upto`, `on_show`, `ls_due` and `due_state` before the request
+    /// in flight.
+    undo: Option<Undo>,
     /// The positions visible handles reported on screen during the room's
     /// current viewing (`Room.message_shown`): rule B's evidence
     /// (`reading`).
@@ -287,6 +304,9 @@ struct ReadState {
     /// explains (row (e), [`ask`]).
     question: Question,
 }
+
+/// `ReadState::undo`.
+type Undo = (Option<i64>, bool, Option<i64>, Option<reading::UnreadState>);
 
 /// Row (e) of rule B (`reading`): what the server was asked, and answered,
 /// about the room's unread states.
@@ -388,6 +408,16 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => explicit_read(actor, handle, threads, reply),
         RoomCmd::Shown { handle, id } => message_shown(actor, handle, &id),
+        RoomCmd::Draft { handle, reply } => {
+            let r = handle_rid(actor, handle)
+                .map(|rid| actor.ws.draft(&rid, None).unwrap_or_default().to_owned());
+            answer(actor, reply, r);
+        }
+        RoomCmd::SetDraft { handle, text } => {
+            if let Some(rid) = actor.rooms.handles.get(&handle).cloned() {
+                actor.ws.set_draft(&rid, None, &text);
+            }
+        }
         RoomCmd::TestClock { grace, advance } => {
             if grace.is_some() {
                 actor.rooms.grace = grace;
@@ -507,7 +537,7 @@ pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
             let _ = start_page(actor, &rid);
         }
         if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
-            auto_read(actor, &rid);
+            auto_read(actor, &rid, if reconnected { "reconnect" } else { "sync" });
         }
     }
 }
@@ -1022,7 +1052,8 @@ fn page_done(
         Ok(ms) => (Ok(ms), None),
         Err(e) => {
             tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "history page failed");
-            (Err(log_safe(&e)), Some(FfiError::from(&e)))
+            let text = crate::logging::redact_urls(&log_safe(&e)).into_owned();
+            (Err(text), Some(FfiError::from(&e)))
         }
     };
     let shown_before = dto::shown_count(&actor.ws, rid);
@@ -1252,9 +1283,12 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: rocketchat::Result<Messa
             tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "sending a message failed");
             // Discarded meanwhile: nothing to mark.
             if let Some(p) = pending(actor, rid, id) {
-                actor
-                    .ws
-                    .mark_pending_failed(rid, p.tmid.as_deref(), id, &log_safe(&e));
+                actor.ws.mark_pending_failed(
+                    rid,
+                    p.tmid.as_deref(),
+                    id,
+                    &crate::logging::redact_urls(&log_safe(&e)),
+                );
                 set_failed(actor, rid, id, Some(ErrorInfo::from(&e)));
             }
         }
@@ -1355,6 +1389,19 @@ fn readable(actor: &Actor, rid: &str) -> bool {
 /// Rule B's wait of open room `rid` (`reading`'s table).
 fn wait(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Wait {
     reading::awaiting_first_unread(
+        &actor.ws,
+        rid,
+        reading::first_unread(&actor.ws, rid, room.read.ls_due),
+        &room.read.seen,
+        room.read.dismissed_ls,
+        room.read.catching_up.is_some(),
+        room.read.question.answered,
+    )
+}
+
+/// The row of `reading`'s table that decides rule B for open room `rid`.
+fn judge(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Row {
+    reading::judge(
         &actor.ws,
         rid,
         reading::first_unread(&actor.ws, rid, room.read.ls_due),
@@ -1539,7 +1586,7 @@ fn answered(actor: &mut Actor, rid: &str, question: u64, result: rocketchat::Res
     // it and nothing else waits (`answered` also makes `wants_auto_read`
     // true while the subscription stays in this state).
     if readable(actor, rid) && actor.ws.subscription(rid).is_some_and(mark_clears) {
-        auto_read(actor, rid);
+        auto_read(actor, rid, "answer");
     }
 }
 
@@ -1554,6 +1601,7 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     let newest = newest_from_others(&actor.ws, rid);
     let due = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
     let now = reading::first_unread(&actor.ws, rid, due);
+    let state = reading::unread_state(&actor.ws, rid);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
@@ -1565,10 +1613,11 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     r.seen.note(now);
     r.in_flight = Some(read);
     r.waiters = waiters;
-    r.undo = Some((r.marked_upto, r.on_show, r.ls_due));
+    r.undo = Some((r.marked_upto, r.on_show, r.ls_due, r.due_state));
     r.on_show = false;
     r.marked_upto = r.marked_upto.max(newest);
     r.ls_due = r.marked_upto;
+    r.due_state = state;
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
         let result = rest.subscriptions_read_with(&rid, threads).await;
@@ -1582,15 +1631,72 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
 }
 
 /// The automatic mark (unread threads stay): one request at a time.
-fn auto_read(actor: &mut Actor, rid: &str) {
+/// `cause`: what asked for it, for the debug line ([`log_auto_mark`]).
+fn auto_read(actor: &mut Actor, rid: &str, cause: &'static str) {
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
     if room.read.in_flight.is_some() {
         room.read.again = true;
+        tracing::debug!(server = %actor.sid, rid, cause, "automatic mark: after the one in flight");
         return;
     }
+    log_auto_mark(actor, rid, cause);
     send_read(actor, rid, false, Vec::new());
+}
+
+/// The debug line of an automatic mark of open room `rid` about to go out:
+/// what asked for it, the rule, the row of `reading`'s table that let it
+/// through (`-` under rule A, which marks without it), and the positions
+/// that row judged by (the first unread's id and time, the oldest and
+/// newest row reported in this viewing, the first unread noted as seen, the
+/// last seen time and what a mark sent from here covers). Ids and times
+/// only: no text, no name.
+fn log_auto_mark(actor: &Actor, rid: &str, cause: &'static str) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let Some(room) = actor.rooms.rooms.get(rid) else {
+        return;
+    };
+    let r = &room.read;
+    let now = reading::first_unread(&actor.ws, rid, r.ls_due);
+    let rule_a = mark_on_open(actor);
+    // Rule A marks without the table: no row let it through.
+    let row = if rule_a {
+        "-"
+    } else {
+        judge(actor, rid, room).label()
+    };
+    let first = reading::first_unread_id(&actor.ws, rid, r.ls_due);
+    let reading::Reported {
+        range,
+        ends,
+        earlier,
+    } = r.seen.reported();
+    let ls = actor
+        .ws
+        .subscription(rid)
+        .and_then(|s| s.ls)
+        .map(|d| d.timestamp_millis());
+    tracing::debug!(
+        server = %actor.sid,
+        rid,
+        cause,
+        rule = if rule_a { "A" } else { "B" },
+        row,
+        first_unread = ?first,
+        first_unread_at = ?now.at(),
+        oldest_reported = ?ends.map(|e| e.0.as_str()),
+        oldest_reported_at = ?range.map(|r| r.0),
+        newest_reported = ?ends.map(|e| e.1.as_str()),
+        newest_reported_at = ?range.map(|r| r.1),
+        noted_seen_at = ?earlier,
+        ls = ?ls,
+        ls_due = ?r.ls_due,
+        on_show = r.on_show,
+        "automatic mark"
+    );
 }
 
 fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>) {
@@ -1618,6 +1724,7 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
     // Asked for: rule B waits for nothing until `ls` changes (also when
     // the mark fails; the automatic one then tries again).
     room.read.dismissed_ls = ls;
+    tracing::debug!(server = %actor.sid, rid, handle, threads, "explicit mark");
     if room.read.in_flight.is_some() {
         let queued = room.read.queued.get_or_insert_with(|| (false, Vec::new()));
         queued.0 |= threads;
@@ -1650,7 +1757,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
     r.in_flight = None;
     let undo = r.undo.take();
     if result.is_err()
-        && let Some((upto, on_show, due)) = undo
+        && let Some((upto, on_show, due, due_state)) = undo
     {
         // Not marked: the next change or reconnect tries again (not right
         // away, the network may be down).
@@ -1659,6 +1766,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
         // What an earlier mark covered, unless the server's `ls` reached it
         // meanwhile (`room_changed` drops it then).
         r.ls_due = due.filter(|d| ls < Some(*d));
+        r.due_state = r.ls_due.and(due_state);
     }
     let waiters = std::mem::take(&mut r.waiters);
     let queued = r.queued.take();
@@ -1671,6 +1779,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
     } else if again && result.is_ok() && readable(actor, rid) && wants_auto_read(actor, rid) {
         // A message that arrived meanwhile may have been counted after the
         // mark.
+        log_auto_mark(actor, rid, "again");
         send_read(actor, rid, false, Vec::new());
     }
 }
@@ -1696,7 +1805,19 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     };
     let shown = visible && !h.visible;
+    let changed = visible != h.visible;
     h.visible = visible;
+    if changed {
+        tracing::debug!(
+            server = %actor.sid,
+            rid,
+            handle,
+            visible,
+            room_was_visible = was,
+            room_visible = room.visible(),
+            "handle visibility"
+        );
+    }
     if !shown {
         return;
     }
@@ -1715,7 +1836,7 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     }
     if due || (!was && wants_auto_read(actor, &rid)) {
-        auto_read(actor, &rid);
+        auto_read(actor, &rid, if due { "open" } else { "shown" });
     }
 }
 
@@ -1730,6 +1851,8 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
         return;
     };
     let Some(at) = reading::shown_position(&actor.ws, &rid, id) else {
+        // Not a row the facade knows: the id is the host's input, not logged.
+        tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");
         return;
     };
     let Some(marked) = actor
@@ -1739,21 +1862,23 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
         .filter(|r| r.handles.get(&handle).is_some_and(|h| h.visible))
         .map(|r| r.read.ls_due)
     else {
+        tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported: handle hidden");
         return;
     };
+    tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported");
     let now = reading::first_unread(&actor.ws, &rid, marked);
     // Only a report that ends the wait marks: a mark that failed is tried
     // again at the next change or reconnect, as under rule A.
     let waited = !readable(actor, &rid);
     if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
-        room.read.seen.report(now, at);
+        room.read.seen.report(now, at, id);
     }
     if waited
         && !mark_on_open(actor)
         && readable(actor, &rid)
         && (show_due(actor, &rid) || wants_auto_read(actor, &rid))
     {
-        auto_read(actor, &rid);
+        auto_read(actor, &rid, "report");
     }
 }
 
@@ -1768,7 +1893,7 @@ pub(super) fn prefs_changed(actor: &mut Actor) {
     }
     for rid in open_rids(actor) {
         if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
-            auto_read(actor, &rid);
+            auto_read(actor, &rid, "rule switched");
         }
     }
 }
@@ -1797,6 +1922,7 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
             // elsewhere moves it back).
             if ls >= room.read.ls_due {
                 room.read.ls_due = None;
+                room.read.due_state = None;
             }
             // A first unread noted as seen that `ls` reached is read: a
             // "mark unread" from it waits for its row again.
@@ -1818,7 +1944,7 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
         && readable(actor, rid)
         && wants_auto_read(actor, rid)
     {
-        auto_read(actor, rid);
+        auto_read(actor, rid, "change");
     }
 }
 
@@ -1872,12 +1998,53 @@ fn mark_on_open(actor: &Actor) -> bool {
     }
 }
 
+/// The reading state of open room `rid` for its timeline snapshot: the row
+/// of `reading`'s table as a [`dto::RoomReading`] (always `NotWaiting` under
+/// rule A), and the first unread row while the subscription is unread as the
+/// table counts it (not by its threads alone) and no unread message may be
+/// older than the loaded page (row (b)). Row (e) while a mark sent from here
+/// is in flight, or done and the subscription still in the unread state it
+/// was sent at, is no wait: the mark's subscription change explains the
+/// state, and nothing is asked ([`unexplained`]). Once that state changed
+/// otherwise (a "mark unread" elsewhere whose `ls` is older than what the
+/// mark covered) the room shows that it waits, so a host offers its mark.
+fn reading_of(actor: &Actor, rid: &str, room: &OpenRoom) -> (dto::RoomReading, Option<String>) {
+    let row = judge(actor, rid, room);
+    let unread = !matches!(row, reading::Row::NoSubscription | reading::Row::NotUnread);
+    let loaded = !reading::first_unread(&actor.ws, rid, room.read.ls_due).not_loaded();
+    let first = (unread && loaded)
+        .then(|| reading::first_unread_id(&actor.ws, rid, room.read.ls_due))
+        .flatten();
+    let marking = room.read.in_flight.is_some()
+        || room.read.ls_due.is_some()
+            && room.read.due_state == reading::unread_state(&actor.ws, rid);
+    let state = if mark_on_open(actor) {
+        dto::RoomReading::NotWaiting
+    } else {
+        match row.wait() {
+            reading::Wait::No => dto::RoomReading::NotWaiting,
+            reading::Wait::FirstUnread => dto::RoomReading::FirstUnread,
+            reading::Wait::NotLoaded => dto::RoomReading::OlderMessages,
+            reading::Wait::CatchingUp => dto::RoomReading::CatchingUp,
+            reading::Wait::Unexplained if marking => dto::RoomReading::NotWaiting,
+            reading::Wait::Unexplained => dto::RoomReading::AskingServer,
+        }
+    };
+    (state, first)
+}
+
 /// Publishes the timeline of every open room whose input changed, and the
 /// current one to handles that have none yet.
 fn publish(actor: &mut Actor) {
     if actor.rooms.rooms.is_empty() {
         return;
     }
+    let readings: HashMap<String, (dto::RoomReading, Option<String>)> = actor
+        .rooms
+        .rooms
+        .iter()
+        .map(|(rid, room)| (rid.clone(), reading_of(actor, rid, room)))
+        .collect();
     let real_names = prefs(actor).real_names;
     let revisions = [
         Dirty::SETTINGS,
@@ -1906,6 +2073,10 @@ fn publish(actor: &mut Actor) {
             failed_rev: room.failed_rev,
             history_error: room.history_error.clone(),
             real_names,
+            reading: readings
+                .get(rid)
+                .map_or(dto::RoomReading::NotWaiting, |r| r.0),
+            first_unread_id: readings.get(rid).and_then(|r| r.1.clone()),
         };
         if room.key.as_ref() != Some(&key) {
             let snapshot = dto::snapshot(&TimelineInput {
@@ -1916,6 +2087,8 @@ fn publish(actor: &mut Actor) {
                 history_error: room.history_error.as_ref(),
                 real_names,
                 now,
+                reading: key.reading,
+                first_unread_id: key.first_unread_id.clone(),
             });
             room.key = Some(key);
             if let Some(s) = snapshot
@@ -2162,7 +2335,8 @@ mod tests {
             .spawn_account(
                 sid,
                 StartMode::SignedOut {
-                    meta: Some(rustket_core::login::LoginMeta::default()),
+                    meta: rustket_core::login::LoginMeta::default(),
+                    version: None,
                 },
             )
             .unwrap();

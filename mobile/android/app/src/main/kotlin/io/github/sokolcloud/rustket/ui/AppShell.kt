@@ -172,11 +172,10 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
 @Composable
 private fun roomState(core: AppCore, entry: AccountEntry, rid: String): RoomScreenState = key(entry) {
     val view by entry.view.collectAsStateWithLifecycle()
-    val load by entry.load.collectAsStateWithLifecycle()
     val openRow by entry.openRow.collectAsStateWithLifecycle()
     val session by core.session.collectAsStateWithLifecycle()
     val phase = session?.takeIf { it.key == OpenRoom(entry.serverId, rid) }?.phase?.collectAsStateWithLifecycle()?.value
-    RoomScreenRules.state(rid, view, openRow, load.loadedFor(view), held = phase == RoomPhase.Open)
+    RoomScreenRules.state(rid, view, openRow, held = phase == RoomPhase.Open)
 }
 
 @Composable

@@ -3,18 +3,26 @@ package io.github.sokolcloud.rustket.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -34,8 +42,9 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 
 /**
- * The account screen, from the room list's top bar: who is signed in where, the connection,
- * sign-out, removing the workspace and (debug builds) the diagnostics.
+ * The account screen, from the room list's top bar: who is signed in where, the server's
+ * version, the connection, the rule for marking rooms read (shared by every account), sign-out,
+ * removing the workspace and (debug builds) the diagnostics.
  */
 @Composable
 fun AccountScreen(
@@ -76,6 +85,13 @@ fun AccountScreen(
         if (label != info.url) {
             Text(info.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        info.serverVersion?.let {
+            Text(
+                str(R.string.mobile_add_server_version, it),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Status(connection)
@@ -85,6 +101,8 @@ fun AccountScreen(
                 sync?.let { Status(it) }
             }
         }
+        val readRule by core.markReadOnOpen.collectAsStateWithLifecycle()
+        readRule?.let { ReadRule(it, core::setMarkReadOnOpen) }
         LogoutButton(core, entry.serverId, signingOut)
         OutlinedButton(onClick = onRemove, modifier = Modifier.fillMaxWidth()) {
             Text(str(R.string.status_menu_remove_server))
@@ -92,6 +110,48 @@ fun AccountScreen(
         if (core.debug) {
             TextButton(onClick = { core.showDiagnostics(true) }) { Text(str(R.string.diag_title)) }
         }
+    }
+}
+
+/**
+ * The rule for marking rooms read (`mark_read_on_open`, shared with every account and the
+ * desktop, which the caption says): when a room is on screen ([onOpen] true), or once its
+ * first unread message was.
+ */
+@Composable
+private fun ReadRule(onOpen: Boolean, onChange: (Boolean) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(vertical = 8.dp).selectableGroup()) {
+            Text(
+                str(R.string.mobile_settings_read_rule),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).semantics { heading() },
+            )
+            Text(
+                str(R.string.mobile_settings_read_rule_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            )
+            RuleLine(str(R.string.mobile_settings_read_rule_on_seen), !onOpen) { onChange(false) }
+            RuleLine(str(R.string.mobile_settings_read_rule_on_open), onOpen) { onChange(true) }
+        }
+    }
+}
+
+@Composable
+private fun RuleLine(label: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Spacer(Modifier.width(16.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

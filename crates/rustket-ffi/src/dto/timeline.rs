@@ -46,10 +46,66 @@ pub struct TimelineSnapshot {
     pub loading_before: bool,
     /// Loading the last older page failed; `Room.load_older` retries.
     pub history_error: Option<ErrorInfo>,
-    /// Draw the "new messages" divider above the row with this id.
+    /// Draw the "new messages" divider above the row with this id. It stays
+    /// on the row where the user began to read while the room stays visible
+    /// (after a mark it may name a row that is read now): the first unread
+    /// row is `first_unread_id`.
     pub unread_divider_id: Option<String>,
     /// "alice is typing…" under the timeline; `None` when nobody is.
     pub typing: Option<LocalizedText>,
+    /// What the room waits for before it is marked read by itself, as the
+    /// guide's table (Rooms, Marking read) sees it now. A visible room shows
+    /// an unread bar under `OlderMessages`, and under `FirstUnread` while the
+    /// row of `first_unread_id` is neither on screen nor below the rows on
+    /// screen (as the desktop's bar shows); none while the first page loads
+    /// (`rows` empty and `loading_before`; the state is `OlderMessages` until
+    /// that page is in). `CatchingUp` (until the reconnect's resync is
+    /// in) and `AskingServer` (a message's subscription change comes before
+    /// the message) are short waits as a rule: a bar that is not on screen
+    /// yet shows only after a moment, and a bar already on screen stays; see
+    /// `Room.message_shown`.
+    pub reading: RoomReading,
+    /// The row the reading rule takes for the first unread message, when it
+    /// is loaded and shown: the oldest shown message from someone else after
+    /// the last seen time (or after what a mark sent from here covered, until
+    /// the server's new last seen time arrives). `None` when the room is not
+    /// unread (or unread by its threads only), has no last seen time, or no
+    /// such row is loaded. Unlike `unread_divider_id`, it follows marks and
+    /// new messages at once: a "jump to the first unread" scrolls here.
+    pub first_unread_id: Option<String>,
+}
+
+/// What a room waits for before it is marked read by itself (rule B of the
+/// guide's table, `Rustket.mark_read_on_open` off); `NotWaiting` under rule
+/// A, which never waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoomReading {
+    /// Nothing: the room is read, or is marked as soon as it is visible (and
+    /// a mark can go out: a mark that failed offline is tried again at the
+    /// next change). Also a room unread only by its threads, a room whose
+    /// unread state the user dismissed with `mark_read`, and a room without
+    /// a last seen time.
+    NotWaiting,
+    /// Row (c): the first unread message (`first_unread_id`) has not been on
+    /// screen in this viewing: report rows with `message_shown`.
+    FirstUnread,
+    /// Row (b): unread messages may be older than the loaded page: page back
+    /// with `load_older`.
+    OlderMessages,
+    /// Row (a): the room catches up after a reconnect or a resume (at every
+    /// lost connection). Short as a rule (until the resync is in): a bar not
+    /// on screen yet shows only after a moment, one on screen stays
+    /// (`reading`).
+    CatchingUp,
+    /// Row (e): no loaded row explains the unread state; the room waits for
+    /// the message or asks the server (`mark_read` always works). Also a
+    /// room whose unread state changed after a mark sent from here, before
+    /// that mark's last seen time arrived (a "mark unread" elsewhere): it
+    /// asks nothing then and waits for the next change or `mark_read`.
+    /// Short as a rule (the message follows its subscription change): a bar
+    /// not on screen yet shows only after a moment, one on screen stays
+    /// (`reading`).
+    AskingServer,
 }
 
 /// The top bar of an open room.
@@ -236,6 +292,9 @@ pub(crate) struct TimelineInput<'a> {
     pub real_names: Option<bool>,
     /// For the typing line (activities expire).
     pub now: Instant,
+    /// The room's reading state (`rooms::reading_of`).
+    pub reading: RoomReading,
+    pub first_unread_id: Option<String>,
 }
 
 /// The snapshot of room `input.rid`; `None` when the room has no open
@@ -278,6 +337,8 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
             .typing()
             .label(input.rid, None, input.now, ws.username())
             .map(|l| typing_text(&l)),
+        reading: input.reading,
+        first_unread_id: input.first_unread_id.clone(),
     })
 }
 
@@ -833,6 +894,8 @@ mod tests {
                 history_error: self.history_error.as_ref(),
                 real_names: self.real_names,
                 now: Instant::now(),
+                reading: RoomReading::NotWaiting,
+                first_unread_id: None,
             })
         }
     }

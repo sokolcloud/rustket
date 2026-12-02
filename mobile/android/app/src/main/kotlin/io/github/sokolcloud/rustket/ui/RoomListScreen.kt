@@ -67,7 +67,6 @@ import io.github.sokolcloud.rustket.app.FoldMark
 import io.github.sokolcloud.rustket.app.ListContent
 import io.github.sokolcloud.rustket.app.ListHold
 import io.github.sokolcloud.rustket.app.ListRules
-import io.github.sokolcloud.rustket.app.LoadTracker
 import io.github.sokolcloud.rustket.app.RoomItem
 import io.github.sokolcloud.rustket.app.RoomListView
 import io.github.sokolcloud.rustket.app.RoomTime
@@ -85,7 +84,6 @@ import kotlinx.coroutines.CancellationException
 fun RoomListScreen(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, listState: LazyListState, padding: PaddingValues) {
     val view by entry.view.collectAsStateWithLifecycle()
     val search by entry.search.collectAsStateWithLifecycle()
-    val load by entry.load.collectAsStateWithLifecycle()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,7 +92,7 @@ fun RoomListScreen(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, lis
             .imePadding(),
     ) {
         Strip(core, entry, timed)
-        HeldList(view, search?.filter ?: "", load, listState) { content ->
+        HeldList(view, search?.filter ?: "", listState) { content ->
             when (content) {
                 ListContent.Searching -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 ListContent.Loading -> Centered { Progress(str(R.string.app_loading_rooms)) }
@@ -117,7 +115,6 @@ fun RoomListScreen(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, lis
 private fun HeldList(
     view: RoomListView,
     filter: String,
-    load: LoadTracker,
     listState: LazyListState,
     content: @Composable (ListContent) -> Unit,
 ) {
@@ -168,7 +165,7 @@ private fun HeldList(
                 }
             },
     ) {
-        content(ListRules.content(shown, filter, load.loadedFor(shown)))
+        content(ListRules.content(shown, filter))
     }
 }
 

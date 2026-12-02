@@ -34,11 +34,15 @@ struct Key {
     filter: String,
     epoch: u64,
     signed_in: bool,
+    loaded: bool,
     kept_unread: Option<String>,
 }
 
 pub(super) struct ViewState {
     filter: String,
+    /// The workspace epoch whose first load was applied
+    /// (`RoomListSnapshot.loaded`).
+    loaded: Option<u64>,
     key: Option<Key>,
     /// The settings read for `prefs_rev`.
     prefs: Option<(u64, UiPrefs)>,
@@ -49,6 +53,7 @@ impl ViewState {
     pub(super) fn new(filter: String) -> Self {
         Self {
             filter,
+            loaded: None,
             key: None,
             prefs: None,
         }
@@ -65,6 +70,12 @@ pub(super) fn handle(actor: &mut Actor, cmd: ViewCmd) {
             actor.view.filter = filter;
         }
     }
+}
+
+/// The account's first load of this sign-in (this workspace) was applied:
+/// from now on its room lists say `loaded`.
+pub(super) fn first_load_applied(actor: &mut Actor) {
+    actor.view.loaded = Some(actor.epoch);
 }
 
 /// Recomputes and publishes the room list when an observer is set and
@@ -90,6 +101,7 @@ pub(super) fn publish(actor: &mut Actor) {
         filter: actor.view.filter.clone(),
         epoch: actor.epoch,
         signed_in: actor.is_signed_in(),
+        loaded: actor.is_signed_in() && actor.view.loaded == Some(actor.epoch),
         kept_unread: rooms::kept_unread(actor),
     };
     if actor.view.key.as_ref() == Some(&key) {
@@ -124,6 +136,7 @@ pub(super) fn publish(actor: &mut Actor) {
     actor.shared.publish_room_list(RoomListSnapshot {
         revision: 0,
         filter: key.filter.clone(),
+        loaded: key.loaded,
         sections,
     });
     actor.view.key = Some(key);

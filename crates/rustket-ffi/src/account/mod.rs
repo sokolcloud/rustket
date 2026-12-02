@@ -112,6 +112,10 @@ pub(crate) struct AccountShared {
     list_rev: AtomicU64,
     /// The room-list filter, kept across actor restarts.
     filter: Mutex<String>,
+    /// The server's version as the account last knew it (`AccountInfo`),
+    /// set by the actor before the state of the same batch is published. A
+    /// leaf lock.
+    server_version: Mutex<Option<String>>,
     signed_in: AtomicBool,
     /// Grows with every sign-out (by the host or the server). A token write
     /// started before a sign-out is skipped (`login::store_token`).
@@ -147,6 +151,7 @@ impl AccountShared {
             state_rev: AtomicU64::new(0),
             list_rev: AtomicU64::new(0),
             filter: Mutex::default(),
+            server_version: Mutex::default(),
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
             stopped: AtomicBool::new(false),
@@ -254,6 +259,23 @@ impl AccountShared {
 
     pub(crate) fn set_filter(&self, filter: &str) {
         filter.clone_into(&mut self.filter.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    pub(crate) fn server_version(&self) -> Option<String> {
+        self.server_version
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn set_server_version(&self, version: Option<&str>) {
+        let mut v = self
+            .server_version
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if v.as_deref() != version {
+            *v = version.map(str::to_owned);
+        }
     }
 
     /// Queues a notice for the observer (dropped when none is set).
@@ -369,21 +391,28 @@ impl Account {
         self.server_id.as_str().to_owned()
     }
 
-    /// The server as configured. Once the `Rustket` is gone or the server
-    /// is removed (`Rustket.remove_server`), only `server_id` and
-    /// `signed_in` are filled in (`url` and `name` empty, `username` null).
+    /// The server as configured, and its version once the account knows it
+    /// (`server_version`). Once the `Rustket` is gone or the server is
+    /// removed (`Rustket.remove_server`), only `server_id` and `signed_in`
+    /// are filled in (`url` and `name` empty, `username` and
+    /// `server_version` null).
     pub fn info(&self) -> AccountInfo {
         let signed_in = self.shared.is_signed_in();
         self.app
             .upgrade()
             .and_then(|app| app.account_info(&self.server_id))
-            .map(|info| AccountInfo { signed_in, ..info })
+            .map(|info| AccountInfo {
+                signed_in,
+                server_version: self.shared.server_version(),
+                ..info
+            })
             .unwrap_or_else(|| AccountInfo {
                 server_id: self.server_id(),
                 url: String::new(),
                 name: String::new(),
                 username: None,
                 signed_in,
+                server_version: None,
             })
     }
 

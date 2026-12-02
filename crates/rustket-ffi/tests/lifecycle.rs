@@ -2,26 +2,26 @@
 //! nothing connects until `resume`), `Rustket.resume` (a new session that
 //! catches up with a delta) and `Rustket.network_changed`, against the mock
 //! server of `support/mock_rc.rs`. The 24 h rule and the debounce intervals
-//! are unit tests in `src/account/lifecycle.rs`.
+//! are unit tests in `src/account/lifecycle.rs`; a close that hangs behind
+//! a blocked socket is `stuck_writer.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustket_core::ServerId;
 use rustket_ffi::{
-    Account, AccountPhase, AccountSnapshot, Connection, FfiError, LoginOutcome, Room, Rustket,
-    SyncStatus,
+    Account, AccountPhase, AccountSnapshot, Connection, FfiError, LoginOutcome, Rustket, SyncStatus,
 };
 use serde_json::json;
 use support::account::*;
-use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, UNREAD_PEEK, WAIT};
+use support::mock_rc::{Gate, MockRc, Reply, TOKEN, UID, WAIT};
 use support::rooms::*;
 use support::{dirs, proxied};
 
@@ -83,93 +83,6 @@ fn loads(mock: &MockRc) -> (usize, usize) {
 /// A start refused while the app is suspended (`lifecycle::start_refused`).
 const START_REFUSED: &str = "no session while the app is suspended";
 
-/// The close of a dropped session that timed out (`session::stop`).
-const CLOSE_TIMED_OUT: &str = "closing a dropped session timed out";
-
-/// Whether [`stuck_writer`] can block the client's DDP writer here. It
-/// needs loopback socket buffers smaller than its 8 MiB frames: true on
-/// Linux and macOS (both passed in CI); Windows takes them all in, so the
-/// close never hangs there (both Windows jobs failed in CI). The code
-/// under test has nothing specific to a system.
-fn writer_can_be_stuck() -> bool {
-    cfg!(any(target_os = "linux", target_os = "macos"))
-}
-
-/// Whether the close behind [`stuck_writer`] is sure to hang until it is
-/// given up. On Linux the blocked write stays blocked. On macOS it nearly
-/// always does, but in one CI run (2026-12-02) the timeout's line never
-/// came. [`stuck_writer`] now waits until the writer is blocked, which was
-/// not checked then; what is left is a blocked write that fails instead of
-/// blocking, after which the connection closes without the timeout. Whether
-/// macOS does that is not known, so there the tests check what they bound
-/// and not that the close hung.
-fn close_surely_hangs() -> bool {
-    cfg!(target_os = "linux")
-}
-
-/// The mock with the test rooms plus one whose id (8 MiB) is too large for
-/// the socket buffers, signed in; returns the id, and first a guard that
-/// keeps other tests with such a room waiting (bind it first, so that it is
-/// dropped last): in a debug build each holds the shared runtime's workers
-/// for seconds with its frames. This reduces how much such tests overlap;
-/// their frames still slow every other test of this binary.
-fn big_room_setup(name: &str) -> (MutexGuard<'static, ()>, Setup, String) {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let big = format!("r-{}", "x".repeat(8 << 20));
-    let b = big.clone();
-    let s = setup_with(name, move |mock| {
-        let mut sub = subscription(QUIET);
-        sub["rid"] = json!(b);
-        sub["_id"] = json!("s-big");
-        sub["name"] = json!("big");
-        sub["fname"] = json!("big");
-        let subs = vec![subscription(QUIET), subscription(MAIN), sub];
-        mock.route(
-            "GET",
-            "/api/v1/subscriptions.get",
-            Reply::json(200, json!({"update": subs, "remove": [], "success": true})),
-        );
-        let room = |rid: &str, name: &str| {
-            json!({
-                "_id": rid, "name": name, "fname": name, "t": "c", "msgs": 1, "usersCount": 2,
-                "ro": false, "default": false, "sysMes": true,
-                "ts": iso(T0 - 1_000_000), "_updatedAt": iso(T0 - 1_000_000),
-                "u": {"_id": "u-admin", "username": "admin", "name": "Admin"},
-            })
-        };
-        let rooms = [room(QUIET, "quiet"), room(MAIN, "main"), room(&b, "big")];
-        mock.route(
-            "GET",
-            "/api/v1/rooms.get",
-            Reply::json(200, json!({"update": rooms, "remove": [], "success": true})),
-        );
-    });
-    (guard, s, big)
-}
-
-/// Opens the big room of [`big_room_setup`] with its socket's reading
-/// stopped after the room's first stream: the client's DDP writer blocks on
-/// the full socket with the other streams, and a close waits behind it until
-/// it is given up. Returns once the writer is in a later stream's frame
-/// (bytes of it wait unread), so that a close sent then queues behind it.
-fn stuck_writer(s: &Setup, big: &str) -> Arc<Room> {
-    let prefix = format!("{big}/");
-    let is_big_sub = move |f: &serde_json::Value| {
-        f["msg"] == "sub"
-            && f["params"][0]
-                .as_str()
-                .is_some_and(|p| p.starts_with(&prefix))
-    };
-    s.mock.freeze_after(is_big_sub);
-    let obs = RoomRec::new();
-    let room = open(&s.account, big, &obs).unwrap();
-    wait_slow("the writer in a frame never read", || {
-        s.mock.unread_ddp_bytes(0) >= UNREAD_PEEK
-    });
-    room
-}
-
 /// A started `Rustket` on the mock, signed in, with an observer.
 fn signed_in(mock: &MockRc, name: &str) -> (Arc<Rustket>, Arc<Account>, Arc<Recorder>) {
     let (rk, account, _dirs) = account_on(mock, name);
@@ -177,33 +90,6 @@ fn signed_in(mock: &MockRc, name: &str) -> (Arc<Rustket>, Arc<Account>, Arc<Reco
     account.set_observer(Some(rec.clone()));
     sign_in(&account, &rec);
     (rk, account, rec)
-}
-
-#[test]
-fn suspend_closes_within_timeout_when_socket_stuck() {
-    if proxied() || !writer_can_be_stuck() {
-        return;
-    }
-    let logs = logs();
-    let (_one_at_a_time, s, big) = big_room_setup("life-stuck");
-    let sid = s.account.server_id();
-    let _room = stuck_writer(&s, &big);
-    let started = Instant::now();
-    assert_eq!(suspend(&s.rk), Ok(()));
-    let took = started.elapsed();
-    // Far below the socket's 60 s write timeout, with room for a slow,
-    // loaded machine; the design's 3 s is pinned by the unit test
-    // `suspend_limits_fit_the_bound` (`src/account/lifecycle.rs`).
-    assert!(took < Duration::from_secs(8), "suspend took {took:?}");
-    // The close did hang: it was given up after its timeout.
-    if close_surely_hangs() {
-        wait_log(&logs, &sid, CLOSE_TIMED_OUT);
-    }
-    let state = s.account.state();
-    assert!(suspended(&state), "{state:?}");
-    assert!(s.account.info().signed_in);
-    assert!(s.rk.accounts()[0].signed_in);
-    s.mock.kill();
 }
 
 /// The flush part is a smoke check: the config writer saves at once by
@@ -214,6 +100,7 @@ fn suspend_is_idempotent_and_flushes_the_config() {
     if proxied() {
         return;
     }
+    let logs = logs();
     let mock = MockRc::start();
     let (rk, account, _dirs) = account_on(&mock, "life-idempotent");
     let rec = Recorder::new();
@@ -225,10 +112,25 @@ fn suspend_is_idempotent_and_flushes_the_config() {
     prefs.group_by_type = !prefs.group_by_type;
     rk.set_room_list_prefs(prefs);
     assert_eq!(suspend(&rk), Ok(()));
-    // On disk when `suspend` returns.
-    let saved = rustket_core::AppConfig::load(Path::new(&dirs.config_dir)).unwrap();
-    assert_eq!(saved.ui.unread_on_top, prefs.unread_on_top);
-    assert_eq!(saved.ui.group_by_type, prefs.group_by_type);
+    let on_disk = || {
+        let saved = rustket_core::AppConfig::load(Path::new(&dirs.config_dir)).unwrap();
+        (saved.ui.unread_on_top, saved.ui.group_by_type)
+            == (prefs.unread_on_top, prefs.group_by_type)
+    };
+    // On disk when `suspend` returns, unless the flush was given up after
+    // its limit (`FLUSH_LIMIT`, a writer slower than that): `suspend` says
+    // so before it returns, and the writer still saves. The line names no
+    // server; another test's suspension may log it too, which only makes
+    // this run wait.
+    let flush_given_up = logs
+        .flushed_since_start()
+        .iter()
+        .any(|l| l.contains("the config may not be saved before the app is suspended"));
+    if flush_given_up {
+        wait_until("the config on disk", on_disk);
+    } else {
+        assert!(on_disk(), "not on disk when suspend returned");
+    }
     let state = account.state();
     assert!(suspended(&state), "{state:?}");
     let connections = mock.ddp_connections();
@@ -278,8 +180,9 @@ fn resume_waits_for_the_old_session_to_close() {
     // A close that finishes: the old socket ends and one new one opens. The
     // order of the two is not asserted here: the mock records each socket's
     // times in its own task, which under load may see the old one end late.
-    // The unit test `resume_waits_for_the_close_before_starting` and the
-    // second half below check the order on the client's side.
+    // The unit test `resume_waits_for_the_close_before_starting` and
+    // `stuck_writer.rs` (a close that hangs) check the order on the client's
+    // side.
     let mock = MockRc::start();
     let (rk, account, rec) = signed_in(&mock, "life-wait-close");
     // The socket answers nothing more, not even the close; the client's
@@ -290,53 +193,12 @@ fn resume_waits_for_the_old_session_to_close() {
     rec.wait_state("suspended", suspended);
     let from = seen(&rec);
     rk.resume();
-    wait_slow("online again", || {
-        rec.seen.lock().unwrap().states[from..].iter().any(online)
-    });
+    wait_after(&rec, from, "online again", online);
     mock.wait_ddp_end(0);
     let spans = mock.ddp_spans();
     assert_eq!(spans.len(), 2, "{spans:?}");
     assert_eq!(join_within(suspending), Ok(()));
     assert!(online(&account.state()));
-
-    // A close that hangs: the new session waits until it is given up.
-    if !writer_can_be_stuck() {
-        return;
-    }
-    let logs = logs();
-    let (_one_at_a_time, s, big) = big_room_setup("life-wait-stuck");
-    let sid = s.account.server_id();
-    let _room = stuck_writer(&s, &big);
-    let rk = s.rk.clone();
-    let suspending = std::thread::spawn(move || suspend(&rk));
-    s.rec.wait_state("suspended", suspended);
-    let from = seen(&s.rec);
-    s.rk.resume();
-    wait_slow("the second connection", || s.mock.ddp_connections() >= 2);
-    // Logged before the close counts as done, so before the new session
-    // could start (only what was logged before this point counts); never
-    // twice.
-    let timed_out = log_count(&logs, &sid, CLOSE_TIMED_OUT);
-    if close_surely_hangs() {
-        assert_eq!(timed_out, 1);
-    } else {
-        assert!(timed_out <= 1, "{timed_out}");
-    }
-    assert_eq!(join_within(suspending), Ok(()));
-    wait_slow("online again", || {
-        s.rec.seen.lock().unwrap().states[from..].iter().any(online)
-    });
-    s.mock.kill();
-}
-
-/// Polls `cond` until it holds, at most 30 s: on a slow or loaded machine
-/// the 8 MiB room of [`big_room_setup`] takes longer than [`WAIT`].
-fn wait_slow(what: &str, cond: impl Fn() -> bool) {
-    let deadline = Instant::now() + 3 * WAIT;
-    while !cond() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test]

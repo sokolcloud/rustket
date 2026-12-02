@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.BadgeVariant
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
+import io.github.sokolcloud.rustket.ffi.FoldedMark
 import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.Me
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
@@ -44,17 +45,19 @@ fun row(
     draft: Boolean = false,
     dm: PresenceStatus? = null,
     preview: RoomPreview? = null,
+    roomName: String = name,
 ) = RoomRow(
-    rid, kind, name, "https://chat.example.com/avatar/room/$rid?size=128", indicator, favorite, muted,
+    rid, kind, name, roomName, "https://chat.example.com/avatar/room/$rid?size=128", indicator, favorite, muted,
     readOnly = false, encrypted = encrypted, invited = invited, hasDraft = draft, dmStatus = dm,
     lastActivityMs = 1_000L, preview = preview,
 )
 
-fun section(id: String, vararg rows: RoomRow, kind: SectionKind? = null) =
-    RoomSection(id, kind, TextLabel.Verbatim(id), rows.toList())
+fun section(id: String, vararg rows: RoomRow, kind: SectionKind? = null, folded: FoldedMark? = null) =
+    RoomSection(id, kind, TextLabel.Verbatim(id), rows.toList(), folded)
 
-fun snapshot(revision: ULong, filter: String, vararg sections: RoomSection) =
-    RoomListSnapshot(revision, filter, sections.toList())
+/** A list as the facade publishes it; [loaded]: computed after the account's first load. */
+fun snapshot(revision: ULong, filter: String, vararg sections: RoomSection, loaded: Boolean = true) =
+    RoomListSnapshot(revision, filter, loaded, sections.toList())
 
 /** A row's fields to what is drawn; the folded sections' marks; the list's states. */
 class RoomListTest {
@@ -150,56 +153,21 @@ class RoomListTest {
     }
 
     @Test
-    fun aFoldedSectionCountsAsTheDesktopDoes() {
-        // indicators::rc_collapsed: the numbers summed, plus one for each room unread without a
-        // number (a plain channel message); the loudest colour.
-        val rows = listOf(
-            row("a", indicator = NONE.copy(count = 2u, variant = BadgeVariant.UNREAD, marked = true)),
-            row("b", indicator = NONE.copy(count = 1u, variant = BadgeVariant.MENTION, marked = true)),
-            row("c", indicator = NONE.copy(highlighted = true, marked = true)),
-            row("d"),
-        )
-        assertEquals(FoldMark.Count(4u, BadgeTone.MENTION), SectionRules.foldMark(rows))
-        // Only plain channel messages: a grey number, never a dot.
-        val plain = listOf(
-            row("p1", indicator = NONE.copy(highlighted = true, marked = true)),
-            row("p2", indicator = NONE.copy(highlighted = true, marked = true)),
-        )
-        assertEquals(FoldMark.Count(2u, BadgeTone.UNREAD), SectionRules.foldMark(plain))
-        // A room with hidden unread status is not marked: it does not count.
-        assertNull(SectionRules.foldMark(listOf(row("h", indicator = NONE))))
-    }
-
-    @Test
-    fun aFoldedSectionHidingAMentionSaysSo() {
-        val rows = listOf(row("x"), row("m", muted = true, indicator = NONE.copy(count = 1u, variant = BadgeVariant.MENTION)))
-        assertEquals(FoldMark.Count(1u, BadgeTone.MENTION), SectionRules.foldMark(rows))
-    }
-
-    @Test
-    fun aFoldedSectionWithDotsOnlyShowsADot() {
-        // The Rustket scheme's dots: no number to add up.
-        val rows = listOf(
-            row("a", indicator = NONE.copy(dot = true, variant = BadgeVariant.UNREAD, marked = true)),
-            row("b", indicator = NONE.copy(dot = true, variant = BadgeVariant.GROUP_MENTION, marked = true)),
-        )
-        assertEquals(FoldMark.Dot(BadgeTone.GROUP_MENTION, 2), SectionRules.foldMark(rows))
-    }
-
-    @Test
-    fun aFoldedSectionWithNothingUnreadOrOnlyQuietRoomsHasNoMark() {
-        assertNull(SectionRules.foldMark(listOf(row("a"), row("b"))))
-        // The Rustket scheme's muted badge does not count (desktop: collapsed_unread).
-        val quiet = row("q", indicator = NONE.copy(count = 5u, variant = BadgeVariant.MUTED, marked = false))
-        assertNull(SectionRules.foldMark(listOf(quiet)))
-    }
-
-    @Test
-    fun rocketChatsOrderPicksTheFoldedColour() {
-        assertEquals(BadgeTone.MENTION, SectionRules.loudest(BadgeTone.entries))
-        assertEquals(BadgeTone.THREAD, SectionRules.loudest(listOf(BadgeTone.GROUP_MENTION, BadgeTone.THREAD, BadgeTone.UNREAD)))
-        assertEquals(BadgeTone.GROUP_MENTION, SectionRules.loudest(listOf(BadgeTone.UNREAD, BadgeTone.GROUP_MENTION)))
-        assertNull(SectionRules.loudest(emptyList()))
+    fun aFoldedSectionShowsTheFacadesMark() {
+        // The facade computes it for the scheme in force (rooms that hide their unread state
+        // skipped, which a row cannot tell): a number, or the Rustket scheme's dot.
+        val count = section("c", row("a"), folded = FoldedMark(4u, BadgeVariant.MENTION, dot = false, rooms = 3u))
+        assertEquals(FoldMark.Count(4u, BadgeTone.MENTION), SectionRules.foldMark(count))
+        val dot = section("d", row("a"), folded = FoldedMark(0u, BadgeVariant.GROUP_MENTION, dot = true, rooms = 2u))
+        assertEquals(FoldMark.Dot(BadgeTone.GROUP_MENTION, 2), SectionRules.foldMark(dot))
+        // Rows that look unread do not make a mark the facade did not give.
+        val unread = row("u", indicator = NONE.copy(count = 2u, variant = BadgeVariant.UNREAD, marked = true))
+        assertNull(SectionRules.foldMark(section("n", unread)))
+        // Only a folded header shows it.
+        val list = snapshot(1u, "", section("c", unread, folded = FoldedMark(2u, BadgeVariant.UNREAD, false, 1u)))
+        val header = { folded: Set<String> -> RoomListView.of(list, folded).items.first() as RoomItem.Header }
+        assertEquals(FoldMark.Count(2u, BadgeTone.UNREAD), header(setOf("c")).mark)
+        assertNull(header(emptySet()).mark)
     }
 
     @Test
@@ -208,7 +176,12 @@ class RoomListTest {
             5u,
             "",
             section("favorites", row("f1"), kind = SectionKind.FAVORITES),
-            section("channels", row("c1", indicator = NONE.copy(count = 1u, variant = BadgeVariant.MENTION)), row("c2")),
+            section(
+                "channels",
+                row("c1", indicator = NONE.copy(count = 1u, variant = BadgeVariant.MENTION)),
+                row("c2"),
+                folded = FoldedMark(1u, BadgeVariant.MENTION, dot = false, rooms = 1u),
+            ),
         )
         val open = RoomListView.of(list, emptySet())
         assertEquals(listOf("s:favorites", "r:f1", "s:channels", "r:c1", "r:c2"), open.items.map { it.key })
@@ -271,23 +244,33 @@ class RoomListTest {
         val all = RoomListView.of(snapshot(3u, "", section("channels", row("a"))), emptySet())
         val found = RoomListView.of(snapshot(4u, "ab", section("channels", row("ab"))), emptySet())
         val none = RoomListView.of(snapshot(5u, "zz"), emptySet())
-        assertEquals(ListContent.Rooms(all), ListRules.content(all, "", loaded = true))
+        assertEquals(ListContent.Rooms(all), ListRules.content(all, ""))
         // The unfiltered list is not the result of a search, nor the reverse.
-        assertEquals(ListContent.Searching, ListRules.content(all, "ab", loaded = true))
-        assertEquals(ListContent.Searching, ListRules.content(found, "", loaded = true))
-        assertEquals(ListContent.Searching, ListRules.content(found, "abc", loaded = true))
-        assertEquals(ListContent.Rooms(found), ListRules.content(found, " ab ", loaded = true))
-        assertEquals(ListContent.NothingFound, ListRules.content(none, "zz", loaded = false))
+        assertEquals(ListContent.Searching, ListRules.content(all, "ab"))
+        assertEquals(ListContent.Searching, ListRules.content(found, ""))
+        assertEquals(ListContent.Searching, ListRules.content(found, "abc"))
+        assertEquals(ListContent.Rooms(found), ListRules.content(found, " ab "))
+        val notLoaded = RoomListView.of(snapshot(5u, "zz", loaded = false), emptySet())
+        assertEquals(ListContent.NothingFound, ListRules.content(notLoaded, "zz"))
+        assertEquals(ListContent.NothingFound, ListRules.content(none, "zz"))
     }
 
     @Test
     fun anEmptyListIsNoRoomsOnlyOnceTheFirstLoadHasFinished() {
-        val empty = RoomListView.of(snapshot(2u, ""), emptySet())
-        assertEquals(ListContent.Loading, ListRules.content(RoomListView.EMPTY, "", loaded = false))
-        assertEquals(ListContent.Loading, ListRules.content(empty, "", loaded = false))
-        assertEquals(ListContent.NoRooms, ListRules.content(empty, "", loaded = true))
+        // The facade's `loaded`: the list was computed after the account's first load.
+        val loading = RoomListView.of(snapshot(2u, "", loaded = false), emptySet())
+        val loaded = RoomListView.of(snapshot(3u, ""), emptySet())
+        assertFalse(loading.loaded)
+        assertTrue(loaded.loaded)
+        assertEquals(ListContent.Loading, ListRules.content(RoomListView.EMPTY, ""))
+        assertEquals(ListContent.Loading, ListRules.content(loading, ""))
+        assertEquals(ListContent.NoRooms, ListRules.content(loaded, ""))
         // Not computed yet for a search either.
-        assertEquals(ListContent.Searching, ListRules.content(RoomListView.EMPTY.copy(filter = "a"), "a", loaded = true))
+        assertEquals(ListContent.Searching, ListRules.content(RoomListView.EMPTY.copy(filter = "a"), "a"))
+        // A link to a room the list will hold waits instead of "not in your list".
+        val request = RoomRequest("s", "R1", null)
+        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, loading, true))
+        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(request, loaded, true))
     }
 
     private fun state(
@@ -298,55 +281,14 @@ class RoomListTest {
     ) = AccountSnapshot(1u, "s1", phase, connection, sync, user?.let { Me(it, null, null, PresenceStatus.ONLINE, null) }, null)
 
     @Test
-    fun theFirstLoadEndsWithALoadingSyncThatWentIdle() {
-        var t = LoadTracker()
-        t = t.next(state(connection = Connection.Connecting))
-        assertFalse(t.loaded)
-        // Online and idle before the load started is not loaded.
-        t = t.next(state())
-        assertFalse(t.loaded)
-        t = t.next(state(sync = SyncStatus.Loading))
-        assertFalse(t.loaded)
-        t = t.next(state())
-        assertTrue(t.loaded)
-        // Stays loaded across a catch-up and a suspension.
-        t = t.next(state(sync = SyncStatus.Loading)).next(state(phase = AccountPhase.Suspended, connection = Connection.Offline))
-        assertTrue(t.loaded)
-        // Signed out: starts over; another user too.
-        assertFalse(t.next(state(phase = AccountPhase.SignedOut(null), user = null)).loaded)
-        assertFalse(t.next(state(user = "u2")).loaded)
-    }
-
-    @Test
-    fun theLoadEndsForTheListComputedAfterIt() {
-        // The state that ends the load arrives before the list computed after it.
-        var t = LoadTracker().next(state(sync = SyncStatus.Loading)).next(state()) { 5u }
-        assertTrue(t.loaded)
-        val before = RoomListView.of(snapshot(4u, ""), emptySet())
-        val after = RoomListView.of(snapshot(5u, ""), emptySet())
-        assertFalse(t.loadedFor(before))
-        assertEquals(ListContent.Loading, ListRules.content(before, "", t.loadedFor(before)))
-        assertEquals(ListContent.NoRooms, ListRules.content(after, "", t.loadedFor(after)))
-        // A link to a room the list will hold waits instead of "not in your list".
-        val request = RoomRequest("s", "R1", null)
-        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, before, t.loadedFor(before), true))
-        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(request, after, t.loadedFor(after), true))
-        // Read once, when the load ends: a later Idle keeps it.
-        t = t.next(state()) { 99u }
-        assertEquals(5uL, t.listRevision)
-    }
-
-    @Test
     fun aWaitingLinkKeepsWaitingUntilItsRoomCanBeDecided() = runBlocking<Unit> {
         val views = MutableStateFlow(RoomListView.EMPTY)
-        val loads = MutableStateFlow(LoadTracker())
         val signedIn = MutableStateFlow(false)
         val request = RoomRequest("s", "R1", null)
-        val decided = async(Dispatchers.Default) { RoomRequestResolver.await(request, views, loads, signedIn) }
+        val decided = async(Dispatchers.Default) { RoomRequestResolver.await(request, views, signedIn) }
         signedIn.value = true
-        views.value = RoomListView.of(snapshot(1u, ""), emptySet())
-        // The load ended with an older list on hand: still waiting.
-        loads.value = LoadTracker().next(state(sync = SyncStatus.Loading)).next(state()) { 2u }
+        // A list from before the first load: still waiting.
+        views.value = RoomListView.of(snapshot(1u, "", loaded = false), emptySet())
         // A fixed wait only bounds the window in which no decision may come.
         Thread.sleep(200)
         assertFalse(decided.isCompleted)
@@ -498,36 +440,46 @@ class RoomListTest {
             9u,
             "",
             section("channels", row("R1", name = "general"), row("R2", name = "news", kind = RoomKind.Private)),
-            section("direct", row("D1", name = "bob", kind = RoomKind.Direct)),
+            section("direct", row("D1", name = "Bob Builder", roomName = "bob", kind = RoomKind.Direct)),
+            section("teams", row("T1", name = "Big Team", roomName = "big-team", kind = RoomKind.Team(false))),
         ),
         emptySet(),
     )
 
     @Test
     fun aRoomLinkOpensByIdOrByNameOnceTheListHasIt() {
-        assertEquals(RoomRequestDecision.Open("R2"), RoomRequestRules.decide(RoomRequest("s", "R2", null), loadedList, true, true))
+        assertEquals(RoomRequestDecision.Open("R2"), RoomRequestRules.decide(RoomRequest("s", "R2", null), loadedList, true))
         assertEquals(
             RoomRequestDecision.Open("R1"),
-            RoomRequestRules.decide(RoomRequest("s", null, "channel/general"), loadedList, true, true),
+            RoomRequestRules.decide(RoomRequest("s", null, "channel/general"), loadedList, true),
         )
         assertEquals(
             RoomRequestDecision.Open("R2"),
-            RoomRequestRules.decide(RoomRequest("s", "unknown", "group/news/some-message"), loadedList, true, true),
+            RoomRequestRules.decide(RoomRequest("s", "unknown", "group/news/some-message?msg=m1"), loadedList, true),
         )
-        // A direct message's name is not matched by a channel path.
-        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(RoomRequest("s", null, "channel/bob"), loadedList, true, true))
+        // By the room's own name (`room_name`), not only what is shown: a direct message by the
+        // other user's user name, a team by its name.
+        assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/bob"), loadedList, true))
+        assertEquals(RoomRequestDecision.Open("T1"), RoomRequestRules.decide(RoomRequest("s", null, "channel/big-team"), loadedList, true))
+        // Rocket.Chat's own address of a direct message names it by its id: `direct/<rid>`.
+        assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/D1"), loadedList, true))
+        assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/D1?msg=m1"), loadedList, true))
+        // As the desktop: the full name too, of any kind.
+        assertEquals(RoomRequestDecision.Open("D1"), RoomRequestRules.decide(RoomRequest("s", null, "direct/Bob%20Builder"), loadedList, true))
+        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(RoomRequest("s", null, "channel/nobody"), loadedList, true))
     }
 
     @Test
     fun aRoomLinkWaitsForTheFirstLoadAndForTheWholeList() {
         val request = RoomRequest("s", "R9", null)
-        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, loadedList, loaded = false, signedIn = true))
-        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, loadedList, loaded = true, signedIn = false))
+        val loading = loadedList.copy(loaded = false)
+        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, loading, signedIn = true))
+        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(request, loadedList, signedIn = false))
         val filtered = loadedList.copy(filter = "gen")
-        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(RoomRequest("s", "R1", null), filtered, true, true))
-        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(request, loadedList, loaded = true, signedIn = true))
+        assertEquals(RoomRequestDecision.Wait, RoomRequestRules.decide(RoomRequest("s", "R1", null), filtered, true))
+        assertEquals(RoomRequestDecision.NotFound, RoomRequestRules.decide(request, loadedList, signedIn = true))
         // Known while the load still runs: opens at once.
-        assertEquals(RoomRequestDecision.Open("R1"), RoomRequestRules.decide(RoomRequest("s", "R1", null), loadedList, false, true))
+        assertEquals(RoomRequestDecision.Open("R1"), RoomRequestRules.decide(RoomRequest("s", "R1", null), loading, true))
     }
 
     @Test
@@ -535,7 +487,8 @@ class RoomListTest {
         assertEquals("general", RoomRequestRules.nameOf("channel/general"))
         assertEquals("a b", RoomRequestRules.nameOf("/group/a%20b/"))
         assertEquals("тест", RoomRequestRules.nameOf("channel/%D1%82%D0%B5%D1%81%D1%82"))
-        assertNull(RoomRequestRules.nameOf("direct/bob"))
+        assertEquals("bob", RoomRequestRules.nameOf("direct/bob"))
+        assertEquals("x", RoomRequestRules.nameOf("group/x?msg=abc"))
         assertNull(RoomRequestRules.nameOf("channel"))
         assertNull(RoomRequestRules.nameOf(null))
         assertEquals("100%", percentDecode("100%"))
@@ -548,20 +501,20 @@ class RoomListTest {
     @Test
     fun theRoomScreenFindsItsRoomOrLeaves() {
         val tapped = row("R1", name = "old name")
-        assertEquals(RoomScreenState.Shown(loadedList.row("R1")!!), RoomScreenRules.state("R1", loadedList, tapped, true))
+        assertEquals(RoomScreenState.Shown(loadedList.row("R1")!!), RoomScreenRules.state("R1", loadedList, tapped))
         // Filtered away: the tapped row stays.
         val filtered = RoomListView.of(snapshot(10u, "zz"), emptySet())
-        assertEquals(RoomScreenState.Shown(tapped), RoomScreenRules.state("R1", filtered, tapped, true))
+        assertEquals(RoomScreenState.Shown(tapped), RoomScreenRules.state("R1", filtered, tapped))
         // After a restart: nothing tapped, the list not loaded yet.
-        assertEquals(RoomScreenState.Waiting, RoomScreenRules.state("R1", RoomListView.EMPTY, null, false))
-        assertEquals(RoomScreenState.Waiting, RoomScreenRules.state("R9", loadedList, null, false))
+        assertEquals(RoomScreenState.Waiting, RoomScreenRules.state("R1", RoomListView.EMPTY, null))
+        assertEquals(RoomScreenState.Waiting, RoomScreenRules.state("R9", loadedList.copy(loaded = false), null))
         // Loaded and not there: left or deleted.
-        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null, true))
-        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R9"), true))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R9")))
         // Archived while open: the list dropped it, its handle is still open: the room stays.
-        assertEquals(RoomScreenState.Shown(row("R9")), RoomScreenRules.state("R9", loadedList, row("R9"), true, held = true))
-        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R8"), true, held = true))
-        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null, true, held = true))
+        assertEquals(RoomScreenState.Shown(row("R9")), RoomScreenRules.state("R9", loadedList, row("R9"), held = true))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, row("R8"), held = true))
+        assertEquals(RoomScreenState.Gone, RoomScreenRules.state("R9", loadedList, null, held = true))
     }
 
     @Test

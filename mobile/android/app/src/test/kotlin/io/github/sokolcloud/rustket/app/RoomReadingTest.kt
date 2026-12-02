@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,11 +64,9 @@ class RoomReadingTest {
         r.layout(listOf(b, c))
         r.layout(listOf(a, b, c))
         assertEquals(listOf("a", "b", "c", "a"), reports)
-        assertTrue(r.reportedSinceShown("c"))
         // Hidden again, then visible: the rows laid out then count again.
         r.shown(false)
         r.layout(listOf(b))
-        assertFalse(r.reportedSinceShown("c"))
         assertEquals(4, reports.size)
         r.shown(true)
         r.layout(listOf(b))
@@ -79,7 +78,6 @@ class RoomReadingTest {
         // A new epoch: nothing reported again by itself, nothing reported before counts.
         r.newEpoch()
         assertEquals(7, reports.size)
-        assertFalse(r.reportedSinceShown("b"))
         r.layout(listOf(b))
         assertEquals(listOf("b"), reports.drop(7))
         // The list that reported left (a rotation): its rows are reported again by the next one.
@@ -92,8 +90,6 @@ class RoomReadingTest {
         assertEquals(9, reports.size)
         r.restart(listOf(OnScreen("z", false)))
         assertEquals(listOf("z"), reports.drop(9))
-        assertFalse(r.reportedSinceShown("b"))
-        assertTrue(r.reportedSinceShown("z"))
         r.pause()
         r.restart(null)
         r.layout(listOf(c))
@@ -178,22 +174,31 @@ class RoomReadingTest {
     }
 
     @Test
-    fun theFirstUnreadMayBeOlderUntilARowFromSomeoneElsePrecedesTheDivider() {
-        // Row (b): no divider while unread, or only the user's own rows before the divider.
-        assertTrue(JumpRules.firstUnreadMayBeOlder(timeline(message("a", 1), more = true)))
-        assertTrue(JumpRules.firstUnreadMayBeOlder(timeline(message("mine", 1, me = true), message("u", 2), divider = "u", more = true)))
-        assertFalse(JumpRules.firstUnreadMayBeOlder(timeline(message("other", 1), message("u", 2), divider = "u", more = true)))
-        assertEquals(JumpStep.LoadOlder, JumpRules.next(timeline(message("mine", 1, me = true), message("u", 2), divider = "u", more = true)))
-        assertEquals(JumpStep.ScrollTo("u"), JumpRules.next(timeline(message("other", 1), message("u", 2), divider = "u", more = true)))
-        assertEquals(JumpStep.ScrollTo("u"), JumpRules.next(timeline(message("mine", 1, me = true), message("u", 2), divider = "u")))
-        assertEquals(JumpStep.LoadOlder, JumpRules.next(timeline(message("a", 1), more = true)))
+    fun theJumpGoesWhereTheFacadeSaysTheFirstUnreadIs() {
+        // Older pages while the facade says the first unread may be older (row (b)).
+        val older = timeline(message("a", 1), more = true, reading = RoomReading.OLDER_MESSAGES)
+        assertEquals(JumpStep.LoadOlder, JumpRules.next(older))
+        // Its row, not the divider's: after a mark and a new message the divider names a read row.
+        val waiting = timeline(
+            message("o", 1), message("u", 2), message("n1", 3),
+            divider = "u",
+            more = true,
+            reading = RoomReading.FIRST_UNREAD,
+            firstUnread = "n1",
+        )
+        assertEquals(JumpStep.ScrollTo("n1"), JumpRules.next(waiting))
+        // Named but not loaded (cannot be), or none named: the oldest row.
+        assertEquals(JumpStep.Oldest, JumpRules.next(waiting.copy(firstUnreadId = "gone")))
         assertEquals(JumpStep.Oldest, JumpRules.next(timeline(message("a", 1))))
-        // A page arrived (a new oldest row), the start, or a new timeline: moved; the same rows: not.
-        val before = timeline(message("a", 1), more = true)
+        // The start reached while the facade still says older: the oldest row, no endless paging.
+        assertEquals(JumpStep.Oldest, JumpRules.next(older.copy(hasMoreBefore = false)))
+        // A page arrived (a new oldest row), the start, a new timeline or a new reading state: moved; the same rows: not.
+        val before = timeline(message("a", 1), more = true, reading = RoomReading.OLDER_MESSAGES)
         assertFalse(JumpRules.moved(before, before.copy(loadingBefore = true)))
         assertTrue(JumpRules.moved(before, timeline(message("0", 0), message("a", 1), more = true)))
         assertTrue(JumpRules.moved(before, timeline(message("a", 1))))
         assertTrue(JumpRules.moved(before, before.copy(epoch = 2u)))
+        assertTrue(JumpRules.moved(before, before.copy(reading = RoomReading.FIRST_UNREAD, firstUnreadId = "a")))
     }
 
     @Test
@@ -253,80 +258,68 @@ class RoomReadingTest {
     private val unread = Indicator(0u, null, dot = false, highlighted = true, marked = true)
 
     @Test
-    fun theUnreadBarFollowsTheRoomListWhileTheRoomIsVisible() {
-        val snapshot = timeline(message("o", 1), message("u", 2), divider = "u")
+    fun theUnreadBarFollowsWhatTheRoomWaitsFor() {
         val channel = row("R", indicator = unread)
-        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, snapshot, true, false, null))
-        // Not visible, read, the divider's row seen, or "mark read" asked while the row is unchanged: no bar.
-        assertNull(UnreadBarRules.bar(channel, snapshot, false, false, null))
-        assertNull(UnreadBarRules.bar(row("R"), snapshot, true, false, null))
-        assertNull(UnreadBarRules.bar(channel, snapshot, true, true, null))
-        val dismissed = Dismissal.of(channel)
-        assertNull(UnreadBarRules.bar(channel, snapshot, true, false, dismissed))
-        // A thread left unread after the mark changes the look, not the last activity: still hidden.
-        assertNull(UnreadBarRules.bar(channel.copy(indicator = unread.copy(variant = BadgeVariant.THREAD)), snapshot, true, false, dismissed))
-        // Something new after the mark (a plain message looks the same in a channel): the bar is back.
-        val more = unread.copy(count = 1u, variant = BadgeVariant.MENTION)
-        assertTrue(UnreadBarRules.bar(row("R", indicator = more).copy(lastActivityMs = 2_000L), snapshot, true, false, dismissed) != null)
-        assertTrue(UnreadBarRules.bar(channel.copy(lastActivityMs = 2_000L), snapshot, true, false, dismissed) != null)
-        // Read since, then unread again with the same look and time: the mark no longer holds.
-        assertFalse(dismissed.holds(row("R")))
-        // Without a last activity the look decides.
-        val noTime = Dismissal(unread, null)
-        assertTrue(noTime.holds(channel.copy(lastActivityMs = null)))
-        assertFalse(noTime.holds(row("R", indicator = more)))
-        // The divider's row below every row on screen: the button to the bottom counts it, no bar.
-        assertNull(UnreadBarRules.bar(channel, snapshot, true, false, null, dividerBelow = true))
-        assertTrue(UnreadBarRules.dividerBelow(snapshot, setOf("o")))
-        assertFalse(UnreadBarRules.dividerBelow(snapshot, setOf("o", "u")))
-        assertFalse(UnreadBarRules.dividerBelow(snapshot, emptySet()))
-        assertFalse(UnreadBarRules.dividerBelow(timeline(message("o", 1)), setOf("o")))
+        val waiting = timeline(message("o", 1), message("u", 2), divider = "u", reading = RoomReading.FIRST_UNREAD, firstUnread = "u")
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, waiting, true))
+        // Not visible, or the room waits for nothing (read, marked, "mark read" asked, unread
+        // only by its threads): no bar, whatever the room list's row says.
+        assertNull(UnreadBarRules.bar(channel, waiting, false))
+        assertNull(UnreadBarRules.bar(channel, waiting.copy(reading = RoomReading.NOT_WAITING), true))
+        // The short waits (catching up, asking the server) show the bar only once they lasted, so
+        // that a message whose subscription change came first does not flash it; "jump" only
+        // where there is a row to go to or older pages.
+        for (r in listOf(RoomReading.CATCHING_UP, RoomReading.ASKING_SERVER)) {
+            assertTrue(UnreadBarRules.shortWait(r))
+            assertNull(UnreadBarRules.bar(channel, timeline(message("a", 1), reading = r), true))
+            assertEquals(UnreadBar(null, canJump = false), UnreadBarRules.bar(channel, timeline(message("a", 1), reading = r), true, waitedLong = true))
+            assertEquals(
+                UnreadBar(null, canJump = true),
+                UnreadBarRules.bar(channel, timeline(message("o", 1), message("a", 2), reading = r, firstUnread = "a"), true, waitedLong = true),
+            )
+        }
+        assertFalse(UnreadBarRules.shortWait(RoomReading.FIRST_UNREAD))
+        assertFalse(UnreadBarRules.shortWait(RoomReading.OLDER_MESSAGES))
+        // The first unread row on screen: its report is on its way, no bar (the desktop's
+        // first unread in view), whatever the wait.
+        assertNull(UnreadBarRules.bar(channel, waiting, true, firstShown = true))
+        assertNull(UnreadBarRules.bar(channel, waiting.copy(reading = RoomReading.ASKING_SERVER), true, firstShown = true, waitedLong = true))
+        assertTrue(UnreadBarRules.firstShown(waiting, setOf("o", "u")))
+        assertFalse(UnreadBarRules.firstShown(waiting, setOf("o")))
+        assertFalse(UnreadBarRules.firstShown(timeline(message("o", 1)), setOf("o")))
+        assertEquals(
+            UnreadBar(null, canJump = true),
+            UnreadBarRules.bar(channel, timeline(message("a", 1), more = true, reading = RoomReading.OLDER_MESSAGES), true),
+        )
+        // The first page still loading: the facade says `OlderMessages` until it is in, also
+        // for a room whose unread rows will all be on screen; no bar then (as the desktop).
+        val loading = timeline(more = true, loading = true, reading = RoomReading.OLDER_MESSAGES)
+        assertNull(UnreadBarRules.bar(channel, loading, true))
+        assertNull(UnreadBarRules.bar(channel, loading.copy(reading = RoomReading.CATCHING_UP), true, waitedLong = true))
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, loading.copy(loadingBefore = false), true))
+        // An older page loading under rows already drawn keeps the bar.
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, waiting.copy(loadingBefore = true), true))
+        // The room's row may not even be in the list (filtered): the bar is the facade's.
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(null, waiting, true))
+        // The first unread below every row on screen: the button to the bottom counts it, no bar.
+        assertNull(UnreadBarRules.bar(channel, waiting, true, firstBelow = true))
+        assertTrue(UnreadBarRules.firstBelow(waiting, setOf("o")))
+        assertFalse(UnreadBarRules.firstBelow(waiting, setOf("o", "u")))
+        assertFalse(UnreadBarRules.firstBelow(waiting, emptySet()))
+        assertFalse(UnreadBarRules.firstBelow(timeline(message("o", 1), divider = "o"), setOf("o")))
+        // After a mark and a new message the divider names a read row: "below" follows the facade's first unread.
+        val later = waiting.copy(rows = waiting.rows + message("n1", 3), firstUnreadId = "n1")
+        assertTrue(UnreadBarRules.firstBelow(later, setOf("u")))
+        assertFalse(UnreadBarRules.firstBelow(later, setOf("u", "n1")))
         // A channel's count is its mentions: no number; a direct conversation counts every message.
-        assertEquals(null, UnreadBarRules.bar(row("R", indicator = more), snapshot, true, false, null)?.count)
+        val more = unread.copy(count = 1u, variant = BadgeVariant.MENTION)
+        assertEquals(null, UnreadBarRules.bar(row("R", indicator = more), waiting, true)?.count)
         val dm = row("D", kind = RoomKind.Direct, indicator = unread.copy(count = 3u, variant = BadgeVariant.UNREAD))
-        assertEquals(3L, UnreadBarRules.bar(dm, snapshot, true, false, null)?.count)
+        assertEquals(3L, UnreadBarRules.bar(dm, waiting, true)?.count)
         assertEquals(text("room_timeline.unread_count", "count" to 3L), UnreadBar(3, true).title)
         assertEquals(text("room_timeline.unread"), UnreadBar(null, true).title)
         assertResolvable(UnreadBar(3, true).title)
         assertResolvable(UnreadBar(null, true).title)
-        // No divider and nothing older: only "mark read".
-        assertEquals(UnreadBar(null, canJump = false), UnreadBarRules.bar(channel, timeline(message("a", 1)), true, false, null))
-        // No divider but older history: the first unread may be there.
-        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, timeline(message("a", 1), more = true), true, false, null))
-    }
-
-    @Test
-    fun afterAMarkOfOursTheFirstUnreadIsWhatCameAfterIt() {
-        // Marked with the divider on "u" and "n0" the newest row; the facade keeps the divider on "u".
-        val atMark = timeline(message("o", 1, me = true), message("u", 2), message("n0", 3), divider = "u", more = true)
-        val mark = MarkPoint.of(atMark)
-        assertEquals(MarkPoint(1u, "u", "n0"), mark)
-        assertEquals(FirstUnread(null, false), FirstUnread.of(atMark, mark))
-        val later = timeline(
-            message("o", 1, me = true), message("u", 2), message("n0", 3), message("mine", 4, me = true),
-            message("s", 5, delivery = Delivery.Sending), message("n1", 6), message("n2", 7),
-            divider = "u",
-            more = true,
-        )
-        // Not the old divider's row (read), not older pages: the first message from someone else after the mark.
-        assertEquals(FirstUnread("n1", false), FirstUnread.of(later, mark))
-        assertEquals(JumpStep.ScrollTo("n1"), JumpRules.next(later, FirstUnread.of(later, mark)))
-        // Without the mark: the facade's divider, which may be older still.
-        assertEquals(FirstUnread("u", true), FirstUnread.of(later, null))
-        assertEquals(JumpStep.LoadOlder, JumpRules.next(later))
-        // The bar: no jump while nothing came after the mark; the new row below the screen: no bar.
-        val channel = row("R", indicator = unread)
-        assertEquals(UnreadBar(null, canJump = false), UnreadBarRules.bar(channel, atMark, true, false, null, false, FirstUnread.of(atMark, mark)))
-        assertTrue(UnreadBarRules.dividerBelow(later, setOf("u", "n0"), "n1"))
-        assertFalse(UnreadBarRules.dividerBelow(later, setOf("n0", "n1"), "n1"))
-        // The facade moved its divider (shown again) or a new timeline: the mark no longer holds.
-        assertEquals(FirstUnread("n1", false), FirstUnread.of(later.copy(unreadDividerId = "n1"), mark))
-        assertFalse(mark.holds(later.copy(unreadDividerId = "n1")))
-        assertFalse(mark.holds(later.copy(epoch = 2u)))
-        // A mark with no divider holds while there is none; the row of the mark gone: nothing to jump to.
-        val none = MarkPoint.of(timeline(message("a", 1), more = true))
-        assertEquals(FirstUnread("b", false), FirstUnread.of(timeline(message("a", 1), message("b", 2), more = true), none))
-        assertEquals(FirstUnread(null, false), FirstUnread.of(timeline(message("b", 2), more = true), none))
     }
 
     @Test

@@ -8,7 +8,7 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Room
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
-import io.github.sokolcloud.rustket.ffi.RoomRow
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.time.ZoneId
@@ -19,9 +19,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,6 +46,12 @@ interface RoomHandle {
 
     suspend fun markRead(includeThreads: Boolean)
 
+    /** The room's draft as the core keeps it (empty: none). */
+    suspend fun draft(): String
+
+    /** Sets the room's draft in the core (empty clears it); the room list's mark follows. */
+    fun setDraft(text: String)
+
     /** Ends the handle: no callback starts afterwards; releases the object. */
     fun detach()
 }
@@ -61,6 +70,10 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override fun discard(id: String) = room.discard(id)
 
     override suspend fun markRead(includeThreads: Boolean) = room.markRead(includeThreads)
+
+    override suspend fun draft(): String = room.draft()
+
+    override fun setDraft(text: String) = room.setDraft(text)
 
     override fun detach() {
         room.detach()
@@ -118,6 +131,10 @@ class RoomSession(
     private val zone: () -> ZoneId,
     private val post: (LocalizedText) -> Unit,
     private val log: (String) -> Unit,
+    /** What is typed in this room; the core's draft follows it (the room list's mark). */
+    private val composer: Composer = Composer(),
+    /** How long typing pauses before the core's draft follows the field. */
+    private val draftPauseMs: Long = DRAFT_PAUSE_MS,
 ) {
     private val flows = RoomFlows()
     private val lock = Any()
@@ -127,7 +144,6 @@ class RoomSession(
     private var applied = false
     private var epoch: ULong? = null
     private var onScreen: Set<String> = emptySet()
-    private var markedAt: MarkPoint? = null
     private var drawnDivider: String? = null
     private var list: ListMemory? = null
     private val reporter = ShownReporter { id -> handle?.messageShown(id) }
@@ -136,10 +152,17 @@ class RoomSession(
     private val viewFlow = MutableStateFlow(TimelineView.EMPTY)
     private val scrollFlow = MutableStateFlow<ScrollRequest?>(null)
     private val retryingFlow = MutableStateFlow<Set<String>>(emptySet())
-    private val dismissedFlow = MutableStateFlow<Dismissal?>(null)
-    private val firstUnreadFlow = MutableStateFlow(FirstUnread(null, false))
-    private val dividerSeenFlow = MutableStateFlow(false)
-    private val dividerBelowFlow = MutableStateFlow(false)
+    /** The reading state of the latest timeline ([noteReading]); null before the first. */
+    private var reading: RoomReading? = null
+    /**
+     * Whether the room's short wait (catching up, asking the server) lasted
+     * ([UnreadBarRules.waitMs]), or began while the bar was on screen: the bar shows it. Goes
+     * into the view ([TimelineView.waitedLong]) with the view of the state it belongs to.
+     */
+    private var waitedLong = false
+    private var waitJob: Job? = null
+    /** The core's draft as last set from here (or read); null until either. */
+    private var draftCore: String? = null
     private val visibleFlow = MutableStateFlow(false)
     private val viewingFlow = MutableStateFlow(0L)
     private val highlightFlow = MutableStateFlow<String?>(null)
@@ -152,7 +175,10 @@ class RoomSession(
     /** The latest timeline; null until the room is open. */
     val timeline: StateFlow<TimelineSnapshot?> get() = flows.timeline
 
-    /** The list as drawn, computed off the main thread. */
+    /**
+     * The list as drawn, computed off the main thread, with the unread bar's inputs judged
+     * against it ([TimelineView.bar]): one value, so that no frame mixes two states.
+     */
     val view: StateFlow<TimelineView> = viewFlow.asStateFlow()
 
     /** Where the list is asked to go; consumed by the screen ([scrolled]). */
@@ -160,18 +186,6 @@ class RoomSession(
 
     /** Failed messages whose retry has not answered yet (their button is off). */
     val retrying: StateFlow<Set<String>> = retryingFlow.asStateFlow()
-
-    /** "Mark read" asked: the bar hides while it [Dismissal.holds]. */
-    val dismissed: StateFlow<Dismissal?> = dismissedFlow.asStateFlow()
-
-    /** The first unread as the bar goes by it: the facade's divider, or the first message after a mark of ours ([FirstUnread.of]). */
-    val firstUnread: StateFlow<FirstUnread> = firstUnreadFlow.asStateFlow()
-
-    /** Whether the first unread's row ([firstUnread]) was reported since the room last became visible. */
-    val dividerSeen: StateFlow<Boolean> = dividerSeenFlow.asStateFlow()
-
-    /** Whether the first unread's row is below every row on screen (the button to the bottom counts it). */
-    val dividerBelow: StateFlow<Boolean> = dividerBelowFlow.asStateFlow()
 
     /** Whether the room is visible to the facade now. */
     val visible: StateFlow<Boolean> = visibleFlow.asStateFlow()
@@ -207,12 +221,55 @@ class RoomSession(
                     }
                     epoch = snapshot.epoch
                     drawnDivider = DividerRules.drawn(snapshot, drawnDivider, same)
-                    noteFirstUnread(snapshot)
+                    // Judged on the view on screen, before the new one replaces it.
+                    noteReading(snapshot.reading, barShown = viewFlow.value.bar(null, applied) != null)
                     drawnDivider
                 }
-                viewFlow.value = TimelineView.of(snapshot, zone(), divider = divider)
+                val built = TimelineView.of(snapshot, zone(), divider = divider)
+                // The bar's inputs as they are now, for the new view: what is on screen and
+                // the wait go to the screen in the same value as the state they were judged by.
+                synchronized(lock) { viewFlow.value = withBar(built, waitedLong) }
             }
         }
+    }
+
+    /**
+     * Under [lock]: the room's reading state is [next] ([barShown]: the bar was on screen before
+     * it). A short wait counts as lasted at once when the bar was on screen (a bar that shows
+     * stays while its reason changes, such as a catch-up at every reconnect); otherwise only
+     * after [UnreadBarRules.waitMs] in it. The view on screen keeps its own value until the
+     * view of [next] replaces it, so that the end of a wait never takes a bar away early.
+     */
+    private fun noteReading(next: RoomReading, barShown: Boolean) {
+        if (next == reading) return
+        reading = next
+        waitJob?.cancel()
+        waitJob = null
+        val short = UnreadBarRules.shortWait(next)
+        waitedLong = short && barShown
+        if (short && !barShown) {
+            waitJob = scope.launch {
+                delay(UnreadBarRules.waitMs(next))
+                synchronized(lock) {
+                    if (reading == next) {
+                        waitedLong = true
+                        viewFlow.value = withBar(viewFlow.value, true)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Under [lock]: [view] with the bar's inputs judged against its own snapshot and the rows
+     * on screen now, and [waited] ([TimelineView.waitedLong]); [view] itself when nothing
+     * changes.
+     */
+    private fun withBar(view: TimelineView, waited: Boolean): TimelineView {
+        val below = UnreadBarRules.firstBelow(view.snapshot, onScreen)
+        val shown = UnreadBarRules.firstShown(view.snapshot, onScreen)
+        if (below == view.firstBelow && shown == view.firstShown && waited == view.waitedLong) return view
+        return view.copy(firstBelow = below, firstShown = shown, waitedLong = waited)
     }
 
     private suspend fun openHandle() {
@@ -235,7 +292,53 @@ class RoomSession(
                 true
             }
         }
-        if (keep) phaseFlow.value = RoomPhase.Open else h.detach()
+        if (keep) {
+            phaseFlow.value = RoomPhase.Open
+            followDraft(h)
+        } else {
+            h.detach()
+        }
+    }
+
+    /**
+     * The core's draft of the room comes into an empty field (typed on another screen of this
+     * process, or set by a restore), then the core's draft follows the field: the room list
+     * shows its mark. Each change recomputes the room list, so the field's text goes to the core
+     * when typing pauses ([draftPauseMs]), when the room is hidden (left, another screen over
+     * it, the app in the background: [screen]) and when the session ends ([close]); an emptied
+     * field (a send, cleared by hand) at once.
+     */
+    private fun followDraft(h: RoomHandle) {
+        scope.launch {
+            val kept = try {
+                h.draft()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("draft not read: ${e.javaClass.simpleName}")
+                ""
+            }
+            if (kept.isNotEmpty()) composer.restore(kept)
+            synchronized(lock) { if (draftCore == null) draftCore = kept }
+            composer.state.map { it.text }.distinctUntilChanged().collectLatest { text ->
+                if (text.isNotEmpty()) delay(draftPauseMs)
+                // Only the text this waited for: a newer one is on its way here with its own pause.
+                synchronized(lock) { if (composer.state.value.text == text) flushDraft() }
+            }
+        }
+    }
+
+    /**
+     * Under [lock]: the field's text goes to the core's draft now, if it differs. Before the
+     * core's draft was read an empty field sends nothing (it would clear a draft it never saw);
+     * a field with text wins over it anyway.
+     */
+    private fun flushDraft() {
+        val core = draftCore
+        val text = composer.state.value.text
+        if (closed || text == core || core == null && text.isEmpty()) return
+        draftCore = text
+        handle?.setDraft(text)
     }
 
     private fun openFailure(kind: ErrorKind, e: FfiException): LocalizedText = when (kind) {
@@ -257,27 +360,21 @@ class RoomSession(
         handle?.setVisible(target)
         reporter.shown(target)
         visibleFlow.value = target
-        dividerSeenFlow.value = false
         if (target) viewingFlow.value += 1
     }
 
-    /** Under [lock]: the first unread of [snapshot] (the latest by default), whether it was seen and whether it is below. */
-    private fun noteFirstUnread(snapshot: TimelineSnapshot? = flows.timeline.value) {
-        if (snapshot == null) {
-            dividerBelowFlow.value = false
-            return
-        }
-        // A mark of ours holds only while the facade's divider is the one it left behind.
-        if (markedAt?.holds(snapshot) == false) markedAt = null
-        val first = FirstUnread.of(snapshot, markedAt)
-        dividerSeenFlow.value = first.id?.let(reporter::reportedSinceShown) ?: false
-        dividerBelowFlow.value = UnreadBarRules.dividerBelow(snapshot, onScreen, first.id)
-        firstUnreadFlow.value = first
+    /**
+     * Under [lock]: the view on screen with where its first unread row is against the rows on
+     * screen now; its [TimelineView.waitedLong] stays (only the view of a new state changes it).
+     */
+    private fun noteFirstBelow() {
+        viewFlow.value = withBar(viewFlow.value, viewFlow.value.waitedLong)
     }
 
     /** The room screen is on screen (on top, resumed, focused, uncovered) or not. Main thread. */
     fun screen(onScreen: Boolean) = synchronized(lock) {
         wanted = onScreen
+        if (!onScreen) flushDraft()
         applyVisible()
     }
 
@@ -287,7 +384,7 @@ class RoomSession(
         if (closed || epoch != this.epoch) return@synchronized
         onScreen = rows.mapTo(HashSet()) { it.id }
         reporter.layout(rows)
-        noteFirstUnread()
+        noteFirstBelow()
     }
 
     /**
@@ -319,12 +416,11 @@ class RoomSession(
         if (applied) {
             handle?.setVisible(false)
             handle?.setVisible(true)
-            dividerSeenFlow.value = false
         }
         val fresh = rows?.takeIf { epoch == this.epoch }
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
         reporter.restart(fresh)
-        noteFirstUnread()
+        noteFirstBelow()
     }
 
     /**
@@ -408,20 +504,12 @@ class RoomSession(
     }
 
     /**
-     * "Mark read" of the unread bar ([row]: the room's row as it is now). Without threads, as
-     * the desktop's bar: the phone cannot show them, and nothing not on screen is marked read.
-     * What came before the mark is read: until the facade moves its divider, the first unread
-     * is the first message from someone else after it ([MarkPoint]).
+     * "Mark read" of the unread bar. Without threads, as the desktop's bar: the phone cannot
+     * show them, and nothing not on screen is marked read. The facade then waits for nothing
+     * until the room's last seen time changes, and says so (`reading`): the bar goes.
      */
-    fun markRead(row: RoomRow?) {
-        val (h, mark) = synchronized(lock) {
-            val h = handle.takeUnless { closed } ?: return
-            val mark = flows.timeline.value?.let(MarkPoint::of)
-            markedAt = mark
-            noteFirstUnread()
-            h to mark
-        }
-        dismissedFlow.value = row?.let(Dismissal::of)
+    fun markRead() {
+        val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         scope.launch {
             try {
                 h.markRead(false)
@@ -429,27 +517,17 @@ class RoomSession(
                 throw e
             } catch (e: Exception) {
                 log("mark read failed: ${e.javaClass.simpleName}")
-                synchronized(lock) {
-                    if (markedAt === mark) {
-                        markedAt = null
-                        noteFirstUnread()
-                    }
-                }
-                dismissedFlow.value = null
                 // A released handle (the room left meanwhile) has nothing to say.
                 if (e is FfiException) post(ErrorText.of(e))
             }
         }
     }
 
-    /** The room's row changed: a mark asked before no longer hides the bar once the row says something new. */
-    fun rowChanged(row: RoomRow?) = dismissedFlow.update { d -> d?.takeIf { row != null && it.holds(row) } }
-
     /**
      * "Jump to the first unread": loads older pages while the first unread may be older than
-     * them (the guide's row (b)), each time waiting for the page to arrive, then asks the list
-     * to show the divider's row (or the oldest row when there is no divider). One jump at a
-     * time; [cancelJump] (the user scrolls) ends it.
+     * them (`OlderMessages`, the guide's row (b)), each time waiting for the page to arrive,
+     * then asks the list to show the facade's first unread row (or the oldest row when it names
+     * none). One jump at a time; [cancelJump] (the user scrolls) ends it.
      */
     fun jumpToFirstUnread() {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
@@ -458,7 +536,7 @@ class RoomSession(
             var pages = 0
             while (true) {
                 val snapshot = flows.timeline.first { it != null && !it.loadingBefore } ?: return@launch
-                when (val step = JumpRules.next(snapshot, synchronized(lock) { FirstUnread.of(snapshot, markedAt) })) {
+                when (val step = JumpRules.next(snapshot)) {
                     is JumpStep.ScrollTo -> {
                         request(ScrollTarget.Row(step.id))
                         return@launch
@@ -515,6 +593,8 @@ class RoomSession(
     fun close() {
         val h = synchronized(lock) {
             if (closed) return
+            // The room is left: what was typed goes to the core now.
+            flushDraft()
             closed = true
             applied = false
             visibleFlow.value = false
@@ -528,6 +608,7 @@ class RoomSession(
         const val PAGE_WAIT_MS = 10_000L
         const val BUSY_WAIT_MS = 2_000L
         const val HIGHLIGHT_MS = 2_000L
+        const val DRAFT_PAUSE_MS = 500L
     }
 }
 

@@ -169,6 +169,7 @@
     <string name="mobile_settings_read_rule">Mark rooms as read</string>
     <string name="mobile_settings_read_rule_on_open">When I open them</string>
     <string name="mobile_settings_read_rule_on_seen">When I have seen the first unread message (like Rocket.Chat)</string>
+    <string name="mobile_settings_read_rule_scope">For every workspace on this device</string>
     <string name="mobile_sync_idle">Up to date</string>
     <string name="mobile_text">%1$s</string>
     <string name="preview_attachment">Attachment</string>
@@ -208,7 +209,10 @@
     <string name="room_composer_block_you_blocked">You have blocked this user.</string>
     <string name="room_composer_placeholder">Message</string>
     <string name="room_composer_send">Send</string>
-    <string name="room_composer_too_long">Messages may have at most %1$s characters.</string>
+    <plurals name="room_composer_too_long">
+        <item quantity="one">Messages may have at most %1$d character.</item>
+        <item quantity="other">Messages may have at most %1$d characters.</item>
+    </plurals>
     <string name="room_panel_encrypted">Encrypted</string>
     <string name="room_panel_status_offline">Offline</string>
     <string name="room_render_edited">(edited)</string>

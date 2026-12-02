@@ -166,6 +166,7 @@
     <string name="mobile_settings_read_rule">ทำเครื่องหมายห้องว่าอ่านแล้ว</string>
     <string name="mobile_settings_read_rule_on_open">เมื่อเปิด</string>
     <string name="mobile_settings_read_rule_on_seen">เมื่อเห็นข้อความแรกที่ยังไม่ได้อ่าน (เหมือน Rocket.Chat)</string>
+    <string name="mobile_settings_read_rule_scope">สำหรับทุกเวิร์กสเปซบนอุปกรณ์นี้</string>
     <string name="mobile_sync_idle">เป็นข้อมูลล่าสุดแล้ว</string>
     <string name="mobile_text">%1$s</string>
     <string name="preview_attachment">ไฟล์แนบ</string>
@@ -205,7 +206,9 @@
     <string name="room_composer_block_you_blocked">คุณได้บล็อกผู้ใช้นี้</string>
     <string name="room_composer_placeholder">ข้อความ</string>
     <string name="room_composer_send">ส่ง</string>
-    <string name="room_composer_too_long">ข้อความมีได้ไม่เกิน %1$s ตัวอักษร</string>
+    <plurals name="room_composer_too_long">
+        <item quantity="other">ข้อความมีได้ไม่เกิน %1$d ตัวอักษร</item>
+    </plurals>
     <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
     <string name="room_panel_status_offline">ออฟไลน์</string>
     <string name="room_render_edited">(แก้ไขแล้ว)</string>
