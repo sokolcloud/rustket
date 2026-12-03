@@ -12,7 +12,8 @@ use rustket_ui::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
-    danger_button, dialog, icon_button_with, primary_button, secondary_button,
+    danger_button, dialog, ellipsis, icon_button_with, primary_button, sanitize_bidi,
+    secondary_button,
 };
 
 use crate::later::when::{self, WhenPicker};
@@ -128,10 +129,12 @@ pub fn view<'a, M: Clone + 'a>(
                     row![
                         text(it.when).size(TEXT_SMALL).style(style::text_danger),
                         text("·").size(TEXT_SMALL).style(style::text_hint),
-                        text(it.place).size(TEXT_SMALL).font(font_semibold()),
+                        ellipsis(it.place).size(TEXT_SMALL).font(font_semibold()),
                     ]
                     .spacing(SPACE_1),
-                    text(it.preview).size(TEXT_BODY),
+                    text(sanitize_bidi(&it.preview).into_owned())
+                        .size(TEXT_BODY)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                 ]
                 .spacing(SPACE_1)
                 .width(Length::Fill),
@@ -158,4 +161,52 @@ pub fn view<'a, M: Clone + 'a>(
         ],
         Some(close),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::tree_probe::{overflow, wrapping_contents};
+
+    fn item(place: &str, preview: &str) -> Item {
+        Item {
+            sid: ServerId("s".into()),
+            id: "m1".into(),
+            place: place.to_owned(),
+            when: "Dec 3, 09:00".into(),
+            preview: preview.to_owned(),
+            held: false,
+        }
+    }
+
+    // A long room name or one long word in the text ran over the tools and
+    // past the dialog.
+    #[test]
+    fn item_keeps_its_tools() {
+        let state = Missed::default();
+        let now = chrono::Local::now();
+        for (name, c) in wrapping_contents() {
+            for (place, preview) in [(c.as_str(), "See you at 10"), ("#dev", c.as_str())] {
+                let v = view(
+                    &state,
+                    vec![item(place, preview)],
+                    now,
+                    9,
+                    true,
+                    |m| m,
+                    MissedMsg::CancelDeleteAll,
+                );
+                // The window's narrowest width: the dialog is narrower still.
+                let o = overflow(v, 480.0, 600.0);
+                let shown = sanitize_bidi(preview);
+                let over: Vec<_> = o
+                    .overdrawn
+                    .iter()
+                    .filter(|t| *t == place || *t == preview || *t == &shown)
+                    .collect();
+                assert!(over.is_empty(), "{name}: {over:?}");
+            }
+        }
+    }
 }

@@ -39,10 +39,10 @@ pub enum ChipKind {
 /// Small rounded tag, e.g. user roles (Admin, Owner, Bot).
 pub fn chip<'a, Message: 'a>(label: impl Into<String>, kind: ChipKind) -> Element<'a, Message> {
     container(
-        text(label.into())
+        super::ellipsis::ellipsis(label.into())
             .size(TEXT_MICRO + 1.0)
             .font(font_semibold())
-            .wrapping(text::Wrapping::None),
+            .width(Length::Shrink),
     )
     .padding([1, 6])
     .style(move |theme: &Theme| {
@@ -199,5 +199,37 @@ mod tests {
         );
         assert_eq!(kbd_parts("Skip →"), [t("Skip", false), Gap, t("→", true)]);
         assert!(kbd_parts("").is_empty());
+    }
+
+    // A tag longer than its row ran over the next chips and past the row
+    // (the omnichannel history's tags).
+    #[test]
+    fn chips_stay_inside_their_row() {
+        use crate::probe::{check, long_contents, renderer};
+        let r = &mut renderer();
+        let chips = |c: &str| -> Element<'static, ()> {
+            row![
+                chip(c.to_owned(), ChipKind::Neutral),
+                chip("Bot", ChipKind::Primary)
+            ]
+            .spacing(4)
+            .into()
+        };
+        let one_line = check(r, chips("Admin"), 200.0, 100.0).node.size().height;
+        for (name, c) in long_contents() {
+            for width in [60.0, 120.0, 240.0] {
+                let o = check(r, chips(&c), width, 100.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{name} at {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+                assert!(
+                    (o.node.size().height - one_line).abs() < 0.5,
+                    "{name} at {width}"
+                );
+            }
+        }
     }
 }

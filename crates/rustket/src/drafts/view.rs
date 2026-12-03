@@ -12,8 +12,8 @@ use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
-    danger_button, dialog, empty_state, header_bar, icon_button, icon_button_with, modal_keyed,
-    primary_button, sanitize_bidi,
+    danger_button, dialog, ellipsis, empty_state, header_bar, icon_button, icon_button_with,
+    modal_keyed, primary_button, sanitize_bidi,
 };
 
 use super::{Dialog, DraftsView, Msg, preview};
@@ -162,14 +162,13 @@ impl DraftsView {
                 icon::sized(Icon::ClockArrowUp, 14.0).style(when_style),
                 text(when_line).size(TEXT_SMALL).style(when_style),
                 text("·").size(TEXT_SMALL).style(style::text_hint),
-                text(where_)
-                    .size(TEXT_SMALL)
-                    .font(font_semibold())
-                    .wrapping(text::Wrapping::None),
+                ellipsis(where_).size(TEXT_SMALL).font(font_semibold()),
             ]
             .spacing(SPACE_1)
             .align_y(Alignment::Center),
-            text(preview(&m.msg, PREVIEW_CHARS)).size(TEXT_BODY),
+            text(sanitize_bidi(&preview(&m.msg, PREVIEW_CHARS)).into_owned())
+                .size(TEXT_BODY)
+                .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(SPACE_1)
         .width(Length::Fill);
@@ -271,14 +270,13 @@ fn draft_row(c: &Ctx<'_>, rid: &str, tmid: Option<&str>, text_: &str) -> Element
     let info = column![
         row![
             icon::sized(Icon::Pencil, 14.0).style(style::text_secondary),
-            text(where_)
-                .size(TEXT_SMALL)
-                .font(font_semibold())
-                .wrapping(text::Wrapping::None),
+            ellipsis(where_).size(TEXT_SMALL).font(font_semibold()),
         ]
         .spacing(SPACE_1)
         .align_y(Alignment::Center),
-        text(preview(text_, PREVIEW_CHARS)).size(TEXT_BODY),
+        text(sanitize_bidi(&preview(text_, PREVIEW_CHARS)).into_owned())
+            .size(TEXT_BODY)
+            .wrapping(text::Wrapping::WordOrGlyph),
     ]
     .spacing(SPACE_1)
     .width(Length::Fill);
@@ -302,5 +300,116 @@ pub fn missed_when(time: String, error: Option<&str>) -> String {
     match error {
         Some(e) => format!("{time} · {e}"),
         None => time,
+    }
+}
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::tree_probe::{long_contents, overflow, shoot};
+    use rocketchat::models::{Room, RoomType, Subscription, User, UserRef};
+    use rustket_core::Change;
+
+    /// A workspace with the room `R1` named `name`.
+    fn ws(name: &str) -> Workspace {
+        let mut ws = Workspace::new();
+        ws.apply_me(User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        });
+        ws.apply_room(
+            Change::Updated,
+            Room {
+                id: "R1".into(),
+                t: RoomType::Channel,
+                name: Some(name.into()),
+                ..Default::default()
+            },
+        );
+        ws.apply_subscription(
+            Change::Updated,
+            Subscription {
+                id: "s-R1".into(),
+                rid: "R1".into(),
+                name: name.into(),
+                t: RoomType::Channel,
+                open: true,
+                u: UserRef {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    name: None,
+                },
+                ..Default::default()
+            },
+        );
+        ws
+    }
+
+    fn scheduled(msg: &str) -> Scheduled {
+        let m = serde_json::from_value(serde_json::json!({"_id": "s1", "rid": "R1", "msg": msg}))
+            .unwrap();
+        Scheduled::new(m, NOW_MS + 3_600_000)
+    }
+
+    /// A fixed "now" (2026-12-03 09:00 UTC), so the pictures do not change
+    /// between runs.
+    const NOW_MS: i64 = 1_796_288_400_000;
+
+    /// The scheduled row and the draft row of room `room` with text `msg`.
+    fn rows(room: &str, msg: &str, prefs: &UiPrefs) -> [Element<'static, Msg>; 2] {
+        let ws = ws(room);
+        let c = Ctx {
+            workspace: &ws,
+            prefs,
+            local_now: chrono::TimeZone::timestamp_millis_opt(&Local, NOW_MS).unwrap(),
+        };
+        [
+            DraftsView::new().scheduled_row(&c, &scheduled(msg)),
+            draft_row(&c, "R1", None, msg),
+        ]
+    }
+
+    // A long room name covered Send now, Reschedule, Edit and Delete; a long
+    // word in the text ran over them too.
+    #[test]
+    fn rows_keep_their_tools() {
+        let prefs = UiPrefs::default();
+        for (name, c) in long_contents() {
+            for (room, msg) in [(c.as_str(), "See you at 10"), ("dev", c.as_str())] {
+                for width in [210.0, 274.0, 600.0] {
+                    for row in rows(room, msg, &prefs) {
+                        let o = overflow(row, width, 2000.0);
+                        let case = format!("{name} {:?} at {width}", (room.len(), msg.len()));
+                        if width >= 600.0 {
+                            assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                        }
+                        assert_eq!(o.ink_beyond, 0, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `s6-ordinary.png` and `s6-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let prefs = UiPrefs::default();
+        let latin = long_contents()[0].1.clone();
+        for (file, room, msg) in [
+            ("s6-ordinary.png", "dev-backend", "See you at 10"),
+            ("s6-long.png", latin.as_str(), latin.as_str()),
+        ] {
+            shoot(
+                iced::widget::Column::with_children(rows(room, msg, &prefs)),
+                600.0,
+                140.0,
+                dir,
+                file,
+            );
+        }
     }
 }

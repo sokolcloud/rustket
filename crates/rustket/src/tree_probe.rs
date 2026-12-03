@@ -247,6 +247,89 @@ pub fn texts<M>(view: Element<'_, M>) -> Vec<String> {
     texts.0
 }
 
+pub use rustket_ui::probe::{Overflow, bounds_at, long_contents, wrapping_contents};
+
+/// The CPU renderer of the headless tests, the bundled fonts loaded.
+pub fn renderer() -> iced::Renderer {
+    rustket_ui::probe::load_fonts();
+    iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+        rustket_ui::theme::font_regular(),
+        iced::Pixels(rustket_ui::theme::TEXT_BODY),
+    ))
+}
+
+/// [`rustket_ui::probe::check`] with the test thread's renderer (made once:
+/// a renderer per call costs more than the check).
+pub fn overflow<'a, M>(view: impl Into<Element<'a, M>>, width: f32, height: f32) -> Overflow {
+    thread_local! {
+        static RENDERER: std::cell::RefCell<iced::Renderer> = std::cell::RefCell::new(renderer());
+    }
+    RENDERER.with_borrow_mut(|r| rustket_ui::probe::check(r, view, width, height))
+}
+
+/// Draws `view` laid out `width` x `height` on the room surface, in a picture
+/// up to `MARGIN` wider (at most 640) on the rail colour, so what runs past
+/// `width` shows; writes it as PNG to `dir/name`.
+pub fn shoot<'a, M: 'a>(
+    view: impl Into<Element<'a, M>>,
+    width: f32,
+    height: f32,
+    dir: &std::path::Path,
+    name: &str,
+) {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced::{Length, Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    let mode = rustket_ui::theme::Mode::Light;
+    let tokens = rustket_ui::theme::active_tokens(mode);
+    let room = tokens.surface_room;
+    let framed: Element<'a, M> = iced::widget::container(view)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(move |_: &iced::Theme| iced::widget::container::Style {
+            background: Some(room.into()),
+            ..iced::widget::container::Style::default()
+        })
+        .into();
+    let w = (width + rustket_ui::probe::MARGIN).min(640.0).ceil() as u32;
+    let h = height.ceil() as u32;
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(
+        framed,
+        Size::new(w as f32, h as f32),
+        Cache::default(),
+        &mut renderer,
+    );
+    // Buttons take their status on the first redraw.
+    let _ = ui.update(
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ))],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut Vec::new(),
+    );
+    ui.draw(
+        &mut renderer,
+        &rustket_ui::theme(mode),
+        &Style {
+            text_color: tokens.text_primary,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let rgba = renderer.screenshot(Size::new(w, h), 1.0, tokens.surface_rail);
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().expect("png header");
+        wr.write_image_data(&rgba).expect("png data");
+    }
+    std::fs::write(dir.join(name), out).expect("png file");
+}
+
 /// Whether a press of `key` (no modifiers) is captured by `view` once the
 /// widget `focused` has the focus: an uncaptured key reaches the app's
 /// `keyboard::listen()`.

@@ -23,9 +23,9 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
 use rustket_ui::widget::{
-    AvatarShape, MessageRowProps, Placement, TooltipPosition, avatar, empty_state, header_bar,
-    icon_button, icon_button_with, message_row, popover, sanitize_bidi, secondary_button, spinner,
-    tooltip,
+    AvatarShape, MessageRowProps, Placement, TooltipPosition, avatar, ellipsis, empty_state,
+    give_way, header_bar, icon_button, icon_button_with, message_row, popover, sanitize_bidi,
+    secondary_button, spinner, tooltip,
 };
 
 use super::{Msg, PICKER_ID, Picker, Provider, QUERY_ID, SearchState, SearchView};
@@ -68,34 +68,81 @@ fn chip_button<'a>(
     active: bool,
     on: Option<Msg>,
 ) -> iced::widget::Button<'a, Msg> {
+    chip_button_with(
+        icon_,
+        text(label)
+            .size(TEXT_SMALL)
+            .wrapping(text::Wrapping::None)
+            .into(),
+        active,
+        on,
+    )
+}
+
+fn chip_button_with<'a>(
+    icon_: Icon,
+    label: Element<'a, Msg>,
+    active: bool,
+    on: Option<Msg>,
+) -> iced::widget::Button<'a, Msg> {
     button(
-        row![
-            icon::sized(icon_, 13.0),
-            text(label).size(TEXT_SMALL).wrapping(text::Wrapping::None)
-        ]
-        .spacing(SPACE_1)
-        .align_y(Alignment::Center),
+        row![icon::sized(icon_, 13.0), label]
+            .spacing(SPACE_1)
+            .align_y(Alignment::Center),
     )
     .padding([3.0, SPACE_2])
     .style(style::button_reaction(active))
     .on_press_maybe(on)
 }
 
-/// A set filter with its remove button.
+/// A set filter with its remove button, which always shows: the label
+/// gives way.
 fn filter_chip<'a>(icon_: Icon, label: String, remove: Msg) -> Element<'a, Msg> {
-    row![
-        chip_button(icon_, label, true, None),
+    give_way(
+        chip_button_with(
+            icon_,
+            ellipsis(label)
+                .size(TEXT_SMALL)
+                .width(Length::Shrink)
+                .into(),
+            true,
+            None,
+        ),
         icon_button_with(
             Icon::X,
             Some(remove),
             t!("search.remove_filter"),
             false,
-            22.0
+            22.0,
         ),
-    ]
-    .spacing(0)
-    .align_y(Alignment::Center)
+    )
     .into()
+}
+
+/// A picker suggestion: the label (`@login`, `#room`) keeps its width, the
+/// display name gets the rest; both are cut with "…".
+fn picker_item<'a>(label: String, secondary: String, m: Msg) -> Element<'a, Msg> {
+    let mut r = row![
+        ellipsis(label)
+            .size(TEXT_SMALL)
+            .font(font_semibold())
+            .width(Length::Shrink)
+    ]
+    .spacing(SPACE_2)
+    .align_y(Alignment::Center);
+    if !secondary.is_empty() {
+        r = r.push(
+            ellipsis(secondary)
+                .size(TEXT_CAPTION)
+                .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_secondary)),
+        );
+    }
+    button(r)
+        .width(Length::Fill)
+        .padding([4.0, SPACE_2])
+        .style(style::button_menu_item(false))
+        .on_press(m)
+        .into()
 }
 
 /// The text with its matches highlighted.
@@ -125,7 +172,11 @@ fn highlighted<'a>(s: &str, ranges: &[Range<usize>]) -> Element<'a, Msg> {
     if at < s.len() {
         spans.push(span(s[at..].to_owned()));
     }
-    rich_text(spans).size(TEXT_BODY).width(Length::Fill).into()
+    rich_text(spans)
+        .size(TEXT_BODY)
+        .width(Length::Fill)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .into()
 }
 
 impl SearchView {
@@ -277,30 +328,11 @@ impl SearchView {
             .padding([6, 8])
             .style(style::text_input);
         let mut col = column![input].spacing(SPACE_1).width(260);
-        let item = |label: String, secondary: String, m: Msg| -> Element<'a, Msg> {
-            let mut r = row![text(label).size(TEXT_SMALL).font(font_semibold())]
-                .spacing(SPACE_2)
-                .align_y(Alignment::Center);
-            if !secondary.is_empty() {
-                r = r.push(
-                    text(secondary)
-                        .size(TEXT_CAPTION)
-                        .style(style::text_secondary)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-            button(r)
-                .width(Length::Fill)
-                .padding([4.0, SPACE_2])
-                .style(style::button_menu_item(false))
-                .on_press(m)
-                .into()
-        };
         match p {
             Picker::From => {
                 for (u, name) in &self.suggestions {
                     let shown = sanitize_bidi(name).into_owned();
-                    col = col.push(item(format!("@{u}"), shown, Msg::AddFrom(u.clone())));
+                    col = col.push(picker_item(format!("@{u}"), shown, Msg::AddFrom(u.clone())));
                 }
             }
             Picker::In => {
@@ -310,7 +342,7 @@ impl SearchView {
                     } else {
                         sanitize_bidi(shown).into_owned()
                     };
-                    col = col.push(item(
+                    col = col.push(picker_item(
                         format!("#{name}"),
                         secondary,
                         Msg::AddRoom(name.clone()),
@@ -323,7 +355,7 @@ impl SearchView {
                     (30, "search.last_30_days"),
                     (365, "search.last_year"),
                 ] {
-                    col = col.push(item(
+                    col = col.push(picker_item(
                         t!(key).into_owned(),
                         String::new(),
                         Msg::AfterDaysAgo(days),
@@ -610,4 +642,115 @@ fn note<'a>(i: Icon, s: String) -> Element<'a, Msg> {
     .spacing(SPACE_1)
     .align_y(Alignment::Center)
     .into()
+}
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::tree_probe::{bounds_at, long_contents, overflow, shoot, wrapping_contents};
+
+    // In the From/In picker a long display name ran to the popup's edge and
+    // past it.
+    #[test]
+    fn picker_item_stays_in_the_popup() {
+        let label = |o: &crate::tree_probe::Overflow| bounds_at(&o.node, &[0, 0]).unwrap().width;
+        let alone = label(&overflow(
+            picker_item("@m.shalenko".into(), String::new(), Msg::Pick(None)),
+            260.0,
+            100.0,
+        ));
+        for (name, c) in long_contents() {
+            for item in [
+                picker_item(format!("@{c}"), c.clone(), Msg::Pick(None)),
+                picker_item("@m.shalenko".into(), c.clone(), Msg::Pick(None)),
+            ] {
+                let o = overflow(item, 260.0, 100.0);
+                assert!(o.overdrawn.is_empty(), "{name} at 260: {:?}", o.overdrawn);
+                assert_eq!(o.ink_beyond, 0, "{name} at 260");
+            }
+            let o = overflow(
+                picker_item("@m.shalenko".into(), c.clone(), Msg::Pick(None)),
+                260.0,
+                100.0,
+            );
+            assert!(
+                (label(&o) - alone).abs() < 0.5,
+                "{name}: the login lost its width"
+            );
+        }
+    }
+
+    // A long filter lost its remove button.
+    #[test]
+    fn filter_chip_keeps_its_remove_button() {
+        for (name, c) in long_contents() {
+            for width in [178.0, 242.0, 600.0] {
+                let o = overflow(
+                    filter_chip(
+                        Icon::User,
+                        format!("From: @{c}"),
+                        Msg::RemoveFrom(c.clone()),
+                    ),
+                    width,
+                    100.0,
+                );
+                let case = format!("{name} at {width}");
+                assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                assert_eq!(o.ink_beyond, 0, "{case}");
+                let x = bounds_at(&o.node, &[1]).unwrap();
+                assert!((x.width - 22.0).abs() < 0.5, "{case}: {x:?}");
+                assert!(x.x + x.width <= width + 0.5, "{case}: {x:?}");
+            }
+        }
+    }
+
+    // A search hit with one word wider than the column ran past it.
+    #[test]
+    fn highlighted_hit_breaks_inside_the_column() {
+        for (name, c) in wrapping_contents() {
+            for width in [212.0, 300.0] {
+                // The first match, as a hit shows one.
+                let first: Vec<_> = std::iter::once(0..c.len().min(3)).collect();
+                let o = overflow(highlighted(&c, &first), width, 4000.0);
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
+
+    /// `s5-*.png` and `s9-*.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let latin = long_contents()[0].1.clone();
+        let items = |login: &str, name: &str| -> Element<'static, Msg> {
+            iced::widget::column![
+                picker_item(format!("@{login}"), name.to_owned(), Msg::Pick(None)),
+                picker_item("#dev".into(), "Backend".into(), Msg::Pick(None)),
+            ]
+            .into()
+        };
+        shoot(
+            items("m.shalenko", "Mikhail Shalenko"),
+            260.0,
+            60.0,
+            dir,
+            "s5-ordinary.png",
+        );
+        shoot(items(&latin, &latin), 260.0, 60.0, dir, "s5-long.png");
+        for (file, who) in [("s9-ordinary.png", "m.shalenko"), ("s9-long.png", &latin)] {
+            shoot(
+                filter_chip(
+                    Icon::User,
+                    format!("From: @{who}"),
+                    Msg::RemoveFrom(who.to_owned()),
+                ),
+                242.0,
+                30.0,
+                dir,
+                file,
+            );
+        }
+    }
 }

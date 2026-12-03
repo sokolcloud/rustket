@@ -16,6 +16,9 @@ pub mod emoji;
 pub mod fonts;
 pub mod icon;
 pub mod palette;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub mod probe;
 pub mod style;
 pub mod theme;
 pub mod theme_file;

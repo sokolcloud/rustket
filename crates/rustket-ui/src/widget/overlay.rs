@@ -201,13 +201,21 @@ fn toast_card<'a, Message: Clone + 'a>(
     on_close: Message,
 ) -> Element<'a, Message> {
     let kind = toast.kind;
-    let mut texts =
-        column![text(&toast.title).size(TEXT_BODY).font(font_semibold())].spacing(SPACE_1);
+    // A file name or a path is one word: it breaks inside instead of
+    // running over the close button.
+    let mut texts = column![
+        text(&toast.title)
+            .size(TEXT_BODY)
+            .font(font_semibold())
+            .wrapping(text::Wrapping::WordOrGlyph)
+    ]
+    .spacing(SPACE_1);
     if !toast.body.is_empty() {
         texts = texts.push(
             text(&toast.body)
                 .size(TEXT_BODY - 1.0)
-                .style(style::text_secondary),
+                .style(style::text_secondary)
+                .wrapping(text::Wrapping::WordOrGlyph),
         );
     }
     if let Some((label, message)) = &toast.action {
@@ -257,4 +265,32 @@ fn toast_card<'a, Message: Clone + 'a>(
             s
         }),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::probe::{bounds_at, check, renderer, wrapping_contents};
+
+    // A file name or a path in a toast ran over the close button and off
+    // the card. The card's shadow is ink right of it, so the check is by
+    // layout only.
+    #[test]
+    fn toast_keeps_its_close_button() {
+        let r = &mut renderer();
+        for (name, c) in wrapping_contents() {
+            for (title, body) in [(c.clone(), c.clone()), ("Download finished".to_owned(), c)] {
+                let toast = Toast::<()>::new(1, BannerKind::Success, title, body);
+                let o = check(r, toast_card(&toast, ()), TOAST_WIDTH, 1000.0);
+                assert!(o.overdrawn.is_empty(), "{name}: {:?}", o.overdrawn);
+                let close = bounds_at(&o.node, &[0, 2]).unwrap();
+                assert!((close.width - 24.0).abs() < 0.5, "{name}: {close:?}");
+                assert!(
+                    close.x + close.width <= TOAST_WIDTH + 0.5,
+                    "{name}: {close:?}"
+                );
+            }
+        }
+    }
 }

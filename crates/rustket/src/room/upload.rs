@@ -18,7 +18,9 @@ use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
 use rust_i18n::t;
 use rustket_core::settings::Settings;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{BannerKind, icon_button_with, primary_button, secondary_button};
+use rustket_ui::widget::{
+    BannerKind, ellipsis, icon_button_with, primary_button, secondary_button,
+};
 use rustket_ui::{Icon, icon, style};
 
 use super::{Action, Effect, UpdateCtx};
@@ -536,36 +538,7 @@ impl Uploads {
         if transfers.is_empty() {
             return None;
         }
-        let rows = transfers.into_iter().map(|t| {
-            let pct = if t.total == 0 {
-                0.0
-            } else {
-                (t.sent as f32 / t.total as f32).clamp(0.0, 1.0)
-            };
-            row![
-                icon(Icon::Upload).size(14.0).style(style::text_secondary),
-                text(t.name)
-                    .size(TEXT_CAPTION)
-                    .width(Length::FillPortion(2))
-                    .wrapping(text::Wrapping::None),
-                progress_bar(0.0..=1.0, pct)
-                    .girth(6.0)
-                    .length(Length::FillPortion(3)),
-                text(format!("{}%", (pct * 100.0).round() as u32))
-                    .size(TEXT_CAPTION)
-                    .style(style::text_secondary),
-                icon_button_with(
-                    Icon::X,
-                    Some(Message::Cancel(t.id)),
-                    t!("room_composer.upload.cancel"),
-                    false,
-                    22.0
-                ),
-            ]
-            .spacing(SPACE_2)
-            .align_y(Alignment::Center)
-            .into()
-        });
+        let rows = transfers.into_iter().map(transfer_row);
         Some(column(rows).spacing(SPACE_1).into())
     }
 
@@ -584,18 +557,7 @@ impl Uploads {
             Some(h) => container(image(h.clone()).height(Length::Fixed(180.0)))
                 .center_x(Length::Fill)
                 .into(),
-            None => row![
-                icon(Icon::File).size(28.0).style(style::text_secondary),
-                column![
-                    text(file.name.as_str()).size(TEXT_SMALL),
-                    text(file.mime.as_str())
-                        .size(TEXT_CAPTION)
-                        .style(style::text_secondary),
-                ]
-            ]
-            .spacing(SPACE_3)
-            .align_y(Alignment::Center)
-            .into(),
+            None => file_preview(&file.name, &file.mime),
         };
         let mut body = column![
             preview,
@@ -981,6 +943,57 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
+/// One running upload: icon, name, progress, percent, cancel.
+fn transfer_row<'a>(t: Transfer) -> Element<'a, Message> {
+    let pct = if t.total == 0 {
+        0.0
+    } else {
+        (t.sent as f32 / t.total as f32).clamp(0.0, 1.0)
+    };
+    row![
+        icon(Icon::Upload).size(14.0).style(style::text_secondary),
+        ellipsis(t.name)
+            .size(TEXT_CAPTION)
+            .width(Length::FillPortion(2)),
+        progress_bar(0.0..=1.0, pct)
+            .girth(6.0)
+            .length(Length::FillPortion(3)),
+        text(format!("{}%", (pct * 100.0).round() as u32))
+            .size(TEXT_CAPTION)
+            .style(style::text_secondary),
+        icon_button_with(
+            Icon::X,
+            Some(Message::Cancel(t.id)),
+            t!("room_composer.upload.cancel"),
+            false,
+            22.0
+        ),
+    ]
+    .spacing(SPACE_2)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// A file without a thumbnail: its icon, name and type. A name that is one
+/// word wider than the dialog breaks inside the word.
+fn file_preview<'a>(name: &'a str, mime: &'a str) -> Element<'a, Message> {
+    row![
+        icon(Icon::File).size(28.0).style(style::text_secondary),
+        column![
+            text(name)
+                .size(TEXT_SMALL)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            text(mime).size(TEXT_CAPTION).style(style::text_secondary),
+        ]
+    ]
+    .spacing(SPACE_3)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1192,5 +1205,68 @@ mod tests {
             load_path(dir.path(), &settings(&[])).is_none(),
             "directories are skipped"
         );
+    }
+
+    fn transfer(name: &str) -> Transfer {
+        Transfer {
+            id: 1,
+            name: name.to_owned(),
+            sent: 40,
+            total: 100,
+        }
+    }
+
+    // A long file name covered the progress bar, the percent and the cancel
+    // button.
+    #[test]
+    fn transfer_row_keeps_progress_and_cancel() {
+        for (name, c) in crate::tree_probe::long_contents() {
+            for width in [268.0, 408.0, 900.0] {
+                let o = crate::tree_probe::overflow(transfer_row(transfer(&c)), width, 100.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{name} at {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
+
+    // A file name that is one word wider than the dialog ran past it.
+    #[test]
+    fn file_name_breaks_inside_the_dialog() {
+        for (name, c) in crate::tree_probe::wrapping_contents() {
+            let o = crate::tree_probe::overflow(file_preview(&c, "application/pdf"), 412.0, 2000.0);
+            // The file icon's 28 px glyph sits in a 16 px box (`icon` then
+            // `size`) and spills 6 px into the padding on each side, as before.
+            let icon = char::from(Icon::File).to_string();
+            let over: Vec<_> = o.overdrawn.iter().filter(|t| **t != icon).collect();
+            assert!(over.is_empty(), "{name} at 412: {over:?}");
+            assert_eq!(o.ink_beyond, 0, "{name} at 412");
+        }
+    }
+
+    /// `s2-*.png` and `s12-*.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let long = crate::tree_probe::long_contents();
+        for (file, name) in [
+            ("s2-ordinary.png", "report-2026-12.pdf"),
+            ("s2-long.png", long[0].1.as_str()),
+        ] {
+            crate::tree_probe::shoot(transfer_row(transfer(name)), 268.0, 30.0, dir, file);
+        }
+        for (file, name) in [
+            ("s12-ordinary.png", "Договор поставки от 03.12.2026.pdf"),
+            ("s12-long.png", long[0].1.as_str()),
+        ] {
+            crate::tree_probe::shoot(
+                file_preview(name, "application/pdf"),
+                412.0,
+                140.0,
+                dir,
+                file,
+            );
+        }
     }
 }

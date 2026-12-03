@@ -200,6 +200,8 @@ impl HistoryPanel {
         for tag in r.tags.iter().flatten().take(3) {
             meta = meta.push(chip(tag.clone(), ChipKind::Neutral));
         }
+        // Tags that do not fit go to a second line.
+        let meta = meta.wrap().vertical_spacing(SPACE_1);
         let name = r.fname.clone().unwrap_or_default();
         list_row(
             row![
@@ -313,6 +315,112 @@ impl HistoryPanel {
             ]
             .height(Length::Fill)
             .into(),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::images::Images;
+    use crate::tree_probe::{bounds_at, long_contents, overflow, shoot};
+    use rocketchat::ServerUrl;
+    use rustket_core::config::UiPrefs;
+    use rustket_core::{ServerId, Workspace};
+
+    struct Fx {
+        sid: ServerId,
+        url: ServerUrl,
+        ws: Workspace,
+        images: Images,
+        prefs: UiPrefs,
+    }
+
+    impl Fx {
+        fn new() -> Self {
+            Self {
+                sid: ServerId("s".into()),
+                url: ServerUrl::parse("http://localhost:3000").unwrap(),
+                ws: Workspace::new(),
+                images: Images::new(None),
+                prefs: UiPrefs::default(),
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "R1",
+                workspace: &self.ws,
+                images: &self.images,
+                prefs: &self.prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            }
+        }
+    }
+
+    fn chat(tags: [&str; 3]) -> Room {
+        serde_json::from_value(serde_json::json!({
+            "_id": "L1", "t": "l", "fname": "Visitor", "tags": tags,
+            "servedBy": {"_id": "a", "username": "m.shalenko"},
+            "msgs": 12, "ts": "2026-11-07T21:48:45.593Z"
+        }))
+        .unwrap()
+    }
+
+    // Tags from the server ran over one another and past the panel; short
+    // tags that do not fit next to each other must not shrink to an empty
+    // pill.
+    #[test]
+    fn chat_row_keeps_tags_inside() {
+        let fx = Fx::new();
+        let ctx = fx.ctx();
+        let panel = HistoryPanel::list();
+        let tags = ["vip", "billing", "eu"];
+        let r = chat(tags);
+        for width in [300.0, 360.0] {
+            let o = overflow(panel.chat_row(&r, &ctx), width, 200.0);
+            for (i, tag) in tags.iter().enumerate() {
+                let alone = overflow(chip::<Msg>(*tag, ChipKind::Neutral), 400.0, 50.0)
+                    .node
+                    .size()
+                    .width;
+                let got = bounds_at(&o.node, &[0, 1, 1, 3 + i]).map_or(0.0, |b| b.width);
+                assert!(got >= alone - 0.5, "{tag} at {width}: {got} of {alone}");
+            }
+        }
+        for (name, c) in long_contents() {
+            let r = chat([&c, &c, &c]);
+            for width in [300.0, 360.0] {
+                let o = overflow(panel.chat_row(&r, &ctx), width, 200.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{name} at {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
+
+    /// `s10b-ordinary.png` and `s10b-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let fx = Fx::new();
+        let ctx = fx.ctx();
+        let panel = HistoryPanel::list();
+        let latin = long_contents()[0].1.clone();
+        for (file, r) in [
+            ("s10b-ordinary.png", chat(["vip", "billing", "eu"])),
+            ("s10b-long.png", chat([&latin, &latin, &latin])),
+        ] {
+            shoot(panel.chat_row(&r, &ctx), 360.0, 120.0, dir, file);
         }
     }
 }

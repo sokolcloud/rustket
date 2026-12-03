@@ -6,6 +6,7 @@ use iced::widget::{Column, button, container, row, space, stack, text};
 use iced::{Alignment, Element, Length, Padding, Theme, alignment, border};
 
 use super::ellipsis::ellipsis;
+use super::give_way::give_way;
 use super::hover_box::hover_box;
 use super::misc::{TooltipPosition, tooltip};
 use crate::icon::{self, Icon};
@@ -165,39 +166,48 @@ pub fn message_row<'a, Message: Clone + 'a>(
     let mut main = Column::new().spacing(2).width(Length::Fill);
 
     if !p.is_sequential {
-        let mut header = row![
-            container(
-                ellipsis(p.author.clone())
-                    .size(TEXT_BODY)
-                    .font(font_bold())
-                    .width(Length::Shrink)
-            )
-            .max_width(320)
-        ]
-        .spacing(SPACE_2)
-        .align_y(Alignment::Center);
-        for b in p.author_badges {
-            header = header.push(b);
-        }
-        header = header.push(
+        // The time and the markers keep their width; the author gets what is
+        // left (at most 320); the badges get what the author leaves.
+        let author = container(
+            ellipsis(p.author.clone())
+                .size(TEXT_BODY)
+                .font(font_bold())
+                .width(Length::Shrink),
+        )
+        .max_width(320);
+        let who: Element<'a, Message> = if p.author_badges.is_empty() {
+            author.into()
+        } else {
+            let mut who = row![author]
+                .spacing(SPACE_2)
+                .align_y(Alignment::Center)
+                .clip(true);
+            for b in p.author_badges {
+                who = who.push(b);
+            }
+            who.into()
+        };
+        let mut when = row![
             text(p.timestamp.clone())
                 .size(TEXT_CAPTION)
                 .wrapping(text::Wrapping::None)
-                .style(style::text_hint),
-        );
+                .style(style::text_hint)
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center);
         if p.edited {
-            header = header.push(marker(Icon::Pencil, &p.edited_label));
+            when = when.push(marker(Icon::Pencil, &p.edited_label));
         }
         if p.pinned {
-            header = header.push(marker(Icon::Pin, &p.pinned_label));
+            when = when.push(marker(Icon::Pin, &p.pinned_label));
         }
         if p.starred {
-            header = header.push(marker(Icon::Star, &p.starred_label));
+            when = when.push(marker(Icon::Star, &p.starred_label));
         }
         if p.is_pending {
-            header = header.push(icon::sized(Icon::Clock, 12.0).style(style::text_hint));
+            when = when.push(icon::sized(Icon::Clock, 12.0).style(style::text_hint));
         }
-        main = main.push(header);
+        main = main.push(give_way(who, when).spacing(SPACE_2));
     }
 
     let mut body_row = row![container(p.body).width(Length::Fill)]
@@ -596,6 +606,86 @@ mod rc_tests {
                 );
                 let _: Element<'_, ()> = thread_summary("2 replies", "", Vec::new(), true, ());
             });
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod overflow_tests {
+    use super::*;
+    use crate::probe::{Overflow, bounds_at, check, long_contents, renderer};
+    use crate::widget::{ChipKind, chip};
+
+    fn row_for(author: &str, login: &str) -> Element<'static, ()> {
+        let mut p =
+            MessageRowProps::new(space().width(36).height(36), author, "12:22 PM", text("ok"));
+        p.author_badges = vec![
+            chip("Bot", ChipKind::Primary),
+            ellipsis(format!("@{login}"))
+                .size(TEXT_CAPTION)
+                .width(Length::Shrink)
+                .into(),
+        ];
+        (p.edited, p.pinned, p.starred, p.is_pending) = (true, true, true, true);
+        message_row(p)
+    }
+
+    // The badges were laid out before the author: next to a long login a
+    // short name got no width at all.
+    #[test]
+    fn author_keeps_its_space_before_the_badges() {
+        let r = &mut renderer();
+        let author = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0, 0, 0]).unwrap();
+        let when = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0, 1]).unwrap();
+        let wide = check(r, row_for("Alice", "alice"), 900.0, 400.0);
+        for (name, c) in long_contents() {
+            for width in [300.0, 372.0] {
+                let o = check(r, row_for("Alice", c.as_str()), width, 400.0);
+                let case = format!("{name} at {width}");
+                assert!(
+                    (author(&o).width - author(&wide).width).abs() < 0.5,
+                    "{case}: author {:?}",
+                    author(&o)
+                );
+                assert!(
+                    (when(&o).width - when(&wide).width).abs() < 0.5,
+                    "{case}: time and markers {:?}",
+                    when(&o)
+                );
+                assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
+                assert_eq!(o.ink_beyond, 0, "{case}");
+            }
+        }
+    }
+
+    // A long author took the header and left the time and the markers
+    // nothing.
+    #[test]
+    fn long_author_gives_way_to_time_and_markers() {
+        let r = &mut renderer();
+        let header = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0]).unwrap();
+        let one_line = header(&check(r, row_for("Alice", "alice"), 440.0, 400.0)).height;
+        for (name, c) in long_contents() {
+            for width in [300.0, 372.0, 440.0] {
+                for (author, login) in [
+                    (c.as_str(), "alice"),
+                    ("Alice", c.as_str()),
+                    (c.as_str(), c.as_str()),
+                ] {
+                    let o = check(r, row_for(author, login), width, 400.0);
+                    let case = format!("{name} {:?} at {width}", (author.len(), login.len()));
+                    assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                    let h = header(&o);
+                    assert!((h.height - one_line).abs() < 0.5, "{case}: {h:?}");
+                    let main = bounds_at(&o.node, &[0, 1]).unwrap();
+                    assert!(
+                        h.x + h.width <= main.x + main.width + 0.5,
+                        "{case}: {h:?} in {main:?}"
+                    );
+                }
+            }
         }
     }
 }

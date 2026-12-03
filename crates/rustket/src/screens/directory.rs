@@ -20,7 +20,8 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_medium,
 };
 use rustket_ui::widget::{
-    AvatarShape, BannerKind, avatar, banner, empty_state, loading_placeholder, secondary_button,
+    AvatarShape, BannerKind, avatar, banner, ellipsis, empty_state, give_way, loading_placeholder,
+    secondary_button,
 };
 use serde_json::{Value, json};
 
@@ -549,19 +550,29 @@ impl Directory {
             EntryKind::User => Icon::User,
         };
         let joined = ws.subscription(&e.id).is_some();
-        let mut title = row![
-            icon::sized(kind_icon, 14.0).style(style::text_secondary),
-            text(e.title()).size(TEXT_BODY).font(font_medium()),
-        ]
-        .spacing(SPACE_1)
-        .align_y(Alignment::Center);
-        if joined && e.kind != EntryKind::User {
-            title = title.push(
+        let name = ellipsis(e.title())
+            .size(TEXT_BODY)
+            .font(font_medium())
+            .width(Length::Shrink);
+        // The name gives way; "Joined" keeps its width right after it.
+        let name: Element<'a, Message> = if joined && e.kind != EntryKind::User {
+            give_way(
+                name,
                 text(t!("directory.joined"))
                     .size(TEXT_CAPTION)
                     .style(style::text_success),
-            );
-        }
+            )
+            .spacing(SPACE_1)
+            .into()
+        } else {
+            name.into()
+        };
+        let title = row![
+            icon::sized(kind_icon, 14.0).style(style::text_secondary),
+            name
+        ]
+        .spacing(SPACE_1)
+        .align_y(Alignment::Center);
         let sub_line = match e.kind {
             EntryKind::User => e.username.as_ref().map(|u| format!("@{u}")),
             _ => e.topic.clone(),
@@ -569,10 +580,9 @@ impl Directory {
         let mut info = column![title].spacing(2);
         if let Some(s) = sub_line {
             info = info.push(
-                text(s)
+                ellipsis(s)
                     .size(TEXT_SMALL)
-                    .style(style::text_secondary)
-                    .wrapping(iced::widget::text::Wrapping::None),
+                    .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_secondary)),
             );
         }
         let mut meta = row![].spacing(SPACE_4).align_y(Alignment::Center);
@@ -655,6 +665,9 @@ pub fn date_label(d: RcDate) -> String {
 }
 
 #[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -703,5 +716,158 @@ mod tests {
             ..req
         };
         assert!(!req.query().apply("d").contains("text="));
+    }
+
+    struct ViewFx {
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+        ws: rustket_core::Workspace,
+        images: crate::images::Images,
+        config: rustket_core::config::AppConfig,
+    }
+
+    impl ViewFx {
+        /// A workspace in which the room `joined` is subscribed.
+        fn new(joined: &str) -> Self {
+            use rocketchat::models::{RoomType, Subscription, User, UserRef};
+            let mut ws = rustket_core::Workspace::new();
+            ws.apply_me(User {
+                id: "me".into(),
+                username: Some("me".into()),
+                ..Default::default()
+            });
+            ws.apply_subscription(
+                rustket_core::Change::Updated,
+                Subscription {
+                    id: format!("s-{joined}"),
+                    rid: joined.into(),
+                    name: "joined".into(),
+                    t: RoomType::Channel,
+                    open: true,
+                    u: UserRef {
+                        id: "me".into(),
+                        username: Some("me".into()),
+                        name: None,
+                    },
+                    ..Default::default()
+                },
+            );
+            Self {
+                sid: rustket_core::ServerId("s".into()),
+                url: rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+                ws,
+                images: crate::images::Images::new(None),
+                config: rustket_core::config::AppConfig::default(),
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                workspace: &self.ws,
+                images: &self.images,
+                config: &self.config,
+                connected: true,
+                now: std::time::Instant::now(),
+            }
+        }
+    }
+
+    /// A channel row (`J` is joined, `N` is not) with every column.
+    fn channel(id: &str, fname: &str, topic: &str) -> Entry {
+        let v = json!({"_id": id, "name": "dev", "fname": fname, "t": "c", "usersCount": 42,
+            "ts": "2026-11-07T21:48:45.593Z", "topic": topic});
+        Entry::parse(Tab::Channels, &v).unwrap()
+    }
+
+    /// Every row kind whose topic, title or login is `c`, with the widths
+    /// it is checked at.
+    fn entries(c: &str) -> Vec<(Entry, &'static [f32])> {
+        const ALL: &[f32] = &[560.0, 800.0];
+        const TEAM: &[f32] = &[800.0];
+        let user = json!({"_id": "u1", "name": c, "username": c});
+        let team = json!({"_id": "T1", "name": "t", "fname": c, "t": "c", "teamMain": true,
+            "roomsCount": 3, "usersCount": 42, "ts": "2026-11-07T21:48:45.593Z"});
+        vec![
+            (channel("J", "dev", c), ALL),
+            (channel("N", "dev", c), ALL),
+            (channel("J", c, "Hello topic"), ALL),
+            (channel("N", c, "Hello topic"), ALL),
+            (Entry::parse(Tab::Users, &user).unwrap(), ALL),
+            (Entry::parse(Tab::Teams, &team).unwrap(), TEAM),
+        ]
+    }
+
+    // A long topic covered the member count, the date and Join; a long
+    // one-word title pushed "Joined" out.
+    #[test]
+    fn row_keeps_stats_join_and_joined_mark() {
+        let fx = ViewFx::new("J");
+        let ctx = fx.ctx();
+        let d = Directory::new();
+        let check =
+            |e: &Entry, width: f32| crate::tree_probe::overflow(d.row_view(e, &ctx), width, 400.0);
+        let plain = |c: &str| entries(if c.is_empty() { "" } else { "dev" });
+        let heights: Vec<Vec<(f32, f32)>> = ["dev", ""]
+            .iter()
+            .map(|c| {
+                plain(c)
+                    .iter()
+                    .map(|(e, _)| {
+                        (
+                            check(e, 560.0).node.size().height,
+                            check(e, 1200.0).node.size().height,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        // Join's label is wider than its slot's padding allows in some
+        // locales (it reaches into the padding, not past the button), and
+        // other tests switch the process locale.
+        let join: Vec<String> = ["en", "ru", "es", "th", "zh"]
+            .into_iter()
+            .map(|l| t!("directory.join", locale = l).into_owned())
+            .collect();
+        for (name, c) in crate::tree_probe::long_contents() {
+            // An empty topic or login shows no second line.
+            let ordinary = &heights[usize::from(c.is_empty())];
+            for ((e, widths), (narrow, wide)) in entries(&c).iter().zip(ordinary) {
+                for &width in *widths {
+                    let o = check(e, width);
+                    let case = format!("{name} {:?} {} at {width}", e.kind, e.id);
+                    let over: Vec<_> = o.overdrawn.iter().filter(|t| !join.contains(t)).collect();
+                    assert!(over.is_empty(), "{case}: {over:?}");
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                    let h = o.node.size().height;
+                    let one_line = if width < 800.0 { *narrow } else { *wide };
+                    assert!(
+                        (h - one_line).abs() < 0.5,
+                        "{case}: {h} high, not {one_line}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `s3-*.png` (a long topic) and `s13-*.png` (a long joined title).
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let fx = ViewFx::new("J");
+        let ctx = fx.ctx();
+        let d = Directory::new();
+        let long = crate::tree_probe::long_contents();
+        let latin = long[0].1.as_str();
+        for (file, e) in [
+            ("s3-ordinary.png", channel("N", "dev", "Backend talk")),
+            ("s3-long.png", channel("N", "dev", latin)),
+            (
+                "s13-ordinary.png",
+                channel("J", "dev-backend", "Hello topic"),
+            ),
+            ("s13-long.png", channel("J", latin, "Hello topic")),
+        ] {
+            crate::tree_probe::shoot(d.row_view(&e, &ctx), 520.0, 70.0, dir, file);
+        }
     }
 }

@@ -15,6 +15,9 @@ mod send;
 pub mod text;
 mod view;
 
+#[cfg(test)]
+pub(crate) use view::overflow_shot as bar_overflow_shot;
+
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;

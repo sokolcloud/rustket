@@ -11,6 +11,7 @@ use super::badge::{
 use super::ellipsis::ellipsis;
 use super::flag::{FlagMark, flag_mark, flag_swatch};
 use super::focus_ring::focus_ring;
+use super::give_way::give_way;
 use super::misc::{TooltipPosition, tooltip};
 use super::presence::Presence;
 use crate::icon::{self, Icon};
@@ -352,23 +353,31 @@ fn header_impl<'a, Message: Clone + 'a>(
     if let Some(index) = swatch {
         content = content.push(flag_swatch(index, 8.0));
     }
-    let title = text(title.into().to_uppercase())
+    let title = ellipsis(title.into().to_uppercase())
         .size(TEXT_MICRO + 1.0)
-        .wrapping(text::Wrapping::None);
-    content = content.push(if emphasis {
-        title.font(font_bold()).style(style::text_primary)
+        .width(Length::Shrink);
+    let title = if emphasis {
+        title
+            .font(font_bold())
+            .style(|t: &Theme| Some(tokens(t).text_primary))
     } else {
         title.font(font_semibold())
-    });
-    if let Some(count) = count {
-        content = content.push(
+    };
+    // The title gives way to its count; the status keeps the right edge.
+    let name: Element<'a, Message> = match count {
+        Some(count) => give_way(
+            title,
             text(count.to_string())
                 .size(TEXT_MICRO + 1.0)
                 .style(style::text_hint),
-        );
-    }
+        )
+        .spacing(SPACE_1)
+        .into(),
+        None => title.into(),
+    };
+    content = content.push(container(name).width(Length::Fill));
     if let Some(status) = status {
-        content = content.push(space().width(Length::Fill)).push(status);
+        content = content.push(status);
     }
     let header = button(content)
         .width(Length::Fill)
@@ -539,6 +548,45 @@ mod tests {
             (p.badge_kind(), p.badge_count()),
             (Some(BadgeKind::Mention), 4)
         );
+    }
+
+    // A long own group or flag name hid the count and the collapsed
+    // section's status.
+    #[test]
+    fn long_section_title_gives_way_to_count_and_status() {
+        use crate::probe::{check, long_contents, renderer};
+        let r = &mut renderer();
+        let status = || -> Element<'static, ()> { text("9").size(TEXT_MICRO + 1.0).into() };
+        let one_line = check(
+            r,
+            section_header_full("Channels", false, Some(12), None, Some(status()), ()),
+            200.0,
+            100.0,
+        )
+        .node
+        .size()
+        .height;
+        for (name, c) in long_contents() {
+            for width in [150.0, 200.0, 280.0] {
+                for h in [
+                    section_header_full(c.clone(), false, Some(12), Some(3), Some(status()), ()),
+                    section_header_rc(c.clone(), true, Some(12), None, Some(status()), true, ()),
+                    section_header_full(c.clone(), true, None, None, Some(status()), ()),
+                ] {
+                    let o = check(r, h, width, 100.0);
+                    assert!(
+                        o.overdrawn.is_empty(),
+                        "{name} at {width}: {:?}",
+                        o.overdrawn
+                    );
+                    assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+                    assert!(
+                        (o.node.size().height - one_line).abs() < 0.5,
+                        "{name} at {width}"
+                    );
+                }
+            }
+        }
     }
 }
 

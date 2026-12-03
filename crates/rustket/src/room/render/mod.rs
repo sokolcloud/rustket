@@ -13,6 +13,8 @@ mod attachments;
 pub(crate) mod fold;
 mod linkify;
 mod md;
+#[cfg(test)]
+pub(crate) use md::overflow_shot as md_overflow_shot;
 mod preview;
 pub mod system;
 

@@ -5,7 +5,9 @@ use iced::{Alignment, Color, Element, Length, Theme, border};
 
 use crate::icon::{self, Icon};
 use crate::style;
-use crate::theme::{SPACE_2, SPACE_3, TEXT_BODY, Tokens, font_semibold, radius_sm, tokens};
+use crate::theme::{
+    SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, Tokens, font_semibold, radius_sm, tokens,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BannerKind {
@@ -103,20 +105,65 @@ pub fn status_strip<'a, Message: Clone + 'a>(
     action: Option<(String, Message)>,
 ) -> Element<'a, Message> {
     let lead = leading.unwrap_or_else(|| icon::sized(kind.icon(), 14.0).into());
+    // A line holding a bidi control is not broken (cosmic-text), so the
+    // controls go.
+    let message = super::ellipsis::sanitize_bidi(&message.into()).into_owned();
+    // The lead stays beside the text; the action goes under the text when
+    // both do not fit on one line.
     let mut content = row![
-        lead,
-        text(message.into())
-            .size(TEXT_BODY - 1.0)
-            .font(font_semibold())
+        row![
+            lead,
+            text(message)
+                .size(TEXT_BODY - 1.0)
+                .font(font_semibold())
+                .wrapping(text::Wrapping::WordOrGlyph)
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
     if let Some((label, msg)) = action {
         content = content.push(action_button(kind, label, msg));
     }
-    container(content)
-        .padding([4, 12])
-        .center_x(Length::Fill)
-        .style(style::container_strip(kind))
-        .into()
+    container(
+        content
+            .wrap()
+            .vertical_spacing(SPACE_1)
+            .align_x(iced::alignment::Horizontal::Center),
+    )
+    .padding([4, 12])
+    .center_x(Length::Fill)
+    .style(style::container_strip(kind))
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::{check, renderer, wrapping_contents};
+
+    // A long reason wrapped the text and squeezed the action out of the
+    // strip.
+    #[test]
+    fn strip_keeps_its_action() {
+        let r = &mut renderer();
+        for (name, c) in wrapping_contents() {
+            for width in [210.0, 300.0, 600.0] {
+                let strip = status_strip(
+                    BannerKind::Warning,
+                    c.clone(),
+                    None,
+                    Some(("Retry".to_owned(), ())),
+                );
+                let o = check(r, strip, width, 1000.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{name} at {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
 }
