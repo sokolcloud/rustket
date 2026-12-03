@@ -4,8 +4,9 @@ title: Rustket
 
 # Rustket
 
-Rustket is a free, open-source native desktop client for team chat servers that run
-Rocket.Chat. It is developed by SOKOL CLOUD & PRODUCTION COMPANY LIMITED.
+Rustket is a free, open-source native client for team chat servers that run
+Rocket.Chat, for computers and Android devices. It is developed by SOKOL CLOUD &
+PRODUCTION COMPANY LIMITED.
 
 - [Support](support/)
 - [Privacy policy](privacy/)

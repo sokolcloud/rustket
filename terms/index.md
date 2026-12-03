@@ -5,11 +5,11 @@ permalink: /terms/
 
 # Rustket terms of use
 
-Last updated: 25 November 2026.
+Last updated: 3 December 2026.
 
 ## 1. About these terms
 
-Rustket is a desktop chat client developed by
+Rustket is a chat client for computers and Android devices developed by
 SOKOL CLOUD & PRODUCTION COMPANY LIMITED ("we", "us"). By installing or
 using Rustket you agree to these terms. If you got Rustket from the Mac App
 Store, Apple's standard Licensed Application End User License Agreement also
@@ -40,7 +40,7 @@ workspace's administrators.
 
 ## 4. Reporting and blocking
 
-Rustket gives you tools to deal with unwanted content:
+Rustket on a computer gives you tools to deal with unwanted content:
 
 - Report message: right-click a message, then Report.
 - Report user: open a user's profile (or a message menu), then Report user.
@@ -59,8 +59,8 @@ on a workspace's content, but we will help you find the right contact.
 ## 5. Your account
 
 Your account belongs to the workspace, not to us. Keep your password safe.
-If the workspace allows it, you can delete your account from Rustket:
-My account, Security, Delete my account.
+If the workspace allows it, you can delete your account from Rustket on a
+computer: My account, Security, Delete my account.
 
 ## 6. No warranty
 
@@ -71,8 +71,8 @@ availability or what their operators do with your data.
 ## 7. Changes
 
 We may update these terms. The new version is published on this page with
-a new date. If the change matters for how you use Rustket, the app asks you
-to accept the new terms before you continue.
+a new date. If the change matters for how you use Rustket, the app on a
+computer asks you to accept the new terms before you continue.
 
 ## 8. Contact
 

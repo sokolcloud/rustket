@@ -21,11 +21,11 @@ We usually answer within 5 business days.
 - Your account, password, rooms, permissions or messages: these are managed
   by your workspace's administrators. Ask them; we have no access to
   workspaces.
-- Objectionable content or abusive users: report them in the app (see
-  below). Reports go to the workspace's moderators, who can remove content
-  and accounts.
+- Objectionable content or abusive users: report them in the app on a
+  computer (see below). Reports go to the workspace's moderators, who can
+  remove content and accounts.
 
-## Safety tools in Rustket
+## Safety tools in Rustket on a computer
 
 - Report a message: right-click a message, then Report.
 - Report a user: click the user's avatar (User info), then Report user (also
@@ -39,17 +39,23 @@ We usually answer within 5 business days.
 - Delete your account (when the workspace allows it): My account, Security,
   Delete my account.
 
+The Android app does not have these tools. To report content you saw
+there, use Rustket on a computer or contact your workspace's moderators.
+
 ## Common questions
 
 **Do I need an account with you?** No. You sign in to your organization's
 or community's chat server. Enter its address on Rustket's first screen.
 
 **Where is my data?** On the chat servers you add, and in caches and the
-macOS keychain on your Mac. We do not collect anything. See the
+macOS keychain on your Mac. On an Android device, in the app's private
+storage, with sign-in tokens encrypted by a key in the Android Keystore. We
+do not collect anything. See the
 [privacy policy](https://sokolcloud.github.io/rustket/privacy/).
 
 **How do I update Rustket?** The Mac App Store version updates through the
-App Store.
+App Store. The Android app installed from Google Play updates through
+Google Play.
 
 ## Legal
 
