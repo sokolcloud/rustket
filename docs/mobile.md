@@ -1928,11 +1928,14 @@ The service account (once):
 2. IAM & Admin → Service accounts → Create service account (no roles in the
    project), then its Keys → Add key → JSON. The downloaded file is the
    secret `PLAY_SERVICE_ACCOUNT_JSON`. (An organisation policy
-   `iam.disableServiceAccountKeyCreation` blocks this step; it has to be
-   lifted for this project.)
+   `iam.disableServiceAccountKeyCreation` blocks this step: lift it for
+   this project, create the key and enforce it again; the policy stops
+   only the creation of keys, a key that exists keeps working.)
 3. Play Console → Users and permissions → Invite new users → the service
    account's e-mail → App permissions → add Rustket → "Release apps to testing
-   tracks" (it includes viewing the app). Account permissions: none. Granted
+   tracks" and one app access permission, which the form requires: "View
+   app information (read-only)", its default (the form then also ticks
+   "View app quality information"). Account permissions: none. Granted
    permissions can take a while (hours) to reach the API.
 
 The first upload (by hand; Play's API refuses an app that never had a
