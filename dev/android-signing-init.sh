@@ -170,23 +170,20 @@ Next steps (docs/mobile.md, Releasing for Android):
      ANDROID_KEYSTORE_PASSWORD  the password you just typed:
                                   gh secret set ANDROID_KEYSTORE_PASSWORD -R sokolcloud/rustket --env android-signing
 
-3. Play App Signing, at the first release (Play Console -> Test and release -> Testing ->
-   Internal testing -> Create new release -> Change app signing key / "Use a different key"
-   -> "Export and upload a key from Java keystore"). CHOOSE AND UPLOAD THIS KEY FIRST; add
-   the bundle only when the page shows that releases are signed with your key: the first
-   bundle fixes Play App Signing with the choice of that moment (for a new app a
-   Google-generated key), and Play cannot switch to this key for everybody afterwards.
-   Download pepk.jar and the encryption
-   public key (encryption_public_key.pem) from that screen, then run (pepk asks for the
-   keystore password and the key password: both are the password above):
+3. Play App Signing, before any release is rolled out and best before the first tag (Play
+   Console -> Test and release -> App integrity -> App signing -> "Change key" -> "Export
+   and upload a key from Java keystore"). A new app starts with a Google-generated app
+   signing key, and the release workflow's first upload does not change that: without this
+   step Play signs with a key the GitHub APK does not have. Download pepk.jar and the
+   encryption public key (encryption_public_key.pem) from that dialog, then run (pepk asks
+   for the keystore password and the key password: both are the password above):
 
      java -jar pepk.jar --keystore="$keystore" --alias=$ALIAS \\
        --output="$dir/rustket-play-key.zip" --include-cert \\
        --rsa-aes-encryption --encryption-key-path=<path of encryption_public_key.pem>
 
-   and upload $dir/rustket-play-key.zip there. Before "Roll out", check Play Console -> Test
-   and release -> App integrity -> App signing: it shows this fingerprint as the app signing
-   key certificate.
+   and upload $dir/rustket-play-key.zip there, then "Save". Before "Roll out", check the
+   same page: it shows this fingerprint as the app signing key certificate.
 
 4. Keep an encrypted copy of $dir away from this machine, for example:
      tar -C "$(dirname -- "$dir")" -cf - "$(basename -- "$dir")" | gpg --symmetric --cipher-algo AES256 -o "$dir.tar.gpg"

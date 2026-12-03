@@ -1836,8 +1836,8 @@ independent of the desktop's `v*` releases.
 
 - One RSA 4096 key (alias `rustket`, PKCS12 keystore, valid about 33 years)
   signs the GitHub APK and the bundle uploaded to Play, and is given to Play
-  App Signing as the app signing key at the first upload, so the APKs Play
-  delivers carry the same certificate as the GitHub APK. Play then also
+  App Signing as the app signing key before the first roll-out, so the APKs
+  Play delivers carry the same certificate as the GitHub APK. Play then also
   accepts uploads signed with it (no separate upload key).
 - The owner creates it in his own terminal, outside any repository:
   `dev/android-signing-init.sh <new directory>` (for example
@@ -1938,27 +1938,18 @@ The service account (once):
    "View app quality information"). Account permissions: none. Granted
    permissions can take a while (hours) to reach the API.
 
-The first upload (by hand; Play's API refuses an app that never had a
-bundle):
+The first release. A new app starts with a Google-generated app signing key,
+and Play's API takes the first bundle of an app that was created in Play
+Console (on 2026-12-03 the tag `android-v0.4.0-1` left a draft on the
+internal track while the key was still Google's). So the key is given to
+Play by hand before any release is rolled out, best before the first tag:
 
-1. Tag the first build (`git tag android-v0.4.0-1 && git push origin
-   android-v0.4.0-1`). The workflow builds, signs, publishes the GitHub
-   prerelease and, in the play job, ends with a warning that names the
-   artifact `Rustket-0.4.0-1-android.aab`; download it from the run's
-   summary page (Artifacts).
-2. Play Console → Rustket → Test and release → Testing → Internal testing →
-   Testers: create an e-mail list with the testers.
-3. Internal testing → Create new release. **Choose and upload the key
-   first; add the bundle only when the page shows that releases are signed
-   with your key.** The first bundle uploaded fixes Play App Signing with the
-   choice the page has at that moment, and for a new app that is a
-   Google-generated key; afterwards Play offers only a key upgrade, never the
-   GitHub APK's key for everybody. Under app signing ("App integrity"),
-   choose to change the app signing key (the wording is "Choose signing key"
-   or "Change app signing key", then "Use a different key") → "Export and
-   upload a key from Java keystore". Download `pepk.jar` and the encryption
-   public key offered there, then run the PEPK command the key script printed
-   (it asks for the keystore and the key password, both the same):
+1. Play Console → Rustket → Test and release → App integrity → App signing →
+   "Change key" → "Export and upload a key from Java keystore". Download
+   `pepk.jar` and the encryption public key offered there, bring both to the
+   machine that holds the key directory, then run the PEPK command the key
+   script printed (it asks for the keystore and the key password, both the
+   same):
 
    ```sh
    java -jar pepk.jar --keystore=<dir>/rustket-release.p12 --alias=rustket \
@@ -1966,10 +1957,16 @@ bundle):
      --rsa-aes-encryption --encryption-key-path=<encryption_public_key.pem>
    ```
 
-   and upload `rustket-play-key.zip`. Do not take "Use Google-generated
-   key": Play would then sign with a key the GitHub APK does not have, and
-   neither could update the other. If pepk refuses the PKCS12 file, make a
-   JKS copy inside the key directory, export from it and delete it:
+   Upload `rustket-play-key.zip` in the same dialog (it is encrypted for
+   Google, so it may be copied to the browser's machine) and press "Save".
+   Do not keep "Let Google manage and protect your app signing key": Play
+   would then sign with a key the GitHub APK does not have, and neither
+   could update the other. On 2026-12-03 the dialog still offered the full
+   choice after the API had uploaded a draft, and saving it replaced
+   Google's key; what Play offers once a release is rolled out was not
+   tried (its help speaks of a key upgrade only). If pepk refuses the PKCS12
+   file, make a JKS copy inside the key directory, export from it and delete
+   it:
 
    ```sh
    keytool -importkeystore -srckeystore <dir>/rustket-release.p12 -srcstoretype PKCS12 \
@@ -1978,13 +1975,24 @@ bundle):
    rm <dir>/rustket-release.jks
    ```
 
-4. Upload `Rustket-0.4.0-1-android.aab` (the artifact of the tag's run, not
-   of a dry run: those are named `…-dry-run`) to the release, give the
-   release name `0.4.0+1`, save.
-5. Before "Roll out": Test and release → App integrity → App signing: the app
-   signing key certificate's SHA-256 is the key script's fingerprint (and the
-   upload key certificate, if shown, the same). Only then review and roll the
-   release out to internal testing.
+2. The same page afterwards: the app signing key certificate's SHA-256 (also
+   the fingerprint in the Digital Asset Links JSON at its foot) is the key
+   script's fingerprint, the repository variable
+   `ANDROID_SIGNING_CERT_SHA256` (and the upload key certificate, if shown,
+   the same). Only then go on.
+3. Test and release → Testing → Internal testing → Testers: create an e-mail
+   list with the testers.
+4. Tag the first build (`git tag android-v0.4.0-1 && git push origin
+   android-v0.4.0-1`). The workflow builds, signs, publishes the GitHub
+   prerelease and uploads the bundle: the release appears under Internal
+   testing → Releases as a draft named `0.4.0+1`. (Where Play does not know
+   the package through the API, or the service account's permission is not
+   in force yet, the play job ends with a warning that names the artifact
+   `Rustket-0.4.0-1-android.aab`: download it from the run's summary page,
+   Artifacts, and add it to a new release by hand; never the artifact of a
+   dry run, those are named `…-dry-run`.)
+5. Internal testing → "Preview and confirm the release": review it and roll
+   it out to internal testing.
 6. Internal testing → Testers → "Copy link" and send it to the testers: a
    tester has to open it and accept before Play offers the app, or an update
    of a copy installed from GitHub.
