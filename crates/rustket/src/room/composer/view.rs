@@ -9,10 +9,10 @@ use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::permissions::{self, PostBlock};
 use rustket_ui::theme::{
-    SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold, tokens,
 };
 use rustket_ui::widget::{
-    Placement, TooltipPosition, above, danger_button, icon_button_with, modal, popover,
+    Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, modal, popover,
     primary_button, secondary_button, tooltip,
 };
 use rustket_ui::{Icon, icon, style};
@@ -504,17 +504,24 @@ impl Composer {
     }
 }
 
-/// Edit/quote bar above the editor.
+/// Edit/quote bar above the editor: one line. The title and the detail are
+/// cut with "…" to the width left by the close button, which always shows.
 fn bar<'a>(ic: Icon, title: String, detail: String, on_close: Message) -> Element<'a, Message> {
     container(
         row![
             icon(ic).size(14.0).style(style::text_link),
-            label(title).size(TEXT_CAPTION).font(font_semibold()),
-            label(detail)
-                .size(TEXT_CAPTION)
-                .style(style::text_secondary)
-                .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
+            row![
+                ellipsis(title)
+                    .size(TEXT_CAPTION)
+                    .font(font_semibold())
+                    .width(Length::Shrink),
+                ellipsis(detail)
+                    .size(TEXT_CAPTION)
+                    .style(|t: &Theme| Some(tokens(t).text_secondary)),
+            ]
+            .spacing(SPACE_2)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
             icon_button_with(
                 Icon::X,
                 Some(on_close),
@@ -647,4 +654,125 @@ pub(super) fn key_binding(kp: KeyPress, k: Keys) -> Option<Binding<Message>> {
     }
     // Shift+Enter falls through to the default line break.
     Binding::from_key_press(kp)
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::Size;
+    use iced::advanced::layout::{Limits, Node};
+    use iced::advanced::text::Paragraph as _;
+    use iced::advanced::widget::Tree;
+    use iced::advanced::widget::tree::Tag;
+
+    use super::*;
+
+    type Plain = iced::advanced::text::paragraph::Plain<
+        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    >;
+
+    /// Contents of the plain texts under `tree` that are drawn wider than the
+    /// width they were laid out in (an unwrapped line is not clipped).
+    fn overdrawn(tree: &Tree, out: &mut Vec<String>) {
+        if tree.tag == Tag::of::<Plain>() {
+            let p = tree.state.downcast_ref::<Plain>();
+            if p.min_width() > p.raw().bounds().width + 0.5 {
+                out.push(p.content().to_owned());
+            }
+        }
+        for c in &tree.children {
+            overdrawn(c, out);
+        }
+    }
+
+    /// The bundled fonts: without them the icon glyphs come from whatever the
+    /// machine has.
+    fn load_fonts() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
+                for f in rustket_ui::fonts() {
+                    fonts.load_font(f);
+                }
+            }
+        });
+    }
+
+    /// The bar laid out `width` wide, and its overdrawn texts.
+    fn laid_out(title: &str, detail: &str, width: f32) -> (Node, Vec<String>) {
+        load_fonts();
+        let renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            rustket_ui::theme::font_regular(),
+            iced::Pixels(rustket_ui::theme::TEXT_BODY),
+        ));
+        let mut el = bar(
+            Icon::Quote,
+            title.to_owned(),
+            detail.to_owned(),
+            Message::CancelEdit,
+        );
+        let mut tree = Tree::new(&el);
+        let node = el.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(width, 1000.0)),
+        );
+        let mut over = Vec::new();
+        overdrawn(&tree, &mut over);
+        (node, over)
+    }
+
+    /// The close button's bounds inside the bar's row, and the row's width.
+    fn close_button(bar: &Node) -> (iced::Rectangle, f32) {
+        let row = &bar.children()[0];
+        let close = row.children().last().expect("the row has children");
+        (close.bounds(), row.size().width)
+    }
+
+    // The thread panel is narrow: a quoted first line of 80 characters was
+    // drawn over the close button and past the bar's edge, and a long author
+    // wrapped the title and pushed the button out.
+    #[test]
+    fn bar_keeps_one_line_and_its_close_button() {
+        let one_line = 22.0 + 2.0 * SPACE_1;
+        let long = "Рядом вторая задача: ранбук по снапшотам и ещё много слов до конца строки";
+        let author = "Quote of someone.with.a.very.long.user.name.that.does.not.fit.here";
+        for (title, detail) in [
+            ("Quote of m.shalenko", long),
+            (author, "ok"),
+            (author, long),
+            ("Editing message", ""),
+        ] {
+            for width in [240.0, 320.0, 900.0] {
+                let (node, over) = laid_out(title, detail, width);
+                let case = format!("{title:?} / {detail:?} at {width}");
+                assert!(over.is_empty(), "{case}: drawn past its bounds: {over:?}");
+                assert!(
+                    node.size().height <= one_line + 0.5,
+                    "{case}: {} high",
+                    node.size().height
+                );
+                let (close, row_width) = close_button(&node);
+                assert!((close.width - 22.0).abs() < 0.5, "{case}: {close:?}");
+                assert!(
+                    close.x >= 0.0 && close.x + close.width <= row_width + 0.5,
+                    "{case}: {close:?} in a row {row_width} wide"
+                );
+                // The texts end before the button: they are cut to the space
+                // they get, each inside the inner row.
+                let texts = &node.children()[0].children()[1];
+                let tb = texts.bounds();
+                assert!(
+                    tb.x + tb.width <= close.x - SPACE_2 + 0.5,
+                    "{case}: {tb:?} reaches {close:?}"
+                );
+                for t in texts.children() {
+                    let b = t.bounds();
+                    assert!(
+                        b.width < 0.5 || b.x + b.width <= tb.width + 0.5,
+                        "{case}: {b:?} in {tb:?}"
+                    );
+                }
+            }
+        }
+    }
 }
