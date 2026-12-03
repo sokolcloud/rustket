@@ -660,15 +660,18 @@ the notice.
   or timestamp; links only `http`, `https`, `mailto`), `System { text }` (a
   `LocalizedText`), `Encrypted` (not decrypted: a placeholder), `Removed`.
   A text too large is cut (Sizes of a row, below). System types hidden by
-  the server's or the room's settings, and `command` messages, are not in
-  `rows`. `MessageRow.ephemeral`: the message exists
+  the server's or the room's settings, `command` messages, and messages
+  whose id or sender's id is longer than 255 bytes are not in `rows`.
+  `MessageRow.ephemeral`: the message exists
   only on this device (an ephemeral message of the server, such as its
   refusal of a send or a command's answer, from `rocket.cat`): offer no
   actions for it. `MessageRow.reactions` (`ReactionStub`): `key` is the
   server's own key (`:+1:`; aliases are keys of their own, so `:+1:` and
   `:thumbsup:` can both be there), to be passed back unchanged and never
   shown; `emoji` is what to show, `image_url` a custom emoji's picture
-  (same-origin, `fetch_asset`).
+  (same-origin, `fetch_asset`). At most 50 are listed, the user's own
+  first; `MessageRow.more_reactions` counts the others: show "+N" after
+  the chips when it is not 0.
 - `MessageRow.attachments` (`Attachment { depth, content }`), in the order
   the desktop shows them; nested ones (a quote's own quote or picture)
   follow their parent with `depth` 1 or 2, as the desktop nests at most
@@ -730,7 +733,7 @@ the notice.
   dots or invisible formatting characters such as bidi overrides; at most
   200 characters), so they are safe to show and to name a downloaded file.
   Labels are on one line, without bidi controls, at most 300 characters,
-  and never empty (`None` instead).
+  and never empty (`None` instead) except `Quote.author`.
   A caption's or a quote's text without an `md` tree (Rocket.Chat 8 keeps an
   image's caption in `image_alt`) is parsed as Rocket.Chat markdown
   (`rustket_core::markdown`, the desktop's parser), so its `**bold**` and
@@ -744,10 +747,14 @@ the notice.
   checked against the real encoding in the tests):
   - one text (a message's body, or one attachment's text): at most 256 KiB.
     A message at the server's default limit (5000 characters) weighs about
-    5 KiB as plain prose, 10 KiB with the usual markup and 80 KiB at most
-    (one emoji and one space after another);
-  - one row's body and attachments together: at most 512 KiB (the body
-    first, then the attachments in order);
+    5 KiB as plain prose, 10 KiB with the usual markup and up to about
+    160 KiB (single-unit emoji one after another: `⚡` × 4900 is 156 813
+    bytes of text);
+  - one row's body and attachments together: at most 512 KiB, charged in
+    this order: the attachments without their texts (the message's own,
+    nested ones, then link previews), together within half of the row's
+    limit; then the body, from what is left (at least the other half); then
+    the attachments' texts, in order;
   - one snapshot: every row may take 32 KiB, whatever the others hold, and
     the rows above that share 4 MiB, the newest rows first; so the rows'
     texts and attachments weigh at most `rows × 32 KiB + 4 MiB` in every
@@ -756,11 +763,42 @@ the notice.
 
   A text past its bound is cut at a character and ends with a span `…` (in
   the block where it was cut, or in a paragraph of its own); nothing of it
-  follows. A text that gets no room at all is `None`, and an attachment that
-  does not fit even without its text is left out with the ones after it, as
-  past the 32nd. Every other server string a row carries is copied a fixed
-  number of times (an image's address twice, a reaction's key and emoji
-  once each), never once per span or node.
+  follows. A text that gets no room at all is `None`. An attachment that
+  does not fit in the half of the row's limit even without its text is left
+  out with the ones after it, as past the 32nd, with no mark: the body and
+  the first attachments stay, so a message behind heavy rows keeps its
+  picture and loses only text. A link target or an address longer than
+  8 KiB is not taken: a link's label shows without a link, an inline
+  picture without a label shows the start of its address, unlinked, and an
+  attachment whose address is that long is shown as for an address of
+  another server (a card, or no avatar).
+
+  The other fields of a row, the header, the typing line and the room list
+  are bounded where their records are built, besides the 32 KiB:
+  - names (a row's author `name` and `username`, the header's and a room
+    row's `name`, each name of the typing line, a preview's author, an
+    attachment's title or author): one line, without bidi controls, at most
+    300 characters, the last of them `…` when cut;
+  - a room's topic and each server text in a system message (the new topic,
+    a room's new name): one line, at most 1000 characters;
+  - ids: a message whose id or sender's id is longer than 255 bytes is not
+    in `rows` (an id cannot be cut, and a row carries it in every publish),
+    as a system message the settings hide, also for the reading rule (Marking
+    read); an id longer than that passed to `message_shown`,
+    `SendOptions.quoting`, `retry_send` or `discard` is an unknown id;
+  - reactions: at most 50 per row, the user's own first, then by key, handed
+    out sorted by key; `more_reactions` counts the rest, and a reaction
+    whose key is longer than 255 bytes is never listed (it counts there);
+  - addresses: an integration's own avatar longer than 8 KiB is ignored
+    (the user's picture instead); a user name longer than 255 bytes is
+    never put into an avatar address (the user id instead, or the room's
+    picture for a room-list row and a direct message's header);
+    `RoomRow.room_name` is empty when the server's name is longer than 255
+    bytes (no link can name such a room).
+
+  Building a record reads each stored string a fixed number of times and no
+  more of it than its bound can show (a name is read for at most 16 bytes a
+  character), never once per span or node.
 - `load_older()`: `true` once a page is loaded and published (pages that
   show nothing, such as thread replies, are skipped); `false` at the start of
   the room or while a page loads. A failure is returned and shown as
@@ -2205,26 +2243,13 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
-- Sizes of a row (above), found by the check of the message slice and not
-  fixed yet:
-  - The work before the meter is not bounded: every nested style node of a
-    link's label copies the link's target before anything is charged, and a
-    text cut down to its "…" mark costs so little that every later tree of
-    the row is still rendered. One stored message (an empty bold label over
-    a target of 950 KB, twelve such cards) takes about two seconds per
-    publish in a debug build, and the publish runs in the account's actor.
-    Measured remedy: no link target over 8 KiB in the markdown parser, the
-    length checked before the URL test, a shared string for a style's link.
-    The parser is the desktop's too: a desktop-first change.
-  - Fields outside the meter: a message's id (the sender chooses it; 4 MiB
-    was stored and served back), names (no server limit), a room's topic
-    (4 MiB accepted from an ordinary user), and reactions (every known
-    emoji on one message is about 325 KB per row). Remedy: drop rows whose
-    id is over 255 bytes, cut names and the topic like labels, cap the
-    reactions of a row.
-  - When newer heavy rows have used up a publish's shared pool, an older
-    dense message is cut to its 32 KiB and its picture goes without a mark:
-    charge an attachment's fixed part before the body.
+- Sizes of a row (above): the room list's preview is made by the core
+  (`room_list::preview`, the desktop's too), which flattens the room's whole
+  last message before it keeps 120 characters of it: a message of
+  megabytes costs that pass at every computation of the room list. Bounding
+  it is a desktop-first change in the core. Values only a server's
+  administrator sets (the site name, login service labels and colours,
+  custom emoji names) are not bounded.
 - Nested callbacks on Android: a callback that runs on a Rust thread JNA
   attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
   makes Rust call another foreign callback on the same thread before it

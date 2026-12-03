@@ -3,16 +3,16 @@
 //! Compose `AnnotatedString`. Built from the message's `md` tree
 //! (`@rocket.chat/message-parser`), or from `msg` when there is no usable tree.
 
-use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
 
-use super::text::{is_bidi_control, sanitize_bidi};
+use super::text::{MAX_LABEL, cut_at, is_bidi_control, label, sanitize_bidi};
 
 /// The text of a message, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -183,6 +183,7 @@ fn render(root: &[Block], source: &Source<'_>, cx: &RichContext<'_>, limit: usiz
         trim_next: Cell::new(false),
         utf16: OnceCell::new(),
         quote_links: OnceCell::new(),
+        names: OnceCell::new(),
         meter: Meter::new(limit),
         marked: false,
     };
@@ -254,18 +255,6 @@ fn mark_span() -> TextSpan {
         text: MARK.to_owned(),
         ..TextSpan::default()
     }
-}
-
-/// `s` cut to at most `max` bytes, at a character boundary.
-fn cut_at(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 /// The weight a renderer may still produce. It keeps [`MARK_WEIGHT`] back,
@@ -396,8 +385,8 @@ fn without_quote_lines(text: &str) -> &str {
 
 /// The heaviest one text may be ([`weight`]): a message's body, or one
 /// attachment's text. A message at the server's default limit (5000
-/// characters) weighs at most about 90 KiB in any shape (one emoji and one
-/// space after another); a plain one about its length.
+/// characters) weighs up to about 160 KiB (single-unit emoji one after
+/// another: `⚡` × 4900 weighs 156 813 bytes); a plain one about its length.
 pub(crate) const MAX_TEXT_WEIGHT: usize = 256 * 1024;
 
 /// An attachment's text to render.
@@ -471,8 +460,18 @@ pub(crate) fn safe_url(src: &str) -> Option<String> {
     parse_link(src).map(String::from)
 }
 
-/// `src` made absolute by its prefix (see [`safe_url`]) and parsed.
+/// The longest link target or address taken, in bytes (the desktop's
+/// `find_links` limit). A longer target gives no link: its label shows
+/// without one. Checked before anything reads the target, so that a
+/// megabyte target costs no more than a short one.
+pub(crate) const MAX_URL_LEN: usize = 8 * 1024;
+
+/// `src` made absolute by its prefix (see [`safe_url`]) and parsed; `None`
+/// for a target longer than [`MAX_URL_LEN`].
 fn parse_link(src: &str) -> Option<url::Url> {
+    if src.len() > MAX_URL_LEN {
+        return None;
+    }
     let src = src.trim();
     if src.is_empty() || src.chars().any(|c| c.is_control() || is_bidi_control(c)) {
         return None;
@@ -521,27 +520,63 @@ fn mail_domain(domain: &str) -> Option<String> {
     parsed.host_str().map(str::to_owned)
 }
 
-/// The style nested inlines inherit.
+/// The style nested inlines inherit. Cloning it costs the same whatever
+/// the link: every node under a link shares its target.
 #[derive(Debug, Clone, Default)]
 struct Style {
     bold: bool,
     italic: bool,
     strike: bool,
     spoiler: bool,
-    link: Option<String>,
+    link: Option<Rc<str>>,
+    /// Inside a link's label (or an inline picture's), which is judged and
+    /// shown without bidi controls, as names are: an override could make it
+    /// read as another address than the one it opens.
+    label: bool,
 }
 
 impl Style {
-    fn span(&self, text: impl Into<String>) -> TextSpan {
+    fn span(&self, text: &str) -> TextSpan {
+        let text = if self.label {
+            sanitize_bidi(text).into_owned()
+        } else {
+            text.to_owned()
+        };
         TextSpan {
-            text: text.into(),
+            text,
             bold: self.bold,
             italic: self.italic,
             strike: self.strike,
             spoiler: self.spoiler,
-            link: self.link.clone(),
+            link: self.link.as_deref().map(str::to_owned),
             ..TextSpan::default()
         }
+    }
+}
+
+/// Whether `i`'s plain text (`Inline::plain_text`) is blank, without
+/// building it.
+fn is_blank(i: &Inline) -> bool {
+    match i {
+        Inline::PlainText { value } | Inline::InlineKatex { value } => value.trim().is_empty(),
+        Inline::InlineCode { value } => value.value.trim().is_empty(),
+        Inline::Bold { value }
+        | Inline::Italic { value }
+        | Inline::Strike { value }
+        | Inline::Spoiler { value } => value.iter().all(is_blank),
+        // A blank label shows the target.
+        Inline::Link { value } => {
+            value.label.as_slice().iter().all(is_blank) && value.src.value.trim().is_empty()
+        }
+        Inline::Image { value } => value.label.as_slice().iter().all(is_blank),
+        Inline::MentionUser { .. } | Inline::MentionChannel { .. } | Inline::Color { .. } => false,
+        Inline::Emoji(e) => match (&e.unicode, &e.short_code) {
+            (Some(u), _) => u.trim().is_empty(),
+            (None, Some(_)) => false,
+            (None, None) => true,
+        },
+        Inline::Timestamp { value, .. } => value.timestamp.trim().is_empty(),
+        Inline::Unknown(_) => true,
     }
 }
 
@@ -556,6 +591,9 @@ struct Walker<'a, 'c> {
     utf16: OnceCell<Vec<u16>>,
     /// The quote links to leave out; collected once.
     quote_links: OnceCell<HashSet<&'a str>>,
+    /// The resolved name of each mentioned user name (the first entry of
+    /// a name counts); collected once.
+    names: OnceCell<HashMap<&'a str, Option<&'a str>>>,
     /// What is left of the weight the result may have.
     meter: Meter,
     /// The mark that the text was cut is out.
@@ -563,6 +601,12 @@ struct Walker<'a, 'c> {
 }
 
 impl Walker<'_, '_> {
+    /// `s` cut to what can still be kept: the rest would be cut anyway, so
+    /// it is never copied.
+    fn room<'s>(&self, s: &'s str) -> &'s str {
+        cut_at(s, self.meter.left.get())
+    }
+
     /// Takes the weight of a block of `kind`; when it does not fit, the
     /// text ends here with the mark in a paragraph of its own.
     fn open(&mut self, kind: &BlockKind, depth: u8) -> bool {
@@ -676,18 +720,20 @@ impl Walker<'_, '_> {
                 // The parser writes `none` for a block without a language.
                 let language = language
                     .as_deref()
-                    .map(|l| {
-                        sanitize_bidi(l)
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+                    .map(|l| label(l, MAX_LABEL))
                     .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("none"));
-                let text = value
-                    .iter()
-                    .map(|l| l.value.value.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                // No more lines than can be kept.
+                let room = self.meter.left.get();
+                let mut text = String::new();
+                for (i, l) in value.iter().enumerate() {
+                    if text.len() > room {
+                        break;
+                    }
+                    if i > 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&l.value.value);
+                }
                 self.code_block(BlockKind::Code { language }, depth, &text, spoiler);
             }
             Block::Quote { value } | Block::Blockquote { value } => {
@@ -765,7 +811,7 @@ impl Walker<'_, '_> {
                     value.as_str()
                 };
                 if !value.is_empty() {
-                    self.meter.span(out, style.span(value));
+                    self.meter.span(out, style.span(self.room(value)));
                 }
             }
             Inline::Bold { value } => {
@@ -800,14 +846,14 @@ impl Walker<'_, '_> {
                 out,
                 TextSpan {
                     code: true,
-                    ..style.span(value.value.as_str())
+                    ..style.span(self.room(&value.value))
                 },
             ),
             Inline::InlineKatex { value } => self.meter.span(
                 out,
                 TextSpan {
                     code: true,
-                    ..style.span(value.as_str())
+                    ..style.span(self.room(value))
                 },
             ),
             Inline::Link { value } => {
@@ -818,30 +864,27 @@ impl Walker<'_, '_> {
                     return;
                 }
                 let inner = Style {
-                    link: safe_url(src),
+                    link: safe_url(src).map(Rc::from),
+                    label: true,
                     ..style.clone()
                 };
                 let before = out.len();
                 self.nested(label, &inner, out);
-                // A link's label is judged and shown without bidi controls,
-                // as names are: an override could make it read as another
-                // address than the one it opens.
-                for span in &mut out[before..] {
-                    if let Cow::Owned(clean) = sanitize_bidi(&span.text) {
-                        span.text = clean;
-                    }
-                }
                 if out[before..].iter().all(|s| s.text.trim().is_empty()) {
                     out.truncate(before);
-                    self.meter.span(out, inner.span(sanitize_bidi(src)));
+                    self.meter.span(out, inner.span(self.room(src)));
                     // The target itself is shown: user info can pose as its host.
                     if let Some(real) = deceptive_host(src, src) {
-                        self.meter.span(out, style.span(format!(" ({real})")));
+                        self.meter.span(out, style.span(&format!(" ({real})")));
                     }
                 } else {
-                    let shown: String = out[before..].iter().map(|s| s.text.as_str()).collect();
-                    if let Some(real) = deceptive_host(&shown, src) {
-                        self.meter.span(out, style.span(format!(" ({real})")));
+                    // A label longer than a URL can be is not one.
+                    let len: usize = out[before..].iter().map(|s| s.text.len()).sum();
+                    if len <= MAX_URL_LEN {
+                        let shown: String = out[before..].iter().map(|s| s.text.as_str()).collect();
+                        if let Some(real) = deceptive_host(&shown, src) {
+                            self.meter.span(out, style.span(&format!(" ({real})")));
+                        }
                     }
                 }
             }
@@ -860,17 +903,18 @@ impl Walker<'_, '_> {
                     deceptive_host(&alt, src)
                 };
                 let text = if alt.trim().is_empty() {
-                    sanitize_bidi(src).into_owned()
+                    src
                 } else {
-                    alt
+                    alt.as_str()
                 };
                 let inner = Style {
-                    link: safe_url(src),
+                    link: safe_url(src).map(Rc::from),
+                    label: true,
                     ..style.clone()
                 };
-                self.meter.span(out, inner.span(text));
+                self.meter.span(out, inner.span(self.room(text)));
                 if let Some(real) = hint {
-                    self.meter.span(out, style.span(format!(" ({real})")));
+                    self.meter.span(out, style.span(&format!(" ({real})")));
                 }
             }
             Inline::MentionUser { value } => {
@@ -883,7 +927,7 @@ impl Walker<'_, '_> {
                         kind: MentionKind::Room,
                         target: value.value.clone(),
                     }),
-                    ..style.span(format!("#{}", sanitize_bidi(&value.value)))
+                    ..style.span(&format!("#{}", sanitize_bidi(&value.value)))
                 },
             ),
             Inline::Emoji(e) => {
@@ -893,7 +937,7 @@ impl Walker<'_, '_> {
             }
             Inline::Color { value } => self.meter.span(
                 out,
-                style.span(format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)),
+                style.span(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)),
             ),
             Inline::Timestamp { value, fallback } => {
                 let date = value.date();
@@ -918,10 +962,10 @@ impl Walker<'_, '_> {
                 let text = given
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| date.map(|d| d.to_iso()))
-                    .unwrap_or_else(|| value.timestamp.clone());
+                    .unwrap_or_else(|| self.room(&value.timestamp).to_owned());
                 let span = TextSpan {
                     timestamp_ms: date.map(|d| d.timestamp_millis()),
-                    ..style.span(text)
+                    ..style.span(&text)
                 };
                 self.meter.span_costing(out, span, read);
             }
@@ -931,23 +975,14 @@ impl Walker<'_, '_> {
     }
 
     /// `[ ](permalink)` of a quote or forward: a blank label and the target
-    /// of one of the message's attachments (as the desktop decides).
+    /// of one of the message's attachments (as the desktop decides). The
+    /// target is looked up first: the label is read only for a quote link.
     fn is_quote_link(&self, src: &str, label: &[Inline]) -> bool {
-        let blank = label.iter().all(|i| {
-            let mut s = String::new();
-            i.plain_text(&mut s);
-            s.trim().is_empty()
+        let links = self.quote_links.get_or_init(|| match self.source.links {
+            Links::Attachments(a) => a.iter().filter_map(|a| a.message_link.as_deref()).collect(),
+            Links::Given(l) => l.iter().map(String::as_str).collect(),
         });
-        blank
-            && self
-                .quote_links
-                .get_or_init(|| match self.source.links {
-                    Links::Attachments(a) => {
-                        a.iter().filter_map(|a| a.message_link.as_deref()).collect()
-                    }
-                    Links::Given(l) => l.iter().map(String::as_str).collect(),
-                })
-                .contains(src)
+        !links.is_empty() && links.contains(src) && label.iter().all(is_blank)
     }
 
     fn mention_user(&self, name: &str, style: &Style) -> TextSpan {
@@ -958,11 +993,19 @@ impl Walker<'_, '_> {
         };
         let resolved = (kind == MentionKind::User && self.cx.real_names)
             .then(|| {
-                self.source
-                    .mentions
-                    .iter()
-                    .find(|x| x.username.as_deref() == Some(name))
-                    .and_then(|x| x.name.as_deref())
+                let names = self.names.get_or_init(|| {
+                    let mut names = HashMap::new();
+                    for x in self.source.mentions {
+                        if let Some(u) = x.username.as_deref() {
+                            names.entry(u).or_insert(x.name.as_deref());
+                        }
+                    }
+                    names
+                });
+                names
+                    .get(name)
+                    .copied()
+                    .flatten()
                     .filter(|n| !n.trim().is_empty())
             })
             .flatten();
@@ -972,7 +1015,7 @@ impl Walker<'_, '_> {
                 kind,
                 target: name.to_owned(),
             }),
-            ..style.span(format!("@{}", sanitize_bidi(shown)))
+            ..style.span(&format!("@{}", sanitize_bidi(shown)))
         }
     }
 
@@ -1012,7 +1055,7 @@ impl Walker<'_, '_> {
                 unicode,
                 image_url,
             }),
-            ..style.span(text)
+            ..style.span(&text)
         })
     }
 }
@@ -1050,7 +1093,9 @@ fn deceptive_host(label: &str, src: &str) -> Option<String> {
 /// trailing punctuation or unbalanced closing bracket. A `mailto:` or `www.`
 /// label also needs a dot; an `http(s)://` one does not (`http://intranet`).
 fn looks_like_url(label: &str) -> bool {
-    const MAX_URL_LEN: usize = 8 * 1024;
+    if label.len() > MAX_URL_LEN {
+        return false;
+    }
     let lower = label.to_ascii_lowercase();
     let Some(prefix) = ["https://", "http://", "mailto:", "www."]
         .into_iter()
@@ -1066,7 +1111,6 @@ fn looks_like_url(label: &str) -> bool {
         _ => false,
     };
     label.len() > prefix.len()
-        && label.len() <= MAX_URL_LEN
         && (prefix.ends_with("://") || label.contains('.'))
         && !label.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
         && !trailing
@@ -1491,7 +1535,7 @@ pub(crate) mod tests {
 
     /// The densest message of 5000 UTF-16 units in spans: one emoji and
     /// one space after another, as the server's parser gives it.
-    fn dense() -> (String, md::Root) {
+    pub(crate) fn dense() -> (String, md::Root) {
         let n = 5000 / 3;
         let nodes: Vec<Value> = (0..n)
             .flat_map(|_| {
@@ -1503,6 +1547,17 @@ pub(crate) mod tests {
             .collect();
         let tree = serde_json::from_value(para(json!(nodes))).unwrap();
         ("🎉 ".repeat(n), tree)
+    }
+
+    /// The densest message of the server's default limit (checked live):
+    /// 4900 single-unit emoji, one after another, as the server parses it
+    /// (one `BIG_EMOJI`-free paragraph of emoji nodes).
+    fn densest() -> (String, md::Root) {
+        let nodes: Vec<Value> = (0..4900)
+            .map(|_| json!({"type": "EMOJI", "value": null, "unicode": "⚡"}))
+            .collect();
+        let tree = serde_json::from_value(para(json!(nodes))).unwrap();
+        ("⚡".repeat(4900), tree)
     }
 
     /// An ordinary long message, a dense one and a long plain one render
@@ -1517,6 +1572,7 @@ pub(crate) mod tests {
         for (name, (text, tree)) in [
             ("ordinary", parsed(ordinary_long_text())),
             ("dense", dense()),
+            ("densest", densest()),
             ("plain", parsed("Lorem ipsum dolor sit amet. ".repeat(178))),
         ] {
             let m = Message {
@@ -1530,7 +1586,9 @@ pub(crate) mod tests {
             let w = weight(&got);
             assert_eq!(w, lowered(got.clone()), "{name}");
             eprintln!("{name}: {} characters, {w} bytes", text.chars().count());
-            if name != "dense" {
+            if name == "densest" {
+                assert_eq!(w, 156_813, "the figure of the docs");
+            } else if name != "dense" {
                 assert!(w < crate::dto::timeline::ROW_ALLOWANCE, "{name}: {w}");
             }
         }
@@ -1571,20 +1629,38 @@ pub(crate) mod tests {
         assert_eq!(flat(&p), format!("{}…", "я".repeat(5)));
     }
 
+    /// A link target of `len` bytes (`https://e.example/lll…`).
+    pub(crate) fn target(len: usize) -> String {
+        let base = "https://e.example/";
+        format!("{base}{}", "l".repeat(len - base.len()))
+    }
+
+    /// A target just under [`MAX_URL_LEN`]: the longest that still links.
+    pub(crate) fn long_target() -> String {
+        target(MAX_URL_LEN - 100)
+    }
+
     /// P1 and N1 on a message's own body: trees small on the wire that
-    /// rendered into hundreds of megabytes (the link probe gave 200 038 000
-    /// bytes), a megabyte of plain text and of empty lines, and timestamps
-    /// whose fallback is a range of the text.
+    /// rendered into many megabytes before the meter (the link probe: 2000
+    /// label spans that each carry an 8 KiB target, 16.2 MB, about 62 times
+    /// the bound; 100 inline pictures without a label, each shown as its
+    /// address and linked to it, 1.6 MB, about 6 times), a megabyte of plain
+    /// text and of empty lines, and timestamps whose fallback is a range of
+    /// the text.
     #[test]
     fn message_bodies_are_bounded() {
         let leaf = |t: String| json!({"type": "PLAIN_TEXT", "value": t});
         let label: Vec<Value> = (0..2000).map(|_| leaf("x".into())).collect();
         let link = para(json!([{"type": "LINK", "value": {
-            "src": leaf(format!("https://e.example/{}", "l".repeat(100_000))),
+            "src": leaf(long_target()),
             "label": label}}]));
-        let image = para(json!([{"type": "IMAGE", "value": {
-            "src": leaf(format!("https://e.example/{}", "i".repeat(200_000))),
-            "label": leaf(String::new())}}]));
+        let images: Vec<Value> = (0..100)
+            .map(|_| {
+                json!({"type": "IMAGE", "value": {
+                    "src": leaf(long_target()), "label": leaf(String::new())}})
+            })
+            .collect();
+        let image = para(json!(images));
         let stamp = para(json!([{"type": "TIMESTAMP",
             "value": {"timestamp": "1", "format": "t"},
             "fallback": leaf("T".repeat(300_000))}]));
@@ -1625,8 +1701,75 @@ pub(crate) mod tests {
             assert_eq!(w, lowered(got.clone()), "{name}");
             let last = got.blocks.last().and_then(|b| b.spans.last());
             assert_eq!(last.map(|s| s.text.as_str()), Some(MARK), "{name}");
+            if name.starts_with("link") || name.starts_with("image") {
+                let linked = got.blocks.iter().flat_map(|b| &b.spans);
+                assert!(linked.filter(|s| s.link.is_some()).count() > 10, "{name}");
+            }
             eprintln!("{name}: {w} bytes");
         }
+    }
+
+    /// C1's message: one link whose target is 950 018 bytes, with a label of
+    /// 6600 empty bold nodes (within the tree limits; any member can store
+    /// it with an empty `msg`). Every nested node used to copy the target:
+    /// 6.3 GB of copying per tree. The target is too long to link, so the
+    /// label (blank) shows the target as text, cut, and no span links.
+    #[test]
+    fn a_huge_link_target_with_a_wide_label_is_cheap() {
+        let empty_bold: Vec<Value> = (0..6600)
+            .map(|_| json!({"type": "BOLD", "value": []}))
+            .collect();
+        let tree = para(json!([link(&target(950_018), json!(empty_bold))]));
+        let m = message(tree.clone());
+        assert!(m.md.is_some(), "within the tree limits");
+        let got = body(&m, MAX_TEXT_WEIGHT);
+        let w = weight(&got);
+        assert!(w <= MAX_TEXT_WEIGHT, "{w}");
+        assert_eq!(w, lowered(got.clone()));
+        let spans: Vec<&TextSpan> = got.blocks.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.iter().all(|s| s.link.is_none()));
+        assert_eq!(spans.last().map(|s| s.text.as_str()), Some(MARK));
+        assert!(spans[0].text.starts_with("https://e.example/lll"));
+        eprintln!("C1 body: {w} bytes");
+    }
+
+    /// A link target of exactly [`MAX_URL_LEN`] bytes links; one byte more
+    /// does not, and its label shows without a link. The same limit for a
+    /// label that looks like a URL.
+    #[test]
+    fn link_targets_are_limited() {
+        let at = target(MAX_URL_LEN);
+        let over = target(MAX_URL_LEN + 1);
+        assert_eq!(
+            render(para(json!([link(&at, json!([plain("docs")]))]))),
+            vec![p(vec![linked("docs", Some(&at))])]
+        );
+        assert_eq!(
+            render(para(json!([link(&over, json!([plain("docs")]))]))),
+            vec![p(vec![s("docs")])]
+        );
+        assert_eq!(safe_url(&at).as_deref(), Some(at.as_str()));
+        assert_eq!(safe_url(&over), None);
+        assert!(looks_like_url(&at));
+        assert!(!looks_like_url(&over));
+    }
+
+    /// A style derived for a nested node shares its link's target: a deep
+    /// label costs no copy of it per node.
+    #[test]
+    fn nested_styles_share_their_link() {
+        let style = Style {
+            link: Some(Rc::from(target(MAX_URL_LEN).as_str())),
+            ..Style::default()
+        };
+        let bold = Style {
+            bold: true,
+            ..style.clone()
+        };
+        let (Some(a), Some(b)) = (&style.link, &bold.link) else {
+            panic!("no link");
+        };
+        assert!(Rc::ptr_eq(a, b));
     }
 
     #[test]

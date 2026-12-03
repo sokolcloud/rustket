@@ -34,6 +34,7 @@ use tokio::task::AbortHandle;
 use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::reading;
+use crate::dto::text::MAX_ID_LEN;
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
 use crate::error::{ErrorInfo, Refusal};
 use crate::room::{Room, RoomObserver, RoomShared};
@@ -617,7 +618,8 @@ fn room_before<'a>(
         .into_iter()
         .filter(|rs| rs.rid == rid)
         .flat_map(|rs| &rs.updated)
-        .filter(|m| !held(&m.id))
+        // A longer id is never shown.
+        .filter(|m| m.id.len() <= MAX_ID_LEN && !held(&m.id))
         .map(|m| m.id.clone())
         .collect();
     RoomBefore {
@@ -1184,6 +1186,12 @@ fn command_refused() -> FfiError {
 /// kept): each must be a sent message this room's timeline shows (not
 /// pending, system, removed, ephemeral or undecrypted).
 fn quote_links(actor: &Actor, rid: &str, ids: &[String]) -> Result<Vec<String>, FfiError> {
+    let not_quotable =
+        || FfiError::invalid_argument("a quoted message is not a sent message shown in this room");
+    // Longer than any shown message's id: unknown, before any lookup.
+    if ids.iter().any(|id| id.len() > MAX_ID_LEN) {
+        return Err(not_quotable());
+    }
     let mut wanted = std::collections::HashSet::new();
     let ids: Vec<&str> = ids
         .iter()
@@ -1219,9 +1227,7 @@ fn quote_links(actor: &Actor, rid: &str, ids: &[String]) -> Result<Vec<String>, 
             if quotable.contains(id) {
                 Ok(compose::message_link(ws, &actor.url, rid, id))
             } else {
-                Err(FfiError::invalid_argument(
-                    "a quoted message is not a sent message shown in this room",
-                ))
+                Err(not_quotable())
             }
         })
         .collect()
@@ -1361,7 +1367,11 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    let Some(p) = pending(actor, &rid, id) else {
+    // Longer than any message's id: unknown, before any lookup.
+    let Some(p) = (id.len() <= MAX_ID_LEN)
+        .then(|| pending(actor, &rid, id))
+        .flatten()
+    else {
         return Err(FfiError::invalid_argument(
             "no message of this room waits to be sent with this id",
         ));
@@ -1389,6 +1399,9 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
 }
 
 fn discard(actor: &mut Actor, rid: &str, id: &str) {
+    if id.len() > MAX_ID_LEN {
+        return;
+    }
     let Some(p) = pending(actor, rid, id) else {
         return;
     };
@@ -1919,6 +1932,11 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
     let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
         return;
     };
+    if id.len() > MAX_ID_LEN {
+        // Longer than any shown row's id: unknown, before any lookup.
+        tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");
+        return;
+    }
     let Some(at) = reading::shown_position(&actor.ws, &rid, id) else {
         // Not a row the facade knows: the id is the host's input, not logged.
         tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");

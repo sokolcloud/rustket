@@ -13,8 +13,8 @@ use rustket_core::link_preview::preview_data;
 
 use rocketchat::models::md;
 
-use super::rich::{RichContext, RichText, TextSource, attachment_text, safe_url};
-use super::text::sanitize_bidi;
+use super::rich::{MAX_URL_LEN, RichContext, RichText, TextSource, attachment_text, safe_url};
+use super::text::{MAX_LABEL, cut_at, label, sanitize_bidi};
 
 /// How deep attachments nest as the desktop shows them: a message's own
 /// (depth 0), a quote's attachments (1) and theirs (2).
@@ -24,10 +24,6 @@ pub(crate) const MAX_DEPTH: u8 = 2;
 /// message from a hostile integration could carry thousands, and every
 /// snapshot copies every row.
 pub(crate) const MAX_ATTACHMENTS: usize = 32;
-
-/// The longest one-line label (a title, an author, a site name), in
-/// characters; longer ones end with `…`.
-const MAX_LABEL: usize = 300;
 
 /// The largest image side, in pixels, that a size given by the server is
 /// taken for (the desktop decodes nothing larger); outside 1..=this the size
@@ -48,11 +44,11 @@ pub struct Attachment {
 /// credentials or user info; those of `Image` and `File` (and a quote's
 /// avatar) are this server's file routes, loaded with `Account.fetch_asset`;
 /// `Card.link` and `LinkPreview.url` may lead anywhere. Names and labels are
-/// on one line, without bidi controls, and never empty (`None` instead).
-/// What a message's attachments weigh together with its text is bounded
-/// (the guide's "Rooms", the sizes of a row): a text past the bound is cut
-/// and ends with a `…` span; an attachment that does not fit even without
-/// its text is left out with the ones after it.
+/// on one line, without bidi controls, and never empty (`None` instead)
+/// except `Quote.author`. What a message's attachments weigh together with
+/// its text is bounded (the guide's "Rooms", the sizes of a row): a text
+/// past the bound is cut and ends with a `…` span; an attachment that does
+/// not fit even without its text is left out with the ones after it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum AttachmentContent {
     /// A picture uploaded to the server.
@@ -172,69 +168,135 @@ pub(crate) struct AttachmentContext<'a> {
     pub rich: RichContext<'a>,
 }
 
-/// The attachments of `m` and then its link previews, at most
-/// [`MAX_ATTACHMENTS`] rows, weighing (as UniFFI writes them, texts
-/// included) at most what is left of `budget`, which they take their weight
-/// from: a text past it is cut, and the attachment that does not fit even
-/// without its text is left out with every one after it, as past the 32nd.
-/// The inline preview the server embeds in an image (`image_preview`) is
-/// never copied: a host draws a placeholder of the right shape from the
-/// pixel size.
-pub(crate) fn attachments(
-    m: &Message,
+/// An attachment built without its text, and the texts that go into it.
+pub(crate) struct Shell<'a> {
+    row: Attachment,
+    texts: Vec<TextSource<'a>>,
+}
+
+/// The attachments of `m` and then its link previews, without their texts
+/// (see [`fill`]): at most [`MAX_ATTACHMENTS`] rows, weighing (as UniFFI
+/// writes them) at most `room` together, and what they weigh. The first
+/// that does not fit is left out with every one after it, as past the
+/// 32nd, and is not built. The inline preview the server embeds in an
+/// image (`image_preview`) is never copied: a host draws a placeholder of
+/// the right shape from the pixel size.
+pub(crate) fn shells<'a>(
+    m: &'a Message,
     cx: &AttachmentContext<'_>,
-    budget: &Cell<usize>,
-) -> Vec<Attachment> {
-    let mut out = Vec::new();
+    room: usize,
+) -> (Vec<Shell<'a>>, usize) {
+    let mut c = Collect {
+        room,
+        used: 0,
+        full: false,
+        out: Vec::new(),
+    };
     for a in m.attachments.iter().flatten() {
-        attachment(a, m, 0, cx, budget, &mut out);
+        if c.done() {
+            break;
+        }
+        attachment(a, m, 0, cx, &mut c);
     }
     for u in m.urls.iter().flatten() {
-        if out.len() >= MAX_ATTACHMENTS {
+        if c.done() {
             break;
         }
         if u.ignore_parse != Some(true)
             && let Some(content) = link_preview(u)
         {
-            let row = Attachment { depth: 0, content };
-            if !take(budget, attachment_weight(&row)) {
-                break;
+            c.take(Attachment { depth: 0, content }, Vec::new());
+        }
+    }
+    (c.out, c.used)
+}
+
+/// The attachments of `shells` with their texts, in order: each text takes
+/// its weight from `budget` (at most [`super::rich::MAX_TEXT_WEIGHT`]), is
+/// cut past it and ends with `…`, and is `None` when no room is left.
+pub(crate) fn fill(
+    shells: Vec<Shell<'_>>,
+    cx: &RichContext<'_>,
+    budget: &Cell<usize>,
+) -> Vec<Attachment> {
+    shells
+        .into_iter()
+        .map(|Shell { mut row, texts }| {
+            let text = texts
+                .iter()
+                .filter_map(|t| attachment_text(t, cx, budget))
+                .reduce(|mut first, next| {
+                    // The text's list of blocks is written once.
+                    budget.set(budget.get() + 4);
+                    first.blocks.extend(next.blocks);
+                    first
+                });
+            match &mut row.content {
+                AttachmentContent::Image { caption: t, .. }
+                | AttachmentContent::File { caption: t, .. }
+                | AttachmentContent::Quote { text: t, .. }
+                | AttachmentContent::Card { text: t, .. } => *t = text,
+                AttachmentContent::LinkPreview { .. } | AttachmentContent::Removed => {}
             }
-            out.push(row);
-        }
-    }
-    out.truncate(MAX_ATTACHMENTS);
-    out
+            row
+        })
+        .collect()
 }
 
-/// Takes `w` from `budget`; when it does not fit, nothing more fits.
-fn take(budget: &Cell<usize>, w: usize) -> bool {
-    match budget.get().checked_sub(w) {
-        Some(left) => {
-            budget.set(left);
-            true
-        }
-        None => {
-            budget.set(0);
-            false
-        }
-    }
-}
-
-fn attachment(
-    a: &MessageAttachment,
+/// [`shells`] and [`fill`] in one: the attachments of `m` weighing, texts
+/// included, at most what is left of `budget`, which they take it from.
+#[cfg(test)]
+pub(crate) fn attachments(
     m: &Message,
-    depth: u8,
     cx: &AttachmentContext<'_>,
     budget: &Cell<usize>,
-    out: &mut Vec<Attachment>,
+) -> Vec<Attachment> {
+    let (shells, used) = shells(m, cx, budget.get());
+    budget.set(budget.get() - used);
+    fill(shells, &cx.rich, budget)
+}
+
+/// The shells collected so far and the room they have.
+struct Collect<'a> {
+    room: usize,
+    used: usize,
+    /// One did not fit: nothing more is taken.
+    full: bool,
+    out: Vec<Shell<'a>>,
+}
+
+impl<'a> Collect<'a> {
+    fn done(&self) -> bool {
+        self.full || self.out.len() >= MAX_ATTACHMENTS
+    }
+
+    /// Adds `row` when it fits; when it does not, nothing more fits.
+    fn take(&mut self, row: Attachment, texts: Vec<TextSource<'a>>) -> bool {
+        if self.done() {
+            return false;
+        }
+        let w = attachment_weight(&row);
+        if self.used + w > self.room {
+            self.full = true;
+            return false;
+        }
+        self.used += w;
+        self.out.push(Shell { row, texts });
+        true
+    }
+}
+
+fn attachment<'a>(
+    a: &'a MessageAttachment,
+    m: &'a Message,
+    depth: u8,
+    cx: &AttachmentContext<'_>,
+    c: &mut Collect<'a>,
 ) {
-    if out.len() >= MAX_ATTACHMENTS {
+    if c.done() {
         return;
     }
     let is_file = a.kind.as_deref() == Some("file");
-    // Built without its text first: what it weighs without it is taken from
-    // the budget before the text gets what is left.
     let (content, texts) = if a.kind.as_deref() == Some("removed-file") {
         (AttachmentContent::Removed, Vec::new())
     } else if a.is_quote() {
@@ -247,36 +309,21 @@ fn attachment(
     } else {
         card(a, cx)
     };
-    let mut row = Attachment { depth, content };
-    if !take(budget, attachment_weight(&row)) {
-        return;
-    }
-    let text = texts
-        .iter()
-        .filter_map(|t| attachment_text(t, &cx.rich, budget))
-        .reduce(|mut first, next| {
-            // The text's list of blocks is written once.
-            budget.set(budget.get() + 4);
-            first.blocks.extend(next.blocks);
-            first
-        });
-    match &mut row.content {
-        AttachmentContent::Image { caption: t, .. }
-        | AttachmentContent::File { caption: t, .. }
-        | AttachmentContent::Quote { text: t, .. }
-        | AttachmentContent::Card { text: t, .. } => *t = text,
-        AttachmentContent::LinkPreview { .. } | AttachmentContent::Removed => {}
-    }
     // Quotes and cards show their nested attachments (the desktop's
     // `quote_card` and `generic_card`).
     let nests = matches!(
-        row.content,
+        content,
         AttachmentContent::Quote { .. } | AttachmentContent::Card { .. }
     );
-    out.push(row);
+    if !c.take(Attachment { depth, content }, texts) {
+        return;
+    }
     if nests && depth < MAX_DEPTH {
         for n in a.attachments.iter().flatten() {
-            attachment(n, m, depth + 1, cx, budget, out);
+            if c.done() {
+                break;
+            }
+            attachment(n, m, depth + 1, cx, c);
         }
     }
 }
@@ -343,8 +390,12 @@ pub(crate) fn attachment_weight(a: &Attachment) -> usize {
 }
 
 /// `raw` (relative or absolute) as this server's file or image address
-/// without credentials; `None` for any other address.
+/// without credentials; `None` for any other address, and for one longer
+/// than [`MAX_URL_LEN`].
 fn own_asset(url: &ServerUrl, raw: &str) -> Option<String> {
+    if raw.len() > MAX_URL_LEN {
+        return None;
+    }
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -491,7 +542,11 @@ fn quote<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'
     };
     (
         AttachmentContent::Quote {
-            author: a.author_name.as_deref().map(label).unwrap_or_default(),
+            author: a
+                .author_name
+                .as_deref()
+                .map(|n| label(n, MAX_LABEL))
+                .unwrap_or_default(),
             avatar_url: a.author_icon.as_deref().and_then(|i| own_asset(cx.url, i)),
             ts_ms: a.ts.map(|t| t.timestamp_millis()),
             text: None,
@@ -518,7 +573,11 @@ fn card<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a
     );
     (
         AttachmentContent::Card {
-            title: a.title.as_deref().map(label).filter(|t| !t.is_empty()),
+            title: a
+                .title
+                .as_deref()
+                .map(|t| label(t, MAX_LABEL))
+                .filter(|t| !t.is_empty()),
             link: a
                 .title_link
                 .as_deref()
@@ -526,7 +585,7 @@ fn card<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a
             author: a
                 .author_name
                 .as_deref()
-                .map(label)
+                .map(|n| label(n, MAX_LABEL))
                 .filter(|t| !t.is_empty()),
             text: None,
         },
@@ -553,21 +612,13 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
     let d = preview_data(u)?;
     let description = d
         .description
-        .map(|t| {
-            let flat = sanitize_bidi(&t)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if flat.chars().count() > 300 {
-                let mut s: String = flat.chars().take(299).collect();
-                s.push('…');
-                s
-            } else {
-                flat
-            }
-        })
+        .map(|t| label(&t, 300))
         .filter(|t| !t.is_empty());
-    let title = d.title.as_deref().map(label).filter(|t| !t.is_empty());
+    let title = d
+        .title
+        .as_deref()
+        .map(|t| label(t, MAX_LABEL))
+        .filter(|t| !t.is_empty());
     if title.is_none() && description.is_none() {
         // Only a picture, which this version does not give.
         return None;
@@ -576,7 +627,11 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
         url,
         title,
         description,
-        site: d.site.as_deref().map(label).filter(|t| !t.is_empty()),
+        site: d
+            .site
+            .as_deref()
+            .map(|t| label(t, MAX_LABEL))
+            .filter(|t| !t.is_empty()),
     })
 }
 
@@ -604,31 +659,22 @@ pub(crate) fn quoted_id(server: &ServerUrl, site: Option<&str>, link: &str) -> O
 /// controls and separators (`rustket_core::files::safe_file_name`); `None`
 /// when nothing is left.
 fn file_name(raw: &str) -> Option<String> {
+    // At most 200 characters are kept: no more than sixteen bytes of input
+    // are read for each.
+    let raw = cut_at(raw, 16 * 200);
     // `safe_file_name` gives `download` when nothing is left.
     let clean = safe_file_name(&sanitize_bidi(raw));
     (clean != "download" || raw.trim() == "download").then_some(clean)
 }
 
-/// A one-line label: bidi controls removed, white space collapsed, at most
-/// [`MAX_LABEL`] characters.
-fn label(s: &str) -> String {
-    let flat = sanitize_bidi(s)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if flat.chars().count() <= MAX_LABEL {
-        flat
-    } else {
-        let mut t: String = flat.chars().take(MAX_LABEL - 1).collect();
-        t.push('…');
-        t
-    }
-}
-
 /// A MIME type as `type/subtype` in lower case, from the characters MIME
 /// tokens use; `None` for anything else.
 fn clean_mime(s: &str) -> Option<String> {
-    let s = s.trim().to_ascii_lowercase();
+    let s = s.trim();
+    if s.len() > 127 {
+        return None;
+    }
+    let s = s.to_ascii_lowercase();
     let token = |t: &str| {
         !t.is_empty()
             && t.chars()
@@ -881,13 +927,22 @@ mod tests {
     }
 
     /// The re-review's probe trees (N1): small on the wire, but rendered
-    /// into hundreds of megabytes before the renderer was metered (a
-    /// timestamp's fallback, an inline image without a label shown as its
-    /// address, a link's target copied into every span of its label), and
-    /// two whose size is plain (empty lines, a long text).
+    /// into many megabytes before the renderer was metered (a timestamp's
+    /// fallback of 300 KB; 100 inline images without a label, each shown as
+    /// its address of just under 8 KiB and linked to it, 1.6 MB; a link's
+    /// target of just under 8 KiB copied into each of 2000 label spans,
+    /// 16.2 MB), and two whose size is plain (empty lines, a long text).
+    /// Targets stay under `MAX_URL_LEN`, so that they still link.
     fn amplifiers() -> Vec<(&'static str, Value)> {
         let leaf = |t: String| json!({"type": "PLAIN_TEXT", "value": t});
         let para = |v: Value| json!([{"type": "PARAGRAPH", "value": [v]}]);
+        let target = crate::dto::rich::tests::long_target;
+        let images: Vec<Value> = (0..100)
+            .map(|_| {
+                json!({"type": "IMAGE", "value": {
+                    "src": leaf(target()), "label": leaf(String::new())}})
+            })
+            .collect();
         let label: Vec<Value> = (0..2000).map(|_| leaf("x".into())).collect();
         let breaks: Vec<Value> = (0..6000)
             .map(|_| json!({"type": "LINE_BREAK", "value": null}))
@@ -902,14 +957,12 @@ mod tests {
             ),
             (
                 "image without a label",
-                para(json!({"type": "IMAGE", "value": {
-                    "src": leaf(format!("https://e.example/{}", "i".repeat(200_000))),
-                    "label": leaf(String::new())}})),
+                json!([{"type": "PARAGRAPH", "value": images}]),
             ),
             (
                 "link target in every label span",
                 para(json!({"type": "LINK", "value": {
-                    "src": leaf(format!("https://e.example/{}", "l".repeat(100_000))),
+                    "src": leaf(target()),
                     "label": label}})),
             ),
             ("empty lines", json!(breaks)),
@@ -954,8 +1007,35 @@ mod tests {
                 assert!(w <= MAX_TEXT_WEIGHT, "{name} as {place}: {w}");
                 assert_eq!(lowered(text.clone()), w, "{name} as {place}");
                 assert!(flat(&text).ends_with('…'), "{name} as {place}: cut");
+                if name.starts_with("link") || name.starts_with("image") {
+                    let links = text.blocks.iter().flat_map(|b| &b.spans);
+                    assert!(links.filter(|s| s.link.is_some()).count() > 10);
+                }
             }
         }
+    }
+
+    /// C1's message as a card's text: a target of 950 018 bytes under a
+    /// label of 6600 empty bold nodes. The text is within its bound, shows
+    /// the target cut, and links nowhere.
+    #[test]
+    fn a_card_with_a_huge_link_target_is_cheap() {
+        let empty_bold: Vec<Value> = (0..6600)
+            .map(|_| json!({"type": "BOLD", "value": []}))
+            .collect();
+        let tree = json!([{"type": "PARAGRAPH", "value": [{"type": "LINK", "value": {
+            "src": {"type": "PLAIN_TEXT", "value": crate::dto::rich::tests::target(950_018)},
+            "label": empty_bold}}]}]);
+        let AttachmentContent::Card { text, .. } = one(json!({"title": "c", "md": tree})) else {
+            panic!()
+        };
+        let text = text.unwrap();
+        let w = weight(&text);
+        assert!(w <= MAX_TEXT_WEIGHT, "{w}");
+        assert_eq!(lowered(text.clone()), w);
+        let spans: Vec<_> = text.blocks.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.iter().all(|s| s.link.is_none()));
+        assert!(flat(&text).ends_with("l…"));
     }
 
     /// One message with 32 cards of the link probe, and one with 32 long
@@ -993,8 +1073,9 @@ mod tests {
             })
             .collect();
         assert_eq!(lens, vec![6000; MAX_ATTACHMENTS]);
-        // What is left after a long body: the texts are cut, then left out,
-        // then the cards that do not fit even without a text.
+        // What is left after a long body: every card without its text fits
+        // first (32 × 14 bytes); then the texts, in order, are whole, cut,
+        // then left out.
         let budget = Cell::new(3000);
         let wide: Vec<Value> = (0..32)
             .map(|_| json!({"title": "c", "md": md(1000)}))
@@ -1015,10 +1096,25 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
+        assert_eq!(texts.len(), MAX_ATTACHMENTS);
         assert_eq!(texts[0], "x".repeat(1000));
         assert_eq!(texts[1], "x".repeat(1000));
         assert!(texts[2].ends_with("x…"), "{}", texts[2]);
-        assert!(texts.len() < MAX_ATTACHMENTS);
+        assert!(texts[3..].iter().all(String::is_empty), "{texts:?}");
+        // A budget too small even for every card without a text: a prefix.
+        let budget = Cell::new(100);
+        let wide: Vec<Value> = (0..32)
+            .map(|_| json!({"title": "c", "md": md(1000)}))
+            .collect();
+        let r = attachments(
+            &serde_json::from_value(json!({"_id": "m", "rid": "r", "msg": "",
+                "u": {"_id": "u"}, "attachments": wide}))
+            .unwrap(),
+            &context(),
+            &budget,
+        );
+        assert_eq!(r.len(), 100 / 14);
+        assert!(r.iter().map(attachment_weight).sum::<usize>() <= 100);
     }
 
     /// Texts that come as an `md` tree are bounded as `text` is (any member

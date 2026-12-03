@@ -32,6 +32,7 @@ use super::signout::{self, SignOutCmd, SignOutDone};
 use super::view::{self, ViewCmd, ViewState};
 use crate::dto::account::{AccountNotice, AccountPhase, AccountSnapshot, Me};
 use crate::dto::room_list::AVATAR_PX;
+use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
 use crate::{AppShared, FfiError, runtime};
 
 /// Inputs drained without awaiting before the changes are published.
@@ -317,11 +318,13 @@ impl Actor {
         Some(Me {
             user_id: me.id.clone(),
             username: me.username.clone(),
-            name: me.name.clone(),
+            name: me.name.as_deref().map(|n| label(n, MAX_LABEL)),
             status: self.ws.my_status().into(),
+            // A user name too long for an address is not used in one.
             avatar_url: me
                 .username
                 .as_deref()
+                .filter(|u| u.len() <= MAX_ID_LEN)
                 .map(|u| self.url.avatar_user(u, Some(AVATAR_PX))),
         })
     }

@@ -153,6 +153,15 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
   a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
   carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
+- Every string of a snapshot (timeline, room list, account state) that a member of a server can
+  make arbitrarily long is bounded where its record is built: names and one-line texts with
+  `dto::text::label` (`MAX_LABEL`, `MAX_LINE`); ids against `MAX_ID_LEN`, never cut (a longer
+  one is not shown, not used in an address, or an unknown id); addresses against
+  `rich::MAX_URL_LEN`; rendered text and attachments charged to the row's meter (`rich::weight`,
+  `attachment::attachment_weight`, the guide's "Sizes of a row"). The work before a bound is
+  linear in the stored size: check a length before reading a value, read no more of it than its
+  bound can show, never copy a string once per node or span (share it). Values only an
+  administrator sets are out of scope.
 - Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
   assertion (machines differ in speed); a fixed wait only bounds a window in which something
   must not happen, so correct code passes at any speed. A test that depends on socket buffer

@@ -22,6 +22,7 @@ use tokio::task::AbortHandle;
 use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, rooms, signout};
 use crate::dto::account::{AccountNotice, Connection, SyncStatus};
+use crate::dto::text::MAX_ID_LEN;
 use crate::error::{ErrorInfo, ErrorKind};
 use crate::{Account, FfiError};
 
@@ -348,6 +349,8 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         Followup::RoomReset(rid) => rooms::room_reset(actor, &rid),
         Followup::LoggedOut(reason) => signout::logged_out(actor, &reason),
         Followup::AvatarChanged { username, uid, rid } => {
+            let id = |s: Option<String>| s.filter(|s| s.len() <= MAX_ID_LEN);
+            let (username, uid, rid) = (id(username), id(uid), id(rid));
             let discussions = rid
                 .as_deref()
                 .map(|rid| discussions_of(&actor.ws, rid))
