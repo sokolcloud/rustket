@@ -4,7 +4,10 @@
 //! become containers. The message body around them is a selection scope
 //! (`super::message_body_with`).
 
-use std::cell::Cell;
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Local, TimeZone};
 use iced::font::Style as FontStyle;
@@ -15,8 +18,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding, border};
 use rocketchat::RcDate;
-use rocketchat::models::Message;
 use rocketchat::models::md::{Block, CodeLine, Inline, ListItem, TableCell, TimestampValue};
+use rocketchat::models::{ChannelRef, Mention, Message};
 use rust_i18n::t;
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_ui::Tokens;
@@ -57,6 +60,73 @@ pub(super) struct Cx<'r, 'a> {
     trim_next: Cell<bool>,
     /// Highlight words marked in plain text ([`Cx::with_highlights`]).
     words: rustket_core::highlight::Highlights,
+    /// Lookups into `msg`, built on first use: one pass over its lists per
+    /// tree instead of one per node.
+    quote_links: OnceCell<HashSet<&'r str>>,
+    mentions: OnceCell<Mentions<'r>>,
+    channels: OnceCell<HashMap<&'r str, &'r ChannelRef>>,
+    /// Characters the current part of the row may still lay out
+    /// ([`super::fold::Budget`]); `usize::MAX`: no budget.
+    left: Cell<usize>,
+    /// Something was cut by the budget or a folded clip.
+    cut: Cell<bool>,
+    /// The part is folded: tables, code lines and KaTeX are clipped.
+    clips: Cell<bool>,
+}
+
+/// The mentions of a message by what each look looks them up by.
+#[derive(Default)]
+struct Mentions<'r> {
+    /// The first entry per username (the Rustket look).
+    exact: HashMap<&'r str, &'r Mention>,
+    /// The first user per ASCII-folded username and the first team per
+    /// name, with their positions (the Rocket.Chat look takes the earlier).
+    folded: HashMap<String, (usize, &'r Mention)>,
+    teams: HashMap<&'r str, (usize, &'r Mention)>,
+}
+
+impl<'r> Mentions<'r> {
+    fn new(list: &'r [Mention]) -> Self {
+        let mut m = Self::default();
+        for (i, x) in list.iter().enumerate() {
+            if let Some(u) = x.username.as_deref() {
+                m.exact.entry(u).or_insert(x);
+            }
+            if x.kind.as_deref() == Some("team") {
+                if let Some(n) = x.name.as_deref() {
+                    m.teams.entry(n).or_insert((i, x));
+                }
+            } else if let Some(u) = x.username.as_deref() {
+                m.folded.entry(u.to_ascii_lowercase()).or_insert((i, x));
+            }
+        }
+        m
+    }
+
+    /// The first entry the Rocket.Chat look resolves `name` to: a team
+    /// of that name or a user of that username (ASCII case ignored).
+    fn resolve(&self, name: &str) -> Option<&'r Mention> {
+        let team = self.teams.get(name);
+        let user = self
+            .folded
+            .get(&name.trim_start_matches('@').to_ascii_lowercase());
+        match (team, user) {
+            (Some(t), Some(u)) => Some(if t.0 < u.0 { t.1 } else { u.1 }),
+            (Some(x), None) | (None, Some(x)) => Some(x.1),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Most characters of a name a mention span shows.
+const MENTION_NAME_CHARS: usize = 64;
+
+/// `name` cut to [`MENTION_NAME_CHARS`] characters plus "…".
+fn mention_name(name: &str) -> Cow<'_, str> {
+    match name.char_indices().nth(MENTION_NAME_CHARS) {
+        Some((cut, _)) => Cow::Owned(format!("{}…", &name[..cut])),
+        None => Cow::Borrowed(name),
+    }
 }
 
 impl<'r, 'a> Cx<'r, 'a> {
@@ -72,7 +142,163 @@ impl<'r, 'a> Cx<'r, 'a> {
             code: Cell::new(0),
             trim_next: Cell::new(false),
             words: Default::default(),
+            quote_links: OnceCell::new(),
+            mentions: OnceCell::new(),
+            channels: OnceCell::new(),
+            left: Cell::new(usize::MAX),
+            cut: Cell::new(false),
+            clips: Cell::new(false),
         }
+    }
+
+    /// Starts a part of the row that may lay out `chars` characters;
+    /// `clips`: it is folded.
+    pub fn start_part(&self, chars: usize, clips: bool) {
+        self.left.set(chars);
+        self.cut.set(false);
+        self.clips.set(clips);
+    }
+
+    /// Characters the part has laid out since [`Cx::start_part`] gave it
+    /// `chars`.
+    pub fn used(&self, chars: usize) -> usize {
+        chars.saturating_sub(self.left.get())
+    }
+
+    /// Whether the part was cut (by the budget or a folded clip).
+    pub fn was_cut(&self) -> bool {
+        self.cut.get()
+    }
+
+    /// Whether the budget is spent; marks the part cut, since something
+    /// is left out.
+    fn spent(&self) -> bool {
+        let spent = self.left.get() == 0;
+        if spent {
+            self.cut.set(true);
+        }
+        spent
+    }
+
+    /// Whether the budget of the part is spent.
+    pub fn is_spent(&self) -> bool {
+        self.spent()
+    }
+
+    /// The part of `s` the budget still allows, not taken from it (input
+    /// that is parsed before it is rendered).
+    pub fn allowed<'s>(&self, s: &'s str) -> &'s str {
+        let left = self.left.get();
+        if left == usize::MAX {
+            return s;
+        }
+        let p = super::char_prefix(s, left);
+        if p.len() < s.len() {
+            self.cut.set(true);
+        }
+        p
+    }
+
+    /// The part of `s` the budget still allows, taken from it.
+    pub fn take<'s>(&self, s: &'s str) -> &'s str {
+        let left = self.left.get();
+        if left == usize::MAX {
+            return s;
+        }
+        let p = super::char_prefix(s, left);
+        if p.len() < s.len() {
+            self.cut.set(true);
+        }
+        self.left.set(left - p.chars().count());
+        p
+    }
+
+    /// `s` cut to `max` characters while the part is folded.
+    fn clip<'s>(&self, s: &'s str, max: usize) -> &'s str {
+        if !self.clips.get() {
+            return s;
+        }
+        let p = super::char_prefix(s, max);
+        if p.len() < s.len() {
+            self.cut.set(true);
+        }
+        p
+    }
+
+    /// Runs `f` with at most `max` characters of the budget while folded
+    /// (table cells).
+    fn within<R>(&self, max: usize, f: impl FnOnce() -> R) -> R {
+        if !self.clips.get() {
+            return f();
+        }
+        let outer = self.left.get();
+        let inner = outer.min(max);
+        self.left.set(inner);
+        let r = f();
+        let used = inner - self.left.get();
+        if outer != usize::MAX {
+            self.left.set(outer - used);
+        } else {
+            self.left.set(usize::MAX);
+        }
+        r
+    }
+
+    /// Pushes `s` cut to what the budget allows (nothing once it is spent).
+    fn push(&self, out: &mut Vec<Sp>, mut s: Sp) {
+        let full = s.text.len();
+        let n = self.take(&s.text).len();
+        if n == 0 && full > 0 {
+            return;
+        }
+        if n < full {
+            s.text = Cow::Owned(s.text[..n].to_owned());
+        }
+        out.push(s);
+    }
+
+    /// Whether `src` is the permalink of one of the message's quotes.
+    fn is_quote_link(&self, src: &str) -> bool {
+        self.quote_links
+            .get_or_init(|| {
+                self.msg
+                    .and_then(|m| m.attachments.as_ref())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.message_link.as_deref())
+                    .collect()
+            })
+            .contains(src)
+    }
+
+    fn mentions(&self) -> &Mentions<'r> {
+        self.mentions.get_or_init(|| {
+            Mentions::new(
+                self.msg
+                    .and_then(|m| m.mentions.as_deref())
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    /// The first channel of the message named `name`.
+    fn channel(&self, name: &str) -> Option<&'r ChannelRef> {
+        self.channels
+            .get_or_init(|| {
+                let mut map = HashMap::new();
+                for c in self
+                    .msg
+                    .and_then(|m| m.channels.as_deref())
+                    .unwrap_or_default()
+                {
+                    if let Some(n) = c.name.as_deref() {
+                        map.entry(n).or_insert(c);
+                    }
+                }
+                map
+            })
+            .get(name)
+            .copied()
     }
 
     /// Marks the user's highlight words in the text of `msg` when someone
@@ -174,10 +400,37 @@ impl Fmt {
     }
 }
 
-/// Renders a whole `md` root.
-pub(super) fn blocks(root: &[Block], mid: &str, msg: &Message, rc: &RenderCtx<'_>) -> El {
-    let cx = Cx::new(rc, mid, Some(msg)).with_highlights(msg);
-    block_list(root, &cx, 0)
+/// What a part of a row laid out: characters, and whether the budget or a
+/// folded clip cut something.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Spent {
+    pub used: usize,
+    pub cut: bool,
+}
+
+impl Cx<'_, '_> {
+    /// What the part started with `chars` laid out.
+    pub fn spent_of(&self, chars: usize) -> Spent {
+        Spent {
+            used: self.used(chars),
+            cut: self.was_cut(),
+        }
+    }
+}
+
+/// Renders a whole `md` root as a part of the row that may lay out `chars`
+/// characters (`clips`: folded).
+pub(super) fn blocks(
+    root: &[Block],
+    msg: &Message,
+    rc: &RenderCtx<'_>,
+    chars: usize,
+    clips: bool,
+) -> (El, Spent) {
+    let cx = Cx::new(rc, &msg.id, Some(msg)).with_highlights(msg);
+    cx.start_part(chars, clips);
+    let el = block_list(root, &cx, 0);
+    (el, cx.spent_of(chars))
 }
 
 /// Renders an `md` root that is not the message's own (attachment text).
@@ -194,12 +447,14 @@ pub(super) fn inline_paragraph(value: &[Inline], cx: &Cx<'_, '_>, size: f32) -> 
         .into()
 }
 
-/// The text of `msg` with clickable URLs (messages without `md`).
-pub(super) fn plain_paragraph(msg: &Message, rc: &RenderCtx<'_>) -> El {
+/// The text of `msg` with clickable URLs (messages without `md`), as a
+/// part of the row that may lay out `chars` characters.
+pub(super) fn plain_paragraph(msg: &Message, rc: &RenderCtx<'_>, chars: usize) -> (El, Spent) {
     let cx = Cx::new(rc, &msg.id, None).with_highlights(msg);
+    cx.start_part(chars, false);
     let mut spans = Vec::new();
-    push_linkified(&mut spans, &msg.msg, &Fmt::default(), &cx);
-    paragraph(spans, TEXT_BODY)
+    push_linkified(&mut spans, cx.take(&msg.msg), &Fmt::default(), &cx);
+    (paragraph(spans, TEXT_BODY), cx.spent_of(chars))
 }
 
 /// Markdown text without an `md` AST (attachment text, pretext, fields,
@@ -210,7 +465,7 @@ pub(super) fn mrkdwn_paragraph(text: &str, cx: &Cx<'_, '_>, size: f32, bold: boo
         bold,
         ..Fmt::default()
     };
-    mrkdwn_spans(&mut spans, text, &fmt, cx, 0);
+    mrkdwn_spans(&mut spans, cx.take(text), &fmt, cx, 0);
     paragraph(spans, size)
 }
 
@@ -334,8 +589,8 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
                 let src = &text[mid + 2..close];
                 let target = safe_url(src);
                 let f = Fmt {
-                    link: target.clone().map(RenderMsg::OpenUrl),
                     color: target.is_some().then_some(cx.t.link).or(fmt.color),
+                    link: target.map(|t| RenderMsg::OpenUrl(t.into())),
                     ..fmt.clone()
                 };
                 let (label, src) = (label.to_owned(), src.to_owned());
@@ -361,7 +616,7 @@ fn mrkdwn_spans(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>, depth
                 let (src, label) = inner.split_once('|').unwrap_or((inner, inner));
                 if let Some(target) = safe_url(src).filter(|_| !src.contains(char::is_whitespace)) {
                     let f = Fmt {
-                        link: Some(RenderMsg::OpenUrl(target)),
+                        link: Some(RenderMsg::OpenUrl(target.into())),
                         color: Some(cx.t.link),
                         ..fmt.clone()
                     };
@@ -446,7 +701,8 @@ fn push_link_host(out: &mut Vec<Sp>, label: &str, src: &str, fmt: &Fmt, cx: &Cx<
     if let (Some(shown), Some(real)) = (host(label), host(src))
         && shown != real
     {
-        out.push(
+        cx.push(
+            out,
             span(format!(" ({real})"))
                 .font(fmt.font())
                 .color(cx.t.text_hint),
@@ -457,6 +713,9 @@ fn push_link_host(out: &mut Vec<Sp>, label: &str, src: &str, fmt: &Fmt, cx: &Cx<
 fn block_list(list: &[Block], cx: &Cx<'_, '_>, depth: usize) -> El {
     let mut col: Column<'static, RenderMsg> = column![].spacing(SPACE_1).width(Length::Fill);
     for b in list {
+        if cx.spent() {
+            break;
+        }
         col = col.push(block(b, cx, depth));
     }
     col.into()
@@ -483,7 +742,7 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
     if depth > MAX_DEPTH {
         let mut s = String::new();
         b.plain_text(&mut s);
-        return paragraph(vec![span(s)], TEXT_BODY);
+        return paragraph(vec![span(cx.take(&s).to_owned())], TEXT_BODY);
     }
     match b {
         Block::Paragraph { value } => {
@@ -536,6 +795,9 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
         Block::Tasks { value } => {
             let mut col = column![].spacing(2);
             for task in value {
+                if cx.spent() {
+                    break;
+                }
                 let mark = if task.status {
                     icon::sized(Icon::SquareCheckBig, 16.0).style(style::text_success)
                 } else {
@@ -558,17 +820,18 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
         }
         Block::LineBreak => space().height(SPACE_1).into(),
         Block::HorizontalRule { .. } => container(divider()).padding([SPACE_1, 0.0]).into(),
-        Block::Katex { value } => katex_block(value),
+        Block::Katex { value } => katex_block(cx.take(cx.clip(value, super::fold::KATEX_CHARS))),
         Block::Table { value, .. } => {
             table(&value.header, value.rows.iter().map(|r| &r.value[..]), cx)
         }
         Block::Unknown(v) => {
             let mut s = String::new();
             unknown_text(v, &mut s, 0);
+            let s = cx.take(&s);
             if s.is_empty() {
                 space().height(0).into()
             } else {
-                paragraph(vec![span(s)], TEXT_BODY)
+                paragraph(vec![span(s.to_owned())], TEXT_BODY)
             }
         }
     }
@@ -638,7 +901,7 @@ fn push_linkified(out: &mut Vec<Sp>, text: &str, fmt: &Fmt, cx: &Cx<'_, '_>) {
         match safe_url(url) {
             Some(target) => {
                 let f = Fmt {
-                    link: Some(RenderMsg::OpenUrl(target)),
+                    link: Some(RenderMsg::OpenUrl(target.into())),
                     color: Some(cx.t.link),
                     ..fmt.clone()
                 };
@@ -707,13 +970,16 @@ fn highlight_word(word: &str, t: &Tokens, fmt: &Fmt) -> Sp {
 }
 
 fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
+    if cx.spent() {
+        return;
+    }
     let t = cx.t;
     match node {
         Inline::PlainText { value } => {
             if cx.trim_next.replace(false) {
-                push_marked(out, value.trim_start(), fmt, cx);
+                push_marked(out, cx.take(value.trim_start()), fmt, cx);
             } else {
-                push_marked(out, value, fmt, cx);
+                push_marked(out, cx.take(value), fmt, cx);
             }
         }
         Inline::Bold { value } => {
@@ -762,32 +1028,28 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             };
             value.iter().for_each(|i| push_inline(out, i, &f, cx));
         }
-        Inline::InlineCode { value } => out.push(code_span(&value.value, t, fmt)),
-        Inline::InlineKatex { value } => out.push(code_span(value, t, fmt)),
+        Inline::InlineCode { value } => out.push(code_span(cx.take(&value.value), t, fmt)),
+        Inline::InlineKatex { value } => out.push(code_span(cx.take(value), t, fmt)),
         Inline::Link { value } => {
             let src = &value.src.value;
             let label = value.label.as_slice();
             // `[ ](permalink)` of a quote: the quote attachment shows it.
-            let quoted = cx
-                .msg
-                .and_then(|m| m.attachments.as_ref())
-                .is_some_and(|list| {
-                    list.iter()
-                        .any(|a| a.message_link.as_deref() == Some(src.as_str()))
-                });
-            let blank = label.iter().all(|i| {
-                let mut s = String::new();
-                i.plain_text(&mut s);
-                s.trim().is_empty()
-            });
-            if quoted && blank {
+            let blank = || {
+                label.iter().all(|i| {
+                    let mut s = String::new();
+                    i.plain_text(&mut s);
+                    s.trim().is_empty()
+                })
+            };
+            if cx.is_quote_link(src) && blank() {
                 cx.trim_next.set(true);
                 return;
             }
-            let target = safe_url(src);
+            // One copy of the target for every span of the label.
+            let target: Option<Arc<str>> = safe_url(src).map(Arc::from);
             let f = Fmt {
-                link: target.clone().map(RenderMsg::OpenUrl),
                 color: target.is_some().then_some(t.link).or(fmt.color),
+                link: target.map(RenderMsg::OpenUrl),
                 ..fmt.clone()
             };
             let before = out.len();
@@ -797,7 +1059,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             let empty = out[before..].iter().all(|s| s.text.trim().is_empty());
             if empty {
                 out.truncate(before);
-                push_text(out, src, &f);
+                push_text(out, cx.take(src), &f);
             } else {
                 let shown: String = out[before..].iter().map(|s| s.text.as_ref()).collect();
                 push_link_host(out, &shown, src, &f, cx);
@@ -807,8 +1069,8 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             let src = &value.src.value;
             let target = safe_url(src);
             let f = Fmt {
-                link: target.clone().map(RenderMsg::OpenUrl),
                 color: target.is_some().then_some(t.link).or(fmt.color),
+                link: target.map(|t| RenderMsg::OpenUrl(t.into())),
                 ..fmt.clone()
             };
             let mut label = String::new();
@@ -822,16 +1084,17 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
             } else {
                 label
             };
-            push_text(out, &format!("🖼 {shown}"), &f);
+            push_text(out, cx.take(&format!("🖼 {shown}")), &f);
         }
-        Inline::MentionUser { value } => out.push(mention_user(&value.value, cx, fmt)),
+        Inline::MentionUser { value } => cx.push(out, mention_user(&value.value, cx, fmt)),
         Inline::MentionChannel { value } => {
             let name = value.value.as_str();
             if cx.look == IndicatorLook::RocketChat {
-                out.push(rc_mention_channel(name, cx, fmt));
+                cx.push(out, rc_mention_channel(name, cx, fmt));
             } else {
-                out.push(
-                    span(format!("#{name}"))
+                cx.push(
+                    out,
+                    span(format!("#{}", mention_name(name)))
                         .font(fmt.semibold())
                         .color(t.link)
                         .link(RenderMsg::OpenRoom(name.to_owned())),
@@ -844,11 +1107,17 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                 .clone()
                 .or_else(|| e.value.as_ref().map(|v| v.value.clone()));
             match (&e.unicode, code) {
-                (Some(u), _) if !u.is_empty() => out.push(styled(u.clone(), fmt, true)),
+                (Some(u), _) if !u.is_empty() => {
+                    if is_grammar_emoji(u) {
+                        cx.push(out, styled(u.clone(), fmt, true));
+                    } else {
+                        push_text(out, cx.take(u), fmt);
+                    }
+                }
                 (_, Some(code)) => match emoji_piece(&code, cx.rc) {
-                    EmojiPiece::Unicode(u) => out.push(styled(u, fmt, true)),
+                    EmojiPiece::Unicode(u) => cx.push(out, styled(u, fmt, true)),
                     EmojiPiece::Image(_, name) | EmojiPiece::Text(name) => {
-                        out.push(styled(name, fmt, false));
+                        cx.push(out, styled(name, fmt, false));
                     }
                 },
                 _ => {}
@@ -861,16 +1130,17 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
                 value.b,
                 if value.a > 0.0 { value.a as f32 } else { 1.0 },
             );
-            out.push(span("■ ".to_owned()).color(c));
+            cx.push(out, span("■ ".to_owned()).color(c));
             push_text(
                 out,
-                &format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b),
+                cx.take(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b)),
                 fmt,
             );
         }
         Inline::Timestamp { value, .. } => {
             let label = format_timestamp(value, cx.rc.clock_24h);
-            out.push(
+            cx.push(
+                out,
                 span(label)
                     .font(font_semibold())
                     .background(t.surface_sunken)
@@ -881,7 +1151,7 @@ fn push_inline(out: &mut Vec<Sp>, node: &Inline, fmt: &Fmt, cx: &Cx<'_, '_>) {
         Inline::Unknown(v) => {
             let mut s = String::new();
             unknown_text(v, &mut s, 0);
-            push_text(out, &s, fmt);
+            push_text(out, cx.take(&s), fmt);
         }
     }
 }
@@ -915,26 +1185,29 @@ fn mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
     let special = name == "all" || name == "here";
     let me = mention_is_mine(name, cx.me);
     let shown = if cx.rc.use_real_names && !special {
-        cx.msg
-            .and_then(|m| m.mentions.as_ref())
-            .and_then(|l| l.iter().find(|m| m.username.as_deref() == Some(name)))
-            .and_then(|m| m.name.clone())
+        cx.mentions()
+            .exact
+            .get(name)
+            .and_then(|m| m.name.as_deref())
             .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| name.to_owned())
+            .unwrap_or(name)
     } else {
-        name.to_owned()
+        name
     };
     let (bg, fg) = if me {
         (t.mention_me_bg, t.mention_me_fg)
     } else {
         (t.mention_bg, t.mention_fg)
     };
-    let mut s = span(format!("@{}", rustket_ui::widget::sanitize_bidi(&shown)))
-        .font(fmt.semibold())
-        .color(fg)
-        .background(bg)
-        .border(border::rounded(radius_sm()))
-        .padding([0, 2]);
+    let mut s = span(format!(
+        "@{}",
+        rustket_ui::widget::sanitize_bidi(&mention_name(shown))
+    ))
+    .font(fmt.semibold())
+    .color(fg)
+    .background(bg)
+    .border(border::rounded(radius_sm()))
+    .padding([0, 2]);
     if !special {
         s = s.link(RenderMsg::OpenUser(name.to_owned()));
     }
@@ -957,7 +1230,7 @@ fn rc_mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
     let chip = |shown: &str, color: Color| {
         span(format!(
             "{symbol}{}",
-            rustket_ui::widget::sanitize_bidi(shown)
+            rustket_ui::widget::sanitize_bidi(&mention_name(shown))
         ))
         .font(fmt.styled(font_medium()))
         .color(color)
@@ -966,17 +1239,8 @@ fn rc_mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
     if name == "all" || name == "here" {
         return chip(name, t.rc_mention_all);
     }
-    let resolved = cx.msg.and_then(|m| m.mentions.as_ref()).and_then(|l| {
-        l.iter().find(|x| match x.kind.as_deref() {
-            Some("team") => x.name.as_deref() == Some(name),
-            _ => x
-                .username
-                .as_deref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(name.trim_start_matches('@'))),
-        })
-    });
-    let Some(m) = resolved else {
-        return styled(format!("@{name}"), fmt, false);
+    let Some(m) = cx.mentions().resolve(name) else {
+        return styled(format!("@{}", mention_name(name)), fmt, false);
     };
     let mine = cx.rc.workspace.user_id().is_some_and(|id| id == m.id);
     let shown = if cx.rc.use_real_names {
@@ -1003,12 +1267,8 @@ fn rc_mention_user(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
 /// message resolves in `channels` as link-coloured text with its `fname`,
 /// "#" only with `mentionsWithSymbol`; otherwise plain "#name".
 fn rc_mention_channel(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
-    let resolved = cx
-        .msg
-        .and_then(|m| m.channels.as_ref())
-        .and_then(|l| l.iter().find(|c| c.name.as_deref() == Some(name)));
-    let Some(c) = resolved else {
-        return styled(format!("#{name}"), fmt, false);
+    let Some(c) = cx.channel(name) else {
+        return styled(format!("#{}", mention_name(name)), fmt, false);
     };
     let symbol = if cx.rc.workspace.mentions_with_symbol() {
         "#"
@@ -1022,12 +1282,162 @@ fn rc_mention_channel(name: &str, cx: &Cx<'_, '_>, fmt: &Fmt) -> Sp {
         .unwrap_or(name);
     span(format!(
         "{symbol}{}",
-        rustket_ui::widget::sanitize_bidi(shown)
+        rustket_ui::widget::sanitize_bidi(&mention_name(shown))
     ))
     .font(fmt.styled(font_medium()))
     .color(cx.t.rc_mention_channel)
     .strikethrough(fmt.strike)
     .link(RenderMsg::OpenRoom(name.to_owned()))
+}
+
+/// Longest `unicode` of an emoji node set in the emoji font.
+const GRAMMAR_EMOJI_BYTES: usize = 64;
+
+/// Whether `s` is one emoji of the message-parser grammar's `UnicodeEmoji`
+/// (`packages/message-parser/src/grammar.pegjs`): a tag sequence, a keycap,
+/// a ZWJ chain of pictographs (each with an optional skin tone), one of the
+/// symbol blocks, a text-presentation character with VS16 or a flag; at
+/// most [`GRAMMAR_EMOJI_BYTES`]. Shaping other text in the emoji font is
+/// quadratic.
+fn is_grammar_emoji(s: &str) -> bool {
+    if s.is_empty() || s.len() > GRAMMAR_EMOJI_BYTES {
+        return false;
+    }
+    let c: Vec<char> = s.chars().collect();
+    let whole = |end: Option<usize>| end == Some(c.len());
+    whole(emoji_tag_sequence(&c))
+        || whole(emoji_keycap(&c))
+        || whole(emoji_zwj_chain(&c))
+        || whole(emoji_symbol(&c, 0))
+        || whole(emoji_text_presentation(&c))
+        || whole(emoji_flag(&c))
+}
+
+/// An optional variation selector (U+FE00–U+FE0F) at `i`.
+fn variation(c: &[char], i: usize) -> usize {
+    match c.get(i) {
+        Some('\u{FE00}'..='\u{FE0F}') => i + 1,
+        _ => i,
+    }
+}
+
+/// `UnicodeEmojiTagSequence`: black flag, tag characters, cancel tag.
+fn emoji_tag_sequence(c: &[char]) -> Option<usize> {
+    if c.first() != Some(&'\u{1F3F4}') {
+        return None;
+    }
+    let tags = c[1..]
+        .iter()
+        .take_while(|x| ('\u{E0020}'..='\u{E007E}').contains(*x))
+        .count();
+    (tags > 0 && c.get(1 + tags) == Some(&'\u{E007F}')).then_some(2 + tags)
+}
+
+/// `UnicodeEmojiKeycapSequence`: `[0-9#*]`, VS16 optional, U+20E3.
+fn emoji_keycap(c: &[char]) -> Option<usize> {
+    if !matches!(c.first(), Some('0'..='9' | '#' | '*')) {
+        return None;
+    }
+    let i = if c.get(1) == Some(&'\u{FE0F}') { 2 } else { 1 };
+    (c.get(i) == Some(&'\u{20E3}')).then_some(i + 1)
+}
+
+/// `UnicodeEmojiZwjComponent`, then joiners each followed by another.
+fn emoji_zwj_chain(c: &[char]) -> Option<usize> {
+    let mut i = emoji_zwj_component(c, 0)?;
+    while c.get(i) == Some(&'\u{200D}') {
+        i = emoji_zwj_component(c, i + 1)?;
+    }
+    Some(i)
+}
+
+/// A pictograph of the ZWJ component classes at `i` with an optional skin
+/// tone (U+1F3FB–U+1F3FF).
+fn emoji_zwj_component(c: &[char], i: usize) -> Option<usize> {
+    let x = *c.get(i)?;
+    let end = match x {
+        // Supplemental Symbols and Pictographs (no selector).
+        '\u{1F900}'..='\u{1FBFF}' => i + 1,
+        '\u{1F300}'..='\u{1F5FF}'
+        | '\u{1F600}'..='\u{1F64F}'
+        | '\u{1F680}'..='\u{1F6FF}'
+        | '\u{2700}'..='\u{27BF}'
+        | '\u{2600}'..='\u{26FF}'
+        | '\u{2194}'..='\u{2195}'
+        | '\u{2B1B}'..='\u{2B1C}'
+        | '\u{1F7E0}'..='\u{1F7EB}'
+        | '\u{1F7F0}' => variation(c, i + 1),
+        _ => return None,
+    };
+    Some(match c.get(end) {
+        Some('\u{1F3FB}'..='\u{1F3FF}') => end + 1,
+        _ => end,
+    })
+}
+
+/// One character of the symbol blocks at `i` (emoticons, transport,
+/// miscellaneous technical and symbols, dingbats, squares, enclosed
+/// badges), optionally with a variation selector.
+fn emoji_symbol(c: &[char], i: usize) -> Option<usize> {
+    match *c.get(i)? {
+        '\u{1F600}'..='\u{1F64F}'
+        | '\u{1F680}'..='\u{1F6FF}'
+        | '\u{2300}'..='\u{23FF}'
+        | '\u{2600}'..='\u{26FF}'
+        | '\u{2700}'..='\u{27BF}'
+        | '\u{2B1B}'..='\u{2B1C}'
+        | '\u{1F7E0}'..='\u{1F7EB}'
+        | '\u{1F7F0}'
+        | '\u{1F0CF}'
+        | '\u{1F18E}'
+        | '\u{1F191}'..='\u{1F19A}'
+        | '\u{1F201}'
+        | '\u{1F232}'..='\u{1F23A}'
+        | '\u{1F250}'..='\u{1F251}' => Some(variation(c, i + 1)),
+        _ => None,
+    }
+}
+
+/// `UnicodeEmojiTextPresentation`: a text-default character that VS16
+/// makes an emoji (the selector is required).
+fn emoji_text_presentation(c: &[char]) -> Option<usize> {
+    let base = matches!(
+        *c.first()?,
+        '\u{00A9}'
+            | '\u{00AE}'
+            | '\u{203C}'
+            | '\u{2049}'
+            | '\u{2122}'
+            | '\u{2139}'
+            | '\u{2196}'..='\u{2199}'
+            | '\u{21A9}'..='\u{21AA}'
+            | '\u{24C2}'
+            | '\u{25AA}'..='\u{25AB}'
+            | '\u{25B6}'
+            | '\u{25C0}'
+            | '\u{25FB}'..='\u{25FE}'
+            | '\u{2934}'..='\u{2935}'
+            | '\u{2B05}'..='\u{2B07}'
+            | '\u{2B50}'
+            | '\u{2B55}'
+            | '\u{3030}'
+            | '\u{303D}'
+            | '\u{3297}'
+            | '\u{3299}'
+            | '\u{1F004}'
+            | '\u{1F170}'..='\u{1F171}'
+            | '\u{1F17E}'..='\u{1F17F}'
+            | '\u{1F202}'
+            | '\u{1F21A}'
+            | '\u{1F22F}'
+    );
+    (base && c.get(1) == Some(&'\u{FE0F}')).then_some(2)
+}
+
+/// `UnicodeEmojiFlags`: two regional indicators.
+fn emoji_flag(c: &[char]) -> Option<usize> {
+    let ri = |i: usize| matches!(c.get(i), Some('\u{1F1E6}'..='\u{1F1FF}'));
+    (ri(0) && ri(1)).then_some(2)
 }
 
 /// How to show an emoji code (`smile`, `:smile:`, custom names).
@@ -1083,6 +1493,19 @@ fn big_emoji(list: &[Inline], cx: &Cx<'_, '_>) -> El {
         match i {
             Inline::Emoji(e) => {
                 let piece = match (&e.unicode, &e.short_code, &e.value) {
+                    (Some(u), _, _) if !u.is_empty() && !is_grammar_emoji(u) => {
+                        // Not an emoji of the grammar: as text, like the
+                        // inline arm.
+                        let mut spans = Vec::new();
+                        push_inline(&mut spans, i, &Fmt::default(), cx);
+                        r = r.push(
+                            rich(spans)
+                                .on_link_click(|m: RenderMsg| m)
+                                .size(TEXT_EMOJI_LARGE)
+                                .joiner(std::mem::take(&mut joiner)),
+                        );
+                        continue;
+                    }
                     (Some(u), _, _) if !u.is_empty() => EmojiPiece::Unicode(u.clone()),
                     (_, Some(c), _) => emoji_piece(c, cx.rc),
                     (_, _, Some(v)) => emoji_piece(&v.value, cx.rc),
@@ -1123,11 +1546,16 @@ fn code_block(language: Option<&str>, lines: &[CodeLine], cx: &Cx<'_, '_>, idx: 
     // Big blocks fold to their first lines; Copy still copies everything.
     let foldable = cx.rc.interactive && super::fold::code_folds(all.len());
     let expanded = foldable && cx.rc.state.is_expanded(cx.mid, idx);
-    let shown = if foldable && !expanded {
-        all[..super::fold::CODE_FOLD_KEEP].join("\n")
+    let kept = if foldable && !expanded {
+        &all[..super::fold::CODE_FOLD_KEEP]
     } else {
-        code.clone()
+        &all[..]
     };
+    let shown: Vec<&str> = kept
+        .iter()
+        .map(|l| cx.clip(l, super::fold::CODE_LINE_CHARS))
+        .collect();
+    let shown = cx.take(&shown.join("\n")).to_owned();
     let lang = language
         .filter(|l| !l.is_empty() && *l != "none")
         .unwrap_or_default();
@@ -1243,6 +1671,9 @@ fn hidden_spoiler(mid: &str, idx: usize) -> El {
 fn list(items: &[ListItem], cx: &Cx<'_, '_>, ordered: bool) -> El {
     let mut col = column![].spacing(2);
     for (i, item) in items.iter().enumerate() {
+        if cx.spent() {
+            break;
+        }
         let marker = if ordered {
             format!("{}.", item.number.unwrap_or(i as u64 + 1))
         } else {
@@ -1280,9 +1711,11 @@ fn table<'t>(
             ..Fmt::default()
         };
         let mut spans = Vec::new();
-        for i in &c.value {
-            push_inline(&mut spans, i, &fmt, cx);
-        }
+        cx.within(super::fold::TABLE_CELL_CHARS, || {
+            for i in &c.value {
+                push_inline(&mut spans, i, &fmt, cx);
+            }
+        });
         let align = match c.align.as_deref() {
             Some("center") => Alignment::Center,
             Some("right") => Alignment::End,
@@ -1312,7 +1745,16 @@ fn table<'t>(
             }),
         );
     }
-    for r in rows {
+    let max_rows = if cx.clips.get() {
+        super::fold::TABLE_ROWS
+    } else {
+        usize::MAX
+    };
+    for (n, r) in rows.enumerate() {
+        if n == max_rows || cx.spent() {
+            cx.cut.set(true);
+            break;
+        }
         col = col.push(divider());
         col = col.push(Row::with_children(
             r.iter().enumerate().map(|c| cell(c, false)),
@@ -1996,7 +2438,7 @@ mod tests {
             id: "m1".into(),
             ..Message::default()
         };
-        let el = blocks(&md, "m1", &msg, &rc);
+        let el = blocks(&md, &msg, &rc, usize::MAX, false).0;
         let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
             iced::Font::DEFAULT,
             iced::Pixels(14.0),
@@ -2402,5 +2844,237 @@ mod tests {
             let spans = inline_spans(&value, &cx);
             assert!(spans.iter().all(|s| s.highlight.is_none()));
         });
+    }
+
+    /// The address of a target, wherever a span keeps it.
+    fn target_ptr(s: &Sp) -> Option<*const u8> {
+        match &s.link {
+            Some(RenderMsg::OpenUrl(u)) => Some(u.as_ptr()),
+            _ => None,
+        }
+    }
+
+    /// Every span of one LINK holds the same target, not a copy each: a
+    /// long target with many labels made a row hold gigabytes.
+    #[test]
+    fn link_spans_share_one_target() {
+        let fx = Fx::new();
+        let rc = fx.rc();
+        let cx = Cx::new(&rc, "m1", None);
+        let src = format!("https://example.org/{}", "a".repeat(4000));
+        let value = para(serde_json::json!([
+            {"type": "LINK", "value": {"src": plain(&src), "label": [
+                plain("one "),
+                {"type": "BOLD", "value": [plain("two ")]},
+                {"type": "ITALIC", "value": [plain("three "), {"type": "STRIKE", "value": [plain("four")]}]},
+                {"type": "INLINE_CODE", "value": plain("five")},
+            ]}},
+        ]));
+        let spans = inline_spans(&value, &cx);
+        let ptrs: Vec<*const u8> = spans.iter().filter_map(target_ptr).collect();
+        assert_eq!(ptrs.len(), 5, "{spans:?}");
+        assert!(ptrs.iter().all(|p| *p == ptrs[0]), "one shared target");
+        assert_eq!(
+            spans[0].link,
+            Some(RenderMsg::OpenUrl(src.as_str().into())),
+            "the target itself is unchanged"
+        );
+    }
+
+    /// A mention span shows at most 64 characters of a name, then "…"; a
+    /// shorter name is shown whole.
+    #[test]
+    fn mention_spans_show_at_most_64_characters() {
+        use rustket_ui::theme::with_indicator_look;
+        let long = "n".repeat(1000);
+        let msg = Message {
+            id: "m1".into(),
+            mentions: Some(vec![
+                rocketchat::models::Mention {
+                    id: "u1".into(),
+                    username: Some("bob".into()),
+                    name: Some(long.clone()),
+                    ..Default::default()
+                },
+                rocketchat::models::Mention {
+                    id: "u2".into(),
+                    username: Some("ann".into()),
+                    name: Some("Ann Smith".into()),
+                    ..Default::default()
+                },
+            ]),
+            channels: Some(vec![rocketchat::models::ChannelRef {
+                id: "g".into(),
+                name: Some("general".into()),
+                fname: Some(long.clone()),
+            }]),
+            ..Default::default()
+        };
+        let value = para(serde_json::json!([
+            {"type": "MENTION_USER", "value": plain("bob")},
+            {"type": "MENTION_USER", "value": plain("ann")},
+            {"type": "MENTION_CHANNEL", "value": plain("general")},
+            {"type": "MENTION_USER", "value": plain(&long)},
+        ]));
+        let fx = Fx::new();
+        let cut = format!("{}…", "n".repeat(64));
+        for look in [IndicatorLook::Rustket, IndicatorLook::RocketChat] {
+            with_indicator_look(look, || {
+                let rc = RenderCtx {
+                    use_real_names: true,
+                    ..fx.rc()
+                };
+                let cx = Cx::new(&rc, "m1", Some(&msg));
+                let spans = inline_spans(&value, &cx);
+                for s in &spans {
+                    assert!(s.text.chars().count() <= 66, "{look:?}: {}", s.text.len());
+                }
+                let texts: Vec<&str> = spans.iter().map(|s| s.text.as_ref()).collect();
+                match look {
+                    IndicatorLook::Rustket => assert_eq!(
+                        texts,
+                        [
+                            format!("@{cut}").as_str(),
+                            "@Ann Smith",
+                            "#general",
+                            &format!("@{cut}")
+                        ]
+                    ),
+                    IndicatorLook::RocketChat => {
+                        assert_eq!(texts, [cut.as_str(), "Ann Smith", &cut, &format!("@{cut}")])
+                    }
+                }
+                // The link still names the whole user.
+                assert_eq!(spans[0].link, Some(RenderMsg::OpenUser("bob".into())));
+            });
+        }
+    }
+
+    /// The emoji font only for text of the message-parser grammar's emoji
+    /// classes: shaping other text in it is quadratic.
+    #[test]
+    fn emoji_font_only_for_grammar_emoji() {
+        let fx = Fx::new();
+        let rc = fx.rc();
+        let cx = Cx::new(&rc, "m1", None);
+        let emoji = |u: &str| {
+            para(serde_json::json!([
+                {"type": "EMOJI", "unicode": u, "value": plain(u)},
+            ]))
+        };
+        for u in [
+            "1\u{FE0F}\u{20E3}",
+            "#\u{20E3}",
+            "\u{00A9}\u{FE0F}",
+            "\u{1F1FA}\u{1F1F8}",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",
+            "\u{1F600}",
+            "\u{26A1}",
+        ] {
+            let spans = inline_spans(&emoji(u), &cx);
+            assert_eq!(spans.len(), 1, "{u:?}");
+            assert_eq!(spans[0].text.as_ref(), u);
+            assert_eq!(spans[0].font, Some(EMOJI_FONT), "{u:?}");
+        }
+        for u in ["u".repeat(10), "u".repeat(100_000)] {
+            let spans = inline_spans(&emoji(&u), &cx);
+            let text: String = spans.iter().map(|s| s.text.as_ref()).collect();
+            assert_eq!(text, u);
+            assert!(
+                spans.iter().all(|s| s.font != Some(EMOJI_FONT)),
+                "{spans:?}"
+            );
+        }
+    }
+
+    /// The classifier by grammar class: one emoji of a class, at most 64
+    /// bytes; partial sequences, bare text-default characters and text are
+    /// not.
+    #[test]
+    fn grammar_emoji_classes() {
+        for (class, yes) in [
+            ("keycap", "1\u{FE0F}\u{20E3}"),
+            ("keycap without VS16", "*\u{20E3}"),
+            ("VS16", "\u{2122}\u{FE0F}"),
+            ("VS16 astral", "\u{1F170}\u{FE0F}"),
+            ("flag", "\u{1F1E9}\u{1F1EA}"),
+            (
+                "tag sequence",
+                "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+            ),
+            (
+                "ZWJ with skin tone",
+                "\u{1F9D1}\u{1F3FF}\u{200D}\u{1F91D}\u{200D}\u{1F9D1}\u{1F3FB}",
+            ),
+            ("pictograph with VS16", "\u{2764}\u{FE0F}"),
+            ("emoticon", "\u{1F602}"),
+            ("transport", "\u{1F680}"),
+            ("technical", "\u{231A}"),
+            ("square", "\u{1F7E9}"),
+            ("badge", "\u{1F201}"),
+        ] {
+            assert!(is_grammar_emoji(yes), "{class}: {yes:?}");
+        }
+        for (what, no) in [
+            ("text", "u".repeat(10)),
+            ("empty", String::new()),
+            ("bare text-default", "\u{00A9}".to_owned()),
+            ("one regional indicator", "\u{1F1E9}".to_owned()),
+            ("keycap base only", "1".to_owned()),
+            ("trailing joiner", "\u{1F469}\u{200D}".to_owned()),
+            (
+                "tag sequence without cancel",
+                "\u{1F3F4}\u{E0067}".to_owned(),
+            ),
+            ("two emoji", "\u{1F602}\u{1F602}".to_owned()),
+            (
+                "over 64 bytes",
+                "\u{1F469}\u{200D}".repeat(10) + "\u{1F469}",
+            ),
+            ("emoji then text", "\u{1F602}u".to_owned()),
+        ] {
+            assert!(!is_grammar_emoji(&no), "{what}: {no:?}");
+        }
+    }
+
+    /// At most ten link previews per row; fewer are all shown.
+    #[test]
+    fn at_most_ten_link_previews() {
+        let fx = Fx::new();
+        let rc = fx.rc();
+        let msg = |n: usize| Message {
+            id: "m1".into(),
+            urls: Some(
+                (0..n)
+                    .map(|i| {
+                        serde_json::from_value(serde_json::json!({
+                            "url": format!("https://example.org/{i}"),
+                            "meta": {"pageTitle": format!("Page {i}")}
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::super::attachments::link_previews(
+                &msg(3),
+                &rc,
+                &mut super::super::fold::Budget::new(0)
+            )
+            .len(),
+            3
+        );
+        assert_eq!(
+            super::super::attachments::link_previews(
+                &msg(15),
+                &rc,
+                &mut super::super::fold::Budget::new(0)
+            )
+            .len(),
+            10
+        );
     }
 }

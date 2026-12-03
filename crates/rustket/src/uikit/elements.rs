@@ -244,7 +244,7 @@ fn press(
     let value = (!has_url).then(|| Value::String(value.unwrap_or_default().to_owned()));
     let open = link
         .clone()
-        .map(|u| UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(u))));
+        .map(|u| UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(u.into()))));
     if !env.emits(a, ctx) {
         // Context-block buttons only touch view state (nothing in messages).
         return match (&env.state, open) {

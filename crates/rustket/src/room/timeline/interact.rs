@@ -7,6 +7,8 @@
 //! are retried and dropped by that composer's outbox
 //! (`ComposeIntent::Retry`/`Discard`), the only send path.
 
+use std::cell::Ref;
+
 use chrono::Utc;
 use iced::Element;
 use rocketchat::models::Message as RcMessage;
@@ -107,6 +109,25 @@ pub fn find_item(ws: &Workspace, rid: &str, source: &Source, mid: &str) -> Optio
     }
 }
 
+/// Message `mid` of `source` (a thread's parent included), borrowed.
+fn find_message<'w>(
+    ws: &'w Workspace,
+    rid: &str,
+    source: &Source,
+    mid: &str,
+) -> Option<&'w RcMessage> {
+    match source {
+        Source::Room => ws.timeline(rid)?.get(mid).map(|i| &i.message),
+        Source::Thread(tmid) => {
+            let t = ws.thread(tmid)?;
+            if mid == tmid {
+                return t.parent();
+            }
+            t.get(mid).map(|i| &i.message)
+        }
+    }
+}
+
 impl Interactions {
     pub fn new(source: Source) -> Self {
         Self {
@@ -156,13 +177,11 @@ impl Interactions {
                     .unwrap_or_default();
                 Some((4, dialogs::remind(excerpt, picker, ctx), Msg::CloseDialog))
             }
-            Some(Dialog::Reactions { mid, tab }) => {
-                let groups = find_item(ctx.workspace, ctx.rid, &self.source, mid)
-                    .map(|i| rustket_core::reactions::groups(&i.message, ctx.workspace.presence()))
-                    .unwrap_or_default();
+            Some(Dialog::Reactions { tab, .. }) => {
+                let reacted = self.reacted(ctx.workspace, ctx.rid)?;
                 Some((
                     5,
-                    dialogs::reactions(&groups, tab.as_deref(), ctx),
+                    dialogs::reactions(&reacted, tab.as_deref(), ctx),
                     Msg::CloseDialog,
                 ))
             }
@@ -171,6 +190,18 @@ impl Interactions {
                 .overlay(ctx)
                 .map(|e| (3, e.map(Msg::View), Msg::View(ViewerMsg::CloseImage))),
         }
+    }
+
+    /// Who reacted, for the open reactions dialog: brought up to date with
+    /// its message as it is now (recomputed only when the message changed).
+    fn reacted(&self, ws: &Workspace, rid: &str) -> Option<Ref<'_, dialogs::Reacted>> {
+        let Some(Dialog::Reactions { mid, reacted, .. }) = &self.dialog else {
+            return None;
+        };
+        reacted
+            .borrow_mut()
+            .follow(find_message(ws, rid, &self.source, mid));
+        Some(reacted.borrow())
     }
 
     /// Forgets state of messages that are gone (`contains` tells which exist).
@@ -479,7 +510,11 @@ impl Interactions {
                 Action::none()
             }
             Act::Reactions => {
-                self.dialog = Some(Dialog::Reactions { mid, tab: None });
+                self.dialog = Some(Dialog::Reactions {
+                    mid,
+                    tab: None,
+                    reacted: Default::default(),
+                });
                 Action::none()
             }
             Act::Forward => Action::effect(Effect::Forward(vec![crate::room::ForwardRef::of(&m)])),
@@ -819,13 +854,11 @@ mod tests {
         let _ = i.update(Msg::Act("m1".into(), Act::Reactions), &mut ctx);
         assert!(i.has_overlay());
         let _ = i.update(Msg::ReactionsTab(Some(":tada:".into())), &mut ctx);
-        assert_eq!(
-            i.dialog,
-            Some(Dialog::Reactions {
-                mid: "m1".into(),
-                tab: Some(":tada:".into())
-            })
-        );
+        assert!(matches!(
+            &i.dialog,
+            Some(Dialog::Reactions { mid, tab: Some(tab), .. }) if mid == "m1" && tab == ":tada:"
+        ));
+        assert_eq!(i.reacted(ctx.workspace, "r").unwrap().groups.len(), 1);
         // A user's profile replaces the dialog.
         let a = i.update(Msg::OpenUser("alice".into()), &mut ctx);
         assert!(!i.has_overlay());
@@ -850,6 +883,276 @@ mod tests {
                 excerpt: "first line".into(),
             }]
         );
+    }
+
+    /// A tab of the reactions dialog lists at most 200 reactors and counts
+    /// the rest; a short list is whole.
+    #[test]
+    fn reactions_dialog_lists_at_most_200() {
+        let users: Vec<String> = (0..450).map(|i| format!("u{i}")).collect();
+        let mut m = reply("m1", "x");
+        m.reactions = Some(
+            serde_json::from_value(json!({
+                ":tada:": {"usernames": users},
+                ":eyes:": {"usernames": ["u1", "solo"]},
+            }))
+            .unwrap(),
+        );
+        let presence = rustket_core::presence::Presence::new();
+        let mut reacted = dialogs::Reacted::default();
+        reacted.follow(Some(&m));
+        let (rows, more) = dialogs::reactor_rows(&reacted, None, &presence);
+        assert_eq!((rows.len(), more), (dialogs::DIALOG_REACTORS, 451 - 200));
+        assert_eq!(rows[1].username, "u1");
+        assert_eq!(rows[1].emojis, [":tada:".to_owned(), ":eyes:".to_owned()]);
+        let (rows, more) = dialogs::reactor_rows(&reacted, Some(":tada:"), &presence);
+        assert_eq!((rows.len(), more), (200, 250));
+        assert!(rows.iter().all(|r| r.emojis.is_empty()));
+        let (rows, more) = dialogs::reactor_rows(&reacted, Some(":eyes:"), &presence);
+        assert_eq!((rows.len(), more), (2, 0));
+    }
+
+    /// The test workspace of [`joined`] with message `m1` reacted to as
+    /// `reactions` says, at `_updatedAt` `at`.
+    fn reacted_message(ws: &mut Workspace, reactions: serde_json::Value, at: i64) {
+        let mut m = reply("m1", "x");
+        m.tmid = None;
+        m.updated_at = RcDate::from_millis(at);
+        m.reactions = Some(serde_json::from_value(reactions).unwrap());
+        ws.apply_message(m);
+    }
+
+    /// The usernames the open reactions dialog lists in `tab`, as a view
+    /// pass sees them, with their names.
+    fn listed(
+        i: &Interactions,
+        ws: &Workspace,
+        tab: Option<&str>,
+    ) -> Vec<(String, Option<String>)> {
+        let reacted = i.reacted(ws, "r").unwrap();
+        let (rows, _) = dialogs::reactor_rows(&reacted, tab, ws.presence());
+        rows.iter()
+            .map(|r| (r.username.to_owned(), r.name.map(str::to_owned)))
+            .collect()
+    }
+
+    /// The dialog follows its message while it is open: a reaction added
+    /// or removed shows, a message that is gone shows empty groups.
+    #[test]
+    fn reactions_dialog_follows_the_message() {
+        let images = crate::images::Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let url = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ws = joined();
+        reacted_message(&mut ws, json!({":tada:": {"usernames": ["alice"]}}), 1);
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let mut i = Interactions::new(Source::Room);
+        let _ = i.update(Msg::Act("m1".into(), Act::Reactions), &mut ctx);
+        let users = |i: &Interactions, ws: &Workspace, tab| -> Vec<String> {
+            listed(i, ws, tab).into_iter().map(|(u, _)| u).collect()
+        };
+        assert_eq!(users(&i, ctx.workspace, None), ["alice"]);
+        // Added: bob to the same emoji in the same server millisecond (the
+        // emoji count and `_updatedAt` stay).
+        reacted_message(
+            ctx.workspace,
+            json!({":tada:": {"usernames": ["alice", "bob"]}}),
+            1,
+        );
+        assert_eq!(users(&i, ctx.workspace, None), ["alice", "bob"]);
+        // Added: carol to the same emoji, at a new `_updatedAt`.
+        reacted_message(
+            ctx.workspace,
+            json!({":tada:": {"usernames": ["alice", "bob", "carol"]}}),
+            2,
+        );
+        assert_eq!(users(&i, ctx.workspace, None), ["alice", "bob", "carol"]);
+        assert_eq!(
+            users(&i, ctx.workspace, Some(":tada:")),
+            ["alice", "bob", "carol"]
+        );
+        // Removed: alice's reaction.
+        reacted_message(
+            ctx.workspace,
+            json!({":tada:": {"usernames": ["bob", "carol"]}}),
+            3,
+        );
+        assert_eq!(users(&i, ctx.workspace, None), ["bob", "carol"]);
+        assert_eq!(i.reacted(ctx.workspace, "r").unwrap().total, 2);
+        // Swapped: carol's reaction for dave's at a new `_updatedAt` (both
+        // counts stay).
+        reacted_message(
+            ctx.workspace,
+            json!({":tada:": {"usernames": ["bob", "dave"]}}),
+            4,
+        );
+        assert_eq!(users(&i, ctx.workspace, None), ["bob", "dave"]);
+        // Moved: dave's reaction to a new emoji in the same millisecond (the
+        // number of reactions stays).
+        reacted_message(
+            ctx.workspace,
+            json!({":tada:": {"usernames": ["bob"]}, ":eyes:": {"usernames": ["dave"]}}),
+            4,
+        );
+        assert_eq!(users(&i, ctx.workspace, Some(":eyes:")), ["dave"]);
+        // Gone from the timeline: empty groups, as before the dialog kept them.
+        ctx.workspace.apply_message_deleted("r", "m1");
+        let reacted = i.reacted(ctx.workspace, "r").unwrap();
+        assert!(reacted.groups.is_empty() && reacted.everyone.is_empty());
+        assert_eq!(reacted.total, 0);
+    }
+
+    /// A real name the client learns after the dialog opened is shown in
+    /// the row; the message's own name for a reaction comes first.
+    #[test]
+    fn reactions_dialog_shows_names_learned_later() {
+        let mut ws = joined();
+        reacted_message(
+            &mut ws,
+            json!({
+                ":tada:": {"usernames": ["carol", "dave"]},
+                ":eyes:": {"usernames": ["dave"], "names": ["Dave D"]},
+            }),
+            1,
+        );
+        let images = crate::images::Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let url = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let mut i = Interactions::new(Source::Room);
+        let _ = i.update(Msg::Act("m1".into(), Act::Reactions), &mut ctx);
+        let named = |n: &str, name: Option<&str>| (n.to_owned(), name.map(str::to_owned));
+        assert_eq!(
+            listed(&i, ctx.workspace, None),
+            [named("carol", None), named("dave", Some("Dave D"))]
+        );
+        let summary = |id: &str, name: &str| rocketchat::models::UserSummary {
+            id: format!("u-{id}"),
+            username: Some(id.into()),
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        ctx.workspace.apply_delta(rustket_core::sync::DeltaData {
+            presence: vec![summary("carol", "Carol C"), summary("dave", "Dave P")],
+            ..Default::default()
+        });
+        let computed = i.reacted(ctx.workspace, "r").unwrap().computed();
+        // As the dialog always did: dave's first reaction (:tada:) has no
+        // name of the message's, so the known one wins in "All".
+        assert_eq!(
+            listed(&i, ctx.workspace, None),
+            [
+                named("carol", Some("Carol C")),
+                named("dave", Some("Dave P"))
+            ]
+        );
+        assert_eq!(
+            listed(&i, ctx.workspace, Some(":eyes:")),
+            [named("dave", Some("Dave D"))]
+        );
+        // Names are read per view pass; the groups are not recomputed.
+        assert_eq!(i.reacted(ctx.workspace, "r").unwrap().computed(), computed);
+    }
+
+    /// The groups are computed once per change of the message, not on a
+    /// view pass that finds it unchanged; a second dialog starts afresh.
+    #[test]
+    fn reactions_dialog_recomputes_once_per_change() {
+        let mut ws = joined();
+        reacted_message(&mut ws, json!({":tada:": {"usernames": ["alice"]}}), 1);
+        let images = crate::images::Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let url = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut i = Interactions::new(Source::Room);
+        {
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "r",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let _ = i.update(Msg::Act("m1".into(), Act::Reactions), &mut ctx);
+        }
+        let view = |i: &Interactions, ws: &Workspace| {
+            let vctx = ViewCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "r",
+                workspace: ws,
+                images: &images,
+                prefs: &prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            };
+            assert!(matches!(i.overlay(&vctx), Some((5, _, _))));
+        };
+        let computed = |i: &Interactions| match &i.dialog {
+            Some(Dialog::Reactions { reacted, .. }) => reacted.borrow().computed(),
+            _ => panic!("no reactions dialog"),
+        };
+        for _ in 0..5 {
+            view(&i, &ws);
+        }
+        assert_eq!(computed(&i), 1);
+        // A new version: once.
+        reacted_message(
+            &mut ws,
+            json!({":tada:": {"usernames": ["alice", "bob"]}}),
+            2,
+        );
+        for _ in 0..3 {
+            view(&i, &ws);
+        }
+        assert_eq!(computed(&i), 2);
+        // The same `_updatedAt` with another emoji: once more.
+        reacted_message(
+            &mut ws,
+            json!({":tada:": {"usernames": ["alice", "bob"]}, ":eyes:": {"usernames": ["bob"]}}),
+            2,
+        );
+        view(&i, &ws);
+        view(&i, &ws);
+        assert_eq!(computed(&i), 3);
+        assert_eq!(i.reacted(&ws, "r").unwrap().groups.len(), 2);
+        // The same `_updatedAt` with one more reaction to an emoji that
+        // stays: once more.
+        reacted_message(
+            &mut ws,
+            json!({":tada:": {"usernames": ["alice", "bob"]}, ":eyes:": {"usernames": ["bob", "alice"]}}),
+            2,
+        );
+        view(&i, &ws);
+        view(&i, &ws);
+        assert_eq!(computed(&i), 4);
+        assert_eq!(i.reacted(&ws, "r").unwrap().total, 4);
+        // Gone: once, to empty groups.
+        ws.apply_message_deleted("r", "m1");
+        view(&i, &ws);
+        view(&i, &ws);
+        assert_eq!(computed(&i), 5);
     }
 
     /// Remind me… opens the dialog; a preset sets the reminder. With one

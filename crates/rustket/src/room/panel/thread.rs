@@ -882,6 +882,7 @@ impl Thread {
             prefs: ctx.prefs,
             rid: ctx.rid,
             source: self.items.source(),
+            collapse: &self.items.viewer.collapse,
         };
         let common_ = list::Common::new(ctx, ctx.rid);
         let me = ws.user_id().unwrap_or_default();
@@ -930,6 +931,13 @@ impl Thread {
             ws.settings().grouping_period_secs(),
             &Local,
         );
+        let shown: std::collections::HashSet<&str> = plan
+            .rows
+            .iter()
+            .map(|r| r.item.message.id.as_str())
+            .chain([parent.message.id.as_str()])
+            .collect();
+        self.items.viewer.collapse.retain(|mid| shown.contains(mid));
         // The parent's day separator covers replies of the same day.
         let more_above = plan.more_above;
         if let Some(first) = plan.rows.first_mut().filter(|_| !more_above) {

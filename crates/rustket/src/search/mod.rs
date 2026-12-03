@@ -210,12 +210,23 @@ pub struct SearchView {
     snippets: RefCell<(u64, Snippets)>,
 }
 
-/// A hash of a message's text: what tells a server copy that replaced a
-/// stale cached hit from the text a snippet was made of.
+/// Characters of a result's text its snippet is made of (a match further
+/// on is not looked for).
+const SNIPPET_WINDOW: usize = 16 * 1024;
+
+/// The first [`SNIPPET_WINDOW`] characters of `text`.
+fn snippet_window(text: &str) -> &str {
+    crate::room::render::char_prefix(text, SNIPPET_WINDOW)
+}
+
+/// A hash of what a snippet reads of a message's text (its window) and
+/// of its length: what tells a server copy that replaced a stale cached
+/// hit from the text a snippet was made of.
 pub fn text_tag(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
+    text.len().hash(&mut h);
+    snippet_window(text).hash(&mut h);
     h.finish()
 }
 
@@ -479,10 +490,11 @@ impl SearchView {
     }
 }
 
-/// The snippet of a result's text with its matches. Bidi controls go
-/// first, so the ranges index the text that is shown.
+/// The snippet of a result's text (its first [`SNIPPET_WINDOW`] characters)
+/// with its matches. Bidi controls go first, so the ranges index the text
+/// that is shown.
 pub fn hit_snippet(text: &str, words: &[String], max: usize) -> (String, Vec<Range<usize>>) {
-    let clean = rustket_ui::widget::sanitize_bidi(text);
+    let clean = rustket_ui::widget::sanitize_bidi(snippet_window(text));
     rustket_core::search::snippet(&clean, words, max)
 }
 

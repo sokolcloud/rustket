@@ -574,7 +574,7 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
                 .map(Msg::CommandRan),
         ),
         UiKitMsg::Render(r) => match *r {
-            RenderMsg::OpenUrl(u) => Out::effect(Effect::OpenUrl(u)),
+            RenderMsg::OpenUrl(u) => Out::effect(Effect::OpenUrl(u.to_string())),
             RenderMsg::OpenUser(u) => Out::effect(Effect::OpenUser(u)),
             RenderMsg::OpenRoom(r) => Out::effect(Effect::OpenRoom(r)),
             _ => Out::none(),

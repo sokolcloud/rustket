@@ -572,6 +572,7 @@ impl Timeline {
             prefs: ctx.prefs,
             rid: &self.rid,
             source: self.items.source(),
+            collapse: &self.items.viewer.collapse,
         };
         let me = ws.user_id().unwrap_or_default();
         let plan = list::plan(
@@ -583,6 +584,12 @@ impl Timeline {
             ws.settings().grouping_period_secs(),
             &Local,
         );
+        let shown: std::collections::HashSet<&str> = plan
+            .rows
+            .iter()
+            .map(|r| r.item.message.id.as_str())
+            .collect();
+        self.items.viewer.collapse.retain(|mid| shown.contains(mid));
         if plan.rows.is_empty() && plan.new_below == 0 {
             return empty_state(
                 Icon::MessagesSquare,

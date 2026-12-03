@@ -42,6 +42,8 @@ struct Lightbox {
 #[derive(Debug, Default)]
 pub struct Viewer {
     pub render: RenderState,
+    /// Hidden-word matches of a timeline's or thread's rows.
+    pub(crate) collapse: super::list::CollapseCache,
     lightbox: Option<Lightbox>,
 }
 
@@ -206,7 +208,7 @@ impl Viewer {
             return Action::none();
         }
         match r {
-            RenderMsg::OpenUrl(u) => Action::effect(Effect::OpenUrl(u)),
+            RenderMsg::OpenUrl(u) => Action::effect(Effect::OpenUrl(u.to_string())),
             RenderMsg::OpenRoom(name) => match render::resolve_room(ctx.workspace, &name) {
                 Some(rid) => Action::effect(Effect::OpenRoom(rid)),
                 // Not joined: the web shows a preview; open the channel there.
@@ -244,7 +246,8 @@ impl Viewer {
             }
             RenderMsg::ToggleSpoiler(..)
             | RenderMsg::ToggleCollapsed(..)
-            | RenderMsg::ToggleExpanded(..) => Action::none(),
+            | RenderMsg::ToggleExpanded(..)
+            | RenderMsg::ShowMore(..) => Action::none(),
             RenderMsg::Call(a) => Action::effect(Effect::Call(a)),
             RenderMsg::UiKit(m) => Action::effect(Effect::UiKit(m)),
         }
