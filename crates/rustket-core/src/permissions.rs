@@ -171,6 +171,24 @@ pub fn can_block_in(ws: &Workspace, rid: &str) -> bool {
     })
 }
 
+/// Why an action on a message is not allowed ([`edit_block`],
+/// [`delete_block`], [`react_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionBlock {
+    /// A local message the server does not know yet (Sending/Failed).
+    Pending,
+    /// A system message.
+    System,
+    /// The user has no subscription to the room (or the room is unknown).
+    NotSubscribed,
+    /// A permission or a setting does not allow it.
+    NotPermitted,
+    /// The edit or delete time limit passed.
+    TooLate,
+    /// The room does not take the user's messages (or reactions) now.
+    Room(PostBlock),
+}
+
 /// `canEditMessage` as the web client's Edit action and the server's
 /// `updateMessage` apply it: not for pending or system messages, only with a
 /// subscription (web client); `edit-message`, or own message with
@@ -179,23 +197,34 @@ pub fn can_block_in(ws: &Workspace, rid: &str) -> bool {
 /// finally the room must accept messages from the user ([`room_state_block`]:
 /// archived, blocked DM, read-only, muted — the server refuses edits there).
 pub fn can_edit_message(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> bool {
-    if is_pending(m) || m.is_system() || ws.subscription(&m.rid).is_none() {
-        return false;
+    edit_block(ws, m, now).is_none()
+}
+
+/// Why [`can_edit_message`] refuses, in its order.
+pub fn edit_block(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Option<ActionBlock> {
+    if is_pending(m) {
+        return Some(ActionBlock::Pending);
+    }
+    if m.is_system() {
+        return Some(ActionBlock::System);
+    }
+    if ws.subscription(&m.rid).is_none() {
+        return Some(ActionBlock::NotSubscribed);
     }
     let rid = Some(m.rid.as_str());
     let has_perm = has_permission(ws, ids::EDIT_MESSAGE, rid);
     let edit_own = ws.settings().allow_editing() && is_own(ws, m);
     if !has_perm && !edit_own {
-        return false;
+        return Some(ActionBlock::NotPermitted);
     }
     let block = ws.settings().edit_block_minutes();
     if block > 0 && !has_permission(ws, ids::BYPASS_TIME_LIMIT, rid) {
         match m.ts {
             Some(ts) if (now - ts.0).num_minutes() < block => {}
-            _ => return false,
+            _ => return Some(ActionBlock::TooLate),
         }
     }
-    room_state_block(ws, &m.rid).is_none()
+    room_state_block(ws, &m.rid).map(ActionBlock::Room)
 }
 
 /// `canDeleteMessage`: never for pending or system messages (web client) or
@@ -207,34 +236,42 @@ pub fn can_edit_message(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> bool
 /// `round(elapsed minutes) <= limit`; otherwise a read-only room refuses users
 /// without `post-readonly` who are not in `unmuted`.
 pub fn can_delete_message(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> bool {
-    if is_pending(m) || m.is_system() {
-        return false;
+    delete_block(ws, m, now).is_none()
+}
+
+/// Why [`can_delete_message`] refuses, in its order.
+pub fn delete_block(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Option<ActionBlock> {
+    if is_pending(m) {
+        return Some(ActionBlock::Pending);
+    }
+    if m.is_system() {
+        return Some(ActionBlock::System);
     }
     let Some(entry) = ws.room(&m.rid).filter(|e| e.sub.is_some()) else {
-        return false;
+        return Some(ActionBlock::NotSubscribed);
     };
     let rid = Some(m.rid.as_str());
     if has_permission(ws, ids::FORCE_DELETE_MESSAGE, rid) {
-        return true;
+        return None;
     }
     let Some(ts) = m.ts else {
-        return false;
+        return Some(ActionBlock::NotPermitted);
     };
     if !ws.settings().allow_deleting() {
-        return false;
+        return Some(ActionBlock::NotPermitted);
     }
     let allowed = has_permission(ws, ids::DELETE_MESSAGE, rid)
         || (is_own(ws, m) && has_permission(ws, ids::DELETE_OWN_MESSAGE, rid));
     if !allowed {
-        return false;
+        return Some(ActionBlock::NotPermitted);
     }
     let block = ws.settings().delete_block_minutes();
     if block > 0 && !has_permission(ws, ids::BYPASS_TIME_LIMIT, rid) {
         // `Math.round(ms / 60000)`; f64::round matches it for non-negative values.
         let elapsed = ((now - ts.0).num_milliseconds() as f64 / 60_000.0).round();
-        return elapsed <= block as f64;
+        return (elapsed > block as f64).then_some(ActionBlock::TooLate);
     }
-    !read_only_blocks(ws, &m.rid, entry)
+    read_only_blocks(ws, &m.rid, entry).then_some(ActionBlock::Room(PostBlock::ReadOnly))
 }
 
 /// `Message_AllowPinning` and `pin-message` in the room.
@@ -298,14 +335,20 @@ pub fn can_post(ws: &Workspace, rid: &str) -> bool {
 /// muted, and in a read-only room only with `reactWhenReadOnly`, `post-readonly`
 /// or when listed in `unmuted`. Archived rooms accept reactions.
 pub fn can_react(ws: &Workspace, rid: &str) -> bool {
-    let Some(entry) = ws.room(rid) else {
-        return false;
+    react_block(ws, rid).is_none()
+}
+
+/// Why [`can_react`] refuses.
+pub fn react_block(ws: &Workspace, rid: &str) -> Option<ActionBlock> {
+    let Some(entry) = ws.room(rid).filter(|e| e.sub.is_some()) else {
+        return Some(ActionBlock::NotSubscribed);
     };
-    if entry.sub.is_none() || is_muted(ws, entry) {
-        return false;
+    if is_muted(ws, entry) {
+        return Some(ActionBlock::Room(PostBlock::Muted));
     }
     let react_when_ro = entry.room.as_ref().and_then(|r| r.react_when_read_only) == Some(true);
-    react_when_ro || !read_only_blocks(ws, rid, entry)
+    (!react_when_ro && read_only_blocks(ws, rid, entry))
+        .then_some(ActionBlock::Room(PostBlock::ReadOnly))
 }
 
 pub fn can_create_channel(ws: &Workspace) -> bool {

@@ -54,6 +54,7 @@ use rustket_core::login::ServerProbe;
 
 pub use account::{Account, AccountObserver};
 pub use dto::account::*;
+pub use dto::actions::{MessageAction, ReactionUsers, Reactor, WhoReacted};
 pub use dto::attachment::{Attachment, AttachmentContent, FileMedia};
 pub use dto::rich::{BlockKind, EmojiRef, MentionKind, MentionRef, RichText, TextBlock, TextSpan};
 pub use dto::room_list::{

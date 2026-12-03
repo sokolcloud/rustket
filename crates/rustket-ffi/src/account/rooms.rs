@@ -116,6 +116,11 @@ pub(crate) enum RoomCmd {
         handle: u64,
         text: String,
     },
+    /// An action on a message (`super::actions`).
+    Act {
+        handle: u64,
+        cmd: super::actions::ActCmd,
+    },
     /// The facade's tests: row (e)'s grace period (`None` keeps it) and a
     /// step of the rooms' clock ([`now`]).
     TestClock {
@@ -161,6 +166,8 @@ pub(crate) enum RoomDone {
         question: u64,
         result: Box<rocketchat::Result<RoomSync>>,
     },
+    /// An action on a message came back (`super::actions`).
+    Act(super::actions::ActDone),
     /// Row (e)'s grace period of an open room ended ([`Grace`]).
     GraceOver {
         epoch: u64,
@@ -370,7 +377,11 @@ impl OpenRoom {
     }
 }
 
-fn answer<T: Send + 'static>(actor: &mut Actor, reply: Reply<T>, result: Result<T, FfiError>) {
+pub(super) fn answer<T: Send + 'static>(
+    actor: &mut Actor,
+    reply: Reply<T>,
+    result: Result<T, FfiError>,
+) {
     actor.rooms.answers.push(Box::new(move || {
         let _ = reply.send(result);
     }));
@@ -424,6 +435,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
                 actor.ws.set_draft(&rid, None, &text);
             }
         }
+        RoomCmd::Act { handle, cmd } => super::actions::handle(actor, handle, cmd),
         RoomCmd::TestClock { grace, advance } => {
             if grace.is_some() {
                 actor.rooms.grace = grace;
@@ -492,6 +504,7 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
                 answered(actor, &rid, question, *result);
             }
         }
+        RoomDone::Act(done) => super::actions::done(actor, done),
         RoomDone::GraceOver { epoch, rid, seq } => {
             let waiting = actor
                 .rooms
@@ -1130,7 +1143,7 @@ fn page_done(
 
 // --- sending ----------------------------------------------------------------
 
-fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
+pub(super) fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
     actor
         .rooms
         .handles
@@ -1176,7 +1189,7 @@ fn send(actor: &mut Actor, handle: u64, raw: &str, quoting: &[String]) -> Result
     Ok(id)
 }
 
-fn command_refused() -> FfiError {
+pub(super) fn command_refused() -> FfiError {
     FfiError::Refused {
         refusal: Refusal::CommandNotSent,
     }
@@ -1225,7 +1238,7 @@ fn quote_links(actor: &Actor, rid: &str, ids: &[String]) -> Result<Vec<String>, 
     ids.into_iter()
         .map(|id| {
             if quotable.contains(id) {
-                Ok(compose::message_link(ws, &actor.url, rid, id))
+                super::actions::link(ws, &actor.url, rid, id).ok_or_else(not_quotable)
             } else {
                 Err(not_quotable())
             }
@@ -1496,6 +1509,18 @@ fn judge(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Row {
 /// (`RoomCmd::TestClock`).
 fn now(actor: &Actor) -> Instant {
     Instant::now() + actor.rooms.clock
+}
+
+/// The wall clock, moved ahead with the rooms' clock by the tests: what the
+/// edit and delete time limits are measured with.
+pub(super) fn wall_now(actor: &Actor) -> chrono::DateTime<chrono::Utc> {
+    let ahead = chrono::Duration::from_std(actor.rooms.clock).unwrap_or_default();
+    chrono::Utc::now() + ahead
+}
+
+/// The real-names preference the open rooms follow.
+pub(super) fn real_names(actor: &mut Actor) -> Option<bool> {
+    prefs(actor).real_names
 }
 
 /// The unread state open room `rid` would ask the server about (row (e) of
@@ -2297,7 +2322,8 @@ impl Account {
     }
 
     /// Moves the clock of rule B's grace periods ahead by `by`; a period
-    /// that ends by it asks at the end of the actor's batch.
+    /// that ends by it asks at the end of the actor's batch. The wall clock
+    /// of the edit and delete time limits (`wall_now`) moves with it.
     #[doc(hidden)]
     pub fn advance_reading_clock_for_tests(&self, by: Duration) {
         let _ = self.send(Cmd::Room(RoomCmd::TestClock {

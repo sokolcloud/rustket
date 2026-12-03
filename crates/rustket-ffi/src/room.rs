@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tokio::sync::oneshot;
 
+use crate::account::actions::ActCmd;
 use crate::account::rooms::RoomCmd;
 use crate::account::{AccountShared, Cmd, Reply};
+use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::room_list::RoomKind;
 use crate::dto::timeline::{
     RoomClosedReason, RoomHeader, SendAvailability, SendOptions, TimelineSnapshot,
@@ -135,6 +137,19 @@ impl Room {
         let (reply, rx) = oneshot::channel();
         self.account.send(Cmd::Room(make(reply)))?;
         runtime::run(async move { rx.await.map_err(|_| FfiError::AccountStopped)? }).await
+    }
+
+    /// Sends an action on a message ([`ActCmd`]) and waits for its reply.
+    async fn act<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> ActCmd,
+    ) -> Result<T, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::Act {
+            handle,
+            cmd: make(reply),
+        })
+        .await
     }
 
     /// The timeline before the actor published one.
@@ -377,6 +392,111 @@ impl Room {
             handle: self.handle,
             text,
         });
+    }
+
+    /// What the user may do with message `message_id` now, in menu order
+    /// (see `MessageAction`): the desktop's rules for this message, this
+    /// room and this user at the time of the call. Each call the list names
+    /// checks again when it is made, so a menu kept open a while can still
+    /// be refused. Empty for a message that takes no action: `Sending`,
+    /// `Failed`, a message only this client sees, a system message, a
+    /// removed one. An encrypted message lists at most react, who reacted
+    /// and delete. `Refused { MessageGone }` when the timeline shows no
+    /// such message.
+    pub async fn message_actions(
+        &self,
+        message_id: String,
+    ) -> Result<Vec<MessageAction>, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Actions { id, reply }).await
+    }
+
+    /// Sets (`on`) or removes the user's reaction `reaction` on message
+    /// `message_id`: a key of the message's reactions (`ReactionStub.key`,
+    /// `ReactionUsers.key`) as given, a Unicode emoji (`👍`) or the name of
+    /// one of the server's emoji (`thumbsup`, `:party_parrot:`). Idempotent:
+    /// setting a reaction the user has, or removing one they do not have,
+    /// changes nothing. Answers once the server took it, with the timeline
+    /// published that shows the server's record read back after it
+    /// (`MessageRow.reactions`). Refused, with nothing sent: `UnknownEmoji`
+    /// for anything else, `NotAllowed` for a system message, the kinds of
+    /// `message_actions` (`NotSent`, `MessageGone`), and `RoomNotWritable`
+    /// where the room takes no reactions from the user. The server refuses
+    /// a key it does not know as an emoji, also to remove it (a deleted
+    /// custom emoji): `NotAllowed`.
+    pub async fn react(
+        &self,
+        message_id: String,
+        reaction: String,
+        on: bool,
+    ) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::React {
+            id,
+            reaction,
+            on,
+            reply,
+        })
+        .await
+    }
+
+    /// The text to put into the edit field of message `message_id`: the text an
+    /// edit replaces, as the server takes it: a file's caption (the first
+    /// attachment's `description`) when it has one, otherwise the message's
+    /// text (a quote reply's link lines included); empty when both are. After
+    /// the check `Edit` is listed by. Refused: `Encrypted` for an encrypted
+    /// message, `NotAllowed` without the permission, `MessageLocked` past the
+    /// edit time limit, `RoomNotWritable` where the room takes no messages from
+    /// the user, `EncryptionRequired` in an encrypted room, `MessageTooLong`
+    /// for a source longer than the server's limit, and the kinds of
+    /// `message_actions`.
+    pub async fn edit_source(&self, message_id: String) -> Result<String, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::EditSource { id, reply }).await
+    }
+
+    /// Saves `text` as the new text of message `message_id`, with the rules
+    /// of `send`: trimmed, an unclosed code block closed, the limit checked.
+    /// Answers once the server saved it, with the timeline that shows the
+    /// edited message published. An unchanged text answers at once, with
+    /// nothing sent. Refused, with nothing sent: `InvalidArgument` for an
+    /// empty text (offer to delete the message instead), `Refused {
+    /// CommandNotSent }` for a slash command (also after a quote reply's
+    /// links: an edit never posts a command), `MessageTooLong`, and the
+    /// refusals of `edit_source`, checked again now.
+    pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Edit { id, text, reply }).await
+    }
+
+    /// Deletes message `message_id`. Answers once the server deleted it,
+    /// with the timeline published that shows it gone, or shows a "message
+    /// removed" row where the server keeps one (its show-deleted setting,
+    /// or a thread parent). Refused, with nothing sent: `NotAllowed`
+    /// without the permission, `MessageLocked` past the delete time limit,
+    /// `RoomNotWritable` in a read-only room, and the kinds of
+    /// `message_actions`. Ask the user before calling it.
+    pub async fn delete_message(&self, message_id: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Delete { id, reply }).await
+    }
+
+    /// The link of message `message_id` (what "copy link" copies; the
+    /// desktop's): `{Site_Url}/channel|group|direct|live/{name or id}?msg=…`.
+    /// Refused: `Encrypted` for an encrypted message, `NotAllowed` for a
+    /// system message or when no link can be made, and the kinds of
+    /// `message_actions`.
+    pub async fn message_link(&self, message_id: String) -> Result<String, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Link { id, reply }).await
+    }
+
+    /// Who reacted to message `message_id`, by reaction, bounded (see
+    /// `WhoReacted`). Empty for a message without reactions. Refused with the
+    /// kinds of `message_actions` (`NotSent`, `MessageGone`).
+    pub async fn who_reacted(&self, message_id: String) -> Result<WhoReacted, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::WhoReacted { id, reply }).await
     }
 
     /// Ends this handle; idempotent. No callback starts afterwards, also

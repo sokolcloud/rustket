@@ -22,6 +22,7 @@
 //! types.
 
 pub mod accounts;
+pub mod actions;
 pub mod admin;
 pub mod bookmarks;
 pub mod cache;

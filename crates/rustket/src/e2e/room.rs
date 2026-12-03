@@ -462,48 +462,31 @@ pub fn is_encrypted_message(m: &rocketchat::models::Message) -> bool {
 /// Whether `m` can be edited as far as encryption goes: an encrypted message
 /// only when it is shown decrypted and the room key is ready; a plaintext
 /// message in an encrypted room only where unencrypted messages are allowed
-/// (it cannot be turned into an encrypted one). The error is the text for a
-/// toast.
+/// (it cannot be turned into an encrypted one); the core's
+/// [`rustket_core::actions::check_edit`]. The error is the text for a toast.
 pub fn check_edit(ws: &Workspace, m: &rocketchat::models::Message) -> Result<(), String> {
-    if m.t.as_deref() != Some("e2e") {
-        return match outgoing::plain_edit_refusal(ws, &m.rid) {
-            Some(e) => Err(e),
-            None => Ok(()),
-        };
-    }
-    if !super::shown::is_decrypted(m) {
-        return Err(t!("e2e.edit_unreadable").into_owned());
-    }
-    match outgoing::mode(ws, &m.rid) {
-        Mode::Encrypt(_) => Ok(()),
-        _ => Err(t!("e2e.edit_unavailable").into_owned()),
-    }
+    use rustket_core::actions::EditBlock;
+    rustket_core::actions::check_edit(ws, m, super::shown::is_decrypted(m)).map_err(|b| match b {
+        EditBlock::Unreadable => t!("e2e.edit_unreadable").into_owned(),
+        EditBlock::Unavailable => t!("e2e.edit_unavailable").into_owned(),
+        EditBlock::PlaintextRefused | EditBlock::Blocked => {
+            outgoing::edit_block_text(ws, &m.rid, b)
+        }
+    })
 }
 
 /// Message actions not offered for encrypted messages (§10: copy link and,
 /// like the web, forward and selecting for forward; the web also disables
 /// reply-in-DM, which Rustket does not have), and edits/quotes of messages
-/// that are not shown decrypted.
+/// that are not shown decrypted: the core's
+/// [`rustket_core::actions::encryption_keeps`].
 pub fn filter_actions(
     ws: &Workspace,
     m: &rocketchat::models::Message,
     acts: &mut Vec<crate::room::timeline::Act>,
 ) {
-    use crate::room::timeline::Act;
-    if m.t.as_deref() != Some("e2e") {
-        if check_edit(ws, m).is_err() {
-            acts.retain(|a| !matches!(a, Act::Edit));
-        }
-        return;
-    }
-    let decrypted = super::shown::is_decrypted(m);
-    let editable = check_edit(ws, m).is_ok();
-    acts.retain(|a| match a {
-        Act::CopyLink | Act::Forward | Act::Select => false,
-        Act::Edit => editable,
-        Act::Quote | Act::CopyText => decrypted,
-        _ => true,
-    });
+    let keeps = rustket_core::actions::encryption_keeps(ws, m, super::shown::is_decrypted(m));
+    acts.retain(|a| keeps((*a).into()));
 }
 
 #[cfg(test)]

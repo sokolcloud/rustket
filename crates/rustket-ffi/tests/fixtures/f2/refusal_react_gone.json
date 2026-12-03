@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "body": {
+    "success": false,
+    "error": "The provided \"messageId\" does not match any existing message. [error-message-not-found]",
+    "errorType": "error-message-not-found"
+  }
+}

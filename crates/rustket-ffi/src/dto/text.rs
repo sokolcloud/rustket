@@ -182,6 +182,36 @@ pub(crate) fn cut_at(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// How much of a value a blank test or a trim reads: the most a text can
+/// show (`rich::MAX_TEXT_WEIGHT`). A value whose first this many bytes are
+/// white space counts as blank, whatever follows.
+pub(crate) const BLANK_READ: usize = 256 * 1024;
+
+/// Whether `s` is blank as far as [`BLANK_READ`] reaches: a megabyte of
+/// white space is not trimmed whole.
+pub(crate) fn is_blank_text(s: &str) -> bool {
+    cut_at(s, BLANK_READ).trim().is_empty()
+}
+
+/// `s` without its leading white space, of which at most [`BLANK_READ`]
+/// bytes are read (more of it stays).
+pub(crate) fn trim_start_bounded(s: &str) -> &str {
+    let head = cut_at(s, BLANK_READ);
+    &s[head.len() - head.trim_start().len()..]
+}
+
+/// `s` without the white space at its ends, reading at most [`BLANK_READ`]
+/// bytes at each end (more of it stays).
+pub(crate) fn trim_bounded(s: &str) -> &str {
+    let s = trim_start_bounded(s);
+    let mut from = s.len().saturating_sub(BLANK_READ);
+    while !s.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &s[from..];
+    &s[..s.len() - (tail.len() - tail.trim_end().len())]
+}
+
 pub(crate) fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }

@@ -20,6 +20,7 @@
 //! removing a server), `session` (the session runner and sync) and `view`
 //! (the room list and its filter).
 
+pub(crate) mod actions;
 pub(crate) mod actor;
 pub(crate) mod browser;
 pub(crate) mod lifecycle;

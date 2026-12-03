@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "body": {
+    "success": false,
+    "error": "Invalid emoji provided. [error-not-allowed]",
+    "errorType": "error-not-allowed",
+    "details": {
+      "method": "setReaction"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "success": false,
+    "error": "No message found with the id of \"f2NoSuchMessage1\"."
+  }
+}
