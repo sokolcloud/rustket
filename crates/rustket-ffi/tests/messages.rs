@@ -420,8 +420,15 @@ fn captured_attachments_over_the_stream() {
     for frame in f1("f1_stream_frames.json").as_array().unwrap() {
         push_message(&s.mock, frame["fields"]["args"][0].clone());
     }
+    // The frames end with the reactions set on "original" one by one: wait for
+    // the last of them, not for the last message, or a slow machine compares
+    // a row from in between.
     let last = ids["link"].clone();
-    let t = obs.wait_timeline("the streamed messages", |t| row(t, &last).is_some());
+    let original = ids["original"].clone();
+    let reactions = by_id(&from_rest, &original).reactions.len();
+    let t = obs.wait_timeline("the streamed messages", |t| {
+        row(t, &last).is_some() && row(t, &original).is_some_and(|r| r.reactions.len() == reactions)
+    });
     for role in [
         "original",
         "image_caption",
