@@ -170,11 +170,11 @@ Next steps (docs/mobile.md, Releasing for Android):
      ANDROID_KEYSTORE_PASSWORD  the password you just typed:
                                   gh secret set ANDROID_KEYSTORE_PASSWORD -R sokolcloud/rustket --env android-signing
 
-3. Play App Signing, before any release is rolled out and best before the first tag (Play
-   Console -> Test and release -> App integrity -> App signing -> "Change key" -> "Export
-   and upload a key from Java keystore"). A new app starts with a Google-generated app
-   signing key, and the release workflow's first upload does not change that: without this
-   step Play signs with a key the GitHub APK does not have. Download pepk.jar and the
+3. Play App Signing, BEFORE THE FIRST TAG (Play Console -> Test and release -> App
+   integrity -> App signing -> "Change key" -> "Export and upload a key from Java
+   keystore"). A new app starts with a Google-generated app signing key; a bundle the
+   release workflow uploads before this step cannot be rolled out afterwards, and without
+   this step Play signs with a key the GitHub APK does not have. Download pepk.jar and the
    encryption public key (encryption_public_key.pem) from that dialog, then run (pepk asks
    for the keystore password and the key password: both are the password above):
 

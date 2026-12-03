@@ -1940,9 +1940,12 @@ The service account (once):
 
 The first release. A new app starts with a Google-generated app signing key,
 and Play's API takes the first bundle of an app that was created in Play
-Console (on 2026-12-03 the tag `android-v0.4.0-1` left a draft on the
-internal track while the key was still Google's). So the key is given to
-Play by hand before any release is rolled out, best before the first tag:
+Console. So the key is given to Play by hand **before the first tag**: a
+bundle uploaded while the key was Google's cannot be rolled out afterwards
+("An active app bundle was uploaded before you chose your app signing key"
+on the release's preview page), and its build number is lost. That happened
+to `android-v0.4.0-1` on 2026-12-03; the testers' first build is
+`android-v0.4.0-2`, tagged after the key change.
 
 1. Play Console → Rustket → Test and release → App integrity → App signing →
    "Change key" → "Export and upload a key from Java keystore". Download
@@ -1961,12 +1964,13 @@ Play by hand before any release is rolled out, best before the first tag:
    Google, so it may be copied to the browser's machine) and press "Save".
    Do not keep "Let Google manage and protect your app signing key": Play
    would then sign with a key the GitHub APK does not have, and neither
-   could update the other. On 2026-12-03 the dialog still offered the full
-   choice after the API had uploaded a draft, and saving it replaced
-   Google's key; what Play offers once a release is rolled out was not
-   tried (its help speaks of a key upgrade only). If pepk refuses the PKCS12
-   file, make a JKS copy inside the key directory, export from it and delete
-   it:
+   could update the other. While nothing is rolled out the dialog offers
+   the full choice, and saving it replaces Google's key (also after the API
+   has uploaded a draft, whose bundle is then refused as said above); what
+   Play offers once a release is rolled out was not tried (its help speaks
+   of a key upgrade only). If pepk refuses the PKCS12 file (it took it on
+   2026-12-03), make a JKS copy inside the key directory, export from it
+   and delete it:
 
    ```sh
    keytool -importkeystore -srckeystore <dir>/rustket-release.p12 -srcstoretype PKCS12 \
