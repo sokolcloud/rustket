@@ -9,6 +9,10 @@
 //! desktop app's counter badge (`Badge.tsx`) at the bottom right of the logo,
 //! in a cut-out, as its `AppIcon.tsx` places it.
 //!
+//! The Android launcher icon
+//! (`mobile/android/app/src/main/res/drawable/ic_launcher_{foreground,background}.xml`)
+//! repeats [`mac_tile`]'s bubble, sparks and gradient by hand: change it with them.
+//!
 //! ```sh
 //! cargo run -p rustket --example gen_icons -- crates/rustket/assets/icons
 //! # only the rustket-rc-* icons:

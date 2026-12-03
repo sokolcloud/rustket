@@ -256,3 +256,9 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   locale files by `cargo run -p rustket-l10n` (never edit them); `l10n/TextResolver` turns the
   facade's `LocalizedText` and `TextLabel` into text (`docs/mobile.md`, Localisation). The
   diagnostics strings in `values/strings.xml` are English only (`translatable="false"`).
+- Launcher icon: an adaptive icon (`res/mipmap-anydpi/ic_launcher.xml`, `ic_launcher_round.xml`)
+  of two vector drawables, no PNG densities (`minSdk` 26): `drawable/ic_launcher_background.xml`,
+  the blue gradient, and `drawable/ic_launcher_foreground.xml`, the white bubble with the sparks
+  cut out, also the themed icon's monochrome layer. Both repeat the macOS icon (`mac_tile` in
+  `crates/rustket/examples/gen_icons.rs`) by hand; when the desktop icon changes, update them as
+  the foreground's comment says.
