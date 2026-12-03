@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The bar above the message editor that shows a quoted, forwarded or edited
+  message keeps to one line: a first line or a user name too long for it is
+  cut with "…", and the bar's close button always shows. Before, the text
+  could run over the close button and past the bar's edge (in a thread
+  panel, in a narrow room, or when editing a message with a long first
+  line), and a long user name made the bar two lines high.
+
 ## [0.4.1] - 2026-12-03
 
 ### Changed
