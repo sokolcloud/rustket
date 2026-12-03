@@ -18,9 +18,9 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, TEXT_CAPTION, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     AvatarShape, AvatarSource, BadgeKind, ChipKind, MESSAGE_AVATAR, MenuEntry, MessageRowProps,
-    Placement, TooltipPosition, avatar, chip, context_menu, discussion_summary, icon_button_with,
-    message_row, message_toolbar, popover_menu, reaction_pill, sanitize_bidi, system_message_row,
-    thread_summary_kind, tooltip,
+    Placement, TooltipPosition, avatar, chip, context_menu, discussion_summary, ellipsis,
+    icon_button_with, message_row, message_toolbar, popover_menu, reaction_pill, sanitize_bidi,
+    system_message_row, thread_summary_kind, tooltip,
 };
 
 use super::actions::{self, Act};
@@ -732,9 +732,10 @@ pub(crate) fn build(
             && !u.is_empty()
     }) {
         p.author_badges.push(
-            text(format!("@{}", sanitize_bidi(u)))
+            ellipsis(format!("@{u}"))
                 .size(TEXT_CAPTION)
-                .style(style::text_hint)
+                .width(iced::Length::Shrink)
+                .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_hint))
                 .into(),
         );
     }
@@ -1022,5 +1023,71 @@ mod tests {
             "{tip}"
         );
         assert_eq!(reactors_tip(&r(20, false), false).matches(", ").count(), 19);
+    }
+
+    // The `@login` badge of an aliased message was a plain text: a long
+    // login ran over the time and out of the row.
+    #[test]
+    fn long_login_of_an_alias_stays_in_its_row() {
+        let ws = {
+            let mut ws = Workspace::new();
+            ws.apply_me(rocketchat::models::User {
+                id: "me".into(),
+                username: Some("me".into()),
+                ..Default::default()
+            });
+            ws
+        };
+        let (server_id, server) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://localhost:3000").expect("url"),
+        );
+        let images = Images::new(None);
+        let render = RenderState::default();
+        let prefs = UiPrefs::default();
+        let source = Source::Room;
+        let collapse = super::super::list::CollapseCache::default();
+        let env = Env {
+            server_id: &server_id,
+            server: &server,
+            ws: &ws,
+            images: &images,
+            render: &render,
+            prefs: &prefs,
+            rid: "r1",
+            source: &source,
+            collapse: &collapse,
+        };
+        for (name, c) in crate::tree_probe::long_contents() {
+            if c.trim().is_empty() {
+                continue;
+            }
+            let item = TimelineItem {
+                message: RcMessage {
+                    id: "m1".into(),
+                    rid: "r1".into(),
+                    msg: "ok".into(),
+                    ts: Some(RcDate(Utc::now())),
+                    alias: Some("Build bot".into()),
+                    u: UserRef {
+                        id: "u".into(),
+                        username: Some(c.clone()),
+                        name: None,
+                    },
+                    ..Default::default()
+                },
+                state: DeliveryState::Sent,
+            };
+            for width in [300.0, 440.0] {
+                let row = build(&env, &item, RowFlags::default(), None, Utc::now());
+                let o = crate::tree_probe::overflow(row, width, 400.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{name} at {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
     }
 }

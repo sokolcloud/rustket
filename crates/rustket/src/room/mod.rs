@@ -1320,7 +1320,11 @@ fn unread_bar<'a>(count: Option<u64>) -> Element<'a, Message> {
             .size(ButtonSize::Small),
         ]
         .spacing(SPACE_2)
-        .align_y(iced::Alignment::Center),
+        .align_y(iced::Alignment::Center)
+        // A button that does not fit goes to a second line of the bar.
+        .wrap()
+        .vertical_spacing(SPACE_1)
+        .align_x(iced::alignment::Horizontal::Center),
     )
     .padding([SPACE_1, SPACE_3])
     .style(style::container_popover);
@@ -1329,6 +1333,9 @@ fn unread_bar<'a>(count: Option<u64>) -> Element<'a, Message> {
         .padding(SPACE_2)
         .into()
 }
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -3175,5 +3182,32 @@ mod tests {
             rv.marking_read,
             "readable room with unread=1 after reload is never marked"
         );
+    }
+
+    // In a narrow room column "Mark as read" was squeezed and its label drawn
+    // past the bar.
+    #[test]
+    fn unread_bar_keeps_its_buttons() {
+        use crate::tree_probe::{bounds_at, overflow};
+        for width in [274.0, 360.0, 489.0, 930.0] {
+            let o = overflow(unread_bar(Some(12)), width, 400.0);
+            assert!(o.overdrawn.is_empty(), "at {width}: {:?}", o.overdrawn);
+            let bar = bounds_at(&o.node, &[0]).unwrap();
+            assert!(bar.x + bar.width <= width + 0.5, "at {width}: {bar:?}");
+            for i in 0..3 {
+                let b = bounds_at(&o.node, &[0, 0, i]).unwrap();
+                assert!(b.width > 0.0, "at {width}: child {i} {b:?}");
+                assert!(
+                    b.x + b.width <= bar.x + bar.width + 0.5,
+                    "at {width}: child {i} {b:?} in {bar:?}"
+                );
+            }
+        }
+    }
+
+    /// `c3-ordinary.png` and `c3-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        crate::tree_probe::shoot(unread_bar(Some(12)), 600.0, 90.0, dir, "c3-ordinary.png");
+        crate::tree_probe::shoot(unread_bar(Some(12)), 360.0, 90.0, dir, "c3-long.png");
     }
 }

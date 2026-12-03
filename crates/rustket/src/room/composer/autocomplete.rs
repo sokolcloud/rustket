@@ -12,7 +12,7 @@ use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::permissions;
 use rustket_core::room_list::Avatar;
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{AvatarShape, avatar, emoji_text};
+use rustket_ui::widget::{AvatarShape, avatar, ellipsis, emoji_text, give_way};
 use rustket_ui::{Icon, icon, style};
 
 use super::text::{Trigger, TriggerKind};
@@ -437,10 +437,16 @@ fn item_view<'a, M: 'a>(item: &'a Item, ctx: &ViewCtx<'a>) -> Element<'a, M> {
             row![
                 avatar(src, 24.0, AvatarShape::Rounded)
                     .presence(Some(crate::workspace::sidebar::presence(*status))),
-                text(label).size(TEXT_SMALL),
-                text(format!("@{username}"))
-                    .size(TEXT_CAPTION)
-                    .style(style::text_secondary),
+                // The display name gives way; the login, which is inserted,
+                // keeps its width and is cut only when it alone is too wide.
+                give_way(
+                    ellipsis(label).size(TEXT_SMALL).width(Length::Shrink),
+                    ellipsis(format!("@{username}"))
+                        .size(TEXT_CAPTION)
+                        .width(Length::Shrink)
+                        .style(|t: &iced::Theme| Some(rustket_ui::tokens(t).text_secondary)),
+                )
+                .spacing(SPACE_2),
             ]
             .spacing(SPACE_2)
             .align_y(Alignment::Center)
@@ -587,6 +593,9 @@ pub fn emoji_glyph_with<'a, M: 'a>(
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
 
 #[cfg(test)]
 mod tests {
@@ -791,5 +800,95 @@ mod tests {
         let ws = Workspace::new();
         let items = match_emoji(&ws, "thumbsu");
         assert!(matches!(&items[0], Item::Emoji { key, .. } if key == ":thumbsup:"));
+    }
+
+    struct ViewFx {
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+        ws: Workspace,
+        images: crate::images::Images,
+        prefs: rustket_core::config::UiPrefs,
+    }
+
+    impl ViewFx {
+        fn new() -> Self {
+            Self {
+                sid: rustket_core::ServerId("s".into()),
+                url: rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+                ws: Workspace::new(),
+                images: crate::images::Images::new(None),
+                prefs: rustket_core::config::UiPrefs::default(),
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "R1",
+                workspace: &self.ws,
+                images: &self.images,
+                prefs: &self.prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            }
+        }
+    }
+
+    fn user(username: &str, name: &str) -> Item {
+        Item::User {
+            username: username.to_owned(),
+            name: Some(name.to_owned()),
+            status: UserStatus::Online,
+        }
+    }
+
+    // A long `@username` or display name ran out of the 420 px popup.
+    #[test]
+    fn user_item_stays_in_the_popup() {
+        let fx = ViewFx::new();
+        let ctx = fx.ctx();
+        let login = |o: &crate::tree_probe::Overflow| {
+            crate::tree_probe::bounds_at(&o.node, &[1, 1]).map(|b| b.width)
+        };
+        for (name, c) in crate::tree_probe::long_contents() {
+            for width in [396.0, 386.0] {
+                let ordinary = user("m.shalenko", "Mikhail Shalenko");
+                let long_name = user("m.shalenko", &c);
+                let long_login = user(&c, "Mikhail Shalenko");
+                for item in [&long_name, &long_login] {
+                    let o = crate::tree_probe::overflow(item_view::<()>(item, &ctx), width, 200.0);
+                    assert!(
+                        o.overdrawn.is_empty(),
+                        "{name} at {width}: {:?}",
+                        o.overdrawn
+                    );
+                    assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+                }
+                let kept =
+                    crate::tree_probe::overflow(item_view::<()>(&ordinary, &ctx), width, 200.0);
+                let o =
+                    crate::tree_probe::overflow(item_view::<()>(&long_name, &ctx), width, 200.0);
+                let (a, b) = (login(&kept), login(&o));
+                assert!(
+                    a.is_some() && b.is_some_and(|b| (b - a.unwrap_or(0.0)).abs() < 0.5),
+                    "{name} at {width}: the login lost its width: {b:?}, not {a:?}"
+                );
+            }
+        }
+    }
+
+    /// `s14-ordinary.png` and `s14-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let fx = ViewFx::new();
+        let ctx = fx.ctx();
+        let latin = crate::tree_probe::long_contents()[0].1.clone();
+        for (file, item) in [
+            ("s14-ordinary.png", user("m.shalenko", "Mikhail Shalenko")),
+            ("s14-long.png", user(&latin, &latin)),
+        ] {
+            crate::tree_probe::shoot(item_view::<()>(&item, &ctx), 396.0, 34.0, dir, file);
+        }
     }
 }

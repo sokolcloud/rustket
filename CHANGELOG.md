@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- In the quick switcher a user's avatar initials come from the display name
+  alone, as in the directory.
+
 ### Fixed
 
 - The bar above the message editor that shows a quoted, forwarded or edited
@@ -15,6 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could run over the close button and past the bar's edge (in a thread
   panel, in a narrow room, or when editing a message with a long first
   line), and a long user name made the bar two lines high.
+- Long names, file names and topics are cut with "…" instead of running
+  over the controls beside them: results in the quick switcher (Ctrl+K),
+  the file name of a running upload, a channel's topic and name in the
+  directory, the room name in Drafts & scheduled and in the missed-messages
+  dialog, a long section name in the sidebar (its counter and unread mark
+  stay visible), names in the search From/In picker and its filter chips,
+  mention suggestions, canned responses and omnichannel tags.
+- In a narrow message column a long author name no longer pushes the time
+  and the edited, pinned and starred marks out of the header: the name is
+  cut first, and the badges after it get what is left.
+- A word too long for its line (a file path, an e-mail address, a class
+  name) breaks inside the word instead of running past the edge: in message
+  text, notices, the upload dialog, draft previews and a certificate
+  fingerprint.
+- The unread bar and the connection strip put their buttons on a second
+  line when the window is too narrow for one.
 
 ## [0.4.1] - 2026-12-03
 

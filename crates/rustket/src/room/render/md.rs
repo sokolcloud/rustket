@@ -444,6 +444,7 @@ pub(super) fn inline_paragraph(value: &[Inline], cx: &Cx<'_, '_>, size: f32) -> 
     rich(inline_spans(value, cx))
         .on_link_click(|m: RenderMsg| m)
         .size(size)
+        .wrapping(Wrapping::WordOrGlyph)
         .into()
 }
 
@@ -837,12 +838,14 @@ fn block(b: &Block, cx: &Cx<'_, '_>, depth: usize) -> El {
     }
 }
 
-/// A paragraph of spans that wraps to the available width.
+/// A paragraph of spans that wraps to the available width; a word wider
+/// than that breaks inside.
 fn paragraph(spans: Vec<Sp>, size: f32) -> El {
     rich(spans)
         .on_link_click(|m: RenderMsg| m)
         .size(size)
         .width(Length::Fill)
+        .wrapping(Wrapping::WordOrGlyph)
         .into()
 }
 
@@ -1689,6 +1692,7 @@ fn list_row(marker: String, spans: Vec<Sp>) -> El {
         .on_link_click(|m: RenderMsg| m)
         .size(TEXT_BODY)
         .width(Length::Fill)
+        .wrapping(Wrapping::WordOrGlyph)
         .copy_prefix(format!("{marker} "));
     row![
         container(text(marker).size(TEXT_BODY))
@@ -1727,6 +1731,7 @@ fn table<'t>(
                 .size(TEXT_SMALL)
                 .align_x(align)
                 .width(Length::Fill)
+                .wrapping(Wrapping::WordOrGlyph)
                 .joiner(if i == 0 { "\n" } else { "\t" }),
         )
         .padding([SPACE_1, SPACE_2])
@@ -1869,6 +1874,9 @@ fn relative(d: DateTime<Local>, now: DateTime<Local>) -> String {
     )
     .into_owned()
 }
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -3076,5 +3084,69 @@ mod tests {
             .len(),
             10
         );
+    }
+
+    /// The four kinds of text block, each holding `c`.
+    fn text_blocks(c: &str, cx: &Cx<'_, '_>) -> Vec<(&'static str, El)> {
+        let cells = vec![
+            serde_json::from_value::<TableCell>(
+                serde_json::json!({"type": "TABLE_CELL", "value": [plain(c)]}),
+            )
+            .unwrap(),
+        ];
+        vec![
+            ("paragraph", paragraph(vec![span(c.to_owned())], TEXT_BODY)),
+            ("list", list_row("•".into(), vec![span(c.to_owned())])),
+            (
+                "table",
+                table(&cells, std::iter::once(cells.as_slice()), cx),
+            ),
+            (
+                "inline",
+                inline_paragraph(&para(serde_json::json!([plain(c)])), cx, TEXT_SMALL),
+            ),
+        ]
+    }
+
+    // One unbreakable word (a path, a class name, an id) ran past the body
+    // column.
+    #[test]
+    fn long_word_stays_in_the_body() {
+        let fx = Fx::new();
+        let rc = fx.rc();
+        for (name, c) in crate::tree_probe::wrapping_contents() {
+            // cosmic-text does not wrap a line that holds a bidi override or
+            // isolate, in any wrapping mode: a defect of its own, left here.
+            if name == "controls" {
+                continue;
+            }
+            for width in [212.0, 272.0, 352.0] {
+                let cx = Cx::new(&rc, "m1", None);
+                for (kind, el) in text_blocks(&c, &cx) {
+                    let o = crate::tree_probe::overflow(el, width, 4000.0);
+                    assert_eq!(o.ink_beyond, 0, "{kind} {name} at {width}");
+                }
+            }
+        }
+    }
+
+    /// `c1-ordinary.png` and `c1-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let latin = crate::tree_probe::long_contents()[0].1.clone();
+        for (file, c) in [
+            (
+                "c1-ordinary.png",
+                "The report is in the shared folder, see the link in the channel topic.",
+            ),
+            ("c1-long.png", latin.as_str()),
+        ] {
+            crate::tree_probe::shoot(
+                paragraph(vec![span(c.to_owned())], TEXT_BODY),
+                272.0,
+                200.0,
+                dir,
+                file,
+            );
+        }
     }
 }

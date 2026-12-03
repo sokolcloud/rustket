@@ -657,68 +657,26 @@ pub(super) fn key_binding(kp: KeyPress, k: Keys) -> Option<Binding<Message>> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::overflow_shot;
+
+#[cfg(test)]
 mod tests {
-    use iced::Size;
-    use iced::advanced::layout::{Limits, Node};
-    use iced::advanced::text::Paragraph as _;
-    use iced::advanced::widget::Tree;
-    use iced::advanced::widget::tree::Tag;
+    use iced::advanced::layout::Node;
 
     use super::*;
 
-    type Plain = iced::advanced::text::paragraph::Plain<
-        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
-    >;
-
-    /// Contents of the plain texts under `tree` that are drawn wider than the
-    /// width they were laid out in (an unwrapped line is not clipped).
-    fn overdrawn(tree: &Tree, out: &mut Vec<String>) {
-        if tree.tag == Tag::of::<Plain>() {
-            let p = tree.state.downcast_ref::<Plain>();
-            if p.min_width() > p.raw().bounds().width + 0.5 {
-                out.push(p.content().to_owned());
-            }
-        }
-        for c in &tree.children {
-            overdrawn(c, out);
-        }
-    }
-
-    /// The bundled fonts: without them the icon glyphs come from whatever the
-    /// machine has.
-    fn load_fonts() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
-                for f in rustket_ui::fonts() {
-                    fonts.load_font(f);
-                }
-            }
-        });
-    }
-
-    /// The bar laid out `width` wide, and its overdrawn texts.
-    fn laid_out(title: &str, detail: &str, width: f32) -> (Node, Vec<String>) {
-        load_fonts();
-        let renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
-            rustket_ui::theme::font_regular(),
-            iced::Pixels(rustket_ui::theme::TEXT_BODY),
-        ));
-        let mut el = bar(
-            Icon::Quote,
-            title.to_owned(),
-            detail.to_owned(),
-            Message::CancelEdit,
-        );
-        let mut tree = Tree::new(&el);
-        let node = el.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, Size::new(width, 1000.0)),
-        );
-        let mut over = Vec::new();
-        overdrawn(&tree, &mut over);
-        (node, over)
+    /// The bar laid out `width` wide.
+    fn laid_out(title: &str, detail: &str, width: f32) -> crate::tree_probe::Overflow {
+        crate::tree_probe::overflow(
+            bar(
+                Icon::Quote,
+                title.to_owned(),
+                detail.to_owned(),
+                Message::CancelEdit,
+            ),
+            width,
+            1000.0,
+        )
     }
 
     /// The close button's bounds inside the bar's row, and the row's width.
@@ -736,22 +694,36 @@ mod tests {
         let one_line = 22.0 + 2.0 * SPACE_1;
         let long = "Рядом вторая задача: ранбук по снапшотам и ещё много слов до конца строки";
         let author = "Quote of someone.with.a.very.long.user.name.that.does.not.fit.here";
-        for (title, detail) in [
+        let mut cases: Vec<(String, String)> = [
             ("Quote of m.shalenko", long),
             (author, "ok"),
             (author, long),
             ("Editing message", ""),
-        ] {
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        for (_, c) in crate::tree_probe::long_contents() {
+            cases.push(("Quote of m.shalenko".into(), c.clone()));
+            cases.push((c, "ok".into()));
+        }
+        for (title, detail) in &cases {
             for width in [240.0, 320.0, 900.0] {
-                let (node, over) = laid_out(title, detail, width);
+                let o = laid_out(title, detail, width);
+                let node = &o.node;
                 let case = format!("{title:?} / {detail:?} at {width}");
-                assert!(over.is_empty(), "{case}: drawn past its bounds: {over:?}");
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{case}: drawn past its bounds: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{case}: drawn right of {width}");
                 assert!(
                     node.size().height <= one_line + 0.5,
                     "{case}: {} high",
                     node.size().height
                 );
-                let (close, row_width) = close_button(&node);
+                let (close, row_width) = close_button(node);
                 assert!((close.width - 22.0).abs() < 0.5, "{case}: {close:?}");
                 assert!(
                     close.x >= 0.0 && close.x + close.width <= row_width + 0.5,
@@ -773,6 +745,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// `bar-ordinary.png` and `bar-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let long = crate::tree_probe::long_contents();
+        for (name, title, detail) in [
+            (
+                "bar-ordinary.png",
+                "Quote of m.shalenko".to_owned(),
+                "Рядом вторая задача".to_owned(),
+            ),
+            ("bar-long.png", long[1].1.clone(), long[0].1.clone()),
+        ] {
+            crate::tree_probe::shoot(
+                bar(Icon::Quote, title, detail, Message::CancelEdit),
+                320.0,
+                40.0,
+                dir,
+                name,
+            );
         }
     }
 }

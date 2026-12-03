@@ -240,7 +240,8 @@ impl AddServer {
                 container(
                     text(leaf.fingerprint.clone())
                         .font(font_mono())
-                        .size(TEXT_CAPTION),
+                        .size(TEXT_CAPTION)
+                        .wrapping(text::Wrapping::WordOrGlyph),
                 )
                 .padding(SPACE_3)
                 .width(Length::Fill)
@@ -321,6 +322,17 @@ mod tests {
             "{without:?}"
         );
         assert!(without.iter().any(|t| t == "Cancel"));
+    }
+
+    // The fingerprint is one unbreakable word: it ran past its block and
+    // the dialog, and its end, which the user compares, was not readable.
+    #[test]
+    fn fingerprint_breaks_inside_its_block() {
+        let a = prompted();
+        let fp = a.cert_prompt.as_ref().unwrap().views[0].fingerprint.clone();
+        // The window's narrowest width: the dialog is narrower still.
+        let o = crate::tree_probe::overflow(a.overlay(true).unwrap(), 480.0, 600.0);
+        assert!(!o.overdrawn.contains(&fp), "{:?}", o.overdrawn);
     }
 
     /// A refusal abandons a running check and shows inline.

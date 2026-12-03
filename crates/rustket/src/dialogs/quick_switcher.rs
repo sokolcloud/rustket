@@ -579,7 +579,7 @@ impl QuickSwitcher {
     }
 
     fn row<'a>(&'a self, i: usize, item: &Item, ctx: &ViewCtx<'a>) -> Element<'a, Message> {
-        let (av, name, kind_icon, hint): (Avatar, String, Icon, Option<String>) = match item {
+        let (av, name, login, kind_icon, hint) = match item {
             Item::Local {
                 name,
                 kind,
@@ -590,6 +590,7 @@ impl QuickSwitcher {
             } => (
                 avatar.clone(),
                 name.clone(),
+                None,
                 kind_icon(*kind),
                 if *archived {
                     Some(t!("quick_switcher.archived").into_owned())
@@ -603,11 +604,8 @@ impl QuickSwitcher {
                 Avatar::User {
                     username: username.clone(),
                 },
-                if name == username {
-                    name.clone()
-                } else {
-                    format!("{name} (@{username})")
-                },
+                name.clone(),
+                (name != username).then(|| format!("(@{username})")),
                 Icon::AtSign,
                 Some(t!("quick_switcher.start_dm").into_owned()),
             ),
@@ -617,16 +615,14 @@ impl QuickSwitcher {
                     etag: None,
                 },
                 name.clone(),
+                None,
                 if *private { Icon::Lock } else { Icon::Hash },
                 Some(t!("quick_switcher.not_joined").into_owned()),
             ),
         };
         let src = ctx.images.avatar(ctx.server_id, ctx.server, &av, &name);
         let rc = local_rc(item, ctx.config.ui.indicator_scheme);
-        let name = text(name)
-            .size(TEXT_BODY)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .width(Length::Fill);
+        let name = rustket_ui::widget::ellipsis(name).size(TEXT_BODY);
         let (kind_icon, name) = match rc {
             // Rocket.Chat's navbar search: the sidebar row's highlighted name.
             Some(b) => {
@@ -640,17 +636,29 @@ impl QuickSwitcher {
                             color: Some(colors(theme).icon),
                         }
                     }),
-                    name.font(row_fonts(look, b.highlighted).0).style(
-                        move |theme: &iced::Theme| iced::widget::text::Style {
-                            color: Some(colors(theme).title),
-                        },
-                    ),
+                    name.font(row_fonts(look, b.highlighted).0)
+                        .style(move |theme: &iced::Theme| Some(colors(theme).title)),
                 )
             }
             None => (
                 icon::sized(kind_icon, 14.0).style(style::text_secondary),
                 name,
             ),
+        };
+        let name: Element<'a, Message> = match login {
+            // The login identifies: the display name gives way first.
+            Some(login) => container(
+                rustket_ui::widget::give_way(
+                    name.width(Length::Shrink),
+                    rustket_ui::widget::ellipsis(login)
+                        .size(TEXT_BODY)
+                        .width(Length::Shrink),
+                )
+                .spacing(SPACE_1),
+            )
+            .width(Length::Fill)
+            .into(),
+            None => name.into(),
         };
         let mut line = row![avatar(src, 24.0, AvatarShape::Rounded), kind_icon, name,]
             .spacing(SPACE_2)
@@ -714,6 +722,9 @@ fn local_rc(item: &Item, scheme: IndicatorScheme) -> Option<RcBadge> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+pub(crate) use tests::overflow_shot;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -1130,5 +1141,156 @@ mod tests {
             name: "x".into(),
         };
         assert_eq!(local_rc(&user, IndicatorScheme::RocketChat), None);
+    }
+
+    struct ViewFx {
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+        ws: Workspace,
+        images: crate::images::Images,
+        config: rustket_core::config::AppConfig,
+    }
+
+    impl ViewFx {
+        fn new(scheme: IndicatorScheme) -> Self {
+            let mut config = rustket_core::config::AppConfig::default();
+            config.ui.indicator_scheme = scheme;
+            Self {
+                sid: rustket_core::ServerId("s".into()),
+                url: rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+                ws: ws(),
+                images: crate::images::Images::new(None),
+                config,
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                workspace: &self.ws,
+                images: &self.images,
+                config: &self.config,
+                connected: true,
+                now: std::time::Instant::now(),
+            }
+        }
+    }
+
+    /// The three kinds of result, each named `name`, with every neighbour
+    /// the name can have (hint, badge).
+    fn named(name: &str) -> [Item; 3] {
+        [
+            Item::Room {
+                rid: "x".into(),
+                name: name.to_owned(),
+                private: false,
+            },
+            Item::User {
+                username: "u".into(),
+                name: name.to_owned(),
+            },
+            Item::Local {
+                rid: "x".into(),
+                name: name.to_owned(),
+                kind: RoomKind::Channel,
+                avatar: Avatar::Room {
+                    rid: "x".into(),
+                    etag: None,
+                },
+                unread: 12,
+                badge_kind: Some(BadgeKind::Mention),
+                rc: RcBadge {
+                    count: 12,
+                    highlighted: true,
+                    ..Default::default()
+                },
+                hidden: true,
+                archived: false,
+            },
+        ]
+    }
+
+    // A long name covered the hint ("Direct message") and the unread badge.
+    #[test]
+    fn row_keeps_hint_and_badge() {
+        let qs = QuickSwitcher::new();
+        for scheme in [IndicatorScheme::Rustket, IndicatorScheme::RocketChat] {
+            let fx = ViewFx::new(scheme);
+            let ctx = fx.ctx();
+            let heights: Vec<f32> = named("dev")
+                .iter()
+                .map(|item| {
+                    crate::tree_probe::overflow(qs.row(0, item, &ctx), 412.0, 200.0)
+                        .node
+                        .size()
+                        .height
+                })
+                .collect();
+            for (name, c) in crate::tree_probe::long_contents() {
+                for (item, one_line) in named(&c).iter().zip(&heights) {
+                    let o = crate::tree_probe::overflow(qs.row(0, item, &ctx), 412.0, 200.0);
+                    let case = format!("{scheme:?} {name} at 412");
+                    assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                    let h = o.node.size().height;
+                    assert!((h - one_line).abs() < 0.5, "{case}: {h} high");
+                }
+            }
+        }
+    }
+
+    // A user's login identifies them: a long display name was cut first
+    // and took the login with it.
+    #[test]
+    fn user_row_keeps_the_login() {
+        let qs = QuickSwitcher::new();
+        let fx = ViewFx::new(IndicatorScheme::Rustket);
+        let ctx = fx.ctx();
+        let login = |name: &str| {
+            let item = Item::User {
+                username: "e.smirnova".into(),
+                name: name.to_owned(),
+            };
+            let o = crate::tree_probe::overflow(qs.row(0, &item, &ctx), 412.0, 200.0);
+            crate::tree_probe::bounds_at(&o.node, &[0, 2, 0, 1]).map(|b| b.width)
+        };
+        let short = login("dev").unwrap_or(0.0);
+        assert!(short > 0.0, "no login node: {short}");
+        let mut names = vec![("two words".to_owned(), "Екатерина Смирнова".repeat(2))];
+        names.extend(
+            crate::tree_probe::long_contents()
+                .into_iter()
+                .filter(|(_, c)| !c.is_empty())
+                .map(|(n, c)| (n.to_owned(), c)),
+        );
+        for (name, c) in names {
+            let got = login(&c);
+            assert!(
+                got.is_some_and(|w| (w - short).abs() < 0.5),
+                "{name}: {got:?}, not {short}"
+            );
+        }
+    }
+
+    /// `s1-ordinary.png` and `s1-long.png` for the overflow pictures.
+    pub(crate) fn overflow_shot(dir: &std::path::Path) {
+        let qs = QuickSwitcher::new();
+        let fx = ViewFx::new(IndicatorScheme::Rustket);
+        let ctx = fx.ctx();
+        let long = crate::tree_probe::long_contents();
+        for (file, name) in [
+            ("s1-ordinary.png", "dev-backend"),
+            ("s1-long.png", &long[0].1),
+        ] {
+            let rows = named(name).map(|item| qs.row(0, &item, &ctx));
+            crate::tree_probe::shoot(
+                iced::widget::Column::with_children(rows),
+                412.0,
+                140.0,
+                dir,
+                file,
+            );
+        }
     }
 }

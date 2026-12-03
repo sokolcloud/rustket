@@ -10,6 +10,7 @@ mod ellipsis;
 mod feedback;
 mod flag;
 mod focus_ring;
+mod give_way;
 mod header;
 mod hover_box;
 mod inert;
@@ -52,6 +53,7 @@ pub use focus_ring::{
     FOCUS_RING_WIDTH, FocusRegion, FocusRing, draw_ring, focus_region, focus_ring, focus_within,
     ring_colors,
 };
+pub use give_way::{GiveWay, give_way};
 pub use header::{header_bar, header_gap};
 pub use hover_box::{HoverBox, hover_box};
 pub use inert::{Inert, inert};
