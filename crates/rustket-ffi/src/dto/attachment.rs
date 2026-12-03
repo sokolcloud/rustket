@@ -14,7 +14,7 @@ use rustket_core::link_preview::preview_data;
 use rocketchat::models::md;
 
 use super::rich::{MAX_URL_LEN, RichContext, RichText, TextSource, attachment_text, safe_url};
-use super::text::{MAX_LABEL, cut_at, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, label, sanitize_bidi};
 
 /// How deep attachments nest as the desktop shows them: a message's own
 /// (depth 0), a quote's attachments (1) and theirs (2).
@@ -126,7 +126,7 @@ pub enum AttachmentContent {
         /// Its title (`title`), on one line.
         title: Option<String>,
         /// Where the title leads (`http`, `https` or `mailto` only, user
-        /// info removed).
+        /// info removed); `None` for an address longer than 8 KiB.
         link: Option<String>,
         /// Who it is from (`author_name`), on one line.
         author: Option<String>,
@@ -471,26 +471,29 @@ fn file_content<'a>(
 ) -> Option<Unfilled<'a>> {
     // The message's record of this file: by id; a message's own file
     // without an id is its only file. A quoted file's id is the quoted
-    // message's, which this message's records never name.
+    // message's, which this message's records never name. A longer id than
+    // an id may be names no record (and is compared with none).
+    let id = a.file_id.as_deref().filter(|id| id.len() <= MAX_ID_LEN);
     let record = m
         .files
         .iter()
         .flatten()
-        .find(|f| a.file_id.as_deref() == Some(f.id.as_str()))
+        .find(|f| id.is_some_and(|id| id == f.id))
         .or_else(|| {
             m.file
                 .as_ref()
                 .filter(|_| depth == 0 && a.file_id.is_none())
         });
+    // Types are read, not copied, until `clean_mime` has bounded them.
     let (media, raw, mime, size) = if let Some(u) = &a.audio_url {
-        (FileMedia::Audio, u, a.audio_type.clone(), a.audio_size)
+        (FileMedia::Audio, u, a.audio_type.as_deref(), a.audio_size)
     } else if let Some(u) = &a.video_url {
-        (FileMedia::Video, u, a.video_type.clone(), a.video_size)
+        (FileMedia::Video, u, a.video_type.as_deref(), a.video_size)
     } else {
         (
             FileMedia::Other,
             a.title_link.as_ref()?,
-            record.and_then(|f| f.mime.clone()),
+            record.and_then(|f| f.mime.as_deref()),
             a.size,
         )
     };
@@ -503,8 +506,7 @@ fn file_content<'a>(
                 .or(record.map(|f| f.name.as_str()))
                 .and_then(file_name),
             mime: mime
-                .or_else(|| record.and_then(|f| f.mime.clone()))
-                .as_deref()
+                .or_else(|| record.and_then(|f| f.mime.as_deref()))
                 .and_then(clean_mime),
             size: size.or_else(|| record.and_then(|f| f.size)),
             media,
@@ -525,12 +527,15 @@ fn description(a: &MessageAttachment) -> Option<TextSource<'_>> {
 
 fn quote<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a> {
     // The quote's own quote links (a quote of a quote) are shown by the
-    // nested attachments, not as text.
+    // nested attachments, not as text. A longer link than a LINK target may
+    // be is never one: it is not copied.
     let links: Vec<String> = a
         .attachments
         .iter()
         .flatten()
-        .filter_map(|n| n.message_link.clone())
+        .filter_map(|n| n.message_link.as_deref())
+        .filter(|l| l.len() <= MAX_URL_LEN)
+        .map(str::to_owned)
         .collect();
     let text = TextSource {
         links,
@@ -581,6 +586,7 @@ fn card<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a
             link: a
                 .title_link
                 .as_deref()
+                .filter(|l| l.len() <= MAX_URL_LEN)
                 .and_then(|l| link(&cx.url.absolute(l))),
             author: a
                 .author_name
@@ -612,7 +618,7 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
     let d = preview_data(u)?;
     let description = d
         .description
-        .map(|t| label(&t, 300))
+        .map(|t| label(&t, MAX_LABEL))
         .filter(|t| !t.is_empty());
     let title = d
         .title
@@ -639,6 +645,9 @@ fn link_preview(u: &MessageUrl) -> Option<AttachmentContent> {
 /// permalink of this server (its address or its `Site_Url`): the `msg`
 /// parameter, made of the characters Rocket.Chat ids use.
 pub(crate) fn quoted_id(server: &ServerUrl, site: Option<&str>, link: &str) -> Option<String> {
+    if link.len() > MAX_URL_LEN {
+        return None;
+    }
     let ours = server.owns(link)
         || site
             .and_then(|s| ServerUrl::parse(s.trim()).ok())
@@ -669,7 +678,11 @@ fn file_name(raw: &str) -> Option<String> {
 
 /// A MIME type as `type/subtype` in lower case, from the characters MIME
 /// tokens use; `None` for anything else.
-fn clean_mime(s: &str) -> Option<String> {
+pub(crate) fn clean_mime(s: &str) -> Option<String> {
+    // Longer than any type with the white space a server may add around it.
+    if s.len() > 2 * 127 {
+        return None;
+    }
     let s = s.trim();
     if s.len() > 127 {
         return None;
@@ -1036,6 +1049,120 @@ mod tests {
         let spans: Vec<_> = text.blocks.iter().flat_map(|b| &b.spans).collect();
         assert!(spans.iter().all(|s| s.link.is_none()));
         assert!(flat(&text).ends_with("l…"));
+    }
+
+    /// An address is length-tested before anything reads it: a card's link
+    /// or a quote's permalink longer than [`MAX_URL_LEN`] is none, even when
+    /// it is white space around a valid one (which trimming would keep);
+    /// a card with a 15 MB link (`card_link_15m` of check 3) has no link.
+    #[test]
+    fn overlong_card_and_quote_links_are_refused_first() {
+        let padded = |l: &str| format!("{l}{}", " ".repeat(MAX_URL_LEN));
+        let card_link = |l: &str| match one(json!({"title": "c", "title_link": l})) {
+            AttachmentContent::Card { link, .. } => link,
+            other => panic!("{other:?}"),
+        };
+        let ok = "https://e.example/a";
+        assert_eq!(card_link(ok), safe_url(ok));
+        assert!(card_link(ok).is_some());
+        assert_eq!(card_link(&padded(ok)), None);
+        let huge = crate::dto::rich::tests::target(15_000_000);
+        let content = one(json!({"title": "c", "title_link": huge}));
+        let AttachmentContent::Card { link: None, .. } = &content else {
+            panic!("{content:?}")
+        };
+        let bytes = lowered(Attachment { content, depth: 0 });
+        assert!(bytes < 64, "{bytes}");
+        eprintln!("a card with a 15 MB link: {bytes} bytes");
+
+        let url = ServerUrl::parse("https://chat.example.com").unwrap();
+        let permalink = "https://chat.example.com/channel/x?msg=abc";
+        assert_eq!(quoted_id(&url, None, permalink).as_deref(), Some("abc"));
+        assert_eq!(quoted_id(&url, None, &padded(permalink)), None);
+    }
+
+    /// `quote_links_1m` of check 4: a card holding a quote whose nested
+    /// attachments carry 1 MB permalinks. Those links are never quote links
+    /// (longer than any LINK target), so they are not copied into the
+    /// quote's text source; the row shows what it showed when they were.
+    #[test]
+    fn overlong_nested_permalinks_are_not_collected() {
+        let long = format!(
+            "https://other.example/channel/x?msg={}",
+            "a".repeat(1_000_000)
+        );
+        let link = json!([{"type": "PARAGRAPH", "value": [{"type": "LINK", "value": {
+            "src": {"type": "PLAIN_TEXT", "value": "https://e.example/x"},
+            "label": [{"type": "PLAIN_TEXT", "value": "x"}]}}]}]);
+        let short = "https://other.example/channel/x?msg=abc";
+        let quoted = json!({"message_link": short, "text": "q", "md": link,
+        "attachments": [
+            {"message_link": long, "text": "n"},
+            {"message_link": short, "text": "n"},
+        ]});
+        let a: MessageAttachment = serde_json::from_value(quoted.clone()).unwrap();
+        let (_, texts) = quote(&a, &context());
+        assert_eq!(texts[0].links, vec![short.to_owned()]);
+
+        let r = rows(
+            json!({"attachments": [{"title": "c", "attachments": [quoted]}]}),
+            None,
+        );
+        let shown: Vec<(u8, String)> = r
+            .iter()
+            .map(|a| {
+                let text = match &a.content {
+                    AttachmentContent::Card { text, .. }
+                    | AttachmentContent::Quote { text, .. } => {
+                        text.as_ref().map(flat).unwrap_or_default()
+                    }
+                    other => panic!("{other:?}"),
+                };
+                (a.depth, text)
+            })
+            .collect();
+        let want = [(0, ""), (1, "x"), (2, "n"), (2, "n")].map(|(d, t)| (d, t.to_owned()));
+        assert_eq!(shown, want);
+        let AttachmentContent::Quote {
+            text: Some(t),
+            message_id: None,
+            ..
+        } = &r[1].content
+        else {
+            panic!("{:?}", r[1])
+        };
+        let span = &t.blocks[0].spans[0];
+        assert_eq!(span.link.as_deref(), Some("https://e.example/x"));
+        let bytes: usize = r.iter().cloned().map(lowered).sum();
+        assert!(bytes < 1024, "{bytes}");
+    }
+
+    /// A file's record is found by an id of at most 255 bytes: a longer
+    /// `fileId` names no record and is compared with none.
+    #[test]
+    fn overlong_file_ids_name_no_record() {
+        let file = |id: &str| {
+            let r = rows(
+                json!({"attachments": [{"type": "file", "title_link": "/file-upload/f1/r.txt",
+                    "fileId": id}],
+                    "files": [{"_id": id, "name": "r.txt", "type": "text/plain", "size": 5}]}),
+                None,
+            );
+            match &r[0].content {
+                AttachmentContent::File {
+                    name, mime, size, ..
+                } => (name.clone(), mime.clone(), *size),
+                other => panic!("{other:?}"),
+            }
+        };
+        let id = "f".repeat(MAX_ID_LEN);
+        let found = (
+            Some("r.txt".to_owned()),
+            Some("text/plain".to_owned()),
+            Some(5),
+        );
+        assert_eq!(file(&id), found);
+        assert_eq!(file(&format!("{id}f")), (None, None, None));
     }
 
     /// One message with 32 cards of the link probe, and one with 32 long

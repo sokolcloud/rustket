@@ -747,9 +747,11 @@ the notice.
   checked against the real encoding in the tests):
   - one text (a message's body, or one attachment's text): at most 256 KiB.
     A message at the server's default limit (5000 characters) weighs about
-    5 KiB as plain prose, 10 KiB with the usual markup and up to about
-    160 KiB (single-unit emoji one after another: `⚡` × 4900 is 156 813
-    bytes of text);
+    5 KiB as plain prose and 10 KiB with the usual markup; dense markup
+    weighs more (single-unit emoji one after another: `⚡` × 4900 is 156 813
+    bytes of text), and with real names on, mentions of users with long
+    names (each shows up to 300 characters) can take it to the 256 KiB
+    bound, so 256 KiB is the figure to plan for;
   - one row's body and attachments together: at most 512 KiB, charged in
     this order: the attachments without their texts (the message's own,
     nested ones, then link previews), together within half of the row's
@@ -768,10 +770,38 @@ the notice.
   out with the ones after it, as past the 32nd, with no mark: the body and
   the first attachments stay, so a message behind heavy rows keeps its
   picture and loses only text. A link target or an address longer than
-  8 KiB is not taken: a link's label shows without a link, an inline
-  picture without a label shows the start of its address, unlinked, and an
-  attachment whose address is that long is shown as for an address of
-  another server (a card, or no avatar).
+  8 KiB, as the message gives it, is not taken: a link's label shows without
+  a link, a link or an inline picture without a label shows the start of its
+  target, unlinked, an attachment whose address is that long is shown as for
+  an address of another server (a card, or no avatar), a card's link is
+  `None`, a link preview with such an address is left out, and such a link
+  is never taken for a quote's permalink. A link that is taken is handed out
+  in its canonical form (`TextSpan.link`, `Card.link`), which percent-encoding
+  can make longer than 8 KiB; it is charged to the row like any text. A user
+  or channel mention whose name is longer than 255 bytes, and an emoji node
+  with a value (Unicode, shortcode or text) longer than 255 bytes, are plain
+  text (`@name`, `#name`, the Unicode value or `:shortcode:`, whose closing
+  colon is left out when it was cut), cut as any text, without a
+  `MentionRef` or an `EmojiRef`. A timestamp's range fallback (offsets into
+  the text in UTF-16 units) is read only when its text can still pay for it:
+  its end is first cut to its start plus what the text can still keep, the
+  text is encoded up to that end once per text, and what that encodes, or
+  the slice when it is longer, is charged to the text and so to its row,
+  shown or not. A range that needs more units encoded than the text can
+  still keep, one that splits a character, and one whose cut end lies past
+  the end of the message's text, show the date. A range that starts no
+  further than the text is already encoded and ends past what the text can
+  keep (such as `[0, u64::MAX]`) is read up to its cut end; when the
+  message's text reaches that end and the slice gives text that is not
+  blank, the text is cut in its slice and ends with `…`. A range that is
+  read but leaves the text less than the span's own bytes (21 without a
+  link, for a value that is a date) cuts the text there: the node shows
+  only `…` or the start of its slice (of the date, when the slice is blank
+  or gives no text), and the text ends (Open items). A message of plain
+  prose of the server's default size keeps its fallbacks when its body
+  gets 24 KiB or more; at the 16 KiB a body always gets, a text of
+  three-byte characters with several timestamps pays again for the units
+  it already showed as text and can lose its end (Open items).
 
   The other fields of a row, the header, the typing line and the room list
   are bounded where their records are built, besides the 32 KiB:
@@ -785,20 +815,69 @@ the notice.
     in `rows` (an id cannot be cut, and a row carries it in every publish),
     as a system message the settings hide, also for the reading rule (Marking
     read); an id longer than that passed to `message_shown`,
-    `SendOptions.quoting`, `retry_send` or `discard` is an unknown id;
-  - reactions: at most 50 per row, the user's own first, then by key, handed
-    out sorted by key; `more_reactions` counts the rest, and a reaction
-    whose key is longer than 255 bytes is never listed (it counts there);
+    `SendOptions.quoting`, `retry_send` or `discard` is an unknown id; an
+    attachment's `fileId` longer than that names no file record;
+  - reactions: at most 50 per row. Which ones are listed: the user's own
+    first, then the others by key; the list handed out is sorted by key, so
+    the user's own are not first in it. `more_reactions` counts the rest,
+    and a reaction whose key is longer than 255 bytes is never listed (it
+    counts there);
+  - a mention's shown name (with real names on, the user's real name): one
+    line of at most 300 characters, as other names;
   - addresses: an integration's own avatar longer than 8 KiB is ignored
     (the user's picture instead); a user name longer than 255 bytes is
-    never put into an avatar address (the user id instead, or the room's
-    picture for a room-list row and a direct message's header);
-    `RoomRow.room_name` is empty when the server's name is longer than 255
-    bytes (no link can name such a room).
+    never put into an avatar address: a row's author gets the user id's
+    picture, a room-list row and a direct message's header the room's, and
+    the account's own records (`Me.avatar_url`, the confirmation's
+    `avatar_url`) none (`None`); `RoomRow.room_name` is empty when the
+    server's name is longer than 255 bytes (no link can name such a room).
 
-  Building a record reads each stored string a fixed number of times and no
-  more of it than its bound can show (a name is read for at most 16 bytes a
-  character), never once per span or node.
+  Work. Building a record does no work of (nodes) × (length of a string): a
+  string a member can make long is length-tested or cut before it is
+  copied, parsed or hashed, a node reads no more than its text can still
+  keep (a timestamp's range fallback: as many UTF-16 units, up to three
+  bytes each), and a timestamp's range fallback is charged to its text and
+  row for what it encodes, shown or not. What is still read whole, or read
+  up to what its text can keep without its row being charged for it, once
+  per publish (each linear in the message's own size):
+  - the server's parsed tree itself (the protocol crate parses every
+    message in full, and the facade checks the tree for unknown nodes);
+  - tests whether a value is blank, which trim a value that is white space
+    throughout: an uploader's description, a card's `pretext`, an image's
+    alt text (`image_alt`, also compared with the title), a link's label
+    and target, a timestamp's value, the plain text after a left-out quote
+    link;
+  - an inline picture's alt text (built whole, then cut);
+  - a timestamp's value, parsed as a number of seconds (the protocol
+    crate's `TimestampValue::date` reads the white space around a value
+    and its leading zeros to their end);
+  - a table row's cell node that passes what the text can keep (the
+    protocol crate's `plain_text` appends it whole, at most the tree's
+    1 MiB, once per text, then it is cut);
+  - a link's label that is not shown: a label whose spans are all blank is
+    read up to what the text can keep and dropped for its target, charged
+    to the text and not to its row;
+  - the bidi controls taken out of what a link or an inline picture shows
+    (a label's nodes, the target shown for a blank label, an inline
+    picture's address shown for a blank alt text): read up to what the
+    text can keep and not charged (a value made only of them is charged as
+    the empty span it leaves);
+  - a direct message's partner for the header: when the room lists no user
+    names, the subscription's name is split at its commas, and the
+    partner's presence is looked up by the whole name (as the room list
+    does);
+  - a room's stored name (the core's `display_name` copies it before the
+    label is cut);
+  - a link preview's page data (the core's `link_preview::preview_data`
+    copies the title, description, picture and site it picks before the
+    label is cut; the server's own previews keep what they read of a page,
+    which stops after the chunk that passes 250 000 bytes, for at most
+    five links to other hosts, and a member can store their own `urls`
+    through REST `chat.sendMessage` with `parseUrls: false`, bounded only
+    by what the server stores for a message);
+  - the user's own message on its way: its quote lines are looked for in its
+    whole text;
+  - the room list's previews (the core's `room_list::preview`, Open items).
 - `load_older()`: `true` once a page is loaded and published (pages that
   show nothing, such as thread replies, are skipped); `false` at the start of
   the room or while a page loads. A failure is returned and shown as
@@ -1035,7 +1114,12 @@ the notice.
   `rc_uid`, `rc_token`, `rc_rid` and `rc_room_type` parameters removed, at
   most 8 MiB (`Unsupported` above), 120 s in all (`Timeout`), `NotSignedIn`
   when signed out. The credentials are added in Rust and never reach the
-  host.
+  host. `Asset.content_type` comes without parameters and in lower case, so
+  compare it exactly (`image/svg+xml`); it is absent when the server's value
+  is invalid or longer than 127 bytes, and absent means unknown: decode only
+  with a raster decoder that cannot render SVG, or show the file card. An
+  empty avatar address (a room id longer than 255 bytes) is no picture: show
+  the placeholder.
 - Ending a handle: `detach()` (idempotent). No callback starts afterwards
   (one already running may finish), and the last handle of a room releases
   its server-side subscriptions;
@@ -1151,6 +1235,55 @@ own):
     `[ ](permalink)` lines.
 11. `Quote.message_id` may name a message of another room or one the user
     cannot see: scroll to it only when it is a row of the open timeline.
+12. `MessageRow.more_reactions: u32` is new (positional constructions such
+    as `RoomFixtures.kt` need it): when it is not 0, show "+N" after the
+    reaction chips.
+13. `reactions` holds at most 50, already sorted by key: do not sort or
+    de-duplicate them again. The user's own are picked first, up to 50
+    (the first by key when there are more), then the others by key;
+    `more_reactions` counts the rest. Keys are at most 255 bytes.
+14. A message whose id or sender's id is longer than 255 bytes is never a
+    row: a quote whose `message_id` names one is not a row of the open
+    timeline (its tap does nothing), and such a message does not keep a room
+    unread.
+15. Names (`Author.name`, `Author.username`, the header's and a room row's
+    `name`, the typing line's names, `Me.name`, the confirmation's names,
+    attachment titles and authors, a code block's language, a mention's
+    shown name) are one line of at most 300 characters and may end in `…`;
+    a topic and a system message's server text at most 1000 characters.
+    `Author.username` is for display only: never build a mention, an
+    address or a lookup from it (use `Author.user_id`).
+16. `RoomRow.room_name` may be empty (a server name longer than 255 bytes):
+    treat it as no name (no link, no `#name` built from it).
+17. A message's attachments may be fewer than the server's, with no mark:
+    those past half of the row's limit are left out. Do not show counts
+    taken from the server.
+18. A link target longer than 8 KiB is not a link (its label shows as
+    plain text, or the start of the target when the label is blank); an
+    image or file whose address is that long is shown as for another
+    server's address (a card or nothing); a card's `link` is `None`, and a
+    link preview with such an address is absent.
+19. A user or channel mention whose name is longer than 255 bytes, and an
+    emoji node with a value longer than 255 bytes, arrive as plain text
+    without `mention` or `emoji` (an emoji as its Unicode value or as
+    `:shortcode:`, without the closing colon when it was cut). Every emoji
+    the server registers is shorter (the longest name has 76 bytes).
+20. Avatar addresses may fall back to the user id's or the room's picture;
+    `Me.avatar_url` and the confirmation's `avatar_url` may be `None` for an
+    overlong user name: the existing placeholder applies.
+21. `AccountNotice::AvatarChanged` may carry `None` for any id that was too
+    long (never for all of them: then there is no notice). Refresh only what
+    it names.
+22. `RoomRow.preview` is still always built by the core (Open items); the
+    facade adds no new case where it is absent.
+23. `Asset.content_type` has no parameters, is in lower case and is `None`
+    when the server's value is invalid or longer than 127 bytes: compare it
+    exactly (`image/svg+xml`), and treat `None` as unknown (decode only
+    with a raster decoder that cannot render SVG, or show the file card).
+24. `RoomRow.avatar_url` and `RoomHeader.avatar_url` are empty for a room
+    id longer than 255 bytes: show the placeholder. A timestamp span's
+    `text` may be the ISO date where the message names a range of its text
+    further than the row can pay for: always format `timestamp_ms`.
 
 #### Signing out and removing a server
 
@@ -2243,13 +2376,36 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
-- Sizes of a row (above): the room list's preview is made by the core
-  (`room_list::preview`, the desktop's too), which flattens the room's whole
-  last message before it keeps 120 characters of it: a message of
-  megabytes costs that pass at every computation of the room list. Bounding
-  it is a desktop-first change in the core. Values only a server's
-  administrator sets (the site name, login service labels and colours,
-  custom emoji names) are not bounded.
+- Sizes of a row (above), five points left open:
+  - A message whose id or sender's id is longer than 255 bytes is not shown,
+    so a member can post a message that the web and the desktop show and the
+    phone does not (to moderators too). To be revisited with the message
+    actions: a row that takes no actions.
+  - The room list's preview is made by the core (`room_list::preview`, the
+    desktop's too), which flattens the room's whole last message before it
+    keeps 120 characters of it: a message of megabytes costs that pass for
+    its room at every computation of the room list. The facade cannot skip
+    it without a core change (`room_list::compute` builds every row's
+    preview; there is no option to leave it out or to bound it). The
+    timeline header no longer builds it. Bounding it is a desktop-first
+    change in the core.
+  - Every publish rebuilds every row, so heavy messages below the bounds
+    still cost a pass each time. The remedy is planned where the data
+    enters (the protocol crate and the core, desktop first), not in the
+    facade.
+  - A timestamp's range fallback that is read but leaves its text less
+    than the span's own bytes cuts the text at it (the node shows `…` or
+    the start of its slice or of the date, and what follows is lost), where
+    a range that is not read shows the date. The next facade slice (F2) is
+    to refuse a read whose node cannot be paid for whole.
+  - The units encoded to reach a timestamp's range are charged on top of
+    the text that already paid for the same characters, so a text of
+    three-byte characters with several timestamps, in a body that gets only
+    its 16 KiB, can lose its end. F2 is to credit the prefix with what the
+    text already paid.
+
+  Values only a server's administrator sets (the site name, login service
+  labels and colours, custom emoji names) are not bounded.
 - Nested callbacks on Android: a callback that runs on a Rust thread JNA
   attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
   makes Rust call another foreign callback on the same thread before it

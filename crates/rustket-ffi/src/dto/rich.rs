@@ -3,7 +3,7 @@
 //! Compose `AnnotatedString`. Built from the message's `md` tree
 //! (`@rocket.chat/message-parser`), or from `msg` when there is no usable tree.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use rocketchat::models::Message;
 use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
 
-use super::text::{MAX_LABEL, cut_at, is_bidi_control, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, is_bidi_control, label, sanitize_bidi};
 
 /// The text of a message, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -80,10 +80,13 @@ pub struct TextSpan {
     /// carries user info before its host, a plain span ` (real-host)` follows
     /// the label.
     pub link: Option<String>,
-    /// The span is a mention: tap to open the user or room.
+    /// The span is a mention: tap to open the user or room. A mention of a
+    /// name longer than 255 bytes is plain text instead.
     pub mention: Option<MentionRef>,
     /// The span is an emoji; draw `EmojiRef.image_url` in its place when it
-    /// has one.
+    /// has one. An emoji node with a value (Unicode, shortcode or text)
+    /// longer than 255 bytes is plain text instead: its Unicode value, or
+    /// its shortcode between colons (no closing colon when it was cut).
     pub emoji: Option<EmojiRef>,
     /// The span is a point in time (Unix milliseconds): format it in the
     /// user's time zone and locale; `text` is the fallback.
@@ -137,18 +140,25 @@ pub(crate) struct RichContext<'a> {
 /// mentions are labels and lose them). The `[ ](permalink)` link of a quote
 /// or forward is left out: its attachment shows it. The result weighs at
 /// most `limit` (see [`weight`]; at least [`MIN_WEIGHT`]): a longer text is
-/// cut and ends with a `…` span.
-pub(crate) fn rich_text(m: &Message, cx: &RichContext<'_>, limit: usize) -> RichText {
+/// cut and ends with a `…` span. Also what it is charged (see [`render`]).
+pub(crate) fn rich_text_charged(
+    m: &Message,
+    cx: &RichContext<'_>,
+    limit: usize,
+) -> (RichText, usize) {
     let tree =
         m.md.as_deref()
             .filter(|root| !root.is_empty() && !md::contains_unknown(root));
     let Some(root) = tree else {
         // A quote reply on its way has no tree yet: its quote links are not
         // shown (the echo's quote attachments show them).
-        if m.temp == Some(true) {
-            return plain_within(without_quote_lines(&m.msg), limit);
-        }
-        return plain_within(&m.msg, limit);
+        let text = if m.temp == Some(true) {
+            plain_within(without_quote_lines(&m.msg), limit)
+        } else {
+            plain_within(&m.msg, limit)
+        };
+        let charged = weight(&text);
+        return (text, charged);
     };
     let source = Source {
         msg: &m.msg,
@@ -156,6 +166,12 @@ pub(crate) fn rich_text(m: &Message, cx: &RichContext<'_>, limit: usize) -> Rich
         links: Links::Attachments(m.attachments.as_deref().unwrap_or_default()),
     };
     render(root, &source, cx, limit)
+}
+
+/// [`rich_text_charged`] without the charge.
+#[cfg(test)]
+pub(crate) fn rich_text(m: &Message, cx: &RichContext<'_>, limit: usize) -> RichText {
+    rich_text_charged(m, cx, limit).0
 }
 
 /// What a tree's nodes refer to besides the tree.
@@ -175,20 +191,21 @@ enum Links<'a> {
     Given(&'a [String]),
 }
 
-fn render(root: &[Block], source: &Source<'_>, cx: &RichContext<'_>, limit: usize) -> RichText {
-    let mut w = Walker {
-        source,
-        cx,
-        out: Vec::new(),
-        trim_next: Cell::new(false),
-        utf16: OnceCell::new(),
-        quote_links: OnceCell::new(),
-        names: OnceCell::new(),
-        meter: Meter::new(limit),
-        marked: false,
-    };
+/// The text of `root` and what it is charged: its weight and what its spans
+/// cost beyond it (work that is not shown, see [`Meter::span_costing`]),
+/// never more than `limit` (or its weight, when that is more).
+fn render(
+    root: &[Block],
+    source: &Source<'_>,
+    cx: &RichContext<'_>,
+    limit: usize,
+) -> (RichText, usize) {
+    let mut w = Walker::new(source, cx, limit);
     w.blocks(root, 0, false);
-    RichText { blocks: w.out }
+    let text = RichText { blocks: w.out };
+    let shown = weight(&text);
+    let charged = shown.max(shown.saturating_add(w.meter.unshown.get()).min(limit));
+    (text, charged)
 }
 
 /// The bytes UniFFI writes for a string: its length (4) and its UTF-8.
@@ -262,6 +279,8 @@ fn mark_span() -> TextSpan {
 struct Meter {
     left: Cell<usize>,
     cut: Cell<bool>,
+    /// What spans cost beyond what they weigh (work that is not shown).
+    unshown: Cell<usize>,
 }
 
 impl Meter {
@@ -269,6 +288,7 @@ impl Meter {
         Self {
             left: Cell::new(limit.saturating_sub(MIN_WEIGHT)),
             cut: Cell::new(false),
+            unshown: Cell::new(0),
         }
     }
 
@@ -307,7 +327,10 @@ impl Meter {
         if self.cut.get() {
             return;
         }
-        let w = span_weight(&span).max(span_weight(&span) - span.text.len() + cost);
+        let shown = span_weight(&span);
+        let w = shown.max(shown - span.text.len() + cost);
+        self.unshown
+            .set(self.unshown.get().saturating_add(w - shown));
         let left = self.left.get();
         if w <= left {
             self.left.set(left - w);
@@ -336,6 +359,9 @@ pub(crate) fn plain_within(text: &str, limit: usize) -> RichText {
     if text.is_empty() {
         return RichText { blocks };
     }
+    // Every byte of a line costs at least a byte, its line break too: the
+    // meter is out before `limit` bytes, so nothing past them is scanned.
+    let text = cut_at(text, limit);
     for line in text.split('\n') {
         // Not cut yet (the loop ends at a cut): the mark goes in a
         // paragraph of its own.
@@ -384,9 +410,11 @@ fn without_quote_lines(text: &str) -> &str {
 }
 
 /// The heaviest one text may be ([`weight`]): a message's body, or one
-/// attachment's text. A message at the server's default limit (5000
-/// characters) weighs up to about 160 KiB (single-unit emoji one after
-/// another: `⚡` × 4900 weighs 156 813 bytes); a plain one about its length.
+/// attachment's text. A plain message at the server's default limit (5000
+/// characters) weighs about its length; dense markup weighs more
+/// (single-unit emoji one after another: `⚡` × 4900 weighs 156 813 bytes),
+/// and with real names on, mentions of users with long names can reach
+/// this bound.
 pub(crate) const MAX_TEXT_WEIGHT: usize = 256 * 1024;
 
 /// An attachment's text to render.
@@ -405,8 +433,9 @@ pub(crate) struct TextSource<'a> {
 /// `text` parsed as Rocket.Chat markdown (`rustket_core::markdown`, as the
 /// desktop parses a quote's text) when `parse`, else `text` as plain lines.
 /// It weighs at most [`MAX_TEXT_WEIGHT`] and what is left of `budget`, which
-/// it takes its weight from: a longer one is cut and ends with `…`. `None`
-/// when there is nothing to show, or no room left even for the mark.
+/// it takes what it is charged from (its weight, or more for what it read
+/// and did not show, see [`render`]): a longer one is cut and ends with `…`.
+/// `None` when there is nothing to show, or no room left even for the mark.
 pub(crate) fn attachment_text(
     src: &TextSource<'_>,
     cx: &RichContext<'_>,
@@ -423,7 +452,12 @@ pub(crate) fn attachment_text(
         mentions: &[],
         links: Links::Given(&src.links),
     };
-    let rich = match src.md {
+    let plain = |text: &str| {
+        let rich = plain_within(text, limit);
+        let w = weight(&rich);
+        (rich, w)
+    };
+    let (rich, charged) = match src.md {
         Some(root) if usable(&root) => render(root, &source, cx, limit),
         // A text longer than the limit is cut in any case: it is not parsed.
         None if src.parse && !text.is_empty() && text.len() <= limit => {
@@ -431,15 +465,18 @@ pub(crate) fn attachment_text(
             if usable(&&tree) {
                 render(&tree, &source, cx, limit)
             } else {
-                plain_within(text, limit)
+                plain(text)
             }
         }
-        _ => plain_within(text, limit),
+        _ => plain(text),
     };
+    // What was read and not shown is charged in any case.
+    let shown = weight(&rich);
+    budget.set(budget.get() - (charged - shown));
     if rich.blocks.iter().all(|b| b.spans.is_empty()) {
         return None;
     }
-    budget.set(budget.get() - weight(&rich));
+    budget.set(budget.get() - shown);
     Some(rich)
 }
 
@@ -587,17 +624,37 @@ struct Walker<'a, 'c> {
     /// A quote link was left out: the next plain text loses its leading
     /// whitespace.
     trim_next: Cell<bool>,
-    /// `msg` in UTF-16 units, for timestamp fallback ranges; encoded once.
-    utf16: OnceCell<Vec<u16>>,
+    /// The start of `msg` in UTF-16 units, for timestamp fallback ranges:
+    /// encoded once, and only as far as a range has needed.
+    utf16: RefCell<Vec<u16>>,
+    /// How many bytes of `msg` are in `utf16`.
+    utf16_read: Cell<usize>,
     /// The quote links to leave out; collected once.
     quote_links: OnceCell<HashSet<&'a str>>,
-    /// The resolved name of each mentioned user name (the first entry of
-    /// a name counts); collected once.
-    names: OnceCell<HashMap<&'a str, Option<&'a str>>>,
+    /// The shown name of each mentioned user name (the first entry of a
+    /// name counts), a [`label`]; collected once.
+    names: OnceCell<HashMap<&'a str, Option<String>>>,
     /// What is left of the weight the result may have.
     meter: Meter,
     /// The mark that the text was cut is out.
     marked: bool,
+}
+
+impl<'a, 'c> Walker<'a, 'c> {
+    fn new(source: &'a Source<'a>, cx: &'a RichContext<'c>, limit: usize) -> Self {
+        Walker {
+            source,
+            cx,
+            out: Vec::new(),
+            trim_next: Cell::new(false),
+            utf16: RefCell::new(Vec::new()),
+            utf16_read: Cell::new(0),
+            quote_links: OnceCell::new(),
+            names: OnceCell::new(),
+            meter: Meter::new(limit),
+            marked: false,
+        }
+    }
 }
 
 impl Walker<'_, '_> {
@@ -605,6 +662,79 @@ impl Walker<'_, '_> {
     /// it is never copied.
     fn room<'s>(&self, s: &'s str) -> &'s str {
         cut_at(s, self.meter.left.get())
+    }
+
+    /// A node shown as plain text: `prefix`, what can still be kept of
+    /// `value`, and `suffix` when nothing of `value` was cut.
+    fn as_text(&self, prefix: &str, value: &str, suffix: &str, style: &Style) -> TextSpan {
+        let kept = self.room(value);
+        let mut text = String::with_capacity(prefix.len() + kept.len() + suffix.len());
+        text.push_str(prefix);
+        text.push_str(kept);
+        if kept.len() == value.len() {
+            text.push_str(suffix);
+        }
+        style.span(&text)
+    }
+
+    /// The UTF-16 units of `msg` encoded so far, after encoding in bulk from
+    /// where the last call stopped until they hold at least the first `upto`
+    /// (all of `msg` when it is shorter): the whole buffer, which may be
+    /// longer, by the second unit of a pair that `upto` splits or by what an
+    /// earlier call encoded.
+    fn units(&self, upto: usize) -> Ref<'_, Vec<u16>> {
+        {
+            let mut units = self.utf16.borrow_mut();
+            let msg = self.source.msg;
+            let mut at = self.utf16_read.get();
+            while units.len() < upto && at < msg.len() {
+                // A byte is at most a unit: `want` bytes never give more
+                // units than wanted.
+                let want = upto - units.len();
+                let mut chunk = cut_at(&msg[at..], want);
+                if chunk.is_empty() {
+                    // The next character is longer than what is wanted.
+                    let next = msg[at..].chars().next().map_or(0, char::len_utf8);
+                    chunk = &msg[at..at + next];
+                }
+                units.extend(chunk.encode_utf16());
+                at += chunk.len();
+            }
+            self.utf16_read.set(at);
+        }
+        self.utf16.borrow()
+    }
+
+    /// The text of a `[start, end]` fallback range of `msg` (JavaScript
+    /// string offsets) and what reading it costs. The end is cut to what
+    /// can be kept past the start. `None` when the range is not read: empty,
+    /// or needing more units encoded than the meter has left. Otherwise the
+    /// prefix grows to the range's end, and the cost is the larger of the
+    /// units of the slice and the units this call encoded, whether or not
+    /// the slice decodes (a range that splits a character, or lies past the
+    /// text, gives no text).
+    fn range(&self, start: u64, end: u64) -> Option<(Option<String>, usize)> {
+        let left = self.meter.left.get();
+        let room = u64::try_from(left).unwrap_or(u64::MAX);
+        // Bounded in `u64` first: 32-bit and 64-bit targets agree.
+        let end = end.min(start.saturating_add(room));
+        if start >= end {
+            return None;
+        }
+        let encoded = self.utf16.borrow().len();
+        let need = end.saturating_sub(u64::try_from(encoded).unwrap_or(u64::MAX));
+        if need > room {
+            return None;
+        }
+        // Both fit: `end` is at most `encoded + left`.
+        let end = usize::try_from(end).ok()?;
+        let start = usize::try_from(start).ok()?;
+        let units = self.units(end);
+        let added = units.len() - encoded;
+        let Some(slice) = units.get(start..end) else {
+            return Some((None, added));
+        };
+        Some((String::from_utf16(slice).ok(), slice.len().max(added)))
     }
 
     /// Takes the weight of a block of `kind`; when it does not fit, the
@@ -732,7 +862,9 @@ impl Walker<'_, '_> {
                     if i > 0 {
                         text.push('\n');
                     }
-                    text.push_str(&l.value.value);
+                    // A line past the room is cut before it is copied (a
+                    // character more than the room, so that the cut shows).
+                    text.push_str(cut_at(&l.value.value, room.saturating_add(4) - text.len()));
                 }
                 self.code_block(BlockKind::Code { language }, depth, &text, spoiler);
             }
@@ -776,15 +908,21 @@ impl Walker<'_, '_> {
                     if self.meter.is_cut() {
                         return;
                     }
-                    let text = row
-                        .iter()
-                        .map(|cell| {
-                            let mut s = String::new();
-                            cell.value.iter().for_each(|i| i.plain_text(&mut s));
-                            s
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" | ");
+                    // Cells are appended only while the row is within what
+                    // can be kept: the rest is cut anyway.
+                    let room = self.meter.left.get();
+                    let mut text = String::new();
+                    'cells: for (i, cell) in row.iter().enumerate() {
+                        if i > 0 {
+                            text.push_str(" | ");
+                        }
+                        for node in &cell.value {
+                            if text.len() > room {
+                                break 'cells;
+                            }
+                            node.plain_text(&mut text);
+                        }
+                    }
                     self.code_block(BlockKind::Code { language: None }, depth, &text, spoiler);
                 }
             }
@@ -917,9 +1055,16 @@ impl Walker<'_, '_> {
                     self.meter.span(out, style.span(&format!(" ({real})")));
                 }
             }
+            // A name longer than an id can be names nobody: plain text.
+            Inline::MentionUser { value } if value.value.len() > MAX_ID_LEN => self
+                .meter
+                .span(out, self.as_text("@", &value.value, "", style)),
             Inline::MentionUser { value } => {
                 self.meter.span(out, self.mention_user(&value.value, style))
             }
+            Inline::MentionChannel { value } if value.value.len() > MAX_ID_LEN => self
+                .meter
+                .span(out, self.as_text("#", &value.value, "", style)),
             Inline::MentionChannel { value } => self.meter.span(
                 out,
                 TextSpan {
@@ -941,24 +1086,26 @@ impl Walker<'_, '_> {
             ),
             Inline::Timestamp { value, fallback } => {
                 let date = value.date();
+                let mut units_read = 0;
                 // A `PLAIN_TEXT` node, or a `[start, end]` range of `msg`.
                 let given = fallback.as_ref().and_then(|f| {
                     if let Some(v) = f.get("value").and_then(|v| v.as_str()) {
                         return Some(cut_at(v, self.meter.left.get()).to_owned());
                     }
                     let range = f.as_array()?;
-                    let units = self
-                        .utf16
-                        .get_or_init(|| self.source.msg.encode_utf16().collect());
                     let start = range.first()?.as_u64()?;
-                    // No more than can be kept: every unit is at least a byte.
-                    let room = u64::try_from(self.meter.left.get()).unwrap_or(u64::MAX);
-                    let end = range.get(1)?.as_u64()?.min(start.saturating_add(room));
-                    utf16_slice(units, start, end)
+                    let end = range.get(1)?.as_u64()?;
+                    // A range that is not read, or splits a character, shows
+                    // the date.
+                    let (text, read) = self.range(start, end)?;
+                    units_read = read;
+                    text
                 });
-                // A blank fallback is read but not shown: it costs what it
-                // would have, so that many of them cannot take unbounded work.
-                let read = given.as_ref().map_or(0, String::len);
+                // What was read is charged, shown or not (a blank or
+                // undecodable fallback, the prefix encoded to reach a range):
+                // many of them cannot take unbounded work, and a tree never
+                // encodes more units than its meter had.
+                let read = given.as_ref().map_or(0, String::len).max(units_read);
                 let text = given
                     .filter(|t| !t.trim().is_empty())
                     .or_else(|| date.map(|d| d.to_iso()))
@@ -977,9 +1124,17 @@ impl Walker<'_, '_> {
     /// `[ ](permalink)` of a quote or forward: a blank label and the target
     /// of one of the message's attachments (as the desktop decides). The
     /// target is looked up first: the label is read only for a quote link.
+    /// A link longer than [`MAX_URL_LEN`] is never one, and is not hashed.
     fn is_quote_link(&self, src: &str, label: &[Inline]) -> bool {
+        if src.len() > MAX_URL_LEN {
+            return false;
+        }
         let links = self.quote_links.get_or_init(|| match self.source.links {
-            Links::Attachments(a) => a.iter().filter_map(|a| a.message_link.as_deref()).collect(),
+            Links::Attachments(a) => a
+                .iter()
+                .filter_map(|a| a.message_link.as_deref())
+                .filter(|l| l.len() <= MAX_URL_LEN)
+                .collect(),
             Links::Given(l) => l.iter().map(String::as_str).collect(),
         });
         !links.is_empty() && links.contains(src) && label.iter().all(is_blank)
@@ -997,16 +1152,17 @@ impl Walker<'_, '_> {
                     let mut names = HashMap::new();
                     for x in self.source.mentions {
                         if let Some(u) = x.username.as_deref() {
-                            names.entry(u).or_insert(x.name.as_deref());
+                            names.entry(u).or_insert_with(|| {
+                                x.name
+                                    .as_deref()
+                                    .map(|n| label(n, MAX_LABEL))
+                                    .filter(|n| !n.is_empty())
+                            });
                         }
                     }
                     names
                 });
-                names
-                    .get(name)
-                    .copied()
-                    .flatten()
-                    .filter(|n| !n.trim().is_empty())
+                names.get(name).and_then(Option::as_deref)
             })
             .flatten();
         let shown = resolved.unwrap_or(name);
@@ -1020,6 +1176,21 @@ impl Walker<'_, '_> {
     }
 
     fn emoji(&self, e: &md::Emoji, style: &Style) -> Option<TextSpan> {
+        let value = e.value.as_ref().map(|v| v.value.as_str());
+        let fields = [e.unicode.as_deref(), e.short_code.as_deref(), value];
+        if fields.iter().flatten().any(|f| f.len() > MAX_ID_LEN) {
+            // Longer than an id can be: what the node holds, as plain text;
+            // a shortcode keeps its colons (the closing one unless it is cut).
+            let unicode = e.unicode.as_deref().filter(|u| !u.is_empty());
+            if let Some(u) = unicode {
+                return Some(self.as_text("", u, "", style));
+            }
+            let code = [e.short_code.as_deref(), value]
+                .into_iter()
+                .flatten()
+                .find(|f| !f.is_empty())?;
+            return Some(self.as_text(":", code, ":", style));
+        }
         let code = e
             .short_code
             .as_deref()
@@ -1058,17 +1229,6 @@ impl Walker<'_, '_> {
             ..style.span(&text)
         })
     }
-}
-
-/// `units[start..end]` of a message in UTF-16 units (JavaScript string
-/// offsets).
-fn utf16_slice(units: &[u16], start: u64, end: u64) -> Option<String> {
-    let start = usize::try_from(start).ok()?;
-    let end = usize::try_from(end).ok()?;
-    if start >= end {
-        return None;
-    }
-    String::from_utf16(units.get(start..end)?).ok()
 }
 
 /// The real host of `src` when the shown `label` is a whole URL of another
@@ -1770,6 +1930,407 @@ pub(crate) mod tests {
             panic!("no link");
         };
         assert!(Rc::ptr_eq(a, b));
+    }
+
+    /// A mention, a channel or an emoji whose value is longer than any can
+    /// be is plain text, cut before it is copied, with no reference (the
+    /// shapes of `mention_1m`, `channel_1m`, `emoji_1m` of check 3, at 240 KB
+    /// a value so that the tree stays within its limits). At the limits:
+    /// an id of 255 bytes is a mention, an emoji value of 255 bytes an
+    /// emoji, and the longest name the server registers (76 bytes) resolves.
+    /// A shortcode shown as text keeps its colons, the closing one only
+    /// when nothing of it was cut.
+    #[test]
+    fn overlong_mentions_and_emoji_are_text() {
+        let long = "x".repeat(240_000);
+        for (node, prefix) in [
+            (json!({"type": "MENTION_USER", "value": plain(&long)}), "@x"),
+            (
+                json!({"type": "MENTION_CHANNEL", "value": plain(&long)}),
+                "#x",
+            ),
+            (
+                json!({"type": "EMOJI", "value": plain(&long), "shortCode": long}),
+                ":xx",
+            ),
+            (
+                json!({"type": "EMOJI", "value": null, "unicode": long}),
+                "xx",
+            ),
+        ] {
+            let nodes: Vec<Value> = (0..2).map(|_| node.clone()).collect();
+            let m = message(para(json!(nodes)));
+            assert!(m.md.is_some(), "within the tree limits");
+            let got = body(&m, MAX_TEXT_WEIGHT);
+            let w = weight(&got);
+            assert!(w <= MAX_TEXT_WEIGHT, "{w}");
+            assert_eq!(w, lowered(got.clone()));
+            let spans: Vec<&TextSpan> = got.blocks.iter().flat_map(|b| &b.spans).collect();
+            assert!(
+                spans
+                    .iter()
+                    .all(|s| s.mention.is_none() && s.emoji.is_none())
+            );
+            assert!(spans[0].text.starts_with(prefix), "{prefix}");
+            assert_eq!(spans.last().map(|s| s.text.as_str()), Some(MARK));
+            eprintln!("{prefix}: 2 nodes of 240 KB: {w} bytes");
+        }
+        let node = |kind: &str, name: &str| json!({"type": kind, "value": plain(name)});
+        let id = "b".repeat(MAX_ID_LEN);
+        let over = "b".repeat(MAX_ID_LEN + 1);
+        assert_eq!(
+            render(para(json!([node("MENTION_USER", &id)]))),
+            vec![p(vec![mention(&format!("@{id}"), MentionKind::User, &id)])]
+        );
+        assert_eq!(
+            render(para(json!([node("MENTION_USER", &over)]))),
+            vec![p(vec![s(&format!("@{over}"))])]
+        );
+        assert_eq!(
+            render(para(json!([node("MENTION_CHANNEL", &id)]))),
+            vec![p(vec![mention(&format!("#{id}"), MentionKind::Room, &id)])]
+        );
+        assert_eq!(
+            render(para(json!([node("MENTION_CHANNEL", &over)]))),
+            vec![p(vec![s(&format!("#{over}"))])]
+        );
+        let code = "e".repeat(MAX_ID_LEN);
+        let longer = "e".repeat(MAX_ID_LEN + 1);
+        let emoji = |node: Value| render(para(json!([node]))).remove(0).spans.remove(0);
+        let short = |c: &str| emoji(json!({"type": "EMOJI", "value": plain(c), "shortCode": c}));
+        assert!(short(&code).emoji.is_some());
+        let text = short(&longer);
+        assert_eq!((text.emoji, text.text), (None, format!(":{longer}:")));
+        let unicode = "😀".repeat(MAX_ID_LEN / 4);
+        let got = emoji(json!({"type": "EMOJI", "value": null, "unicode": unicode}));
+        assert_eq!(got.emoji.map(|e| e.unicode), Some(Some(unicode.clone())));
+        let over = format!("{unicode}xxxx");
+        let got = emoji(json!({"type": "EMOJI", "value": null, "unicode": over}));
+        assert_eq!((got.emoji, got.text), (None, over));
+        // The longest name the server registers is an emoji.
+        let longest = rustket_core::emoji::all_shortcodes()
+            .max_by_key(|c| c.len())
+            .unwrap();
+        assert!(longest.len() > 64, "{longest}");
+        let got = short(longest);
+        let want = rustket_core::emoji::to_unicode(longest).unwrap();
+        assert_eq!(got.emoji.and_then(|e| e.unicode).as_deref(), Some(want));
+        assert_eq!(got.text, want);
+        // Cut: the closing colon is left out.
+        let mut m = message(para(
+            json!([{"type": "EMOJI", "value": plain(&long), "shortCode": long}]),
+        ));
+        m.msg = String::new();
+        let got = body(&m, 1000);
+        let first = &got.blocks[0].spans[0].text;
+        assert!(first.starts_with(":xx") && !first.ends_with(':'), "{first}");
+    }
+
+    /// With real names on, a mention shows its user's real name as a label
+    /// of at most [`MAX_LABEL`] characters, however long the stored name
+    /// is, in every one of many mentions of that user.
+    #[test]
+    fn a_mentions_real_name_is_a_label() {
+        let name = format!("Bob {}", "y".repeat(1_000_000));
+        let nodes: Vec<Value> = (0..100)
+            .map(|_| json!({"type": "MENTION_USER", "value": plain("bob")}))
+            .collect();
+        let m: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": "", "md": para(json!(nodes)),
+            "mentions": [{"_id": "u2", "username": "bob", "name": name}]
+        }))
+        .unwrap();
+        let got = body(&m, MAX_TEXT_WEIGHT);
+        let spans: Vec<&TextSpan> = got.blocks.iter().flat_map(|b| &b.spans).collect();
+        assert_eq!(spans.len(), 100);
+        let shown = format!("@{}", label(&name, MAX_LABEL));
+        assert_eq!(shown.chars().count(), 1 + MAX_LABEL);
+        for span in spans {
+            assert_eq!(*span, mention(&shown, MentionKind::User, "bob"));
+        }
+        eprintln!(
+            "100 mentions of a megabyte real name: {} bytes",
+            weight(&got)
+        );
+    }
+
+    /// A timestamp's range fallback reads only the start of `msg` that the
+    /// text can still keep: a range past it shows the date (`ts_range` of
+    /// check 3). A range that splits a character shows the date too, and
+    /// costs what it read: 200 of them over 2000 units each cannot be free.
+    #[test]
+    fn timestamp_ranges_read_only_what_can_be_kept() {
+        let stamp = |fallback: Value| {
+            json!({"type": "TIMESTAMP", "value": {"timestamp": "1794067677"},
+                   "fallback": fallback})
+        };
+        let date = |r: &RichText| r.blocks[0].spans[0].timestamp_ms;
+        let mut m = message(para(json!([stamp(json!([900_000, 900_010]))])));
+        m.msg = format!("{}0123456789", "x".repeat(900_000));
+        let got = body(&m, MAX_TEXT_WEIGHT);
+        assert!(!flat(&got).contains("0123456789"), "{}", flat(&got));
+        assert_eq!(date(&got), Some(1_794_067_677_000));
+        let mut m = message(para(json!([stamp(json!([0, 10]))])));
+        m.msg = format!("0123456789{}", "x".repeat(900_000));
+        let got = body(&m, MAX_TEXT_WEIGHT);
+        assert_eq!(flat(&got), "0123456789");
+        assert_eq!(date(&got), Some(1_794_067_677_000));
+
+        let one = message(para(json!([stamp(json!([0, 1]))])));
+        let mut m = one.clone();
+        m.msg = "😀".repeat(1000);
+        assert_eq!(date(&body(&m, MAX_TEXT_WEIGHT)), Some(1_794_067_677_000));
+        assert!(!flat(&body(&m, MAX_TEXT_WEIGHT)).contains('😀'));
+        let splits: Vec<Value> = (0..200).map(|_| stamp(json!([0, 1999]))).collect();
+        let mut m = message(para(json!(splits)));
+        m.msg = "😀".repeat(1000);
+        let got = body(&m, 20_000);
+        let w = weight(&got);
+        assert!(w <= 20_000, "{w}");
+        let spans: Vec<&TextSpan> = got.blocks.iter().flat_map(|b| &b.spans).collect();
+        assert!(spans.len() < 20, "{}", spans.len());
+        assert_eq!(spans.last().map(|s| s.text.as_str()), Some(MARK));
+    }
+
+    /// `plain_within` before its text was cut ahead of the split.
+    fn plain_uncut(text: &str, limit: usize) -> RichText {
+        let meter = Meter::new(limit);
+        let mut blocks = Vec::new();
+        if text.is_empty() {
+            return RichText { blocks };
+        }
+        for line in text.split('\n') {
+            if !meter.open(&BlockKind::Paragraph) {
+                blocks.push(TextBlock {
+                    kind: BlockKind::Paragraph,
+                    quote_depth: 0,
+                    spans: vec![mark_span()],
+                });
+                break;
+            }
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let mut spans = Vec::new();
+            if !line.is_empty() {
+                meter.span(
+                    &mut spans,
+                    TextSpan {
+                        text: cut_at(line, limit).to_owned(),
+                        ..TextSpan::default()
+                    },
+                );
+            }
+            blocks.push(TextBlock {
+                kind: BlockKind::Paragraph,
+                quote_depth: 0,
+                spans,
+            });
+            if meter.is_cut() {
+                break;
+            }
+        }
+        RichText { blocks }
+    }
+
+    /// The cuts made before a long value is read change nothing a text
+    /// shows: plain lines cut before they are split, the last line of a code
+    /// block and a table's cells cut before they are copied give what the
+    /// whole value gave, the mark included, at every limit. (Output only:
+    /// the work left out is what the measurements show.)
+    #[test]
+    fn cuts_before_reading_change_nothing_shown() {
+        let long = "x".repeat(300_000);
+        let lines = [
+            long.clone(),
+            format!("ab\n{long}"),
+            format!("ab\r\n{}\r\nc", "é".repeat(150_000)),
+            "a\n".repeat(150_000),
+            "\r\n".repeat(150_000),
+            format!("{}\n", "中".repeat(100_000)),
+        ];
+        let limits = [
+            0,
+            MIN_WEIGHT,
+            MIN_WEIGHT + 1,
+            40,
+            100,
+            1000,
+            65_536,
+            MAX_TEXT_WEIGHT,
+        ];
+        for text in &lines {
+            for limit in limits {
+                assert_eq!(
+                    plain_within(text, limit),
+                    plain_uncut(text, limit),
+                    "{limit}"
+                );
+            }
+        }
+
+        let code = |lines: &[&str]| {
+            let lines: Vec<Value> = lines
+                .iter()
+                .map(|l| json!({"type": "CODE_LINE", "value": plain(l)}))
+                .collect();
+            json!([{"type": "CODE", "language": "none", "value": lines}])
+        };
+        let table = |cells: &[&str]| {
+            let cells: Vec<Value> = cells
+                .iter()
+                .map(|c| json!({"type": "TABLE_CELL", "value": [plain(c), plain("+")]}))
+                .collect();
+            json!([{"type": "TABLE", "value": {"header": cells, "rows": []}}])
+        };
+        let wide = "é".repeat(150_000);
+        for limit in [MIN_WEIGHT, 40, 100, 1000, 65_536, MAX_TEXT_WEIGHT] {
+            let near = |s: &str| s.chars().take(limit + 4).collect::<String>();
+            for value in [long.as_str(), wide.as_str()] {
+                let cut = near(value);
+                for (whole, shortened) in [
+                    (code(&["ab", value]), code(&["ab", &cut])),
+                    (code(&[value, "ab"]), code(&[&cut])),
+                    (table(&[value, "b"]), table(&[&cut])),
+                    (table(&["a", value, "b"]), table(&["a", &cut])),
+                ] {
+                    let render_at = |md: Value| {
+                        let mut m = message(md);
+                        m.msg = String::new();
+                        body(&m, limit)
+                    };
+                    let got = render_at(whole);
+                    assert_eq!(got, render_at(shortened), "{limit}");
+                    assert!(weight(&got) <= limit.max(MIN_WEIGHT));
+                }
+            }
+        }
+    }
+
+    /// A link longer than [`MAX_URL_LEN`] is never a quote link: it is
+    /// not hashed, and a message's longer `message_link`s are not collected.
+    #[test]
+    fn overlong_links_are_never_quote_links() {
+        let (url, emoji) = cx_parts();
+        let cx = RichContext {
+            emoji: &emoji,
+            url: &url,
+            real_names: false,
+        };
+        let long = target(MAX_URL_LEN + 1);
+        let short = "https://chat.example.com/channel/x?msg=abc";
+        let attachments: Vec<rocketchat::models::MessageAttachment> = [long.as_str(), short]
+            .into_iter()
+            .map(|l| serde_json::from_value(json!({"message_link": l})).unwrap())
+            .collect();
+        let source = Source {
+            msg: "",
+            mentions: &[],
+            links: Links::Attachments(&attachments),
+        };
+        let w = Walker::new(&source, &cx, MAX_TEXT_WEIGHT);
+        assert!(!w.is_quote_link(&long, &[]));
+        assert!(w.quote_links.get().is_none(), "refused before the lookup");
+        assert!(w.is_quote_link(short, &[]));
+        assert_eq!(
+            w.quote_links
+                .get()
+                .map(|l| l.iter().copied().collect::<Vec<_>>()),
+            Some(vec![short])
+        );
+    }
+
+    /// What a range fallback encodes is charged: the units the prefix grows
+    /// by, once per tree, or the slice when that is longer. A range whose
+    /// prefix needs more units than the meter has left is not read at all.
+    /// Ends are bounded in `u64` before they become offsets.
+    #[test]
+    fn timestamp_ranges_charge_what_they_encode() {
+        let (url, emoji) = cx_parts();
+        let cx = RichContext {
+            emoji: &emoji,
+            url: &url,
+            real_names: false,
+        };
+        let msg = "x".repeat(10_000);
+        let source = Source {
+            msg: &msg,
+            mentions: &[],
+            links: Links::Given(&[]),
+        };
+        let walker = |left: usize| Walker::new(&source, &cx, left + MIN_WEIGHT);
+        let prefix = |w: &Walker<'_, '_>| (w.utf16.borrow().len(), w.utf16_read.get());
+        let x = |n: usize| Some("x".repeat(n));
+
+        // Past what is left: not read, the prefix untouched.
+        let w = walker(100);
+        assert_eq!(w.range(500, 501), None);
+        assert_eq!(w.range(101, 102), None);
+        assert_eq!(prefix(&w), (0, 0));
+        assert_eq!(w.range(99, 100), Some((x(1), 100)));
+        assert_eq!(prefix(&w), (100, 100));
+
+        // Two ranges into the same prefix: the prefix is charged once.
+        let w = walker(5000);
+        assert_eq!(w.range(4000, 4001), Some((x(1), 4001)));
+        assert_eq!(w.range(3999, 4000), Some((x(1), 1)));
+        assert_eq!(w.range(0, 4000), Some((x(4000), 4000)));
+        assert_eq!(w.range(4000, 4010), Some((x(10), 10)));
+        assert_eq!(prefix(&w), (4010, 4010));
+
+        // Huge and reversed ends.
+        let w = walker(100);
+        assert_eq!(w.range(0, u64::MAX), Some((x(100), 100)));
+        let w = walker(100);
+        assert_eq!(w.range(u64::MAX - 1, u64::MAX), None);
+        assert_eq!(w.range(u64::MAX, u64::MAX), None);
+        assert_eq!(w.range(50, 10), None);
+        assert_eq!(w.range(10, 10), None);
+        assert_eq!(prefix(&w), (0, 0));
+        // Beyond the text: what was encoded is charged, nothing shown.
+        let w = walker(20_000);
+        assert_eq!(w.range(10_005, 10_010), Some((None, 10_000)));
+
+        // Wide characters: bulk encoding stops at the units wanted (one
+        // more when the end splits a pair).
+        let msg = format!("{}{}", "中".repeat(10), "😀".repeat(10));
+        let source = Source {
+            msg: &msg,
+            mentions: &[],
+            links: Links::Given(&[]),
+        };
+        let w = Walker::new(&source, &cx, 1000);
+        assert_eq!(w.range(9, 10), Some((Some("中".into()), 10)));
+        assert_eq!(prefix(&w), (10, 30));
+        assert_eq!(w.range(10, 11), Some((None, 2)));
+        assert_eq!(prefix(&w), (12, 34));
+        assert_eq!(w.range(10, 12), Some((Some("😀".into()), 2)));
+        assert_eq!(*w.units(usize::MAX), msg.encode_utf16().collect::<Vec<_>>());
+    }
+
+    /// A message at the server's default limit (5000 characters) with a
+    /// timestamp at its end keeps its fallback text, also in a row squeezed
+    /// to its allowance (32 KiB: such a plain text weighs at most 15 KB).
+    #[test]
+    fn an_ordinary_timestamp_at_the_end_keeps_its_fallback() {
+        let tag = "<t:1794067677:t>";
+        for head in ["word ".repeat(996), "中".repeat(4984)] {
+            let text = format!("{head}{tag}");
+            assert!(text.chars().count() <= 5000);
+            let start = head.encode_utf16().count();
+            let m: Message = serde_json::from_value(json!({
+                "_id": "m", "rid": "r", "msg": text,
+                "md": para(json!([plain(&head),
+                    {"type": "TIMESTAMP", "value": {"timestamp": "1794067677", "format": "t"},
+                     "fallback": [start, start + tag.len()]}]))
+            }))
+            .unwrap();
+            for limit in [MAX_TEXT_WEIGHT, crate::dto::timeline::ROW_ALLOWANCE] {
+                let got = body(&m, limit);
+                let spans = &got.blocks[0].spans;
+                assert_eq!(spans.len(), 2, "{limit}");
+                assert_eq!(spans[1].text, tag, "{limit}");
+                assert_eq!(spans[1].timestamp_ms, Some(1_794_067_677_000));
+            }
+        }
     }
 
     #[test]

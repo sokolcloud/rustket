@@ -125,7 +125,9 @@ pub(crate) const MAX_ID_LEN: usize = 255;
 /// `s` as a one-line label: bidi controls removed, runs of white space
 /// collapsed to one space, trimmed, and at most `max_chars` characters, the
 /// last of them `…` when it was cut. It reads at most `16 * max_chars` bytes
-/// of `s`; what lies past that counts as cut.
+/// of `s`; what lies past that counts as cut. A label of which nothing is
+/// shown (white space and bidi controls only, as far as it reads) is empty,
+/// even when it was cut.
 pub(crate) fn label(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -157,7 +159,9 @@ pub(crate) fn label(s: &str, max_chars: usize) -> String {
             count += 1;
         }
     }
-    if cut {
+    // Nothing shown is nothing cut: a label of only white space or bidi
+    // controls is empty, however long.
+    if cut && !out.is_empty() {
         if count == max_chars {
             out.pop();
         }
@@ -226,6 +230,18 @@ mod tests {
             t.push('…');
             t
         }
+    }
+
+    /// A label of only white space or bidi controls is empty, also when it
+    /// is longer than `label` reads.
+    #[test]
+    fn long_blank_labels_are_empty() {
+        for blank in [" ", "\u{202E}", " \u{2066}\t"] {
+            let long = blank.repeat(16 * MAX_LABEL + 1);
+            assert_eq!(label(&long, MAX_LABEL), "", "{blank:?}");
+            assert_eq!(label(&format!("{long}x"), MAX_LABEL), "", "{blank:?}");
+        }
+        assert_eq!(label(&format!(" {}", "x".repeat(16 * MAX_LABEL)), 3), "xx…");
     }
 
     #[test]

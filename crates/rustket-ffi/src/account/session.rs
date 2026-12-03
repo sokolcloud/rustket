@@ -351,6 +351,10 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         Followup::AvatarChanged { username, uid, rid } => {
             let id = |s: Option<String>| s.filter(|s| s.len() <= MAX_ID_LEN);
             let (username, uid, rid) = (id(username), id(uid), id(rid));
+            if username.is_none() && uid.is_none() && rid.is_none() {
+                // Nothing left to name: every id was too long.
+                return;
+            }
             let discussions = rid
                 .as_deref()
                 .map(|rid| discussions_of(&actor.ws, rid))

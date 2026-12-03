@@ -14,14 +14,15 @@ use rustket_core::Workspace;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::permissions::{self, PostBlock};
-use rustket_core::room_list::{self as core_list, Avatar, RoomListOptions};
+use rustket_core::room_list::{self as core_list, Avatar};
 use rustket_core::system_text::{self, Arg};
 use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem};
 use rustket_core::typing::TypingLabel;
+use rustket_core::workspace::RoomEntry;
 
 use super::account::PresenceStatus;
 use super::attachment::{self, Attachment, AttachmentContext};
-use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text, weight};
+use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
 use super::room_list::{AVATAR_PX, RoomKind, avatar_url};
 use super::text::{
     LocalizedText, MAX_ID_LEN, MAX_LABEL, MAX_LINE, TextValue, cut_at, label, sanitize_bidi,
@@ -128,6 +129,8 @@ pub struct RoomHeader {
     pub name: String,
     pub kind: RoomKind,
     /// Same-origin; needs the account's credentials (`Account.fetch_asset`).
+    /// Empty when the room id is longer than 255 bytes: show the
+    /// placeholder.
     pub avatar_url: String,
     /// The room topic on one line, at most 1000 characters (a longer one
     /// ends with `…`); `None` when empty.
@@ -200,8 +203,9 @@ pub struct MessageRow {
     /// weigh at most half of the row's bound without their texts: past it
     /// they are left out from the first that does not fit.
     pub attachments: Vec<Attachment>,
-    /// Reactions, sorted by their key: at most 50, the signed-in user's own
-    /// first, then the others by key.
+    /// Reactions, sorted by their key. At most 50 are listed: the signed-in
+    /// user's own (up to 50), then the others in key order until there are
+    /// 50.
     pub reactions: Vec<ReactionStub>,
     /// How many reactions of the message `reactions` does not list (past
     /// the 50, or with a key longer than 255 bytes); 0 for nearly every
@@ -307,7 +311,8 @@ pub enum RoomClosedReason {
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Asset {
     pub bytes: Vec<u8>,
-    /// The server's `Content-Type`, if it sent one.
+    /// The server's `Content-Type` without its parameters, lower case, when
+    /// it sent a valid one of at most 127 bytes.
     pub content_type: Option<String>,
 }
 
@@ -485,15 +490,35 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
             dm_status: None,
         };
     };
-    let opts = RoomListOptions {
-        use_real_names: real_names,
-        ..RoomListOptions::default()
+    // Drawn as the room-list row is (`room_list::item`), without the row's
+    // preview: that is a pass over the room's last message.
+    let kind = core_list::room_kind(entry);
+    let partner = (kind == core_list::RoomKind::Direct)
+        .then(|| dm_partner(ws, entry))
+        .flatten();
+    let avatar = match partner {
+        Some(u) if u.len() <= MAX_ID_LEN => Avatar::User {
+            username: u.to_owned(),
+        },
+        // As the room list draws it: the room's picture without an etag.
+        Some(_) => Avatar::Room {
+            rid: rid.to_owned(),
+            etag: None,
+        },
+        None => Avatar::Room {
+            rid: rid.to_owned(),
+            etag: entry
+                .room
+                .as_ref()
+                .and_then(|r| r.avatar_etag.as_deref())
+                .filter(|e| e.len() <= MAX_ID_LEN)
+                .map(str::to_owned),
+        },
     };
-    let item = core_list::item(ws, entry, &opts);
     RoomHeader {
-        name: label(&item.display_name, MAX_LABEL),
-        kind: item.kind.into(),
-        avatar_url: avatar_url(url, &item.avatar, rid),
+        name: label(&core_list::display_name(ws, entry, real_names), MAX_LABEL),
+        kind: kind.into(),
+        avatar_url: avatar_url(url, &avatar, rid),
         topic: entry
             .room
             .as_ref()
@@ -502,8 +527,27 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
             .filter(|t| !t.is_empty()),
         send,
         can_react: permissions::can_react(ws, rid),
-        dm_status: item.dm_status.map(Into::into),
+        dm_status: partner.map(|u| ws.presence().status_by_username(u).into()),
     }
+}
+
+/// The DM partner the room list names and draws a direct room by: the
+/// first other user name of the room, else of the subscription's name (the
+/// core's `room_list::other_participants`, which it does not export).
+fn dm_partner<'e>(ws: &Workspace, e: &'e RoomEntry) -> Option<&'e str> {
+    let me = ws.username().unwrap_or_default();
+    let listed = e
+        .room
+        .as_ref()
+        .and_then(|r| r.usernames.as_ref())
+        .and_then(|l| l.iter().find(|u| *u != me));
+    if let Some(u) = listed {
+        return Some(u);
+    }
+    e.name()
+        .split(',')
+        .map(str::trim)
+        .find(|u| !u.is_empty() && *u != me)
 }
 
 /// What every row needs besides its item.
@@ -606,8 +650,8 @@ fn body(m: &Message, cx: &RowContext<'_>, budget: &Cell<usize>) -> MessageBody {
     } else if m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m) {
         MessageBody::Encrypted
     } else {
-        let text = rich_text(m, &cx.rich(), MAX_TEXT_WEIGHT.min(budget.get()));
-        budget.set(budget.get().saturating_sub(weight(&text)));
+        let (text, charged) = rich_text_charged(m, &cx.rich(), MAX_TEXT_WEIGHT.min(budget.get()));
+        budget.set(budget.get().saturating_sub(charged));
         MessageBody::Rich { text }
     }
 }
@@ -620,7 +664,9 @@ pub(crate) fn system_text(m: &Message, real_names: bool) -> LocalizedText {
     // as `label` reads (and a little more, so that a cut still shows).
     let head = |s: &str| cut_at(s, 16 * MAX_LINE + 4).to_owned();
     let light = Message {
-        t: m.t.clone(),
+        // A long type is no type the core knows: the text of an unknown type
+        // shows the head of it.
+        t: m.t.as_deref().map(head),
         msg: head(&m.msg),
         role: m.role.as_deref().map(head),
         u: rocketchat::models::UserRef {
@@ -870,6 +916,7 @@ pub(crate) fn locale_samples() -> Vec<LocalizedText> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::super::attachment::{AttachmentContent, FileMedia};
+    use super::super::rich::weight;
     use super::*;
     use rocketchat::RcDate;
     use rocketchat::models::{Room, Setting, Subscription, User};
@@ -1920,11 +1967,19 @@ mod tests {
         // The newest rows drew on the pool, every row is cut cleanly, and
         // the ordinary one is whole.
         assert_eq!(content_weight(row(&s, "w23")), content_weight(one));
-        // What rows weigh above their allowance comes out of the pool (the
-        // older rows share what the newest left of it: a cut ends before a
-        // span whose link does not fit, so a few KiB may be left).
+        // Each row within exactly its own limit: the allowance plus what the
+        // newer rows left of the pool (a cut ends before a span whose link
+        // does not fit, so the older rows share a few KiB). This guards the
+        // pool's rule row by row; the order inside a row is guarded by the
+        // C3 tests below.
+        let mut pool = PUBLISH_POOL;
+        for r in s.rows.iter().rev() {
+            let limit = MAX_ROW_WEIGHT.min(ROW_ALLOWANCE + pool);
+            let w = content_weight(r);
+            assert!(w <= limit, "{}: {w} > {limit}", r.id);
+            pool -= w.saturating_sub(ROW_ALLOWANCE);
+        }
         assert!(above_allowance(&s) <= PUBLISH_POOL);
-        assert!(content_weight(row(&s, "w00")) <= ROW_ALLOWANCE + 8 * 1024);
         assert_eq!(row(&s, "ordinary"), &alone);
     }
 
@@ -2218,6 +2273,31 @@ mod tests {
         eprintln!("4 MiB topic: system row {bytes} bytes, header {header} bytes");
     }
 
+    /// A system message of a megabyte type no one knows: the unknown-type
+    /// text names the type's head (a line of [`MAX_LINE`] characters), cut
+    /// before it is copied.
+    #[test]
+    fn an_overlong_system_type_shows_its_head() {
+        let mut ws = open();
+        let kind = "k".repeat(MIB);
+        ws.apply_message(msg("sys", 0, "bob", json!({"t": kind})));
+        let s = snap(&ws);
+        let MessageBody::System { text } = &row(&s, "sys").body else {
+            panic!()
+        };
+        assert_eq!(text.key, "room_render.sys.unknown");
+        let shown = text
+            .args
+            .iter()
+            .find_map(|a| match &a.value {
+                TextValue::Text { value } if a.name == "kind" => Some(value.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(shown, label(&kind, MAX_LINE));
+        assert_eq!(shown.chars().count(), MAX_LINE);
+    }
+
     /// A direct message with a partner whose user name is a megabyte: the
     /// header's name is cut, its picture is the room's; a typing line with a
     /// megabyte name is cut too.
@@ -2248,6 +2328,192 @@ mod tests {
         let bytes = lowered(s.clone());
         assert!(bytes < 2048, "{bytes}");
         eprintln!("DM with a megabyte name, typing: snapshot {bytes} bytes");
+    }
+
+    /// `ts_far_ascii` of check 4: 32 cards, each a text of 250 001
+    /// characters whose tree is one timestamp with the range `[250000,
+    /// 250001]`. What a card's tree encodes to reach the range is charged
+    /// to the row, so at most `MAX_ROW_WEIGHT / 250 001 + 1` cards read
+    /// their range and show its text; the others show the date.
+    #[test]
+    fn far_timestamp_ranges_are_charged_to_the_row() {
+        let tree = json!([{"type": "PARAGRAPH", "value": [{"type": "TIMESTAMP",
+            "value": {"timestamp": "1794067677", "format": "t"},
+            "fallback": [250_000, 250_001]}]}]);
+        let mut text = "a".repeat(250_000);
+        text.push('b');
+        let cards: Vec<Value> = (0..32)
+            .map(|_| json!({"title": "c", "text": text, "md": tree}))
+            .collect();
+        let mut ws = open();
+        ws.apply_message(msg(
+            "x",
+            100,
+            "mallory",
+            json!({"msg": "", "attachments": cards}),
+        ));
+        let s = snap(&ws);
+        let r = row(&s, "x");
+        let shown: Vec<String> = r
+            .attachments
+            .iter()
+            .filter_map(|a| match &a.content {
+                AttachmentContent::Card { text: Some(t), .. } => {
+                    Some(t.blocks[0].spans[0].text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let read = shown.iter().filter(|t| *t == "b").count();
+        let dates = shown.iter().filter(|t| t.starts_with("2026-")).count();
+        assert!(read >= 1, "{shown:?}");
+        assert!(read <= MAX_ROW_WEIGHT / 250_001 + 1, "{read}");
+        assert_eq!(read + dates, 32, "{shown:?}");
+        assert!(content_weight(r) <= MAX_ROW_WEIGHT);
+        eprintln!("32 far ranges: {read} read, {dates} dates");
+    }
+
+    /// The header is drawn as the room's room-list row (the core's
+    /// `room_list::item`) without that row's preview: for each kind of
+    /// room, with real names off and on, its name, kind, picture and
+    /// presence are the item's. The cases include where the two rules could
+    /// part: a DM whose room names another partner than its subscription, a
+    /// DM with oneself, a partner who is away, and a partner name too long
+    /// for an address in a room with a picture etag. The test sees only the
+    /// output: it guards that the header's own rule matches the core's, not
+    /// the work left out (a header built through `item` passes it too), so
+    /// the last message is short: a heavy one would prove nothing here.
+    #[test]
+    fn header_is_the_room_list_item_without_its_preview() {
+        use rocketchat::models::UserStatus;
+        use rustket_core::room_list::RoomListOptions;
+        let last = json!({"_id": "l", "rid": "r", "msg": "last", "ts": ts(0),
+            "u": {"_id": "id-bob", "username": "bob"}});
+        let sub = |t: &str, name: &str, fname: &str| {
+            json!({"_id": "s", "rid": "r", "t": t, "name": name, "fname": fname,
+                   "u": {"_id": "me", "username": "me"}})
+        };
+        let long = "l".repeat(300);
+        let mut seen = Vec::new();
+        let cases = [
+            (
+                json!({"_id": "r", "t": "c", "name": "general", "fname": "General"}),
+                sub("c", "general", "General"),
+            ),
+            (
+                json!({"_id": "r", "t": "p", "name": "secret", "avatarETag": "e1"}),
+                sub("p", "secret", "Secret"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", "bob"]}),
+                sub("d", "bob", "Bob B"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", "bob"]}),
+                sub("d", "robert", "Robert R"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me"]}),
+                sub("d", "me", "Me M"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", long], "avatarETag": "e1"}),
+                sub("d", &long, "Long L"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["bob", "me", "carol"],
+                       "uids": ["id-bob", "me", "id-carol"]}),
+                sub("d", "bob, carol", "Bob B, Carol C"),
+            ),
+            (
+                json!({"_id": "r", "t": "d"}),
+                sub("d", "me, dave", "Dave D"),
+            ),
+            (
+                json!({"_id": "r", "t": "p", "name": "x", "prid": "p0", "fname": "A talk"}),
+                sub("p", "x", "A talk"),
+            ),
+            (
+                json!({"_id": "r", "t": "c", "name": "crew", "teamMain": true, "teamId": "t1"}),
+                sub("c", "crew", "Crew"),
+            ),
+        ];
+        for (mut room, sub) in cases {
+            room["lastMessage"] = last.clone();
+            let mut ws = workspace(Some(room), Some(sub));
+            ws.apply_user_status("id-bob", Some("bob"), UserStatus::Away, None);
+            ws.apply_user_status("id-dave", Some("dave"), UserStatus::Busy, None);
+            ws.open_room("r");
+            for real_names in [false, true] {
+                let mut snap = Snap::new(&ws);
+                snap.real_names = Some(real_names);
+                let h = snap.take().unwrap().header;
+                let opts = RoomListOptions {
+                    use_real_names: real_names,
+                    ..RoomListOptions::default()
+                };
+                let item = core_list::item(&ws, ws.room("r").unwrap(), &opts);
+                assert!(item.preview.is_some());
+                let want = (
+                    label(&item.display_name, MAX_LABEL),
+                    RoomKind::from(item.kind),
+                    avatar_url(&server(), &item.avatar, "r"),
+                    item.dm_status.map(PresenceStatus::from),
+                );
+                seen.push((h.avatar_url.clone(), h.dm_status));
+                assert_eq!((h.name, h.kind, h.avatar_url, h.dm_status), want);
+            }
+        }
+        // The cases reach what they are for.
+        assert!(seen.contains(&(
+            "https://chat.example.com/avatar/bob?size=128".into(),
+            Some(PresenceStatus::Away)
+        )));
+        assert!(seen.iter().any(|(_, s)| *s == Some(PresenceStatus::Busy)));
+        assert!(seen.contains(&(
+            "https://chat.example.com/avatar/room/r?size=128".into(),
+            Some(PresenceStatus::Offline)
+        )));
+    }
+
+    /// `msg` with `n` attachments nested one in another.
+    fn nested(n: usize) -> String {
+        let mut inner = String::from(r#"{"text":"leaf"}"#);
+        for _ in 1..n {
+            inner = format!(r#"{{"text":"q","attachments":[{inner}]}}"#);
+        }
+        let ts = serde_json::to_string(&ts(100)).unwrap();
+        format!(
+            r#"{{"_id":"deep","rid":"r","msg":"x","ts":{ts},"_updatedAt":{ts},
+                "u":{{"_id":"id-bob","username":"bob"}},"attachments":[{inner}]}}"#
+        )
+    }
+
+    /// The deepest message `serde_json` accepts (63 nested attachments; 64
+    /// pass its nesting limit) is parsed, as text and through a `Value` as
+    /// the DDP client does, published and dropped on a thread of a third of
+    /// the runtime's stack size: the runtime keeps at least three times what
+    /// it needs. Of the shapes measured it needs the most (see
+    /// [`crate::runtime::THREAD_STACK`]).
+    #[test]
+    fn the_deepest_message_fits_the_runtime_stack() {
+        assert!(serde_json::from_str::<Message>(&nested(64)).is_err());
+        let json = nested(63);
+        std::thread::Builder::new()
+            .stack_size(crate::runtime::THREAD_STACK / 3)
+            .spawn(move || {
+                let direct: Message = serde_json::from_str(&json).unwrap();
+                let v: Value = serde_json::from_str(&json).unwrap();
+                let m: Message = serde_json::from_value(v).unwrap();
+                assert_eq!(m.id, direct.id);
+                let mut ws = open();
+                ws.apply_message(m);
+                let s = snap(&ws);
+                assert!(s.rows.iter().any(|r| r.id == "deep"));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

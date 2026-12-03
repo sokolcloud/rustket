@@ -235,7 +235,8 @@ pub struct RoomRow {
     /// names such a room by name.
     pub room_name: String,
     /// The room's avatar: a same-origin URL that needs the account's
-    /// credentials, so load it with `Account.fetch_asset`.
+    /// credentials, so load it with `Account.fetch_asset`. Empty when the
+    /// room id is longer than 255 bytes: show the placeholder.
     pub avatar_url: String,
     pub indicator: Indicator,
     pub favorite: bool,
@@ -436,7 +437,8 @@ impl RoomPreview {
 
 /// The address of `avatar`, the picture of room `rid`'s row. A user name or
 /// id longer than [`MAX_ID_LEN`] is not put into an address: the room's
-/// picture is used instead; such an etag is left out.
+/// picture is used instead; such an etag is left out. Empty when the room
+/// id itself is longer.
 pub(crate) fn avatar_url(server: &ServerUrl, avatar: &Avatar, rid: &str) -> String {
     match avatar {
         Avatar::User { username } if username.len() <= MAX_ID_LEN => {
@@ -456,7 +458,8 @@ pub(crate) fn avatar_url(server: &ServerUrl, avatar: &Avatar, rid: &str) -> Stri
             }
             url
         }
-        _ => server.avatar_room(cut_id(rid), Some(AVATAR_PX)),
+        _ if rid.len() <= MAX_ID_LEN => server.avatar_room(rid, Some(AVATAR_PX)),
+        _ => String::new(),
     }
 }
 
@@ -909,6 +912,21 @@ mod tests {
         assert_eq!(
             url,
             "https://chat.example.com/avatar/room/r1?size=128&etag=a%20b%26c"
+        );
+        // A room id longer than an id may be gives no address.
+        let rid = "r".repeat(MAX_ID_LEN + 1);
+        let room = Avatar::Room {
+            rid: rid.clone(),
+            etag: None,
+        };
+        assert_eq!(avatar_url(&server, &room, &rid), "");
+        let user = Avatar::User {
+            username: "u".repeat(MAX_ID_LEN + 1),
+        };
+        assert_eq!(avatar_url(&server, &user, &rid), "");
+        assert_eq!(
+            avatar_url(&server, &user, "r1"),
+            "https://chat.example.com/avatar/room/r1?size=128"
         );
     }
 }

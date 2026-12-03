@@ -34,7 +34,7 @@ use tokio::task::AbortHandle;
 use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::reading;
-use crate::dto::text::MAX_ID_LEN;
+use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
 use crate::error::{ErrorInfo, Refusal};
 use crate::room::{Room, RoomObserver, RoomShared};
@@ -2255,12 +2255,18 @@ fn too_large() -> FfiError {
     }
 }
 
+/// A download's `Content-Type` as `Asset.content_type`: bounded as an
+/// attachment's type is, without its parameters (`; charset=…`).
+fn asset_type(raw: &str) -> Option<String> {
+    crate::dto::attachment::clean_mime(cut_at(raw, 1024).split(';').next()?)
+}
+
 async fn download(rest: &RestClient, url: &str) -> Result<Asset, FfiError> {
     let dl = rest.download(url).await.map_err(|e| asset_error(&e))?;
     if dl.content_length.is_some_and(|n| n > MAX_ASSET_BYTES) {
         return Err(too_large());
     }
-    let content_type = dl.content_type.clone();
+    let content_type = dl.content_type.as_deref().and_then(asset_type);
     let mut bytes = Vec::new();
     let mut stream = std::pin::pin!(dl.stream());
     while let Some(chunk) = stream.next().await {
@@ -2390,6 +2396,18 @@ mod tests {
         })
         .join()
         .unwrap()
+    }
+
+    #[test]
+    fn asset_types_are_bounded() {
+        assert_eq!(asset_type("image/png").as_deref(), Some("image/png"));
+        assert_eq!(
+            asset_type(" Text/Plain; charset=utf-8").as_deref(),
+            Some("text/plain")
+        );
+        assert_eq!(asset_type(&format!("image/{}", "p".repeat(200))), None);
+        assert_eq!(asset_type(&"x".repeat(1 << 20)), None);
+        assert_eq!(asset_type("not a type"), None);
     }
 
     /// A handle the running actor never opened (as one of an actor that
