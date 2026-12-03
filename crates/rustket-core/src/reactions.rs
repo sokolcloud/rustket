@@ -1,6 +1,8 @@
 //! Who reacted to a message: reactions grouped by emoji and by user, with
 //! the real names the client knows.
 
+use std::collections::HashMap;
+
 use rocketchat::models::Message;
 
 use crate::presence::Presence;
@@ -64,10 +66,13 @@ pub fn groups(m: &Message, presence: &Presence) -> Vec<ReactionGroup> {
 /// Each reactor once, with the emojis they used, in first-seen order.
 pub fn by_user(groups: &[ReactionGroup]) -> Vec<(Reactor, Vec<String>)> {
     let mut out: Vec<(Reactor, Vec<String>)> = Vec::new();
+    // Position in `out` per username.
+    let mut seen: HashMap<&str, usize> = HashMap::new();
     for g in groups {
         for u in &g.users {
-            match out.iter_mut().find(|(r, _)| r.username == u.username) {
-                Some((r, emojis)) => {
+            match seen.get(u.username.as_str()) {
+                Some(&i) => {
+                    let (r, emojis) = &mut out[i];
                     if r.name.is_none() {
                         r.name.clone_from(&u.name);
                     }
@@ -75,7 +80,10 @@ pub fn by_user(groups: &[ReactionGroup]) -> Vec<(Reactor, Vec<String>)> {
                         emojis.push(g.emoji.clone());
                     }
                 }
-                None => out.push((u.clone(), vec![g.emoji.clone()])),
+                None => {
+                    seen.insert(&u.username, out.len());
+                    out.push((u.clone(), vec![g.emoji.clone()]));
+                }
             }
         }
     }

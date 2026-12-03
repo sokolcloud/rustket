@@ -12,7 +12,10 @@ use rocketchat::models::Message;
 use rocketchat::models::md::{self, Block, Inline, ListItem};
 use rustket_core::emoji::{EmojiRegistry, ResolvedEmoji};
 
-use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, is_bidi_control, label, sanitize_bidi};
+use super::text::{
+    MAX_ID_LEN, MAX_LABEL, cut_at, is_bidi_control, is_blank_text, label, sanitize_bidi,
+    trim_bounded, trim_start_bounded,
+};
 
 /// The text of a message, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
@@ -260,6 +263,12 @@ pub(crate) fn weight(r: &RichText) -> usize {
 /// The mark that ends a cut text.
 const MARK: &str = "…";
 
+/// What a timestamp's range fallback leaves of the meter besides its span's
+/// fixed weight: room for the second unit of a pair and for the first
+/// character of its slice, so that a node that is read never shows only the
+/// mark.
+const RANGE_KEEP: usize = 4;
+
 /// What the mark weighs as a paragraph of its own: the least a cut text
 /// weighs, besides its block list.
 const MARK_WEIGHT: usize = 4 + 1 + 4 + (4 + 3 + 5 + 4);
@@ -281,6 +290,10 @@ struct Meter {
     cut: Cell<bool>,
     /// What spans cost beyond what they weigh (work that is not shown).
     unshown: Cell<usize>,
+    /// Text bytes of the spans taken that no timestamp range has used as
+    /// credit yet ([`Walker::range`]): the characters a range encodes to
+    /// reach its slice are mostly ones the text has shown and paid for.
+    credit: Cell<usize>,
 }
 
 impl Meter {
@@ -289,6 +302,7 @@ impl Meter {
             left: Cell::new(limit.saturating_sub(MIN_WEIGHT)),
             cut: Cell::new(false),
             unshown: Cell::new(0),
+            credit: Cell::new(0),
         }
     }
 
@@ -334,6 +348,7 @@ impl Meter {
         let left = self.left.get();
         if w <= left {
             self.left.set(left - w);
+            self.credit.set(self.credit.get() + span.text.len());
             out.push(span);
             return;
         }
@@ -343,6 +358,7 @@ impl Meter {
         if let Some(room) = left.checked_sub(fixed) {
             let keep = cut_at(&span.text, room).len();
             if keep > 0 {
+                self.credit.set(self.credit.get() + keep);
                 span.text.truncate(keep);
                 out.push(span);
             }
@@ -397,7 +413,7 @@ pub(crate) fn plain_within(text: &str, limit: usize) -> RichText {
 }
 
 /// `text` without the `[ ](link)` lines a quote reply starts with.
-fn without_quote_lines(text: &str) -> &str {
+pub(crate) fn without_quote_lines(text: &str) -> &str {
     let mut rest = text;
     while let Some(line_end) = rest.strip_prefix("[ ](").and_then(|r| r.find(")\n")) {
         let line = &rest[4..4 + line_end];
@@ -595,24 +611,24 @@ impl Style {
 /// building it.
 fn is_blank(i: &Inline) -> bool {
     match i {
-        Inline::PlainText { value } | Inline::InlineKatex { value } => value.trim().is_empty(),
-        Inline::InlineCode { value } => value.value.trim().is_empty(),
+        Inline::PlainText { value } | Inline::InlineKatex { value } => is_blank_text(value),
+        Inline::InlineCode { value } => is_blank_text(&value.value),
         Inline::Bold { value }
         | Inline::Italic { value }
         | Inline::Strike { value }
         | Inline::Spoiler { value } => value.iter().all(is_blank),
         // A blank label shows the target.
         Inline::Link { value } => {
-            value.label.as_slice().iter().all(is_blank) && value.src.value.trim().is_empty()
+            value.label.as_slice().iter().all(is_blank) && is_blank_text(&value.src.value)
         }
         Inline::Image { value } => value.label.as_slice().iter().all(is_blank),
         Inline::MentionUser { .. } | Inline::MentionChannel { .. } | Inline::Color { .. } => false,
         Inline::Emoji(e) => match (&e.unicode, &e.short_code) {
-            (Some(u), _) => u.trim().is_empty(),
+            (Some(u), _) => is_blank_text(u),
             (None, Some(_)) => false,
             (None, None) => true,
         },
-        Inline::Timestamp { value, .. } => value.timestamp.trim().is_empty(),
+        Inline::Timestamp { value, .. } => is_blank_text(&value.timestamp),
         Inline::Unknown(_) => true,
     }
 }
@@ -664,6 +680,21 @@ impl Walker<'_, '_> {
         cut_at(s, self.meter.left.get())
     }
 
+    /// The span of `read` (what a node's text can still keep) in `style`:
+    /// inside a label, whose bidi controls are taken out, charged for the
+    /// bytes read rather than for what is left of them.
+    fn read_span(&self, out: &mut Vec<TextSpan>, style: &Style, read: &str, code: bool) {
+        let span = TextSpan {
+            code,
+            ..style.span(read)
+        };
+        if style.label {
+            self.meter.span_costing(out, span, read.len());
+        } else {
+            self.meter.span(out, span);
+        }
+    }
+
     /// A node shown as plain text: `prefix`, what can still be kept of
     /// `value`, and `suffix` when nothing of `value` was cut.
     fn as_text(&self, prefix: &str, value: &str, suffix: &str, style: &Style) -> TextSpan {
@@ -706,16 +737,25 @@ impl Walker<'_, '_> {
     }
 
     /// The text of a `[start, end]` fallback range of `msg` (JavaScript
-    /// string offsets) and what reading it costs. The end is cut to what
-    /// can be kept past the start. `None` when the range is not read: empty,
-    /// or needing more units encoded than the meter has left. Otherwise the
-    /// prefix grows to the range's end, and the cost is the larger of the
-    /// units of the slice and the units this call encoded, whether or not
-    /// the slice decodes (a range that splits a character, or lies past the
-    /// text, gives no text).
-    fn range(&self, start: u64, end: u64) -> Option<(Option<String>, usize)> {
-        let left = self.meter.left.get();
-        let room = u64::try_from(left).unwrap_or(u64::MAX);
+    /// string offsets) and what reading it costs, for a node whose span
+    /// weighs `fixed` without its text. The node is read only when it can be
+    /// paid for whole: what reading may cost (`pay`) is what the meter has
+    /// left after `fixed` and [`RANGE_KEEP`]. The end is cut to the start
+    /// plus `pay`. `None` when the range is not read: empty, or needing more
+    /// units encoded than `pay` and the credit (text bytes the walker has
+    /// taken for spans and no range used yet, [`Meter::credit`]). Otherwise
+    /// the prefix grows to the range's end, and the cost is the larger of
+    /// the units of the slice and the units this call encoded beyond the
+    /// credit it used, whether or not the slice decodes (a range that splits
+    /// a character, or lies past the text, gives no text).
+    fn range(&self, start: u64, end: u64, fixed: usize) -> Option<(Option<String>, usize)> {
+        let pay = self
+            .meter
+            .left
+            .get()
+            .saturating_sub(fixed.saturating_add(RANGE_KEEP));
+        let credit = self.meter.credit.get();
+        let room = u64::try_from(pay).unwrap_or(u64::MAX);
         // Bounded in `u64` first: 32-bit and 64-bit targets agree.
         let end = end.min(start.saturating_add(room));
         if start >= end {
@@ -723,18 +763,21 @@ impl Walker<'_, '_> {
         }
         let encoded = self.utf16.borrow().len();
         let need = end.saturating_sub(u64::try_from(encoded).unwrap_or(u64::MAX));
-        if need > room {
+        if need > room.saturating_add(u64::try_from(credit).unwrap_or(u64::MAX)) {
             return None;
         }
-        // Both fit: `end` is at most `encoded + left`.
+        // Both fit: `end` is at most `encoded + pay + credit`.
         let end = usize::try_from(end).ok()?;
         let start = usize::try_from(start).ok()?;
         let units = self.units(end);
         let added = units.len() - encoded;
+        let covered = added.min(credit);
+        self.meter.credit.set(credit - covered);
+        let cost = added - covered;
         let Some(slice) = units.get(start..end) else {
-            return Some((None, added));
+            return Some((None, cost));
         };
-        Some((String::from_utf16(slice).ok(), slice.len().max(added)))
+        Some((String::from_utf16(slice).ok(), slice.len().max(cost)))
     }
 
     /// Takes the weight of a block of `kind`; when it does not fit, the
@@ -944,12 +987,12 @@ impl Walker<'_, '_> {
         match i {
             Inline::PlainText { value } => {
                 let value = if self.trim_next.replace(false) {
-                    value.trim_start()
+                    trim_start_bounded(value)
                 } else {
                     value.as_str()
                 };
                 if !value.is_empty() {
-                    self.meter.span(out, style.span(self.room(value)));
+                    self.read_span(out, style, self.room(value), false);
                 }
             }
             Inline::Bold { value } => {
@@ -980,20 +1023,10 @@ impl Walker<'_, '_> {
                 };
                 self.nested(value, &s, out);
             }
-            Inline::InlineCode { value } => self.meter.span(
-                out,
-                TextSpan {
-                    code: true,
-                    ..style.span(self.room(&value.value))
-                },
-            ),
-            Inline::InlineKatex { value } => self.meter.span(
-                out,
-                TextSpan {
-                    code: true,
-                    ..style.span(self.room(value))
-                },
-            ),
+            Inline::InlineCode { value } => {
+                self.read_span(out, style, self.room(&value.value), true);
+            }
+            Inline::InlineKatex { value } => self.read_span(out, style, self.room(value), true),
             Inline::Link { value } => {
                 let src = value.src.value.as_str();
                 let label = value.label.as_slice();
@@ -1009,8 +1042,18 @@ impl Walker<'_, '_> {
                 let before = out.len();
                 self.nested(label, &inner, out);
                 if out[before..].iter().all(|s| s.text.trim().is_empty()) {
+                    // Taken from the meter, then dropped: charged as unshown,
+                    // and their text is no credit for a range (never shown).
+                    let dropped: usize = out[before..].iter().map(span_weight).sum();
+                    self.meter
+                        .unshown
+                        .set(self.meter.unshown.get().saturating_add(dropped));
+                    let bytes: usize = out[before..].iter().map(|s| s.text.len()).sum();
+                    self.meter
+                        .credit
+                        .set(self.meter.credit.get().saturating_sub(bytes));
                     out.truncate(before);
-                    self.meter.span(out, inner.span(self.room(src)));
+                    self.read_span(out, &inner, self.room(src), false);
                     // The target itself is shown: user info can pose as its host.
                     if let Some(real) = deceptive_host(src, src) {
                         self.meter.span(out, style.span(&format!(" ({real})")));
@@ -1035,22 +1078,19 @@ impl Walker<'_, '_> {
                     .iter()
                     .for_each(|i| i.plain_text(&mut alt));
                 let alt = sanitize_bidi(&alt).into_owned();
-                let hint = if alt.trim().is_empty() {
+                let blank = is_blank_text(&alt);
+                let hint = if blank {
                     None
                 } else {
                     deceptive_host(&alt, src)
                 };
-                let text = if alt.trim().is_empty() {
-                    src
-                } else {
-                    alt.as_str()
-                };
+                let text = if blank { src } else { alt.as_str() };
                 let inner = Style {
                     link: safe_url(src).map(Rc::from),
                     label: true,
                     ..style.clone()
                 };
-                self.meter.span(out, inner.span(self.room(text)));
+                self.read_span(out, &inner, self.room(text), false);
                 if let Some(real) = hint {
                     self.meter.span(out, style.span(&format!(" ({real})")));
                 }
@@ -1087,6 +1127,12 @@ impl Walker<'_, '_> {
             Inline::Timestamp { value, fallback } => {
                 let date = value.date();
                 let mut units_read = 0;
+                // What its span weighs without its text: a range is read only
+                // when the node can be paid for whole.
+                let fixed = span_weight(&TextSpan {
+                    timestamp_ms: date.map(|d| d.timestamp_millis()),
+                    ..TextSpan::default()
+                }) + style.link.as_deref().map_or(0, str_weight);
                 // A `PLAIN_TEXT` node, or a `[start, end]` range of `msg`.
                 let given = fallback.as_ref().and_then(|f| {
                     if let Some(v) = f.get("value").and_then(|v| v.as_str()) {
@@ -1097,14 +1143,15 @@ impl Walker<'_, '_> {
                     let end = range.get(1)?.as_u64()?;
                     // A range that is not read, or splits a character, shows
                     // the date.
-                    let (text, read) = self.range(start, end)?;
+                    let (text, read) = self.range(start, end, fixed)?;
                     units_read = read;
                     text
                 });
                 // What was read is charged, shown or not (a blank or
-                // undecodable fallback, the prefix encoded to reach a range):
-                // many of them cannot take unbounded work, and a tree never
-                // encodes more units than its meter had.
+                // undecodable fallback, the prefix encoded to reach a range
+                // beyond what the text already paid for): many of them cannot
+                // take unbounded work, and a tree never encodes more units
+                // than its meter had and its text showed.
                 let read = given.as_ref().map_or(0, String::len).max(units_read);
                 let text = given
                     .filter(|t| !t.trim().is_empty())
@@ -1237,7 +1284,7 @@ impl Walker<'_, '_> {
 /// with user info (`https://bank.example@evil.example`) reads as another host
 /// than the one it has, so it always gets the hint.
 fn deceptive_host(label: &str, src: &str) -> Option<String> {
-    let label = label.trim();
+    let label = trim_bounded(label);
     if !looks_like_url(label) {
         return None;
     }
@@ -2239,9 +2286,11 @@ pub(crate) mod tests {
     }
 
     /// What a range fallback encodes is charged: the units the prefix grows
-    /// by, once per tree, or the slice when that is longer. A range whose
-    /// prefix needs more units than the meter has left is not read at all.
-    /// Ends are bounded in `u64` before they become offsets.
+    /// by, once per tree, beyond the text the walker already paid for, or
+    /// the slice when that is longer. A range whose prefix needs more units
+    /// than the meter can pay for besides the node's fixed weight and
+    /// `RANGE_KEEP` (and the credit) is not read at all. Ends are bounded in
+    /// `u64` before they become offsets.
     #[test]
     fn timestamp_ranges_charge_what_they_encode() {
         let (url, emoji) = cx_parts();
@@ -2260,34 +2309,46 @@ pub(crate) mod tests {
         let prefix = |w: &Walker<'_, '_>| (w.utf16.borrow().len(), w.utf16_read.get());
         let x = |n: usize| Some("x".repeat(n));
 
-        // Past what is left: not read, the prefix untouched.
+        // Past what can be paid (100 left, 4 kept back): not read, the
+        // prefix untouched.
         let w = walker(100);
-        assert_eq!(w.range(500, 501), None);
-        assert_eq!(w.range(101, 102), None);
+        assert_eq!(w.range(500, 501, 0), None);
+        assert_eq!(w.range(101, 102, 0), None);
+        assert_eq!(w.range(96, 97, 0), None);
         assert_eq!(prefix(&w), (0, 0));
-        assert_eq!(w.range(99, 100), Some((x(1), 100)));
-        assert_eq!(prefix(&w), (100, 100));
+        assert_eq!(w.range(95, 96, 0), Some((x(1), 96)));
+        assert_eq!(prefix(&w), (96, 96));
+        // The node's fixed weight is kept back too.
+        let w = walker(100);
+        assert_eq!(w.range(70, 76, 21), None);
+        assert_eq!(w.range(70, 75, 21), Some((x(5), 75)));
+        // Text already paid for is credit: the prefix costs only beyond it.
+        let w = walker(100);
+        w.meter.credit.set(50);
+        assert_eq!(w.range(140, 147, 0), None);
+        assert_eq!(w.range(140, 146, 0), Some((x(6), 96)));
+        assert_eq!(w.meter.credit.get(), 0);
 
         // Two ranges into the same prefix: the prefix is charged once.
         let w = walker(5000);
-        assert_eq!(w.range(4000, 4001), Some((x(1), 4001)));
-        assert_eq!(w.range(3999, 4000), Some((x(1), 1)));
-        assert_eq!(w.range(0, 4000), Some((x(4000), 4000)));
-        assert_eq!(w.range(4000, 4010), Some((x(10), 10)));
+        assert_eq!(w.range(4000, 4001, 0), Some((x(1), 4001)));
+        assert_eq!(w.range(3999, 4000, 0), Some((x(1), 1)));
+        assert_eq!(w.range(0, 4000, 0), Some((x(4000), 4000)));
+        assert_eq!(w.range(4000, 4010, 0), Some((x(10), 10)));
         assert_eq!(prefix(&w), (4010, 4010));
 
         // Huge and reversed ends.
         let w = walker(100);
-        assert_eq!(w.range(0, u64::MAX), Some((x(100), 100)));
+        assert_eq!(w.range(0, u64::MAX, 0), Some((x(96), 96)));
         let w = walker(100);
-        assert_eq!(w.range(u64::MAX - 1, u64::MAX), None);
-        assert_eq!(w.range(u64::MAX, u64::MAX), None);
-        assert_eq!(w.range(50, 10), None);
-        assert_eq!(w.range(10, 10), None);
+        assert_eq!(w.range(u64::MAX - 1, u64::MAX, 0), None);
+        assert_eq!(w.range(u64::MAX, u64::MAX, 0), None);
+        assert_eq!(w.range(50, 10, 0), None);
+        assert_eq!(w.range(10, 10, 0), None);
         assert_eq!(prefix(&w), (0, 0));
         // Beyond the text: what was encoded is charged, nothing shown.
         let w = walker(20_000);
-        assert_eq!(w.range(10_005, 10_010), Some((None, 10_000)));
+        assert_eq!(w.range(10_005, 10_010, 0), Some((None, 10_000)));
 
         // Wide characters: bulk encoding stops at the units wanted (one
         // more when the end splits a pair).
@@ -2298,19 +2359,100 @@ pub(crate) mod tests {
             links: Links::Given(&[]),
         };
         let w = Walker::new(&source, &cx, 1000);
-        assert_eq!(w.range(9, 10), Some((Some("中".into()), 10)));
+        assert_eq!(w.range(9, 10, 0), Some((Some("中".into()), 10)));
         assert_eq!(prefix(&w), (10, 30));
-        assert_eq!(w.range(10, 11), Some((None, 2)));
+        assert_eq!(w.range(10, 11, 0), Some((None, 2)));
         assert_eq!(prefix(&w), (12, 34));
-        assert_eq!(w.range(10, 12), Some((Some("😀".into()), 2)));
+        assert_eq!(w.range(10, 12, 0), Some((Some("😀".into()), 2)));
         assert_eq!(*w.units(usize::MAX), msg.encode_utf16().collect::<Vec<_>>());
+    }
+
+    /// A timestamp whose range the text cannot pay for whole shows its date
+    /// and the text goes on; one it can pay for shows its fallback. Never a
+    /// node of only the mark (F1 left a band of 21 units where the node
+    /// showed `…` and the rest of the text was lost).
+    #[test]
+    fn a_timestamp_range_is_read_only_when_its_node_is_paid_whole() {
+        let msg = "x".repeat(300_000);
+        let limit = 10_000;
+        // What the walker has left at the node: the limit less what it keeps
+        // for the mark and the paragraph.
+        let left = limit - MIN_WEIGHT - block_weight(&BlockKind::Paragraph);
+        let date = "2026-11-07T16:07:57.000Z";
+        for e in left - 30..=left + 2 {
+            let m: Message = serde_json::from_value(json!({
+                "_id": "m", "rid": "r", "msg": msg,
+                "md": para(json!([
+                    {"type": "TIMESTAMP", "value": {"timestamp": "1794067677", "format": "t"},
+                     "fallback": [e - 1, e]},
+                    plain(" and after")]))
+            }))
+            .unwrap();
+            let got = body(&m, limit);
+            let spans = &got.blocks[0].spans;
+            assert_eq!(spans[0].timestamp_ms, Some(1_794_067_677_000), "{e}");
+            assert_ne!(spans[0].text, MARK, "{e}");
+            if e + 21 + RANGE_KEEP <= left {
+                assert_eq!(spans[0].text, "x", "{e}");
+            } else {
+                assert_eq!(spans[0].text, date, "{e}");
+                assert_eq!(spans[1].text, " and after", "{e}");
+            }
+        }
+        // A pair the range splits at the meter's end, and blank slices: the
+        // date, never a cut date.
+        let msg = "😀".repeat(1000);
+        let m: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": msg,
+            "md": para(json!([
+                {"type": "TIMESTAMP", "value": {"timestamp": "1794067677", "format": "t"},
+                 "fallback": [997, 998]}, plain(" and after")]))
+        }))
+        .unwrap();
+        let got = body(&m, 1000);
+        assert_eq!(got.blocks[0].spans[0].text, date);
+        assert_eq!(got.blocks[0].spans[1].text, " and after");
     }
 
     /// A message at the server's default limit (5000 characters) with a
     /// timestamp at its end keeps its fallback text, also in a row squeezed
-    /// to its allowance (32 KiB: such a plain text weighs at most 15 KB).
+    /// to its allowance (32 KiB: such a plain text weighs at most 15 KB),
+    /// and so does a text of three-byte characters with three timestamps in
+    /// a body of the 16 KiB a body always gets: the prefix a range encodes
+    /// is credited with the text already paid for (F1 lost the end).
     #[test]
     fn an_ordinary_timestamp_at_the_end_keeps_its_fallback() {
+        let tag = "<t:1794067677:t>";
+        let segment = "中".repeat(1650);
+        let text = format!("{segment}{tag}{segment}{tag}{segment}{tag}");
+        assert!(text.chars().count() <= 5000);
+        // As the server's parser gives it: each timestamp with the range of
+        // its tag in the text.
+        let unit = 1650 + tag.len();
+        let nodes: Vec<Value> = (0..3)
+            .flat_map(|i| {
+                let start = i * unit + 1650;
+                [
+                    plain(&segment),
+                    json!({"type": "TIMESTAMP",
+                           "value": {"timestamp": "1794067677", "format": "t"},
+                           "fallback": [start, start + tag.len()]}),
+                ]
+            })
+            .collect();
+        let m: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": text, "md": para(Value::Array(nodes))
+        }))
+        .unwrap();
+        let got = body(&m, 16 * 1024);
+        assert_eq!(flat(&got), text);
+        let stamps: Vec<&TextSpan> = got.blocks[0]
+            .spans
+            .iter()
+            .filter(|s| s.timestamp_ms.is_some())
+            .collect();
+        assert_eq!(stamps.len(), 3);
+        assert!(stamps.iter().all(|s| s.text == tag));
         let tag = "<t:1794067677:t>";
         for head in ["word ".repeat(996), "中".repeat(4984)] {
             let text = format!("{head}{tag}");
@@ -2485,6 +2627,54 @@ pub(crate) mod tests {
                 " \u{202E}kept",
             ]
         );
+    }
+
+    /// What a label reads is charged to the text, also what is not shown: a
+    /// blank label's spans (dropped for the target) and the bidi controls
+    /// taken out of a label, a blank label's shown target and a blank-alt
+    /// picture's shown address. F1 charged neither.
+    #[test]
+    fn label_reads_are_charged() {
+        let url = server();
+        let emoji = registry();
+        let cx = RichContext {
+            emoji: &emoji,
+            url: &url,
+            real_names: false,
+        };
+        let charged = |md: Value| rich_text_charged(&message(md), &cx, MAX_TEXT_WEIGHT).1;
+        let spaces = " ".repeat(250_000);
+        let blank = para(json!([link(
+            "https://e.example/x",
+            json!([plain(&spaces)])
+        )]));
+        assert!(charged(blank) >= 250_000);
+        let bidi = "\u{202E}".repeat(10_000);
+        let label = para(json!([link("https://e.example/x", json!([plain(&bidi)]))]));
+        assert!(charged(label) >= bidi.len());
+        let target = para(json!([link(&bidi, json!([plain(" ")]))]));
+        assert!(charged(target) >= bidi.len());
+        let picture = para(json!([{"type": "IMAGE", "value": {
+            "src": {"type": "PLAIN_TEXT", "value": bidi}, "label": plain("")}}]));
+        assert!(charged(picture) >= bidi.len());
+        // A label that is shown is charged as before: what it weighs.
+        let shown = para(json!([link("https://e.example/x", json!([plain("site")]))]));
+        let (text, c) = rich_text_charged(&message(shown), &cx, MAX_TEXT_WEIGHT);
+        assert_eq!(c, weight(&text));
+        // A blank label's dropped text is no credit for a later range: only
+        // the shown target is.
+        let m = message(para(json!([link(
+            "https://e.example/x",
+            json!([plain(&" ".repeat(1000))])
+        )])));
+        let source = Source {
+            msg: &m.msg,
+            mentions: &[],
+            links: Links::Given(&[]),
+        };
+        let mut w = Walker::new(&source, &cx, MAX_TEXT_WEIGHT);
+        w.blocks(m.md.as_deref().unwrap(), 0, false);
+        assert!(w.meter.credit.get() < 1000, "{}", w.meter.credit.get());
     }
 
     #[test]

@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "meteor-ddp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "futures",
  "hex",
@@ -5111,7 +5111,7 @@ dependencies = [
 
 [[package]]
 name = "rocketchat"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5303,7 +5303,7 @@ dependencies = [
 
 [[package]]
 name = "rustket"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -5358,7 +5358,7 @@ dependencies = [
 
 [[package]]
 name = "rustket-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "apple-native-keyring-store",
  "chrono",
@@ -5385,8 +5385,9 @@ dependencies = [
 
 [[package]]
 name = "rustket-ffi"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
+ "chrono",
  "futures",
  "jni",
  "rcgen",
@@ -5408,7 +5409,7 @@ dependencies = [
 
 [[package]]
 name = "rustket-l10n"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde-saphyr",
  "serde_json",
@@ -5417,7 +5418,7 @@ dependencies = [
 
 [[package]]
 name = "rustket-ui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "iced",
  "iced_aw",
@@ -5432,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "rustket-uniffi-bindgen"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "uniffi",
 ]

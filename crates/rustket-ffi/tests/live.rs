@@ -1681,3 +1681,149 @@ fn live_image_message_read_back() {
     }
     assert_eq!(logout(&alice), Ok(()));
 }
+
+/// A room named `f2-` and a random suffix (the F2 slice's rooms).
+fn f2_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f2-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Proves reactions against the real server: a reaction set from the facade
+/// is the server's (`chat.getMessage` reads it back under the picker's key),
+/// setting it again changes nothing, and removing it (twice) leaves none;
+/// the row shows each state when the call answers, and who reacted lists the
+/// user.
+#[test]
+fn live_reaction_set_and_removed() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f2_room(&alice_rest, &["bob"]);
+    let id = bob_rest.post(&room.rid, "react to this");
+    let device = Device::new(&server, "live-react");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "bob's message", |t| t.rows.iter().any(|r| r.id == id));
+    let react = |on: bool| {
+        let (r, id) = (alice_room.clone(), id.clone());
+        call("react", async move { r.react(id, "👍".into(), on).await })
+    };
+    let stored = || {
+        block("chat.getMessage", alice_rest.0.get_message(&id))
+            .unwrap()
+            .reactions
+            .unwrap_or_default()
+    };
+    let mine = |r: &rustket_ffi::TimelineSnapshot| {
+        r.rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| {
+                row.reactions
+                    .iter()
+                    .map(|x| (x.key.clone(), x.count, x.mine))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(react(true), Ok(()));
+        assert_eq!(
+            mine(&alice_room.snapshot()),
+            [(":thumbsup:".to_owned(), 1, true)]
+        );
+        let s = stored();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[":thumbsup:"].usernames, ["alice"]);
+    }
+    let (r, i) = (alice_room.clone(), id.clone());
+    let who = call("who_reacted", async move { r.who_reacted(i).await }).unwrap();
+    assert_eq!(who.reactions.len(), 1);
+    assert_eq!(who.reactions[0].users[0].username, "alice");
+    for _ in 0..2 {
+        assert_eq!(react(false), Ok(()));
+        assert!(mine(&alice_room.snapshot()).is_empty());
+        assert!(stored().is_empty());
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves edit and delete against the real server: the edited text is what
+/// the server stores and the row shows it, edited, when the call answers; a
+/// command is not posted by way of an edit; a deleted message is gone from
+/// the server and from the timeline when the call answers; the link is the
+/// room's group link of the message.
+#[test]
+fn live_message_edited_and_deleted() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let room = f2_room(&alice_rest, &[]);
+    let id = alice_rest.post(&room.rid, "first words");
+    let device = Device::new(&server, "live-edit");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "alice's message", |t| {
+        t.rows.iter().any(|r| r.id == id)
+    });
+    let (r, i) = (alice_room.clone(), id.clone());
+    let actions = call("message_actions", async move { r.message_actions(i).await }).unwrap();
+    assert!(
+        actions.contains(&rustket_ffi::MessageAction::Edit),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&rustket_ffi::MessageAction::Delete),
+        "{actions:?}"
+    );
+    let (r, i) = (alice_room.clone(), id.clone());
+    let source = call("edit_source", async move { r.edit_source(i).await }).unwrap();
+    assert_eq!(source, "first words");
+    let edit = |text: &str| {
+        let (r, i, t) = (alice_room.clone(), id.clone(), text.to_owned());
+        call("edit", async move { r.edit(i, t).await })
+    };
+    assert_eq!(
+        edit("/leave"),
+        Err(FfiError::Refused {
+            refusal: rustket_ffi::Refusal::CommandNotSent
+        })
+    );
+    assert_eq!(edit("second words"), Ok(()));
+    let t = alice_room.snapshot();
+    let row = t.rows.iter().find(|r| r.id == id).unwrap();
+    assert!(row.edited);
+    assert_eq!(text(row).as_deref(), Some("second words"));
+    let stored = block("chat.getMessage", alice_rest.0.get_message(&id)).unwrap();
+    assert_eq!(stored.msg, "second words");
+    assert!(stored.edited_at.is_some());
+    let (r, i) = (alice_room.clone(), id.clone());
+    let link = call("message_link", async move { r.message_link(i).await }).unwrap();
+    assert!(
+        link.ends_with(&format!("/group/{}?msg={id}", room.name)),
+        "{link}"
+    );
+    let (r, i) = (alice_room.clone(), id.clone());
+    assert_eq!(
+        call("delete_message", async move { r.delete_message(i).await }),
+        Ok(())
+    );
+    let t = alice_room.snapshot();
+    assert!(
+        t.rows
+            .iter()
+            .find(|r| r.id == id)
+            .is_none_or(|r| matches!(r.body, rustket_ffi::MessageBody::Removed)),
+        "the deleted row"
+    );
+    match block("chat.getMessage", alice_rest.0.get_message(&id)) {
+        Err(_) => {}
+        Ok(m) => assert!(
+            m.t.as_deref() == Some("rm") || m.hidden == Some(true),
+            "{:?}",
+            m.t
+        ),
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}

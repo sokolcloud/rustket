@@ -14,7 +14,7 @@ use rustket_core::link_preview::preview_data;
 use rocketchat::models::md;
 
 use super::rich::{MAX_URL_LEN, RichContext, RichText, TextSource, attachment_text, safe_url};
-use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, label, sanitize_bidi};
+use super::text::{MAX_ID_LEN, MAX_LABEL, cut_at, is_blank_text, label, sanitize_bidi};
 
 /// How deep attachments nest as the desktop shows them: a message's own
 /// (depth 0), a quote's attachments (1) and theirs (2).
@@ -198,17 +198,46 @@ pub(crate) fn shells<'a>(
         }
         attachment(a, m, 0, cx, &mut c);
     }
-    for u in m.urls.iter().flatten() {
+    for u in preview_candidates(m) {
         if c.done() {
             break;
         }
-        if u.ignore_parse != Some(true)
-            && let Some(content) = link_preview(u)
-        {
+        if let Some(content) = link_preview(u) {
             c.take(Attachment { depth: 0, content }, Vec::new());
         }
     }
     (c.out, c.used)
+}
+
+/// The meta keys of a link preview's title and description, as the core's
+/// `preview_data` picks them.
+const PREVIEW_TEXT_KEYS: [&str; 8] = [
+    "ogTitle",
+    "twitterTitle",
+    "oembedTitle",
+    "pageTitle",
+    "ogDescription",
+    "twitterDescription",
+    "oembedDescription",
+    "description",
+];
+
+/// The `urls[]` entries of `m` that may give a link preview: among the first
+/// [`MAX_ATTACHMENTS`] entries (a member can store thousands through REST),
+/// those not marked `ignoreParse` whose meta has a title or a description
+/// that is not blank. Only these are parsed: an entry with only a picture
+/// gives no preview here.
+fn preview_candidates(m: &Message) -> impl Iterator<Item = &MessageUrl> {
+    m.urls
+        .iter()
+        .flatten()
+        .take(MAX_ATTACHMENTS)
+        .filter(|u| u.ignore_parse != Some(true))
+        .filter(|u| {
+            PREVIEW_TEXT_KEYS
+                .iter()
+                .any(|k| u.meta_str(k).is_some_and(|s| !is_blank_text(s)))
+        })
 }
 
 /// The attachments of `shells` with their texts, in order: each text takes
@@ -436,7 +465,7 @@ fn image_content<'a>(
     } else {
         a.image_alt
             .as_deref()
-            .filter(|t| !t.trim().is_empty() && Some(*t) != a.title.as_deref())
+            .filter(|t| !is_blank_text(t) && Some(*t) != a.title.as_deref())
             .map(|alt| text_of(None, Some(alt), true))
     };
     Some((
@@ -520,7 +549,7 @@ fn file_content<'a>(
 fn description(a: &MessageAttachment) -> Option<TextSource<'_>> {
     match (&a.description_md, &a.description) {
         (Some(md), d) if !md.is_empty() => Some(text_of(Some(md), d.as_deref(), true)),
-        (_, Some(d)) if !d.trim().is_empty() => Some(text_of(None, Some(d), true)),
+        (_, Some(d)) if !is_blank_text(d) => Some(text_of(None, Some(d), true)),
         _ => None,
     }
 }
@@ -569,7 +598,7 @@ fn card<'a>(a: &'a MessageAttachment, cx: &AttachmentContext<'_>) -> Unfilled<'a
     let pretext = a
         .pretext
         .as_deref()
-        .filter(|p| !p.trim().is_empty())
+        .filter(|p| !is_blank_text(p))
         .map(|p| text_of(None, Some(p), false));
     let body = text_of(
         a.md.as_ref().filter(|md| !md.is_empty()),
@@ -1434,5 +1463,80 @@ mod tests {
         assert_eq!(title.as_deref(), Some("AB"));
         assert_eq!(description.as_ref().unwrap().chars().count(), 300);
         assert_eq!(site.as_deref(), Some("a.example"));
+    }
+
+    /// Blank tests read at most `BLANK_READ` bytes: a value whose first
+    /// that many bytes are white space is blank, and its row is the row of
+    /// an empty value (F1 trimmed megabytes of white space at every publish).
+    #[test]
+    fn blank_tests_read_a_bounded_prefix() {
+        use crate::dto::text::{BLANK_READ, is_blank_text, trim_bounded, trim_start_bounded};
+        let padded = format!("{}x", " ".repeat(BLANK_READ));
+        assert!(is_blank_text(&padded));
+        assert!(!is_blank_text(&format!("{}x", " ".repeat(BLANK_READ - 1))));
+        assert_eq!(trim_start_bounded(&padded), "x");
+        let far = format!("{}x", " ".repeat(BLANK_READ + 3));
+        assert_eq!(trim_start_bounded(&far), "   x");
+        assert_eq!(trim_bounded(" a b \n"), "a b");
+        assert_eq!(
+            trim_bounded(&format!("x{}", " ".repeat(BLANK_READ + 2))),
+            "x  "
+        );
+        let file = |field: &str, value: &str| {
+            rows(
+                json!({"attachments": [{"type": "file", "title": "f.txt",
+                    "title_link": "/file-upload/f/f.txt", field: value}]}),
+                None,
+            )
+        };
+        assert_eq!(file("description", &padded), file("description", ""));
+        let image = |alt: &str| {
+            rows(
+                json!({"attachments": [{"type": "file", "title": "p.png",
+                    "title_link": "/file-upload/p/p.png", "image_url": "/file-upload/p/p.png",
+                    "image_alt": alt}]}),
+                None,
+            )
+        };
+        assert_eq!(image(&padded), image(""));
+        let card = |pretext: &str| {
+            rows(
+                json!({"attachments": [{"text": "t", "pretext": pretext}]}),
+                None,
+            )
+        };
+        assert_eq!(card(&padded), card(""));
+    }
+
+    /// Only the first 32 `urls[]` entries are looked at, and only those with
+    /// a title or description in their meta are parsed: thousands of entries
+    /// without one (stored through REST with `parseUrls: false`) give the row
+    /// of a message without them (F1 parsed each two or three times).
+    #[test]
+    fn url_entries_are_looked_at_up_to_the_cap() {
+        let preview = json!({"url": "https://a.example/p", "meta": {"ogTitle": "A"}});
+        let filler: Vec<Value> = (0..1900)
+            .map(|i| {
+                json!({"url": format!("https://f.example/{i}/{}", "x".repeat(8000)),
+                            "meta": {"ogImage": "https://f.example/i.png"}})
+            })
+            .collect();
+        let mut with = vec![preview.clone()];
+        with.extend(filler.iter().cloned());
+        assert_eq!(
+            rows(json!({"urls": with}), None),
+            rows(json!({"urls": [preview]}), None)
+        );
+        let m: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": "",
+            "urls": (0..1900).map(|i| json!({"url": format!("https://t.example/{i}"),
+                "meta": {"pageTitle": "T"}})).collect::<Vec<_>>()
+        }))
+        .unwrap();
+        assert_eq!(preview_candidates(&m).count(), MAX_ATTACHMENTS);
+        // Entries past the cap are not looked at: no preview from them.
+        let mut late = filler;
+        late.push(json!({"url": "https://late.example/", "meta": {"ogTitle": "L"}}));
+        assert!(rows(json!({"urls": late}), None).is_empty());
     }
 }

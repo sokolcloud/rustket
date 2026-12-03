@@ -125,6 +125,21 @@ pub enum Refusal {
     /// version does not run and never posts as a message (it may carry
     /// private parameters). Nothing was sent: keep the text in the field.
     CommandNotSent,
+    /// The message is not one this room shows (deleted meanwhile, never
+    /// loaded, or an id of another room), or the server no longer has it
+    /// (`error-message-not-found`, `error-invalid-message`, "No message
+    /// found"). Refresh the screen: the timeline shows what is left.
+    MessageGone,
+    /// The message is not on the server yet: `Sending`, `Failed`, or a
+    /// message only this client sees (a reply of the server to a command).
+    /// Retry or discard a failed message instead.
+    NotSent,
+    /// The message is end-to-end encrypted, and this version does not edit
+    /// it or give its link (`edit_source`, `edit`, `message_link`).
+    Encrypted,
+    /// The reaction is neither one the message carries nor an emoji this
+    /// server knows. Nothing was sent.
+    UnknownEmoji,
     /// Another refusal of the server, without a kind of its own.
     Other,
 }
@@ -452,6 +467,8 @@ fn refusal_of(code: Option<&str>) -> Refusal {
         c if c.ends_with("[error-unauthorized]") || c.ends_with("[error-not-allowed]") => {
             Refusal::NotAllowed
         }
+        "error-message-not-found" | "error-invalid-message" => Refusal::MessageGone,
+        c if c.starts_with("No message found with the id of") => Refusal::MessageGone,
         c if c.starts_with("You can't send messages because the room is readonly")
             || c.starts_with("You can't delete messages because the room is readonly") =>
         {
@@ -849,10 +866,13 @@ mod tests {
         );
     }
 
-    /// A captured answer of the dev server (`tests/fixtures/f1/refusal_*`).
+    /// A captured answer of the dev server (`tests/fixtures/f1/refusal_*`,
+    /// `tests/fixtures/f2/refusal_*`).
     fn captured(name: &str) -> E {
+        let dir = if name.starts_with("f2/") { "" } else { "f1" };
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/f1")
+            .join("tests/fixtures")
+            .join(dir)
             .join(name);
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -873,6 +893,12 @@ mod tests {
             ("refusal_unauthorized_hide.json", Refusal::NotAllowed),
             ("refusal_edit_other.json", Refusal::NotAllowed),
             ("refusal_delete_other.json", Refusal::NotAllowed),
+            // 8.9's answers to an action on a message it does not have, and
+            // to a reaction whose emoji it does not know (also to remove it).
+            ("f2/refusal_update_gone.json", Refusal::MessageGone),
+            ("f2/refusal_delete_gone.json", Refusal::MessageGone),
+            ("f2/refusal_react_gone.json", Refusal::MessageGone),
+            ("f2/refusal_react_invalid_emoji.json", Refusal::NotAllowed),
         ] {
             let e = captured(file);
             let mapped = FfiError::of_action(&e);

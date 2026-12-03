@@ -7,6 +7,7 @@
 //! live in `crate::error`, next to `FfiError`, which they mirror.
 
 pub mod account;
+pub mod actions;
 pub mod attachment;
 pub mod rich;
 pub mod room_list;

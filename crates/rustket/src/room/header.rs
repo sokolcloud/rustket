@@ -111,6 +111,19 @@ pub fn threads_counter(
         .map(|(n, v)| (n, crate::workspace::sidebar::widget_kind(v)))
 }
 
+/// Characters of a topic the header reads: one line of it fits, and every
+/// layout pass lays out only this much.
+const TOPIC_CHARS: usize = 1024;
+
+/// The header's one line of `topic` (its first [`TOPIC_CHARS`]
+/// characters).
+pub(crate) fn topic_line(topic: &str, clock_24h: bool) -> String {
+    crate::format::md_one_line(
+        crate::room::render::char_prefix(topic, TOPIC_CHARS),
+        clock_24h,
+    )
+}
+
 /// 1:1 direct message partner (username), if `rid` is one.
 pub fn dm_partner(ws: &Workspace, rid: &str) -> Option<String> {
     let e = ws.room(rid)?;
@@ -928,7 +941,7 @@ impl Header {
                 .and_then(|e| e.room.as_ref())
                 // The announcement has its own bar under the header.
                 .and_then(|r| r.topic.as_deref())
-                .map(|t| crate::format::md_one_line(t, ctx.prefs.clock_24h))
+                .map(|t| topic_line(t, ctx.prefs.clock_24h))
                 .filter(|t| !t.is_empty())
                 .map(|one_line| -> Element<'a, Message> {
                     mouse_area(
@@ -1651,5 +1664,20 @@ mod tests {
             },
         );
         assert_eq!(counter(&w), None);
+    }
+
+    /// The header reads at most 1,024 characters of a topic; an ordinary
+    /// topic gives the line it gave before.
+    #[test]
+    fn topic_line_reads_a_prefix() {
+        let topic = "Release **notes** at <https://x.org|x> on Friday";
+        assert_eq!(
+            topic_line(topic, true),
+            crate::format::md_one_line(topic, true)
+        );
+        let huge = "word ".repeat(800_000);
+        let line = topic_line(&huge, true);
+        assert!(line.chars().count() <= TOPIC_CHARS, "{}", line.len());
+        assert!(line.starts_with("word word"));
     }
 }

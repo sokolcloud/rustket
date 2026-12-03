@@ -2,6 +2,8 @@
 //! with day separators, the unread divider and grouping ([`plan`]), and the
 //! `lazy` row widgets with everything they depend on in their key ([`row`]).
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -222,6 +224,27 @@ impl Common {
     }
 }
 
+impl Common {
+    /// `lazy` key of a message body shown outside a timeline (the panels,
+    /// the omnichannel history): the message ([`render::message_key`]),
+    /// its render state `render`, its UIKit state, its loaded images and what
+    /// every body reads of the view, with the minute for relative timestamps.
+    pub fn body_key(&self, ctx: &ViewCtx<'_>, m: &RcMessage, render: u64) -> u64 {
+        let ws = ctx.workspace;
+        let mut h = std::hash::DefaultHasher::new();
+        render::message_key(m, ws.username(), ws.user_id()).hash(&mut h);
+        render.hash(&mut h);
+        crate::uikit::row_key(ws, ctx.images, ctx.server, m).hash(&mut h);
+        row::body_images_key(ctx.images, ws, ctx.server, m).hash(&mut h);
+        self.look.hash(&mut h);
+        self.revs.hash(&mut h);
+        self.prefs.hash(&mut h);
+        self.locale.hash(&mut h);
+        self.minute.hash(&mut h);
+        h.finish()
+    }
+}
+
 /// `lazy` dependency of a row.
 #[derive(Clone, Copy)]
 struct RowKey {
@@ -313,13 +336,72 @@ pub(crate) fn is_ignored(ws: &Workspace, rid: &str, m: &RcMessage) -> bool {
             .is_some_and(|list| list.contains(&m.u.id))
 }
 
+/// Whether the hidden words match a message, per message id with the key
+/// of what the match read ([`CollapseCache::key`]): the match reads the
+/// whole text and its attachments, so it runs once per message version
+/// and hidden-words list, not on every view pass. The owner keeps only the
+/// messages it shows ([`CollapseCache::retain`]).
+#[derive(Debug, Default)]
+pub(crate) struct CollapseCache {
+    entries: RefCell<HashMap<String, (u64, bool)>>,
+    /// Matches run so far.
+    computed: Cell<u64>,
+}
+
+impl CollapseCache {
+    /// What a cached match of `m` against `words` depends on: the
+    /// message's version and E2E state, the sizes of what is read and the
+    /// hidden words.
+    fn key(m: &RcMessage, words: &rustket_core::word_filter::HiddenWords) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        m.updated_at.map(|d| d.timestamp_millis()).hash(&mut h);
+        m.e2e.as_deref().map(str::len).hash(&mut h);
+        m.e2e
+            .as_deref()
+            .map(|e| e.as_bytes().get(..64).unwrap_or(e.as_bytes()))
+            .hash(&mut h);
+        m.msg.len().hash(&mut h);
+        m.md.as_ref().map(Vec::len).hash(&mut h);
+        m.attachments.as_ref().map(Vec::len).hash(&mut h);
+        words.phrases.hash(&mut h);
+        words.whole_word.hash(&mut h);
+        h.finish()
+    }
+
+    /// Whether `words` match `m`, computed by `matches` when not cached.
+    fn get(
+        &self,
+        m: &RcMessage,
+        words: &rustket_core::word_filter::HiddenWords,
+        matches: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = Self::key(m, words);
+        if let Some((k, hit)) = self.entries.borrow().get(&m.id)
+            && *k == key
+        {
+            return *hit;
+        }
+        let hit = matches();
+        self.computed.set(self.computed.get() + 1);
+        self.entries.borrow_mut().insert(m.id.clone(), (key, hit));
+        hit
+    }
+
+    /// Keeps the entries of the messages `keep` names.
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.entries.borrow_mut().retain(|mid, _| keep(mid));
+    }
+}
+
 /// Why `m` is collapsed, if it is: an ignored or blocked author, or one of
 /// the hidden `words` in someone else's message. System messages never are.
+/// The word match is kept in `cache`.
 pub(crate) fn collapse_reason(
     ws: &Workspace,
     rid: &str,
     m: &RcMessage,
     words: &rustket_core::word_filter::HiddenWords,
+    cache: &CollapseCache,
 ) -> Option<Collapse> {
     if m.is_system() {
         return None;
@@ -333,16 +415,19 @@ pub(crate) fn collapse_reason(
     if words.is_empty() || ws.user_id() == Some(m.u.id.as_str()) {
         return None;
     }
-    let mut attachments = m.attachments.iter().flatten().flat_map(|a| {
-        [
-            a.description.as_deref(),
-            a.text.as_deref(),
-            a.title.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-    });
-    (words.matches(&m.plain_text()) || attachments.any(|t| words.matches(t)))
+    cache
+        .get(m, words, || {
+            let mut attachments = m.attachments.iter().flatten().flat_map(|a| {
+                [
+                    a.description.as_deref(),
+                    a.text.as_deref(),
+                    a.title.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+            });
+            words.matches(&m.plain_text()) || attachments.any(|t| words.matches(t))
+        })
         .then_some(Collapse::Filtered)
 }
 
@@ -366,7 +451,7 @@ pub(crate) fn row<'a>(
         .new_day
         .then(|| m.ts.map(|ts| row::day_label(ts, common.now_local)));
     let dep = RowKey {
-        msg: render::message_key(m),
+        msg: render::message_key(m, env.ws.username(), env.ws.user_id()),
         state,
         render: env.render.key(&m.id),
         call: crate::videoconf::block::key(env.ws, m),
@@ -380,7 +465,7 @@ pub(crate) fn row<'a>(
         locale: common.locale,
         minute: if own { common.minute } else { 0 },
         today: if r.new_day { common.today } else { 0 },
-        collapse: collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words)
+        collapse: collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
             .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL)),
         thread_parent: row::thread_parent_excerpt(&env, m).map_or(0, |s| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -969,6 +1054,7 @@ mod tests {
             ..Default::default()
         };
         ws.apply_subscription(Change::Inserted, dm(None));
+        let fresh = CollapseCache::default;
         let msg = |user: &str, text: &str, t: Option<&str>| RcMessage {
             id: "m".into(),
             rid: "d".into(),
@@ -983,22 +1069,28 @@ mod tests {
         };
         let none = HiddenWords::default();
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("bob", "hi", None), &none),
+            collapse_reason(&ws, "d", &msg("bob", "hi", None), &none, &fresh()),
             None
         );
         let mut words = HiddenWords::default();
         words.add("spoiler").unwrap();
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("bob", "a SPOILER!", None), &words),
+            collapse_reason(&ws, "d", &msg("bob", "a SPOILER!", None), &words, &fresh()),
             Some(Collapse::Filtered)
         );
         // Own messages and system messages are never filtered.
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("me", "spoiler", None), &words),
+            collapse_reason(&ws, "d", &msg("me", "spoiler", None), &words, &fresh()),
             None
         );
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("bob", "spoiler", Some("uj")), &words),
+            collapse_reason(
+                &ws,
+                "d",
+                &msg("bob", "spoiler", Some("uj")),
+                &words,
+                &fresh()
+            ),
             None
         );
         // Attachment descriptions count too.
@@ -1008,18 +1100,77 @@ mod tests {
             ..Default::default()
         }]);
         assert_eq!(
-            collapse_reason(&ws, "d", &with_file, &words),
+            collapse_reason(&ws, "d", &with_file, &words, &fresh()),
             Some(Collapse::Filtered)
         );
         // Blocking hides the partner's messages, not the user's own.
         ws.apply_subscription(Change::Updated, dm(Some(true)));
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("bob", "hi", None), &none),
+            collapse_reason(&ws, "d", &msg("bob", "hi", None), &none, &fresh()),
             Some(Collapse::Blocked)
         );
         assert_eq!(
-            collapse_reason(&ws, "d", &msg("me", "hi", None), &none),
+            collapse_reason(&ws, "d", &msg("me", "hi", None), &none, &fresh()),
             None
+        );
+    }
+
+    /// The hidden-word match runs once per message version and hidden
+    /// words, not per view pass; a new version, other words or a message
+    /// that left the list run it again.
+    #[test]
+    fn collapse_match_is_computed_once_per_version() {
+        use rustket_core::word_filter::HiddenWords;
+        let ws = Workspace::new();
+        let mut words = HiddenWords::default();
+        words.add("spoiler").unwrap();
+        let m = |text: &str, at: i64| RcMessage {
+            id: "m1".into(),
+            rid: "r".into(),
+            msg: text.into(),
+            updated_at: rocketchat::RcDate::from_millis(at),
+            u: rocketchat::models::UserRef {
+                id: "bob".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cache = CollapseCache::default();
+        let v1 = m("a spoiler", 1);
+        for _ in 0..5 {
+            assert_eq!(
+                collapse_reason(&ws, "r", &v1, &words, &cache),
+                Some(Collapse::Filtered)
+            );
+        }
+        assert_eq!(cache.computed.get(), 1);
+        let v2 = m("clean now", 2);
+        assert_eq!(collapse_reason(&ws, "r", &v2, &words, &cache), None);
+        assert_eq!(collapse_reason(&ws, "r", &v2, &words, &cache), None);
+        assert_eq!(cache.computed.get(), 2);
+        words.add("clean").unwrap();
+        assert_eq!(
+            collapse_reason(&ws, "r", &v2, &words, &cache),
+            Some(Collapse::Filtered)
+        );
+        assert_eq!(cache.computed.get(), 3);
+        cache.retain(|mid| mid != "m1");
+        assert!(cache.entries.borrow().is_empty());
+        collapse_reason(&ws, "r", &v2, &words, &cache);
+        assert_eq!(cache.computed.get(), 4);
+        // The match reads `md` first: an `md` that appears at the same
+        // version and text length is matched again.
+        let mut parsed = m("a clear ", 3);
+        assert_eq!(collapse_reason(&ws, "r", &parsed, &words, &cache), None);
+        parsed.md = Some(
+            serde_json::from_value(serde_json::json!([{"type": "PARAGRAPH", "value": [
+                {"type": "PLAIN_TEXT", "value": "a spoiler"}
+            ]}]))
+            .unwrap(),
+        );
+        assert_eq!(
+            collapse_reason(&ws, "r", &parsed, &words, &cache),
+            Some(Collapse::Filtered)
         );
     }
 
@@ -1259,5 +1410,59 @@ mod tests {
         // Older than the window: no divider (and no wrong one).
         let p = plan(&tl, visible, None, 1, "me", 300, &Utc);
         assert!(p.rows.iter().all(|r| !r.unread_before));
+    }
+
+    /// A panel body rebuilds when one of its images arrives: its key reads
+    /// which of the body's images are loaded.
+    #[test]
+    fn body_key_follows_the_body_images() {
+        use crate::images::{Fetched, Images};
+        use rocketchat::ServerUrl;
+        use rustket_core::ServerId;
+        use rustket_core::config::UiPrefs;
+        let ws = Workspace::new();
+        let sid = ServerId("list-tests".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let mut images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let m: RcMessage = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "r", "msg": "", "u": {"_id": "u", "username": "u"},
+            "attachments": [{"image_url": "/file-upload/x/pic.png"}],
+        }))
+        .unwrap();
+        macro_rules! ctx {
+            ($images:expr) => {
+                ViewCtx {
+                    server_id: &sid,
+                    server: &url,
+                    rid: "r",
+                    workspace: &ws,
+                    images: $images,
+                    prefs: &prefs,
+                    connected: true,
+                    panel: None,
+                    now: std::time::Instant::now(),
+                }
+            };
+        }
+        let common = Common::new(&ctx!(&images), "r");
+        let key = |images: &Images| common.body_key(&ctx!(images), &m, 0);
+        let before = key(&images);
+        // Another URL does not touch it; the body's image does.
+        images.finish(
+            &sid,
+            0,
+            "http://chat.test/other.png".into(),
+            Ok(Fetched::Initials),
+        );
+        let other = key(&images);
+        images.finish(
+            &sid,
+            0,
+            "http://chat.test/file-upload/x/pic.png".into(),
+            Ok(Fetched::Initials),
+        );
+        assert_eq!(before, other);
+        assert_ne!(other, key(&images));
     }
 }

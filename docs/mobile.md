@@ -48,7 +48,7 @@ each error; this section is how the pieces fit.
 | `Rustket` | One per process: the config, the secret store, the accounts, the callback thread | its constructors |
 | `ServerCandidate` | An opaque probe result (`info()`): the host cannot forge the login metadata an account starts with | `Rustket.probe_server` |
 | `Account` | One configured server: its state, login, room list | `Rustket.account(id)` (the ids from `start` or `accounts()`), `add_server` |
-| `Room` | One open handle of a room: its timeline, sending, reading | `Account.open_room` |
+| `Room` | One open handle of a room: its timeline, sending, reading, acting on a message | `Account.open_room` |
 
 Foreign traits, implemented by the host: `AccountObserver` (`on_state`,
 `on_room_list`, `on_notice`), `RoomObserver` (`on_timeline`, `on_closed`),
@@ -769,39 +769,37 @@ the notice.
   does not fit in the half of the row's limit even without its text is left
   out with the ones after it, as past the 32nd, with no mark: the body and
   the first attachments stay, so a message behind heavy rows keeps its
-  picture and loses only text. A link target or an address longer than
-  8 KiB, as the message gives it, is not taken: a link's label shows without
-  a link, a link or an inline picture without a label shows the start of its
+  picture and loses only text. A link target or an address longer than 8
+  KiB, as the message gives it, is not taken: a link's label shows without a
+  link, a link or an inline picture without a label shows the start of its
   target, unlinked, an attachment whose address is that long is shown as for
   an address of another server (a card, or no avatar), a card's link is
   `None`, a link preview with such an address is left out, and such a link
   is never taken for a quote's permalink. A link that is taken is handed out
-  in its canonical form (`TextSpan.link`, `Card.link`), which percent-encoding
-  can make longer than 8 KiB; it is charged to the row like any text. A user
-  or channel mention whose name is longer than 255 bytes, and an emoji node
-  with a value (Unicode, shortcode or text) longer than 255 bytes, are plain
-  text (`@name`, `#name`, the Unicode value or `:shortcode:`, whose closing
-  colon is left out when it was cut), cut as any text, without a
-  `MentionRef` or an `EmojiRef`. A timestamp's range fallback (offsets into
-  the text in UTF-16 units) is read only when its text can still pay for it:
-  its end is first cut to its start plus what the text can still keep, the
-  text is encoded up to that end once per text, and what that encodes, or
-  the slice when it is longer, is charged to the text and so to its row,
-  shown or not. A range that needs more units encoded than the text can
-  still keep, one that splits a character, and one whose cut end lies past
-  the end of the message's text, show the date. A range that starts no
-  further than the text is already encoded and ends past what the text can
-  keep (such as `[0, u64::MAX]`) is read up to its cut end; when the
-  message's text reaches that end and the slice gives text that is not
-  blank, the text is cut in its slice and ends with `…`. A range that is
-  read but leaves the text less than the span's own bytes (21 without a
-  link, for a value that is a date) cuts the text there: the node shows
-  only `…` or the start of its slice (of the date, when the slice is blank
-  or gives no text), and the text ends (Open items). A message of plain
-  prose of the server's default size keeps its fallbacks when its body
-  gets 24 KiB or more; at the 16 KiB a body always gets, a text of
-  three-byte characters with several timestamps pays again for the units
-  it already showed as text and can lose its end (Open items).
+  in its canonical form (`TextSpan.link`, `Card.link`), which
+  percent-encoding can make longer than 8 KiB; it is charged to the row like
+  any text. A user or channel mention whose name is longer than 255 bytes,
+  and an emoji node with a value (Unicode, shortcode or text) longer than
+  255 bytes, are plain text (`@name`, `#name`, the Unicode value or
+  `:shortcode:`, whose closing colon is left out when it was cut), cut as
+  any text, without a `MentionRef` or an `EmojiRef`. A timestamp's range
+  fallback (offsets into the text in UTF-16 units) is read only when its
+  text can pay for the whole node: what the text can still keep, less the
+  node's own bytes (21 for a date without a link, plus a link inside a
+  label) and 4 more, is what the range may encode; its end is first cut to
+  its start plus that, the text is encoded up to that end once per text, and
+  what that encodes beyond the text bytes the text already paid for as shown
+  spans, or the slice when it is longer, is charged to the text and so to
+  its row, shown or not. A range that needs more units encoded than that,
+  one that splits a character, and one whose cut end lies past the end of
+  the message's text, show the date (the value, cut, when it is not a date),
+  and the text goes on. A range that starts no further than the text is
+  already encoded and ends past what the text can keep (such as `[0,
+  u64::MAX]`) is read up to its cut end; when the message's text reaches
+  that end and the slice gives text that is not blank, the text is cut in
+  its slice and ends with `…`. A message of the server's default size keeps
+  its fallbacks at the 16 KiB a body always gets, also a text of three-byte
+  characters with several timestamps.
 
   The other fields of a row, the header, the typing line and the room list
   are bounded where their records are built, besides the 32 KiB:
@@ -813,9 +811,10 @@ the notice.
     a room's new name): one line, at most 1000 characters;
   - ids: a message whose id or sender's id is longer than 255 bytes is not
     in `rows` (an id cannot be cut, and a row carries it in every publish),
-    as a system message the settings hide, also for the reading rule (Marking
-    read); an id longer than that passed to `message_shown`,
-    `SendOptions.quoting`, `retry_send` or `discard` is an unknown id; an
+    as a system message the settings hide, also for the reading rule
+    (Marking read); an id longer than that passed to `message_shown`,
+    `SendOptions.quoting`, `retry_send`, `discard` or a message action is
+    an unknown id (`MessageGone` for the actions); an
     attachment's `fileId` longer than that names no file record;
   - reactions: at most 50 per row. Which ones are listed: the user's own
     first, then the others by key; the list handed out is sorted by key, so
@@ -836,17 +835,21 @@ the notice.
   string a member can make long is length-tested or cut before it is
   copied, parsed or hashed, a node reads no more than its text can still
   keep (a timestamp's range fallback: as many UTF-16 units, up to three
-  bytes each), and a timestamp's range fallback is charged to its text and
-  row for what it encodes, shown or not. What is still read whole, or read
-  up to what its text can keep without its row being charged for it, once
-  per publish (each linear in the message's own size):
+  bytes each), a timestamp's range fallback is charged to its text and row
+  for what it encodes beyond what the text already paid for, shown or not,
+  and what a link's or a picture's label reads is charged to the text and
+  row also when it is not shown (a blank label dropped for its target, the
+  bidi controls taken out). What is still read whole, or read without its
+  row being charged for it, once per publish (each linear in the message's
+  own size):
   - the server's parsed tree itself (the protocol crate parses every
     message in full, and the facade checks the tree for unknown nodes);
-  - tests whether a value is blank, which trim a value that is white space
-    throughout: an uploader's description, a card's `pretext`, an image's
-    alt text (`image_alt`, also compared with the title), a link's label
-    and target, a timestamp's value, the plain text after a left-out quote
-    link;
+  - tests whether a value is blank, and the trims around a value, which
+    read at most its first 256 KiB at each end (a value whose first
+    256 KiB are white space is blank): an uploader's description, a card's
+    `pretext`, an image's alt text (`image_alt`, also compared with the
+    title), a link's label and target, a timestamp's value, the plain text
+    after a left-out quote link;
   - an inline picture's alt text (built whole, then cut);
   - a timestamp's value, parsed as a number of seconds (the protocol
     crate's `TimestampValue::date` reads the white space around a value
@@ -854,14 +857,6 @@ the notice.
   - a table row's cell node that passes what the text can keep (the
     protocol crate's `plain_text` appends it whole, at most the tree's
     1 MiB, once per text, then it is cut);
-  - a link's label that is not shown: a label whose spans are all blank is
-    read up to what the text can keep and dropped for its target, charged
-    to the text and not to its row;
-  - the bidi controls taken out of what a link or an inline picture shows
-    (a label's nodes, the target shown for a blank label, an inline
-    picture's address shown for a blank alt text): read up to what the
-    text can keep and not charged (a value made only of them is charged as
-    the empty span it leaves);
   - a direct message's partner for the header: when the room lists no user
     names, the subscription's name is split at its commas, and the
     partner's presence is looked up by the whole name (as the room list
@@ -871,16 +866,19 @@ the notice.
   - a link preview's page data (the core's `link_preview::preview_data`
     copies the title, description, picture and site it picks before the
     label is cut; the server's own previews keep what they read of a page,
-    which stops after the chunk that passes 250 000 bytes, for at most
-    five links to other hosts, and a member can store their own `urls`
-    through REST `chat.sendMessage` with `parseUrls: false`, bounded only
-    by what the server stores for a message);
+    which stops after the chunk that passes 250 000 bytes, for at most five
+    links whose address does not contain the server's `Site_Url`, and a
+    member can store their own `urls` through REST `chat.sendMessage` with
+    `parseUrls: false`, bounded only by what the server stores for a
+    message). Only the first 32 entries of `urls` are looked at, and only
+    those whose page data has a title or a description that is not blank
+    have their address parsed;
   - the user's own message on its way: its quote lines are looked for in its
     whole text;
   - the room list's previews (the core's `room_list::preview`, Open items).
 - `load_older()`: `true` once a page is loaded and published (pages that
-  show nothing, such as thread replies, are skipped); `false` at the start of
-  the room or while a page loads. A failure is returned and shown as
+  show nothing, such as thread replies, are skipped); `false` at the start
+  of the room or while a page loads. A failure is returned and shown as
   `history_error`; calling again retries.
 - `send(text, options)` sends as the desktop's composer does
   (`rustket_core::compose`, which the desktop's composer uses too) and
@@ -910,6 +908,115 @@ the notice.
   `Failed` message again under the same id with the same whole text (the
   room checks apply first); `discard(id)` removes a `Failed` or `Sending`
   row (one on its way may still arrive).
+- Acting on a message: `message_actions(id)` lists what the user may do
+  with row `id` now, as `MessageAction` in menu order: `React`, `Quote`,
+  `Reactions` (who reacted), `CopyLink`, `Edit`, `Delete`. A screen shows
+  the list in the message's menu (long press) and nothing else; it asks
+  again each time the menu opens, since the answer follows permissions,
+  settings, the time limits and the room's state at the time of the call
+  (the desktop's rules, `rustket_core::actions`, which the desktop's menu
+  uses too; the facade drops the desktop's other entries). The list is
+  empty for a row that takes no action (`Sending`, `Failed`, `ephemeral`, a
+  system message, a removed one); `Refused { MessageGone }` when no row of
+  the timeline has that id. Each call below checks the message again when
+  it is made, with the same check the list makes, so a menu left open can
+  still be refused (with the kind that says why). Stricter than the
+  desktop: `Quote` and `Edit` only where `send` would send (not in an
+  encrypted room: the desktop edits there where unencrypted messages are
+  allowed; `Quote` and `CopyLink` only where a link can be made), `Edit`
+  only of a source the server's limit allows (the list reads no text: it
+  counts the UTF-16 units of a source only when its length in bytes lies
+  between the limit and three times the limit). An
+  end-to-end encrypted message (`MessageBody::Encrypted`) lists at most
+  `React`, `Reactions` and `Delete`; its link is not offered, as on the
+  desktop.
+  - `react(id, reaction, on)` sets (`on = true`) or removes the user's
+    reaction. `reaction` is a key of the message's reactions
+    (`ReactionStub.key`, `ReactionUsers.key`, passed back unchanged, also
+    one behind "+N", reached through `who_reacted`), a Unicode emoji from
+    the host's picker (`👍`, sent as the server's picker sends it:
+    `:thumbsup:`) or the name of one of the server's emoji (`thumbsup`,
+    `:party_parrot:`). The server refuses a key it does not know as an
+    emoji, also to remove it (a deleted custom emoji, or a key a member
+    stored with their message through REST, which can also show `mine` for
+    a user who never reacted): `Refused { NotAllowed }`. It is idempotent:
+    the server is asked with `shouldReact`, and setting a reaction the user
+    has, or removing one they have not, changes nothing. The call answers
+    once the server took it, with the timeline already published that
+    shows the server's record read back after it (`chat.getMessage`; when
+    that read fails, the facade applies the change to its copy and the
+    stream's record replaces it). Why: the server answers only "done", and
+    waiting for the stream would make the answer depend on the session (a
+    hidden room, a lost stream, a reconnect); the read-back also holds when
+    another device changed the reactions meanwhile. Meanwhile the chip
+    keeps its state; a host may show it busy until the call answers.
+    Refused, with nothing sent: `UnknownEmoji` (anything else),
+    `NotAllowed` (a system message), `RoomNotWritable` (the room takes no
+    reactions from the user: muted, read-only without "react when read
+    only"), and `NotSent`/`MessageGone`.
+  - `edit_source(id)` gives the text for the edit field: the text an edit
+    replaces, as the server and the web take it: a file's caption (the
+    first attachment's `description`) when the message has one, otherwise
+    its `msg`, a quote reply's `[ ](link)` lines included (the desktop's
+    edit field shows them too; the user may keep or remove them), after
+    the check `Edit` is listed by: `Encrypted` for an
+    encrypted message, `NotAllowed` without the permission (moderators may
+    edit other people's messages where `edit-message` allows it),
+    `MessageLocked` past the time limit, `RoomNotWritable`,
+    `EncryptionRequired` in an encrypted room, `MessageTooLong { max }`
+    for a source longer than the server's limit (or 256 KiB: then `max` is
+    the smaller of the two), and `NotSent`/`MessageGone`. A message whose
+    source is empty (a file without a caption, a message with only a
+    client-made `md`) gives an empty field: an editor shows it empty; any
+    text saved replaces what the row shows (the server parses it again, a
+    client-made `md` is replaced); an empty one is `InvalidArgument`
+    (offer delete).
+  - `edit(id, text)` saves the text with the rules of `send`: trimmed, an
+    unclosed code block closed, the limit checked. An empty text is
+    `InvalidArgument` (offer to delete the message instead); an unchanged
+    one (equal to the trimmed source) answers `Ok` at once with nothing
+    sent; a slash command, also as the first line after a quote reply's
+    links (blank lines between them included), is
+    `Refused { CommandNotSent }` and never posted (the desktop posts it as
+    the new text). Otherwise the call answers once the server
+    saved it, with the edited row (`edited`) already in the timeline. A
+    newer edit made elsewhere meanwhile is overwritten, as on the desktop.
+  - `delete_message(id)` deletes the message (ask the user first): the
+    call answers once the server deleted it, with the timeline already
+    published that shows the row gone, or showing `MessageBody::Removed`
+    where the server keeps a mark (its "show deleted" setting, and always
+    for a thread parent), as the facade reads back from the server (a
+    record read back without the server's `rm` mark is a read that raced
+    the delete: the row goes).
+    Refused: `NotAllowed` (no permission; a delete past the time limit is
+    also `NotAllowed` when the server refuses it, `MessageLocked` when the
+    facade knows it first), `RoomNotWritable` (read-only room),
+    `NotSent`/`MessageGone`.
+  - `message_link(id)` gives the message's link as the desktop copies it
+    (the quote reply's permalink: `{Site_Url}/channel|group|direct|live/
+    {name or id}?msg={id}`); the host puts it on the clipboard. A room
+    name longer than 255 bytes is replaced by the room's id (the server
+    resolves either); `NotAllowed` when no link can be made (a room id
+    longer than 255 bytes, a link longer than 8 KiB), `Encrypted` for an
+    encrypted message, `NotSent`/`MessageGone`.
+  - `who_reacted(id)` gives `WhoReacted`: the reactions, the most given
+    first (then by key), each with its `key`, `emoji`/`image_url` (as
+    `ReactionStub`), `count`, `mine` and its first users (`Reactor`:
+    `username`, `name` as the room shows names, `avatar_url`), for a
+    dialog. Bounded: at most 50 reactions (`more_reactions` counts the
+    rest, and reactions whose key is longer than 255 bytes), at most 50
+    users each (`more_users` counts the rest, and user names longer than
+    255 bytes); at most 200 user names of a reaction are looked at, and
+    what the keys and names read is charged to 256 KiB, past which the
+    rest is counted. The reactions behind a row's "+N" are included, as
+    far as the bounds go. Empty for a message without reactions; a system
+    message, whose row shows no reactions and whose list has no
+    `Reactions`, still answers with any the server stored for it;
+    `NotSent`/`MessageGone` as above.
+  `Quote` is `send` with `SendOptions.quoting` (above). Copying the text is
+  the host's (the row's text is in the snapshot). Reply in thread, forward,
+  pin, star, follow, reminders, report and the other entries of the
+  desktop's menu come in later slices.
 - `set_visible(visible)`: the room is on screen with the app in the
   foreground; handles start hidden. Becoming visible moves the unread
   divider to what arrived while the room was hidden. A hidden room is never
@@ -1148,17 +1255,21 @@ that would hide one. `Refusal`, with the sentence each wants:
 | `NotAllowed` | a permission is missing or a server rule forbids it: `error-not-allowed`, `error-action-not-allowed`, `error-not-authorized`, `[error-unauthorized]`, an HTTP 403, an HTTP 401 that is not about the session | "You are not allowed to do this here." |
 | `MessageLocked` | the edit time limit passed (`error-message-editing-blocked`); a delete past it is answered as `NotAllowed` (the server does not tell them apart) | "This message can no longer be changed." |
 | `RoomNotWritable` | the room does not take the user's messages: refused by the facade from the room's state (also when the user is not a member), or by the server (read-only, archived, muted, blocked; the server answers a send of a non-member with `error-not-allowed`, which is `NotAllowed`) | the header's `send` reason, else "You cannot write in this room." |
-| `CommandNotSent` | the text is a slash command (`send`, `retry_send`) | "Commands cannot be sent from this app yet." (keep the text) |
+| `CommandNotSent` | the text is a slash command (`send`, `retry_send`, `edit`) | "Commands cannot be sent from this app yet." (keep the text) |
+| `MessageGone` | the message is not a row of this room (deleted meanwhile, never loaded, an id of another room), or the server no longer has it (`error-message-not-found`, `error-invalid-message`, "No message found") | "This message no longer exists." (refresh the menu) |
+| `NotSent` | the message is not on the server yet: `Sending`, `Failed`, or `ephemeral` | "This message has not been sent." (offer retry or discard for a failed one) |
+| `Encrypted` | the message is end-to-end encrypted and this version does not edit it or give its link | "Not available for encrypted messages." |
+| `UnknownEmoji` | `react` with a reaction that is neither a key of the message nor an emoji of the server | "This emoji is not available on this server." |
 | `Other` | any other refusal of the server (a code without a kind of its own) | "The server refused this." |
 
 Where it applies: the errors of a send (`Delivery::Failed`), of a history
-page (`history_error`, `load_older`) and of `mark_read`
-(`FfiError::of_action` in `error.rs`). An answer of the server with an error
+page (`history_error`, `load_older`), of `mark_read` and of the message
+actions (`FfiError::of_action` in `error.rs`). An answer of the server with an error
 body and a 4xx status there is `Refused`, never `Server` with its text, and
 so is a 4xx answer that is not Rocket.Chat's (a proxy's or a firewall's
 page, which may quote the request: `Refused { Other }`); a 5xx is `Server`
 with a fixed reason naming the status. A DDP method error is `Refused` by
-its code too (none of these three actions uses DDP today). The log lines of
+its code too (none of these actions uses DDP today). The log lines of
 these failures name only the error's kind. A 401 is told apart
 where its body tells it: "You must be logged in" (the session is gone) stays
 `Unauthorized { Other }`; a 401 with another JSON error (`API.v1.unauthorized()`,
@@ -1284,6 +1395,40 @@ own):
     id longer than 255 bytes: show the placeholder. A timestamp span's
     `text` may be the ISO date where the message names a range of its text
     further than the row can pay for: always format `timestamp_ms`.
+
+#### Changes for hosts in the actions slice (F2)
+
+What a host adapts to after the slice that added the message actions:
+
+1. New `Room` calls: `message_actions`, `react`, `edit_source`, `edit`,
+   `delete_message`, `message_link`, `who_reacted` (Rooms, Acting on a
+   message). The message menu shows only what `message_actions` lists;
+   `RoomHeader.can_react` stays the room-wide hint for showing reaction
+   chips as tappable.
+2. New records and enums: `MessageAction`, `WhoReacted`, `ReactionUsers`,
+   `Reactor`.
+3. `Refusal` has four new kinds: `MessageGone`, `NotSent`, `Encrypted`,
+   `UnknownEmoji`; exhaustive `when`/`switch` need a branch each (Refusals).
+   A server's "message not found" answer to any action is now
+   `Refused { MessageGone }` (was `Refused { Other }`).
+4. A reaction chip's tap calls `react(id, chip.key, !chip.mine)`; the
+   picker passes the Unicode emoji (or a custom emoji's name) with `on =
+   true`. The call answers after the chip changed in the timeline: no
+   optimistic change in the host (the chip may show busy meanwhile). A
+   reaction whose emoji the server no longer knows (a deleted custom
+   emoji), also to remove it, is `Refused { NotAllowed }`, and so is a
+   reaction on a system message.
+5. The edit field starts with `edit_source`: a captioned file's caption,
+   otherwise the message's text. An emptied edit field is
+   `InvalidArgument`: offer delete. An edit that is a command is
+   `Refused { CommandNotSent }`: keep the text in the field.
+6. After `edit` and `delete_message` answer, the row already shows the new
+   text or is gone (or `Removed`): no reload.
+7. The quote reply's permalink (`SendOptions.quoting`) of a room whose name
+   is longer than 255 bytes uses the room's id; a quoted id or a room id
+   longer than 255 bytes is `InvalidArgument` as before.
+8. A message whose id or sender's id is longer than 255 bytes stays out of
+   `rows` and takes no action from the phone (Open items).
 
 #### Signing out and removing a server
 
@@ -2391,11 +2536,13 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
-- Sizes of a row (above), five points left open:
+- Sizes of a row (above), two points left open and one decided:
   - A message whose id or sender's id is longer than 255 bytes is not shown,
     so a member can post a message that the web and the desktop show and the
-    phone does not (to moderators too). To be revisited with the message
-    actions: a row that takes no actions.
+    phone does not (to moderators too). Decided with the message actions
+    (F2): such a message stays out of `rows` and takes no action from the
+    phone; a moderator removes it from the web or the desktop. A row that
+    takes no actions would carry an id the facade refuses everywhere else.
   - The room list's preview is made by the core (`room_list::preview`, the
     desktop's too), which flattens the room's whole last message before it
     keeps 120 characters of it: a message of megabytes costs that pass for
@@ -2408,16 +2555,6 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     still cost a pass each time. The remedy is planned where the data
     enters (the protocol crate and the core, desktop first), not in the
     facade.
-  - A timestamp's range fallback that is read but leaves its text less
-    than the span's own bytes cuts the text at it (the node shows `…` or
-    the start of its slice or of the date, and what follows is lost), where
-    a range that is not read shows the date. The next facade slice (F2) is
-    to refuse a read whose node cannot be paid for whole.
-  - The units encoded to reach a timestamp's range are charged on top of
-    the text that already paid for the same characters, so a text of
-    three-byte characters with several timestamps, in a body that gets only
-    its 16 KiB, can lose its end. F2 is to credit the prefix with what the
-    text already paid.
 
   Values only a server's administrator sets (the site name, login service
   labels and colours, custom emoji names) are not bounded.

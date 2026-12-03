@@ -727,7 +727,12 @@ impl Messages {
         side.into()
     }
 
-    fn row<'a>(&'a self, m: &'a RcMessage, ctx: &ViewCtx<'a>) -> Element<'a, Msg> {
+    fn row<'a>(
+        &'a self,
+        m: &'a RcMessage,
+        ctx: &ViewCtx<'a>,
+        common: &crate::room::timeline::list::Common,
+    ) -> Element<'a, Msg> {
         if m.is_system() {
             return self.system_row(m, ctx);
         }
@@ -755,7 +760,15 @@ impl Messages {
                 .size(TEXT_BODY);
             column![head, preview, self.thread_meta(m, ctx)].spacing(2)
         } else {
-            column![head, self.viewer.body(m, ctx).map(Msg::View)].spacing(2)
+            // Built again only when what it shows changes, not per view pass.
+            let key = common.body_key(ctx, m, self.viewer.render.key(&m.id));
+            let rc = self.viewer.rc(ctx);
+            let body = iced::widget::lazy(key, move |_| {
+                crate::room::render::message_body_with(m, &rc)
+                    .map(ViewerMsg::Render)
+                    .map(Msg::View)
+            });
+            column![head, body].spacing(2)
         };
         let mut line = row![
             common::user_avatar(ctx, &username, &name, 28.0),
@@ -829,11 +842,12 @@ impl Messages {
             }
             _ => {
                 let mut col = column![].spacing(0);
+                let common = crate::room::timeline::list::Common::new(ctx, ctx.rid);
                 for (i, m) in self.list.items.iter().enumerate() {
                     if i > 0 {
                         col = col.push(container(divider()).padding([0.0, SPACE_4]));
                     }
-                    col = col.push(self.row(m, ctx));
+                    col = col.push(self.row(m, ctx, &common));
                 }
                 col = col.push(common::load_more(
                     self.list.state == LoadState::LoadingMore,

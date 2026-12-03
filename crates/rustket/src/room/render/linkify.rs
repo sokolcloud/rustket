@@ -2,10 +2,11 @@
 
 /// The URL to open for a link target, if it is safe: absolute `http`,
 /// `https` or `mailto`. Protocol-relative (`//host`) and bare `www.` links
-/// become `https`.
+/// become `https`. Addresses over [`MAX_URL_LEN`] bytes are refused
+/// before anything is copied.
 pub fn safe_url(src: &str) -> Option<String> {
     let src = src.trim();
-    if src.is_empty() || src.chars().any(char::is_control) {
+    if src.is_empty() || src.len() > MAX_URL_LEN || src.chars().any(char::is_control) {
         return None;
     }
     let lower = src.to_ascii_lowercase();
@@ -24,8 +25,8 @@ pub fn safe_url(src: &str) -> Option<String> {
     None
 }
 
-/// Longest URL recognised, in bytes; a longer run is cut here. Bounds the
-/// work per link whatever the input.
+/// Longest URL recognised or opened, in bytes; a longer run is cut here.
+/// Bounds the work per link whatever the input.
 const MAX_URL_LEN: usize = 8 * 1024;
 
 /// Most links recognised in one text; the rest stays plain text. Bounds the
@@ -196,5 +197,16 @@ mod tests {
         ] {
             assert_eq!(safe_url(bad), None, "{bad}");
         }
+    }
+
+    /// An address over 8 KiB is refused (its label shows without a link);
+    /// one at the limit is kept as before.
+    #[test]
+    fn long_addresses_are_refused() {
+        let at = |n: usize| format!("https://a.org/{}", "a".repeat(n - "https://a.org/".len()));
+        assert_eq!(safe_url(&at(8 * 1024)), Some(at(8 * 1024)));
+        assert_eq!(safe_url(&at(9 * 1024)), None);
+        assert_eq!(safe_url(&format!("//{}", "a".repeat(9 * 1024))), None);
+        assert_eq!(safe_url(&format!("www.{}", "a".repeat(9 * 1024))), None);
     }
 }

@@ -1,0 +1,1136 @@
+//! Actions on one message of an open room: the list of what the user may do
+//! (`Room.message_actions`), reactions, edits, deletes, links and who
+//! reacted. The rules are the desktop's, from the core
+//! (`rustket_core::actions`, `rustket_core::permissions`); the facade is
+//! stricter where its sending is (no edit in an encrypted room, no command
+//! posted by way of an edit).
+//!
+//! Each call checks the message again at the time of the call, with the
+//! same check the list makes, so a list shown a while ago never lets a call
+//! through that the list would no longer offer. Calls that change the
+//! message answer after the timeline that shows the change is published.
+
+use rocketchat::models::{Message, Reaction};
+use rocketchat::{RestClient, ServerUrl};
+use rustket_core::Workspace;
+use rustket_core::actions::{self as core, Act};
+use rustket_core::compose;
+use rustket_core::e2e::outgoing::{self, Mode};
+use rustket_core::permissions::{self, ActionBlock};
+use rustket_core::timeline::DeliveryState;
+
+use super::actor::{Actor, Done, Reply};
+use super::rooms::{self, RoomDone};
+use crate::FfiError;
+use crate::dto::actions::{MessageAction, WhoReacted, who_reacted};
+use crate::dto::rich::{MAX_TEXT_WEIGHT, without_quote_lines};
+use crate::dto::text::MAX_ID_LEN;
+use crate::dto::timeline::shown_filter;
+use crate::error::Refusal;
+
+/// The longest link `Room.message_link` gives, in bytes.
+const MAX_LINK_LEN: usize = 8 * 1024;
+
+/// `RoomCmd::Act`. No `Debug`: an edit carries the user's text.
+pub(crate) enum ActCmd {
+    Actions {
+        id: String,
+        reply: Reply<Vec<MessageAction>>,
+    },
+    React {
+        id: String,
+        reaction: String,
+        on: bool,
+        reply: Reply<()>,
+    },
+    EditSource {
+        id: String,
+        reply: Reply<String>,
+    },
+    Edit {
+        id: String,
+        text: String,
+        reply: Reply<()>,
+    },
+    Delete {
+        id: String,
+        reply: Reply<()>,
+    },
+    Link {
+        id: String,
+        reply: Reply<String>,
+    },
+    WhoReacted {
+        id: String,
+        reply: Reply<WhoReacted>,
+    },
+}
+
+/// `RoomDone::Act`: the server's answer and the caller waiting for it.
+pub(crate) enum ActDone {
+    Reacted {
+        epoch: u64,
+        rid: String,
+        id: String,
+        key: String,
+        on: bool,
+        result: rocketchat::Result<()>,
+        /// The message as the server has it after the reaction
+        /// (`chat.getMessage`), when the reaction succeeded.
+        after: Option<Box<rocketchat::Result<Message>>>,
+        reply: Reply<()>,
+    },
+    Edited {
+        epoch: u64,
+        result: Box<rocketchat::Result<Message>>,
+        reply: Reply<()>,
+    },
+    Deleted {
+        epoch: u64,
+        rid: String,
+        id: String,
+        result: rocketchat::Result<()>,
+        /// The message as the server has it after the delete
+        /// (`chat.getMessage`), when the delete succeeded.
+        after: Option<Box<rocketchat::Result<Message>>>,
+        reply: Reply<()>,
+    },
+}
+
+pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
+    match cmd {
+        ActCmd::Actions { id, reply } => {
+            let r = in_room(actor, handle).and_then(|rid| actions(actor, &rid, &id));
+            rooms::answer(actor, reply, r);
+        }
+        ActCmd::React {
+            id,
+            reaction,
+            on,
+            reply,
+        } => match in_room(actor, handle).and_then(|rid| react(actor, &rid, &id, &reaction, on)) {
+            Ok(Some(start)) => start(actor, reply),
+            Ok(None) => rooms::answer(actor, reply, Ok(())),
+            Err(e) => rooms::answer(actor, reply, Err(e)),
+        },
+        ActCmd::EditSource { id, reply } => {
+            let r = in_room(actor, handle)
+                .and_then(|rid| editable(actor, &rid, &id).map(|m| source(m).to_owned()));
+            rooms::answer(actor, reply, r);
+        }
+        ActCmd::Edit { id, text, reply } => {
+            match in_room(actor, handle).and_then(|rid| edit(actor, &rid, &id, &text)) {
+                Ok(Some(start)) => start(actor, reply),
+                Ok(None) => rooms::answer(actor, reply, Ok(())),
+                Err(e) => rooms::answer(actor, reply, Err(e)),
+            }
+        }
+        ActCmd::Delete { id, reply } => {
+            match in_room(actor, handle).and_then(|rid| delete(actor, &rid, &id)) {
+                Ok(start) => start(actor, reply),
+                Err(e) => rooms::answer(actor, reply, Err(e)),
+            }
+        }
+        ActCmd::Link { id, reply } => {
+            let r = in_room(actor, handle).and_then(|rid| message_link(actor, &rid, &id));
+            rooms::answer(actor, reply, r);
+        }
+        ActCmd::WhoReacted { id, reply } => {
+            let real = rooms::real_names(actor);
+            let r = in_room(actor, handle).and_then(|rid| {
+                let real = actor.ws.use_real_names(real);
+                let m = sent(actor, &rid, &id)?;
+                Ok(who_reacted(m, &actor.ws, &actor.url, real))
+            });
+            rooms::answer(actor, reply, r);
+        }
+    }
+}
+
+pub(super) fn done(actor: &mut Actor, done: ActDone) {
+    match done {
+        ActDone::Reacted {
+            epoch,
+            rid,
+            id,
+            key,
+            on,
+            result,
+            after,
+            reply,
+        } => {
+            if result.is_ok() && epoch == actor.epoch {
+                match after.map(|a| *a) {
+                    // The server's record: exact also when a stream record
+                    // or another device's change came in between.
+                    Some(Ok(m)) if m.rid == rid && m.id == id => actor.ws.apply_message(m),
+                    _ => patch_reaction(&mut actor.ws, &rid, &id, &key, on),
+                }
+            }
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+        }
+        ActDone::Edited {
+            epoch,
+            result,
+            reply,
+        } => {
+            let r = match *result {
+                Ok(m) => {
+                    if epoch == actor.epoch {
+                        actor.ws.apply_message(m);
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(FfiError::of_action(&e)),
+            };
+            rooms::answer(actor, reply, r);
+        }
+        ActDone::Deleted {
+            epoch,
+            rid,
+            id,
+            result,
+            after,
+            reply,
+        } => {
+            if result.is_ok() && epoch == actor.epoch {
+                match after.map(|a| *a) {
+                    // Kept as a "message removed" row (show-deleted, or a
+                    // thread parent); any other record is a read that raced
+                    // the delete.
+                    Some(Ok(m))
+                        if m.rid == rid
+                            && m.id == id
+                            && m.hidden != Some(true)
+                            && m.t.as_deref() == Some("rm") =>
+                    {
+                        actor.ws.apply_message(m);
+                    }
+                    _ => actor.ws.apply_message_deleted(&rid, &id),
+                }
+            }
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+        }
+    }
+}
+
+/// A call's start: sends the request with the caller waiting for its answer.
+type Start = Box<dyn FnOnce(&mut Actor, Reply<()>)>;
+
+fn refused(refusal: Refusal) -> FfiError {
+    FfiError::Refused { refusal }
+}
+
+fn in_room(actor: &Actor, handle: u64) -> Result<String, FfiError> {
+    let rid = rooms::handle_rid(actor, handle)?;
+    if !actor.is_signed_in() {
+        return Err(FfiError::NotSignedIn);
+    }
+    Ok(rid)
+}
+
+/// Message `id` as a row of `rid`'s timeline, whatever its state:
+/// `MessageGone` when the timeline shows no such row.
+fn row<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<(&'a Message, bool), FfiError> {
+    let gone = || refused(Refusal::MessageGone);
+    // Longer than any shown message's id: no row, before any lookup.
+    if id.len() > MAX_ID_LEN {
+        return Err(gone());
+    }
+    let ws = &actor.ws;
+    let item = ws.timeline(rid).and_then(|t| t.get(id)).ok_or_else(gone)?;
+    if !shown_filter(ws, rid)(&item.message) {
+        return Err(gone());
+    }
+    let sent = matches!(item.state, DeliveryState::Sent) && !ws.is_ephemeral(rid, id);
+    Ok((&item.message, sent))
+}
+
+/// Message `id` as a sent row of `rid`: `NotSent` for a pending, failed or
+/// ephemeral one, `MessageGone` for a removed one.
+fn sent<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<&'a Message, FfiError> {
+    let (m, sent) = row(actor, rid, id)?;
+    if !sent {
+        return Err(refused(Refusal::NotSent));
+    }
+    if m.t.as_deref() == Some("rm") {
+        return Err(refused(Refusal::MessageGone));
+    }
+    Ok(m)
+}
+
+/// The refusal of a permission check.
+fn blocked(b: ActionBlock) -> FfiError {
+    refused(match b {
+        ActionBlock::Pending => Refusal::NotSent,
+        ActionBlock::System | ActionBlock::NotPermitted => Refusal::NotAllowed,
+        ActionBlock::TooLate => Refusal::MessageLocked,
+        ActionBlock::NotSubscribed | ActionBlock::Room(_) => Refusal::RoomNotWritable,
+    })
+}
+
+fn is_e2e(m: &Message) -> bool {
+    m.t.as_deref() == Some("e2e")
+}
+
+/// What `m` lists (the desktop's list, its encryption rules, and the
+/// facade's own: quote and edit only where `Room.send` would send, edit
+/// only of a source the facade can carry, a link only when one can be made).
+fn listed(
+    ws: &Workspace,
+    url: &ServerUrl,
+    m: &Message,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<MessageAction> {
+    let decrypted = rustket_core::e2e::shown::is_decrypted(m);
+    let keeps = core::encryption_keeps(ws, m, decrypted);
+    let plain = matches!(outgoing::mode(ws, &m.rid), Mode::Plain);
+    core::available(ws, m, now, || false)
+        .into_iter()
+        .filter(|a| keeps(*a))
+        .filter_map(|a| match a {
+            Act::React => Some(MessageAction::React),
+            Act::Quote => (plain && !is_e2e(m) && link(ws, url, &m.rid, &m.id).is_some())
+                .then_some(MessageAction::Quote),
+            Act::Reactions => Some(MessageAction::Reactions),
+            Act::CopyLink => link(ws, url, &m.rid, &m.id).map(|_| MessageAction::CopyLink),
+            Act::Edit => {
+                (plain && source_fits(ws, m).is_ok() && !is_e2e(m)).then_some(MessageAction::Edit)
+            }
+            Act::Delete => Some(MessageAction::Delete),
+            _ => None,
+        })
+        .collect()
+}
+
+fn actions(actor: &Actor, rid: &str, id: &str) -> Result<Vec<MessageAction>, FfiError> {
+    let (m, sent) = row(actor, rid, id)?;
+    if !sent || m.is_system() || m.t.as_deref() == Some("rm") {
+        return Ok(Vec::new());
+    }
+    Ok(listed(&actor.ws, &actor.url, m, rooms::wall_now(actor)))
+}
+
+/// Whether `m`'s source fits what an edit may carry: the server's limit and
+/// the most text a record carries. UTF-16 units are at most the bytes and at
+/// least a third of them, so only a source between the limit and three times
+/// the limit, in bytes, is counted (the list reads no text otherwise).
+fn source_fits(ws: &Workspace, m: &Message) -> Result<(), FfiError> {
+    let max = ws.settings().max_message_size();
+    let len = source(m).len();
+    let refused = |max: usize| FfiError::MessageTooLong {
+        max: u32::try_from(max).unwrap_or(u32::MAX),
+    };
+    if len > MAX_TEXT_WEIGHT {
+        return Err(refused(max.min(MAX_TEXT_WEIGHT)));
+    }
+    if len > max.saturating_mul(3) || (len > max && compose::too_long(source(m), max)) {
+        return Err(refused(max));
+    }
+    Ok(())
+}
+
+/// The link of message `mid` of `rid` ([`compose::permalink`]), when one can
+/// be made: ids of at most 255 bytes, a room name of more is replaced by the
+/// room's id (the server resolves either), at most [`MAX_LINK_LEN`] bytes.
+pub(super) fn link(ws: &Workspace, url: &ServerUrl, rid: &str, mid: &str) -> Option<String> {
+    if rid.len() > MAX_ID_LEN || mid.len() > MAX_ID_LEN {
+        return None;
+    }
+    let entry = ws.room(rid);
+    let kind = entry.map(|e| e.room_type()).unwrap_or_default();
+    let name = entry
+        .map(|e| e.name())
+        .filter(|n| n.len() <= MAX_ID_LEN)
+        .unwrap_or_default();
+    let site = compose::site_base(url, ws);
+    if site.len() > MAX_LINK_LEN {
+        return None;
+    }
+    Some(compose::permalink(&site, kind, name, rid, mid)).filter(|l| l.len() <= MAX_LINK_LEN)
+}
+
+fn message_link(actor: &Actor, rid: &str, id: &str) -> Result<String, FfiError> {
+    let m = sent(actor, rid, id)?;
+    if m.is_system() {
+        return Err(refused(Refusal::NotAllowed));
+    }
+    if is_e2e(m) {
+        return Err(refused(Refusal::Encrypted));
+    }
+    link(&actor.ws, &actor.url, rid, id).ok_or_else(|| refused(Refusal::NotAllowed))
+}
+
+// --- react ------------------------------------------------------------------
+
+/// The key `reaction` stands for on `m`: one of its keys as given; a Unicode
+/// emoji as the picker sends it (`👍` → `:thumbsup:`); a name of the server's
+/// emoji (`thumbsup`, `:party_parrot:`) as the server stores it.
+fn reaction_key(ws: &Workspace, m: &Message, reaction: &str) -> Option<String> {
+    if reaction.is_empty() || reaction.len() > MAX_ID_LEN {
+        return None;
+    }
+    let carried = |k: &str| m.reactions.as_ref().is_some_and(|r| r.contains_key(k));
+    if carried(reaction) {
+        return Some(reaction.to_owned());
+    }
+    if let Some(code) = rustket_core::emoji::to_shortcode(reaction) {
+        return Some(code);
+    }
+    // The server stores `:` + the name without its colons + `:`.
+    let key = format!(":{}:", reaction.replace(':', ""));
+    (key.len() > 2 && (carried(&key) || ws.emoji().is_valid_reaction(&key))).then_some(key)
+}
+
+fn react(
+    actor: &mut Actor,
+    rid: &str,
+    id: &str,
+    reaction: &str,
+    on: bool,
+) -> Result<Option<Start>, FfiError> {
+    let m = sent(actor, rid, id)?;
+    if m.is_system() {
+        return Err(refused(Refusal::NotAllowed));
+    }
+    if let Some(b) = permissions::react_block(&actor.ws, rid) {
+        return Err(blocked(b));
+    }
+    let key = reaction_key(&actor.ws, m, reaction).ok_or(refused(Refusal::UnknownEmoji))?;
+    let Some(rest) = actor.rest.clone() else {
+        return Err(FfiError::NotConnected);
+    };
+    let (rid, id) = (rid.to_owned(), id.to_owned());
+    Ok(Some(Box::new(move |actor: &mut Actor, reply| {
+        let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+        tokio::spawn(async move {
+            let result = rest.react(&id, &key, Some(on)).await;
+            // The server answers only "done": its record says what holds.
+            let after = match &result {
+                Ok(()) => Some(Box::new(rest.get_message(&id).await)),
+                Err(_) => None,
+            };
+            let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Reacted {
+                epoch,
+                rid,
+                id,
+                key,
+                on,
+                result,
+                after,
+                reply,
+            })));
+        });
+    })))
+}
+
+/// Sets (`on`) or removes the user's reaction `key` on message `id` of
+/// `rid` as the server does after `chat.react` with `shouldReact`: nothing
+/// when it already holds. Only when the server's record could not be read
+/// back; the stream brings it later.
+fn patch_reaction(ws: &mut Workspace, rid: &str, id: &str, key: &str, on: bool) {
+    let Some(me) = ws.username().map(str::to_owned) else {
+        return;
+    };
+    let my_name = ws.me().and_then(|u| u.name.clone());
+    let Some(mut m) = ws
+        .timeline(rid)
+        .and_then(|t| t.get(id))
+        .map(|i| i.message.clone())
+    else {
+        return;
+    };
+    let mut reactions = m.reactions.take().unwrap_or_default();
+    let r = reactions
+        .entry(key.to_owned())
+        .or_insert_with(Reaction::default);
+    let aligned = r
+        .names
+        .as_ref()
+        .is_some_and(|n| n.len() == r.usernames.len());
+    let at = r.usernames.iter().position(|u| *u == me);
+    let changed = match (on, at) {
+        (true, None) => {
+            r.usernames.push(me);
+            if aligned && let Some(n) = r.names.as_mut() {
+                n.push(my_name.unwrap_or_default());
+            }
+            true
+        }
+        (false, Some(i)) => {
+            r.usernames.remove(i);
+            if aligned && let Some(n) = r.names.as_mut() {
+                n.remove(i);
+            }
+            true
+        }
+        _ => false,
+    };
+    if !changed {
+        return;
+    }
+    reactions.retain(|_, r| !r.usernames.is_empty());
+    m.reactions = (!reactions.is_empty()).then_some(reactions);
+    ws.apply_message(m);
+}
+
+// --- edit -------------------------------------------------------------------
+
+/// What an edit replaces, as the server takes it (`executeUpdateMessage`'s
+/// `msgText`; the web's edit field shows the same): the first attachment's
+/// description when it has one (a file's caption), otherwise `msg`.
+fn source(m: &Message) -> &str {
+    m.attachments
+        .as_ref()
+        .and_then(|a| a.first())
+        .and_then(|a| a.description.as_deref())
+        .unwrap_or(&m.msg)
+}
+
+/// Message `id` of `rid` if the user may edit it now: the check of the list.
+fn editable<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<&'a Message, FfiError> {
+    let m = sent(actor, rid, id)?;
+    if is_e2e(m) {
+        return Err(refused(Refusal::Encrypted));
+    }
+    if let Some(b) = permissions::edit_block(&actor.ws, m, rooms::wall_now(actor)) {
+        return Err(blocked(b));
+    }
+    if !matches!(outgoing::mode(&actor.ws, rid), Mode::Plain) {
+        return Err(FfiError::EncryptionRequired);
+    }
+    source_fits(&actor.ws, m)?;
+    Ok(m)
+}
+
+fn edit(actor: &mut Actor, rid: &str, id: &str, raw: &str) -> Result<Option<Start>, FfiError> {
+    let typed = compose::typed(raw);
+    if typed.is_empty() {
+        return Err(FfiError::invalid_argument(
+            "the text is empty: delete the message instead",
+        ));
+    }
+    // A command is refused before anything else, also as the line after a
+    // quote reply's links: an edit never posts one.
+    if compose::parse_slash(without_quote_lines(&typed).trim_start()).is_some() {
+        return Err(rooms::command_refused());
+    }
+    let m = editable(actor, rid, id)?;
+    if typed == source(m).trim() {
+        return Ok(None);
+    }
+    let max = actor.ws.settings().max_message_size();
+    let text = compose::message_text(raw, &[], max).map_err(|r| match r {
+        compose::Refused::Empty => FfiError::invalid_argument("the text is empty"),
+        compose::Refused::Command => rooms::command_refused(),
+        compose::Refused::TooLong { max } => FfiError::MessageTooLong {
+            max: u32::try_from(max).unwrap_or(u32::MAX),
+        },
+    })?;
+    let Some(rest) = actor.rest.clone() else {
+        return Err(FfiError::NotConnected);
+    };
+    let (rid, id) = (rid.to_owned(), id.to_owned());
+    Ok(Some(Box::new(move |actor: &mut Actor, reply| {
+        spawn_edit(actor, rest, rid, id, text, reply);
+    })))
+}
+
+fn spawn_edit(
+    actor: &Actor,
+    rest: RestClient,
+    rid: String,
+    id: String,
+    text: String,
+    reply: Reply<()>,
+) {
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    tokio::spawn(async move {
+        let result = Box::new(rest.update_message(&rid, &id, &text).await);
+        let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Edited {
+            epoch,
+            result,
+            reply,
+        })));
+    });
+}
+
+// --- delete -----------------------------------------------------------------
+
+fn delete(actor: &mut Actor, rid: &str, id: &str) -> Result<Start, FfiError> {
+    let m = sent(actor, rid, id)?;
+    if let Some(b) = permissions::delete_block(&actor.ws, m, rooms::wall_now(actor)) {
+        return Err(blocked(b));
+    }
+    let Some(rest) = actor.rest.clone() else {
+        return Err(FfiError::NotConnected);
+    };
+    let (rid, id) = (rid.to_owned(), id.to_owned());
+    Ok(Box::new(move |actor: &mut Actor, reply| {
+        let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+        tokio::spawn(async move {
+            let result = rest.delete_message(&rid, &id).await;
+            // What the delete left: a "message removed" row, or nothing.
+            let after = match &result {
+                Ok(()) => Some(Box::new(rest.get_message(&id).await)),
+                Err(_) => None,
+            };
+            let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Deleted {
+                epoch,
+                rid,
+                id,
+                result,
+                after,
+                reply,
+            })));
+        });
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use rocketchat::RcDate;
+    use rocketchat::models::{Permission, Room, RoomType, Setting, Subscription, User, UserRef};
+    use rustket_core::sync::InitialData;
+    use serde_json::{Value, json};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// A room `r1` of type `t` named `name` the user `me` is subscribed to
+    /// with `room_roles`, with `extra` merged into the room document.
+    struct World<'a> {
+        t: RoomType,
+        name: &'a str,
+        perms: &'a [(&'a str, &'a [&'a str])],
+        settings: &'a [(&'a str, Value)],
+        room_roles: &'a [&'a str],
+        room: Value,
+    }
+
+    impl Default for World<'_> {
+        fn default() -> Self {
+            Self {
+                t: RoomType::Channel,
+                name: "dev-team",
+                perms: &[
+                    ("delete-own-message", &["user"]),
+                    ("edit-message", &["moderator"]),
+                    ("delete-message", &["moderator"]),
+                ],
+                settings: &[],
+                room_roles: &[],
+                room: json!({}),
+            }
+        }
+    }
+
+    fn ws(w: &World<'_>) -> Workspace {
+        let mut ws = Workspace::new();
+        let mut room: Room = serde_json::from_value(w.room.clone()).unwrap();
+        room.id = "r1".into();
+        room.t = w.t;
+        room.name = Some(w.name.into());
+        room.updated_at = RcDate::from_millis(NOW);
+        let mut settings = vec![
+            ("Message_AllowEditing", json!(true)),
+            ("Message_AllowDeleting", json!(true)),
+            ("E2E_Enable", json!(true)),
+            ("E2E_Allow_Unencrypted_Messages", json!(false)),
+        ];
+        settings.extend(w.settings.iter().cloned());
+        ws.apply_initial(InitialData {
+            me: User {
+                id: "me".into(),
+                username: Some("me".into()),
+                roles: Some(vec!["user".into()]),
+                ..Default::default()
+            },
+            subscriptions: vec![Subscription {
+                id: "s1".into(),
+                rid: "r1".into(),
+                name: w.name.into(),
+                t: w.t,
+                open: true,
+                roles: Some(w.room_roles.iter().map(|r| (*r).to_owned()).collect()),
+                u: UserRef {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    name: None,
+                },
+                updated_at: RcDate::from_millis(NOW),
+                ..Default::default()
+            }],
+            rooms: vec![room],
+            permissions: w
+                .perms
+                .iter()
+                .map(|(p, r)| Permission {
+                    id: (*p).into(),
+                    roles: r.iter().map(|s| (*s).to_owned()).collect(),
+                    updated_at: None,
+                })
+                .collect(),
+            settings: settings
+                .into_iter()
+                .map(|(k, v)| Setting {
+                    id: k.into(),
+                    value: v,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        ws
+    }
+
+    fn msg(id: &str, from: &str, extra: Value) -> Message {
+        let mut v = json!({
+            "_id": id, "rid": "r1", "msg": "hello",
+            "ts": RcDate::from_millis(NOW - 60_000).unwrap().to_iso(),
+            "u": {"_id": from, "username": from},
+        });
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp_millis(NOW).unwrap()
+    }
+
+    fn url() -> ServerUrl {
+        ServerUrl::parse("https://chat.example.com").unwrap()
+    }
+
+    /// What the desktop's menu lists of the six facade actions: its list
+    /// (`rustket_core::actions::available`, which the desktop's
+    /// `timeline::actions::available` maps) with its encryption filter.
+    fn desktop(ws: &Workspace, m: &Message) -> Vec<MessageAction> {
+        let keeps = core::encryption_keeps(ws, m, false);
+        core::available(ws, m, now(), || true)
+            .into_iter()
+            .filter(|a| keeps(*a))
+            .filter_map(|a| match a {
+                Act::React => Some(MessageAction::React),
+                Act::Quote => Some(MessageAction::Quote),
+                Act::Reactions => Some(MessageAction::Reactions),
+                Act::CopyLink => Some(MessageAction::CopyLink),
+                Act::Edit => Some(MessageAction::Edit),
+                Act::Delete => Some(MessageAction::Delete),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The facade lists what the desktop lists, less quote and edit where
+    /// `Room.send` would not send (an encrypted room) and less edit of an
+    /// encrypted message or of a source over the limit.
+    #[test]
+    fn action_lists_follow_the_desktop() {
+        use MessageAction::*;
+        let mine = msg("m1", "me", json!({}));
+        let theirs = msg("m2", "bob", json!({}));
+        let reacted = msg(
+            "m3",
+            "bob",
+            json!({"reactions": {":+1:": {"usernames": ["bob"]}}}),
+        );
+        let e2e = msg(
+            "m4",
+            "me",
+            json!({"t": "e2e", "msg": "", "content": {"algorithm": "rc.v2.aes-sha2", "ciphertext": "x"}}),
+        );
+        let system = msg("m5", "bob", json!({"t": "uj"}));
+        let long = msg("m6", "me", json!({"msg": "x".repeat(5001)}));
+        let old = msg(
+            "m7",
+            "me",
+            json!({"ts": RcDate::from_millis(NOW - 3_600_000).unwrap().to_iso()}),
+        );
+        let plain = World::default();
+        let moderator = World {
+            room_roles: &["moderator"],
+            ..World::default()
+        };
+        let read_only = World {
+            room: json!({"ro": true}),
+            ..World::default()
+        };
+        let encrypted = World {
+            t: RoomType::Private,
+            room: json!({"encrypted": true}),
+            ..World::default()
+        };
+        let limited = World {
+            settings: &[
+                ("Message_AllowEditing_BlockEditInMinutes", json!(10)),
+                ("Message_AllowDeleting_BlockDeleteInMinutes", json!(10)),
+            ],
+            ..World::default()
+        };
+        let no_editing = World {
+            settings: &[("Message_AllowEditing", json!(false))],
+            ..World::default()
+        };
+        let no_editing_setting = [("Message_AllowEditing", json!(false))];
+        let mod_no_editing = World {
+            settings: &no_editing_setting,
+            room_roles: &["moderator"],
+            ..World::default()
+        };
+        let direct = World {
+            t: RoomType::Direct,
+            ..World::default()
+        };
+        let archived = World {
+            room: json!({"archived": true}),
+            ..World::default()
+        };
+        let muted = World {
+            room: json!({"muted": ["me"]}),
+            ..World::default()
+        };
+        let react_ro = World {
+            room: json!({"ro": true, "reactWhenReadOnly": true}),
+            ..World::default()
+        };
+        const BASE: [(&str, &[&str]); 3] = [
+            ("delete-own-message", &["user"]),
+            ("edit-message", &["moderator"]),
+            ("delete-message", &["moderator"]),
+        ];
+        let with = |p: (&'static str, &'static [&'static str])| {
+            let mut v = BASE.to_vec();
+            v.push(p);
+            v
+        };
+        let post_ro_perms = with(("post-readonly", &["user"]));
+        let post_ro = World {
+            room: json!({"ro": true}),
+            perms: &post_ro_perms,
+            ..World::default()
+        };
+        let limits = [
+            ("Message_AllowEditing_BlockEditInMinutes", json!(10)),
+            ("Message_AllowDeleting_BlockDeleteInMinutes", json!(10)),
+        ];
+        let bypass_perms = with(("bypass-time-limit-edit-and-delete", &["user"]));
+        let bypass = World {
+            settings: &limits,
+            perms: &bypass_perms,
+            ..World::default()
+        };
+        let force_perms = with(("force-delete-message", &["user"]));
+        let force = World {
+            settings: &limits,
+            perms: &force_perms,
+            ..World::default()
+        };
+        let long_site = [(
+            "Site_Url",
+            json!(format!("https://{}.example", "s".repeat(9000))),
+        )];
+        let no_link = World {
+            settings: &long_site,
+            ..World::default()
+        };
+        let cases: Vec<(&str, &World<'_>, &Message, Vec<MessageAction>)> = vec![
+            (
+                "own",
+                &plain,
+                &mine,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            ("theirs", &plain, &theirs, vec![React, Quote, CopyLink]),
+            (
+                "moderator",
+                &moderator,
+                &theirs,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            (
+                "reacted",
+                &plain,
+                &reacted,
+                vec![React, Quote, Reactions, CopyLink],
+            ),
+            ("read-only", &read_only, &mine, vec![CopyLink]),
+            (
+                "encrypted room",
+                &encrypted,
+                &mine,
+                vec![React, CopyLink, Delete],
+            ),
+            ("encrypted message", &encrypted, &e2e, vec![React, Delete]),
+            ("system", &plain, &system, vec![]),
+            (
+                "over the limit",
+                &plain,
+                &long,
+                vec![React, Quote, CopyLink, Delete],
+            ),
+            (
+                "past the limits",
+                &limited,
+                &old,
+                vec![React, Quote, CopyLink],
+            ),
+            (
+                "in the limits",
+                &limited,
+                &mine,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            (
+                "no editing",
+                &no_editing,
+                &mine,
+                vec![React, Quote, CopyLink, Delete],
+            ),
+            (
+                "moderator, no editing",
+                &mod_no_editing,
+                &theirs,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            (
+                "direct message",
+                &direct,
+                &mine,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            ("archived", &archived, &mine, vec![React, CopyLink, Delete]),
+            (
+                "archived, theirs",
+                &archived,
+                &reacted,
+                vec![React, Reactions, CopyLink],
+            ),
+            ("muted", &muted, &mine, vec![CopyLink, Delete]),
+            ("muted, theirs", &muted, &reacted, vec![Reactions, CopyLink]),
+            (
+                "react when read-only",
+                &react_ro,
+                &mine,
+                vec![React, CopyLink],
+            ),
+            (
+                "post-readonly",
+                &post_ro,
+                &mine,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            (
+                "bypassing the limits",
+                &bypass,
+                &old,
+                vec![React, Quote, CopyLink, Edit, Delete],
+            ),
+            (
+                "force-delete past the limit",
+                &force,
+                &old,
+                vec![React, Quote, CopyLink, Delete],
+            ),
+            ("no link", &no_link, &mine, vec![React, Edit, Delete]),
+        ];
+        for (name, world, m, want) in cases {
+            let w = ws(world);
+            let got = listed(&w, &url(), m, now());
+            assert_eq!(got, want, "{name}");
+            let mut desk = desktop(&w, m);
+            let plain_room = matches!(outgoing::mode(&w, "r1"), Mode::Plain);
+            let has_link = link(&w, &url(), "r1", &m.id).is_some();
+            desk.retain(|a| match a {
+                Quote => plain_room && !is_e2e(m) && has_link,
+                CopyLink => has_link,
+                Edit => plain_room && !is_e2e(m) && source_fits(&w, m).is_ok(),
+                _ => true,
+            });
+            assert_eq!(got, desk, "{name}: the desktop's list");
+        }
+    }
+
+    /// What an edit replaces: a file's caption when the message has one
+    /// (also an empty one, as the server's `??`), otherwise `msg`.
+    #[test]
+    fn edit_sources_follow_the_server() {
+        let caption = msg(
+            "m1",
+            "me",
+            json!({"msg": "", "attachments": [{"title": "f", "description": "the caption"}]}),
+        );
+        assert_eq!(source(&caption), "the caption");
+        let both = msg(
+            "m2",
+            "me",
+            json!({"msg": "visible", "attachments": [{"description": "hidden"}]}),
+        );
+        assert_eq!(source(&both), "hidden");
+        let empty = msg(
+            "m3",
+            "me",
+            json!({"msg": "text", "attachments": [{"description": ""}]}),
+        );
+        assert_eq!(source(&empty), "");
+        let plain = msg("m4", "me", json!({"attachments": [{"title": "t"}]}));
+        assert_eq!(source(&plain), "hello");
+    }
+
+    /// The limit in UTF-16 units, decided by the bytes where they can
+    /// decide it; a source over 256 KiB names the smaller limit; a caption
+    /// is measured, not `msg`.
+    #[test]
+    fn edit_source_limits() {
+        let ten = [("Message_MaxAllowedSize", json!(10))];
+        let million = [("Message_MaxAllowedSize", json!(1_000_000))];
+        let limit = |settings| {
+            ws(&World {
+                settings,
+                ..World::default()
+            })
+        };
+        let fits =
+            |w: &Workspace, text: &str| source_fits(w, &msg("m1", "me", json!({"msg": text})));
+        let w = limit(&ten);
+        assert!(fits(&w, &"x".repeat(10)).is_ok());
+        assert!(fits(&w, &"x".repeat(11)).is_err());
+        assert!(fits(&w, &"é".repeat(10)).is_ok());
+        assert!(fits(&w, &"€".repeat(10)).is_ok());
+        assert!(fits(&w, &"€".repeat(11)).is_err());
+        assert!(fits(&w, &"😀".repeat(5)).is_ok());
+        assert!(fits(&w, &"😀".repeat(6)).is_err());
+        let w = limit(&million);
+        assert_eq!(
+            fits(&w, &"x".repeat(300_000)),
+            Err(FfiError::MessageTooLong {
+                max: MAX_TEXT_WEIGHT as u32
+            })
+        );
+        let w = limit(&ten);
+        let caption = msg(
+            "m1",
+            "me",
+            json!({"msg": "", "attachments": [{"description": "x".repeat(11)}]}),
+        );
+        assert!(source_fits(&w, &caption).is_err());
+    }
+
+    /// The reasons behind the list, as the calls refuse.
+    #[test]
+    fn permission_blocks_map_to_refusals() {
+        let refusal = |b| match blocked(b) {
+            FfiError::Refused { refusal } => refusal,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refusal(ActionBlock::TooLate), Refusal::MessageLocked);
+        assert_eq!(refusal(ActionBlock::NotPermitted), Refusal::NotAllowed);
+        assert_eq!(refusal(ActionBlock::System), Refusal::NotAllowed);
+        assert_eq!(refusal(ActionBlock::Pending), Refusal::NotSent);
+        assert_eq!(
+            refusal(ActionBlock::NotSubscribed),
+            Refusal::RoomNotWritable
+        );
+        let ro = World {
+            room: json!({"ro": true}),
+            ..World::default()
+        };
+        let w = ws(&ro);
+        let mine = msg("m1", "me", json!({}));
+        assert!(matches!(
+            permissions::edit_block(&w, &mine, now()),
+            Some(ActionBlock::Room(_))
+        ));
+        assert!(matches!(
+            permissions::delete_block(&w, &mine, now()),
+            Some(ActionBlock::Room(_))
+        ));
+        assert!(matches!(
+            permissions::react_block(&w, "r1"),
+            Some(ActionBlock::Room(_))
+        ));
+        let limited = World {
+            settings: &[("Message_AllowEditing_BlockEditInMinutes", json!(1))],
+            ..World::default()
+        };
+        assert_eq!(
+            permissions::edit_block(&ws(&limited), &mine, now()),
+            Some(ActionBlock::TooLate)
+        );
+        let theirs = msg("m2", "bob", json!({}));
+        assert_eq!(
+            permissions::edit_block(&ws(&World::default()), &theirs, now()),
+            Some(ActionBlock::NotPermitted)
+        );
+    }
+
+    /// Links equal the desktop's (`compose::message_link`) for a channel, a
+    /// private room, a direct message and a thread reply; a room name over
+    /// 255 bytes is replaced by the id, overlong ids give none.
+    #[test]
+    fn links_are_the_desktops() {
+        for t in [RoomType::Channel, RoomType::Private, RoomType::Direct] {
+            let w = ws(&World {
+                t,
+                ..World::default()
+            });
+            for id in ["m1", "reply-1"] {
+                assert_eq!(
+                    link(&w, &url(), "r1", id),
+                    Some(compose::message_link(&w, &url(), "r1", id)),
+                    "{t:?}"
+                );
+            }
+        }
+        let w = ws(&World::default());
+        assert_eq!(
+            link(&w, &url(), "r1", "m1").unwrap(),
+            "https://chat.example.com/channel/dev-team?msg=m1"
+        );
+        let long = "n".repeat(256);
+        let w = ws(&World {
+            name: &long,
+            ..World::default()
+        });
+        assert_eq!(
+            link(&w, &url(), "r1", "m1").unwrap(),
+            "https://chat.example.com/channel/r1?msg=m1"
+        );
+        assert_eq!(link(&w, &url(), "r1", &"i".repeat(256)), None);
+        assert_eq!(link(&w, &url(), &"r".repeat(256), "m1"), None);
+        let w = ws(&World {
+            settings: &[(
+                "Site_Url",
+                json!(format!("https://{}.example", "s".repeat(9000))),
+            )],
+            ..World::default()
+        });
+        assert_eq!(link(&w, &url(), "r1", "m1"), None);
+    }
+
+    /// A reaction is a key the message carries as given, a Unicode emoji as
+    /// the picker sends it, or a known name as the server stores it.
+    #[test]
+    fn reaction_keys() {
+        let w = ws(&World::default());
+        let m = msg(
+            "m1",
+            "bob",
+            json!({"reactions": {":+1:": {"usernames": ["bob"]}, ":gone_custom:": {"usernames": ["bob"]}}}),
+        );
+        let key = |r: &str| reaction_key(&w, &m, r);
+        assert_eq!(key(":+1:").as_deref(), Some(":+1:"));
+        assert_eq!(key(":gone_custom:").as_deref(), Some(":gone_custom:"));
+        assert_eq!(key("gone_custom").as_deref(), Some(":gone_custom:"));
+        assert_eq!(key("👍").as_deref(), Some(":thumbsup:"));
+        assert_eq!(key("thumbsup").as_deref(), Some(":thumbsup:"));
+        assert_eq!(key(":smile:").as_deref(), Some(":smile:"));
+        assert_eq!(key("no_such_emoji"), None);
+        assert_eq!(key(""), None);
+        assert_eq!(key("::"), None);
+        assert_eq!(key(&format!(":{}:", "x".repeat(300))), None);
+    }
+}

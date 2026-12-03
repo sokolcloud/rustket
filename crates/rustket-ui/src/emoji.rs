@@ -18,7 +18,12 @@ pub const EMOJI_FONT: Font = Font::with_name("Noto Color Emoji");
 /// default-emoji-presentation characters, anything with VS16 (U+FE0F), keycaps,
 /// flags, modifier and ZWJ sequences. Text-presentation characters such as
 /// © ™ ✓ ★ ♥ → stay text unless followed by VS16; VS15 (U+FE0E) forces text.
+/// A cluster over 64 bytes is text: no emoji sequence is that long, and
+/// shaping a long cluster in the emoji font is quadratic.
 pub fn is_emoji_grapheme(g: &str) -> bool {
+    if g.len() > 64 {
+        return false;
+    }
     let mut chars = g.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -189,6 +194,19 @@ mod tests {
         for not_emoji in ["\u{FE0F}", "\u{20E3}", "1\u{FE0F}", "#\u{FE0F}", "\u{200D}"] {
             assert!(!is_emoji_only(not_emoji), "{not_emoji:?}");
         }
+    }
+
+    #[test]
+    fn long_graphemes_are_text() {
+        // One grapheme of an emoji and 100 combining marks: shaping it in the emoji font
+        // is quadratic, and no emoji sequence is longer than 64 bytes.
+        let long = format!("😀{}", "\u{301}".repeat(100));
+        assert!(segments(&long).iter().all(|(emoji, _)| !emoji));
+        assert!(!is_emoji_only(&long));
+        // Below the bound an emoji with a mark stays an emoji.
+        assert_eq!(segments("😀\u{301}"), vec![(true, "😀\u{301}")]);
+        let kiss = "👩🏻\u{200D}❤️\u{200D}💋\u{200D}👨🏼";
+        assert_eq!(segments(kiss), vec![(true, kiss)]);
     }
 
     #[test]

@@ -168,7 +168,9 @@ impl HistoryPanel {
                     PanelKind::ContactHistoryChat(rid),
                 )));
             }
-            Msg::Render(RenderMsg::OpenUrl(u)) => return Action::effect(Effect::OpenUrl(u)),
+            Msg::Render(RenderMsg::OpenUrl(u)) => {
+                return Action::effect(Effect::OpenUrl(u.to_string()));
+            }
             Msg::Render(_) => {}
         }
         Action::none()
@@ -212,7 +214,12 @@ impl HistoryPanel {
         )
     }
 
-    fn message_row<'a>(&self, m: &'a RcMessage, ctx: &ViewCtx<'a>) -> Element<'a, Msg> {
+    fn message_row<'a>(
+        &self,
+        m: &'a RcMessage,
+        ctx: &ViewCtx<'a>,
+        common: &crate::room::timeline::list::Common,
+    ) -> Element<'a, Msg> {
         let author = m
             .alias
             .clone()
@@ -229,7 +236,13 @@ impl HistoryPanel {
             .style(style::text_secondary)
             .into()
         } else {
-            crate::room::render::message_body(m, ctx).map(Msg::Render)
+            // Built again only when what it shows changes, not per view pass.
+            let key = common.body_key(ctx, m, 0);
+            let rc = crate::room::render::stateless(ctx);
+            iced::widget::lazy(key, move |_| {
+                crate::room::render::message_body_with(m, &rc).map(Msg::Render)
+            })
+            .into()
         };
         container(
             column![
@@ -266,12 +279,13 @@ impl HistoryPanel {
                 }
             }
             Mode::Chat(_) => {
+                let common = crate::room::timeline::list::Common::new(ctx, ctx.rid);
                 for m in self
                     .messages
                     .iter()
                     .filter(|m| !crate::omnichannel::system::hidden(m))
                 {
-                    list = list.push(self.message_row(m, ctx));
+                    list = list.push(self.message_row(m, ctx, &common));
                 }
                 if empty && !self.loading {
                     list = list.push(common::empty(

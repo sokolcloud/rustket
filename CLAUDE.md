@@ -161,14 +161,15 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   `attachment::attachment_weight`, the guide's "Sizes of a row"). No work of (nodes) × (length
   of a string): a string a member can make long is length-tested or cut before it is copied,
   parsed or hashed, a value shared by many nodes is shared, not copied per node, a node reads no
-  more than its text can still keep, and a timestamp's range fallback is charged to its text and
-  row. What is still read whole, or read up to what its text can keep without its row being
-  charged for it, once per publish is listed under "Sizes of a row" (the parsed tree, blank tests
-  that trim a value of white space, an image's alt text, a timestamp's white space and leading
-  zeros, a table cell's node that passes what can be kept, link labels that are not shown, the bidi
-  controls taken out of a link's or a picture's text, a DM header's partner from the subscription's
-  name, a room's name, the core's link-preview data and room-list preview, the own pending message's
-  quote lines); do not add to it. Values only an administrator sets are out of scope.
+  more than its text can still keep (a timestamp's range: as many UTF-16 units), a timestamp's
+  range fallback is charged to its text and row for what it encodes beyond what the text paid
+  for, and what a label reads is charged also when it is not shown. What is still read whole, or
+  read without its row being charged for it, once per publish is listed under "Sizes of a row"
+  (the parsed tree, blank tests and trims of a value's first 256 KiB, an image's alt text, a
+  timestamp's white space and leading zeros, a table cell's node that passes what can be kept, a
+  DM header's partner from the subscription's name, a room's name, the core's link-preview data
+  and room-list preview, the own pending message's quote lines); do not add to it. Values only an
+  administrator sets are out of scope.
 - Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
   assertion (machines differ in speed); a fixed wait only bounds a window in which something
   must not happen, so correct code passes at any speed. A test that depends on socket buffer

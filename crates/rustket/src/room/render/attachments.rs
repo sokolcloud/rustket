@@ -1,6 +1,8 @@
 //! Attachments (images, files, audio/video, quotes, integration cards) and
 //! link previews.
 
+use std::sync::Arc;
+
 use chrono::Local;
 use iced::widget::{Column, button, column, container, image, progress_bar, row, space, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Theme, border};
@@ -14,6 +16,7 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{AvatarShape, AvatarSource, TooltipPosition, avatar, ellipsis, tooltip};
 
+use super::fold::{self, Budget, Shown};
 use super::md::{Cx, blocks_for, format_date_with, mrkdwn_paragraph, quote};
 use super::preview::preview_handle;
 use super::{FileRef, ImageRef, RenderCtx, RenderMsg, Transfer, safe_url};
@@ -34,15 +37,46 @@ const PREVIEW_BASE: usize = 10_000;
 /// First spoiler index of attachments (the message text counts from 0).
 const SPOILER_BASE: usize = 100_000;
 
-pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>) -> Vec<El> {
+/// The attachments of `msg`, each a part of the row `budget`: what does
+/// not fit is cut with "Show more", or hidden once the budget is spent.
+pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget) -> Vec<El> {
     let Some(list) = &msg.attachments else {
         return Vec::new();
     };
     let cx = Cx::new(rc, &msg.id, Some(msg)).with_spoiler_base(SPOILER_BASE);
     let mut counter = 0;
-    list.iter()
-        .map(|a| attachment(a, msg, &cx, &mut counter, 0))
-        .collect()
+    let mut out = Vec::new();
+    for (i, a) in list.iter().enumerate() {
+        let key = fold::expand_attachment(i);
+        let level = rc.state.level(&msg.id, key);
+        let Shown::Upto(chars) = budget.next(level) else {
+            // Collapse toggles of the attachments after it keep their index.
+            counter += cards(a, 0);
+            continue;
+        };
+        cx.start_part(chars, level == 0);
+        let el = attachment(a, msg, &cx, &mut counter, 0);
+        let spent = cx.spent_of(chars);
+        budget.spend(spent.used);
+        out.push(super::part_controls(
+            el, &msg.id, key, level, false, spent.cut, rc,
+        ));
+    }
+    out
+}
+
+/// Cards [`attachment`] counts for `a` and its nested attachments.
+fn cards(a: &MessageAttachment, depth: usize) -> usize {
+    let nested = if depth + 1 < MAX_NESTING {
+        a.attachments
+            .iter()
+            .flatten()
+            .map(|n| cards(n, depth + 1))
+            .sum()
+    } else {
+        0
+    };
+    1 + nested
 }
 
 fn attachment(
@@ -490,7 +524,7 @@ fn text_body(a: &MessageAttachment, msg: &Message, cx: &Cx<'_, '_>) -> Option<El
         Some("message_pinned" | "message_pinned_e2e")
     );
     Some(if a.is_quote() || pinned {
-        blocks_for(&crate::e2e::markdown::parse(t), cx)
+        blocks_for(&crate::e2e::markdown::parse(cx.allowed(t)), cx)
     } else {
         mrkdwn_paragraph(t, cx, TEXT_BODY, false)
     })
@@ -545,7 +579,7 @@ fn quote_card(
             )
             .padding(0)
             .style(style::button_link)
-            .on_press(RenderMsg::OpenUrl(link)),
+            .on_press(RenderMsg::OpenUrl(link.into())),
         );
     }
     container(quote(col.into())).max_width(560).into()
@@ -607,13 +641,15 @@ fn generic_card(
         let mut r = row![small_avatar(a.author_icon.as_deref(), &name, cx)]
             .spacing(SPACE_2)
             .align_y(Alignment::Center);
-        let label = text(name).size(TEXT_SMALL).font(font_semibold());
+        let label = text(cx.take(&name).to_owned())
+            .size(TEXT_SMALL)
+            .font(font_semibold());
         r = match a.author_link.as_deref().and_then(safe_url) {
             Some(l) => r.push(
                 button(label)
                     .padding(0)
                     .style(style::button_link)
-                    .on_press(RenderMsg::OpenUrl(l)),
+                    .on_press(RenderMsg::OpenUrl(l.into())),
             ),
             None => r.push(label),
         };
@@ -621,6 +657,7 @@ fn generic_card(
     }
     let has_title = a.title.as_deref().is_some_and(|t| !t.is_empty());
     if let Some(title) = a.title.as_deref().filter(|t| !t.is_empty()) {
+        let title = cx.take(title);
         let title_el: El = match a
             .title_link
             .as_deref()
@@ -630,7 +667,7 @@ fn generic_card(
             Some(l) => button(text(clean(title)).size(TEXT_BODY).font(font_bold()))
                 .padding(0)
                 .style(style::button_link)
-                .on_press(RenderMsg::OpenUrl(l))
+                .on_press(RenderMsg::OpenUrl(l.into()))
                 .into(),
             None => text(clean(title)).size(TEXT_BODY).font(font_bold()).into(),
         };
@@ -713,36 +750,68 @@ fn fields_grid(fields: &[AttachmentField], cx: &Cx<'_, '_>) -> El {
     col.into()
 }
 
-/// Link previews from `urls[].meta` (skipping `ignoreParse`).
-pub(super) fn link_previews(msg: &Message, rc: &RenderCtx<'_>) -> Vec<El> {
+/// Most link previews shown under one message.
+pub(crate) const MAX_LINK_PREVIEWS: usize = 10;
+
+/// Link previews from `urls[].meta` (skipping `ignoreParse`), at most
+/// [`MAX_LINK_PREVIEWS`], together one part of the row `budget`.
+pub(super) fn link_previews(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget) -> Vec<El> {
     let Some(urls) = &msg.urls else {
         return Vec::new();
     };
-    let cx = Cx::new(rc, &msg.id, Some(msg));
-    urls.iter()
+    let data: Vec<(usize, PreviewData)> = urls
+        .iter()
         .enumerate()
         .filter(|(_, u)| u.ignore_parse != Some(true))
-        .filter_map(|(i, u)| link_preview(u, PREVIEW_BASE + i, &cx))
-        .collect()
+        .filter_map(|(i, u)| Some((i, preview_data(u)?)))
+        .take(MAX_LINK_PREVIEWS)
+        .collect();
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let level = rc.state.level(&msg.id, fold::EXPAND_PREVIEWS);
+    let Shown::Upto(chars) = budget.next(level) else {
+        return Vec::new();
+    };
+    let cx = Cx::new(rc, &msg.id, Some(msg));
+    cx.start_part(chars, level == 0);
+    let mut out = Vec::new();
+    for (i, d) in data {
+        if cx.is_spent() {
+            break;
+        }
+        out.push(link_preview(&urls[i], d, PREVIEW_BASE + i, &cx));
+    }
+    let spent = cx.spent_of(chars);
+    budget.spend(spent.used);
+    if let Some(c) = super::part_controls_line(&msg.id, fold::EXPAND_PREVIEWS, level, spent.cut, rc)
+    {
+        out.push(c);
+    }
+    out
 }
 
-pub(crate) use rustket_core::link_preview::preview_data;
+pub(crate) use rustket_core::link_preview::{PreviewData, preview_data};
 
-fn link_preview(u: &MessageUrl, idx: usize, cx: &Cx<'_, '_>) -> Option<El> {
-    let d = preview_data(u)?;
+fn link_preview(u: &MessageUrl, d: PreviewData, idx: usize, cx: &Cx<'_, '_>) -> El {
     let rc = cx.rc;
-    let target = safe_url(&u.url);
+    let target: Option<Arc<str>> = safe_url(&u.url).map(Into::into);
     let collapsed = rc.state.is_toggled(cx.mid, idx);
     let mut head = row![].spacing(SPACE_1).align_y(Alignment::Center);
     if let Some(site) = &d.site {
-        head = head.push(text(clean(site)).size(TEXT_CAPTION).style(style::text_hint));
+        head = head.push(
+            text(clean(cx.take(site)))
+                .size(TEXT_CAPTION)
+                .style(style::text_hint),
+        );
     }
     head = head.push(collapse_button(cx, idx, collapsed));
     let mut col = column![head].spacing(SPACE_1).width(Length::Fill);
     if !collapsed {
         if let Some(title) = &d.title {
-            let label: iced::widget::Text<'static> =
-                text(clean(title)).size(TEXT_BODY).font(font_semibold());
+            let label: iced::widget::Text<'static> = text(clean(cx.take(title)))
+                .size(TEXT_BODY)
+                .font(font_semibold());
             let title_el: El = match &target {
                 Some(l) => button(label)
                     .padding(0)
@@ -754,8 +823,12 @@ fn link_preview(u: &MessageUrl, idx: usize, cx: &Cx<'_, '_>) -> Option<El> {
             col = col.push(title_el);
         }
         if let Some(desc) = &d.description {
-            let short: String = desc.chars().take(300).collect();
-            col = col.push(text(short).size(TEXT_SMALL).style(style::text_secondary));
+            let short = super::char_prefix(desc, 300);
+            col = col.push(
+                text(cx.take(short).to_owned())
+                    .size(TEXT_SMALL)
+                    .style(style::text_secondary),
+            );
         }
         if let Some(img) = d.image.as_deref().and_then(safe_url)
             && let Some(l) = rc.images.get(rc.server_id, &img)
@@ -777,19 +850,17 @@ fn link_preview(u: &MessageUrl, idx: usize, cx: &Cx<'_, '_>) -> Option<El> {
             col = col.push(pic_el);
         }
     }
-    Some(
-        container(
-            row![
-                bar(None),
-                container(col)
-                    .padding(Padding::ZERO.left(SPACE_2))
-                    .width(Length::Fill)
-            ]
-            .height(Length::Shrink),
-        )
-        .max_width(480)
-        .into(),
+    container(
+        row![
+            bar(None),
+            container(col)
+                .padding(Padding::ZERO.left(SPACE_2))
+                .width(Length::Fill)
+        ]
+        .height(Length::Shrink),
     )
+    .max_width(480)
+    .into()
 }
 
 #[cfg(test)]
