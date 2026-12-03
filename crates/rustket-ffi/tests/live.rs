@@ -177,7 +177,7 @@ fn live_alice_to_bob_message() {
 
     let msg = unique("hello");
     let (r, t) = (alice_room.clone(), msg.clone());
-    let id = call("send_text", async move { r.send_text(t).await }).unwrap();
+    let id = call("send", async move { r.send(t, Default::default()).await }).unwrap();
     wait_timeline(&alice_obs, "alice's message sent", |t| {
         t.rows
             .iter()
@@ -1542,4 +1542,142 @@ fn outcome_kind(o: &LinkOutcome) -> &'static str {
         LinkOutcome::Unsupported => "Unsupported",
         LinkOutcome::Ignored => "Ignored",
     }
+}
+
+/// A room named `f1-` and a random suffix (the F1 slice's rooms).
+fn f1_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f1-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Proves the quote reply against the real server: the facade's permalink
+/// is one the server turns into a quote attachment of the quoted message,
+/// whose id the row gives back, and the link line is not in the row's text.
+#[test]
+fn live_quote_reply() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f1_room(&alice_rest, &["bob"]);
+    let quoted = bob_rest.post(&room.rid, "the plan is *ready*");
+    let device = Device::new(&server, "live-quote");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the quoted message", |t| {
+        t.first_page_loaded && t.rows.iter().any(|r| r.id == quoted)
+    });
+    let (r, q) = (alice_room.clone(), quoted.clone());
+    let id = call("send", async move {
+        r.send(
+            "agreed".into(),
+            rustket_ffi::SendOptions { quoting: vec![q] },
+        )
+        .await
+    })
+    .unwrap();
+    let t =
+        wait_timeline(&obs, "the quote reply with its quote", |t| {
+            t.rows.iter().any(|r| {
+                r.id == id && r.delivery == Delivery::Sent && r.attachments.iter().any(|a| {
+                    matches!(&a.content, rustket_ffi::AttachmentContent::Quote { message_id, .. }
+                        if message_id.as_deref() == Some(quoted.as_str()))
+                })
+            })
+        });
+    let row = t.rows.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(text(row).as_deref(), Some("agreed"));
+    let rustket_ffi::AttachmentContent::Quote { author, .. } = &row.attachments[0].content else {
+        panic!("{:?}", row.attachments)
+    };
+    assert_eq!(author, "bob");
+    // What the server stored: the link line, then the text.
+    let stored = block("chat.getMessage", alice_rest.0.get_message(&id)).unwrap();
+    assert!(
+        stored.msg.starts_with("[ ](") && stored.msg.ends_with(&format!("?msg={quoted})\nagreed")),
+        "{}",
+        stored.msg
+    );
+    // A command is refused there too, and nothing is posted.
+    let r = alice_room.clone();
+    assert_eq!(
+        call("send", async move {
+            r.send("/leave".into(), Default::default()).await
+        }),
+        Err(FfiError::Refused {
+            refusal: rustket_ffi::Refusal::CommandNotSent
+        })
+    );
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// A 40×30 red PNG.
+const PNG: [u8; 100] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x1e, 0x08, 0x02, 0x00, 0x00, 0x00, 0xd1, 0xbf, 0xcb,
+    0x8a, 0x00, 0x00, 0x00, 0x2b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xcd, 0x31, 0x0d, 0x00,
+    0x00, 0x08, 0x03, 0xb0, 0x29, 0x99, 0x7f, 0x29, 0xc8, 0x42, 0x06, 0x1c, 0x4d, 0xfa, 0x37, 0xd3,
+    0x9e, 0x88, 0x58, 0x2c, 0x16, 0x8b, 0xc5, 0x62, 0xb1, 0x58, 0x2c, 0x16, 0x8b, 0xff, 0xc6, 0x0b,
+    0xe4, 0xd9, 0xc2, 0xfd, 0xbb, 0xfd, 0x12, 0x80, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
+/// Proves the image record against the real server: an upload (made over
+/// REST, the facade cannot upload yet) reads back as an `Image` with the
+/// server's thumbnail size, type, name and caption, and its addresses load
+/// with `fetch_asset`.
+#[test]
+fn live_image_message_read_back() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let room = f1_room(&alice_rest, &[]);
+    let upload = rocketchat::rest::UploadRequest {
+        description: Some("a red box".into()),
+        ..rocketchat::rest::UploadRequest::new("red box.png", "image/png", PNG.to_vec())
+    };
+    let sent = block("upload", alice_rest.0.upload_file(&room.rid, upload)).unwrap();
+    let device = Device::new(&server, "live-image");
+    let (alice, _rec) = device.signed_in("alice");
+    let (_room, obs) = open(&alice, &room.rid);
+    let t = wait_timeline(&obs, "the picture", |t| {
+        t.rows
+            .iter()
+            .any(|r| r.id == sent.id && !r.attachments.is_empty())
+    });
+    let row = t.rows.iter().find(|r| r.id == sent.id).unwrap();
+    let rustket_ffi::AttachmentContent::Image {
+        url,
+        full_url,
+        width,
+        height,
+        mime,
+        size,
+        name,
+        caption,
+    } = &row.attachments[0].content
+    else {
+        panic!("{:?}", row.attachments)
+    };
+    assert_eq!((*width, *height), (Some(40), Some(30)));
+    assert_eq!(mime.as_deref(), Some("image/png"));
+    assert!(size.is_some());
+    assert_eq!(name.as_deref(), Some("red box.png"));
+    let caption: String = caption
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.spans)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(caption, "a red box");
+    for u in [url, full_url] {
+        assert!(u.starts_with(&server), "{u}");
+        let (a, u) = (alice.clone(), u.clone());
+        let asset = call("fetch_asset", async move { a.fetch_asset(u).await }).unwrap();
+        assert!(asset.bytes.starts_with(b"\x89PNG"), "{:?}", asset);
+        assert_eq!(asset.content_type.as_deref(), Some("image/png"));
+    }
+    assert_eq!(logout(&alice), Ok(()));
 }

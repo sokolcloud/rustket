@@ -1,0 +1,78 @@
+[
+  {
+    "msg": "changed",
+    "collection": "stream-notify-user",
+    "id": "id",
+    "fields": {
+      "eventName": "Er3h8XYKahaopbSA7/message",
+      "args": [
+        {
+          "groupable": false,
+          "u": {
+            "_id": "rocket.cat",
+            "username": "rocket.cat"
+          },
+          "private": true,
+          "_id": "1796219667155",
+          "rid": "6b10230dd843e8459dc26390",
+          "ts": {
+            "$date": 1796219667155
+          },
+          "_updatedAt": {
+            "$date": 1796219667155
+          },
+          "msg": "You can't send messages because the room is readonly.",
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "You can't send messages because the room is readonly."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-notify-user",
+    "id": "id",
+    "fields": {
+      "eventName": "Er3h8XYKahaopbSA7/message",
+      "args": [
+        {
+          "groupable": false,
+          "u": {
+            "_id": "rocket.cat",
+            "username": "rocket.cat"
+          },
+          "private": true,
+          "_id": "1796219667159",
+          "rid": "6b10230dd843e8459dc26393",
+          "ts": {
+            "$date": 1796219667159
+          },
+          "_updatedAt": {
+            "$date": 1796219667159
+          },
+          "msg": "Not allowed",
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "Not allowed"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

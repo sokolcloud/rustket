@@ -145,16 +145,12 @@ impl Composer {
         let permalinks: Vec<String> = self
             .quotes
             .iter()
-            .map(|q| permalink(ctx.workspace, ctx.server.as_str(), &q.rid, &q.mid))
+            .map(|q| permalink(ctx.workspace, ctx.server, &q.rid, &q.mid))
             .collect();
-        let full = if permalinks.is_empty() {
-            text.clone()
-        } else {
-            text::with_quotes(&text, &permalinks)
+        let full = match rustket_core::compose::outgoing(&text, &permalinks, max) {
+            Ok(full) => full,
+            Err(max) => return Action::effect(too_long(max)),
         };
-        if text::too_long(&full, max) {
-            return Action::effect(too_long(max));
-        }
         self.quotes.clear();
         // The sent text does not come back by undo.
         self.reset_text("", 0..0);
@@ -368,17 +364,8 @@ pub(crate) fn expand_groups(
 }
 
 /// Permalink of message `mid` of room `rid` (quote links).
-fn permalink(ws: &Workspace, server: &str, rid: &str, mid: &str) -> String {
-    let site = ws
-        .settings()
-        .str("Site_Url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(server);
-    let (t, name) = ws
-        .room(rid)
-        .map(|e| (e.room_type(), e.name().to_owned()))
-        .unwrap_or((RoomType::Channel, String::new()));
-    text::permalink(site, t, &name, rid, mid)
+fn permalink(ws: &Workspace, server: &rocketchat::ServerUrl, rid: &str, mid: &str) -> String {
+    rustket_core::compose::message_link(ws, server, rid, mid)
 }
 
 pub(super) fn error_toast(body: String) -> Effect {

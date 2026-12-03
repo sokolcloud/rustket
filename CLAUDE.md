@@ -153,6 +153,22 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
   a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
   carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
+- Every string of a snapshot (timeline, room list, account state) that a member of a server can
+  make arbitrarily long is bounded where its record is built: names and one-line texts with
+  `dto::text::label` (`MAX_LABEL`, `MAX_LINE`); ids against `MAX_ID_LEN`, never cut (a longer
+  one is not shown, not used in an address, or an unknown id); addresses against
+  `rich::MAX_URL_LEN`; rendered text and attachments charged to the row's meter (`rich::weight`,
+  `attachment::attachment_weight`, the guide's "Sizes of a row"). No work of (nodes) × (length
+  of a string): a string a member can make long is length-tested or cut before it is copied,
+  parsed or hashed, a value shared by many nodes is shared, not copied per node, a node reads no
+  more than its text can still keep, and a timestamp's range fallback is charged to its text and
+  row. What is still read whole, or read up to what its text can keep without its row being
+  charged for it, once per publish is listed under "Sizes of a row" (the parsed tree, blank tests
+  that trim a value of white space, an image's alt text, a timestamp's white space and leading
+  zeros, a table cell's node that passes what can be kept, link labels that are not shown, the bidi
+  controls taken out of a link's or a picture's text, a DM header's partner from the subscription's
+  name, a room's name, the core's link-preview data and room-list preview, the own pending message's
+  quote lines); do not add to it. Values only an administrator sets are out of scope.
 - Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
   assertion (machines differ in speed); a fixed wait only bounds a window in which something
   must not happen, so correct code passes at any speed. A test that depends on socket buffer

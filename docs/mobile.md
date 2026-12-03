@@ -85,14 +85,15 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
 `UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
 `EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
-`AccountStopped`, `CleartextNotAllowed`) and `HostSecretStoreError`
+`AccountStopped`, `CleartextNotAllowed`, `Refused { refusal }`) and `HostSecretStoreError`
 (`Unavailable`, `Failure`). Inside records the same error travels as
 `ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
 text. Text fields are always named `reason`. `rocketchat::Error` maps to
 `FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
-pass (Kotlin passes the whole stack trace). `InvalidUrl` never echoes the
+pass (Kotlin passes the whole stack trace). Refusals of an action (Refusals,
+below) carry no text at all. `InvalidUrl` never echoes the
 input: an address with `user:password@` gets a fixed reason, other parse
 errors only the parser's text.
 
@@ -632,7 +633,10 @@ the notice.
   oldest first; `MessageRow.id` is the row key and stays the same from
   pending to sent; `MessageRow.revision` is a hash of the row's other
   fields: re-render a row when it changes (comparable only within one run of
-  the app). Besides: `has_more_before`, `loading_before`, `history_error`,
+  the app). Besides: `has_more_before`, `loading_before`,
+  `first_page_loaded` (the room's first page of history is in; rows that
+  arrived meanwhile, a live message or the user's own send, do not make the
+  room loaded), `history_error`,
   `unread_divider_id` (draw the divider above that row; it stays where the
   user began to read while the room stays visible), `typing`, and the
   reading state (Marking read, below): `reading` and `first_unread_id`.
@@ -648,27 +652,264 @@ the notice.
   a process death saves its own copy and sets it again.
 - `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
   disabled: `EncryptionRequired`, `NotJoined`, `Archived`, `Muted`,
-  `ReadOnly`, `YouBlocked`, `BlockedByPartner`.
+  `ReadOnly`, `YouBlocked`, `BlockedByPartner`. `RoomHeader.can_react`:
+  whether reaction chips may be tapped (a member, not muted, and in a
+  read-only room only where reacting is allowed: the core's `can_react`).
 - `MessageBody`: `Rich { text }` (a flat `RichText`: blocks with a kind and a
   quote depth, spans with style flags and an optional link, mention, emoji
   or timestamp; links only `http`, `https`, `mailto`), `System { text }` (a
   `LocalizedText`), `Encrypted` (not decrypted: a placeholder), `Removed`.
-  System types hidden by the server's or the room's settings, and `command`
-  messages, are not in `rows`.
+  A text too large is cut (Sizes of a row, below). System types hidden by
+  the server's or the room's settings, `command` messages, and messages
+  whose id or sender's id is longer than 255 bytes are not in `rows`.
+  `MessageRow.ephemeral`: the message exists
+  only on this device (an ephemeral message of the server, such as its
+  refusal of a send or a command's answer, from `rocket.cat`): offer no
+  actions for it. `MessageRow.reactions` (`ReactionStub`): `key` is the
+  server's own key (`:+1:`; aliases are keys of their own, so `:+1:` and
+  `:thumbsup:` can both be there), to be passed back unchanged and never
+  shown; `emoji` is what to show, `image_url` a custom emoji's picture
+  (same-origin, `fetch_asset`). At most 50 are listed, the user's own
+  first; `MessageRow.more_reactions` counts the others: show "+N" after
+  the chips when it is not 0.
+- `MessageRow.attachments` (`Attachment { depth, content }`), in the order
+  the desktop shows them; nested ones (a quote's own quote or picture)
+  follow their parent with `depth` 1 or 2, as the desktop nests at most
+  three levels; at most 32 per message. Every address is absolute and
+  carries no credentials and no user info; those of `Image`, `File` and a
+  quote's avatar are this server's, the links of `Card` and `LinkPreview`
+  may lead anywhere. `content` (`AttachmentContent`), and what a host
+  shows:
+  - `Image { url, full_url, width, height, mime, size, name, caption }`: an
+    uploaded picture. `url` is the server's thumbnail (`image_url`, at most
+    480×360 by default), `full_url` the original (`title_link` of an upload),
+    both this server's file routes, loaded with `fetch_asset` (the original
+    may exceed its 8 MiB). `width`/`height` are the size of `url`
+    (`image_dimensions`) when the server gives it, sides 1 to 10000: draw a
+    placeholder of that shape until the picture is loaded (the server's tiny
+    inline preview is not in the snapshot: every publish copies every row).
+    `mime` is the type of `url` (with a thumbnail, the original may be of
+    another type: an SVG behind a PNG thumbnail). Decode by
+    `Asset.content_type`, not by `mime`: never hand `image/svg+xml` to a
+    decoder that renders it (the desktop never parses SVG), and bound the
+    decode (the desktop caps at 10000 px a side). `size` is the original's
+    bytes, `name` the file name, `caption` the uploader's description as rich
+    text, only for an upload as on the desktop (`descriptionMd`, else
+    `description`, else `image_alt`, where Rocket.Chat 8 keeps it, when the
+    attachment has no description at all and it is not the file name).
+  - `File { url, name, mime, size, media, caption }`: any other upload;
+    `media` `Audio` (`audio_url`), `Video` (`video_url`) or `Other`
+    (`title_link`). Show a file card (name, size, type) and `caption`, as
+    for an image; opening, saving and playing need the download of a later
+    slice. A file inside a quote has no `mime` unless the attachment gives
+    one (`audio_type`, `video_type`): its record is the quoted message's,
+    which the payload does not carry, and it never takes the type of the
+    quoting message's own upload.
+  - `Quote { author, avatar_url, ts_ms, text, message_id }`: a quoted
+    message (a quote reply, a forward); `author` is empty when the server
+    named nobody (draw no name). `message_id` is the quoted message's
+    id when its link is a permalink of this server (its address or
+    `Site_Url`). It names a message of this server in any room (a forward,
+    or whatever a member put into a quote), possibly one the user cannot see
+    or none: until a later call finds a message's room, a host scrolls to it
+    only when it is a row of the open timeline. Its own attachments follow
+    it one level deeper; its text leaves out its own quote links as a
+    message's does.
+  - `Card { title, link, author, text }`: an integration's card, or a
+    picture or file of another server: what of it is plain (`link` only
+    `http`, `https`, `mailto`, user info removed; `text` is `pretext` above
+    `md` or `text`, as plain lines). Every field may be `None`: a card with
+    nothing in it draws nothing itself (its nested attachments still show).
+    Its pictures, colour and fields are not given (Open items).
+  - `LinkPreview { url, title, description, site }`: the server's preview of
+    a link in the text (`urls[].meta`), description at most 300 characters;
+    a preview with only a picture is left out, and so is one whose link is
+    not `http`, `https` or `mailto` (the desktop shows it, not clickable).
+  - `Removed`: a removed file; show a placeholder (the desktop's
+    `room_render.file_removed`).
+
+  File names (`name`) are cleaned as the desktop names a saved file
+  (`rustket_core::files::safe_file_name`: no separators, controls, leading
+  dots or invisible formatting characters such as bidi overrides; at most
+  200 characters), so they are safe to show and to name a downloaded file.
+  Labels are on one line, without bidi controls, at most 300 characters,
+  and never empty (`None` instead) except `Quote.author`.
+  A caption's or a quote's text without an `md` tree (Rocket.Chat 8 keeps an
+  image's caption in `image_alt`) is parsed as Rocket.Chat markdown
+  (`rustket_core::markdown`, the desktop's parser), so its `**bold**` and
+  spoilers show as on the desktop; a card's text is not.
+
+  Sizes of a row. Every publish copies every row, and a text can be small on
+  the wire and large as spans (a link's target goes into every span of its
+  label, a timestamp shows its fallback, an inline picture without a label
+  shows its address), so the facade bounds what it renders, in the bytes
+  UniFFI writes for it (`rich::weight`, `attachment::attachment_weight`,
+  checked against the real encoding in the tests):
+  - one text (a message's body, or one attachment's text): at most 256 KiB.
+    A message at the server's default limit (5000 characters) weighs about
+    5 KiB as plain prose and 10 KiB with the usual markup; dense markup
+    weighs more (single-unit emoji one after another: `⚡` × 4900 is 156 813
+    bytes of text), and with real names on, mentions of users with long
+    names (each shows up to 300 characters) can take it to the 256 KiB
+    bound, so 256 KiB is the figure to plan for;
+  - one row's body and attachments together: at most 512 KiB, charged in
+    this order: the attachments without their texts (the message's own,
+    nested ones, then link previews), together within half of the row's
+    limit; then the body, from what is left (at least the other half); then
+    the attachments' texts, in order;
+  - one snapshot: every row may take 32 KiB, whatever the others hold, and
+    the rows above that share 4 MiB, the newest rows first; so the rows'
+    texts and attachments weigh at most `rows × 32 KiB + 4 MiB` in every
+    publish. An ordinary message (a long text, a long quote, a few
+    pictures) stays within its 32 KiB and is never cut.
+
+  A text past its bound is cut at a character and ends with a span `…` (in
+  the block where it was cut, or in a paragraph of its own); nothing of it
+  follows. A text that gets no room at all is `None`. An attachment that
+  does not fit in the half of the row's limit even without its text is left
+  out with the ones after it, as past the 32nd, with no mark: the body and
+  the first attachments stay, so a message behind heavy rows keeps its
+  picture and loses only text. A link target or an address longer than
+  8 KiB, as the message gives it, is not taken: a link's label shows without
+  a link, a link or an inline picture without a label shows the start of its
+  target, unlinked, an attachment whose address is that long is shown as for
+  an address of another server (a card, or no avatar), a card's link is
+  `None`, a link preview with such an address is left out, and such a link
+  is never taken for a quote's permalink. A link that is taken is handed out
+  in its canonical form (`TextSpan.link`, `Card.link`), which percent-encoding
+  can make longer than 8 KiB; it is charged to the row like any text. A user
+  or channel mention whose name is longer than 255 bytes, and an emoji node
+  with a value (Unicode, shortcode or text) longer than 255 bytes, are plain
+  text (`@name`, `#name`, the Unicode value or `:shortcode:`, whose closing
+  colon is left out when it was cut), cut as any text, without a
+  `MentionRef` or an `EmojiRef`. A timestamp's range fallback (offsets into
+  the text in UTF-16 units) is read only when its text can still pay for it:
+  its end is first cut to its start plus what the text can still keep, the
+  text is encoded up to that end once per text, and what that encodes, or
+  the slice when it is longer, is charged to the text and so to its row,
+  shown or not. A range that needs more units encoded than the text can
+  still keep, one that splits a character, and one whose cut end lies past
+  the end of the message's text, show the date. A range that starts no
+  further than the text is already encoded and ends past what the text can
+  keep (such as `[0, u64::MAX]`) is read up to its cut end; when the
+  message's text reaches that end and the slice gives text that is not
+  blank, the text is cut in its slice and ends with `…`. A range that is
+  read but leaves the text less than the span's own bytes (21 without a
+  link, for a value that is a date) cuts the text there: the node shows
+  only `…` or the start of its slice (of the date, when the slice is blank
+  or gives no text), and the text ends (Open items). A message of plain
+  prose of the server's default size keeps its fallbacks when its body
+  gets 24 KiB or more; at the 16 KiB a body always gets, a text of
+  three-byte characters with several timestamps pays again for the units
+  it already showed as text and can lose its end (Open items).
+
+  The other fields of a row, the header, the typing line and the room list
+  are bounded where their records are built, besides the 32 KiB:
+  - names (a row's author `name` and `username`, the header's and a room
+    row's `name`, each name of the typing line, a preview's author, an
+    attachment's title or author): one line, without bidi controls, at most
+    300 characters, the last of them `…` when cut;
+  - a room's topic and each server text in a system message (the new topic,
+    a room's new name): one line, at most 1000 characters;
+  - ids: a message whose id or sender's id is longer than 255 bytes is not
+    in `rows` (an id cannot be cut, and a row carries it in every publish),
+    as a system message the settings hide, also for the reading rule (Marking
+    read); an id longer than that passed to `message_shown`,
+    `SendOptions.quoting`, `retry_send` or `discard` is an unknown id; an
+    attachment's `fileId` longer than that names no file record;
+  - reactions: at most 50 per row. Which ones are listed: the user's own
+    first, then the others by key; the list handed out is sorted by key, so
+    the user's own are not first in it. `more_reactions` counts the rest,
+    and a reaction whose key is longer than 255 bytes is never listed (it
+    counts there);
+  - a mention's shown name (with real names on, the user's real name): one
+    line of at most 300 characters, as other names;
+  - addresses: an integration's own avatar longer than 8 KiB is ignored
+    (the user's picture instead); a user name longer than 255 bytes is
+    never put into an avatar address: a row's author gets the user id's
+    picture, a room-list row and a direct message's header the room's, and
+    the account's own records (`Me.avatar_url`, the confirmation's
+    `avatar_url`) none (`None`); `RoomRow.room_name` is empty when the
+    server's name is longer than 255 bytes (no link can name such a room).
+
+  Work. Building a record does no work of (nodes) × (length of a string): a
+  string a member can make long is length-tested or cut before it is
+  copied, parsed or hashed, a node reads no more than its text can still
+  keep (a timestamp's range fallback: as many UTF-16 units, up to three
+  bytes each), and a timestamp's range fallback is charged to its text and
+  row for what it encodes, shown or not. What is still read whole, or read
+  up to what its text can keep without its row being charged for it, once
+  per publish (each linear in the message's own size):
+  - the server's parsed tree itself (the protocol crate parses every
+    message in full, and the facade checks the tree for unknown nodes);
+  - tests whether a value is blank, which trim a value that is white space
+    throughout: an uploader's description, a card's `pretext`, an image's
+    alt text (`image_alt`, also compared with the title), a link's label
+    and target, a timestamp's value, the plain text after a left-out quote
+    link;
+  - an inline picture's alt text (built whole, then cut);
+  - a timestamp's value, parsed as a number of seconds (the protocol
+    crate's `TimestampValue::date` reads the white space around a value
+    and its leading zeros to their end);
+  - a table row's cell node that passes what the text can keep (the
+    protocol crate's `plain_text` appends it whole, at most the tree's
+    1 MiB, once per text, then it is cut);
+  - a link's label that is not shown: a label whose spans are all blank is
+    read up to what the text can keep and dropped for its target, charged
+    to the text and not to its row;
+  - the bidi controls taken out of what a link or an inline picture shows
+    (a label's nodes, the target shown for a blank label, an inline
+    picture's address shown for a blank alt text): read up to what the
+    text can keep and not charged (a value made only of them is charged as
+    the empty span it leaves);
+  - a direct message's partner for the header: when the room lists no user
+    names, the subscription's name is split at its commas, and the
+    partner's presence is looked up by the whole name (as the room list
+    does);
+  - a room's stored name (the core's `display_name` copies it before the
+    label is cut);
+  - a link preview's page data (the core's `link_preview::preview_data`
+    copies the title, description, picture and site it picks before the
+    label is cut; the server's own previews keep what they read of a page,
+    which stops after the chunk that passes 250 000 bytes, for at most
+    five links to other hosts, and a member can store their own `urls`
+    through REST `chat.sendMessage` with `parseUrls: false`, bounded only
+    by what the server stores for a message);
+  - the user's own message on its way: its quote lines are looked for in its
+    whole text;
+  - the room list's previews (the core's `room_list::preview`, Open items).
 - `load_older()`: `true` once a page is loaded and published (pages that
   show nothing, such as thread replies, are skipped); `false` at the start of
   the room or while a page loads. A failure is returned and shown as
   `history_error`; calling again retries.
-- `send_text(text)` returns the message id at once; the row is `Sending` in
-  the timeline published before it returns, then `Sent` or
-  `Failed { error }` under the same id. Refused: `InvalidArgument` (empty, or
-  the room does not accept the user's messages: the header says why),
-  `EncryptionRequired`, `MessageTooLong { max }` (UTF-16 units, the server's
-  limit). Sends use the account's REST client, not the session: they go out
-  while the session reconnects or the app is suspended, and settle after the
-  room is closed. `retry_send(id)` sends a `Failed` message again under the
-  same id (the room checks apply first); `discard(id)` removes a `Failed` or
-  `Sending` row (one on its way may still arrive).
+- `send(text, options)` sends as the desktop's composer does
+  (`rustket_core::compose`, which the desktop's composer uses too) and
+  returns the message id at once; the row is `Sending` in the timeline
+  published before it returns, then `Sent` or `Failed { error }` under the
+  same id. The text is trimmed and an unclosed code block closed. A text
+  the desktop takes for a slash command (`/name …` after trimming) is never
+  posted: `Refused { CommandNotSent }`, keep the text in the field (this
+  version runs no commands; `//text`, `\/text` and a `/` after another line
+  are plain text and go out as typed). `SendOptions.quoting` (ids of sent
+  messages this room shows; duplicates count once) makes a quote reply: one
+  `[ ](permalink)` line per quoted message goes before the text, the
+  permalink built as the desktop builds it (`Site_Url` when it is an
+  `http(s)` address, else the account's address; `channel/<name>`,
+  `group/<name>`, `direct/<rid>`, `live/<rid>`), and the server turns it
+  into a `Quote` attachment. The pending row shows the text without the link
+  lines. The limit is checked on the whole text that goes out. Refused:
+  `InvalidArgument` (empty, or a quoted id that is not a sent message shown
+  in this room), `Refused { CommandNotSent }` (also with quotes),
+  `Refused { RoomNotWritable }` (the room does not accept the user's
+  messages: the header says why), `EncryptionRequired`,
+  `MessageTooLong { max }` (UTF-16 units, the server's limit). Not done
+  here, unlike the desktop: running commands, mention groups, the
+  confirmation before `@all`/`@here`. Sends use the account's REST client,
+  not the session: they go out while the session reconnects or the app is
+  suspended, and settle after the room is closed. `retry_send(id)` sends a
+  `Failed` message again under the same id with the same whole text (the
+  room checks apply first); `discard(id)` removes a `Failed` or `Sending`
+  row (one on its way may still arrive).
 - `set_visible(visible)`: the room is on screen with the app in the
   foreground; handles start hidden. Becoming visible moves the unread
   divider to what arrived while the room was hidden. A hidden room is never
@@ -831,9 +1072,13 @@ the notice.
     row of `first_unread_id` is neither on screen (the facade's `NotWaiting`
     follows its report one round trip later) nor below the rows on screen (a
     list scrolled up when new messages arrive: the host's way to the newest
-    rows counts them instead); and never while the first page loads (`rows`
-    empty and `loading_before`: the facade says `OlderMessages` until that
-    page is in, also for a room whose unread rows will all be on screen).
+    rows counts them instead); and never while the first page loads,
+    `loading_before` and not `first_page_loaded` (the desktop's
+    `loading_before && !loaded`: the facade says `OlderMessages` until that
+    page is in, also for a room whose unread rows will all be on screen, and
+    a live message or the user's own send during the load gives the room
+    rows before it is loaded). After a failed first page (`history_error`,
+    not loading) the bar shows, as on the desktop.
     Under `CatchingUp` and `AskingServer`, short waits as a rule (a catch-up
     ends once the reconnect's resync is in; a message's subscription change
     comes before the message), a bar that is not on screen yet shows only
@@ -869,7 +1114,12 @@ the notice.
   `rc_uid`, `rc_token`, `rc_rid` and `rc_room_type` parameters removed, at
   most 8 MiB (`Unsupported` above), 120 s in all (`Timeout`), `NotSignedIn`
   when signed out. The credentials are added in Rust and never reach the
-  host.
+  host. `Asset.content_type` comes without parameters and in lower case, so
+  compare it exactly (`image/svg+xml`); it is absent when the server's value
+  is invalid or longer than 127 bytes, and absent means unknown: decode only
+  with a raster decoder that cannot render SVG, or show the file card. An
+  empty avatar address (a room id longer than 255 bytes) is no picture: show
+  the placeholder.
 - Ending a handle: `detach()` (idempotent). No callback starts afterwards
   (one already running may finish), and the last handle of a room releases
   its server-side subscriptions;
@@ -881,6 +1131,159 @@ the notice.
   deleted or the user left) or `on_closed(SignedOut)` (signed out, the
   server ended the session, or signed in again), its last call, at most
   once; not when the `Rustket` goes or the account fails.
+
+#### Refusals
+
+`FfiError::Refused { refusal }` (inside records `ErrorKind::Refused`): the
+server or one of the facade's rules refused an action and nothing was done.
+It carries no text: the server's sentence can repeat what the user typed (a
+room name, a command's parameters), so the facade passes none, and a screen
+puts its own sentence to the kind. Later versions add kinds; the bindings
+come with the library, so a new kind breaks an exhaustive `when`/`switch`
+when the host updates: give each its own sentence, with no `else` branch
+that would hide one. `Refusal`, with the sentence each wants:
+
+| Kind | When | Sentence |
+|---|---|---|
+| `NotAllowed` | a permission is missing or a server rule forbids it: `error-not-allowed`, `error-action-not-allowed`, `error-not-authorized`, `[error-unauthorized]`, an HTTP 403, an HTTP 401 that is not about the session | "You are not allowed to do this here." |
+| `MessageLocked` | the edit time limit passed (`error-message-editing-blocked`); a delete past it is answered as `NotAllowed` (the server does not tell them apart) | "This message can no longer be changed." |
+| `RoomNotWritable` | the room does not take the user's messages: refused by the facade from the room's state (also when the user is not a member), or by the server (read-only, archived, muted, blocked; the server answers a send of a non-member with `error-not-allowed`, which is `NotAllowed`) | the header's `send` reason, else "You cannot write in this room." |
+| `CommandNotSent` | the text is a slash command (`send`, `retry_send`) | "Commands cannot be sent from this app yet." (keep the text) |
+| `Other` | any other refusal of the server (a code without a kind of its own) | "The server refused this." |
+
+Where it applies: the errors of a send (`Delivery::Failed`), of a history
+page (`history_error`, `load_older`) and of `mark_read`
+(`FfiError::of_action` in `error.rs`). An answer of the server with an error
+body and a 4xx status there is `Refused`, never `Server` with its text, and
+so is a 4xx answer that is not Rocket.Chat's (a proxy's or a firewall's
+page, which may quote the request: `Refused { Other }`); a 5xx is `Server`
+with a fixed reason naming the status. A DDP method error is `Refused` by
+its code too (none of these three actions uses DDP today). The log lines of
+these failures name only the error's kind. A 401 is told apart
+where its body tells it: "You must be logged in" (the session is gone) stays
+`Unauthorized { Other }`; a 401 with another JSON error (`API.v1.unauthorized()`,
+which Rocket.Chat answers for a missing permission, e.g. `rooms.hide` of a
+room the user cannot see) is `Refused { NotAllowed }`. It cannot be told for
+a 401 whose body is not JSON (a proxy's: stays as before) and for every
+login call (a 401 there is always about the credentials; the login path
+keeps its mapping). Errors that already say what they mean
+(`EncryptionRequired`, `MessageTooLong`, `RateLimited`, the transport
+errors) stay as they are.
+
+#### Changes for hosts in the message slice (F1)
+
+What a host adapts to after the slice that changed the message records and
+the send call (the Android app on its branch is adapted in a slice of its
+own):
+
+1. `Room.send_text(text)` is gone: `Room.send(text, options)` with
+   `SendOptions { quoting }` (`quoting` defaults to empty: Kotlin
+   `send(text, SendOptions())`, Swift `send(text:options: SendOptions())`).
+2. `FfiError` and `ErrorKind` have a new variant `Refused { refusal }`, with
+   the new enum `Refusal` (`NotAllowed`, `MessageLocked`, `RoomNotWritable`,
+   `CommandNotSent`, `Other`): exhaustive `when`/`switch` need a branch.
+3. `send` and `retry_send` in a room that does not accept the user's
+   messages: `Refused { RoomNotWritable }`, was `InvalidArgument` with a
+   reason.
+4. A slash command (`/leave`, also after leading white space or with quotes)
+   is `Refused { CommandNotSent }` and not sent; it was posted as a message.
+   `send` with a quoted id that is not a sent message shown in the room is
+   `InvalidArgument`.
+5. The text that goes out has an unclosed code block closed (it went out as
+   typed), and the length limit counts that and the quote links.
+6. A server's refusal of a send (`Delivery::Failed.error`), of a history
+   page (`history_error` and the `load_older` error) and of `mark_read`: an
+   error answer with a 4xx status is `Refused { refusal }` without a
+   `reason` (was `Server` with the server's text), and so is a DDP method
+   error (by its code); a 4xx answer whose body is not Rocket.Chat's is
+   `Refused { Other }` (was `Internal` with the body's start, or
+   `NotRocketChat` for a 404); a 5xx is `Server` with the reason "the
+   server failed (HTTP <status>)" (was the server's text, or `Internal` with
+   the body's start); a 401 with a JSON error that is not "You must be
+   logged in" is `Refused { NotAllowed }` (was `Unauthorized {
+   InvalidCredentials }` or `{ Other }`). A failed send without a record of
+   its own shows `Internal` with the reason "sending failed", a failed
+   history page without one "loading the page failed" (both were the
+   server's text). The login calls are unchanged.
+7. `MessageRow.attachments` is `Vec<Attachment>` (`depth`, `content:
+   AttachmentContent`, with `FileMedia`); `AttachmentStub` is gone. A
+   message with only a `file`/`files` record and no attachments has none
+   (it had one stub per file). A caption or a quote's text without an `md`
+   tree is parsed markdown, not raw text (`**bold**` arrives bold). A
+   message's text and attachments are bounded in size (Rooms, Sizes of a
+   row): a text past the bound ends with a `…` span, which the host draws
+   as text (it may tell the user that the message was cut). Labels are
+   never empty strings (`None`); `Quote.author` may be empty. In the
+   Android app the attachment chips go: `MessageRow.kt` (`AttachmentChip(a.kind,
+   a.title)` and its definition), `Timeline.kt` (`RowTexts.attachment`,
+   `RowTexts.kindName`) and `RoomTimelineTest.kt` (their asserts).
+8. `ReactionStub` has `key` (the server's key, pass it back unchanged) and
+   `image_url` (a custom emoji's picture).
+9. `MessageRow.ephemeral`, `RoomHeader.can_react` and
+   `TimelineSnapshot.first_page_loaded` are new; the unread bar's "first page
+   loads" rule reads `loading_before && !first_page_loaded` instead of
+   `rows` empty and `loading_before`. Every other guess at the first page
+   goes too (in the Android app: `RoomSession.kt` waiting for
+   `!loadingBefore`, `RoomScreen.kt` checking `messages == 0 &&
+   loadingBefore`, `Reading.kt`'s bar rule). The records that gained fields
+   (`MessageRow`, `ReactionStub`, `RoomHeader`, `TimelineSnapshot`) break
+   code that builds them positionally: previews, fakes and test doubles (in
+   the Android app `RoomFixtures.kt`: `MessageRow`, `RoomHeader`,
+   `TimelineSnapshot`). `LiveFlowTest.kt` takes `!loadingBefore &&
+   !hasMoreBefore` for "the first page": it waits for `first_page_loaded`.
+10. The pending row of a quote reply shows its text without the
+    `[ ](permalink)` lines.
+11. `Quote.message_id` may name a message of another room or one the user
+    cannot see: scroll to it only when it is a row of the open timeline.
+12. `MessageRow.more_reactions: u32` is new (positional constructions such
+    as `RoomFixtures.kt` need it): when it is not 0, show "+N" after the
+    reaction chips.
+13. `reactions` holds at most 50, already sorted by key: do not sort or
+    de-duplicate them again. The user's own are picked first, up to 50
+    (the first by key when there are more), then the others by key;
+    `more_reactions` counts the rest. Keys are at most 255 bytes.
+14. A message whose id or sender's id is longer than 255 bytes is never a
+    row: a quote whose `message_id` names one is not a row of the open
+    timeline (its tap does nothing), and such a message does not keep a room
+    unread.
+15. Names (`Author.name`, `Author.username`, the header's and a room row's
+    `name`, the typing line's names, `Me.name`, the confirmation's names,
+    attachment titles and authors, a code block's language, a mention's
+    shown name) are one line of at most 300 characters and may end in `…`;
+    a topic and a system message's server text at most 1000 characters.
+    `Author.username` is for display only: never build a mention, an
+    address or a lookup from it (use `Author.user_id`).
+16. `RoomRow.room_name` may be empty (a server name longer than 255 bytes):
+    treat it as no name (no link, no `#name` built from it).
+17. A message's attachments may be fewer than the server's, with no mark:
+    those past half of the row's limit are left out. Do not show counts
+    taken from the server.
+18. A link target longer than 8 KiB is not a link (its label shows as
+    plain text, or the start of the target when the label is blank); an
+    image or file whose address is that long is shown as for another
+    server's address (a card or nothing); a card's `link` is `None`, and a
+    link preview with such an address is absent.
+19. A user or channel mention whose name is longer than 255 bytes, and an
+    emoji node with a value longer than 255 bytes, arrive as plain text
+    without `mention` or `emoji` (an emoji as its Unicode value or as
+    `:shortcode:`, without the closing colon when it was cut). Every emoji
+    the server registers is shorter (the longest name has 76 bytes).
+20. Avatar addresses may fall back to the user id's or the room's picture;
+    `Me.avatar_url` and the confirmation's `avatar_url` may be `None` for an
+    overlong user name: the existing placeholder applies.
+21. `AccountNotice::AvatarChanged` may carry `None` for any id that was too
+    long (never for all of them: then there is no notice). Refresh only what
+    it names.
+22. `RoomRow.preview` is still always built by the core (Open items); the
+    facade adds no new case where it is absent.
+23. `Asset.content_type` has no parameters, is in lower case and is `None`
+    when the server's value is invalid or longer than 127 bytes: compare it
+    exactly (`image/svg+xml`), and treat `None` as unknown (decode only
+    with a raster decoder that cannot render SVG, or show the file card).
+24. `RoomRow.avatar_url` and `RoomHeader.avatar_url` are empty for a room
+    id longer than 255 bytes: show the placeholder. A timestamp span's
+    `text` may be the ISO date where the message names a range of its text
+    further than the row can pay for: always format `timestamp_ms`.
 
 #### Signing out and removing a server
 
@@ -1318,6 +1721,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes |
@@ -1339,6 +1743,9 @@ as a server that is not Rocket.Chat), a message between two users,
 paging 60 messages, a suspension with a delta on resume, logout revoking the
 token and `remove_server`, a restore at start, a wrong password, a visible
 room marked read (rule A, and rule B after its first unread was reported),
+a quote reply (the server's quote attachment names the quoted id; a command
+refused) and an uploaded picture read back as an `Image` (made over REST)
+in rooms named `f1-…`,
 the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
@@ -1969,14 +2376,36 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
-- The unread bar while a room's first page loads: a host hides the bar
-  while `rows` is empty and `loading_before` is set, but a live message or
-  the user's own send during that load makes `rows` non-empty while the
-  facade still reports `OlderMessages`, so the bar then shows over a room
-  that is not loaded. The desktop asks its timeline whether the first page
-  was loaded (`loading_before && !loaded`); the snapshot has no such field
-  yet (seen on the emulator with a slowed network; the next change of the
-  timeline record adds it).
+- Sizes of a row (above), five points left open:
+  - A message whose id or sender's id is longer than 255 bytes is not shown,
+    so a member can post a message that the web and the desktop show and the
+    phone does not (to moderators too). To be revisited with the message
+    actions: a row that takes no actions.
+  - The room list's preview is made by the core (`room_list::preview`, the
+    desktop's too), which flattens the room's whole last message before it
+    keeps 120 characters of it: a message of megabytes costs that pass for
+    its room at every computation of the room list. The facade cannot skip
+    it without a core change (`room_list::compute` builds every row's
+    preview; there is no option to leave it out or to bound it). The
+    timeline header no longer builds it. Bounding it is a desktop-first
+    change in the core.
+  - Every publish rebuilds every row, so heavy messages below the bounds
+    still cost a pass each time. The remedy is planned where the data
+    enters (the protocol crate and the core, desktop first), not in the
+    facade.
+  - A timestamp's range fallback that is read but leaves its text less
+    than the span's own bytes cuts the text at it (the node shows `…` or
+    the start of its slice or of the date, and what follows is lost), where
+    a range that is not read shows the date. The next facade slice (F2) is
+    to refuse a read whose node cannot be paid for whole.
+  - The units encoded to reach a timestamp's range are charged on top of
+    the text that already paid for the same characters, so a text of
+    three-byte characters with several timestamps, in a body that gets only
+    its 16 KiB, can lose its end. F2 is to credit the prefix with what the
+    text already paid.
+
+  Values only a server's administrator sets (the site name, login service
+  labels and colours, custom emoji names) are not bounded.
 - Nested callbacks on Android: a callback that runs on a Rust thread JNA
   attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
   makes Rust call another foreign callback on the same thread before it
@@ -2199,13 +2628,23 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 - Not in the records yet: the server's `Message_GroupingPeriod` (the
   Android app groups messages with Rocket.Chat's default, 300 s), whether
   the server counts every message of a room in `unread` (the app's unread bar
-  gives a number only for direct conversations), the URLs of attachments (`AttachmentStub` has
-  only `kind` and `title`, so images and files of messages cannot be shown
-  or opened yet), the display format of a message timestamp (only
-  the point in time, `TextSpan.timestamp_ms`), images of custom emoji in
-  reactions (`ReactionStub.emoji` is the `:shortcode:`), and the desktop's
-  own texts of omnichannel system messages (the facade shows the core's
-  texts for them).
+  gives a number only for direct conversations), the display format of a
+  message timestamp (only the point in time, `TextSpan.timestamp_ms`), and
+  the desktop's own texts of omnichannel system messages (the facade shows
+  the core's texts for them).
+- Attachments, what the desktop shows and the records do not (yet):
+  pictures of other hosts (an integration card's `image_url` or
+  `thumb_url`, a link preview's image; the desktop fetches them anonymously
+  through its download guard, which would tell those hosts the device's
+  address), a card's colour bar and fields, a collapsed attachment
+  (`collapsed`), the markup of a card's `text` and `pretext` without a tree
+  (the desktop's mrkdwn subset with `<url|label>` links; the facade shows
+  plain lines; captions are parsed with the core's markdown parser, which
+  the desktop uses for quotes, not with its mrkdwn), and a file
+  of a message without attachments (`file`/`files` only: the desktop shows
+  none either). The desktop bounds no text that comes as an `md` tree
+  (`blocks_for(md)`); the facade does (Sizes of a row). Downloading,
+  opening and sending files are later slices.
 - Open questions, with the default the code implements: a way to trust a
   certificate (none); one account per server (yes: `ServerExists`); the
   browser-login return (the shared scheme, with the confirmation above); a

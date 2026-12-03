@@ -2,26 +2,31 @@
 //! pagination, unread divider, typing line) built from the workspace by
 //! [`snapshot`], and the values the `Room` object passes besides it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 use rocketchat::ServerUrl;
-use rocketchat::models::{Message, MessageAttachment};
+use rocketchat::models::Message;
 use rustket_core::Workspace;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::permissions::{self, PostBlock};
-use rustket_core::room_list::{self as core_list, Avatar, RoomListOptions};
+use rustket_core::room_list::{self as core_list, Avatar};
 use rustket_core::system_text::{self, Arg};
 use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem};
 use rustket_core::typing::TypingLabel;
+use rustket_core::workspace::RoomEntry;
 
 use super::account::PresenceStatus;
-use super::rich::{RichContext, RichText, rich_text};
-use super::room_list::{AVATAR_PX, PreviewKind, RoomKind, avatar_url};
-use super::text::{LocalizedText, TextValue, sanitize_bidi};
+use super::attachment::{self, Attachment, AttachmentContext};
+use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
+use super::room_list::{AVATAR_PX, RoomKind, avatar_url};
+use super::text::{
+    LocalizedText, MAX_ID_LEN, MAX_LABEL, MAX_LINE, TextValue, cut_at, label, sanitize_bidi,
+};
 use crate::error::{ErrorInfo, ErrorKind};
 
 /// Everything an open room shows, published whole on every change.
@@ -44,6 +49,11 @@ pub struct TimelineSnapshot {
     pub has_more_before: bool,
     /// An older page is being loaded.
     pub loading_before: bool,
+    /// The room's first page of history is in (this epoch). Until then the
+    /// rows are what arrived meanwhile (a live message, the user's own
+    /// send), not the room: show no unread bar while it is false and
+    /// `loading_before` is true.
+    pub first_page_loaded: bool,
     /// Loading the last older page failed; `Room.load_older` retries.
     pub history_error: Option<ErrorInfo>,
     /// Draw the "new messages" divider above the row with this id. It stays
@@ -51,19 +61,22 @@ pub struct TimelineSnapshot {
     /// (after a mark it may name a row that is read now): the first unread
     /// row is `first_unread_id`.
     pub unread_divider_id: Option<String>,
-    /// "alice is typing…" under the timeline; `None` when nobody is.
+    /// "alice is typing…" under the timeline; `None` when nobody is. At
+    /// most three names, each on one line and at most 300 characters (a
+    /// longer one ends with `…`), and a count of the others.
     pub typing: Option<LocalizedText>,
     /// What the room waits for before it is marked read by itself, as the
     /// guide's table (Rooms, Marking read) sees it now. A visible room shows
     /// an unread bar under `OlderMessages`, and under `FirstUnread` while the
     /// row of `first_unread_id` is neither on screen nor below the rows on
-    /// screen (as the desktop's bar shows); none while the first page loads
-    /// (`rows` empty and `loading_before`; the state is `OlderMessages` until
-    /// that page is in). `CatchingUp` (until the reconnect's resync is
-    /// in) and `AskingServer` (a message's subscription change comes before
-    /// the message) are short waits as a rule: a bar that is not on screen
-    /// yet shows only after a moment, and a bar already on screen stays; see
-    /// `Room.message_shown`.
+    /// screen (as the desktop's bar shows); none while the first page loads,
+    /// `loading_before` and not `first_page_loaded` (the state is
+    /// `OlderMessages` until that page is in, also when a live message or an
+    /// own send already gave the room rows). `CatchingUp` (until the
+    /// reconnect's resync is in) and `AskingServer` (a message's
+    /// subscription change comes before the message) are short waits as a
+    /// rule: a bar that is not on screen yet shows only after a moment, and a
+    /// bar already on screen stays; see `Room.message_shown`.
     pub reading: RoomReading,
     /// The row the reading rule takes for the first unread message, when it
     /// is loaded and shown: the oldest shown message from someone else after
@@ -111,15 +124,23 @@ pub enum RoomReading {
 /// The top bar of an open room.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RoomHeader {
-    /// The display name, as the room list shows it.
+    /// The display name, as the room list shows it: on one line, at most
+    /// 300 characters (a longer one ends with `…`).
     pub name: String,
     pub kind: RoomKind,
     /// Same-origin; needs the account's credentials (`Account.fetch_asset`).
+    /// Empty when the room id is longer than 255 bytes: show the
+    /// placeholder.
     pub avatar_url: String,
-    /// The room topic on one line.
+    /// The room topic on one line, at most 1000 characters (a longer one
+    /// ends with `…`); `None` when empty.
     pub topic: Option<String>,
     /// Whether the composer may send, and why not.
     pub send: SendAvailability,
+    /// Whether the user may react to messages here (a member, not muted,
+    /// and in a read-only room only where reacting is allowed): whether
+    /// reaction chips can be tapped.
+    pub can_react: bool,
     /// Presence of the other user of a one-to-one conversation.
     pub dm_status: Option<PresenceStatus>,
 }
@@ -163,7 +184,7 @@ impl From<PostBlock> for SendAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct MessageRow {
     /// The message id; the row's stable key (SwiftUI `ForEach`, Compose
-    /// `key`).
+    /// `key`). At most 255 bytes: a message with a longer id is not shown.
     pub id: String,
     /// A hash of every other field: re-render the row when it changes. Only
     /// comparable within one run of the app.
@@ -176,23 +197,39 @@ pub struct MessageRow {
     pub edited: bool,
     /// Replies in the message's thread; `None` when it starts no thread.
     pub thread_replies: Option<u64>,
-    /// Files and other attachments, one stub each, in order.
-    pub attachments: Vec<AttachmentStub>,
-    /// Reactions, sorted by shortcode.
+    /// Pictures, files, quoted messages, cards and link previews, in the
+    /// order the desktop shows them (nested ones flattened with their
+    /// `depth`); none for a system, removed or undecrypted message. They
+    /// weigh at most half of the row's bound without their texts: past it
+    /// they are left out from the first that does not fit.
+    pub attachments: Vec<Attachment>,
+    /// Reactions, sorted by their key. At most 50 are listed: the signed-in
+    /// user's own (up to 50), then the others in key order until there are
+    /// 50.
     pub reactions: Vec<ReactionStub>,
+    /// How many reactions of the message `reactions` does not list (past
+    /// the 50, or with a key longer than 255 bytes); 0 for nearly every
+    /// message. Show it as "+N" after the chips.
+    pub more_reactions: u32,
     pub delivery: Delivery,
+    /// The message exists only on this device (an ephemeral message of the
+    /// server, such as a refusal or a command's answer): it is not in the
+    /// room's history, so offer no actions for it.
+    pub ephemeral: bool,
 }
 
 /// Who sent a message.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct Author {
-    /// Open the author's profile by this id.
+    /// Open the author's profile by this id. At most 255 bytes: a message
+    /// whose sender's id is longer is not shown.
     pub user_id: String,
-    /// For display only: cleaned of bidi controls, so not an exact
-    /// identifier.
+    /// For display only: on one line, cleaned of bidi controls, at most 300
+    /// characters (a longer one ends with `…`), so not an exact identifier.
     pub username: Option<String>,
     /// The name to show: an integration's alias, else the real name or the
-    /// user name as configured. May be empty (a sender known only by id).
+    /// user name as configured; on one line, at most 300 characters (a
+    /// longer one ends with `…`). May be empty (a sender known only by id).
     pub name: String,
     /// Same-origin; needs the account's credentials (`Account.fetch_asset`).
     /// `None`: draw initials of `name`.
@@ -207,7 +244,9 @@ pub enum MessageBody {
     /// Message text.
     Rich { text: RichText },
     /// A system message ("alice joined the room"): one line, drawn centred or
-    /// dimmed, without the author header.
+    /// dimmed, without the author header. Each text argument from the
+    /// server (a name, a topic) is on one line and at most 1000 characters
+    /// (a longer one ends with `…`).
     System { text: LocalizedText },
     /// End-to-end encrypted and not decrypted: show a placeholder.
     Encrypted,
@@ -228,26 +267,35 @@ pub enum Delivery {
     },
 }
 
-/// An attachment of a message (an upload, a quote, an integration's card).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
-pub struct AttachmentStub {
-    /// What it is (the host may draw an icon): `Image`, `Video`, `Audio`,
-    /// `File` or `Attachment` (a quote or an integration's card).
-    pub kind: PreviewKind,
-    /// Its title or file name on one line.
-    pub title: Option<String>,
-}
-
 /// One reaction under a message.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct ReactionStub {
+    /// The server's own key of the reaction (`:+1:`, `:party_parrot:`),
+    /// exactly as stored: what a reaction call passes back. Aliases are
+    /// separate keys (`:+1:` and `:thumbsup:` can both be there). Not for
+    /// display. At most 255 bytes (a longer key is counted in
+    /// `MessageRow.more_reactions`).
+    pub key: String,
     /// The Unicode emoji, or the `:shortcode:` of a custom emoji of the
-    /// server or of an unknown one.
+    /// server or of an unknown one (cleaned of bidi controls).
     pub emoji: String,
+    /// A custom emoji of the server: its picture (same-origin, loaded with
+    /// `Account.fetch_asset`); show `emoji` until it is loaded.
+    pub image_url: Option<String>,
     /// How many users reacted with it.
     pub count: u32,
     /// The signed-in user is one of them.
     pub mine: bool,
+}
+
+/// What `Room.send` takes besides the text; later versions add fields with
+/// defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct SendOptions {
+    /// Ids of messages of this room to quote (a quote reply): sent messages
+    /// shown in the timeline. Their permalinks go before the text.
+    #[uniffi(default)]
+    pub quoting: Vec<String>,
 }
 
 /// Why an open room ended (`RoomObserver.on_closed`).
@@ -263,7 +311,8 @@ pub enum RoomClosedReason {
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Asset {
     pub bytes: Vec<u8>,
-    /// The server's `Content-Type`, if it sent one.
+    /// The server's `Content-Type` without its parameters, lower case, when
+    /// it sent a valid one of at most 127 bytes.
     pub content_type: Option<String>,
 }
 
@@ -310,11 +359,15 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         real_names,
     };
     let shown = shown_filter(ws, input.rid);
-    let rows: Vec<MessageRow> = t
+    let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
+    // The newest rows, which a room shows first, draw on the pool first.
+    let pool = Cell::new(PUBLISH_POOL);
+    let mut rows: Vec<MessageRow> = items
         .iter()
-        .filter(|i| shown(&i.message))
-        .map(|i| message_row(i, &cx))
+        .rev()
+        .map(|i| message_row(i, &cx, &pool))
         .collect();
+    rows.reverse();
     let (id, resets) = t.epoch();
     let pagination = &t.pagination;
     let history_error = pagination.error.as_deref().map(|e| {
@@ -332,6 +385,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
         rows,
         has_more_before: pagination.has_more_before,
         loading_before: pagination.loading_before,
+        first_page_loaded: pagination.loaded,
         history_error,
         typing: ws
             .typing()
@@ -342,8 +396,25 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>) -> Option<TimelineSnapshot> {
     })
 }
 
+/// The heaviest a row's content (its text and its attachments, as UniFFI
+/// writes them) may be: a body of [`MAX_TEXT_WEIGHT`] and as much again for
+/// its attachments.
+pub(crate) const MAX_ROW_WEIGHT: usize = 2 * MAX_TEXT_WEIGHT;
+
+/// What every row's content may weigh, whatever the other rows weigh: more
+/// than an ordinary message with a long quote and a few pictures needs.
+pub(crate) const ROW_ALLOWANCE: usize = 32 * 1024;
+
+/// What the rows of one snapshot may weigh above their allowance together;
+/// newer rows draw on it first. Every publish copies every row, so one
+/// snapshot's rows weigh at most `rows * ROW_ALLOWANCE + PUBLISH_POOL`
+/// besides their fixed fields, whatever the messages hold.
+pub(crate) const PUBLISH_POOL: usize = 4 * 1024 * 1024;
+
 /// Whether the timeline of `rid` shows a message: not a system message the
-/// server's or the room's settings hide, nor a `command` message.
+/// server's or the room's settings hide, nor a `command` message, nor one
+/// whose id or sender's id is longer than [`MAX_ID_LEN`] (an id cannot be
+/// cut, and a row carries it in every publish).
 pub(crate) fn shown_filter<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&Message) -> bool + 'a {
     let hidden = ws.settings().hide_system_messages();
     let room_sys = ws
@@ -354,7 +425,9 @@ pub(crate) fn shown_filter<'a>(ws: &'a Workspace, rid: &str) -> impl Fn(&Message
         // `command` messages (omnichannel signalling) are never shown, in any
         // room; the desktop's rule lives outside the core
         // (`omnichannel::system::hidden`), so it is repeated here.
-        m.t.as_deref() != Some("command")
+        m.id.len() <= MAX_ID_LEN
+            && m.u.id.len() <= MAX_ID_LEN
+            && m.t.as_deref() != Some("command")
             && !(m.is_system()
                 && system_text::is_hidden(m.t.as_deref().unwrap_or_default(), &hidden, room_sys))
     }
@@ -401,7 +474,7 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
     let Some(entry) = ws.room(rid) else {
         // Not synced yet (a room opened from a link).
         return RoomHeader {
-            name: sanitize_bidi(rid).into_owned(),
+            name: label(rid, MAX_LABEL),
             kind: RoomKind::Channel,
             avatar_url: avatar_url(
                 url,
@@ -409,51 +482,72 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
                     rid: rid.to_owned(),
                     etag: None,
                 },
+                rid,
             ),
             topic: None,
             send,
+            can_react: permissions::can_react(ws, rid),
             dm_status: None,
         };
     };
-    let opts = RoomListOptions {
-        use_real_names: real_names,
-        ..RoomListOptions::default()
+    // Drawn as the room-list row is (`room_list::item`), without the row's
+    // preview: that is a pass over the room's last message.
+    let kind = core_list::room_kind(entry);
+    let partner = (kind == core_list::RoomKind::Direct)
+        .then(|| dm_partner(ws, entry))
+        .flatten();
+    let avatar = match partner {
+        Some(u) if u.len() <= MAX_ID_LEN => Avatar::User {
+            username: u.to_owned(),
+        },
+        // As the room list draws it: the room's picture without an etag.
+        Some(_) => Avatar::Room {
+            rid: rid.to_owned(),
+            etag: None,
+        },
+        None => Avatar::Room {
+            rid: rid.to_owned(),
+            etag: entry
+                .room
+                .as_ref()
+                .and_then(|r| r.avatar_etag.as_deref())
+                .filter(|e| e.len() <= MAX_ID_LEN)
+                .map(str::to_owned),
+        },
     };
-    let item = core_list::item(ws, entry, &opts);
     RoomHeader {
-        name: sanitize_bidi(&item.display_name).into_owned(),
-        kind: item.kind.into(),
-        avatar_url: avatar_url(url, &item.avatar),
+        name: label(&core_list::display_name(ws, entry, real_names), MAX_LABEL),
+        kind: kind.into(),
+        avatar_url: avatar_url(url, &avatar, rid),
         topic: entry
             .room
             .as_ref()
             .and_then(|r| r.topic.as_deref())
-            .map(one_line)
+            .map(|t| label(t, MAX_LINE))
             .filter(|t| !t.is_empty()),
         send,
-        dm_status: item.dm_status.map(Into::into),
+        can_react: permissions::can_react(ws, rid),
+        dm_status: partner.map(|u| ws.presence().status_by_username(u).into()),
     }
 }
 
-/// `s` on one line, without bidi controls.
-fn one_line(s: &str) -> String {
-    sanitize_bidi(s)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// [`one_line`], cut to the room list's preview length.
-fn short_line(s: &str) -> String {
-    let flat = one_line(s);
-    let max = core_list::PREVIEW_MAX_CHARS;
-    if flat.chars().count() <= max {
-        flat
-    } else {
-        let mut t: String = flat.chars().take(max - 1).collect();
-        t.push('…');
-        t
+/// The DM partner the room list names and draws a direct room by: the
+/// first other user name of the room, else of the subscription's name (the
+/// core's `room_list::other_participants`, which it does not export).
+fn dm_partner<'e>(ws: &Workspace, e: &'e RoomEntry) -> Option<&'e str> {
+    let me = ws.username().unwrap_or_default();
+    let listed = e
+        .room
+        .as_ref()
+        .and_then(|r| r.usernames.as_ref())
+        .and_then(|l| l.iter().find(|u| *u != me));
+    if let Some(u) = listed {
+        return Some(u);
     }
+    e.name()
+        .split(',')
+        .map(str::trim)
+        .find(|u| !u.is_empty() && *u != me)
 }
 
 /// What every row needs besides its item.
@@ -464,10 +558,29 @@ struct RowContext<'a> {
     real_names: bool,
 }
 
-fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
+/// The row of `item`. Its content weighs at most [`MAX_ROW_WEIGHT`] and
+/// [`ROW_ALLOWANCE`] plus what is left of `pool`, which takes what it
+/// weighs above the allowance. The attachments without their texts come
+/// first, within half of that limit; then the body, from what is left (at
+/// least the other half); then the attachments' texts.
+fn message_row(item: &TimelineItem, cx: &RowContext<'_>, pool: &Cell<usize>) -> MessageRow {
     let m = &item.message;
-    let body = body(m, cx);
-    let rich = matches!(body, MessageBody::Rich { .. });
+    let limit = MAX_ROW_WEIGHT.min(ROW_ALLOWANCE.saturating_add(pool.get()));
+    let actx = cx.attachment_context();
+    // A system or removed message shows none; an undecrypted one may carry
+    // plaintext next to its envelope that must not be shown.
+    let (shells, fixed) = if shows_text(m) {
+        attachment::shells(m, &actx, limit / 2)
+    } else {
+        (Vec::new(), 0)
+    };
+    let budget = Cell::new(limit - fixed);
+    let body = body(m, cx, &budget);
+    let (reactions, more_reactions) = if matches!(body, MessageBody::System { .. }) {
+        (Vec::new(), 0)
+    } else {
+        reactions(m, cx.ws, cx.url)
+    };
     let mut row = MessageRow {
         id: m.id.clone(),
         revision: 0,
@@ -475,14 +588,10 @@ fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
         author: author(m, cx),
         edited: m.is_edited() && cx.ws.settings().show_edited_status(),
         thread_replies: m.tcount.filter(|n| *n > 0),
-        // A system or removed message shows none; an undecrypted one may
-        // carry plaintext next to its envelope that must not be shown.
-        attachments: if rich { attachments(m) } else { Vec::new() },
-        reactions: if matches!(body, MessageBody::System { .. }) {
-            Vec::new()
-        } else {
-            reactions(m, cx.ws)
-        },
+        attachments: attachment::fill(shells, &actx.rich, &budget),
+        reactions,
+        more_reactions,
+        ephemeral: cx.ws.is_ephemeral(&m.rid, &m.id),
         delivery: match &item.state {
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
@@ -496,13 +605,42 @@ fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
         },
         body,
     };
+    let used = limit - budget.get();
+    pool.set(pool.get() - used.saturating_sub(ROW_ALLOWANCE));
     let mut h = DefaultHasher::new();
     row.hash(&mut h);
     row.revision = h.finish();
     row
 }
 
-fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
+impl RowContext<'_> {
+    fn rich(&self) -> RichContext<'_> {
+        RichContext {
+            emoji: self.ws.emoji(),
+            url: self.url,
+            real_names: self.real_names,
+        }
+    }
+
+    fn attachment_context(&self) -> AttachmentContext<'_> {
+        AttachmentContext {
+            url: self.url,
+            site: self.ws.settings().str("Site_Url"),
+            rich: self.rich(),
+        }
+    }
+}
+
+/// Whether `m`'s body is its text ([`MessageBody::Rich`]): not removed,
+/// a system message or undecrypted. Only such a message shows attachments.
+fn shows_text(m: &Message) -> bool {
+    m.t.as_deref() != Some("rm")
+        && !m.is_system()
+        && !(m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m))
+}
+
+/// The body of `m`; its text takes its weight from `budget`.
+fn body(m: &Message, cx: &RowContext<'_>, budget: &Cell<usize>) -> MessageBody {
     if m.t.as_deref() == Some("rm") {
         MessageBody::Removed
     } else if m.is_system() {
@@ -512,134 +650,129 @@ fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
     } else if m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m) {
         MessageBody::Encrypted
     } else {
-        let rich = RichContext {
-            emoji: cx.ws.emoji(),
-            url: cx.url,
-            real_names: cx.real_names,
-        };
-        MessageBody::Rich {
-            text: rich_text(m, &rich),
-        }
+        let (text, charged) = rich_text_charged(m, &cx.rich(), MAX_TEXT_WEIGHT.min(budget.get()));
+        budget.set(budget.get().saturating_sub(charged));
+        MessageBody::Rich { text }
     }
 }
 
-/// The text of a system message: the core's key and arguments; server text
-/// loses its bidi controls.
+/// The text of a system message: the core's key and arguments; each
+/// argument of server text is a [`label`] of at most [`MAX_LINE`]
+/// characters.
 pub(crate) fn system_text(m: &Message, real_names: bool) -> LocalizedText {
-    let d = system_text::describe(m, real_names);
+    // The core copies what it describes: it gets only as much of each text
+    // as `label` reads (and a little more, so that a cut still shows).
+    let head = |s: &str| cut_at(s, 16 * MAX_LINE + 4).to_owned();
+    let light = Message {
+        // A long type is no type the core knows: the text of an unknown type
+        // shows the head of it.
+        t: m.t.as_deref().map(head),
+        msg: head(&m.msg),
+        role: m.role.as_deref().map(head),
+        u: rocketchat::models::UserRef {
+            id: String::new(),
+            username: m.u.username.as_deref().map(head),
+            name: m.u.name.as_deref().map(head),
+        },
+        ..Message::default()
+    };
+    let d = system_text::describe(&light, real_names);
     d.args
         .into_iter()
         .fold(LocalizedText::new(d.key), |t, (name, arg)| match arg {
-            Arg::Text(s) => t.text(name, sanitize_bidi(&s)),
+            Arg::Text(s) => t.text(name, label(&s, MAX_LINE)),
             Arg::Key(k) => t.localized(name, LocalizedText::new(k)),
         })
 }
 
 fn author(m: &Message, cx: &RowContext<'_>) -> Author {
     let u = &m.u;
-    let name = m
-        .alias
-        .as_deref()
-        .filter(|a| !a.trim().is_empty())
-        .or_else(|| {
-            cx.real_names
-                .then_some(u.name.as_deref())
-                .flatten()
-                .filter(|n| !n.trim().is_empty())
-        })
-        .or(u.username.as_deref())
+    let shown = |s: Option<&str>| s.map(|s| label(s, MAX_LABEL)).filter(|s| !s.is_empty());
+    let name = shown(m.alias.as_deref())
+        .or_else(|| cx.real_names.then(|| shown(u.name.as_deref())).flatten())
+        .or_else(|| u.username.as_deref().map(|n| label(n, MAX_LABEL)))
         .unwrap_or_default();
     let username = u.username.as_deref().filter(|n| !n.is_empty());
     // An integration's own avatar, when it is an image of this server.
     let own = m
         .avatar
         .as_deref()
-        .filter(|a| !a.is_empty())
+        .filter(|a| !a.is_empty() && a.len() <= MAX_URL_LEN)
         .map(|a| cx.url.absolute(a))
         .filter(|a| cx.url.is_credentialed_asset(a));
-    let avatar = own.or_else(|| match username {
+    // A user name too long for an address is not used in one.
+    let avatar = own.or_else(|| match username.filter(|n| n.len() <= MAX_ID_LEN) {
         Some(n) => Some(cx.url.avatar_user(n, Some(AVATAR_PX))),
         None => (!u.id.is_empty()).then(|| cx.url.avatar_user_id(&u.id, Some(AVATAR_PX))),
     });
     Author {
         user_id: u.id.clone(),
-        username: username.map(|n| sanitize_bidi(n).into_owned()),
-        name: sanitize_bidi(name).into_owned(),
+        username: username.map(|n| label(n, MAX_LABEL)),
+        name,
         avatar_url: avatar,
         is_me: cx.ws.user_id().is_some_and(|id| id == u.id),
     }
 }
 
-/// One stub per attachment; an upload without attachments gives one per
-/// file. Classified as the room list's preview classifies the first one.
-fn attachments(m: &Message) -> Vec<AttachmentStub> {
-    let title = |s: Option<&str>| s.map(short_line).filter(|t| !t.is_empty());
-    if let Some(list) = m.attachments.as_ref().filter(|l| !l.is_empty()) {
-        return list
-            .iter()
-            .map(|a: &MessageAttachment| AttachmentStub {
-                kind: if a.image_url.is_some() {
-                    PreviewKind::Image
-                } else if a.video_url.is_some() {
-                    PreviewKind::Video
-                } else if a.audio_url.is_some() {
-                    PreviewKind::Audio
-                } else if a.kind.as_deref() == Some("file") {
-                    PreviewKind::File
-                } else {
-                    PreviewKind::Attachment
-                },
-                title: title(
-                    a.title
-                        .as_deref()
-                        .or(a.text.as_deref())
-                        .or(a.description.as_deref()),
-                ),
-            })
-            .collect();
-    }
-    let files = match (&m.files, &m.file) {
-        (Some(list), _) if !list.is_empty() => list.iter().collect::<Vec<_>>(),
-        (_, Some(f)) => vec![f],
-        _ => Vec::new(),
-    };
-    files
-        .into_iter()
-        .map(|f| {
-            let mime = f.mime.as_deref().unwrap_or_default();
-            AttachmentStub {
-                kind: if mime.starts_with("image/") {
-                    PreviewKind::Image
-                } else if mime.starts_with("video/") {
-                    PreviewKind::Video
-                } else if mime.starts_with("audio/") {
-                    PreviewKind::Audio
-                } else {
-                    PreviewKind::File
-                },
-                title: title(Some(&f.name)),
-            }
-        })
-        .collect()
-}
+/// The most reactions one row lists (`MessageRow.reactions`).
+pub(crate) const MAX_REACTIONS: usize = 50;
 
-/// A custom emoji of the server wins over a Unicode emoji of the same name,
-/// as on the desktop.
-fn reactions(m: &Message, ws: &Workspace) -> Vec<ReactionStub> {
+/// The reactions a row lists and how many more the message has: at most
+/// [`MAX_REACTIONS`], the user's own first, then the others by key, listed
+/// by key; a key longer than [`MAX_ID_LEN`] is never listed. Only the
+/// listed ones are resolved. A custom emoji of the server wins over a
+/// Unicode emoji of the same name, as on the desktop.
+fn reactions(m: &Message, ws: &Workspace, url: &ServerUrl) -> (Vec<ReactionStub>, u32) {
     let me = ws.username();
-    m.reactions
+    let given: Vec<(&String, &rocketchat::models::Reaction)> = m
+        .reactions
         .iter()
         .flatten()
         .filter(|(_, r)| !r.usernames.is_empty())
-        .map(|(code, r)| ReactionStub {
-            emoji: match ws.emoji().resolve(code) {
-                Some(ResolvedEmoji::Unicode(u)) => u.to_owned(),
-                _ => sanitize_bidi(code).into_owned(),
-            },
-            count: u32::try_from(r.usernames.len()).unwrap_or(u32::MAX),
-            mine: me.is_some_and(|me| r.usernames.iter().any(|u| u == me)),
+        .collect();
+    let mine =
+        |r: &rocketchat::models::Reaction| me.is_some_and(|me| r.usernames.iter().any(|u| u == me));
+    // In key order (the map's): the user's own, then the others.
+    let mut kept: Vec<(&String, &rocketchat::models::Reaction, bool)> = Vec::new();
+    let mut others = Vec::new();
+    for (code, r) in &given {
+        if code.len() > MAX_ID_LEN {
+            continue;
+        }
+        if mine(r) {
+            if kept.len() < MAX_REACTIONS {
+                kept.push((code, r, true));
+            }
+        } else if others.len() < MAX_REACTIONS {
+            others.push((*code, *r));
+        }
+    }
+    let room = MAX_REACTIONS - kept.len();
+    kept.extend(
+        others
+            .into_iter()
+            .take(room)
+            .map(|(code, r)| (code, r, false)),
+    );
+    kept.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let more = u32::try_from(given.len() - kept.len()).unwrap_or(u32::MAX);
+    let listed = kept
+        .into_iter()
+        .map(|(code, r, mine)| {
+            let resolved = ws.emoji().resolve(code);
+            ReactionStub {
+                key: code.clone(),
+                emoji: match &resolved {
+                    Some(ResolvedEmoji::Unicode(u)) => (*u).to_owned(),
+                    _ => sanitize_bidi(code).into_owned(),
+                },
+                image_url: resolved.as_ref().and_then(|e| e.custom_url(url)),
+                count: u32::try_from(r.usernames.len()).unwrap_or(u32::MAX),
+                mine,
+            }
         })
-        .collect()
+        .collect();
+    (listed, more)
 }
 
 /// The desktop's typing line as keys: `typing.<activity>` for one user,
@@ -647,11 +780,7 @@ fn reactions(m: &Message, ws: &Workspace) -> Vec<ReactionStub> {
 /// strings, not a plural group), with `names` a name, `typing.and` or the
 /// plural group `typing.and_others`.
 pub(crate) fn typing_text(l: &TypingLabel) -> LocalizedText {
-    let names: Vec<String> = l
-        .usernames
-        .iter()
-        .map(|n| sanitize_bidi(n).into_owned())
-        .collect();
+    let names: Vec<String> = l.usernames.iter().map(|n| label(n, MAX_LABEL)).collect();
     let names = match (names.as_slice(), l.others()) {
         ([one], 0) => TextValue::Text { value: one.clone() },
         ([rest @ .., last], 0) => TextValue::Localized {
@@ -786,6 +915,8 @@ pub(crate) fn locale_samples() -> Vec<LocalizedText> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::attachment::{AttachmentContent, FileMedia};
+    use super::super::rich::weight;
     use super::*;
     use rocketchat::RcDate;
     use rocketchat::models::{Room, Setting, Subscription, User};
@@ -1040,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn attachments_and_reactions_stubs() {
+    fn attachments_and_reactions() {
         let mut ws = open();
         // A custom emoji named like a Unicode one (`:parrot:` is 🦜).
         ws.apply_custom_emoji(
@@ -1084,51 +1215,76 @@ mod tests {
                              {"_id": "f2", "name": "b.mp3", "type": "audio/mpeg"}]}),
         ));
         let s = snap(&ws);
-        let stub = |kind, title: Option<&str>| AttachmentStub {
-            kind,
-            title: title.map(Into::into),
+        let file = |media, url: &str, name: &str| AttachmentContent::File {
+            url: format!("https://chat.example.com/file-upload/x/{url}"),
+            name: Some(name.into()),
+            mime: None,
+            size: None,
+            media,
+            caption: None,
         };
+        let top = |content| Attachment { depth: 0, content };
         assert_eq!(
             row(&s, "att").attachments,
             vec![
-                stub(PreviewKind::Image, Some("pic .png")),
-                stub(PreviewKind::Video, Some("clip")),
-                stub(PreviewKind::Audio, Some("voice")),
-                stub(PreviewKind::File, Some("report.pdf")),
-                stub(PreviewKind::Attachment, Some("a quoted message")),
-                stub(PreviewKind::Attachment, None),
+                top(AttachmentContent::Image {
+                    url: "https://chat.example.com/file-upload/x/pic.png".into(),
+                    full_url: "https://chat.example.com/file-upload/x/pic.png".into(),
+                    width: None,
+                    height: None,
+                    mime: None,
+                    size: None,
+                    // A control character in a file name becomes `_`.
+                    name: Some("pic_.png".into()),
+                    caption: None,
+                }),
+                top(file(FileMedia::Video, "c.mp4", "clip")),
+                top(file(FileMedia::Audio, "v.ogg", "voice")),
+                top(file(FileMedia::Other, "r.pdf", "report.pdf")),
+                top(AttachmentContent::Quote {
+                    author: String::new(),
+                    avatar_url: None,
+                    ts_ms: None,
+                    text: Some(super::super::rich::plain("a quoted message")),
+                    // A link of this server, but no message named.
+                    message_id: None,
+                }),
+                top(AttachmentContent::Card {
+                    title: None,
+                    link: None,
+                    author: None,
+                    text: None,
+                }),
             ]
         );
-        assert_eq!(
-            row(&s, "upload").attachments,
-            vec![
-                stub(PreviewKind::File, Some("a.zip")),
-                stub(PreviewKind::Audio, Some("b.mp3")),
-            ]
-        );
+        // As on the desktop, files show only through their attachments.
+        assert_eq!(row(&s, "upload").attachments, Vec::new());
+        let reaction = |key: &str, emoji: &str, image: Option<&str>, count, mine| ReactionStub {
+            key: key.into(),
+            emoji: emoji.into(),
+            image_url: image.map(Into::into),
+            count,
+            mine,
+        };
         assert_eq!(
             row(&s, "att").reactions,
             vec![
-                ReactionStub {
-                    emoji: ":evil:".into(),
-                    count: 1,
-                    mine: false
-                },
-                ReactionStub {
-                    emoji: ":no_such_emoji_zz:".into(),
-                    count: 1,
-                    mine: true
-                },
-                ReactionStub {
-                    emoji: ":parrot:".into(),
-                    count: 1,
-                    mine: false
-                },
-                ReactionStub {
-                    emoji: rustket_core::emoji::to_unicode("thumbsup").unwrap().into(),
-                    count: 2,
-                    mine: true
-                },
+                reaction(":ev\u{202E}il:", ":evil:", None, 1, false),
+                reaction(":no_such_emoji_zz:", ":no_such_emoji_zz:", None, 1, true),
+                reaction(
+                    ":parrot:",
+                    ":parrot:",
+                    Some("https://chat.example.com/emoji-custom/parrot.gif"),
+                    1,
+                    false
+                ),
+                reaction(
+                    ":thumbsup:",
+                    rustket_core::emoji::to_unicode("thumbsup").unwrap(),
+                    None,
+                    2,
+                    true
+                ),
             ]
         );
     }
@@ -1144,24 +1300,36 @@ mod tests {
         ws.apply_message(serde_json::from_value(v).unwrap());
         let s = snap(&ws);
         let r = row(&s, &id);
-        // The permalinks are left out; the forwarded messages are the stubs.
+        // The permalinks are left out; the forwarded messages are quotes.
         assert_eq!(
             r.body,
             MessageBody::Rich {
                 text: RichText { blocks: Vec::new() }
             }
         );
+        let texts: Vec<_> = r
+            .attachments
+            .iter()
+            .map(|a| match &a.content {
+                AttachmentContent::Quote { author, text, .. } => {
+                    (a.depth, author.clone(), text.clone())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
         assert_eq!(
-            r.attachments,
+            texts,
             vec![
-                AttachmentStub {
-                    kind: PreviewKind::Attachment,
-                    title: Some("first forwarded".into())
-                },
-                AttachmentStub {
-                    kind: PreviewKind::Attachment,
-                    title: Some("second forwarded".into())
-                },
+                (
+                    0,
+                    "alice".into(),
+                    Some(super::super::rich::plain("first forwarded"))
+                ),
+                (
+                    0,
+                    "alice".into(),
+                    Some(super::super::rich::plain("second forwarded"))
+                ),
             ]
         );
     }
@@ -1366,6 +1534,7 @@ mod tests {
                 avatar_url: "https://chat.example.com/avatar/room/r?size=128".into(),
                 topic: Some("Release notes and plans".into()),
                 send: SendAvailability::Allowed,
+                can_react: true,
                 dm_status: None,
             }
         );
@@ -1480,6 +1649,7 @@ mod tests {
                 avatar_url: "https://chat.example.com/avatar/room/r?size=128".into(),
                 topic: None,
                 send: SendAvailability::NotJoined,
+                can_react: false,
                 dm_status: None,
             }
         );
@@ -1592,7 +1762,44 @@ mod tests {
             out.push(r.author.name.clone());
             out.extend(r.author.username.clone());
             out.extend(r.author.avatar_url.clone());
-            out.extend(r.attachments.iter().filter_map(|a| a.title.clone()));
+            for a in &r.attachments {
+                match &a.content {
+                    AttachmentContent::Image {
+                        url,
+                        full_url,
+                        name,
+                        ..
+                    } => out.extend(
+                        [url.clone(), full_url.clone()]
+                            .into_iter()
+                            .chain(name.clone()),
+                    ),
+                    AttachmentContent::File { url, name, .. } => {
+                        out.extend(std::iter::once(url.clone()).chain(name.clone()));
+                    }
+                    AttachmentContent::Quote {
+                        author, avatar_url, ..
+                    } => out.extend(std::iter::once(author.clone()).chain(avatar_url.clone())),
+                    AttachmentContent::Card {
+                        title,
+                        link,
+                        author,
+                        ..
+                    } => out.extend(title.iter().chain(link).chain(author).cloned()),
+                    AttachmentContent::LinkPreview {
+                        url,
+                        title,
+                        description,
+                        site,
+                    } => out.extend(
+                        std::iter::once(url.clone())
+                            .chain(title.clone())
+                            .chain(description.clone())
+                            .chain(site.clone()),
+                    ),
+                    AttachmentContent::Removed => {}
+                }
+            }
             match &r.body {
                 MessageBody::System { text } => args(text, &mut out),
                 // Every span's text (mentions, link-host hints), link and
@@ -1682,6 +1889,631 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a row's content weighs: its text and its attachments.
+    fn content_weight(r: &MessageRow) -> usize {
+        let body = match &r.body {
+            MessageBody::Rich { text } => weight(text),
+            _ => 0,
+        };
+        body + r
+            .attachments
+            .iter()
+            .map(super::super::attachment::attachment_weight)
+            .sum::<usize>()
+    }
+
+    /// The heaviest message as far as the rendered size goes: a body and
+    /// sixteen cards of the re-review's link probe (a target of just under
+    /// 8 KiB in each of 2000 label spans: 16.2 MB each before the meter, 63
+    /// times a text's bound; 275 MB for the message).
+    fn heavy(id: &str, offset_ms: i64) -> Message {
+        let label: Vec<Value> = (0..2000)
+            .map(|_| json!({"type": "PLAIN_TEXT", "value": "x"}))
+            .collect();
+        let link = json!([{"type": "PARAGRAPH", "value": [{"type": "LINK", "value": {
+            "src": {"type": "PLAIN_TEXT", "value": crate::dto::rich::tests::long_target()},
+            "label": label}}]}]);
+        let cards: Vec<Value> = (0..16).map(|_| json!({"title": "c", "md": link})).collect();
+        msg(
+            id,
+            offset_ms,
+            "mallory",
+            json!({"msg": "", "md": link, "attachments": cards}),
+        )
+    }
+
+    /// One row's content weighs at most `MAX_ROW_WEIGHT` with [`heavy`]
+    /// messages; a snapshot of 24 of them and an ordinary long message at
+    /// most `rows * ROW_ALLOWANCE + PUBLISH_POOL`, and the ordinary row is
+    /// the same as without them.
+    #[test]
+    fn rows_and_publishes_are_bounded() {
+        use crate::dto::lowered;
+        let worst = |i: i64| heavy(&format!("w{i:02}"), 10 + i);
+        let text = crate::dto::rich::tests::ordinary_long_text();
+        let tree = rustket_core::markdown::parse(&text);
+        let mut ws = open();
+        ws.apply_message(msg(
+            "ordinary",
+            0,
+            "alice",
+            json!({"msg": text, "md": tree}),
+        ));
+        let alone = row(&snap(&ws), "ordinary").clone();
+        ws.apply_message(worst(0));
+        let s = snap(&ws);
+        let one = row(&s, "w00");
+        let content = content_weight(one);
+        assert!(content <= MAX_ROW_WEIGHT, "{content}");
+        let bytes = lowered(one.clone());
+        assert!(bytes <= MAX_ROW_WEIGHT + 1024, "{bytes}");
+        eprintln!("one worst row: content {content}, row {bytes} bytes");
+        for i in 1..24 {
+            ws.apply_message(worst(i));
+        }
+        let s = snap(&ws);
+        let rows = s.rows.len();
+        assert_eq!(rows, 25);
+        let content: usize = s.rows.iter().map(content_weight).sum();
+        assert!(content <= rows * ROW_ALLOWANCE + PUBLISH_POOL, "{content}");
+        let bytes = lowered(s.clone());
+        assert!(
+            bytes <= rows * (ROW_ALLOWANCE + 1024) + PUBLISH_POOL + 4096,
+            "{bytes}"
+        );
+        eprintln!("25 rows: content {content}, snapshot {bytes} bytes");
+        // The newest rows drew on the pool, every row is cut cleanly, and
+        // the ordinary one is whole.
+        assert_eq!(content_weight(row(&s, "w23")), content_weight(one));
+        // Each row within exactly its own limit: the allowance plus what the
+        // newer rows left of the pool (a cut ends before a span whose link
+        // does not fit, so the older rows share a few KiB). This guards the
+        // pool's rule row by row; the order inside a row is guarded by the
+        // C3 tests below.
+        let mut pool = PUBLISH_POOL;
+        for r in s.rows.iter().rev() {
+            let limit = MAX_ROW_WEIGHT.min(ROW_ALLOWANCE + pool);
+            let w = content_weight(r);
+            assert!(w <= limit, "{}: {w} > {limit}", r.id);
+            pool -= w.saturating_sub(ROW_ALLOWANCE);
+        }
+        assert!(above_allowance(&s) <= PUBLISH_POOL);
+        assert_eq!(row(&s, "ordinary"), &alone);
+    }
+
+    /// What the rows of `s` weigh above their allowance: what they took from
+    /// the pool.
+    fn above_allowance(s: &TimelineSnapshot) -> usize {
+        s.rows
+            .iter()
+            .map(|r| content_weight(r).saturating_sub(ROW_ALLOWANCE))
+            .sum()
+    }
+
+    /// `msg` with an uploaded picture of `bytes` bytes of address (twice:
+    /// the thumbnail and the original) named `name`.
+    fn picture(name: &str, path_len: usize) -> Value {
+        let path = format!("/file-upload/{}", "p".repeat(path_len - 13));
+        json!({"type": "file", "title": name, "image_url": path, "title_link": path,
+               "image_type": "image/png"})
+    }
+
+    /// C3: a dense message (5000 units of emoji and spaces, 81 647 bytes of
+    /// text) with one picture, behind 9 newer rows of the most a row may
+    /// weigh, which spend the publish's pool: its body is cut to its
+    /// allowance with the mark, and its picture is there (the attachments
+    /// without their texts are charged before the body).
+    #[test]
+    fn a_dense_message_behind_heavy_rows_keeps_its_picture() {
+        use crate::dto::lowered;
+        let (text, tree) = crate::dto::rich::tests::dense();
+        let mut ws = open();
+        ws.apply_message(msg(
+            "dense",
+            0,
+            "alice",
+            json!({"msg": text, "md": tree, "attachments": [picture("cat.png", 40)]}),
+        ));
+        for i in 1..=9 {
+            ws.apply_message(heavy(&format!("h{i}"), 10 + i));
+        }
+        let s = snap(&ws);
+        let r = row(&s, "dense");
+        let MessageBody::Rich { text: body } = &r.body else {
+            panic!("{:?}", r.body);
+        };
+        let last = body.blocks.last().and_then(|b| b.spans.last());
+        assert_eq!(
+            last.map(|s| s.text.as_str()),
+            Some("…"),
+            "cut with the mark"
+        );
+        assert!(matches!(
+            &r.attachments[..],
+            [Attachment {
+                depth: 0,
+                content: AttachmentContent::Image { name: Some(n), .. }
+            }] if n == "cat.png"
+        ));
+        assert!(above_allowance(&s) <= PUBLISH_POOL);
+        eprintln!(
+            "dense behind 9 heavy rows: body {} bytes, row {} bytes",
+            weight(body),
+            lowered(r.clone())
+        );
+    }
+
+    /// A 5 KB body and 32 pictures whose parts without a text weigh about
+    /// 16 KiB each: as the only heavy row, and behind 9 heavy rows, the body
+    /// is whole, the pictures kept are the first ones and take at most half
+    /// of the row's limit, and the row is within its bound.
+    #[test]
+    fn attachments_take_at_most_half_a_row() {
+        use crate::dto::lowered;
+        let body = "word ".repeat(1000);
+        let pictures: Vec<Value> = (0..32)
+            .map(|i| picture(&format!("p{i:02}"), 8_100))
+            .collect();
+        let m = || {
+            msg(
+                "pics",
+                0,
+                "alice",
+                json!({"msg": body, "attachments": pictures}),
+            )
+        };
+        let one = |s: &TimelineSnapshot| {
+            let r = row(s, "pics").clone();
+            let MessageBody::Rich { text } = &r.body else {
+                panic!("{:?}", r.body);
+            };
+            assert_eq!(text, &crate::dto::rich::plain(&body), "the body is whole");
+            let names: Vec<String> = r
+                .attachments
+                .iter()
+                .map(|a| match &a.content {
+                    AttachmentContent::Image { name, .. } => name.clone().unwrap(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let prefix: Vec<String> = (0..names.len()).map(|i| format!("p{i:02}")).collect();
+            assert_eq!(names, prefix, "the first ones");
+            let each = super::super::attachment::attachment_weight(&r.attachments[0]);
+            assert!((16_000..16_384).contains(&each), "{each}");
+            (r, each)
+        };
+        let mut ws = open();
+        ws.apply_message(m());
+        let s = snap(&ws);
+        let (alone, each) = one(&s);
+        let fixed = alone.attachments.len() * each;
+        assert_eq!(alone.attachments.len(), MAX_ROW_WEIGHT / 2 / each);
+        assert!(fixed <= MAX_ROW_WEIGHT / 2);
+        assert!(content_weight(&alone) <= MAX_ROW_WEIGHT);
+        eprintln!(
+            "alone: {} pictures of {each} bytes, row {} bytes",
+            alone.attachments.len(),
+            lowered(alone.clone())
+        );
+        for i in 1..=9 {
+            ws.apply_message(heavy(&format!("h{i}"), 10 + i));
+        }
+        let s = snap(&ws);
+        let (behind, _) = one(&s);
+        assert!(behind.attachments.len() * each <= MAX_ROW_WEIGHT / 2);
+        assert!(behind.attachments.len() < alone.attachments.len());
+        assert!(above_allowance(&s) <= PUBLISH_POOL);
+        eprintln!(
+            "behind heavy rows: {} pictures, row {} bytes",
+            behind.attachments.len(),
+            lowered(behind.clone())
+        );
+    }
+
+    const MIB: usize = 1 << 20;
+
+    /// A message whose id is longer than 255 bytes is not shown; one of
+    /// 255 bytes is. Before: a 4 MiB id was 4 194 446 bytes of row in every
+    /// publish.
+    #[test]
+    fn overlong_ids_are_not_shown() {
+        use crate::dto::lowered;
+        let mut ws = open();
+        for (len, at) in [(255, 0), (256, 100), (4 * MIB, 200)] {
+            ws.apply_message(msg(&"i".repeat(len), at, "bob", json!({})));
+        }
+        // A sender whose id is longer than an id may be.
+        ws.apply_message(msg(
+            "from-long",
+            300,
+            "bob",
+            json!({"u": {"_id": "u".repeat(256), "username": "bob"}}),
+        ));
+        let s = snap(&ws);
+        assert_eq!(ids(&s), ["i".repeat(255)]);
+        let bytes = lowered(s.clone());
+        assert!(bytes < 2048, "{bytes}");
+        eprintln!("snapshot with 4 MiB and 256-byte ids: {bytes} bytes");
+    }
+
+    /// Names, an alias and an avatar address of a megabyte each: the names
+    /// are cut to 300 characters, the address is ignored.
+    #[test]
+    fn author_fields_are_bounded() {
+        use crate::dto::lowered;
+        let mut ws = open();
+        let big = "n".repeat(MIB);
+        ws.apply_message(msg(
+            "real",
+            0,
+            "bob",
+            json!({"u": {"_id": "id-bob", "username": "bob", "name": big}}),
+        ));
+        ws.apply_message(msg("alias", 100, "bob", json!({"alias": big})));
+        ws.apply_message(msg(
+            "avatar",
+            200,
+            "bob",
+            json!({"avatar": format!("/avatar/{big}")}),
+        ));
+        ws.apply_message(msg(
+            "username",
+            300,
+            "x",
+            json!({"u": {"_id": "id-x", "username": big}}),
+        ));
+        let mut real = Snap::new(&ws);
+        real.real_names = Some(true);
+        let s = real.take().unwrap();
+        let cut = format!("{}…", "n".repeat(MAX_LABEL - 1));
+        assert_eq!(row(&s, "real").author.name, cut);
+        assert_eq!(row(&s, "alias").author.name, cut);
+        assert_eq!(
+            row(&s, "avatar").author.avatar_url.as_deref(),
+            Some("https://chat.example.com/avatar/bob?size=128"),
+            "the user's own picture instead"
+        );
+        let long = &row(&s, "username").author;
+        assert_eq!(long.username.as_deref(), Some(cut.as_str()));
+        assert_eq!(
+            long.avatar_url.as_deref(),
+            Some("https://chat.example.com/avatar/uid/id-x?size=128"),
+            "by id: the name is too long for an address"
+        );
+        for id in ["real", "alias", "avatar", "username"] {
+            let bytes = lowered(row(&s, id).clone());
+            assert!(bytes < 1024, "{id}: {bytes}");
+            eprintln!("{id} of a megabyte: row {bytes} bytes");
+        }
+    }
+
+    /// 6564 reactions, 20 of them the user's own (late in key order) and one
+    /// of them with a key longer than 255 bytes: 50 are listed, the user's
+    /// own among them, sorted by key, and the rest is counted (the long key
+    /// too). Before: 324 856 bytes of row for every known emoji.
+    #[test]
+    fn reactions_are_bounded() {
+        use crate::dto::lowered;
+        let mut reactions = serde_json::Map::new();
+        for i in 0..6563 {
+            let who = if (6100..6500).contains(&i) && i % 20 == 0 {
+                "me"
+            } else {
+                "bob"
+            };
+            reactions.insert(format!(":e{i:04}:"), json!({"usernames": [who]}));
+        }
+        reactions.insert(
+            format!(":{}:", "k".repeat(300)),
+            json!({"usernames": ["me"]}),
+        );
+        reactions.insert(":nobody:".into(), json!({"usernames": []}));
+        let mut ws = open();
+        ws.apply_message(msg("m", 0, "bob", json!({"reactions": reactions})));
+        let s = snap(&ws);
+        let r = row(&s, "m");
+        assert_eq!(r.reactions.len(), MAX_REACTIONS);
+        assert_eq!(r.more_reactions, 6514);
+        let mine: Vec<&str> = r
+            .reactions
+            .iter()
+            .filter(|x| x.mine)
+            .map(|x| x.key.as_str())
+            .collect();
+        assert_eq!(mine.len(), 20, "{mine:?}");
+        assert!(r.reactions.windows(2).all(|w| w[0].key < w[1].key));
+        assert_eq!(r.reactions[0].key, ":e0000:");
+        assert_eq!(r.reactions[29].key, ":e0029:");
+        assert!(r.reactions.iter().all(|x| x.key.len() <= 255));
+        let bytes = lowered(r.clone());
+        assert!(bytes < 4096, "{bytes}");
+        eprintln!("6564 reactions: row {bytes} bytes");
+    }
+
+    /// A topic changed to 4 MiB of text: the system message's argument is
+    /// one line of at most 1000 characters; so is the header's topic.
+    #[test]
+    fn topics_are_bounded() {
+        use crate::dto::lowered;
+        let topic = "t ".repeat(2 * MIB);
+        let mut ws = workspace(
+            Some(json!({"_id": "r", "t": "c", "name": "general", "topic": topic})),
+            Some(sub_json()),
+        );
+        ws.open_room("r");
+        ws.apply_message(msg(
+            "sys",
+            0,
+            "bob",
+            json!({"t": "room_changed_topic", "msg": topic}),
+        ));
+        let s = snap(&ws);
+        let line: String = "t ".repeat(MAX_LINE).chars().take(MAX_LINE - 1).collect();
+        let line = format!("{line}…");
+        let MessageBody::System { text } = &row(&s, "sys").body else {
+            panic!()
+        };
+        let value = text
+            .args
+            .iter()
+            .find_map(|a| match &a.value {
+                TextValue::Text { value } if a.name == "value" => Some(value.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(value.chars().count(), MAX_LINE);
+        assert_eq!(value, line);
+        assert_eq!(s.header.topic.as_deref(), Some(line.as_str()));
+        let bytes = lowered(row(&s, "sys").clone());
+        assert!(bytes < 2048, "{bytes}");
+        let header = lowered(s.header.clone());
+        assert!(header < 2048, "{header}");
+        eprintln!("4 MiB topic: system row {bytes} bytes, header {header} bytes");
+    }
+
+    /// A system message of a megabyte type no one knows: the unknown-type
+    /// text names the type's head (a line of [`MAX_LINE`] characters), cut
+    /// before it is copied.
+    #[test]
+    fn an_overlong_system_type_shows_its_head() {
+        let mut ws = open();
+        let kind = "k".repeat(MIB);
+        ws.apply_message(msg("sys", 0, "bob", json!({"t": kind})));
+        let s = snap(&ws);
+        let MessageBody::System { text } = &row(&s, "sys").body else {
+            panic!()
+        };
+        assert_eq!(text.key, "room_render.sys.unknown");
+        let shown = text
+            .args
+            .iter()
+            .find_map(|a| match &a.value {
+                TextValue::Text { value } if a.name == "kind" => Some(value.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(shown, label(&kind, MAX_LINE));
+        assert_eq!(shown.chars().count(), MAX_LINE);
+    }
+
+    /// A direct message with a partner whose user name is a megabyte: the
+    /// header's name is cut, its picture is the room's; a typing line with a
+    /// megabyte name is cut too.
+    #[test]
+    fn header_and_typing_names_are_bounded() {
+        use crate::dto::lowered;
+        let big = "b".repeat(MIB);
+        let mut ws = workspace(
+            Some(json!({"_id": "r", "t": "d", "usernames": ["me", big]})),
+            Some(
+                json!({"_id": "s", "rid": "r", "t": "d", "name": big, "fname": big,
+                        "u": {"_id": "me", "username": "me"}}),
+            ),
+        );
+        ws.open_room("r");
+        ws.apply_user_activity_at("r", &big, &["user-typing".into()], None, Instant::now());
+        let s = snap(&ws);
+        let cut = format!("{}…", "b".repeat(MAX_LABEL - 1));
+        assert_eq!(s.header.name, cut);
+        assert_eq!(
+            s.header.avatar_url,
+            "https://chat.example.com/avatar/room/r?size=128"
+        );
+        assert_eq!(
+            s.typing,
+            Some(LocalizedText::new("typing.typing").arg("names", text(&cut)))
+        );
+        let bytes = lowered(s.clone());
+        assert!(bytes < 2048, "{bytes}");
+        eprintln!("DM with a megabyte name, typing: snapshot {bytes} bytes");
+    }
+
+    /// `ts_far_ascii` of check 4: 32 cards, each a text of 250 001
+    /// characters whose tree is one timestamp with the range `[250000,
+    /// 250001]`. What a card's tree encodes to reach the range is charged
+    /// to the row, so at most `MAX_ROW_WEIGHT / 250 001 + 1` cards read
+    /// their range and show its text; the others show the date.
+    #[test]
+    fn far_timestamp_ranges_are_charged_to_the_row() {
+        let tree = json!([{"type": "PARAGRAPH", "value": [{"type": "TIMESTAMP",
+            "value": {"timestamp": "1794067677", "format": "t"},
+            "fallback": [250_000, 250_001]}]}]);
+        let mut text = "a".repeat(250_000);
+        text.push('b');
+        let cards: Vec<Value> = (0..32)
+            .map(|_| json!({"title": "c", "text": text, "md": tree}))
+            .collect();
+        let mut ws = open();
+        ws.apply_message(msg(
+            "x",
+            100,
+            "mallory",
+            json!({"msg": "", "attachments": cards}),
+        ));
+        let s = snap(&ws);
+        let r = row(&s, "x");
+        let shown: Vec<String> = r
+            .attachments
+            .iter()
+            .filter_map(|a| match &a.content {
+                AttachmentContent::Card { text: Some(t), .. } => {
+                    Some(t.blocks[0].spans[0].text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let read = shown.iter().filter(|t| *t == "b").count();
+        let dates = shown.iter().filter(|t| t.starts_with("2026-")).count();
+        assert!(read >= 1, "{shown:?}");
+        assert!(read <= MAX_ROW_WEIGHT / 250_001 + 1, "{read}");
+        assert_eq!(read + dates, 32, "{shown:?}");
+        assert!(content_weight(r) <= MAX_ROW_WEIGHT);
+        eprintln!("32 far ranges: {read} read, {dates} dates");
+    }
+
+    /// The header is drawn as the room's room-list row (the core's
+    /// `room_list::item`) without that row's preview: for each kind of
+    /// room, with real names off and on, its name, kind, picture and
+    /// presence are the item's. The cases include where the two rules could
+    /// part: a DM whose room names another partner than its subscription, a
+    /// DM with oneself, a partner who is away, and a partner name too long
+    /// for an address in a room with a picture etag. The test sees only the
+    /// output: it guards that the header's own rule matches the core's, not
+    /// the work left out (a header built through `item` passes it too), so
+    /// the last message is short: a heavy one would prove nothing here.
+    #[test]
+    fn header_is_the_room_list_item_without_its_preview() {
+        use rocketchat::models::UserStatus;
+        use rustket_core::room_list::RoomListOptions;
+        let last = json!({"_id": "l", "rid": "r", "msg": "last", "ts": ts(0),
+            "u": {"_id": "id-bob", "username": "bob"}});
+        let sub = |t: &str, name: &str, fname: &str| {
+            json!({"_id": "s", "rid": "r", "t": t, "name": name, "fname": fname,
+                   "u": {"_id": "me", "username": "me"}})
+        };
+        let long = "l".repeat(300);
+        let mut seen = Vec::new();
+        let cases = [
+            (
+                json!({"_id": "r", "t": "c", "name": "general", "fname": "General"}),
+                sub("c", "general", "General"),
+            ),
+            (
+                json!({"_id": "r", "t": "p", "name": "secret", "avatarETag": "e1"}),
+                sub("p", "secret", "Secret"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", "bob"]}),
+                sub("d", "bob", "Bob B"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", "bob"]}),
+                sub("d", "robert", "Robert R"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me"]}),
+                sub("d", "me", "Me M"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["me", long], "avatarETag": "e1"}),
+                sub("d", &long, "Long L"),
+            ),
+            (
+                json!({"_id": "r", "t": "d", "usernames": ["bob", "me", "carol"],
+                       "uids": ["id-bob", "me", "id-carol"]}),
+                sub("d", "bob, carol", "Bob B, Carol C"),
+            ),
+            (
+                json!({"_id": "r", "t": "d"}),
+                sub("d", "me, dave", "Dave D"),
+            ),
+            (
+                json!({"_id": "r", "t": "p", "name": "x", "prid": "p0", "fname": "A talk"}),
+                sub("p", "x", "A talk"),
+            ),
+            (
+                json!({"_id": "r", "t": "c", "name": "crew", "teamMain": true, "teamId": "t1"}),
+                sub("c", "crew", "Crew"),
+            ),
+        ];
+        for (mut room, sub) in cases {
+            room["lastMessage"] = last.clone();
+            let mut ws = workspace(Some(room), Some(sub));
+            ws.apply_user_status("id-bob", Some("bob"), UserStatus::Away, None);
+            ws.apply_user_status("id-dave", Some("dave"), UserStatus::Busy, None);
+            ws.open_room("r");
+            for real_names in [false, true] {
+                let mut snap = Snap::new(&ws);
+                snap.real_names = Some(real_names);
+                let h = snap.take().unwrap().header;
+                let opts = RoomListOptions {
+                    use_real_names: real_names,
+                    ..RoomListOptions::default()
+                };
+                let item = core_list::item(&ws, ws.room("r").unwrap(), &opts);
+                assert!(item.preview.is_some());
+                let want = (
+                    label(&item.display_name, MAX_LABEL),
+                    RoomKind::from(item.kind),
+                    avatar_url(&server(), &item.avatar, "r"),
+                    item.dm_status.map(PresenceStatus::from),
+                );
+                seen.push((h.avatar_url.clone(), h.dm_status));
+                assert_eq!((h.name, h.kind, h.avatar_url, h.dm_status), want);
+            }
+        }
+        // The cases reach what they are for.
+        assert!(seen.contains(&(
+            "https://chat.example.com/avatar/bob?size=128".into(),
+            Some(PresenceStatus::Away)
+        )));
+        assert!(seen.iter().any(|(_, s)| *s == Some(PresenceStatus::Busy)));
+        assert!(seen.contains(&(
+            "https://chat.example.com/avatar/room/r?size=128".into(),
+            Some(PresenceStatus::Offline)
+        )));
+    }
+
+    /// `msg` with `n` attachments nested one in another.
+    fn nested(n: usize) -> String {
+        let mut inner = String::from(r#"{"text":"leaf"}"#);
+        for _ in 1..n {
+            inner = format!(r#"{{"text":"q","attachments":[{inner}]}}"#);
+        }
+        let ts = serde_json::to_string(&ts(100)).unwrap();
+        format!(
+            r#"{{"_id":"deep","rid":"r","msg":"x","ts":{ts},"_updatedAt":{ts},
+                "u":{{"_id":"id-bob","username":"bob"}},"attachments":[{inner}]}}"#
+        )
+    }
+
+    /// The deepest message `serde_json` accepts (63 nested attachments; 64
+    /// pass its nesting limit) is parsed, as text and through a `Value` as
+    /// the DDP client does, published and dropped on a thread of a third of
+    /// the runtime's stack size: the runtime keeps at least three times what
+    /// it needs. Of the shapes measured it needs the most (see
+    /// [`crate::runtime::THREAD_STACK`]).
+    #[test]
+    fn the_deepest_message_fits_the_runtime_stack() {
+        assert!(serde_json::from_str::<Message>(&nested(64)).is_err());
+        let json = nested(63);
+        std::thread::Builder::new()
+            .stack_size(crate::runtime::THREAD_STACK / 3)
+            .spawn(move || {
+                let direct: Message = serde_json::from_str(&json).unwrap();
+                let v: Value = serde_json::from_str(&json).unwrap();
+                let m: Message = serde_json::from_value(v).unwrap();
+                assert_eq!(m.id, direct.id);
+                let mut ws = open();
+                ws.apply_message(m);
+                let s = snap(&ws);
+                assert!(s.rows.iter().any(|r| r.id == "deep"));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

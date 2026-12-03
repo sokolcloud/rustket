@@ -272,9 +272,11 @@ pub struct AccountConfirmation {
     /// Pass it to `Account.confirm_account`.
     pub id: u64,
     pub server_id: String,
-    /// The account's user name, as the server reports it (single line).
+    /// The account's user name, as the server reports it: on one line, at
+    /// most 300 characters (a longer one ends with `…`).
     pub username: Option<String>,
-    /// The account's display name (single line).
+    /// The account's display name: on one line, at most 300 characters (a
+    /// longer one ends with `…`).
     pub name: Option<String>,
     /// Same-origin avatar URL; needs the account's credentials, which the
     /// account does not have yet, so it may not load before the sign-in.
@@ -471,6 +473,8 @@ pub enum SyncStatus {
 pub struct Me {
     pub user_id: String,
     pub username: Option<String>,
+    /// The user's real name: on one line, at most 300 characters (a longer
+    /// one ends with `…`).
     pub name: Option<String>,
     pub status: PresenceStatus,
     /// The user's avatar: a same-origin URL that needs the account's
@@ -555,6 +559,8 @@ pub enum AccountNotice {
     /// picture of its discussions (the server serves a discussion's avatar
     /// from its parent room, while its URL stays the same): `discussions`
     /// names the account's rooms that show `rid`'s picture, to reload too.
+    /// An identifier longer than 255 bytes is `None` (no address carries
+    /// one).
     AvatarChanged {
         username: Option<String>,
         user_id: Option<String>,

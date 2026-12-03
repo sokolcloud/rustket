@@ -70,7 +70,7 @@ fn bob() -> (&'static str, &'static str) {
     (BOB, "bob")
 }
 
-fn sub(rid: &str, t: &str, unread: u64, ls: Option<i64>) -> Value {
+pub fn sub(rid: &str, t: &str, unread: u64, ls: Option<i64>) -> Value {
     let mut s = json!({
         "_id": format!("s-{rid}"), "rid": rid, "name": rid.trim_start_matches("r-"),
         "fname": rid.trim_start_matches("r-"), "t": t, "open": true,
@@ -84,7 +84,7 @@ fn sub(rid: &str, t: &str, unread: u64, ls: Option<i64>) -> Value {
     s
 }
 
-fn room(rid: &str, t: &str, extra: Value) -> Value {
+pub fn room(rid: &str, t: &str, extra: Value) -> Value {
     let mut r = json!({
         "_id": rid, "name": rid.trim_start_matches("r-"), "fname": rid.trim_start_matches("r-"),
         "t": t, "msgs": 1, "usersCount": 2, "ro": false, "default": false, "sysMes": true,
@@ -134,7 +134,7 @@ pub fn subscriptions_with(sub: Value) -> Vec<Value> {
         .collect()
 }
 
-fn subscriptions() -> Vec<Value> {
+pub fn subscriptions() -> Vec<Value> {
     vec![
         sub(MAIN, "c", 2, Some(T0 + 118_000)),
         sub(QUIET, "c", 0, Some(T0 + 10_000)),
@@ -147,7 +147,7 @@ fn subscriptions() -> Vec<Value> {
     ]
 }
 
-fn rooms() -> Vec<Value> {
+pub fn rooms() -> Vec<Value> {
     vec![
         room(MAIN, "c", json!({})),
         room(QUIET, "c", json!({})),
@@ -590,8 +590,16 @@ pub fn older(room: &Arc<Room>) -> Result<bool, FfiError> {
 }
 
 pub fn send(room: &Arc<Room>, text: &str) -> Result<String, FfiError> {
+    send_quoting(room, text, &[])
+}
+
+/// `Room.send` with the quoted message ids `quoting`.
+pub fn send_quoting(room: &Arc<Room>, text: &str, quoting: &[&str]) -> Result<String, FfiError> {
     let (r, text) = (room.clone(), text.to_owned());
-    call("send_text", async move { r.send_text(text).await })
+    let options = rustket_ffi::SendOptions {
+        quoting: quoting.iter().map(|q| (*q).to_owned()).collect(),
+    };
+    call("send", async move { r.send(text, options).await })
 }
 
 pub fn retry(room: &Arc<Room>, id: &str) -> Result<(), FfiError> {

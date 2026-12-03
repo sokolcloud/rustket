@@ -326,14 +326,7 @@ pub fn menu_entries<M: Clone>(acts: &[Act], msg: impl Fn(Act) -> M) -> Vec<MenuE
 /// Base of links shared with others: the `Site_Url` setting (the server
 /// turns only links containing it into quotes), else the connection URL.
 fn site_base(server: &ServerUrl, ws: &Workspace) -> String {
-    ws.settings()
-        .str("Site_Url")
-        .map(str::trim)
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        .filter(|s| url::Url::parse(s).is_ok())
-        .map_or_else(|| server.join(""), str::to_owned)
-        .trim_end_matches('/')
-        .to_owned()
+    rustket_core::compose::site_base(server, ws)
 }
 
 /// Percent-encodes one path segment (spaces as `%20`).
@@ -352,23 +345,7 @@ pub fn channel_url(server: &ServerUrl, ws: &Workspace, name: &str) -> Option<Str
 /// `{Site_Url}/{channel|group|direct|live}/{name or rid}?msg={id}` like the
 /// web client's `getPermaLink`.
 pub fn permalink(server: &ServerUrl, ws: &Workspace, m: &Message) -> String {
-    let entry = ws.room(&m.rid);
-    let kind = entry.map(|e| e.room_type()).unwrap_or_default();
-    let (route, target) = match kind {
-        RoomType::Channel => ("channel", entry.map(|e| e.name().to_owned())),
-        RoomType::Private => ("group", entry.map(|e| e.name().to_owned())),
-        RoomType::Livechat => ("live", None),
-        _ => ("direct", None),
-    };
-    let target = target
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| m.rid.clone());
-    format!(
-        "{}/{route}/{}?msg={}",
-        site_base(server, ws),
-        segment(&target),
-        segment(&m.id)
-    )
+    rustket_core::compose::message_link(ws, server, &m.rid, &m.id)
 }
 
 #[cfg(test)]

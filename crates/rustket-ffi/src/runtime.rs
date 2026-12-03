@@ -14,6 +14,22 @@ use crate::FfiError;
 
 const MAX_WORKER_THREADS: usize = 4;
 
+/// The stack of the runtime's threads, where messages are parsed and rows
+/// built: the workers and every thread of tokio's blocking pool (DNS
+/// lookups, files, the secret store), which `thread_stack_size` sizes too.
+/// The deepest message `serde_json` accepts, 63 nested attachments, needs
+/// 1744 KiB to parse and publish in a debug build and 496 KiB in release;
+/// attachments nested 48 deep with an `md` and a `descriptionMd` tree at
+/// the tree depth limit in the innermost need 1424 and 416 KiB. tokio's
+/// default of 2 MiB left less than twice that; this is more than four times
+/// the debug need, and `the_deepest_message_fits_the_runtime_stack` runs
+/// that message on a third of it. A stack is address space reserved per
+/// thread, not memory: only the pages touched are committed (about 34 MB
+/// resident for 21 threads with either size), and the blocking pool can
+/// grow to 512 threads, 4 GiB of address space at this size (on a 32-bit
+/// target, more than there is).
+pub(crate) const THREAD_STACK: usize = 8 * 1024 * 1024;
+
 // Never dropped: dropping a runtime inside an async context panics.
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 // Serialises the first build so that a losing builder never has to drop its runtime.
@@ -34,6 +50,7 @@ pub(crate) fn runtime() -> Result<&'static Runtime, FfiError> {
     let rt = Builder::new_multi_thread()
         .worker_threads(workers)
         .thread_name("rustket-rt")
+        .thread_stack_size(THREAD_STACK)
         .enable_all()
         .build()
         .map_err(|e| FfiError::internal(format!("cannot start the runtime: {e}")))?;

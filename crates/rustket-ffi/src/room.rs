@@ -12,7 +12,9 @@ use tokio::sync::oneshot;
 use crate::account::rooms::RoomCmd;
 use crate::account::{AccountShared, Cmd, Reply};
 use crate::dto::room_list::RoomKind;
-use crate::dto::timeline::{RoomClosedReason, RoomHeader, SendAvailability, TimelineSnapshot};
+use crate::dto::timeline::{
+    RoomClosedReason, RoomHeader, SendAvailability, SendOptions, TimelineSnapshot,
+};
 use crate::notify::{NotifyHandle, ObserverCell, Slot};
 use crate::{FfiError, runtime};
 
@@ -115,7 +117,7 @@ impl Room {
         self.handle
     }
 
-    fn send(&self, cmd: RoomCmd) {
+    fn post(&self, cmd: RoomCmd) {
         if !self.shared.is_closed() {
             let _ = self.account.send(Cmd::Room(cmd));
         }
@@ -147,11 +149,13 @@ impl Room {
                 avatar_url: String::new(),
                 topic: None,
                 send: SendAvailability::Allowed,
+                can_react: false,
                 dm_status: None,
             },
             rows: Vec::new(),
             has_more_before: false,
             loading_before: false,
+            first_page_loaded: false,
             history_error: None,
             unread_divider_id: None,
             typing: None,
@@ -203,7 +207,7 @@ impl Room {
     /// messages are loaded but none is shown (hidden system messages).
     /// `Room.mark_read` never waits.
     pub fn set_visible(&self, visible: bool) {
-        self.send(RoomCmd::Visible {
+        self.post(RoomCmd::Visible {
             handle: self.handle,
             visible,
         });
@@ -240,19 +244,21 @@ impl Room {
     /// `first_unread_id` is neither on screen (its report makes the state
     /// `NotWaiting` a round trip later) nor below the rows on screen (the way
     /// to the newest rows counts it then), as the desktop's bar shows; none
-    /// while the first page loads (`rows` empty and `loading_before`: the state
-    /// is `OlderMessages` until the page is in, also for a room whose unread
-    /// rows will all be on screen). Under `CatchingUp` and `AskingServer`,
-    /// short waits as a rule, a bar that is not on screen yet shows only after
-    /// a moment (the Android app waits a second, and under `AskingServer` past
-    /// the three seconds before the facade asks), so that each incoming message
-    /// does not flash it, and a bar already on screen stays. The bar always
+    /// while the first page loads, the timeline's `loading_before` and not
+    /// its `first_page_loaded` (the state is `OlderMessages` until the page
+    /// is in, also for a room whose unread rows will all be on screen, and
+    /// also when a live message or the user's own send already gave it
+    /// rows). Under `CatchingUp` and `AskingServer`, short waits as a rule, a
+    /// bar that is not on screen yet shows only after a moment (the Android
+    /// app waits a second, and under `AskingServer` past the three seconds
+    /// before the facade asks), so that each incoming message does not flash
+    /// it, and a bar already on screen stays. The bar always
     /// offers "mark read" (`mark_read`, which never waits); with a
     /// `first_unread_id`, or under `OlderMessages`, also "jump to first unread"
     /// (scroll to that row, paging back with `load_older` while the state is
     /// `OlderMessages`). The guide (Rooms, Marking read) has the whole rule.
     pub fn message_shown(&self, message_id: String) {
-        self.send(RoomCmd::Shown {
+        self.post(RoomCmd::Shown {
             handle: self.handle,
             id: message_id,
         });
@@ -271,19 +277,30 @@ impl Room {
         self.ask(|reply| RoomCmd::Older { handle, reply }).await
     }
 
-    /// Sends `text` (whitespace around it is trimmed) and returns the
+    /// Sends `text` as the desktop's composer sends it and returns the
     /// message id at once: the message is `Sending` in the timeline published
     /// before this returns, and keeps its id when it becomes `Sent` or
-    /// `Failed`. Refused with `InvalidArgument` for an empty text or when the
-    /// room does not accept messages from the user (the header's `send` says
-    /// why), `EncryptionRequired` in an encrypted room, `MessageTooLong`
-    /// above the server's limit. The message still goes out, and settles,
-    /// when the room is closed meanwhile.
-    pub async fn send_text(&self, text: String) -> Result<String, FfiError> {
+    /// `Failed`. The text is trimmed and an unclosed code block closed; with
+    /// `options.quoting` the permalinks of the quoted messages go before it,
+    /// one line each (the server turns them into quote attachments). The
+    /// limit counts the whole text that goes out.
+    ///
+    /// Refused, with nothing sent: `InvalidArgument` for an empty text or a
+    /// quoted id that is not a sent message shown in this room (not pending,
+    /// system, removed, undecrypted or ephemeral); `Refused { CommandNotSent }` for a
+    /// slash command (`/leave`, also with quotes: this version runs no
+    /// commands and never posts one as a message; `//text` and `\/text`
+    /// are plain text); `Refused { RoomNotWritable }` when the room does not
+    /// accept messages from the user (the header's `send` says why);
+    /// `EncryptionRequired` in an encrypted room; `MessageTooLong` above the
+    /// server's limit. The message still goes out, and settles, when the room
+    /// is closed meanwhile.
+    pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Send {
             handle,
             text,
+            quoting: options.quoting,
             reply,
         })
         .await
@@ -291,9 +308,11 @@ impl Room {
 
     /// Sends a `Failed` message of this room again (nothing for one that is
     /// still `Sending`); `InvalidArgument` for any other id. The room checks
-    /// of `send_text` apply first: `InvalidArgument` when the room no longer
-    /// accepts messages from the user, `EncryptionRequired` when it became
-    /// encrypted; the message then stays `Failed`.
+    /// of `send` apply first: `Refused { RoomNotWritable }` when the room no
+    /// longer accepts messages from the user, `EncryptionRequired` when it
+    /// became encrypted, `Refused { CommandNotSent }` for a command text;
+    /// the message then stays `Failed`. The same whole text goes out again
+    /// (a quote reply with its links).
     pub async fn retry_send(&self, message_id: String) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Retry {
@@ -308,7 +327,7 @@ impl Room {
     /// timeline (one on its way may still arrive later); nothing for any
     /// other id.
     pub fn discard(&self, message_id: String) {
-        self.send(RoomCmd::Discard {
+        self.post(RoomCmd::Discard {
             handle: self.handle,
             id: message_id,
         });
@@ -354,7 +373,7 @@ impl Room {
     /// send); not at every keystroke. Nothing after `detach` or once the
     /// room ended; the draft itself stays when the room is closed.
     pub fn set_draft(&self, text: String) {
-        self.send(RoomCmd::SetDraft {
+        self.post(RoomCmd::SetDraft {
             handle: self.handle,
             text,
         });

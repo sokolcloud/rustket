@@ -10,7 +10,9 @@ use rustket_core::room_list::{
 };
 
 use super::account::PresenceStatus;
-use super::text::{LocalizedText, TextLabel, TextValue, sanitize_bidi};
+use super::text::{
+    LocalizedText, MAX_ID_LEN, MAX_LABEL, TextLabel, TextValue, label, sanitize_bidi,
+};
 
 /// Avatar size asked of the server, in pixels: room-list avatars are drawn at
 /// about 40 points on screens of up to three pixels per point.
@@ -220,17 +222,21 @@ impl From<CoreSection> for SectionKind {
 pub struct RoomRow {
     pub rid: String,
     pub kind: RoomKind,
-    /// The display name (real or user name as configured).
+    /// The display name (real or user name as configured): on one line, at
+    /// most 300 characters (a longer one ends with `…`).
     pub name: String,
     /// The room's own name as the server has it (`name`): what a room link's
     /// path names (`channel/<name>`, `group/<name>`), for a direct message
     /// the other user's user name (`direct/<username>`). A group direct
     /// message carries the server's `name` (its members' user names joined),
     /// which no link path names: such a room is reached by `direct/<rid>`.
-    /// Not for display.
+    /// Not for display. Empty when the server's name is longer than 255
+    /// bytes: a name cannot be cut and still match a link, and no link path
+    /// names such a room by name.
     pub room_name: String,
     /// The room's avatar: a same-origin URL that needs the account's
-    /// credentials, so load it with `Account.fetch_asset`.
+    /// credentials, so load it with `Account.fetch_asset`. Empty when the
+    /// room id is longer than 255 bytes: show the placeholder.
     pub avatar_url: String,
     pub indicator: Indicator,
     pub favorite: bool,
@@ -344,6 +350,8 @@ impl Indicator {
 pub struct RoomPreview {
     pub kind: PreviewKind,
     /// `preview.you` / `preview.author` around the body, or the body alone.
+    /// The body is at most 120 characters (the core's preview), the author
+    /// at most 300, each on one line (a cut one ends with `…`).
     pub text: LocalizedText,
     pub ts_ms: Option<i64>,
 }
@@ -406,7 +414,12 @@ impl RoomPreview {
             LocalizedText::new("preview.you").arg("text", body)
         } else if let Some(author) = &p.author {
             LocalizedText::new("preview.author")
-                .arg("author", text(author))
+                .arg(
+                    "author",
+                    TextValue::Text {
+                        value: label(author, MAX_LABEL),
+                    },
+                )
                 .arg("text", body)
         } else {
             match body {
@@ -422,19 +435,37 @@ impl RoomPreview {
     }
 }
 
-pub(crate) fn avatar_url(server: &ServerUrl, avatar: &Avatar) -> String {
+/// The address of `avatar`, the picture of room `rid`'s row. A user name or
+/// id longer than [`MAX_ID_LEN`] is not put into an address: the room's
+/// picture is used instead; such an etag is left out. Empty when the room
+/// id itself is longer.
+pub(crate) fn avatar_url(server: &ServerUrl, avatar: &Avatar, rid: &str) -> String {
     match avatar {
-        Avatar::User { username } => server.avatar_user(username, Some(AVATAR_PX)),
-        Avatar::UserId { uid } => server.avatar_user_id(uid, Some(AVATAR_PX)),
-        Avatar::Room { rid, etag } => {
+        Avatar::User { username } if username.len() <= MAX_ID_LEN => {
+            server.avatar_user(username, Some(AVATAR_PX))
+        }
+        Avatar::UserId { uid } if uid.len() <= MAX_ID_LEN => {
+            server.avatar_user_id(uid, Some(AVATAR_PX))
+        }
+        Avatar::Room { rid, etag } if rid.len() <= MAX_ID_LEN => {
             let mut url = server.avatar_room(rid, Some(AVATAR_PX));
-            if let Some(etag) = etag.as_deref().filter(|e| !e.is_empty()) {
+            if let Some(etag) = etag
+                .as_deref()
+                .filter(|e| !e.is_empty() && e.len() <= MAX_ID_LEN)
+            {
                 url.push_str("&etag=");
                 url.push_str(&encode_query(etag));
             }
             url
         }
+        _ if rid.len() <= MAX_ID_LEN => server.avatar_room(rid, Some(AVATAR_PX)),
+        _ => String::new(),
     }
+}
+
+/// `id`, or nothing when it is longer than an id may be.
+fn cut_id(id: &str) -> &str {
+    if id.len() <= MAX_ID_LEN { id } else { "" }
 }
 
 /// Percent-encodes everything but the unreserved characters.
@@ -455,9 +486,9 @@ impl RoomRow {
         Self {
             rid: item.rid.clone(),
             kind: item.kind.into(),
-            name: sanitize_bidi(&item.display_name).into_owned(),
-            room_name: sanitize_bidi(&item.name).into_owned(),
-            avatar_url: avatar_url(server, &item.avatar),
+            name: label(&item.display_name, MAX_LABEL),
+            room_name: sanitize_bidi(cut_id(&item.name)).into_owned(),
+            avatar_url: avatar_url(server, &item.avatar, &item.rid),
             indicator: Indicator::of(item, scheme),
             favorite: item.favorite,
             muted: item.muted,
@@ -804,6 +835,70 @@ mod tests {
     }
 
     #[test]
+    fn room_rows_are_bounded() {
+        use crate::dto::lowered;
+        use rocketchat::models::{Room, Subscription, User};
+        use rustket_core::{Change, Workspace};
+        use serde_json::json;
+        let big = "b".repeat(1 << 20);
+        let mut ws = Workspace::new();
+        ws.apply_me(
+            serde_json::from_value::<User>(json!({"_id": "me", "username": "me"})).unwrap(),
+        );
+        let last = json!({"_id": "l", "rid": "c", "msg": "hello", "ts": {"$date": 1},
+                          "u": {"_id": "u-big", "username": big, "name": big}});
+        for (room, sub) in [
+            (
+                json!({"_id": "d", "t": "d", "usernames": ["me", big]}),
+                json!({"_id": "s1", "rid": "d", "t": "d", "name": big, "fname": big,
+                       "u": {"_id": "me", "username": "me"}}),
+            ),
+            (
+                json!({"_id": "c", "t": "c", "name": "general", "lastMessage": last}),
+                json!({"_id": "s2", "rid": "c", "t": "c", "name": "general",
+                       "u": {"_id": "me", "username": "me"}}),
+            ),
+        ] {
+            ws.apply_room(
+                Change::Inserted,
+                serde_json::from_value::<Room>(room).unwrap(),
+            );
+            ws.apply_subscription(
+                Change::Inserted,
+                serde_json::from_value::<Subscription>(sub).unwrap(),
+            );
+        }
+        let server = ServerUrl::parse("https://chat.example.com").unwrap();
+        let opts = core::RoomListOptions::default();
+        let row = |rid: &str| {
+            let item = core::item(&ws, ws.room(rid).unwrap(), &opts);
+            RoomRow::of(&item, &server, IndicatorScheme::RocketChat)
+        };
+        let cut = format!("{}…", "b".repeat(MAX_LABEL - 1));
+        let dm = row("d");
+        assert_eq!(dm.name, cut);
+        assert_eq!(dm.room_name, "", "too long to match a link");
+        assert_eq!(
+            dm.avatar_url,
+            "https://chat.example.com/avatar/room/d?size=128"
+        );
+        let bytes = lowered(dm.clone());
+        assert!(bytes < 1024, "{bytes}");
+        let channel = row("c");
+        let preview = channel.preview.clone().unwrap();
+        assert_eq!(
+            preview.text.args.first().map(|a| &a.value),
+            Some(&TextValue::Text { value: cut.clone() }),
+            "{preview:?}"
+        );
+        let channel_bytes = lowered(channel);
+        assert!(channel_bytes < 1024, "{channel_bytes}");
+        eprintln!(
+            "DM with a megabyte name: row {bytes} bytes; preview by such an author: row {channel_bytes} bytes"
+        );
+    }
+
+    #[test]
     fn room_avatar_carries_the_encoded_etag() {
         let server = ServerUrl::parse("https://chat.example.com").unwrap();
         let url = avatar_url(
@@ -812,10 +907,26 @@ mod tests {
                 rid: "r1".into(),
                 etag: Some("a b&c".into()),
             },
+            "r1",
         );
         assert_eq!(
             url,
             "https://chat.example.com/avatar/room/r1?size=128&etag=a%20b%26c"
+        );
+        // A room id longer than an id may be gives no address.
+        let rid = "r".repeat(MAX_ID_LEN + 1);
+        let room = Avatar::Room {
+            rid: rid.clone(),
+            etag: None,
+        };
+        assert_eq!(avatar_url(&server, &room, &rid), "");
+        let user = Avatar::User {
+            username: "u".repeat(MAX_ID_LEN + 1),
+        };
+        assert_eq!(avatar_url(&server, &user, &rid), "");
+        assert_eq!(
+            avatar_url(&server, &user, "r1"),
+            "https://chat.example.com/avatar/room/r1?size=128"
         );
     }
 }

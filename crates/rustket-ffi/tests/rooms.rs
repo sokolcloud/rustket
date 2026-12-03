@@ -390,10 +390,11 @@ fn send_refused_in_a_read_only_room() {
     let obs = RoomRec::new();
     let room = open(&s.account, RO, &obs).unwrap();
     assert_eq!(room.snapshot().header.send, SendAvailability::ReadOnly);
-    let e = send(&room, "hello").unwrap_err();
-    assert!(
-        matches!(&e, FfiError::InvalidArgument { reason } if reason.contains("read-only")),
-        "{e:?}"
+    assert_eq!(
+        send(&room, "hello"),
+        Err(FfiError::Refused {
+            refusal: rustket_ffi::Refusal::RoomNotWritable
+        })
     );
     assert!(
         s.mock
