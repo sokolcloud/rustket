@@ -34,7 +34,7 @@ It exports `IPHONEOS_DEPLOYMENT_TARGET=17.0` and `AWS_LC_SYS_CMAKE_BUILDER=0`, a
 the system libraries the static library needs (`rustc --print native-static-libs`); the
 app target links them as `sdk:` dependencies in `project.yml`.
 
-The app version comes from build settings: `MARKETING_VERSION` (default `0.4.0`, the
+The app version comes from build settings: `MARKETING_VERSION` (default `0.4.1`, the
 workspace version; CI fails when it differs from `[workspace.package] version` in the root
 `Cargo.toml`, so a release bumps both) and `CURRENT_PROJECT_VERSION` (default `1`). Override both on the
 command line, e.g. `xcodebuild … MARKETING_VERSION=0.4.1 CURRENT_PROJECT_VERSION=7`.
