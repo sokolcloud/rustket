@@ -13,6 +13,7 @@
     <string name="add_server_url_help">Se usa https:// si no se indica un esquema.</string>
     <string name="add_server_url_label">Dirección del servidor</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_not_allowed">No tienes permiso para hacer esto.</string>
     <string name="admin_rooms_t_private">Grupo privado</string>
     <string name="app_cancel">Cancelar</string>
     <string name="app_close">Cerrar</string>
@@ -62,6 +63,7 @@
     <string name="errors_tls">Error de conexión segura: %1$s</string>
     <string name="errors_two_factor_invalid">Código no válido.</string>
     <string name="errors_unauthorized">Nombre de usuario o contraseña incorrectos.</string>
+    <string name="legal_privacy">Política de privacidad</string>
     <string name="login_back">Atrás</string>
     <string name="login_browser">Iniciar sesión con el navegador</string>
     <string name="login_cancel">Cancelar</string>
@@ -96,7 +98,10 @@
     <string name="mobile_app_start_failed">No se pudo iniciar la aplicación: %1$s</string>
     <string name="mobile_app_starting">Iniciando…</string>
     <string name="mobile_composer_encrypted">Esta sala tiene cifrado de extremo a extremo: la aplicación todavía no puede enviar mensajes cifrados.</string>
-    <string name="mobile_composer_refused">El mensaje no se envió: la sala no acepta tus mensajes ahora.</string>
+    <string name="mobile_composer_quote_limit">Una respuesta puede citar como máximo %1$s mensajes.</string>
+    <string name="mobile_composer_quote_not_loaded">No se pudo cargar el mensaje citado: desplázate hasta él o quita la cita.</string>
+    <string name="mobile_composer_quote_unavailable">El mensaje citado ya no está disponible aquí: quita la cita y vuelve a enviarlo.</string>
+    <string name="mobile_composer_remove_quote">Quitar la cita de %1$s</string>
     <string name="mobile_confirm_server">Servidor: %1$s</string>
     <string name="mobile_confirm_username">Nombre de usuario: %1$s</string>
     <string name="mobile_confirm_warning">Continúa solo si acabas de iniciar sesión en el navegador.</string>
@@ -150,8 +155,14 @@
     <string name="mobile_notice_browser_login_timeout">El inicio de sesión en %1$s desde el navegador no se completó a tiempo. Empieza de nuevo.</string>
     <string name="mobile_notice_login_failed">No se pudo iniciar sesión en %2$s: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_refusal_command_not_sent">Todavía no se pueden ejecutar comandos desde esta aplicación.</string>
+    <string name="mobile_refusal_message_locked">Este mensaje ya no se puede cambiar.</string>
+    <string name="mobile_refusal_other">El servidor lo rechazó.</string>
+    <string name="mobile_refusal_room_not_writable">No puedes escribir en esta sala.</string>
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
     <string name="mobile_room_closed_signed_out">La sala se cerró porque se cerró tu sesión.</string>
+    <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
+    <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Ninguna aplicación puede abrir este enlace.</string>
     <string name="mobile_room_open_failed">No se pudo abrir la sala: %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
@@ -210,7 +221,9 @@
     <string name="room_composer_block_not_subscribed">Únete a esta sala para enviar mensajes.</string>
     <string name="room_composer_block_read_only">Esta sala es de solo lectura.</string>
     <string name="room_composer_block_you_blocked">Has bloqueado a este usuario.</string>
+    <string name="room_composer_cancel">Cancelar</string>
     <string name="room_composer_placeholder">Mensaje</string>
+    <string name="room_composer_quoting">Cita de %1$s</string>
     <string name="room_composer_send">Enviar</string>
     <plurals name="room_composer_too_long">
         <item quantity="one">Los mensajes pueden tener como máximo %1$d carácter.</item>
@@ -218,8 +231,15 @@
         <item quantity="other">Los mensajes pueden tener como máximo %1$d caracteres.</item>
     </plurals>
     <string name="room_panel_encrypted">Cifrada</string>
+    <string name="room_panel_size_b">B</string>
+    <string name="room_panel_size_gb">GB</string>
+    <string name="room_panel_size_kb">KB</string>
+    <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">Fuera de línea</string>
     <string name="room_render_edited">(editado)</string>
+    <string name="room_render_file">Archivo</string>
+    <string name="room_render_file_removed">Archivo eliminado</string>
+    <string name="room_render_jump_to_message">Ir al mensaje</string>
     <string name="room_render_role_leader">líder</string>
     <string name="room_render_role_moderator">moderador</string>
     <string name="room_render_role_owner">propietario</string>
@@ -283,6 +303,7 @@
     <string name="room_render_sys_videoconf">%1$s inició una videoconferencia</string>
     <string name="room_render_sys_wm">Bienvenido, %1$s</string>
     <string name="room_timeline_act_copy_text">Copiar texto</string>
+    <string name="room_timeline_act_quote">Citar</string>
     <string name="room_timeline_copied">Copiado al portapapeles</string>
     <string name="room_timeline_discard">Descartar</string>
     <string name="room_timeline_empty_title">Aún no hay mensajes</string>
@@ -292,6 +313,7 @@
     <string name="room_timeline_loading">Cargando mensajes…</string>
     <string name="room_timeline_loading_older">Cargando mensajes anteriores…</string>
     <string name="room_timeline_mark_read">Marcar como leído</string>
+    <string name="room_timeline_more">Más</string>
     <string name="room_timeline_new_messages">Mensajes nuevos: %1$s</string>
     <string name="room_timeline_not_sent">Mensaje no enviado</string>
     <plurals name="room_timeline_replies">

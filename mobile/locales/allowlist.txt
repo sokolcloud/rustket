@@ -180,3 +180,18 @@ room_composer.block.muted
 room_composer.block.read_only
 room_composer.block.you_blocked
 room_composer.block.blocked
+
+# Attachments, quotes and refusals (A5).
+room_timeline.act_quote
+room_timeline.more
+room_composer.quoting
+room_composer.cancel
+room_render.file
+room_render.file_removed
+room_render.jump_to_message
+room_panel.size_b
+room_panel.size_kb
+room_panel.size_mb
+room_panel.size_gb
+admin.not_allowed
+legal.privacy

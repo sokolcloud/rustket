@@ -107,11 +107,22 @@ fun AccountScreen(
         OutlinedButton(onClick = onRemove, modifier = Modifier.fillMaxWidth()) {
             Text(str(R.string.status_menu_remove_server))
         }
+        PrivacyPolicy(core)
         if (core.debug) {
             TextButton(onClick = { core.showDiagnostics(true) }) { Text(str(R.string.diag_title)) }
         }
     }
 }
+
+/** The app's privacy policy (Google Play asks for it inside the app), opened as the room's links are. */
+@Composable
+private fun PrivacyPolicy(core: AppCore) {
+    val opener = rememberLinkOpener(core)
+    TextButton(onClick = { opener.open(PRIVACY_POLICY_URL) }) { Text(str(R.string.legal_privacy)) }
+}
+
+/** Where the app's privacy policy is published. */
+const val PRIVACY_POLICY_URL = "https://sokolcloud.github.io/rustket/privacy/"
 
 /**
  * The rule for marking rooms read (`mark_read_on_open`, shared with every account and the

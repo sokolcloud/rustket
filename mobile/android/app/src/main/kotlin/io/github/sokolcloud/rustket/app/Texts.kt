@@ -10,6 +10,8 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Me
+import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SignedOutReason
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextArg
@@ -62,6 +64,7 @@ object ErrorText {
         is FfiException.Cancelled -> ErrorInfo(ErrorKind.Cancelled, null)
         is FfiException.AccountStopped -> ErrorInfo(ErrorKind.AccountStopped, null)
         is FfiException.CleartextNotAllowed -> ErrorInfo(ErrorKind.CleartextNotAllowed, e.reason)
+        is FfiException.Refused -> ErrorInfo(ErrorKind.Refused(e.refusal), null)
     }
 
     fun of(e: FfiException): LocalizedText = of(info(e))
@@ -96,11 +99,34 @@ object ErrorText {
             ErrorKind.AccountStopped -> text("mobile.error.account_stopped")
             ErrorKind.Cancelled -> text("mobile.error.cancelled")
             ErrorKind.CleartextNotAllowed -> text("mobile.add_server.https_only")
+            is ErrorKind.Refused -> refusal(kind.refusal, null)
             // Not reachable from these screens, or the app's own mistake: no detail to give.
             ErrorKind.Internal, ErrorKind.InvalidArgument, ErrorKind.Unsupported, ErrorKind.UnknownRoom,
             ErrorKind.EncryptionRequired, is ErrorKind.MessageTooLong,
             -> text("app.error")
         }
+    }
+
+    /**
+     * [info] of a room's own action (a send, a page, "mark read"): a server error is the plain
+     * sentence, since the facade's reason there is a fixed English text (an HTTP status).
+     */
+    fun room(info: ErrorInfo): LocalizedText =
+        if (info.kind == ErrorKind.Server) text("mobile.error.server_generic") else of(info)
+
+    fun room(e: FfiException): LocalizedText = room(info(e))
+
+    /**
+     * The sentence of a refusal: the facade passes no text of the server (it may repeat what the
+     * user typed), each kind has its own. [send]: the open room's header, whose reason a
+     * `RoomNotWritable` refusal gives when it has one.
+     */
+    fun refusal(refusal: Refusal, send: SendAvailability?): LocalizedText = when (refusal) {
+        Refusal.NOT_ALLOWED -> text("admin.not_allowed")
+        Refusal.MESSAGE_LOCKED -> text("mobile.refusal.message_locked")
+        Refusal.ROOM_NOT_WRITABLE -> send?.let(SendText::blocked) ?: text("mobile.refusal.room_not_writable")
+        Refusal.COMMAND_NOT_SENT -> text("mobile.refusal.command_not_sent")
+        Refusal.OTHER -> text("mobile.refusal.other")
     }
 
     /** A wait under two minutes in seconds, a longer one in minutes, both rounded up. */

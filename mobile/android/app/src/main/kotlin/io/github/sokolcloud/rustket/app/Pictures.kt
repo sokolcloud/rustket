@@ -17,7 +17,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 /** Why a download or decode failed: how long until it may be tried again. */
-enum class AvatarFailure {
+enum class PictureFailure {
     /** The network, a timeout, the server: may pass. */
     TRANSIENT,
 
@@ -28,30 +28,44 @@ enum class AvatarFailure {
     FINAL,
 }
 
+/** What a download brought: the bytes and the server's content type (`Asset`, lower case, no parameters). */
+class Fetched(val bytes: ByteArray, val contentType: String?)
+
+/** What a picture is for: decoded differently (an avatar may be a letter SVG, a message's picture never is). */
+enum class PictureKind {
+    /** A user's or room's avatar: retried by itself after a pause that grows. */
+    AVATAR,
+
+    /** A message's picture or a custom emoji: a failure is tried again only on demand ([PictureLoader.retryNow]). */
+    IMAGE,
+}
+
 /**
- * The avatars of the room list: downloaded through the account ([fetch], which is
- * `Account.fetch_asset`), decoded at the size they are shown ([decode], off the main thread),
- * and kept in a memory cache bounded by [maxBytes]. One download per image however many rows
- * wait for it; a download nobody waits for any more is cancelled; a failure is tried again only
- * after a pause that grows ([retryDelayMs]), never on every request.
+ * The app's pictures: avatars, a message's pictures and custom emoji, downloaded through the
+ * account ([fetch], which is `Account.fetch_asset`), decoded at the size they are shown
+ * ([decode], off the main thread, on [scope]), and kept in one memory cache bounded by
+ * [maxBytes]. One download per picture however many rows wait for it; a download nobody
+ * waits for any more is cancelled; a failed avatar is tried again only after a pause that
+ * grows ([retryDelayMs]), never on every request, and a failed message picture only when the
+ * user asks ([retryNow]) or when its account signed in or came back online ([retry]).
  *
- * Images belong to their account ([Key.serverId]): two accounts on one server, or two servers
- * with the same path, never share one. [dropAccount] forgets an account's images and cancels its
- * downloads (sign-out, removal); [invalidate] forgets the images an `AvatarChanged` notice names.
- * Nothing here logs a URL or a name.
+ * Pictures belong to their account ([Key.serverId]): two accounts on one server, or two servers
+ * with the same path, never share one. [dropAccount] forgets an account's pictures and cancels
+ * its downloads (sign-out, removal); [invalidate] forgets the avatars an `AvatarChanged` notice
+ * names. Nothing here logs a URL or a name.
  */
-class AvatarLoader<T : Any>(
+class PictureLoader<T : Any>(
     private val scope: CoroutineScope,
-    private val fetch: suspend (serverId: String, url: String) -> ByteArray,
-    private val decode: (bytes: ByteArray, sizePx: Int) -> T?,
+    private val fetch: suspend (serverId: String, url: String) -> Fetched,
+    private val decode: (fetched: Fetched, key: Key) -> T?,
     private val sizeOf: (T) -> Int,
-    private val classify: (Throwable) -> AvatarFailure,
+    private val classify: (Throwable) -> PictureFailure,
     private val maxBytes: Long,
     private val clock: () -> Long,
-    private val retryDelayMs: (failure: AvatarFailure, attempt: Int) -> Long = ::defaultRetryDelay,
+    private val retryDelayMs: (failure: PictureFailure, attempt: Int) -> Long = ::defaultRetryDelay,
     maxParallel: Int = 4,
 ) {
-    data class Key(val serverId: String, val url: String, val sizePx: Int)
+    data class Key(val serverId: String, val url: String, val sizePx: Int, val kind: PictureKind = PictureKind.AVATAR)
 
     sealed interface Result<out T> {
         data class Loaded<T>(val image: T) : Result<T>
@@ -62,7 +76,7 @@ class AvatarLoader<T : Any>(
 
     private class Flight<T>(val deferred: Deferred<T?>, var waiters: Int)
 
-    private class Failure(val attempts: Int, val retryAtMs: Long?, val kind: AvatarFailure)
+    private class Failure(val attempts: Int, val retryAtMs: Long?, val kind: PictureFailure)
 
     private val lock = Any()
     private val cache = LinkedHashMap<Key, T>(64, 0.75f, true)
@@ -129,12 +143,12 @@ class AvatarLoader<T : Any>(
         permits.withPermit {
             started.incrementAndGet()
             val failure = try {
-                val image = decode(fetch(key.serverId, key.url), key.sizePx)
+                val image = decode(fetch(key.serverId, key.url), key)
                 if (image != null) {
                     store(key, epoch, self, image)
                     return@withPermit image
                 }
-                AvatarFailure.LASTING
+                PictureFailure.LASTING
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -168,10 +182,14 @@ class AvatarLoader<T : Any>(
         }
     }
 
-    private fun fail(key: Key, epoch: Long, self: Job?, failure: AvatarFailure) = synchronized(lock) {
+    private fun fail(key: Key, epoch: Long, self: Job?, failure: PictureFailure) = synchronized(lock) {
         if (!current(key, epoch, self)) return@synchronized
         val attempts = (failures[key]?.attempts ?: 0) + 1
-        val retryAt = if (failure == AvatarFailure.FINAL) null else clock() + retryDelayMs(failure, attempts)
+        val retryAt = if (failure == PictureFailure.FINAL || key.kind == PictureKind.IMAGE) {
+            null
+        } else {
+            clock() + retryDelayMs(failure, attempts)
+        }
         failures[key] = Failure(attempts, retryAt, failure)
     }
 
@@ -182,9 +200,29 @@ class AvatarLoader<T : Any>(
      */
     fun retry(serverId: String) {
         val forgot = synchronized(lock) {
-            failures.entries.removeAll { (key, f) -> key.serverId == serverId && f.kind != AvatarFailure.LASTING }
+            failures.entries.removeAll { (key, f) -> key.serverId == serverId && f.kind != PictureFailure.LASTING }
         }
         if (forgot) changesFlow.update { it + 1 }
+    }
+
+    /** The user asks for [key] again (a failed picture tapped): its failure is forgotten, the next [load] downloads it. */
+    fun retryNow(key: Key) {
+        synchronized(lock) { failures.remove(key) }
+    }
+
+    /**
+     * Keeps at most [bytes] of decoded pictures, the least recently used go first (the system
+     * asks for memory, the app went to the background). Views keep what they show; one that
+     * comes on screen again loads it again.
+     */
+    fun trimTo(bytes: Long) {
+        synchronized(lock) {
+            val it = cache.entries.iterator()
+            while (cachedBytes > bytes && it.hasNext()) {
+                cachedBytes -= sizeOf(it.next().value)
+                it.remove()
+            }
+        }
     }
 
     /** Forgets everything of account [serverId] and cancels its downloads. */
@@ -198,12 +236,14 @@ class AvatarLoader<T : Any>(
     }
 
     /**
-     * Forgets the images of account [serverId] that an `AvatarChanged` notice names: a user's
+     * Forgets the avatars of account [serverId] that an `AvatarChanged` notice names: a user's
      * avatar by name or id, a room's by id (their failures too, so they are asked again).
      */
     fun invalidate(serverId: String, username: String?, userId: String?, rid: String?) {
         val cancelled = synchronized(lock) {
-            removeWhere { it.serverId == serverId && AvatarUrls.names(it.url, username, userId, rid) }
+            removeWhere {
+                it.serverId == serverId && it.kind == PictureKind.AVATAR && AvatarUrls.names(it.url, username, userId, rid)
+            }
         }
         cancelled.forEach { it.cancel() }
         changesFlow.update { it + 1 }
@@ -227,10 +267,10 @@ class AvatarLoader<T : Any>(
 
     companion object {
         /** 15 s, doubling, at most 10 min for what may pass; an hour for what will not. */
-        fun defaultRetryDelay(failure: AvatarFailure, attempt: Int): Long = when (failure) {
-            AvatarFailure.TRANSIENT -> (15_000L shl (attempt - 1).coerceIn(0, 6)).coerceAtMost(600_000L)
-            AvatarFailure.LASTING -> 3_600_000L
-            AvatarFailure.FINAL -> Long.MAX_VALUE
+        fun defaultRetryDelay(failure: PictureFailure, attempt: Int): Long = when (failure) {
+            PictureFailure.TRANSIENT -> (15_000L shl (attempt - 1).coerceIn(0, 6)).coerceAtMost(600_000L)
+            PictureFailure.LASTING -> 3_600_000L
+            PictureFailure.FINAL -> Long.MAX_VALUE
         }
     }
 }
@@ -257,15 +297,52 @@ object AvatarUrls {
     }
 }
 
-/** How long a failed avatar waits before it is asked again, by the facade's error. */
-object AvatarErrors {
-    fun classify(e: Throwable): AvatarFailure = when (e) {
+/** How long a failed picture waits before it is asked again, by the facade's error. */
+object PictureErrors {
+    fun classify(e: Throwable): PictureFailure = when (e) {
         is FfiException.Network, is FfiException.Timeout, is FfiException.Server, is FfiException.RateLimited,
         is FfiException.NotConnected,
-        -> AvatarFailure.TRANSIENT
+        -> PictureFailure.TRANSIENT
         is FfiException.NotSignedIn, is FfiException.AccountStopped, is FfiException.CleartextNotAllowed,
         is AppCore.AccountGone,
-        -> AvatarFailure.FINAL
-        else -> AvatarFailure.LASTING
+        -> PictureFailure.FINAL
+        else -> PictureFailure.LASTING
     }
+}
+
+/** How an answer of `fetch_asset` may be decoded, by its content type alone. */
+enum class PictureRoute {
+    /** A raster image, or unknown (null): only a raster decoder that cannot render SVG sees it. */
+    RASTER,
+
+    /** SVG: never handed to a decoder (an avatar may still be Rocket.Chat's letter SVG, parsed as text). */
+    SVG,
+
+    /** Not an image at all (an error page, a document): shown as a file. */
+    NOT_IMAGE,
+}
+
+object PictureDecoding {
+    /**
+     * A message's picture of [fetched]: only a raster answer goes to [raster]; an SVG, no image
+     * at all, or one Android cannot decode (or larger than [PictureRoutes.MAX_SIDE]) is
+     * [notRaster], shown as the file it is: trying it again would bring the same answer.
+     */
+    fun <T> image(fetched: Fetched, notRaster: T, raster: (Fetched) -> T?): T =
+        if (PictureRoutes.of(fetched.contentType) != PictureRoute.RASTER) notRaster else raster(fetched) ?: notRaster
+}
+
+object PictureRoutes {
+    const val SVG = "image/svg+xml"
+
+    /** [contentType] as the facade gives it: lower case, without parameters, null when unknown. */
+    fun of(contentType: String?): PictureRoute = when {
+        contentType == null -> PictureRoute.RASTER
+        contentType == SVG -> PictureRoute.SVG
+        contentType.startsWith("image/") -> PictureRoute.RASTER
+        else -> PictureRoute.NOT_IMAGE
+    }
+
+    /** The largest side a decoded picture may claim (the desktop decodes nothing larger). */
+    const val MAX_SIDE = 10_000
 }

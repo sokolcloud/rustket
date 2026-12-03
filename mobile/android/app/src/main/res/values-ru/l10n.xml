@@ -13,6 +13,7 @@
     <string name="add_server_url_help">Если схема не указана, используется https://.</string>
     <string name="add_server_url_label">Адрес сервера</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_not_allowed">У вас нет прав на это действие.</string>
     <string name="admin_rooms_t_private">Приватная группа</string>
     <string name="app_cancel">Отмена</string>
     <string name="app_close">Закрыть</string>
@@ -62,6 +63,7 @@
     <string name="errors_tls">Ошибка защищённого соединения: %1$s</string>
     <string name="errors_two_factor_invalid">Неверный код.</string>
     <string name="errors_unauthorized">Неверное имя пользователя или пароль.</string>
+    <string name="legal_privacy">Политика конфиденциальности</string>
     <string name="login_back">Назад</string>
     <string name="login_browser">Войти через браузер</string>
     <string name="login_cancel">Отмена</string>
@@ -96,7 +98,10 @@
     <string name="mobile_app_start_failed">Не удалось запустить приложение: %1$s</string>
     <string name="mobile_app_starting">Запуск…</string>
     <string name="mobile_composer_encrypted">В этой комнате включено сквозное шифрование: приложение пока не умеет отправлять зашифрованные сообщения.</string>
-    <string name="mobile_composer_refused">Сообщение не отправлено: комната сейчас не принимает ваших сообщений.</string>
+    <string name="mobile_composer_quote_limit">В одном ответе можно процитировать не больше %1$s сообщений.</string>
+    <string name="mobile_composer_quote_not_loaded">Не удалось загрузить цитируемое сообщение: прокрутите к нему или уберите цитату.</string>
+    <string name="mobile_composer_quote_unavailable">Цитируемое сообщение здесь больше недоступно: уберите цитату и отправьте снова.</string>
+    <string name="mobile_composer_remove_quote">Убрать цитату %1$s</string>
     <string name="mobile_confirm_server">Сервер: %1$s</string>
     <string name="mobile_confirm_username">Имя пользователя: %1$s</string>
     <string name="mobile_confirm_warning">Продолжайте, лишь если вы сами только что вошли через браузер.</string>
@@ -153,8 +158,14 @@
     <string name="mobile_notice_browser_login_timeout">Вход в %1$s через браузер не был завершён вовремя. Начните вход заново.</string>
     <string name="mobile_notice_login_failed">Не удалось войти в %2$s: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_refusal_command_not_sent">Команды пока нельзя выполнять из этого приложения.</string>
+    <string name="mobile_refusal_message_locked">Это сообщение больше нельзя изменить.</string>
+    <string name="mobile_refusal_other">Сервер отклонил это действие.</string>
+    <string name="mobile_refusal_room_not_writable">Вы не можете писать в этой комнате.</string>
     <string name="mobile_room_closed_gone">Комната недоступна: её удалили или вас в ней больше нет.</string>
     <string name="mobile_room_closed_signed_out">Комната закрыта: выполнен выход из аккаунта.</string>
+    <string name="mobile_room_image_failed">Изображение не загрузилось. Нажмите, чтобы повторить.</string>
+    <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
     <string name="mobile_room_open_failed">Не удалось открыть комнату: %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
@@ -213,7 +224,9 @@
     <string name="room_composer_block_not_subscribed">Присоединитесь к комнате, чтобы писать сообщения.</string>
     <string name="room_composer_block_read_only">Эта комната только для чтения.</string>
     <string name="room_composer_block_you_blocked">Вы заблокировали этого пользователя.</string>
+    <string name="room_composer_cancel">Отмена</string>
     <string name="room_composer_placeholder">Сообщение</string>
+    <string name="room_composer_quoting">Цитата %1$s</string>
     <string name="room_composer_send">Отправить</string>
     <plurals name="room_composer_too_long">
         <item quantity="one">Сообщение может содержать не более %1$d символа.</item>
@@ -222,8 +235,15 @@
         <item quantity="other">Сообщение может содержать не более %1$d символов.</item>
     </plurals>
     <string name="room_panel_encrypted">Зашифрована</string>
+    <string name="room_panel_size_b">Б</string>
+    <string name="room_panel_size_gb">ГБ</string>
+    <string name="room_panel_size_kb">КБ</string>
+    <string name="room_panel_size_mb">МБ</string>
     <string name="room_panel_status_offline">Не в сети</string>
     <string name="room_render_edited">(изменено)</string>
+    <string name="room_render_file">Файл</string>
+    <string name="room_render_file_removed">Файл удалён</string>
+    <string name="room_render_jump_to_message">Перейти к сообщению</string>
     <string name="room_render_role_leader">лидер</string>
     <string name="room_render_role_moderator">модератор</string>
     <string name="room_render_role_owner">владелец</string>
@@ -287,6 +307,7 @@
     <string name="room_render_sys_videoconf">%1$s начал видеоконференцию</string>
     <string name="room_render_sys_wm">Добро пожаловать, %1$s</string>
     <string name="room_timeline_act_copy_text">Копировать текст</string>
+    <string name="room_timeline_act_quote">Цитировать</string>
     <string name="room_timeline_copied">Скопировано в буфер обмена</string>
     <string name="room_timeline_discard">Удалить</string>
     <string name="room_timeline_empty_title">Сообщений пока нет</string>
@@ -296,6 +317,7 @@
     <string name="room_timeline_loading">Загрузка сообщений…</string>
     <string name="room_timeline_loading_older">Загрузка более ранних сообщений…</string>
     <string name="room_timeline_mark_read">Отметить прочитанным</string>
+    <string name="room_timeline_more">Ещё</string>
     <string name="room_timeline_new_messages">Новых сообщений: %1$s</string>
     <string name="room_timeline_not_sent">Сообщение не отправлено</string>
     <plurals name="room_timeline_replies">

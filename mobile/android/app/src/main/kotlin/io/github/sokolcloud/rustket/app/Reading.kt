@@ -132,8 +132,10 @@ object UnreadBarRules {
      * report makes the facade say `NotWaiting` a round trip later) and not below the rows on
      * screen ([firstBelow]: the button to the bottom counts it, as the desktop shows no bar for
      * unread rows below the view). As on the desktop, no bar while the room's first page is still
-     * loading (no rows and `loading_before`): the facade says `OlderMessages` until that page is
-     * in, also for a room whose unread rows will all be on screen. The desktop has no catch-up
+     * loading (`loading_before` and not `first_page_loaded`, the desktop's `loading_before &&
+     * !loaded`): the facade says `OlderMessages` until that page is in, also for a room whose
+     * unread rows will all be on screen, and a live message or the user's own send during the
+     * load gives the room rows before it is loaded. The desktop has no catch-up
      * state (its bar stays as the rows say) and shows none while a state is unexplained; these
      * waits are short as a rule (a catch-up ends once the reconnect's resync is in; a message's
      * subscription change comes before the message), so under `CatchingUp` and `AskingServer` a
@@ -154,7 +156,7 @@ object UnreadBarRules {
         firstShown: Boolean = false,
         waitedLong: Boolean = false,
     ): UnreadBar? {
-        if (!visible || snapshot == null || snapshot.rows.isEmpty() && snapshot.loadingBefore) return null
+        if (!visible || snapshot == null || snapshot.loadingBefore && !snapshot.firstPageLoaded) return null
         if (!shows(snapshot.reading, firstBelow, firstShown, waitedLong)) return null
         val counted = row != null &&
             (row.kind == RoomKind.Direct || row.kind == RoomKind.GroupDirect || row.kind == RoomKind.Omnichannel)

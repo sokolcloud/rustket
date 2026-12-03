@@ -338,6 +338,7 @@ class AppCore(
             post = ::post,
             log = log,
             composer = composer(room),
+            me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
         )
         sessionFlow.value = session
         session.start { roomReady(room) }
@@ -378,6 +379,13 @@ class AppCore(
 
     /** Puts a saved draft back after the process was killed. */
     fun restoreDraft(room: OpenRoom, text: String) = composer(room).restore(text)
+
+    /** The messages the draft of [room] quotes, while the process lives. */
+    fun quotes(room: OpenRoom): List<QuoteDraft> =
+        synchronized(composers) { composers[room] }?.state?.value?.quotes.orEmpty()
+
+    /** Puts saved quotes back after the process was killed. */
+    fun restoreQuotes(room: OpenRoom, quotes: List<QuoteDraft>) = composer(room).restoreQuotes(quotes)
 
     private fun dropDrafts(serverId: String) = synchronized(composers) {
         draftOwners.forget(serverId)
@@ -459,9 +467,10 @@ class AppCore(
     }
 
     /** Downloads an image of [serverId] through its account (credentials stay in Rust). */
-    suspend fun fetchAsset(serverId: String, url: String): ByteArray {
+    suspend fun fetchAsset(serverId: String, url: String): Fetched {
         val entry = entry(serverId) ?: throw AccountGone()
-        return entry.account.fetchAsset(url).bytes
+        val asset = entry.account.fetchAsset(url)
+        return Fetched(asset.bytes, asset.contentType)
     }
 
     /** The account of an image is gone (removed). */

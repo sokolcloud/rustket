@@ -1,0 +1,375 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.await
+import io.github.sokolcloud.rustket.ffi.BlockKind
+import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
+import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageBody
+import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.waitUntil
+import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** A reply with a quote: what may be quoted, the quote bar's state, what a send passes on, refusals. */
+class RoomReplyTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val posted = CopyOnWriteArrayList<LocalizedText>()
+    private val room = FakeRoom()
+
+    @After
+    fun stop() = scope.cancel()
+
+    private fun opened(composer: Composer = Composer()): RoomSession {
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            scope,
+            { room.observer = it; room },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+            composer,
+            10,
+            me = { "alice" },
+        )
+        s.start { true }
+        runBlocking { s.phase.await("open") { it == RoomPhase.Open } }
+        return s
+    }
+
+    private fun quote(id: String) = QuoteDraft(id, "bob", "text $id")
+
+    @Test
+    fun onlySentMessagesWithTextOfTheServerMayBeQuoted() {
+        val ok = message("m", 1)
+        assertTrue(ReplyRules.canQuote(ok, SendAvailability.ALLOWED))
+        assertFalse("on its way", ReplyRules.canQuote(message("m", 1, delivery = Delivery.Sending), SendAvailability.ALLOWED))
+        assertFalse("failed", ReplyRules.canQuote(message("m", 1, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))), SendAvailability.ALLOWED))
+        assertFalse("only on this device", ReplyRules.canQuote(message("m", 1, ephemeral = true), SendAvailability.ALLOWED))
+        assertFalse("encrypted", ReplyRules.canQuote(message("m", 1, body = MessageBody.Encrypted), SendAvailability.ALLOWED))
+        assertFalse("removed", ReplyRules.canQuote(message("m", 1, body = MessageBody.Removed), SendAvailability.ALLOWED))
+        assertFalse("system", ReplyRules.canQuote(message("m", 1, body = MessageBody.System(text("room_render.sys.uj"))), SendAvailability.ALLOWED))
+        // A room that does not take the user's messages offers no quote (its composer is a line).
+        for (blocked in SendAvailability.entries.filter { it != SendAvailability.ALLOWED }) {
+            assertFalse("$blocked", ReplyRules.canQuote(ok, blocked))
+        }
+        assertFalse(ReplyRules.canQuote(ok, null))
+    }
+
+    @Test
+    fun theQuoteBarShowsTheAuthorAndTheStartOfTheText() {
+        val long = "x".repeat(200)
+        val row = message("m", 1, body = rich(block(BlockKind.Paragraph, 0), block(BlockKind.Paragraph, 0, span(long))))
+        val draft = ReplyRules.draft(row, MessageModels.of(row, null))
+        assertEquals("m", draft.id)
+        assertEquals("bob", draft.author)
+        assertEquals("x".repeat(ReplyRules.EXCERPT) + "…", draft.excerpt)
+        // A picture without text: its name.
+        val pic = message(
+            "p",
+            2,
+            body = rich(),
+            attachments = listOf(AttachmentFixtures.image(name = "cat.png")),
+        )
+        assertEquals("cat.png", ReplyRules.draft(pic, MessageModels.of(pic, null)).excerpt)
+        // The user's text never shows through toString.
+        assertFalse(draft.toString().contains("xxx"))
+    }
+
+    @Test
+    fun aQuoteIsSetOnceCancelledAndKeptAcrossARestore() {
+        val c = Composer()
+        c.addQuote(quote("a"))
+        c.addQuote(quote("b"))
+        c.addQuote(quote("a"))
+        assertEquals(listOf("a", "b"), c.state.value.quotes.map { it.id })
+        c.removeQuote("a")
+        assertEquals(listOf("b"), c.state.value.quotes.map { it.id })
+        c.removeQuote("b")
+        assertTrue(c.state.value.quotes.isEmpty())
+        // After the process died: the saved quotes come back, unless some were chosen meanwhile.
+        val saved = DraftRules.quotesForSavedState(listOf(quote("a"), quote("b")))
+        val back = DraftRules.quotesFromSavedState(
+            saved.map { it.id }.toTypedArray(),
+            saved.map { it.author }.toTypedArray(),
+            saved.map { it.excerpt }.toTypedArray(),
+        )
+        assertEquals(saved, back)
+        val fresh = Composer()
+        fresh.restoreQuotes(back)
+        assertEquals(listOf("a", "b"), fresh.state.value.quotes.map { it.id })
+        val chosen = Composer()
+        chosen.addQuote(quote("c"))
+        chosen.restoreQuotes(back)
+        assertEquals(listOf("c"), chosen.state.value.quotes.map { it.id })
+        // A damaged state restores nothing; the saved state keeps a bounded number.
+        assertTrue(DraftRules.quotesFromSavedState(arrayOf("a"), arrayOf(), arrayOf("x")).isEmpty())
+        assertEquals(DraftRules.MAX_SAVED_QUOTES, DraftRules.quotesForSavedState((1..50).map { quote("q$it") }).size)
+    }
+
+    @Test
+    fun aSendPassesTheQuotesOnceAndTheyGoWithTheMessage() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        c.addQuote(quote("q1"))
+        c.addQuote(quote("q2"))
+        c.type("answer")
+        val answer = CompletableDeferred<Unit>()
+        room.sendAnswer = { runBlocking { answer.await() }; "id" }
+        s.send(c, SendAvailability.ALLOWED)
+        // Taken out with the text at once: a quote chosen now belongs to the next message.
+        assertTrue(c.state.value.quotes.isEmpty())
+        s.send(c, SendAvailability.ALLOWED)
+        answer.complete(Unit)
+        c.state.await("sent") { !it.sending }
+        assertEquals(listOf("send:answer|quoting:q1,q2"), room.calls.filter { it.startsWith("send") })
+        assertTrue(c.state.value.quotes.isEmpty())
+        // Without a quote: nothing quoted.
+        c.type("plain")
+        s.send(c, SendAvailability.ALLOWED)
+        c.state.await("sent") { !it.sending && it.text.isEmpty() }
+        waitUntil("sent") { "send:plain" in room.calls }
+    }
+
+    @Test
+    fun aRefusedSendKeepsItsQuotesBeforeThoseChosenSince() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        room.publish(timeline(message("q1", 1)))
+        c.addQuote(quote("q1"))
+        c.type("/leave now")
+        val refuse = CompletableDeferred<Unit>()
+        room.sendAnswer = { runBlocking { refuse.await() }; throw FfiException.Refused(Refusal.COMMAND_NOT_SENT) }
+        s.send(c, SendAvailability.ALLOWED)
+        c.addQuote(quote("q3"))
+        c.addQuote(quote("q1"))
+        refuse.complete(Unit)
+        val refused = c.state.await("refused") { !it.sending && it.error != null }
+        // The text stays in the field, with the sentence for a command.
+        assertEquals("/leave now", refused.text)
+        assertEquals(text("mobile.refusal.command_not_sent"), refused.error)
+        assertEquals(listOf("q1", "q3"), refused.quotes.map { it.id })
+        // A quote of a message the room no longer shows: its own sentence, the quotes stay.
+        c.type("again")
+        room.sendAnswer = { throw FfiException.InvalidArgument("quoted") }
+        s.send(c, SendAvailability.ALLOWED)
+        val gone = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("mobile.composer.quote_unavailable"), gone.error)
+        assertEquals(listOf("q1", "q3"), gone.quotes.map { it.id })
+        // Cancelled by the user: the next send quotes nothing.
+        c.removeQuote("q1")
+        c.removeQuote("q3")
+        room.sendAnswer = { "id" }
+        c.type("fine")
+        s.send(c, SendAvailability.ALLOWED)
+        waitUntil("sent") { "send:fine" in room.calls }
+    }
+
+    @Test
+    fun aRoomThatTakesNoMessagesSaysWhyWithItsHeader() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        room.publish(timeline(message("a", 1), send = SendAvailability.READ_ONLY))
+        s.timeline.await("header") { it?.header?.send == SendAvailability.READ_ONLY }
+        c.type("hi")
+        room.sendAnswer = { throw FfiException.Refused(Refusal.ROOM_NOT_WRITABLE) }
+        s.send(c, SendAvailability.ALLOWED)
+        val refused = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("room_composer.block.read_only"), refused.error)
+    }
+
+    @Test
+    fun aTapOnAQuoteGoesOnlyToARowOfTheOpenTimeline() = runBlocking<Unit> {
+        val s = opened()
+        room.publish(timeline(message("a", 1), message("b", 2)))
+        val view = s.view.await("view") { it.messages == 2 }
+        assertEquals("a", QuoteRules.target("a", view))
+        assertNull("another room's or an unloaded message", QuoteRules.target("zzz", view))
+        assertNull(QuoteRules.target(null, view))
+        // Not a separator's or the top's key that happens to match.
+        assertNull(QuoteRules.target("top", view))
+        s.goToQuoted("zzz")
+        assertNull("nothing happens", s.scroll.value)
+        s.goToQuoted("a")
+        val request = s.scroll.await("asked") { it != null }!!
+        assertEquals(ScrollTarget.Row("a", newViewing = true), request.target)
+        // Reached: the row is marked for a moment, as a jump marks it.
+        s.scrolled(request)
+        assertEquals("a", s.highlight.value)
+    }
+
+    @Test
+    fun eachRefusalKindHasItsOwnSentence() {
+        val sentences = Refusal.entries.map { ErrorText.refusal(it, null) }
+        assertEquals(sentences.size, sentences.toSet().size)
+        sentences.forEach(::assertResolvable)
+        assertEquals(text("admin.not_allowed"), ErrorText.refusal(Refusal.NOT_ALLOWED, null))
+        assertEquals(text("mobile.refusal.message_locked"), ErrorText.refusal(Refusal.MESSAGE_LOCKED, null))
+        assertEquals(text("mobile.refusal.room_not_writable"), ErrorText.refusal(Refusal.ROOM_NOT_WRITABLE, SendAvailability.ALLOWED))
+        assertEquals(text("room_composer.block.muted"), ErrorText.refusal(Refusal.ROOM_NOT_WRITABLE, SendAvailability.MUTED))
+        assertEquals(text("mobile.refusal.command_not_sent"), ErrorText.refusal(Refusal.COMMAND_NOT_SENT, null))
+        assertEquals(text("mobile.refusal.other"), ErrorText.refusal(Refusal.OTHER, null))
+        // Thrown and in records alike; a failed row, a failed page and a failed "mark read".
+        val e = FfiException.Refused(Refusal.OTHER)
+        assertEquals(ErrorInfo(ErrorKind.Refused(Refusal.OTHER), null), ErrorText.info(e))
+        assertEquals(text("mobile.refusal.other"), ErrorText.of(e))
+        assertEquals(
+            listOf(text("room_timeline.not_sent"), text("mobile.refusal.command_not_sent")),
+            RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.Refused(Refusal.COMMAND_NOT_SENT), null))),
+        )
+        assertEquals(TopState.Failed(ErrorInfo(ErrorKind.Refused(Refusal.NOT_ALLOWED), null)), TimelineView.top(failedPage()))
+        assertEquals(text("admin.not_allowed"), ErrorText.of(ErrorInfo(ErrorKind.Refused(Refusal.NOT_ALLOWED), null)))
+        // A 5xx is a server error with a fixed reason (no text of the server's).
+        assertResolvable(ErrorText.of(ErrorInfo(ErrorKind.Server, "the server failed (HTTP 502)")))
+    }
+
+    @Test
+    fun aMarkReadRefusedSaysItsSentence() = runBlocking<Unit> {
+        val refusing = object : RoomHandle by room {
+            override suspend fun markRead(includeThreads: Boolean) {
+                throw FfiException.Refused(Refusal.NOT_ALLOWED)
+            }
+        }
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            scope,
+            { room.observer = it; refusing },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+        )
+        s.start { true }
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.markRead()
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(text("admin.not_allowed"), posted.single())
+    }
+
+    @Test
+    fun aQuoteAboveTheLoadedPagesIsLoadedBeforeTheSend() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        // Quoted before leaving the room (or a restart): the room now has only its first page.
+        room.publish(timeline(message("new", 2), more = true))
+        s.timeline.await("first page") { it?.rows?.size == 1 }
+        room.older = { room.publish(timeline(message("old", 1), message("new", 2))) }
+        c.addQuote(quote("old"))
+        c.type("answer")
+        s.send(c, SendAvailability.ALLOWED)
+        c.state.await("sent") { !it.sending && it.text.isEmpty() && it.error == null }
+        waitUntil("sent") { room.calls.any { it.startsWith("send") } }
+        val calls = room.calls.filter { it == "older" || it.startsWith("send") }
+        assertEquals(listOf("older", "send:answer|quoting:old"), calls)
+        // A quote of a loaded row loads nothing.
+        room.calls.clear()
+        c.addQuote(quote("new"))
+        c.type("again")
+        s.send(c, SendAvailability.ALLOWED)
+        waitUntil("sent again") { "send:again|quoting:new" in room.calls }
+        assertFalse("older" in room.calls)
+    }
+
+    @Test
+    fun aQuoteThatCouldNotBeLoadedSaysSoAndOneThatIsGoneSaysThat() = runBlocking<Unit> {
+        val c = Composer()
+        val s = opened(c)
+        // An older page failed: nothing more is loaded, and the sentence says how to go on.
+        room.publish(timeline(message("new", 2), more = true, error = ErrorInfo(ErrorKind.Network, null)))
+        s.timeline.await("failed page") { it?.historyError != null }
+        room.sendAnswer = { throw FfiException.InvalidArgument("quoted") }
+        c.addQuote(quote("old"))
+        c.type("answer")
+        s.send(c, SendAvailability.ALLOWED)
+        val notLoaded = c.state.await("refused") { !it.sending && it.error != null }
+        assertEquals(text("mobile.composer.quote_not_loaded"), notLoaded.error)
+        assertEquals(listOf("old"), notLoaded.quotes.map { it.id })
+        assertFalse("older" in room.calls)
+        assertResolvable(text("mobile.composer.quote_not_loaded"))
+        // The whole room is loaded and the message is not in it: it is gone.
+        room.publish(timeline(message("new", 2), epoch = 2u))
+        s.timeline.await("whole room") { it?.hasMoreBefore == false }
+        c.type("answer 2")
+        s.send(c, SendAvailability.ALLOWED)
+        val gone = c.state.await("refused") { !it.sending && it.error != null && it.text.endsWith("2") }
+        assertEquals(text("mobile.composer.quote_unavailable"), gone.error)
+    }
+
+    @Test
+    fun aReplyQuotesAtMostWhatARestartKeeps() {
+        val c = Composer()
+        for (i in 1..Composer.MAX_QUOTES) assertTrue(c.addQuote(quote("q$i")))
+        assertFalse("one more is refused", c.addQuote(quote("extra")))
+        assertEquals(Composer.MAX_QUOTES, c.state.value.quotes.size)
+        // A message quoted already is no new quote.
+        assertTrue(c.addQuote(quote("q1")))
+        // Everything chosen survives a restart.
+        assertEquals(c.state.value.quotes, DraftRules.quotesForSavedState(c.state.value.quotes))
+        assertResolvable(SendText.quoteLimit())
+        assertEquals(text("mobile.composer.quote_limit", "max" to "20"), SendText.quoteLimit())
+    }
+
+    @Test
+    fun manyQuoteBarsScrollInABoundedPlace() {
+        assertEquals(3 * QuoteBars.BAR_DP, QuoteBars.maxHeightDp(800))
+        assertEquals(QuoteBars.BAR_DP, QuoteBars.maxHeightDp(400))
+    }
+
+    @Test
+    fun theLongPressSaysWhatItsMenuHolds() {
+        assertEquals("room_timeline.more", ReplyRules.menuLabel(quotable = true, hasText = true))
+        assertEquals("room_timeline.act_quote", ReplyRules.menuLabel(quotable = true, hasText = false))
+        assertEquals("room_timeline.act_copy_text", ReplyRules.menuLabel(quotable = false, hasText = true))
+        for (q in listOf(true, false)) assertResolvable(text(ReplyRules.menuLabel(q, true)))
+    }
+
+    @Test
+    fun aServerErrorInTheRoomIsThePlainSentence() = runBlocking<Unit> {
+        val fixed = ErrorInfo(ErrorKind.Server, "the server failed (HTTP 502)")
+        val plain = text("mobile.error.server_generic")
+        assertEquals(plain, SendText.failure(fixed))
+        assertEquals(plain, ErrorText.room(fixed))
+        assertEquals(listOf(text("room_timeline.not_sent"), plain), RowTexts.failed(Delivery.Failed(fixed)))
+        // Other kinds keep their own sentences.
+        assertEquals(text("errors.network"), ErrorText.room(ErrorInfo(ErrorKind.Network, null)))
+        val failing = object : RoomHandle by room {
+            override suspend fun markRead(includeThreads: Boolean) {
+                throw FfiException.Server("the server failed (HTTP 502)")
+            }
+        }
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            scope,
+            { room.observer = it; failing },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+        )
+        s.start { true }
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.markRead()
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(plain, posted.single())
+    }
+
+    private fun failedPage(): TimelineSnapshot =
+        timeline(more = true, error = ErrorInfo(ErrorKind.Refused(Refusal.NOT_ALLOWED), null))
+}

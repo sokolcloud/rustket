@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.os.Build
 import android.text.format.DateFormat
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
@@ -78,7 +80,11 @@ import io.github.sokolcloud.rustket.app.DayLabel
 import io.github.sokolcloud.rustket.app.DayRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.LinkOpener
+import io.github.sokolcloud.rustket.app.EmojiGlyph
 import io.github.sokolcloud.rustket.app.MentionLook
+import io.github.sokolcloud.rustket.app.QuoteDraft
+import io.github.sokolcloud.rustket.app.ReactionRules
+import io.github.sokolcloud.rustket.app.ReplyRules
 import io.github.sokolcloud.rustket.app.RichBlock
 import io.github.sokolcloud.rustket.app.RichKind
 import io.github.sokolcloud.rustket.app.RichRules
@@ -90,11 +96,12 @@ import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
-import io.github.sokolcloud.rustket.ffi.PreviewKind
 import io.github.sokolcloud.rustket.ffi.ReactionStub
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The room's times in the device's locale, zone and 12/24-hour setting; [today] for the day labels. */
 class RoomFormats(
@@ -164,7 +171,8 @@ private val AVATAR = 36.dp
 /**
  * One message: the author's avatar and name with the time (unless it continues the previous
  * message's group), the body, its attachments, reactions and thread replies, and how it was
- * delivered. A long press offers "copy text".
+ * delivered. A long press offers "quote" (a message that may be quoted, [canQuote]) and "copy
+ * text"; a message that exists only on this device offers only "copy text".
  */
 @Composable
 fun MessageLine(
@@ -176,48 +184,39 @@ fun MessageLine(
     me: String?,
     formats: RoomFormats,
     highlighted: Boolean = false,
+    canQuote: Boolean = false,
+    onQuote: (QuoteDraft) -> Unit = {},
+    /** Whether a quote of a message id has a row to go to ([AttachmentContext.canGoTo]). */
+    canGoTo: (String) -> Boolean = { false },
 ) {
     val row = item.row
+    val model = item.model
     // Per row and per epoch: a new timeline forgets what was revealed or opened.
     var menu by remember(epoch, row.id) { mutableStateOf(false) }
-    val blocks = remember(row.revision, me, formats) {
-        (row.body as? MessageBody.Rich)?.let { RichRules.blocks(it.text, me, formats.stamp) }
-    }
+    var revealed by remember(epoch, row.id) { mutableStateOf(false) }
     val resolver = LocalTexts.current
-    val copyText: String? = when (val body = row.body) {
-        is MessageBody.Rich -> blocks?.let(RichRules::plain)?.takeIf { it.isNotEmpty() }
-        is MessageBody.System -> resolver.resolve(body.text)
-        MessageBody.Encrypted, MessageBody.Removed -> null
+    val hasText = when (val body = row.body) {
+        is MessageBody.Rich -> model.body.orEmpty().any { b -> b.runs.any { it.text.isNotEmpty() } }
+        is MessageBody.System -> true
+        MessageBody.Encrypted, MessageBody.Removed -> false
     }
+    val quotable = canQuote && !row.ephemeral
     val pending = row.delivery == Delivery.Sending
-    val copyLabel = str(R.string.room_timeline_act_copy_text)
-    val longPress = if (copyText == null) {
+    val menuLabel = tr(text(ReplyRules.menuLabel(quotable, hasText)))
+    val longPress = if (!hasText && !quotable) {
         Modifier
     } else {
         Modifier
             .pointerInput(row.id) { detectTapGestures(onLongPress = { menu = true }) }
-            // TalkBack reaches "copy text" as the row's long-press action.
+            // TalkBack reaches the menu as the row's long-press action.
             .semantics {
-                onLongClick(label = copyLabel) {
+                onLongClick(label = menuLabel) {
                     menu = true
                     true
                 }
             }
     }
-    val context = LocalContext.current
-    val opener = remember(context, core) {
-        LinkOpener(
-            start = { url ->
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-                    true
-                } catch (_: ActivityNotFoundException) {
-                    false
-                }
-            },
-            tell = core::post,
-        )
-    }
+    val opener = rememberLinkOpener(core)
     val mark = if (highlighted) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) else Modifier
     Box(modifier = Modifier.fillMaxWidth().then(mark)) {
         val body = row.body
@@ -238,10 +237,25 @@ fun MessageLine(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!item.grouped) Header(row, formats)
-                    Body(row, blocks, epoch, opener::open)
+                    Body(row, model.body, revealed, { revealed = true }, formats, opener::open)
                     if (item.grouped && (row.edited || pending)) Marks(row)
-                    for (a in row.attachments) AttachmentChip(a.kind, a.title)
-                    if (row.reactions.isNotEmpty()) Reactions(row.reactions)
+                    if (model.attachments.isNotEmpty()) {
+                        Attachments(
+                            model.attachments,
+                            AttachmentContext(
+                                serverId,
+                                formats,
+                                revealed,
+                                { revealed = true },
+                                opener::open,
+                                session::goToQuoted,
+                                canGoTo,
+                                core.clock,
+                                onLongPress = if (hasText || quotable) ({ menu = true }) else null,
+                            ),
+                        )
+                    }
+                    if (row.reactions.isNotEmpty() || row.moreReactions > 0u) Reactions(serverId, row.reactions, row.moreReactions)
                     row.threadReplies?.takeIf { it > 0u }?.let { Replies(it) }
                     if (row.delivery is Delivery.Failed) Failed(session, row)
                 }
@@ -250,19 +264,59 @@ fun MessageLine(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             val clipboard = LocalClipboard.current
             val scope = rememberCoroutineScope()
-            DropdownMenuItem(
-                text = { Text(str(R.string.room_timeline_act_copy_text)) },
-                onClick = {
-                    menu = false
-                    val copied = copyText ?: return@DropdownMenuItem
-                    scope.launch {
-                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", copied)))
-                        // Android 13 and later confirm a copy themselves.
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) core.post(text("room_timeline.copied"))
-                    }
-                },
-            )
+            if (quotable) {
+                DropdownMenuItem(
+                    text = { Text(str(R.string.room_timeline_act_quote)) },
+                    onClick = {
+                        menu = false
+                        onQuote(ReplyRules.draft(row, model))
+                    },
+                )
+            }
+            if (hasText) {
+                DropdownMenuItem(
+                    text = { Text(str(R.string.room_timeline_act_copy_text)) },
+                    onClick = {
+                        menu = false
+                        scope.launch {
+                            // The whole text, not the prefix drawn: built off the main thread, its
+                            // times formatted back on it (the formats are not thread-safe).
+                            val copied = when (body) {
+                                is MessageBody.Rich -> {
+                                    val blocks = withContext(Dispatchers.Default) { RichRules.unformatted(body.text, me) }
+                                    RichRules.plain(blocks, formats.stamp)
+                                }
+                                is MessageBody.System -> resolver.resolve(body.text)
+                                else -> ""
+                            }
+                            if (copied.isEmpty()) return@launch
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", copied)))
+                            // Android 13 and later confirm a copy themselves.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) core.post(text("room_timeline.copied"))
+                        }
+                    },
+                )
+            }
         }
+    }
+}
+
+/** Opens a link of the app's (a room's links, the privacy policy) in another app, or says there is none. */
+@Composable
+fun rememberLinkOpener(core: AppCore): LinkOpener {
+    val context = LocalContext.current
+    return remember(context, core) {
+        LinkOpener(
+            start = { url ->
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    false
+                }
+            },
+            tell = core::post,
+        )
     }
 }
 
@@ -335,7 +389,14 @@ private fun SystemLine(text: String, time: String, modifier: Modifier) {
 }
 
 @Composable
-private fun Body(row: MessageRow, blocks: List<RichBlock>?, epoch: ULong, open: (String) -> Unit) {
+private fun Body(
+    row: MessageRow,
+    blocks: List<RichBlock>?,
+    revealed: Boolean,
+    onReveal: () -> Unit,
+    formats: RoomFormats,
+    open: (String) -> Unit,
+) {
     RowTexts.placeholder(row.body)?.let {
         Text(
             tr(it),
@@ -346,16 +407,33 @@ private fun Body(row: MessageRow, blocks: List<RichBlock>?, epoch: ULong, open: 
         return
     }
     if (blocks == null) return
-    var revealed by remember(epoch, row.id) { mutableStateOf(false) }
+    RichBlocks(blocks, revealed, onReveal, formats.stamp, open)
+}
+
+/** Rich text blocks as drawn (a message's body, a caption, a quote's text). */
+@Composable
+internal fun RichBlocks(
+    blocks: List<RichBlock>,
+    revealed: Boolean,
+    onReveal: () -> Unit,
+    formatTime: (Long) -> String,
+    open: (String) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (block in blocks) RichBlockLine(block, revealed, onReveal = { revealed = true }, onLink = open)
+        for (block in blocks) RichBlockLine(block, revealed, onReveal, formatTime, onLink = open)
     }
 }
 
 @Composable
-private fun RichBlockLine(block: RichBlock, revealed: Boolean, onReveal: () -> Unit, onLink: (String) -> Unit) {
+private fun RichBlockLine(
+    block: RichBlock,
+    revealed: Boolean,
+    onReveal: () -> Unit,
+    formatTime: (Long) -> String,
+    onLink: (String) -> Unit,
+) {
     if (block.quoteDepth == 0) {
-        BlockContent(block, revealed, onReveal, onLink)
+        BlockContent(block, revealed, onReveal, formatTime, onLink)
         return
     }
     val bar = MaterialTheme.colorScheme.outlineVariant
@@ -365,14 +443,20 @@ private fun RichBlockLine(block: RichBlock, revealed: Boolean, onReveal: () -> U
             Box(Modifier.width(3.dp).fillMaxHeight().background(bar))
             Spacer(Modifier.width(8.dp))
         }
-        Box(modifier = Modifier.weight(1f)) { BlockContent(block, revealed, onReveal, onLink) }
+        Box(modifier = Modifier.weight(1f)) { BlockContent(block, revealed, onReveal, formatTime, onLink) }
     }
 }
 
 @Composable
-private fun BlockContent(block: RichBlock, revealed: Boolean, onReveal: () -> Unit, onLink: (String) -> Unit) {
+private fun BlockContent(
+    block: RichBlock,
+    revealed: Boolean,
+    onReveal: () -> Unit,
+    formatTime: (Long) -> String,
+    onLink: (String) -> Unit,
+) {
     val styles = MaterialTheme.typography
-    val text = annotated(block.runs, revealed, onReveal, onLink)
+    val text = annotated(block.runs, revealed, onReveal, formatTime, onLink)
     // A hidden spoiler is read out as its label, never as its text.
     val spoilerLabel = str(R.string.mobile_room_spoiler)
     val hidden = !revealed && block.runs.any { it.spoiler }
@@ -427,10 +511,16 @@ private fun BlockKindContent(block: RichBlock, text: AnnotatedString, styles: Ty
 
 /** The runs of a block as one styled text: links open through [onLink], a hidden spoiler reveals. */
 @Composable
-private fun annotated(runs: List<RichRun>, revealed: Boolean, onReveal: () -> Unit, onLink: (String) -> Unit): AnnotatedString {
+private fun annotated(
+    runs: List<RichRun>,
+    revealed: Boolean,
+    onReveal: () -> Unit,
+    formatTime: (Long) -> String,
+    onLink: (String) -> Unit,
+): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val spoilerLabel = str(R.string.mobile_room_spoiler)
-    return remember(runs, revealed, colors) {
+    return remember(runs, revealed, colors, formatTime) {
         buildAnnotatedString {
             for (run in runs) {
                 val hidden = run.spoiler && !revealed
@@ -455,17 +545,18 @@ private fun annotated(runs: List<RichRun>, revealed: Boolean, onReveal: () -> Un
                     },
                 )
                 val link = run.link
+                val shown = run.timestampMs?.let(formatTime) ?: run.text
                 when {
                     hidden -> withLink(LinkAnnotation.Clickable(spoilerLabel) { onReveal() }) {
-                        withStyle(style) { append(run.text) }
+                        withStyle(style) { append(shown) }
                     }
                     link != null -> withLink(
                         LinkAnnotation.Clickable(
                             link,
                             TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline)),
                         ) { onLink(link) },
-                    ) { withStyle(style) { append(run.text) } }
-                    else -> withStyle(style) { append(run.text) }
+                    ) { withStyle(style) { append(shown) } }
+                    else -> withStyle(style) { append(shown) }
                 }
             }
         }
@@ -473,25 +564,10 @@ private fun annotated(runs: List<RichRun>, revealed: Boolean, onReveal: () -> Un
 }
 
 @Composable
-private fun AttachmentChip(kind: PreviewKind, title: String?) {
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Icon(
-                AppIcons.Attachment,
-                contentDescription = tr(RowTexts.kindName(kind)),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(tr(RowTexts.attachment(kind, title)), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun Reactions(reactions: List<ReactionStub>) {
+private fun Reactions(serverId: String, reactions: List<ReactionStub>, more: UInt) {
     val colors = MaterialTheme.colorScheme
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // As the facade lists them: sorted by key, at most 50.
         for (r in reactions) {
             val description = tr(RowTexts.reaction(r.emoji, r.count, r.mine))
             val shape = RoundedCornerShape(12.dp)
@@ -504,7 +580,7 @@ private fun Reactions(reactions: List<ReactionStub>) {
                     .padding(horizontal = 8.dp, vertical = 2.dp)
                     .semantics(mergeDescendants = true) { contentDescription = description },
             ) {
-                Text(r.emoji, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                EmojiGlyph(serverId, r.emoji, r.imageUrl)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     r.count.toString(),
@@ -514,8 +590,51 @@ private fun Reactions(reactions: List<ReactionStub>) {
                 )
             }
         }
+        RowTexts.moreReactions(more)?.let { label ->
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 24.dp)
+                    .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(tr(label), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+        }
     }
 }
+
+/**
+ * A reaction's emoji: a custom emoji's picture, in a place of its size from the start (empty
+ * while it loads, so that the chips never move when it comes); its text when it has no
+ * picture or the picture cannot be had. The chip says which emoji it is in any case.
+ */
+@Composable
+private fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
+    val picture = imageUrl?.takeIf { it.isNotEmpty() }?.let { rememberPicture(serverId, it, EMOJI_SIZE) }
+    val state = picture?.value
+    val bitmap = (state as? PictureState.Loaded)?.picture as? Picture.Bitmap
+    val failed = state == PictureState.Failed || state is PictureState.Loaded && bitmap == null
+    val glyph = ReactionRules.glyph(hasPicture = picture != null, loaded = bitmap != null, failed = failed)
+    when {
+        bitmap != null -> Image(
+            bitmap.image,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(EMOJI_SIZE),
+        )
+        glyph == EmojiGlyph.BLANK -> Spacer(Modifier.size(EMOJI_SIZE))
+        else -> Text(
+            emoji,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 160.dp),
+        )
+    }
+}
+
+private val EMOJI_SIZE = 18.dp
 
 @Composable
 private fun Replies(count: ULong) {
@@ -530,7 +649,8 @@ private fun Replies(count: ULong) {
 @Composable
 private fun Failed(session: RoomSession, row: MessageRow) {
     val retrying by session.retrying.collectAsStateWithLifecycle()
-    val lines = RowTexts.failed(row.delivery)
+    val timeline by session.timeline.collectAsStateWithLifecycle()
+    val lines = RowTexts.failed(row.delivery, timeline?.header?.send)
     val error = MaterialTheme.colorScheme.error
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {

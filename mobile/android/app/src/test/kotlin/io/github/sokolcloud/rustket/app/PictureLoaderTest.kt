@@ -20,8 +20,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The avatar loader with a fake download and decode: bounded, shared, cancelled, not hammered. */
-class AvatarLoaderTest {
+/** The picture loader with a fake download and decode: bounded, shared, cancelled, not hammered. */
+class PictureLoaderTest {
     private class Image(val bytes: Int, val sizePx: Int, val from: String)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -33,7 +33,7 @@ class AvatarLoaderTest {
     private val fetched = CopyOnWriteArrayList<String>()
     private val cancelled = CopyOnWriteArrayList<String>()
 
-    private fun loader(maxBytes: Long = 1_000) = AvatarLoader(
+    private fun loader(maxBytes: Long = 1_000) = PictureLoader(
         scope = scope,
         fetch = { serverId, url ->
             fetched += "$serverId $url"
@@ -44,11 +44,11 @@ class AvatarLoaderTest {
                 throw e
             }
             answers[url]?.let { throw it }
-            "$serverId|$url".toByteArray()
+            Fetched("$serverId|$url".toByteArray(), null)
         },
-        decode = { bytes, px -> if (String(bytes).endsWith(".svg")) null else Image(100, px, String(bytes)) },
+        decode = { f, k -> if (String(f.bytes).endsWith(".svg")) null else Image(100, k.sizePx, String(f.bytes)) },
         sizeOf = { it.bytes },
-        classify = AvatarErrors::classify,
+        classify = PictureErrors::classify,
         maxBytes = maxBytes,
         clock = clock::get,
     )
@@ -56,9 +56,9 @@ class AvatarLoaderTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun key(url: String, server: String = "s1", px: Int = 120) = AvatarLoader.Key(server, url, px)
+    private fun key(url: String, server: String = "s1", px: Int = 120) = PictureLoader.Key(server, url, px)
 
-    private fun AvatarLoader.Result<Image>.image(): Image = (this as AvatarLoader.Result.Loaded).image
+    private fun PictureLoader.Result<Image>.image(): Image = (this as PictureLoader.Result.Loaded).image
 
     @Test
     fun manyRowsShareOneDownload() = runBlocking<Unit> {
@@ -70,7 +70,7 @@ class AvatarLoaderTest {
         gate.complete(Unit)
         val results = waiting.awaitAll()
         assertEquals(1, l.downloads)
-        assertTrue(results.all { it is AvatarLoader.Result.Loaded })
+        assertTrue(results.all { it is PictureLoader.Result.Loaded })
         // Later requests come from the cache.
         l.load(key("/avatar/room/r1")).image()
         assertEquals(1, l.downloads)
@@ -119,7 +119,7 @@ class AvatarLoaderTest {
     fun aFailureIsNotTriedAgainUntilItsPauseHasPassed() = runBlocking<Unit> {
         val l = loader()
         answers["/avatar/x"] = FfiException.Network("down")
-        val first = l.load(key("/avatar/x")) as AvatarLoader.Result.Failed
+        val first = l.load(key("/avatar/x")) as PictureLoader.Result.Failed
         assertEquals(15_000L, first.retryAtMs)
         repeat(50) { l.load(key("/avatar/x")) }
         assertEquals(1, l.downloads)
@@ -133,17 +133,17 @@ class AvatarLoaderTest {
     fun theRetryPauseGrowsAndALastingFailureWaitsLonger() = runBlocking<Unit> {
         val l = loader()
         answers["/avatar/x"] = FfiException.Timeout()
-        assertEquals(15_000L, (l.load(key("/avatar/x")) as AvatarLoader.Result.Failed).retryAtMs)
+        assertEquals(15_000L, (l.load(key("/avatar/x")) as PictureLoader.Result.Failed).retryAtMs)
         clock.set(15_000)
-        assertEquals(15_000L + 30_000L, (l.load(key("/avatar/x")) as AvatarLoader.Result.Failed).retryAtMs)
-        assertEquals(600_000L, AvatarLoader.defaultRetryDelay(AvatarFailure.TRANSIENT, 20))
+        assertEquals(15_000L + 30_000L, (l.load(key("/avatar/x")) as PictureLoader.Result.Failed).retryAtMs)
+        assertEquals(600_000L, PictureLoader.defaultRetryDelay(PictureFailure.TRANSIENT, 20))
         // An image Android cannot decode (an SVG letter avatar): an hour.
-        assertEquals(15_000L + 3_600_000L, (l.load(key("/avatar/bob.svg")) as AvatarLoader.Result.Failed).retryAtMs)
+        assertEquals(15_000L + 3_600_000L, (l.load(key("/avatar/bob.svg")) as PictureLoader.Result.Failed).retryAtMs)
         answers["/avatar/big"] = FfiException.Unsupported("too large")
-        assertEquals(15_000L + 3_600_000L, (l.load(key("/avatar/big")) as AvatarLoader.Result.Failed).retryAtMs)
+        assertEquals(15_000L + 3_600_000L, (l.load(key("/avatar/big")) as PictureLoader.Result.Failed).retryAtMs)
         // Signed out: never by itself.
         answers["/avatar/gone"] = FfiException.NotSignedIn()
-        assertNull((l.load(key("/avatar/gone")) as AvatarLoader.Result.Failed).retryAtMs)
+        assertNull((l.load(key("/avatar/gone")) as PictureLoader.Result.Failed).retryAtMs)
         clock.set(Long.MAX_VALUE / 2)
         l.load(key("/avatar/gone"))
         assertEquals(1, fetched.count { it.endsWith("/avatar/gone") })
@@ -174,22 +174,22 @@ class AvatarLoaderTest {
         assertNull(l.cached(key("/avatar/a")))
         assertTrue(l.cached(key("/avatar/a", server = "s2")) != null)
         waitUntil("the download was cancelled") { cancelled.isNotEmpty() }
-        assertTrue(withTimeout(5_000) { waiting.await() } is AvatarLoader.Result.Failed)
+        assertTrue(withTimeout(5_000) { waiting.await() } is PictureLoader.Result.Failed)
         assertNull(l.cached(key("/avatar/slow")))
     }
 
     @Test
     fun aDownloadThatEndsAfterItsAccountSignedOutIsNotKept() = runBlocking<Unit> {
         // The download does not stop at once (it is past its cancellation point).
-        val l = AvatarLoader(
+        val l = PictureLoader(
             scope = scope,
             fetch = { _, url ->
                 Thread.sleep(200) // not cancellable
-                url.toByteArray()
+                Fetched(url.toByteArray(), null)
             },
-            decode = { bytes, px -> Image(10, px, String(bytes)) },
+            decode = { f, k -> Image(10, k.sizePx, String(f.bytes)) },
             sizeOf = { it.bytes },
-            classify = AvatarErrors::classify,
+            classify = PictureErrors::classify,
             maxBytes = 1_000,
             clock = clock::get,
         )
@@ -207,16 +207,16 @@ class AvatarLoaderTest {
         // cancellation point, it must not go into the cache (its URL has no etag).
         val decoding = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
-        val l = AvatarLoader(
+        val l = PictureLoader(
             scope = scope,
-            fetch = { _, url -> url.toByteArray() },
-            decode = { bytes, px ->
+            fetch = { _, url -> Fetched(url.toByteArray(), null) },
+            decode = { f, k ->
                 decoding.countDown()
                 release.await()
-                Image(10, px, String(bytes))
+                Image(10, k.sizePx, String(f.bytes))
             },
             sizeOf = { it.bytes },
-            classify = AvatarErrors::classify,
+            classify = PictureErrors::classify,
             maxBytes = 1_000,
             clock = clock::get,
         )
@@ -249,8 +249,8 @@ class AvatarLoaderTest {
         l.load(key("/avatar/net")).image()
         l.load(key("/avatar/out")).image()
         // An image that cannot be shown keeps its hour; another account keeps its pause.
-        assertTrue(l.load(key("/avatar/bob.svg")) is AvatarLoader.Result.Failed)
-        assertTrue(l.load(key("/avatar/net", server = "s2")) is AvatarLoader.Result.Failed)
+        assertTrue(l.load(key("/avatar/bob.svg")) is PictureLoader.Result.Failed)
+        assertTrue(l.load(key("/avatar/net", server = "s2")) is PictureLoader.Result.Failed)
         assertEquals(6, l.downloads)
     }
 
@@ -292,11 +292,119 @@ class AvatarLoaderTest {
 
     @Test
     fun theFacadesErrorsDecideThePause() {
-        assertEquals(AvatarFailure.TRANSIENT, AvatarErrors.classify(FfiException.Network("x")))
-        assertEquals(AvatarFailure.TRANSIENT, AvatarErrors.classify(FfiException.Server("x")))
-        assertEquals(AvatarFailure.FINAL, AvatarErrors.classify(FfiException.NotSignedIn()))
-        assertEquals(AvatarFailure.FINAL, AvatarErrors.classify(AppCore.AccountGone()))
-        assertEquals(AvatarFailure.LASTING, AvatarErrors.classify(FfiException.InvalidArgument("x")))
-        assertEquals(AvatarFailure.LASTING, AvatarErrors.classify(FfiException.Unsupported("x")))
+        assertEquals(PictureFailure.TRANSIENT, PictureErrors.classify(FfiException.Network("x")))
+        assertEquals(PictureFailure.TRANSIENT, PictureErrors.classify(FfiException.Server("x")))
+        assertEquals(PictureFailure.FINAL, PictureErrors.classify(FfiException.NotSignedIn()))
+        assertEquals(PictureFailure.FINAL, PictureErrors.classify(AppCore.AccountGone()))
+        assertEquals(PictureFailure.LASTING, PictureErrors.classify(FfiException.InvalidArgument("x")))
+        assertEquals(PictureFailure.LASTING, PictureErrors.classify(FfiException.Unsupported("x")))
+    }
+
+    private fun image(url: String, server: String = "s1") = PictureLoader.Key(server, url, 300, PictureKind.IMAGE)
+
+    @Test
+    fun aFailedMessagePictureIsTriedAgainOnlyOnDemand() = runBlocking<Unit> {
+        val l = loader()
+        answers["/file-upload/a.png"] = FfiException.Network("x")
+        assertEquals(PictureLoader.Result.Failed(null), l.load(image("/file-upload/a.png")))
+        // However much later, and however often asked: no download until the user asks.
+        clock.set(10_000_000)
+        repeat(5) { assertEquals(PictureLoader.Result.Failed(null), l.load(image("/file-upload/a.png"))) }
+        assertEquals(1, l.downloads)
+        answers.remove("/file-upload/a.png")
+        l.retryNow(image("/file-upload/a.png"))
+        l.load(image("/file-upload/a.png")).image()
+        assertEquals(2, l.downloads)
+        // Back online: a failure that may have passed is asked again; a picture that cannot be shown is not.
+        answers["/file-upload/b.png"] = FfiException.Timeout()
+        answers["/file-upload/c.svg"] = FfiException.Unsupported("x")
+        l.load(image("/file-upload/b.png"))
+        l.load(image("/file-upload/c.svg"))
+        answers.clear()
+        l.retry("s1")
+        l.load(image("/file-upload/b.png")).image()
+        assertEquals(PictureLoader.Result.Failed(null), l.load(image("/file-upload/c.svg")))
+        assertEquals(5, l.downloads)
+    }
+
+    @Test
+    fun anAvatarNoticeLeavesMessagePicturesAloneAndASignOutDropsThem() = runBlocking<Unit> {
+        val l = loader()
+        l.load(image("https://chat.example.com/avatar/bob")).image()
+        l.invalidate("s1", username = "bob", userId = null, rid = null)
+        assertTrue(l.cached(image("https://chat.example.com/avatar/bob")) != null)
+        l.load(image("/file-upload/x.png", server = "s2")).image()
+        l.dropAccount("s1")
+        assertNull(l.cached(image("https://chat.example.com/avatar/bob")))
+        assertTrue("another account's stay", l.cached(image("/file-upload/x.png", server = "s2")) != null)
+    }
+
+    @Test
+    fun anSvgIsNeverHandedToADecoder() {
+        assertEquals(PictureRoute.SVG, PictureRoutes.of("image/svg+xml"))
+        assertEquals(PictureRoute.RASTER, PictureRoutes.of("image/png"))
+        assertEquals(PictureRoute.RASTER, PictureRoutes.of("image/jpeg"))
+        // Unknown (invalid or too long a type): only the raster decoder, which cannot render SVG.
+        assertEquals(PictureRoute.RASTER, PictureRoutes.of(null))
+        assertEquals(PictureRoute.NOT_IMAGE, PictureRoutes.of("text/html"))
+        assertEquals(PictureRoute.NOT_IMAGE, PictureRoutes.of("application/pdf"))
+        // The facade gives it in lower case without parameters: compared exactly.
+        assertEquals(PictureRoute.RASTER, PictureRoutes.of("image/svg+xml-compressed"))
+    }
+
+    @Test
+    fun aDecodeSeesTheContentTypeAndThePicturesKind() = runBlocking<Unit> {
+        val seen = CopyOnWriteArrayList<String>()
+        val l = PictureLoader(
+            scope = scope,
+            fetch = { _, url -> Fetched(url.toByteArray(), if (url.endsWith(".svg")) "image/svg+xml" else "image/png") },
+            decode = { f, k ->
+                seen += "${f.contentType} ${k.kind}"
+                Image(10, k.sizePx, String(f.bytes))
+            },
+            sizeOf = { it.bytes },
+            classify = PictureErrors::classify,
+            maxBytes = 1_000,
+            clock = clock::get,
+        )
+        l.load(image("/file-upload/x.svg"))
+        l.load(key("/avatar/bob"))
+        assertEquals(listOf("image/svg+xml IMAGE", "image/png AVATAR"), seen.toList())
+    }
+
+    @Test
+    fun aPictureAndroidCannotDecodeIsTheFileNotARetry() = runBlocking<Unit> {
+        val l = PictureLoader(
+            scope = scope,
+            fetch = { _, url -> Fetched(url.toByteArray(), "image/png") },
+            decode = { f, _ -> PictureDecoding.image(f, "file") { null } },
+            sizeOf = { 1 },
+            classify = PictureErrors::classify,
+            maxBytes = 1_000,
+            clock = clock::get,
+        )
+        val k = PictureLoader.Key("s1", "/file-upload/12000x120.png", 120, PictureKind.IMAGE)
+        assertEquals(PictureLoader.Result.Loaded("file"), l.load(k))
+        assertEquals(PictureLoader.Result.Loaded("file"), l.load(k))
+        assertEquals(1, l.downloads)
+        // A raster that decodes is itself; an SVG never reaches the decoder.
+        assertEquals("pic", PictureDecoding.image(Fetched(ByteArray(0), "image/png"), "file") { "pic" })
+        assertEquals("file", PictureDecoding.image(Fetched(ByteArray(0), "image/svg+xml"), "file") { throw AssertionError("decoded") })
+    }
+
+    @Test
+    fun trimmingDropsTheLeastRecentlyUsedFirst() = runBlocking<Unit> {
+        val l = loader()
+        for (u in listOf("/a", "/b", "/c")) l.load(key(u))
+        l.load(key("/a"))
+        assertEquals(300L, l.bytes)
+        l.trimTo(150)
+        assertEquals(100L, l.bytes)
+        assertTrue(l.cached(key("/a")) != null)
+        l.trimTo(0)
+        assertEquals(0L, l.bytes)
+        // What was trimmed loads again when it is shown again.
+        l.load(key("/b"))
+        assertEquals(4, l.downloads)
     }
 }

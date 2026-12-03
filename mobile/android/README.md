@@ -138,12 +138,15 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   sign-out's error, a refused link ending the pending browser login, a queued browser URL of an
   ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
   is drawn, folded sections, a list and its filter, the first load, the strip, links to rooms, the
-  room screen, the settings), `RoomTimeTest`, `AvatarLoaderTest`, `LetterAvatarTest`, `SearchTest`,
+  room screen, the settings), `RoomTimeTest`, `PictureLoaderTest`, `LetterAvatarTest`, `SearchTest`,
   `RoomListCoreTest` (search, sign-out, rooms, drafts, the room's session and links over the stub),
   `RoomTimelineTest` (a message's text to what is drawn, grouping, days, the divider, the top),
   `RoomReadingTest` (rows on screen and their reports, paging, staying in place, the unread bar, the
   jump), `RoomSessionTest` (the open room over a fake handle: visibility, detaching once, sending,
-  retry and discard, mark read, the jump, a new epoch, the core's draft).
+  retry and discard, mark read, the jump, a new epoch, the core's draft), `AttachmentsTest` (each
+  attachment kind to what is drawn, with missing fields, the nesting, a picture's place, sizes, the
+  bounds of a row's texts), `RoomReplyTest` (what may be quoted, the quote bar's state, what a send
+  passes on, each refusal's sentence, a tap on a quote).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -206,11 +209,16 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   finger is on the list (`ListHold`); the search sends `set_room_filter` after a pause
   (`FilterSender`) and shows only a list computed for its own filter (`ListRules`), with every
   section open; folded sections per account and user for the life of the process; the room-list
-  settings in a bottom sheet (`set_room_list_prefs`). Avatars come through `Account.fetch_asset`
-  only (`AvatarLoader` in `app/Avatars.kt`:
-  per-account memory cache bounded in bytes, one download per image, cancelled when no row waits,
-  failures paused; Android decodes PNG, JPEG, GIF and WebP, not SVG: Rocket.Chat's default letter
-  avatars are read for their colour and letter, `LetterAvatars`, and drawn by the app). A
+  settings in a bottom sheet (`set_room_list_prefs`). Avatars and message pictures come through
+  `Account.fetch_asset` only (one `PictureLoader` in `app/Pictures.kt`:
+  per-account memory cache bounded in bytes (an eighth of the heap, at most 64 MiB), one download
+  per image, cancelled when nothing waits, dropped at sign-out; an avatar's failure is paused, a
+  message picture's is tried again only on a tap or when the account reconnects; the cache is
+  emptied when the app's screens are hidden, `onTrimMemory`). The answer's
+  `content_type` decides the decoder (`PictureRoutes`): SVG is never decoded, an unknown type only by
+  the raster decoder; Android decodes PNG, JPEG, GIF and WebP, sampled down to the size drawn.
+  Rocket.Chat's default letter avatars are read for their colour and letter, `LetterAvatars`, and
+  drawn by the app; an empty avatar address draws the placeholder without a download. A
   `rocketchat://room` link opens its room by id, or by the path's room name against the rows'
   `room_name` (then their shown name), as the desktop does; "not in your list" only once the
   facade says the list is loaded (`RoomListSnapshot.loaded`, which also tells "loading" from "no
@@ -219,7 +227,17 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   (`app/RoomSession`: the `Room` handle opened once the account's list knows the room and
   detached when the screen is left for good, so a rotation keeps it), its timeline turned into
   list lines off the main thread (`app/Timeline`: grouping as the desktop, day separators, the
-  unread divider, the top line), rich text to styled runs (`app/Rich`). The list is laid out
+  unread divider, the top line), rich text to styled runs (`app/Rich`), each row's body and
+  attachments to a model with bounded texts (`app/Attachments`: `MessageModels`, kept per row
+  revision). Attachments (`ui/Attachments`): a picture in a place reserved from its claimed size
+  (`ImageBox`, as the desktop's `fit_size`), so nothing moves when it arrives; an SVG, a non-image
+  answer or one Android cannot decode shows as a file in that place, a failed download says so and
+  a tap retries; a file card with its kind's mark, name, size in the user's units and extension; a
+  quote with author, time, text and its own attachments, tappable (to the quoted message) only when
+  that message is a row of the open timeline; an integration's card and a link preview with their link through the safe path; a
+  removed file as one quiet line. Reactions show custom emoji as pictures (an empty place of the
+  picture's size while it loads) and "+N" for the ones
+  not listed (`more_reactions`). The list is laid out
   from the bottom and opens there, as the desktop does; it follows new messages only while at
   the bottom; where it was (a line's key and offset) and what it follows are kept by the session
   as plain data (`ListMemory`), the list's Compose state only in its composition, so nothing
@@ -241,13 +259,22 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   the first unread" (to the facade's `first_unread_id`, paging back while the state is
   `OlderMessages`) and "mark read" (without threads, as the desktop's bar). The composer
   (`app/Composer`): the field empties when a send starts and stays editable, one send at a time, a
-  refused send puts its text back with the reason (kept until the text changes or the next send),
+  refused send puts its text back with the reason (kept until the text changes or the next send;
+  each `Refusal` has its own sentence, a slash command the app cannot run keeps its text). The
+  long-press menu quotes a sent message (not one on its way, failed or only on this device, which
+  offers copying only): the composer shows each quote's author and the start of its text with a
+  cancel button (at most 20 per reply, the bars scroll in a bounded place), the quotes go with the
+  next send (`SendOptions.quoting`; a quote of a message above the loaded pages first loads older
+  pages, since the facade quotes only rows of its timeline), come back when it is refused, and are
+  kept as the text is,
   the text kept per room and user while the process lives and for the room on screen in the
   activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
   draft mark) when typing pauses (half a second), when the room is hidden or left and at once when
   the field empties, and fills an empty field when the room opens. The account screen shows the
   server's version (`AccountInfo.server_version`) and the rule for marking rooms read
-  (`mark_read_on_open`, shared by every account and the desktop). A room archived while open stays
+  (`mark_read_on_open`, shared by every account and the desktop) and a link to the privacy policy
+  (opened through the safe path). The accent is the brand blue (`#156FF5`; `#ADC6FF` on
+  `#002E69` in the dark scheme). A room archived while open stays
   on screen with its composer's line.
 - The logic of the screens (which screen, which sentence for an error or a state, where a link
   goes, the confirmation's accept delay, the lifecycle order) is in plain classes under `app/`,

@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import io.github.sokolcloud.rustket.ffi.Attachment
 import io.github.sokolcloud.rustket.ffi.Author
 import io.github.sokolcloud.rustket.ffi.BlockKind
 import io.github.sokolcloud.rustket.ffi.Delivery
@@ -8,6 +9,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.MentionRef
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.ReactionStub
 import io.github.sokolcloud.rustket.ffi.RichText
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomKind
@@ -49,10 +51,14 @@ fun message(
     delivery: Delivery = Delivery.Sent,
     revision: ULong = 1u,
     author: Author = author(by, me = me),
-) = MessageRow(id, revision, ts, author, body, false, null, emptyList(), emptyList(), delivery)
+    attachments: List<Attachment> = emptyList(),
+    reactions: List<ReactionStub> = emptyList(),
+    moreReactions: UInt = 0u,
+    ephemeral: Boolean = false,
+) = MessageRow(id, revision, ts, author, body, false, null, attachments, reactions, moreReactions, delivery, ephemeral)
 
 fun header(send: SendAvailability = SendAvailability.ALLOWED) =
-    RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, null)
+    RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, true, null)
 
 fun timeline(
     vararg rows: MessageRow,
@@ -64,4 +70,5 @@ fun timeline(
     send: SendAvailability = SendAvailability.ALLOWED,
     reading: RoomReading = RoomReading.NOT_WAITING,
     firstUnread: String? = null,
-) = TimelineSnapshot("R", epoch, 1u, header(send), rows.toList(), more, loading, error, divider, null, reading, firstUnread)
+    loaded: Boolean = !loading,
+) = TimelineSnapshot("R", epoch, 1u, header(send), rows.toList(), more, loading, loaded, error, divider, null, reading, firstUnread)

@@ -13,6 +13,7 @@
     <string name="add_server_url_help">หากไม่ระบุ scheme จะใช้ https://</string>
     <string name="add_server_url_label">ที่อยู่เซิร์ฟเวอร์</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_not_allowed">คุณไม่ได้รับอนุญาตให้ทำสิ่งนี้</string>
     <string name="admin_rooms_t_private">กลุ่มส่วนตัว</string>
     <string name="app_cancel">ยกเลิก</string>
     <string name="app_close">ปิด</string>
@@ -62,6 +63,7 @@
     <string name="errors_tls">การเชื่อมต่อที่ปลอดภัยล้มเหลว: %1$s</string>
     <string name="errors_two_factor_invalid">รหัสไม่ถูกต้อง</string>
     <string name="errors_unauthorized">ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง</string>
+    <string name="legal_privacy">นโยบายความเป็นส่วนตัว</string>
     <string name="login_back">ย้อนกลับ</string>
     <string name="login_browser">ลงชื่อเข้าใช้ผ่านเบราว์เซอร์</string>
     <string name="login_cancel">ยกเลิก</string>
@@ -96,7 +98,10 @@
     <string name="mobile_app_start_failed">ไม่สามารถเริ่มแอปได้: %1$s</string>
     <string name="mobile_app_starting">กำลังเริ่มต้น…</string>
     <string name="mobile_composer_encrypted">ห้องนี้เข้ารหัสแบบต้นทางถึงปลายทาง: แอปยังส่งข้อความที่เข้ารหัสไม่ได้</string>
-    <string name="mobile_composer_refused">ไม่ได้ส่งข้อความ: ห้องนี้ไม่รับข้อความของคุณในขณะนี้</string>
+    <string name="mobile_composer_quote_limit">คำตอบหนึ่งรายการอ้างอิงข้อความได้สูงสุด %1$s ข้อความ</string>
+    <string name="mobile_composer_quote_not_loaded">โหลดข้อความที่อ้างอิงไม่ได้: เลื่อนขึ้นไปที่ข้อความนั้น หรือนำการอ้างอิงออก</string>
+    <string name="mobile_composer_quote_unavailable">ข้อความที่อ้างอิงไม่มีอยู่ที่นี่แล้ว: นำการอ้างอิงออกแล้วส่งอีกครั้ง</string>
+    <string name="mobile_composer_remove_quote">นำการอ้างอิงข้อความของ %1$s ออก</string>
     <string name="mobile_confirm_server">เซิร์ฟเวอร์: %1$s</string>
     <string name="mobile_confirm_username">ชื่อผู้ใช้: %1$s</string>
     <string name="mobile_confirm_warning">ดำเนินการต่อเฉพาะเมื่อคุณเพิ่งลงชื่อเข้าใช้ในเบราว์เซอร์เท่านั้น</string>
@@ -144,8 +149,14 @@
     <string name="mobile_notice_browser_login_timeout">การลงชื่อเข้าใช้ %1$s ผ่านเบราว์เซอร์ไม่เสร็จทันเวลา โปรดเริ่มใหม่</string>
     <string name="mobile_notice_login_failed">ลงชื่อเข้าใช้ %2$s ไม่สำเร็จ: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_refusal_command_not_sent">ยังเรียกใช้คำสั่งจากแอปนี้ไม่ได้</string>
+    <string name="mobile_refusal_message_locked">ข้อความนี้เปลี่ยนแปลงไม่ได้แล้ว</string>
+    <string name="mobile_refusal_other">เซิร์ฟเวอร์ปฏิเสธการดำเนินการนี้</string>
+    <string name="mobile_refusal_room_not_writable">คุณเขียนข้อความในห้องนี้ไม่ได้</string>
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
     <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
+    <string name="mobile_room_image_failed">โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
+    <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
     <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
@@ -204,14 +215,23 @@
     <string name="room_composer_block_not_subscribed">เข้าร่วมห้องนี้เพื่อส่งข้อความ</string>
     <string name="room_composer_block_read_only">ห้องนี้เป็นแบบอ่านอย่างเดียว</string>
     <string name="room_composer_block_you_blocked">คุณได้บล็อกผู้ใช้นี้</string>
+    <string name="room_composer_cancel">ยกเลิก</string>
     <string name="room_composer_placeholder">ข้อความ</string>
+    <string name="room_composer_quoting">อ้างอิงข้อความของ %1$s</string>
     <string name="room_composer_send">ส่ง</string>
     <plurals name="room_composer_too_long">
         <item quantity="other">ข้อความมีได้ไม่เกิน %1$d ตัวอักษร</item>
     </plurals>
     <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
+    <string name="room_panel_size_b">B</string>
+    <string name="room_panel_size_gb">GB</string>
+    <string name="room_panel_size_kb">KB</string>
+    <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">ออฟไลน์</string>
     <string name="room_render_edited">(แก้ไขแล้ว)</string>
+    <string name="room_render_file">ไฟล์</string>
+    <string name="room_render_file_removed">ไฟล์ถูกลบแล้ว</string>
+    <string name="room_render_jump_to_message">ไปที่ข้อความ</string>
     <string name="room_render_role_leader">ผู้นำ</string>
     <string name="room_render_role_moderator">ผู้ดูแล</string>
     <string name="room_render_role_owner">เจ้าของ</string>
@@ -275,6 +295,7 @@
     <string name="room_render_sys_videoconf">%1$s เริ่มการประชุมทางวิดีโอ</string>
     <string name="room_render_sys_wm">ยินดีต้อนรับ %1$s</string>
     <string name="room_timeline_act_copy_text">คัดลอกข้อความ</string>
+    <string name="room_timeline_act_quote">อ้างอิง</string>
     <string name="room_timeline_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>
     <string name="room_timeline_discard">ทิ้ง</string>
     <string name="room_timeline_empty_title">ยังไม่มีข้อความ</string>
@@ -284,6 +305,7 @@
     <string name="room_timeline_loading">กำลังโหลดข้อความ…</string>
     <string name="room_timeline_loading_older">กำลังโหลดข้อความก่อนหน้า…</string>
     <string name="room_timeline_mark_read">ทำเครื่องหมายว่าอ่านแล้ว</string>
+    <string name="room_timeline_more">เพิ่มเติม</string>
     <string name="room_timeline_new_messages">ข้อความใหม่: %1$s</string>
     <string name="room_timeline_not_sent">ส่งข้อความไม่สำเร็จ</string>
     <plurals name="room_timeline_replies">

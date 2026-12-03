@@ -36,7 +36,7 @@ import io.github.sokolcloud.rustket.app.SavedNav
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.ConnectionState
 import io.github.sokolcloud.rustket.ui.AppShell
-import io.github.sokolcloud.rustket.ui.LocalAvatars
+import io.github.sokolcloud.rustket.ui.LocalPictures
 import io.github.sokolcloud.rustket.ui.RustketTheme
 import kotlinx.coroutines.launch
 
@@ -54,6 +54,12 @@ class MainActivity : ComponentActivity() {
             // The text typed in the room that was open (kept over the process's death).
             val draft = state.getString(KEY_DRAFT)
             if (nav.room != null && draft != null) core.restoreDraft(nav.room, draft)
+            val quotes = DraftRules.quotesFromSavedState(
+                state.getStringArray(KEY_QUOTE_IDS),
+                state.getStringArray(KEY_QUOTE_AUTHORS),
+                state.getStringArray(KEY_QUOTE_EXCERPTS),
+            )
+            if (nav.room != null) core.restoreQuotes(nav.room, quotes)
         }
         takeLink(intent, restored = savedInstanceState != null)
         lifecycleScope.launch {
@@ -69,7 +75,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             RustketTheme {
-                CompositionLocalProvider(LocalAvatars provides app.avatars) {
+                CompositionLocalProvider(LocalPictures provides app.pictures) {
                     AppShell(core) {
                     val model: DiagnosticsViewModel = viewModel()
                     val state by model.state.collectAsStateWithLifecycle()
@@ -95,6 +101,13 @@ class MainActivity : ComponentActivity() {
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
         // the saved state can carry.
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
+        // And what it quotes, so that a restored draft does not lose the quote it answers.
+        val quotes = DraftRules.quotesForSavedState(nav.room?.let(core::quotes).orEmpty())
+        if (quotes.isNotEmpty()) {
+            outState.putStringArray(KEY_QUOTE_IDS, quotes.map { it.id }.toTypedArray())
+            outState.putStringArray(KEY_QUOTE_AUTHORS, quotes.map { it.author }.toTypedArray())
+            outState.putStringArray(KEY_QUOTE_EXCERPTS, quotes.map { it.excerpt }.toTypedArray())
+        }
     }
 
     private fun readNav(state: Bundle): SavedNav {
@@ -213,3 +226,6 @@ private const val KEY_ROOM_SERVER = "nav.room.server"
 private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
 private const val KEY_DRAFT = "nav.room.draft"
+private const val KEY_QUOTE_IDS = "nav.room.quote_ids"
+private const val KEY_QUOTE_AUTHORS = "nav.room.quote_authors"
+private const val KEY_QUOTE_EXCERPTS = "nav.room.quote_excerpts"

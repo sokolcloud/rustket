@@ -13,6 +13,7 @@
     <string name="add_server_url_help">https:// is used when no scheme is given.</string>
     <string name="add_server_url_label">Server address</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
+    <string name="admin_not_allowed">You are not allowed to do this.</string>
     <string name="admin_rooms_t_private">Private group</string>
     <string name="app_cancel">Cancel</string>
     <string name="app_close">Close</string>
@@ -62,6 +63,7 @@
     <string name="errors_tls">Secure connection failed: %1$s</string>
     <string name="errors_two_factor_invalid">Invalid code.</string>
     <string name="errors_unauthorized">Wrong username or password.</string>
+    <string name="legal_privacy">Privacy Policy</string>
     <string name="login_back">Back</string>
     <string name="login_browser">Sign in with browser</string>
     <string name="login_cancel">Cancel</string>
@@ -96,7 +98,10 @@
     <string name="mobile_app_start_failed">The app could not start: %1$s</string>
     <string name="mobile_app_starting">Starting…</string>
     <string name="mobile_composer_encrypted">This room is end-to-end encrypted: this app cannot send encrypted messages yet.</string>
-    <string name="mobile_composer_refused">The message was not sent: the room does not accept your messages now.</string>
+    <string name="mobile_composer_quote_limit">A reply can quote at most %1$s messages.</string>
+    <string name="mobile_composer_quote_not_loaded">The quoted message could not be loaded: scroll up to it, or remove the quote.</string>
+    <string name="mobile_composer_quote_unavailable">The quoted message is not available here any more: remove the quote and send again.</string>
+    <string name="mobile_composer_remove_quote">Remove the quote of %1$s</string>
     <string name="mobile_confirm_server">Server: %1$s</string>
     <string name="mobile_confirm_username">User name: %1$s</string>
     <string name="mobile_confirm_warning">Only continue if you have just signed in with your browser.</string>
@@ -147,8 +152,14 @@
     <string name="mobile_notice_browser_login_timeout">The sign-in to %1$s in the browser was not finished in time. Start it again.</string>
     <string name="mobile_notice_login_failed">Sign-in to %2$s failed: %1$s</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
+    <string name="mobile_refusal_command_not_sent">Commands cannot be run from this app yet.</string>
+    <string name="mobile_refusal_message_locked">This message can no longer be changed.</string>
+    <string name="mobile_refusal_other">The server refused this.</string>
+    <string name="mobile_refusal_room_not_writable">You cannot write in this room.</string>
     <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
     <string name="mobile_room_closed_signed_out">The room was closed because you were signed out.</string>
+    <string name="mobile_room_image_failed">The picture did not load. Tap to try again.</string>
+    <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">No app can open this link.</string>
     <string name="mobile_room_open_failed">Couldn\'t open the room: %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
@@ -207,15 +218,24 @@
     <string name="room_composer_block_not_subscribed">Join this room to send messages.</string>
     <string name="room_composer_block_read_only">This room is read only.</string>
     <string name="room_composer_block_you_blocked">You have blocked this user.</string>
+    <string name="room_composer_cancel">Cancel</string>
     <string name="room_composer_placeholder">Message</string>
+    <string name="room_composer_quoting">Quote of %1$s</string>
     <string name="room_composer_send">Send</string>
     <plurals name="room_composer_too_long">
         <item quantity="one">Messages may have at most %1$d character.</item>
         <item quantity="other">Messages may have at most %1$d characters.</item>
     </plurals>
     <string name="room_panel_encrypted">Encrypted</string>
+    <string name="room_panel_size_b">B</string>
+    <string name="room_panel_size_gb">GB</string>
+    <string name="room_panel_size_kb">KB</string>
+    <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">Offline</string>
     <string name="room_render_edited">(edited)</string>
+    <string name="room_render_file">File</string>
+    <string name="room_render_file_removed">File removed</string>
+    <string name="room_render_jump_to_message">Jump to message</string>
     <string name="room_render_role_leader">leader</string>
     <string name="room_render_role_moderator">moderator</string>
     <string name="room_render_role_owner">owner</string>
@@ -279,6 +299,7 @@
     <string name="room_render_sys_videoconf">%1$s started a video conference</string>
     <string name="room_render_sys_wm">Welcome, %1$s</string>
     <string name="room_timeline_act_copy_text">Copy text</string>
+    <string name="room_timeline_act_quote">Quote</string>
     <string name="room_timeline_copied">Copied to clipboard</string>
     <string name="room_timeline_discard">Discard</string>
     <string name="room_timeline_empty_title">No messages yet</string>
@@ -288,6 +309,7 @@
     <string name="room_timeline_loading">Loading messages…</string>
     <string name="room_timeline_loading_older">Loading older messages…</string>
     <string name="room_timeline_mark_read">Mark as read</string>
+    <string name="room_timeline_more">More</string>
     <string name="room_timeline_new_messages">New messages: %1$s</string>
     <string name="room_timeline_not_sent">Message not sent</string>
     <plurals name="room_timeline_replies">

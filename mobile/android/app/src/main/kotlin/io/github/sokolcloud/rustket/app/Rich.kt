@@ -33,6 +33,8 @@ data class RichRun(
     val link: String? = null,
     val mention: MentionLook? = null,
     val emoji: Boolean = false,
+    /** A timestamp: [text] is only a stand-in, the screen formats this in the device's zone and locale. */
+    val timestampMs: Long? = null,
 )
 
 /** What a block is drawn as. */
@@ -84,7 +86,50 @@ object RichRules {
     fun blocks(rich: RichText, myUsername: String?, formatTime: (Long) -> String): List<RichBlock> =
         rich.blocks.map { block(it, myUsername, formatTime) }
 
-    private fun block(b: TextBlock, me: String?, formatTime: (Long) -> String): RichBlock {
+    /**
+     * [rich] as it is drawn, at most what [budget] still allows (each block costs
+     * [TextBudget.BLOCK_COST] besides its characters): a text past it is cut at a character and
+     * ends with a run `…`, as the facade cuts. Timestamps keep [RichRun.timestampMs] and are
+     * formatted where they are drawn, so that this runs off the main thread without the
+     * device's formats.
+     */
+    fun bounded(rich: RichText, myUsername: String?, budget: TextBudget): List<RichBlock> {
+        val out = ArrayList<RichBlock>()
+        for (b in rich.blocks) {
+            if (!budget.take(TextBudget.BLOCK_COST)) {
+                out.lastOrNull()?.let { out[out.lastIndex] = it.copy(runs = it.runs + RichRun(ELLIPSIS)) }
+                    ?: out.add(RichBlock(RichKind.Paragraph, 0, listOf(RichRun(ELLIPSIS))))
+                break
+            }
+            val full = block(b, myUsername, null)
+            val runs = ArrayList<RichRun>(full.runs.size)
+            var cut = false
+            for (run in full.runs) {
+                val keep = budget.cut(run.text)
+                if (keep == run.text.length) {
+                    runs += run
+                } else {
+                    if (keep > 0) runs += run.copy(text = run.text.substring(0, keep), timestampMs = null)
+                    runs += RichRun(ELLIPSIS)
+                    cut = true
+                    break
+                }
+            }
+            out += full.copy(runs = runs)
+            if (cut) break
+        }
+        return out
+    }
+
+    const val ELLIPSIS = "…"
+
+    /**
+     * [rich] as drawn but with each timestamp still a time ([RichRun.timestampMs]): built off the
+     * main thread without the device's formats (not thread-safe), formatted on it ([plain]).
+     */
+    fun unformatted(rich: RichText, myUsername: String?): List<RichBlock> = rich.blocks.map { block(it, myUsername, null) }
+
+    private fun block(b: TextBlock, me: String?, formatTime: ((Long) -> String)?): RichBlock {
         val kind = when (val k = b.kind) {
             BlockKind.Paragraph -> RichKind.Paragraph
             is BlockKind.Heading -> RichKind.Heading(k.level.toInt().coerceIn(1, 4))
@@ -101,8 +146,8 @@ object RichRules {
         return RichBlock(kind, b.quoteDepth.toInt(), b.spans.map { run(it, me, formatTime, code) })
     }
 
-    private fun run(s: TextSpan, me: String?, formatTime: (Long) -> String, inCode: Boolean): RichRun {
-        val text = s.timestampMs?.let(formatTime) ?: s.text
+    private fun run(s: TextSpan, me: String?, formatTime: ((Long) -> String)?, inCode: Boolean): RichRun {
+        val text = formatTime?.let { f -> s.timestampMs?.let(f) } ?: s.text
         return RichRun(
             text = text,
             bold = s.bold,
@@ -119,6 +164,7 @@ object RichRules {
                 }
             },
             emoji = s.emoji != null,
+            timestampMs = s.timestampMs.takeIf { formatTime == null },
         )
     }
 
@@ -140,14 +186,59 @@ object RichRules {
         return out.toString().trim()
     }
 
-    /** The text "copy text" puts on the clipboard: the blocks one per line, as shown. */
-    fun plain(blocks: List<RichBlock>): String = blocks.joinToString("\n") { b ->
-        val body = b.runs.joinToString("") { it.text }
+    /**
+     * The text "copy text" puts on the clipboard: the blocks one per line, as shown;
+     * [formatTime] gives a timestamp that is still a time its text.
+     */
+    fun plain(blocks: List<RichBlock>, formatTime: ((Long) -> String)? = null): String = blocks.joinToString("\n") { b ->
+        val body = b.runs.joinToString("") { r -> r.timestampMs?.let { formatTime?.invoke(it) } ?: r.text }
         when (val k = b.kind) {
             is RichKind.Item -> "${k.marker} $body"
             is RichKind.Task -> (if (k.done) "☑ " else "☐ ") + body
             RichKind.Rule -> "———"
             else -> body
         }.let { line -> "> ".repeat(b.quoteDepth) + line }
+    }
+}
+
+/**
+ * How many characters of a row's texts are still laid out (a row of the facade may carry up to
+ * 512 KiB): shared by the texts of one row in order, so that a hostile row costs the screen at
+ * most this much. Not thread-safe; one per row being built.
+ */
+class TextBudget(private var left: Int) {
+    /** Takes [n] characters if they are left. */
+    fun take(n: Int): Boolean {
+        if (left < n) {
+            left = 0
+            return false
+        }
+        left -= n
+        return true
+    }
+
+    /** How much of [text] fits (never splitting a surrogate pair); that much is taken. */
+    fun cut(text: String): Int {
+        if (text.length <= left) {
+            left -= text.length
+            return text.length
+        }
+        var keep = left.coerceAtLeast(0)
+        if (keep in 1 until text.length && Character.isHighSurrogate(text[keep - 1])) keep--
+        left = 0
+        return keep
+    }
+
+    val exhausted: Boolean get() = left <= 0
+
+    companion object {
+        /** What a block costs besides its characters (a line of its own on screen). */
+        const val BLOCK_COST = 40
+
+        /** A message's own text: the server's default limit is 5000 characters. */
+        const val BODY = 12_000
+
+        /** The texts of a message's attachments together (captions, quotes, cards, previews). */
+        const val ATTACHMENTS = 8_000
     }
 }

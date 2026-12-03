@@ -5,8 +5,8 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
-import io.github.sokolcloud.rustket.ffi.PreviewKind
 import io.github.sokolcloud.rustket.ffi.RoomRow
+import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.time.Instant
 import java.time.LocalDate
@@ -46,9 +46,10 @@ sealed interface TimelineItem {
 
     /**
      * A message. [grouped]: it continues the previous message's group (no avatar, no name),
-     * as the desktop groups them (`timeline::is_sequential`).
+     * as the desktop groups them (`timeline::is_sequential`). [model]: its body and attachments
+     * as drawn, built off the main thread ([MessageModels]).
      */
-    data class Message(val row: MessageRow, val grouped: Boolean) : TimelineItem {
+    data class Message(val row: MessageRow, val grouped: Boolean, val model: MessageModel = MessageModel.EMPTY) : TimelineItem {
         override val key: String get() = messageKey(row.id)
     }
 
@@ -117,13 +118,14 @@ data class TimelineView(
         /**
          * The view of [snapshot]. [zone] decides the days; [groupingMs] how close two messages of one author must be to share a header (the
          * server's `Message_GroupingPeriod`, 300 s by default, which the facade does not pass); [divider] the row the unread
-         * divider is drawn above (the facade's by default).
+         * divider is drawn above (the facade's by default); [model] each row's model.
          */
         fun of(
             snapshot: TimelineSnapshot,
             zone: ZoneId,
             groupingMs: Long = GROUPING_MS,
             divider: String? = snapshot.unreadDividerId,
+            model: (MessageRow) -> MessageModel = { MessageModels.of(it, null) },
         ): TimelineView {
             val rows = snapshot.rows
             val out = ArrayList<TimelineItem>(rows.size * 2 + 2)
@@ -142,7 +144,7 @@ data class TimelineView(
                 if (above) out += TimelineItem.Divider(row.id)
                 val grouped = !above && previous != null && day == previousDay &&
                     GroupingRules.continues(previous, row, groupingMs)
-                out += TimelineItem.Message(row, grouped)
+                out += TimelineItem.Message(row, grouped, model(row))
                 previous = row
                 previousDay = day
             }
@@ -181,22 +183,6 @@ object GroupingRules {
 
 /** What a row says besides its body. */
 object RowTexts {
-    /** The chip of an attachment: its title, or its kind's name when it has none. */
-    fun attachment(kind: PreviewKind, title: String?): LocalizedText =
-        title?.takeIf { it.isNotBlank() }?.let { text("mobile.text", "text" to it) } ?: kindName(kind)
-
-    fun kindName(kind: PreviewKind): LocalizedText = text(
-        when (kind) {
-            PreviewKind.IMAGE -> "preview.image"
-            PreviewKind.VIDEO -> "preview.video"
-            PreviewKind.AUDIO -> "preview.audio"
-            PreviewKind.FILE -> "preview.file"
-            PreviewKind.ENCRYPTED -> "preview.encrypted"
-            PreviewKind.TEXT -> "preview.text"
-            PreviewKind.SYSTEM, PreviewKind.ATTACHMENT -> "preview.attachment"
-        },
-    )
-
     fun replies(count: ULong): LocalizedText = text("room_timeline.replies", "count" to count.toLong())
 
     /** The placeholder of a body that is not text; null for text and system messages. */
@@ -210,9 +196,13 @@ object RowTexts {
     fun reaction(emoji: String, count: UInt, mine: Boolean): LocalizedText =
         text(if (mine) "mobile.room.reaction_mine" else "mobile.room.reaction", "emoji" to emoji, "count" to count.toString())
 
-    /** A failed row's two lines: "not sent" and why. */
-    fun failed(delivery: Delivery): List<LocalizedText> = when (delivery) {
-        is Delivery.Failed -> listOf(text("room_timeline.not_sent"), SendText.failure(delivery.error))
+    /** "+N" after the reaction chips: the reactions the row does not list. */
+    fun moreReactions(more: UInt): LocalizedText? =
+        if (more == 0u) null else text("mobile.room.more_reactions", "count" to more.toString())
+
+    /** A failed row's two lines: "not sent" and why ([send]: the room's header now). */
+    fun failed(delivery: Delivery, send: SendAvailability? = null): List<LocalizedText> = when (delivery) {
+        is Delivery.Failed -> listOf(text("room_timeline.not_sent"), SendText.failure(delivery.error, send))
         Delivery.Sending, Delivery.Sent -> emptyList()
     }
 }

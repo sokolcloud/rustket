@@ -5,11 +5,13 @@ import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Room
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.SendOptions
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
@@ -38,7 +40,8 @@ interface RoomHandle {
 
     suspend fun loadOlder(): Boolean
 
-    suspend fun sendText(text: String): String
+    /** Sends [text] quoting the messages [quoting] (ids of sent rows of this room); the new row's id. */
+    suspend fun send(text: String, quoting: List<String>): String
 
     suspend fun retrySend(id: String)
 
@@ -63,7 +66,7 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun loadOlder(): Boolean = room.loadOlder()
 
-    override suspend fun sendText(text: String): String = room.sendText(text)
+    override suspend fun send(text: String, quoting: List<String>): String = room.send(text, SendOptions(quoting))
 
     override suspend fun retrySend(id: String) = room.retrySend(id)
 
@@ -94,8 +97,12 @@ sealed interface RoomPhase {
 
 /** Where the list is asked to go. */
 sealed interface ScrollTarget {
-    /** The row of message [id] at the top (the divider above it when it has one). */
-    data class Row(val id: String) : ScrollTarget
+    /**
+     * The row of message [id] at the top (the divider above it when it has one). [newViewing]:
+     * a jump elsewhere in the room (a quote's message), so that the rows seen before it never
+     * bracket the rows passed over ([RoomSession.beginJump]).
+     */
+    data class Row(val id: String, val newViewing: Boolean = false) : ScrollTarget
 
     /** The oldest loaded line at the top. */
     data object Oldest : ScrollTarget
@@ -135,6 +142,8 @@ class RoomSession(
     private val composer: Composer = Composer(),
     /** How long typing pauses before the core's draft follows the field. */
     private val draftPauseMs: Long = DRAFT_PAUSE_MS,
+    /** The signed-in user's name, whose mentions stand out. */
+    private val me: () -> String? = { null },
 ) {
     private val flows = RoomFlows()
     private val lock = Any()
@@ -169,6 +178,9 @@ class RoomSession(
     private var jump: Job? = null
     private var highlightJob: Job? = null
     private var seq = 0L
+
+    /** Each row's model by id with the revision and user name it was built for; only the view builder uses it. */
+    private val models = HashMap<String, Triple<ULong, String?, MessageModel>>()
 
     val phase: StateFlow<RoomPhase> = phaseFlow.asStateFlow()
 
@@ -225,10 +237,29 @@ class RoomSession(
                     noteReading(snapshot.reading, barShown = viewFlow.value.bar(null, applied) != null)
                     drawnDivider
                 }
-                val built = TimelineView.of(snapshot, zone(), divider = divider)
+                val built = TimelineView.of(snapshot, zone(), divider = divider, model = model(snapshot))
                 // The bar's inputs as they are now, for the new view: what is on screen and
                 // the wait go to the screen in the same value as the state they were judged by.
                 synchronized(lock) { viewFlow.value = withBar(built, waitedLong) }
+            }
+        }
+    }
+
+    /**
+     * The model of each row of [snapshot] ([MessageModels]), built again only for rows whose
+     * revision (or the user's name) changed; rows no longer there are forgotten. Off the main
+     * thread, on the view builder's coroutine.
+     */
+    private fun model(snapshot: TimelineSnapshot): (MessageRow) -> MessageModel {
+        val name = me()
+        val ids = snapshot.rows.mapTo(HashSet(snapshot.rows.size)) { it.id }
+        models.keys.retainAll(ids)
+        return { row ->
+            val kept = models[row.id]
+            if (kept != null && kept.first == row.revision && kept.second == name) {
+                kept.third
+            } else {
+                MessageModels.of(row, name).also { models[row.id] = Triple(row.revision, name, it) }
             }
         }
     }
@@ -344,7 +375,7 @@ class RoomSession(
     private fun openFailure(kind: ErrorKind, e: FfiException): LocalizedText = when (kind) {
         ErrorKind.UnknownRoom -> text("mobile.room.closed_gone")
         ErrorKind.NotSignedIn -> text("mobile.room.closed_signed_out")
-        else -> text("mobile.room.open_failed", "error" to ErrorText.of(e))
+        else -> text("mobile.room.open_failed", "error" to ErrorText.room(e))
     }
 
     private fun closedText(reason: RoomClosedReason): LocalizedText = when (reason) {
@@ -449,13 +480,18 @@ class RoomSession(
         }
     }
 
-    /** Sends what [composer] holds, if the room allows it ([send]). */
+    /**
+     * Sends what [composer] holds (its text and quotes), if the room allows it ([send]). A quote
+     * of a message above the loaded pages (kept across leaving the room or a restart) first
+     * loads older pages until it is a row ([loadQuoted]): the facade quotes only those.
+     */
     fun send(composer: Composer, send: SendAvailability) {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
-        val text = composer.begin(send) ?: return
+        val out = composer.begin(send) ?: return
         appScope.launch {
             try {
-                h.sendText(text)
+                loadQuoted(h, out.quoting)
+                h.send(out.text, out.quoting)
                 composer.sent()
                 // The own message, also when the list was scrolled up (as the desktop).
                 synchronized(lock) { if (!closed) scrollFlow.value = ScrollRequest(ScrollTarget.Bottom, ++seq) }
@@ -465,13 +501,51 @@ class RoomSession(
                 throw e
             } catch (e: FfiException) {
                 log("send refused: ${e.javaClass.simpleName}")
-                composer.refused(SendText.failure(e))
+                val now = flows.timeline.value
+                composer.refused(
+                    SendText.failure(
+                        e,
+                        now?.header?.send,
+                        quoting = out.quoting.isNotEmpty(),
+                        quoteNotLoaded = QuoteRules.notLoaded(now, out.quoting),
+                    ),
+                )
             } catch (e: Exception) {
                 // The handle was released meanwhile (the room left or closed) or the call failed
                 // otherwise: the text goes back into the field.
                 log("send failed: ${e.javaClass.simpleName}")
                 composer.refused(text("room_timeline.not_sent"))
             }
+        }
+    }
+
+    /**
+     * Loads older pages while a quoted message of [ids] may be above them ([QuoteRules.needsOlder]),
+     * at most [JumpRules.MAX_PAGES], each time waiting for the page; stops at a failure, the
+     * start of the room or the room left (the facade then says what it quotes).
+     */
+    private suspend fun loadQuoted(h: RoomHandle, ids: List<String>) {
+        if (ids.isEmpty()) return
+        var pages = 0
+        while (true) {
+            if (synchronized(lock) { closed }) return
+            // A page under way (the list reached its top) first comes in.
+            val snapshot = withTimeoutOrNull(PAGE_WAIT_MS) {
+                flows.timeline.first { it == null || !it.loadingBefore }
+            } ?: return
+            if (!QuoteRules.needsOlder(snapshot, ids) || ++pages > JumpRules.MAX_PAGES) return
+            val loaded = try {
+                h.loadOlder()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("quote: load older failed: ${e.javaClass.simpleName}")
+                return
+            }
+            // No page came: the facade says what it quotes as things are.
+            withTimeoutOrNull(if (loaded) PAGE_WAIT_MS else BUSY_WAIT_MS) {
+                flows.timeline.first { it != null && JumpRules.moved(snapshot, it) }
+            } ?: return
         }
     }
 
@@ -489,7 +563,7 @@ class RoomSession(
             } catch (e: FfiException) {
                 log("retry refused: ${e.javaClass.simpleName}")
                 // A row that went out meanwhile (no longer failed) has nothing to say.
-                if (RetryRules.stillFailed(flows.timeline.value, id)) post(SendText.failure(e))
+                if (RetryRules.stillFailed(flows.timeline.value, id)) post(SendText.failure(e, flows.timeline.value?.header?.send))
             } catch (e: Exception) {
                 log("retry failed: ${e.javaClass.simpleName}")
             } finally {
@@ -518,7 +592,7 @@ class RoomSession(
             } catch (e: Exception) {
                 log("mark read failed: ${e.javaClass.simpleName}")
                 // A released handle (the room left meanwhile) has nothing to say.
-                if (e is FfiException) post(ErrorText.of(e))
+                if (e is FfiException) post(ErrorText.room(e))
             }
         }
     }
@@ -535,7 +609,10 @@ class RoomSession(
         jump = scope.launch {
             var pages = 0
             while (true) {
-                val snapshot = flows.timeline.first { it != null && !it.loadingBefore } ?: return@launch
+                // No page in flight, and the first page in (or failed: the jump then shows what there is).
+                val snapshot = flows.timeline.first {
+                    it != null && !it.loadingBefore && (it.firstPageLoaded || it.historyError != null)
+                } ?: return@launch
                 when (val step = JumpRules.next(snapshot)) {
                     is JumpStep.ScrollTo -> {
                         request(ScrollTarget.Row(step.id))
@@ -565,6 +642,15 @@ class RoomSession(
                 }
             }
         }
+    }
+
+    /**
+     * A tap on a quote of message [id]: the list goes to its row when it is a row of the
+     * timeline on screen ([QuoteRules]), as a new viewing, and marks it; otherwise nothing.
+     */
+    fun goToQuoted(id: String) {
+        if (QuoteRules.target(id, viewFlow.value) == null) return
+        request(ScrollTarget.Row(id, newViewing = true))
     }
 
     /** The user scrolls: a jump still paging stops. */

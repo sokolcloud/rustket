@@ -8,7 +8,6 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.MentionKind
 import io.github.sokolcloud.rustket.ffi.MentionRef
 import io.github.sokolcloud.rustket.ffi.MessageBody
-import io.github.sokolcloud.rustket.ffi.PreviewKind
 import io.github.sokolcloud.rustket.ffi.RichText
 import java.time.LocalDate
 import java.time.ZoneId
@@ -224,9 +223,9 @@ class RoomTimelineTest {
 
     @Test
     fun aRowsOtherPartsHaveTheirSentences() {
-        assertEquals(text("mobile.text", "text" to "report.pdf"), RowTexts.attachment(PreviewKind.FILE, "report.pdf"))
-        assertEquals(text("preview.image"), RowTexts.attachment(PreviewKind.IMAGE, null))
-        PreviewKind.entries.forEach { assertResolvable(RowTexts.kindName(it)) }
+        assertNull(RowTexts.moreReactions(0u))
+        assertEquals(text("mobile.room.more_reactions", "count" to "7"), RowTexts.moreReactions(7u))
+        assertResolvable(RowTexts.moreReactions(7u)!!)
         assertResolvable(RowTexts.replies(3u))
         assertResolvable(RowTexts.reaction("👍", 2u, mine = true))
         assertResolvable(RowTexts.reaction(":party:", 1u, mine = false))

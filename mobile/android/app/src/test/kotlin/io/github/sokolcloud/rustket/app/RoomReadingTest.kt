@@ -297,6 +297,14 @@ class RoomReadingTest {
         assertNull(UnreadBarRules.bar(channel, loading, true))
         assertNull(UnreadBarRules.bar(channel, loading.copy(reading = RoomReading.CATCHING_UP), true, waitedLong = true))
         assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, loading.copy(loadingBefore = false), true))
+        // A live message (or the user's own send) during that load gives the room rows before
+        // its first page is in: still no bar. The facade's own "first page loaded" decides.
+        val live = timeline(message("live", 1), more = true, loading = true, reading = RoomReading.OLDER_MESSAGES)
+        assertNull(UnreadBarRules.bar(channel, live, true))
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, live.copy(firstPageLoaded = true), true))
+        // After a failed first page (not loading, not loaded) the bar shows, as on the desktop.
+        val failed = live.copy(loadingBefore = false, historyError = ErrorInfo(ErrorKind.Network, null))
+        assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, failed, true))
         // An older page loading under rows already drawn keeps the bar.
         assertEquals(UnreadBar(null, canJump = true), UnreadBarRules.bar(channel, waiting.copy(loadingBefore = true), true))
         // The room's row may not even be in the list (filtered): the bar is the facade's.

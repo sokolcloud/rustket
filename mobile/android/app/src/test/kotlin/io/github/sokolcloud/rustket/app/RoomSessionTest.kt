@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomReading
@@ -65,8 +66,8 @@ class FakeRoom : RoomHandle {
         return olderAnswer
     }
 
-    override suspend fun sendText(text: String): String {
-        calls += "send:$text"
+    override suspend fun send(text: String, quoting: List<String>): String {
+        calls += if (quoting.isEmpty()) "send:$text" else "send:$text|quoting:${quoting.joinToString(",")}"
         check()
         return sendAnswer()
     }
@@ -332,7 +333,7 @@ class RoomSessionTest {
         s.view.await("rows") { it.messages == 2 }
         val refusing = object : RoomHandle by room {
             override suspend fun retrySend(id: String) {
-                throw FfiException.InvalidArgument("x")
+                throw FfiException.Refused(Refusal.ROOM_NOT_WRITABLE)
             }
         }
         val t = session(open = { room.observer = it; refusing })
@@ -344,7 +345,8 @@ class RoomSessionTest {
         assertTrue(posted.isEmpty())
         t.retrySend("m4")
         waitUntil("said") { posted.size == 1 }
-        assertEquals(text("mobile.composer.refused"), posted.single())
+        // The header allows sending: the refusal's own sentence.
+        assertEquals(text("mobile.refusal.room_not_writable"), posted.single())
     }
 
     @Test
@@ -564,7 +566,12 @@ class RoomSessionTest {
         assertEquals("each reason its own sentence", lines.size, lines.toSet().size)
         lines.forEach(::assertResolvable)
         assertEquals(text("mobile.composer.encrypted"), SendText.failure(ErrorInfo(ErrorKind.EncryptionRequired, null)))
-        assertEquals(text("mobile.composer.refused"), SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x")))
+        // An empty text never leaves the composer; with quotes, the quoted message is what was refused.
+        assertEquals(text("app.error"), SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x")))
+        assertEquals(
+            text("mobile.composer.quote_unavailable"),
+            SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x"), quoting = true),
+        )
         assertResolvable(SendText.failure(ErrorInfo(ErrorKind.MessageTooLong(5000u), null)))
         assertEquals(text("errors.network"), SendText.failure(ErrorInfo(ErrorKind.Network, null)))
     }
@@ -578,10 +585,10 @@ class RoomSessionTest {
         c.type("hi")
         assertNull(c.begin(SendAvailability.READ_ONLY))
         assertEquals("hi", c.state.value.text)
-        assertEquals("hi", c.begin(SendAvailability.ALLOWED))
+        assertEquals("hi", c.begin(SendAvailability.ALLOWED)?.text)
         c.type("x")
         assertNull("one send at a time", c.begin(SendAvailability.ALLOWED))
-        c.refused(text("mobile.composer.refused"))
+        c.refused(text("mobile.refusal.other"))
         assertEquals("hi\nx", c.state.value.text)
         c.type("hi")
         // A restored draft fills only an empty composer.
@@ -616,7 +623,7 @@ class RoomSessionTest {
         val c = Composer()
         c.type("burst1")
         val field = c.state.value.version
-        assertEquals("burst1", c.begin(SendAvailability.ALLOWED))
+        assertEquals("burst1", c.begin(SendAvailability.ALLOWED)?.text)
         // The field, not drawn again yet, still holds the sent text: only the new letter counts.
         c.edit("burst1b", field)
         assertEquals("b", c.state.value.text)
@@ -644,7 +651,7 @@ class RoomSessionTest {
         val c = Composer()
         c.type("too long")
         val typed = c.state.value.version
-        assertEquals("too long", c.begin(SendAvailability.ALLOWED))
+        assertEquals("too long", c.begin(SendAvailability.ALLOWED)?.text)
         val sending = c.state.value.version
         val reason = SendText.failure(ErrorInfo(ErrorKind.MessageTooLong(5000u), null))
         c.refused(reason)

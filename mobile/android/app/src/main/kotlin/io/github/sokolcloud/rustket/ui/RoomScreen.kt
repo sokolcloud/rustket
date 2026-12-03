@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -59,6 +61,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +78,10 @@ import io.github.sokolcloud.rustket.app.FollowRules
 import io.github.sokolcloud.rustket.app.LaidOut
 import io.github.sokolcloud.rustket.app.OnScreen
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.QuoteBars
+import io.github.sokolcloud.rustket.app.QuoteDraft
+import io.github.sokolcloud.rustket.app.QuoteRules
+import io.github.sokolcloud.rustket.app.ReplyRules
 import io.github.sokolcloud.rustket.app.ReportGate
 import io.github.sokolcloud.rustket.app.RoomPhase
 import io.github.sokolcloud.rustket.app.RoomPresence
@@ -180,11 +187,12 @@ private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 phase is RoomPhase.Closed -> Unit
-                snapshot == null || view.messages == 0 && snapshot.loadingBefore ->
+                // The first page still loading (also when a live message came meanwhile).
+                snapshot == null || snapshot.loadingBefore && !snapshot.firstPageLoaded ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Progress(str(R.string.room_timeline_loading))
                     }
-                else -> Messages(core, entry.serverId, session, view, me)
+                else -> Messages(core, entry.serverId, session, view, me, snapshot.header.send)
             }
         }
         Typing(snapshot?.typing?.let { tr(it) })
@@ -237,7 +245,8 @@ private fun UnreadBarLine(bar: UnreadBar, onJump: () -> Unit, onMarkRead: () -> 
  * scrolled up it stays, and a button to the bottom says how many messages came below.
  */
 @Composable
-private fun Messages(core: AppCore, serverId: String, session: RoomSession, view: TimelineView, me: String?) {
+private fun Messages(core: AppCore, serverId: String, session: RoomSession, view: TimelineView, me: String?, send: SendAvailability) {
+    val composer = core.composer(session.key)
     // The place and what the list follows are kept by the session as plain data (a rotation,
     // another screen over the room); the list's state itself lives only in this composition.
     val memory = remember(session, view.epoch) { session.listMemory(view.epoch) }
@@ -265,6 +274,11 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
     val formats = rememberRoomFormats()
     val newBelow = follow.below(view)
     val highlight by session.highlight.collectAsStateWithLifecycle()
+    // A quote is tappable only when its message is a row of the view drawn.
+    val canGoTo = remember(view) { { id: String -> QuoteRules.target(id, view) != null } }
+    val onQuote = remember(composer, core) {
+        { q: QuoteDraft -> if (!composer.addQuote(q)) core.post(SendText.quoteLimit()) }
+    }
 
     // The rows of this list are no report about the next one (a rotation, a new timeline).
     DisposableEffect(session, listState) { onDispose { session.layoutGone() } }
@@ -304,7 +318,13 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
             is ScrollTarget.Row -> {
                 // Only against a view that holds the row (the page may not be drawn yet).
                 val v = withTimeoutOrNull(ROW_WAIT_MS) { snapshotFlow { currentView }.first { it.indexOf(target.id) != null } }
-                if (v != null) scrollToTop(listState, targetIndex(v, target.id))
+                if (v != null) {
+                    if (target.newViewing) {
+                        jumpTo(session, listState, { currentView }) { scrollToTop(listState, targetIndex(v, target.id)) }
+                    } else {
+                        scrollToTop(listState, targetIndex(v, target.id))
+                    }
+                }
                 session.scrolled(r, reached = v != null)
             }
             ScrollTarget.Oldest -> {
@@ -346,8 +366,19 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
         ) {
             items(view.items, key = { it.key }, contentType = { it.javaClass.simpleName }) { item ->
                 when (item) {
-                    is TimelineItem.Message ->
-                        MessageLine(core, serverId, session, item, view.epoch, me, formats, highlighted = item.row.id == highlight)
+                    is TimelineItem.Message -> MessageLine(
+                        core,
+                        serverId,
+                        session,
+                        item,
+                        view.epoch,
+                        me,
+                        formats,
+                        highlighted = item.row.id == highlight,
+                        canQuote = ReplyRules.canQuote(item.row, send),
+                        onQuote = onQuote,
+                        canGoTo = canGoTo,
+                    )
                     is TimelineItem.Day -> DaySeparator(item, formats)
                     is TimelineItem.Divider -> UnreadDivider()
                     is TimelineItem.Top -> TopLine(item, view.messages, onRetry = session::loadOlder)
@@ -373,11 +404,15 @@ private fun rowsNow(state: LazyListState, view: TimelineView): List<OnScreen> {
  * To the newest message, as a new viewing ([RoomSession.beginJump]): the rows passed over were
  * never on screen, so the rows seen before the jump must not bracket them.
  */
-private suspend fun jumpToBottom(session: RoomSession, state: LazyListState, view: () -> TimelineView) {
+private suspend fun jumpToBottom(session: RoomSession, state: LazyListState, view: () -> TimelineView) =
+    jumpTo(session, state, view) { state.scrollToItem(0) }
+
+/** An app-made jump ([move]) as a new viewing: what it passes over is never counted as seen. */
+private suspend fun jumpTo(session: RoomSession, state: LazyListState, view: () -> TimelineView, move: suspend () -> Unit) {
     session.beginJump()
     var rows: List<OnScreen>? = null
     try {
-        state.scrollToItem(0)
+        move()
         // One frame: the list has drawn where it landed.
         withFrameNanos {}
         rows = if (state.isScrollInProgress) null else rowsNow(state, view())
@@ -443,7 +478,7 @@ private fun TopLine(item: TimelineItem.Top, messages: Int, onRetry: () -> Unit) 
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             ErrorLine(str(R.string.room_timeline_history_failed))
-            Text(tr(ErrorText.of(s.error)), style = MaterialTheme.typography.bodySmall)
+            Text(tr(ErrorText.room(s.error)), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onRetry) { Text(str(R.string.room_timeline_retry)) }
         }
         TopState.Start -> Text(
@@ -487,6 +522,15 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
     }
     Column(modifier = Modifier.fillMaxWidth()) {
         state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
+        if (state.quotes.isNotEmpty()) {
+            // Bounded: many quotes scroll, and the bars take only what the field and the button
+            // leave (down to nothing in a low window with the keyboard up).
+            val windowDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+            val max = QuoteBars.maxHeightDp(windowDp.value.toInt()).dp
+            Column(Modifier.weight(1f, fill = false).heightIn(max = max).verticalScroll(rememberScrollState())) {
+                for (q in state.quotes) QuoteBar(q) { composer.removeQuote(q.id) }
+            }
+        }
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(start = 8.dp, end = 4.dp, bottom = 4.dp)) {
             TextField(
                 value = value,
@@ -511,6 +555,42 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
     }
 }
 
+/** A message the next send quotes, as the desktop's composer shows it: whose, its start, and "cancel". */
+@Composable
+private fun QuoteBar(quote: QuoteDraft, onCancel: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 10.dp)) {
+            Icon(AppIcons.Quote, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    str(R.string.room_composer_quoting, quote.author),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (quote.excerpt.isNotEmpty()) {
+                    Text(
+                        quote.excerpt,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onCancel) {
+                Icon(AppIcons.Close, contentDescription = str(R.string.mobile_composer_remove_quote, quote.author), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
 /** The room's top bar title: avatar, name, and the topic, the partner's presence or the kind. */
 @Composable
 fun RoomTitle(core: AppCore, serverId: String, state: RoomScreenState) {
@@ -518,8 +598,9 @@ fun RoomTitle(core: AppCore, serverId: String, state: RoomScreenState) {
     val session by core.session.collectAsStateWithLifecycle()
     val s = session?.takeIf { it.key == OpenRoom(serverId, row.rid) }
     val timeline = s?.timeline?.collectAsStateWithLifecycle()?.value
-    // The handle's placeholder (no avatar yet) is not the room's header.
-    val header = timeline?.header?.takeIf { it.avatarUrl.isNotEmpty() }
+    // The handle's placeholder (before the first timeline: epoch and version 0, no avatar) is
+    // not the room's header; a real header may have an empty avatar (a very long room id).
+    val header = timeline?.takeUnless { it.epoch == 0uL && it.version == 0uL && it.header.avatarUrl.isEmpty() }?.header
     val kind = RowRules.kind(header?.kind ?: row.kind)
     val name = header?.name ?: row.name
     val presence: PresenceStatus? = if (header != null) header.dmStatus else row.dmStatus

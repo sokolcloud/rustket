@@ -1,0 +1,296 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.ffi.Attachment
+import io.github.sokolcloud.rustket.ffi.AttachmentContent
+import io.github.sokolcloud.rustket.ffi.FileMedia
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageBody
+import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.RichText
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import java.math.RoundingMode
+import java.text.NumberFormat
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The place a picture takes before it arrives (dp), from the pixel size its record claims, as
+ * the desktop fits it (`fit_size`): the claimed size shrunk (never grown) into [MAX_W]×[MAX_H],
+ * each side at least [MIN]; without a size [DEFAULT_W]×[DEFAULT_H]. A record may claim any size:
+ * the result is always within the bounds, so nothing moves when the picture comes.
+ */
+data class ImageBox(val widthDp: Int, val heightDp: Int) {
+    /** The longer side, which the picture is decoded at. */
+    val longerDp: Int get() = max(widthDp, heightDp)
+
+    companion object {
+        const val MAX_W = 280
+        const val MAX_H = 300
+        const val MIN = 16
+        const val DEFAULT_W = 240
+        const val DEFAULT_H = 180
+
+        fun of(width: Long?, height: Long?): ImageBox {
+            if (width == null || height == null || width <= 0 || height <= 0) return ImageBox(DEFAULT_W, DEFAULT_H)
+            val w = width.toDouble()
+            val h = height.toDouble()
+            val scale = min(min(MAX_W / w, MAX_H / h), 1.0)
+            fun side(v: Double, bound: Int) = (v * scale).roundToInt().coerceIn(MIN, bound)
+            return ImageBox(side(w, MAX_W), side(h, MAX_H))
+        }
+    }
+}
+
+/** What kind of file a file card shows (its mark). */
+enum class FileKind { AUDIO, VIDEO, OTHER }
+
+/** One attachment as the screen draws it ([AttachmentNode] nests them). */
+sealed interface Shown {
+    /**
+     * An uploaded picture: its thumbnail [url] in a place of [box], its file [name] and [size]
+     * above it (the desktop's title line), the [caption] above that (the desktop puts an
+     * upload's description above the media).
+     */
+    data class Picture(
+        val url: String,
+        val box: ImageBox,
+        val name: String?,
+        val size: Long?,
+        val caption: List<RichBlock>?,
+    ) : Shown
+
+    /** Any other file: a card with its kind's mark, name (null: "File"), size and extension. */
+    data class FileCard(
+        val name: String?,
+        val kind: FileKind,
+        val size: Long?,
+        val extension: String?,
+        val caption: List<RichBlock>?,
+    ) : Shown
+
+    /** A quoted message; [target] is the row of the open timeline a tap goes to, null when none. */
+    data class Quote(
+        val author: String?,
+        val avatarUrl: String?,
+        val tsMs: Long?,
+        val text: List<RichBlock>?,
+        val messageId: String?,
+    ) : Shown
+
+    /** An integration's card; [link] only one the app opens. */
+    data class Card(val title: String?, val link: String?, val author: String?, val text: List<RichBlock>?) : Shown
+
+    /** A link preview: [url] only one the app opens. */
+    data class LinkPreview(val url: String?, val title: String?, val description: String?, val site: String?) : Shown
+
+    /** A removed file: one quiet line. */
+    data object Removed : Shown
+}
+
+/**
+ * An attachment with the ones nested in it (a quote's own quote or picture). [shown] is null for
+ * a card with nothing in it: only its nested attachments are drawn.
+ */
+data class AttachmentNode(val shown: Shown?, val children: List<AttachmentNode> = emptyList())
+
+/** What a message row draws besides its record's plain fields, built off the main thread. */
+data class MessageModel(
+    /** The body's blocks (a bounded prefix), null when it is not text. */
+    val body: List<RichBlock>?,
+    val attachments: List<AttachmentNode>,
+) {
+    companion object {
+        val EMPTY = MessageModel(null, emptyList())
+    }
+}
+
+object MessageModels {
+    /**
+     * The model of [row] ([me]: the signed-in user's name, whose mentions stand out): its body and
+     * attachments as drawn, each text bounded ([TextBudget]), so that a row of any size costs the
+     * screen a bounded layout.
+     */
+    fun of(row: MessageRow, me: String?): MessageModel {
+        val body = (row.body as? MessageBody.Rich)?.let { RichRules.bounded(it.text, me, TextBudget(TextBudget.BODY)) }
+        val budget = TextBudget(TextBudget.ATTACHMENTS)
+        return MessageModel(body, AttachmentRules.tree(row.attachments) { AttachmentRules.shown(it, me, budget) })
+    }
+}
+
+object AttachmentRules {
+    /** [a] as drawn ([budget]: what its texts may still take); null for a card with nothing in it. */
+    fun shown(a: AttachmentContent, me: String?, budget: TextBudget): Shown? {
+        fun rich(t: RichText?): List<RichBlock>? =
+            t?.let { RichRules.bounded(it, me, budget) }?.takeIf { blocks -> blocks.any { it.runs.isNotEmpty() } }
+        return when (a) {
+            is AttachmentContent.Image ->
+                if (a.url.isBlank()) {
+                    Shown.FileCard(name(a.name), FileKind.OTHER, size(a.size), extension(a.name), rich(a.caption))
+                } else {
+                    Shown.Picture(a.url, ImageBox.of(a.width?.toLong(), a.height?.toLong()), name(a.name), size(a.size), rich(a.caption))
+                }
+            is AttachmentContent.File -> Shown.FileCard(
+                name(a.name),
+                when (a.media) {
+                    FileMedia.AUDIO -> FileKind.AUDIO
+                    FileMedia.VIDEO -> FileKind.VIDEO
+                    FileMedia.OTHER -> FileKind.OTHER
+                },
+                size(a.size),
+                extension(a.name),
+                rich(a.caption),
+            )
+            is AttachmentContent.Quote -> Shown.Quote(
+                a.author.takeIf { it.isNotBlank() },
+                a.avatarUrl?.takeIf { it.isNotEmpty() },
+                a.tsMs,
+                rich(a.text),
+                a.messageId?.takeIf { it.isNotEmpty() },
+            )
+            is AttachmentContent.Card -> {
+                val card = Shown.Card(name(a.title), a.link?.takeIf(LinkRules::opens), name(a.author), rich(a.text))
+                if (card.title == null && card.author == null && card.text == null) null else card
+            }
+            is AttachmentContent.LinkPreview -> Shown.LinkPreview(
+                a.url.takeIf(LinkRules::opens),
+                name(a.title),
+                a.description?.takeIf { it.isNotBlank() }?.let { d -> cut(d, budget) },
+                name(a.site),
+            )
+            AttachmentContent.Removed -> Shown.Removed
+        }
+    }
+
+    private fun name(n: String?): String? = n?.takeIf { it.isNotBlank() }
+
+    /** A size the screen can count with; none above [Long.MAX_VALUE] (a hostile `u64`). */
+    fun size(bytes: ULong?): Long? = bytes?.takeIf { it <= Long.MAX_VALUE.toULong() }?.toLong()
+
+    /** What of [text] the [budget] still allows, ending in `…` when cut; null when nothing is left. */
+    private fun cut(text: String, budget: TextBudget): String? {
+        val keep = budget.cut(text)
+        if (keep == 0) return null
+        return if (keep < text.length) text.substring(0, keep) + RichRules.ELLIPSIS else text
+    }
+
+    /** A file name's extension in capitals ("PDF"), as the desktop's card shows it; null without a short one. */
+    fun extension(name: String?): String? {
+        val dot = name?.lastIndexOf('.') ?: return null
+        if (dot <= 0 || dot == name.length - 1) return null
+        val ext = name.substring(dot + 1)
+        return ext.takeIf { e -> e.length <= 8 && e.all { it.isLetterOrDigit() } }?.uppercase(Locale.ROOT)
+    }
+
+    /**
+     * The attachments in the facade's order as a tree: each one after a quote or card one level
+     * deeper goes into it. A depth that skips a level goes into the nearest shallower one; a card
+     * with nothing in it and nothing nested is left out.
+     */
+    fun tree(list: List<Attachment>, shown: (AttachmentContent) -> Shown?): List<AttachmentNode> {
+        class Building(val depth: Int, val shown: Shown?, val children: MutableList<Building> = ArrayList())
+        val roots = ArrayList<Building>()
+        val stack = ArrayList<Building>()
+        for (a in list) {
+            val depth = a.depth.toInt()
+            while (stack.isNotEmpty() && stack.last().depth >= depth) stack.removeAt(stack.lastIndex)
+            val node = Building(depth, shown(a.content))
+            (stack.lastOrNull()?.children ?: roots) += node
+            stack += node
+        }
+        fun done(b: Building): AttachmentNode? {
+            val children = b.children.mapNotNull(::done)
+            if (b.shown == null && children.isEmpty()) return null
+            return AttachmentNode(b.shown, children)
+        }
+        return roots.mapNotNull(::done)
+    }
+}
+
+object QuoteRules {
+    /** Where a tap on a quote of [messageId] goes: that message when it is a row of [view], else nowhere. */
+    fun target(messageId: String?, view: TimelineView): String? = messageId?.takeIf { view.indexOf(it) != null }
+
+    /**
+     * Whether a send quoting [ids] waits for an older page of [snapshot] first: the facade quotes
+     * only rows of the loaded timeline, and a quote kept across leaving the room or a restart may
+     * be of a message above the first page. Not while a page loads or after a failed one.
+     */
+    fun needsOlder(snapshot: TimelineSnapshot?, ids: List<String>): Boolean =
+        snapshot != null &&
+            snapshot.firstPageLoaded &&
+            !snapshot.loadingBefore &&
+            snapshot.historyError == null &&
+            snapshot.hasMoreBefore &&
+            missing(snapshot, ids)
+
+    /** Whether a quote of [ids] the facade refused may be of a message not loaded yet (older pages remain). */
+    fun notLoaded(snapshot: TimelineSnapshot?, ids: List<String>): Boolean =
+        snapshot != null && snapshot.hasMoreBefore && missing(snapshot, ids)
+
+    private fun missing(snapshot: TimelineSnapshot, ids: List<String>): Boolean {
+        val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size)) { it.id }
+        return ids.any { it !in rows }
+    }
+}
+
+/** What a reaction's emoji shows. */
+enum class EmojiGlyph {
+    /** The custom emoji's picture. */
+    PICTURE,
+
+    /** An empty place of the picture's size while it loads, so that the chips do not move when it comes. */
+    BLANK,
+
+    /** The emoji's text (a Unicode emoji, or `:code:` of a custom one that cannot be shown). */
+    TEXT,
+}
+
+object ReactionRules {
+    /**
+     * [hasPicture]: a custom emoji with a picture address; [loaded]: its picture is here;
+     * [failed]: it will not come (a failure, or no picture Android decodes).
+     */
+    fun glyph(hasPicture: Boolean, loaded: Boolean, failed: Boolean): EmojiGlyph = when {
+        !hasPicture -> EmojiGlyph.TEXT
+        loaded -> EmojiGlyph.PICTURE
+        failed -> EmojiGlyph.TEXT
+        else -> EmojiGlyph.BLANK
+    }
+}
+
+/** A file size in the user's units, as the desktop counts them (1024, one decimal under 10). */
+object FileSizes {
+    enum class Unit(val key: String) {
+        B("room_panel.size_b"),
+        KB("room_panel.size_kb"),
+        MB("room_panel.size_mb"),
+        GB("room_panel.size_gb"),
+    }
+
+    /** [bytes] as a number and its unit. */
+    fun parts(bytes: Long): Pair<Double, Unit> {
+        var v = bytes.coerceAtLeast(0).toDouble()
+        var u = 0
+        val units = Unit.entries
+        while (v >= 1024.0 && u < units.lastIndex) {
+            v /= 1024.0
+            u++
+        }
+        return v to units[u]
+    }
+
+    /** "1,5 МБ": the number in [locale], then the unit's name ([unitName] resolves its key). */
+    fun format(bytes: Long, locale: Locale, unitName: (LocalizedText) -> String): String {
+        val (value, unit) = parts(bytes)
+        val number = NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = if (unit != Unit.B && value < 10.0) 1 else 0
+            minimumFractionDigits = maximumFractionDigits
+            roundingMode = RoundingMode.HALF_EVEN
+            // "1023 B", as the desktop: no group separators.
+            isGroupingUsed = false
+        }
+        return number.format(value) + " " + unitName(text(unit.key))
+    }
+}
