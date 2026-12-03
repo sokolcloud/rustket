@@ -934,6 +934,10 @@ impl InboxScreen {
     }
 }
 
+/// Characters of a parent's text [`thread_title`] reads: its first line is
+/// looked for only this far.
+const THREAD_TITLE_SOURCE_CHARS: usize = 8192;
+
 /// The first line of a thread's parent, if loaded.
 fn thread_title(ws: &Workspace, tmid: &str) -> String {
     ws.thread_index()
@@ -944,7 +948,7 @@ fn thread_title(ws: &Workspace, tmid: &str) -> String {
             if crate::e2e::shown::undecrypted(p) {
                 return t!("preview.encrypted").into_owned();
             }
-            p.plain_text()
+            p.plain_text_prefix(THREAD_TITLE_SOURCE_CHARS)
                 .lines()
                 .map(str::trim)
                 .find(|l| !l.is_empty())

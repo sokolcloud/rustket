@@ -695,6 +695,12 @@ room_render.show_more:
   es: "Mostrar más"
   th: "แสดงเพิ่มเติม"
   zh: "显示更多"
+room_render.reactions_more:
+  en: "+%{count}"
+  ru: "+%{count}"
+  es: "+%{count}"
+  th: "+%{count}"
+  zh: "+%{count}"
 room_render.show_less:
   en: "Show less"
   ru: "Свернуть"

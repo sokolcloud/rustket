@@ -322,116 +322,198 @@ pub struct TableCell {
     pub value: Vec<Inline>,
 }
 
+/// Where the plain-text walk writes: everything, or the first `left`
+/// characters (the walk stops once they are written).
+struct TextOut<'a> {
+    out: &'a mut String,
+    /// Characters still taken; `None`: no limit.
+    left: Option<usize>,
+    /// Nodes written so far.
+    visited: usize,
+}
+
+impl<'a> TextOut<'a> {
+    fn all(out: &'a mut String) -> Self {
+        Self {
+            out,
+            left: None,
+            visited: 0,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.left == Some(0)
+    }
+
+    fn push_str(&mut self, s: &str) {
+        match &mut self.left {
+            None => self.out.push_str(s),
+            Some(0) => {}
+            Some(left) => match s.char_indices().nth(*left) {
+                Some((cut, _)) => {
+                    self.out.push_str(&s[..cut]);
+                    *left = 0;
+                }
+                None => {
+                    self.out.push_str(s);
+                    *left -= s.chars().count();
+                }
+            },
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+}
+
+/// Whether the plain text of `i` has a character that is not whitespace,
+/// read only as far as the first one.
+fn has_text(i: &Inline) -> bool {
+    match i {
+        Inline::PlainText { value } | Inline::InlineKatex { value } => !value.trim().is_empty(),
+        Inline::Bold { value }
+        | Inline::Italic { value }
+        | Inline::Strike { value }
+        | Inline::Spoiler { value } => value.iter().any(has_text),
+        Inline::InlineCode { value } => !value.value.trim().is_empty(),
+        Inline::Link { value } => {
+            value.label.as_slice().iter().any(has_text) || !value.src.value.trim().is_empty()
+        }
+        Inline::Image { value } => value.label.as_slice().iter().any(has_text),
+        Inline::MentionUser { .. } | Inline::MentionChannel { .. } | Inline::Color { .. } => true,
+        Inline::Emoji(e) => match &e.unicode {
+            Some(u) => !u.trim().is_empty(),
+            None => e.short_code.is_some(),
+        },
+        Inline::Timestamp { value, .. } => !value.timestamp.trim().is_empty(),
+        Inline::Unknown(_) => false,
+    }
+}
+
+fn write_inlines(v: &[Inline], o: &mut TextOut<'_>) {
+    for i in v {
+        if o.full() {
+            return;
+        }
+        write_inline(i, o);
+    }
+}
+
+fn write_inline(i: &Inline, o: &mut TextOut<'_>) {
+    o.visited += 1;
+    match i {
+        Inline::PlainText { value } | Inline::InlineKatex { value } => o.push_str(value),
+        Inline::Bold { value }
+        | Inline::Italic { value }
+        | Inline::Strike { value }
+        | Inline::Spoiler { value } => write_inlines(value, o),
+        Inline::InlineCode { value } => o.push_str(&value.value),
+        Inline::Link { value } => {
+            let (before, left) = (o.out.len(), o.left);
+            let label = value.label.as_slice();
+            write_inlines(label, o);
+            // A label cut short is blank only if the rest of it is.
+            if o.out[before..].trim().is_empty() && (!o.full() || !label.iter().any(has_text)) {
+                o.out.truncate(before);
+                o.left = left;
+                o.push_str(&value.src.value);
+            }
+        }
+        Inline::Image { value } => write_inlines(value.label.as_slice(), o),
+        Inline::MentionUser { value } => {
+            o.push('@');
+            o.push_str(&value.value);
+        }
+        Inline::MentionChannel { value } => {
+            o.push('#');
+            o.push_str(&value.value);
+        }
+        Inline::Emoji(e) => {
+            if let Some(u) = &e.unicode {
+                o.push_str(u);
+            } else if let Some(s) = &e.short_code {
+                o.push(':');
+                o.push_str(s);
+                o.push(':');
+            }
+        }
+        Inline::Color { value } => {
+            o.push_str(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b));
+        }
+        Inline::Timestamp { value, .. } => o.push_str(&value.timestamp),
+        Inline::Unknown(_) => {}
+    }
+}
+
+/// `items`, each written by `write`, separated by `sep`.
+fn write_joined<T>(
+    items: &[T],
+    sep: char,
+    o: &mut TextOut<'_>,
+    mut write: impl FnMut(&T, &mut TextOut<'_>),
+) {
+    for (i, x) in items.iter().enumerate() {
+        if o.full() {
+            return;
+        }
+        if i > 0 {
+            o.push(sep);
+        }
+        write(x, o);
+    }
+}
+
+fn write_block(b: &Block, o: &mut TextOut<'_>) {
+    o.visited += 1;
+    match b {
+        Block::Paragraph { value }
+        | Block::BigEmoji { value }
+        | Block::Heading { value, .. }
+        | Block::ListItem { value, .. } => write_inlines(value, o),
+        Block::Code { value, .. } => {
+            write_joined(value, '\n', o, |l, o| o.push_str(&l.value.value))
+        }
+        Block::Quote { value } | Block::Blockquote { value } | Block::SpoilerBlock { value } => {
+            write_joined(value, '\n', o, write_block)
+        }
+        Block::UnorderedList { value } | Block::OrderedList { value } => {
+            write_joined(value, '\n', o, |item, o| write_inlines(&item.value, o));
+        }
+        Block::Tasks { value } => write_joined(value, '\n', o, |t, o| write_inlines(&t.value, o)),
+        Block::Katex { value } => o.push_str(value),
+        Block::Table { value, .. } => {
+            for row in std::iter::once(&value.header).chain(value.rows.iter().map(|r| &r.value)) {
+                if o.full() {
+                    return;
+                }
+                for (i, c) in row.iter().enumerate() {
+                    if i > 0 {
+                        o.push('\t');
+                    }
+                    write_inlines(&c.value, o);
+                }
+                o.push('\n');
+            }
+        }
+        Block::LineBreak | Block::HorizontalRule { .. } | Block::Unknown(_) => {}
+    }
+}
+
+fn write_root(root: &[Block], o: &mut TextOut<'_>) {
+    write_joined(root, '\n', o, write_block);
+}
+
 impl Inline {
     /// Plain-text rendering of the node (for previews/notifications).
     pub fn plain_text(&self, out: &mut String) {
-        match self {
-            Inline::PlainText { value } | Inline::InlineKatex { value } => out.push_str(value),
-            Inline::Bold { value }
-            | Inline::Italic { value }
-            | Inline::Strike { value }
-            | Inline::Spoiler { value } => value.iter().for_each(|i| i.plain_text(out)),
-            Inline::InlineCode { value } => out.push_str(&value.value),
-            Inline::Link { value } => {
-                let before = out.len();
-                value
-                    .label
-                    .as_slice()
-                    .iter()
-                    .for_each(|i| i.plain_text(out));
-                if out[before..].trim().is_empty() {
-                    out.truncate(before);
-                    out.push_str(&value.src.value);
-                }
-            }
-            Inline::Image { value } => value
-                .label
-                .as_slice()
-                .iter()
-                .for_each(|i| i.plain_text(out)),
-            Inline::MentionUser { value } => {
-                out.push('@');
-                out.push_str(&value.value);
-            }
-            Inline::MentionChannel { value } => {
-                out.push('#');
-                out.push_str(&value.value);
-            }
-            Inline::Emoji(e) => {
-                if let Some(u) = &e.unicode {
-                    out.push_str(u);
-                } else if let Some(s) = &e.short_code {
-                    out.push(':');
-                    out.push_str(s);
-                    out.push(':');
-                }
-            }
-            Inline::Color { value } => {
-                out.push_str(&format!("#{:02x}{:02x}{:02x}", value.r, value.g, value.b));
-            }
-            Inline::Timestamp { value, .. } => out.push_str(&value.timestamp),
-            Inline::Unknown(_) => {}
-        }
+        write_inline(self, &mut TextOut::all(out));
     }
 }
 
 impl Block {
     pub fn plain_text(&self, out: &mut String) {
-        let inl = |v: &[Inline], out: &mut String| v.iter().for_each(|i| i.plain_text(out));
-        match self {
-            Block::Paragraph { value }
-            | Block::BigEmoji { value }
-            | Block::Heading { value, .. }
-            | Block::ListItem { value, .. } => inl(value, out),
-            Block::Code { value, .. } => {
-                for (i, l) in value.iter().enumerate() {
-                    if i > 0 {
-                        out.push('\n');
-                    }
-                    out.push_str(&l.value.value);
-                }
-            }
-            Block::Quote { value }
-            | Block::Blockquote { value }
-            | Block::SpoilerBlock { value } => {
-                for (i, b) in value.iter().enumerate() {
-                    if i > 0 {
-                        out.push('\n');
-                    }
-                    b.plain_text(out);
-                }
-            }
-            Block::UnorderedList { value } | Block::OrderedList { value } => {
-                for (i, item) in value.iter().enumerate() {
-                    if i > 0 {
-                        out.push('\n');
-                    }
-                    inl(&item.value, out);
-                }
-            }
-            Block::Tasks { value } => {
-                for (i, t) in value.iter().enumerate() {
-                    if i > 0 {
-                        out.push('\n');
-                    }
-                    inl(&t.value, out);
-                }
-            }
-            Block::Katex { value } => out.push_str(value),
-            Block::Table { value, .. } => {
-                for row in std::iter::once(&value.header).chain(value.rows.iter().map(|r| &r.value))
-                {
-                    for (i, c) in row.iter().enumerate() {
-                        if i > 0 {
-                            out.push('\t');
-                        }
-                        inl(&c.value, out);
-                    }
-                    out.push('\n');
-                }
-            }
-            Block::LineBreak | Block::HorizontalRule { .. } | Block::Unknown(_) => {}
-        }
+        write_block(self, &mut TextOut::all(out));
     }
 }
 
@@ -489,12 +571,22 @@ pub fn contains_unknown(root: &[Block]) -> bool {
 /// Plain-text rendering of a whole `md` root, one line per block.
 pub fn to_plain_text(root: &[Block]) -> String {
     let mut out = String::new();
-    for (i, b) in root.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        b.plain_text(&mut out);
-    }
+    write_root(root, &mut TextOut::all(&mut out));
+    out
+}
+
+/// The first `max_chars` characters of [`to_plain_text`], walking the
+/// tree only until they are written.
+pub fn to_plain_text_prefix(root: &[Block], max_chars: usize) -> String {
+    let mut out = String::new();
+    write_root(
+        root,
+        &mut TextOut {
+            out: &mut out,
+            left: Some(max_chars),
+            visited: 0,
+        },
+    );
     out
 }
 
@@ -584,5 +676,122 @@ mod tests {
         let back = serde_json::to_value(&root).unwrap();
         assert_eq!(back, serde_json::from_str::<Value>(json).unwrap());
         assert_eq!(to_plain_text(&root), ":smile:x");
+    }
+
+    fn plain(v: &str) -> Value {
+        serde_json::json!({"type": "PLAIN_TEXT", "value": v})
+    }
+
+    /// A root with every node kind, links with blank labels included.
+    fn every_node() -> Root {
+        serde_json::from_value(serde_json::json!([
+            {"type": "PARAGRAPH", "value": [
+                plain("a "),
+                {"type": "BOLD", "value": [plain("b"), {"type": "ITALIC", "value": [plain("bi")]}]},
+                {"type": "STRIKE", "value": [plain("s")]},
+                {"type": "SPOILER", "value": [plain("secret")]},
+                {"type": "INLINE_CODE", "value": plain("x()")},
+                {"type": "LINK", "value": {"src": plain("https://rust-lang.org"), "label": [plain("Rust")]}},
+                {"type": "LINK", "value": {"src": plain("https://example.org/x"), "label": []}},
+                {"type": "LINK", "value": {"src": plain("https://e.org/blank"), "label": [plain("   "), {"type": "BOLD", "value": [plain("  ")]}]}},
+                {"type": "LINK", "value": {"src": plain("https://e.org/late"), "label": [plain("    "), plain("late")]}},
+                {"type": "MENTION_USER", "value": plain("bob")},
+                {"type": "MENTION_CHANNEL", "value": plain("general")},
+                {"type": "EMOJI", "value": plain("smile"), "shortCode": "smile"},
+                {"type": "EMOJI", "value": null, "unicode": "🎉"},
+                {"type": "INLINE_KATEX", "value": "x^2"},
+                {"type": "TIMESTAMP", "value": {"timestamp": "1700000000", "format": "d"}},
+                {"type": "COLOR", "value": {"r": 255, "g": 0, "b": 0, "a": 255}},
+                {"type": "IMAGE", "value": {"src": plain("https://i.example/p.png"), "label": plain("pic")}},
+                {"type": "MYSTERY", "value": [plain("unknown")]},
+                plain("Привет 👩🏽‍💻"),
+            ]},
+            {"type": "HEADING", "level": 1, "value": [plain("Title")]},
+            {"type": "CODE", "language": "rust", "value": [
+                {"type": "CODE_LINE", "value": plain("fn main() {")},
+                {"type": "CODE_LINE", "value": plain("}")}
+            ]},
+            {"type": "QUOTE", "value": [{"type": "PARAGRAPH", "value": [plain("quoted")]}, {"type": "PARAGRAPH", "value": [plain("q2")]}]},
+            {"type": "BLOCKQUOTE", "value": [{"type": "PARAGRAPH", "value": [plain("legacy")]}]},
+            {"type": "UNORDERED_LIST", "value": [{"type": "LIST_ITEM", "value": [plain("u1")]}, {"type": "LIST_ITEM", "value": [plain("u2")]}]},
+            {"type": "ORDERED_LIST", "value": [{"type": "LIST_ITEM", "number": 3, "value": [plain("o3")]}]},
+            {"type": "TASKS", "value": [{"type": "TASK", "status": true, "value": [plain("done")]}, {"type": "TASK", "status": false, "value": [plain("todo")]}]},
+            {"type": "SPOILER_BLOCK", "value": [{"type": "PARAGRAPH", "value": [plain("hidden")]}]},
+            {"type": "LINE_BREAK", "value": null},
+            {"type": "HORIZONTAL_RULE"},
+            {"type": "KATEX", "value": "e^{i\\pi}"},
+            {"type": "TABLE", "value": {"header": [
+                    {"type": "TABLE_CELL", "value": [plain("H1")]},
+                    {"type": "TABLE_CELL", "value": [plain("H2")]}],
+                "rows": [{"type": "TABLE_ROW", "value": [
+                    {"type": "TABLE_CELL", "value": [plain("c1")]},
+                    {"type": "TABLE_CELL", "value": [plain("c2")]}]}]}},
+            {"type": "BIG_EMOJI", "value": [
+                {"type": "EMOJI", "value": null, "unicode": "🎉"},
+                {"type": "EMOJI", "value": null, "unicode": "👍"}]},
+            {"type": "HOLOGRAM", "value": [plain("fallback")]},
+        ]))
+        .unwrap()
+    }
+
+    /// The prefix is the start of the whole plain text, at every length,
+    /// for every node kind (also a blank link label cut short).
+    #[test]
+    fn plain_text_prefix_is_the_start_of_plain_text() {
+        let root = every_node();
+        let whole = to_plain_text(&root);
+        assert!(whole.contains("https://example.org/x"));
+        assert!(whole.contains("https://e.org/blank"));
+        assert!(!whole.contains("https://e.org/late"));
+        let chars = whole.chars().count();
+        for n in 0..=chars + 2 {
+            let want: String = whole.chars().take(n).collect();
+            assert_eq!(to_plain_text_prefix(&root, n), want, "{n}");
+        }
+        // Every node on its own, each block as a root.
+        for b in &root {
+            let one = std::slice::from_ref(b);
+            let whole = to_plain_text(one);
+            for n in 0..=whole.chars().count() + 1 {
+                let want: String = whole.chars().take(n).collect();
+                assert_eq!(to_plain_text_prefix(one, n), want, "{b:?} {n}");
+            }
+        }
+        // The message falls back to `msg` without `md`.
+        let m = crate::models::Message {
+            msg: "héllo wörld".into(),
+            ..Default::default()
+        };
+        assert_eq!(m.plain_text_prefix(4), "héll");
+        assert_eq!(m.plain_text_prefix(100), m.plain_text());
+        let m = message_with_md(serde_json::to_value(&root).unwrap());
+        assert_eq!(m.plain_text_prefix(chars + 5), m.plain_text());
+    }
+
+    /// The walk stops when the prefix is written: a long tree is not read
+    /// to its end.
+    #[test]
+    fn plain_text_prefix_stops_early() {
+        let wide: Vec<Value> = (0..10_000)
+            .map(|i| serde_json::json!({"type": "BOLD", "value": [plain(&format!("w{i} "))]}))
+            .collect();
+        let root: Root = serde_json::from_value(serde_json::json!([
+            {"type": "PARAGRAPH", "value": wide},
+            {"type": "PARAGRAPH", "value": [plain("tail")]},
+        ]))
+        .unwrap();
+        let mut out = String::new();
+        let mut o = TextOut {
+            out: &mut out,
+            left: Some(20),
+            visited: 0,
+        };
+        write_root(&root, &mut o);
+        assert!(o.visited < 20, "{}", o.visited);
+        assert_eq!(out, "w0 w1 w2 w3 w4 w5 w6");
+        let mut all = String::new();
+        let mut o = TextOut::all(&mut all);
+        write_root(&root, &mut o);
+        assert_eq!(o.visited, 20_003);
     }
 }

@@ -251,6 +251,18 @@ impl Message {
             _ => self.msg.clone(),
         }
     }
+
+    /// The first `max_chars` characters of [`Message::plain_text`], read
+    /// only as far as they go.
+    pub fn plain_text_prefix(&self, max_chars: usize) -> String {
+        match &self.md {
+            Some(md) if !md.is_empty() => super::md::to_plain_text_prefix(md, max_chars),
+            _ => match self.msg.char_indices().nth(max_chars) {
+                Some((cut, _)) => self.msg[..cut].to_owned(),
+                None => self.msg.clone(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

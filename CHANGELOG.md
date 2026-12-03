@@ -9,16 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- When a workspace cannot connect, its reconnecting banner says why from the
-  second attempt on: the server unreachable, no answer in time, or a server
-  that refuses the live connection with an HTTP status (for example 404
-  from a proxy that passes only plain HTTP requests, not WebSocket
-  connections). Rustket keeps retrying as before.
 - The notice about a message that is too long uses the right plural form of
   "characters" for its limit. An external locale file that translated it
   needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with
   `%{count}`) in place of `room_composer.too_long`; until then that notice
   shows the bundled text.
+
+## [0.4.1] - 2026-12-03
+
+### Changed
+
+- When a workspace cannot connect, its reconnecting banner says why from the
+  second attempt on: the server unreachable, no answer in time, or a server
+  that refuses the live connection with an HTTP status (for example 404
+  from a proxy that passes only plain HTTP requests, not WebSocket
+  connections). Rustket keeps retrying as before.
+- A very long message is shown in steps. Its text, quotes, attachment texts
+  and link previews together show at most 16,384 characters; where that
+  ends, the part is cut with **Show more**, and what comes after it
+  (further attachments and images included) waits behind one **Show more**
+  at the end of the message. Each click shows up to 65,536 characters more,
+  and **Show less** folds it again. Before, **Show more** showed the whole
+  message at once, however long. Apart from the limits below, messages of
+  ordinary length look as before.
+- In a message of any length, until **Show more** is clicked, a table
+  shows at most 50 rows and 1,024 characters of a cell, a line of code at
+  most 1,024 characters and a formula at most 4,096; where something is
+  cut, **Show more** shows the rest (**Copy** of a code block still copies
+  all of it). In a past chat opened from **Contact history**, **Show
+  more** cannot be clicked.
+- A mention shows at most 64 characters of a user's or channel's name,
+  followed by "…"; clicking it still opens that user or room.
+- The tooltip of a reaction names at most 20 users, then "+N"; the dialog
+  of who reacted lists at most 200 users per tab, then "+N".
+- A link whose address is longer than 8 KiB is shown as plain text and
+  opens nothing, and no image or avatar is loaded from such an address.
+- A message shows at most 10 link previews.
+- Text that the server marks as an emoji but that is not one, and an
+  emoji followed by a long run of combining marks, are drawn as text
+  instead of with the colour emoji font.
+- A search result whose first match lies beyond the first 16,384 characters
+  of the message shows the start of the message, without highlights.
 
 ### Fixed
 
@@ -30,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was written during the outage stayed missing until the room was loaded
   again. A room whose catch-up fails is now loaded again instead of waiting
   for the next reconnect.
+- A workspace no longer stops syncing when **Retry now** is clicked while
+  it is offline and a sync it started earlier is still running; before,
+  it did not sync again until Rustket was restarted.
 - Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redo in the message editor of a
   room and of a thread, also while editing a message (⌘Z and ⇧⌘Z on macOS),
   with a Russian or other non-Latin keyboard layout too. Typing is undone
@@ -49,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A malformed message or list from the server no longer puts part of its
   text into the log: errors about server data say what kind of value was
   expected, never the value.
+- Any member of a room could send a message that made Rustket use tens of
+  gigabytes of memory or freeze while the room was shown: a huge text or
+  quote, a huge table cell, line of code or mention, or thousands of
+  reactions. Rustket now lays out only about as much of such a message as
+  it shows, in the room and in the pinned, starred, mentions and search
+  panels, and only the start of a huge topic in the room's header. This is
+  a first step: other data from a server can still make Rustket slow or
+  use much memory.
 
 ## [0.4.0] - 2026-11-28
 
@@ -714,7 +756,8 @@ First public release.
 - Auth tokens and end-to-end encryption keys are kept in the desktop keyring,
   with a warned-about private file fallback when no keyring is available.
 
-[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/sokolcloud/rustket/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sokolcloud/rustket/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/sokolcloud/rustket/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/sokolcloud/rustket/compare/v0.3.0...v0.3.1

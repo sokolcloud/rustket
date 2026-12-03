@@ -42,6 +42,8 @@ pub(crate) struct Env<'a> {
     pub prefs: &'a UiPrefs,
     pub rid: &'a str,
     pub source: &'a Source,
+    /// Hidden-word matches of the list's rows.
+    pub collapse: &'a super::list::CollapseCache,
 }
 
 impl<'a> Env<'a> {
@@ -138,28 +140,13 @@ pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
     let mut probe = |url: &str| {
         (env.images.contains(url) || env.images.shows_initials(url)).hash(&mut h);
     };
-    let custom_emoji = |text: &str, probe: &mut dyn FnMut(&str)| {
-        if text.len() > 8192 || !text.contains(':') {
-            return;
-        }
-        for code in text.split(':').filter(|c| {
-            !c.is_empty()
-                && c.len() <= 64
-                && c.chars()
-                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '+'))
-        }) {
-            if let Some(url) = env
-                .ws
-                .emoji()
-                .resolve(code)
-                .and_then(|e| e.custom_url(env.server))
-            {
-                probe(&url);
-            }
-        }
-    };
     if let Some(e) = m.emoji.as_deref().filter(|e| !e.is_empty()) {
-        custom_emoji(&format!(":{}:", e.trim_matches(':')), &mut probe);
+        probe_custom_emoji(
+            env.ws,
+            env.server,
+            &format!(":{}:", e.trim_matches(':')),
+            &mut probe,
+        );
     } else if let Some(url) = m.avatar.as_deref().filter(|u| !u.is_empty()) {
         probe(&env.server.absolute(url));
     } else if let Some(u) = m.u.username.as_deref() {
@@ -170,9 +157,8 @@ pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
             },
         ));
     }
-    custom_emoji(&m.msg, &mut probe);
     for key in m.reactions.iter().flat_map(|r| r.keys()) {
-        custom_emoji(key, &mut probe);
+        probe_custom_emoji(env.ws, env.server, key, &mut probe);
     }
     if m.tcount.unwrap_or(0) > 0 {
         for u in m
@@ -188,6 +174,25 @@ pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
             ));
         }
     }
+    body_images_key(env.images, env.ws, env.server, m).hash(&mut h);
+    h.finish()
+}
+
+/// Which of the images the body of `m` shows (custom emoji of the text,
+/// attachment images, link preview images) are loaded or answered with
+/// initials: part of every key of a rendered body.
+pub(crate) fn body_images_key(
+    images: &Images,
+    ws: &Workspace,
+    server: &ServerUrl,
+    m: &RcMessage,
+) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    let mut probe = |url: &str| {
+        (images.contains(url) || images.shows_initials(url)).hash(&mut h);
+    };
+    probe_custom_emoji(ws, server, &m.msg, &mut probe);
     fn walk(
         list: &[rocketchat::models::MessageAttachment],
         server: &ServerUrl,
@@ -211,12 +216,29 @@ pub(crate) fn images_key(env: &Env<'_>, m: &RcMessage) -> u64 {
         }
     }
     if let Some(list) = &m.attachments {
-        walk(list, env.server, &mut probe, 0);
+        walk(list, server, &mut probe, 0);
     }
-    for img in m.urls.iter().flatten().filter_map(render::preview_image) {
+    for img in render::preview_images(m.urls.as_deref().unwrap_or_default()) {
         probe(&img);
     }
     h.finish()
+}
+
+/// Probes the custom emoji `:code:` of `text` (texts over 8 KiB are skipped).
+fn probe_custom_emoji(ws: &Workspace, server: &ServerUrl, text: &str, probe: &mut dyn FnMut(&str)) {
+    if text.len() > 8192 || !text.contains(':') {
+        return;
+    }
+    for code in text.split(':').filter(|c| {
+        !c.is_empty()
+            && c.len() <= 64
+            && c.chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '+'))
+    }) {
+        if let Some(url) = ws.emoji().resolve(code).and_then(|e| e.custom_url(server)) {
+            probe(&url);
+        }
+    }
 }
 
 fn author_avatar(env: &Env<'_>, m: &RcMessage, name: &str) -> El {
@@ -311,10 +333,7 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
         }
         let piece = emoji_piece(key, &rc);
         let mine = me.is_some_and(|u| r.usernames.iter().any(|x| x == u));
-        let who = match (&r.names, rc.use_real_names) {
-            (Some(names), true) if names.len() == r.usernames.len() => names.join(", "),
-            _ => r.usernames.join(", "),
-        };
+        let who = reactors_tip(r, rc.use_real_names);
         let pill = reaction_pill(
             emoji_element::<Message>(piece, 16.0),
             render_count(r.usernames.len()),
@@ -358,6 +377,32 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
             .vertical_spacing(SPACE_1)
             .into(),
     )
+}
+
+/// Most users a reaction's tooltip names.
+const TIP_USERS: usize = 20;
+
+/// The users a reaction's tooltip names: the first [`TIP_USERS`] (real
+/// names when they are known for all), then "+K" for the rest.
+pub(crate) fn reactors_tip(r: &rocketchat::models::Reaction, real: bool) -> String {
+    let names = match (&r.names, real) {
+        (Some(names), true) if names.len() == r.usernames.len() => names,
+        _ => &r.usernames,
+    };
+    let mut who = names
+        .iter()
+        .take(TIP_USERS)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > TIP_USERS {
+        who.push(' ');
+        who.push_str(&t!(
+            "room_render.reactions_more",
+            count = names.len() - TIP_USERS
+        ));
+    }
+    who
 }
 
 fn render_count(n: usize) -> u32 {
@@ -430,6 +475,9 @@ fn thread_part(env: &Env<'_>, m: &RcMessage, unread: Option<BadgeKind>) -> Optio
 
 /// Longest thread-parent excerpt shown above a reply that was also sent to the room.
 const THREAD_EXCERPT_CHARS: usize = 120;
+/// Characters of the parent's text an excerpt is made of: a parent's text is
+/// read only this far, which every ordinary parent fits in whole.
+const THREAD_EXCERPT_SOURCE_CHARS: usize = 8192;
 
 /// One-line excerpt of the thread parent of `m` when `m` is a thread reply shown
 /// in the room (`tshow`). `Some("")`: the parent is not loaded or has no text.
@@ -450,7 +498,10 @@ pub(crate) fn thread_parent_excerpt(env: &Env<'_>, m: &RcMessage) -> Option<Stri
     if p.is_encrypted() {
         return Some(String::new());
     }
-    let mut s = crate::format::md_one_line(&render::plain_text(p), env.prefs.clock_24h);
+    let mut s = crate::format::md_one_line(
+        &render::plain_text_prefix(p, THREAD_EXCERPT_SOURCE_CHARS),
+        env.prefs.clock_24h,
+    );
     if let Some((cut, _)) = s.char_indices().nth(THREAD_EXCERPT_CHARS) {
         s.truncate(cut);
         s.push('…');
@@ -950,5 +1001,26 @@ mod tests {
             assert!(highlights_for(&ws, &m, IndicatorScheme::Rustket));
             assert!(!highlights_for(&ws, &m, IndicatorScheme::RocketChat));
         }
+    }
+
+    /// A reaction's tooltip names at most 20 users, then "+K"; fewer are
+    /// all named, real names only when known for every user.
+    #[test]
+    fn reaction_tip_names_at_most_20() {
+        let r = |n: usize, names: bool| rocketchat::models::Reaction {
+            usernames: (0..n).map(|i| format!("u{i}")).collect(),
+            names: names.then(|| (0..n).map(|i| format!("N{i}")).collect()),
+        };
+        assert_eq!(reactors_tip(&r(3, false), true), "u0, u1, u2");
+        assert_eq!(reactors_tip(&r(3, true), true), "N0, N1, N2");
+        assert_eq!(reactors_tip(&r(3, true), false), "u0, u1, u2");
+        let more = rust_i18n::t!("room_render.reactions_more", count = 4980).into_owned();
+        let tip = reactors_tip(&r(5000, false), false);
+        assert_eq!(tip.matches(", ").count(), 19, "{tip}");
+        assert!(
+            tip.starts_with("u0, u1,") && tip.ends_with(&format!("u19 {more}")),
+            "{tip}"
+        );
+        assert_eq!(reactors_tip(&r(20, false), false).matches(", ").count(), 19);
     }
 }

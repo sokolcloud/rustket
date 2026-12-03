@@ -201,7 +201,7 @@ pub struct ServerCache {
     later_rev: Option<u64>,
     /// When the Later data was last written.
     later_written: Option<Instant>,
-    /// Later's messages as last written (`room::render::message_key`):
+    /// Later's messages as last written ([`later_key`]):
     /// later writes carry only the ones that changed.
     later_keys: HashMap<String, u64>,
 }
@@ -447,6 +447,31 @@ fn collect_later(s: &mut ServerState, full: bool, now: Instant, batch: &mut Batc
     batch.later = Some(later_write(&s.workspace, &mut s.cache.later_keys, full));
 }
 
+/// A hash of everything of `m` a Later write keeps that changes: a write
+/// carries the messages whose hash changed.
+fn later_key(m: &rocketchat::models::Message) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    m.id.hash(&mut h);
+    m.updated_at.map(|d| d.timestamp_millis()).hash(&mut h);
+    m.msg.hash(&mut h);
+    m.e2e.hash(&mut h);
+    m.tcount.hash(&mut h);
+    m.tlm.map(|d| d.timestamp_millis()).hash(&mut h);
+    m.dcount.hash(&mut h);
+    m.pinned.hash(&mut h);
+    m.starred.as_ref().map(Vec::len).hash(&mut h);
+    m.temp.hash(&mut h);
+    if let Some(r) = &m.reactions {
+        for (k, v) in r {
+            k.hash(&mut h);
+            v.usernames.hash(&mut h);
+        }
+    }
+    m.replies.hash(&mut h);
+    h.finish()
+}
+
 /// The Later write: everything (`full`, or nothing written yet), else
 /// the messages that changed since the last write and the ones gone.
 fn later_write(
@@ -458,7 +483,7 @@ fn later_write(
     let keys: HashMap<String, u64> = idx
         .starred()
         .chain(idx.copies())
-        .map(|m| (m.id.clone(), crate::room::render::message_key(m)))
+        .map(|m| (m.id.clone(), later_key(m)))
         .collect();
     if full || written.is_empty() {
         *written = keys;

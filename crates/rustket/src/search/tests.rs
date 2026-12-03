@@ -135,6 +135,35 @@ fn highlights_index_the_text_shown() {
     }
 }
 
+/// A result's snippet is made of the text's first 16 KiB: a match past
+/// them is not looked for, and a short text gives what it gave before.
+#[test]
+fn snippet_reads_a_bounded_window() {
+    let words = ["needle".to_owned()];
+    let text = format!("{}needle", "word ".repeat(200_000));
+    let window = &text[..16 * 1024];
+    assert_eq!(
+        hit_snippet(&text, &words, 220),
+        hit_snippet(window, &words, 220)
+    );
+    let short = "a needle in a short text";
+    assert_eq!(
+        hit_snippet(short, &words, 220),
+        rustket_core::search::snippet(short, &words, 220)
+    );
+    // The tag of a text past the window follows its length and window.
+    assert_eq!(
+        text_tag(&text),
+        text_tag(&format!("{}x", &text[..text.len() - 1]))
+    );
+    assert_ne!(text_tag(&text), text_tag(&format!("{text}x")));
+    // The window counts characters: a match after 5,000 four-byte
+    // characters (the server's default message size) is found.
+    let wide = format!("{} needle", "😀".repeat(5_000));
+    let (_, ranges) = hit_snippet(&wide, &words, 220);
+    assert_eq!(ranges.len(), 1, "{ranges:?}");
+}
+
 fn server() -> crate::workspace::ServerState {
     let entry = rustket_core::config::ServerEntry {
         id: rustket_core::ServerId("s-search".into()),

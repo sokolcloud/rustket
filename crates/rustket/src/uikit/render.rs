@@ -587,7 +587,9 @@ fn preview(env: &Env<'_>, p: &PreviewBlock, app: Option<&str>) -> Element<'stati
                 )
                 .padding(0)
                 .style(style::button_bare)
-                .on_press(UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(u.clone())))),
+                .on_press(UiKitMsg::Render(Box::new(RenderMsg::OpenUrl(
+                    u.as_str().into(),
+                )))),
             ),
             None => text(label).size(TEXT_BODY).font(font_semibold()).into(),
         });

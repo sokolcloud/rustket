@@ -577,15 +577,30 @@ fn is_unread(e: &RoomEntry) -> bool {
     })
 }
 
+/// Characters of a message's text a preview or a thread title reads: an
+/// ordinary text fits in whole, and a longer one gives the same first
+/// [`PREVIEW_MAX_CHARS`] unless its start is mostly whitespace.
+const PREVIEW_SOURCE_CHARS: usize = 8192;
+
+/// `s` on one line (whitespace runs as one space), at most
+/// [`PREVIEW_MAX_CHARS`] characters with "…" where it was cut. Reads `s`
+/// only as far as the line it returns needs.
 fn truncate(s: &str) -> String {
-    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= PREVIEW_MAX_CHARS {
-        flat
-    } else {
-        let mut t: String = flat.chars().take(PREVIEW_MAX_CHARS - 1).collect();
-        t.push('…');
-        t
+    let mut out = String::new();
+    let chars = s
+        .split_whitespace()
+        .enumerate()
+        .flat_map(|(i, w)| (i > 0).then_some(' ').into_iter().chain(w.chars()));
+    for (count, c) in chars.enumerate() {
+        if count == PREVIEW_MAX_CHARS {
+            // One character too many: the last one makes room for "…".
+            out.pop();
+            out.push('…');
+            return out;
+        }
+        out.push(c);
     }
+    out
 }
 
 /// Structured last-message preview.
@@ -614,7 +629,9 @@ pub fn preview(
         let key = system_preview_key(m.t.as_deref().unwrap_or_default());
         let arg = (!m.msg.is_empty()).then(|| truncate(&m.msg));
         (PreviewKind::System, key, arg)
-    } else if let Some(text) = Some(m.plain_text()).filter(|t| !t.trim().is_empty()) {
+    } else if let Some(text) =
+        Some(m.plain_text_prefix(PREVIEW_SOURCE_CHARS)).filter(|t| !t.trim().is_empty())
+    {
         (
             PreviewKind::Text,
             "preview.text".into(),
@@ -1061,7 +1078,7 @@ fn thread_title(m: &Message) -> ThreadTitle {
     if m.is_encrypted() && !crate::e2e::shown::is_decrypted(m) {
         return ThreadTitle::Encrypted;
     }
-    let text = m.plain_text();
+    let text = m.plain_text_prefix(PREVIEW_SOURCE_CHARS);
     let first = text
         .lines()
         .map(str::trim)
@@ -1859,6 +1876,201 @@ mod tests {
         long.msg = "x".repeat(500);
         let p = preview(&ws, &long, RoomType::Channel, false, false);
         assert_eq!(p.text.unwrap().chars().count(), PREVIEW_MAX_CHARS);
+    }
+
+    /// `truncate` as it was before it read only a prefix.
+    fn whole_truncate(s: &str) -> String {
+        let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.chars().count() <= PREVIEW_MAX_CHARS {
+            flat
+        } else {
+            let mut t: String = flat.chars().take(PREVIEW_MAX_CHARS - 1).collect();
+            t.push('…');
+            t
+        }
+    }
+
+    /// The kind and text `preview` gave when it read the whole text.
+    fn whole_preview(m: &Message) -> (PreviewKind, Option<String>) {
+        if m.is_encrypted() && !crate::e2e::shown::is_decrypted(m) {
+            (PreviewKind::Encrypted, None)
+        } else if m.is_system() {
+            (
+                PreviewKind::System,
+                (!m.msg.is_empty()).then(|| whole_truncate(&m.msg)),
+            )
+        } else if let Some(t) = Some(m.plain_text()).filter(|t| !t.trim().is_empty()) {
+            (PreviewKind::Text, Some(whole_truncate(&t)))
+        } else if let Some(f) = m.file.as_ref().or(m.files.as_ref().and_then(|f| f.first())) {
+            let p = preview(&Workspace::new(), m, RoomType::Channel, false, false);
+            (p.kind, Some(whole_truncate(&f.name)))
+        } else if let Some(a) = m.attachments.as_ref().and_then(|a| a.first()) {
+            let p = preview(&Workspace::new(), m, RoomType::Channel, false, false);
+            let text = a
+                .title
+                .as_deref()
+                .or(a.text.as_deref())
+                .or(a.description.as_deref())
+                .map(whole_truncate);
+            (p.kind, text)
+        } else {
+            (PreviewKind::Text, None)
+        }
+    }
+
+    /// Every message object (`_id`, `rid` and a text or attachments) in a
+    /// fixture.
+    fn fixture_messages(v: &serde_json::Value, out: &mut Vec<Message>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.contains_key("_id")
+                    && o.contains_key("rid")
+                    && (o.contains_key("msg") || o.contains_key("attachments"))
+                    && let Ok(m) = serde_json::from_value::<Message>(v.clone())
+                {
+                    out.push(m);
+                }
+                o.values().for_each(|c| fixture_messages(c, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|c| fixture_messages(c, out)),
+            _ => {}
+        }
+    }
+
+    /// `preview` reads a prefix of the text and gives the same preview as
+    /// when it read the whole text: for the captured fixtures and for
+    /// ordinary messages of every kind it tells apart.
+    #[test]
+    fn preview_of_a_prefix_is_the_preview_of_the_whole() {
+        let mut ws = Workspace::new();
+        ws.apply_me(me("me", "me"));
+        let mut list = Vec::new();
+        for name in [
+            "channels_history.json",
+            "load_history.json",
+            "load_history_system.json",
+            "chat_get_message.json",
+            "chat_get_pinned.json",
+            "chat_get_starred.json",
+            "chat_get_mentioned.json",
+            "chat_get_thread_messages.json",
+            "chat_get_threads_list.json",
+            "chat_search.json",
+            "chat_sync_messages.json",
+            "chat_send_message.json",
+            "chat_update.json",
+            "message_forwarded.json",
+            "rooms_get.json",
+            "subscriptions_get.json",
+        ] {
+            fixture_messages(&crate::test_util::fixture(name), &mut list);
+        }
+        assert!(list.len() > 20, "{}", list.len());
+        let base = msg("o", "r", 1, "bob");
+        let with = |f: &dyn Fn(&mut Message)| {
+            let mut m = base.clone();
+            f(&mut m);
+            m
+        };
+        let file = |name: &str, mime: &str| FileInfo {
+            id: "f".into(),
+            name: name.into(),
+            mime: Some(mime.into()),
+            ..Default::default()
+        };
+        let att = |j: serde_json::Value| -> rocketchat::models::MessageAttachment {
+            serde_json::from_value(j).unwrap()
+        };
+        let md = |text: &str| -> rocketchat::models::md::Root {
+            serde_json::from_value(serde_json::json!([
+                {"type": "PARAGRAPH", "value": [
+                    {"type": "PLAIN_TEXT", "value": text},
+                    {"type": "BOLD", "value": [{"type": "PLAIN_TEXT", "value": "bold"}]},
+                ]},
+                {"type": "QUOTE", "value": [{"type": "PARAGRAPH", "value": [{"type": "PLAIN_TEXT", "value": "quoted"}]}]},
+            ]))
+            .unwrap()
+        };
+        list.extend([
+            base.clone(),
+            with(&|m| m.msg = "line one\n\n  line   two".into()),
+            with(&|m| m.msg = "  leading and trailing  ".into()),
+            with(&|m| m.msg = "x".repeat(500)),
+            with(&|m| m.msg = "word ".repeat(1000)),
+            with(&|m| m.msg = format!("{}tail", " \n".repeat(300))),
+            // Within the server's default size of 5,000 characters.
+            with(&|m| m.msg = format!("{}tail", " ".repeat(4_990))),
+            with(&|m| m.msg = "Привет 👩🏽‍💻 ".repeat(40)),
+            with(&|m| m.md = Some(md("hello "))),
+            with(&|m| m.md = Some(md(&"long ".repeat(900)))),
+            with(&|m| {
+                m.t = Some("uj".into());
+                m.msg = "bob".into();
+            }),
+            with(&|m| {
+                m.t = Some("room_changed_topic".into());
+                m.msg = "topic ".repeat(400);
+            }),
+            with(&|m| {
+                m.t = Some("e2e".into());
+                m.msg = "ciphertext".into();
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.file = Some(file("cat.png", "image/png"));
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.files = Some(vec![file(&"long name ".repeat(30), "video/mp4")]);
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.file = Some(file("a.ogg", "audio/ogg"));
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.file = Some(file("a.zip", "application/zip"));
+            }),
+            with(&|m| {
+                m.msg = "   ".into();
+                m.attachments = Some(vec![att(
+                    serde_json::json!({"image_url": "/i.png", "title": "pic"}),
+                )]);
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.attachments = Some(vec![att(
+                    serde_json::json!({"video_url": "/v.mp4", "text": "clip"}),
+                )]);
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.attachments = Some(vec![att(
+                    serde_json::json!({"audio_url": "/a.mp3", "description": "voice"}),
+                )]);
+            }),
+            with(&|m| {
+                m.msg = String::new();
+                m.attachments = Some(vec![att(serde_json::json!({"text": "card ".repeat(100)}))]);
+            }),
+            with(&|m| m.msg = String::new()),
+        ]);
+        for m in &list {
+            let p = preview(&ws, m, RoomType::Channel, false, false);
+            assert_eq!((p.kind, p.text.clone()), whole_preview(m), "{}", m.id);
+        }
+        for s in [
+            "",
+            "   ",
+            "a",
+            &"x".repeat(PREVIEW_MAX_CHARS),
+            &"x".repeat(PREVIEW_MAX_CHARS + 1),
+            &format!("{} b", "x".repeat(PREVIEW_MAX_CHARS - 1)),
+            &"ab \t\n".repeat(100),
+            &"я ".repeat(200),
+        ] {
+            assert_eq!(truncate(s), whole_truncate(s), "{s:?}");
+        }
     }
 
     fn entry(s: Subscription) -> RoomEntry {

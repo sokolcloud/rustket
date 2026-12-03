@@ -19,6 +19,7 @@ pub mod system;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::Element;
@@ -40,7 +41,9 @@ pub use preview::preview_handle;
 /// Interactions inside a rendered message body.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RenderMsg {
-    OpenUrl(String),
+    /// Shared by every span of one link (a label of many spans holds one
+    /// copy of the address).
+    OpenUrl(Arc<str>),
     /// A `#channel` mention (room name).
     OpenRoom(String),
     /// A `@user` mention (username).
@@ -52,8 +55,12 @@ pub enum RenderMsg {
     /// Collapse/expand an attachment or link preview: message id and index.
     ToggleCollapsed(String, usize),
     /// Unfold/fold a long body ([`fold::EXPAND_BODY`]) or a big code block
-    /// (its index): message id and index.
+    /// (its index): message id and index. Folds a part expanded by
+    /// [`RenderMsg::ShowMore`] again.
     ToggleExpanded(String, usize),
+    /// "Show more" of a part of a row ([`fold`] keys): one more
+    /// [`fold::EXPAND_STEP`] of characters. Message id and part key.
+    ShowMore(String, usize),
     /// Show an image attachment in the lightbox.
     OpenImage(ImageRef),
     /// Save a file attachment (asks where).
@@ -101,13 +108,13 @@ pub enum Transfer {
 }
 
 /// Per-view interaction state of rendered bodies: revealed spoilers, toggled
-/// attachments, unfolded bodies/code blocks and downloads. Keep one per list
-/// of messages (timeline, panel).
+/// attachments, unfolded bodies/code blocks and the expand levels of a row's
+/// parts, and downloads. Keep one per list of messages (timeline, panel).
 #[derive(Debug, Clone, Default)]
 pub struct RenderState {
     revealed: BTreeSet<(String, usize)>,
     toggled: BTreeSet<(String, usize)>,
-    expanded: BTreeSet<(String, usize)>,
+    expanded: BTreeMap<(String, usize), u32>,
     downloads: BTreeMap<(String, String), Transfer>,
 }
 
@@ -118,7 +125,7 @@ impl RenderState {
         Self {
             revealed: BTreeSet::new(),
             toggled: BTreeSet::new(),
-            expanded: BTreeSet::new(),
+            expanded: BTreeMap::new(),
             downloads: BTreeMap::new(),
         }
     }
@@ -128,7 +135,18 @@ impl RenderState {
         let (set, key) = match msg {
             RenderMsg::ToggleSpoiler(mid, i) => (&mut self.revealed, (mid.clone(), *i)),
             RenderMsg::ToggleCollapsed(mid, i) => (&mut self.toggled, (mid.clone(), *i)),
-            RenderMsg::ToggleExpanded(mid, i) => (&mut self.expanded, (mid.clone(), *i)),
+            RenderMsg::ToggleExpanded(mid, i) => {
+                let key = (mid.clone(), *i);
+                if self.expanded.remove(&key).is_none() {
+                    self.expanded.insert(key, 1);
+                }
+                return true;
+            }
+            RenderMsg::ShowMore(mid, i) => {
+                let level = self.expanded.entry((mid.clone(), *i)).or_insert(0);
+                *level = level.saturating_add(1);
+                return true;
+            }
             _ => return false,
         };
         if !set.remove(&key) {
@@ -146,7 +164,15 @@ impl RenderState {
     }
 
     pub fn is_expanded(&self, mid: &str, i: usize) -> bool {
-        self.expanded.contains(&(mid.to_owned(), i))
+        self.level(mid, i) > 0
+    }
+
+    /// How many times part `i` of `mid` was expanded (0: folded).
+    pub fn level(&self, mid: &str, i: usize) -> u32 {
+        self.expanded
+            .get(&(mid.to_owned(), i))
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_transfer(&mut self, mid: &str, url: &str, t: Transfer) {
@@ -165,7 +191,7 @@ impl RenderState {
     pub fn forget(&mut self, mid: &str) {
         self.revealed.retain(|(m, _)| m != mid);
         self.toggled.retain(|(m, _)| m != mid);
-        self.expanded.retain(|(m, _)| m != mid);
+        self.expanded.retain(|(m, _), _| m != mid);
         self.downloads.retain(|(m, _), _| m != mid);
     }
 
@@ -182,8 +208,9 @@ impl RenderState {
             k.1.hash(&mut h);
         }
         0xfeu8.hash(&mut h);
-        for k in self.expanded.range(lo..=hi) {
+        for (k, level) in self.expanded.range(lo..=hi) {
             k.1.hash(&mut h);
+            level.hash(&mut h);
         }
         0xfdu8.hash(&mut h);
         for ((m, url), t) in &self.downloads {
@@ -249,54 +276,71 @@ impl<'a> RenderCtx<'a> {
 }
 
 /// The body of `msg` (markdown, attachments, …) without author/time.
-pub fn message_body<'a>(msg: &'a Message, ctx: &ViewCtx<'a>) -> Element<'a, RenderMsg> {
-    let rc = RenderCtx {
+pub fn message_body(msg: &Message, ctx: &ViewCtx<'_>) -> Element<'static, RenderMsg> {
+    message_body_with(msg, &stateless(ctx))
+}
+
+/// The render context of [`message_body`]: no interaction state.
+pub fn stateless<'a>(ctx: &ViewCtx<'a>) -> RenderCtx<'a> {
+    RenderCtx {
         interactive: false,
         ..RenderCtx::from_view(ctx, &EMPTY_STATE)
-    };
-    message_body_with(msg, &rc)
+    }
 }
 
 /// What follows a message's body whatever draws the body (the markdown
 /// text, a poll card): link previews and the E2E note about plaintext the
 /// server copy also carried.
 pub fn body_trailer(msg: &Message, rc: &RenderCtx<'_>) -> Vec<Element<'static, RenderMsg>> {
-    let mut out = attachments::link_previews(msg, rc);
+    let mut budget = fold::Budget::new(rc.state.level(&msg.id, fold::EXPAND_REST));
+    trailer(msg, rc, &mut budget)
+}
+
+fn trailer(
+    msg: &Message,
+    rc: &RenderCtx<'_>,
+    budget: &mut fold::Budget,
+) -> Vec<Element<'static, RenderMsg>> {
+    let mut out = attachments::link_previews(msg, rc, budget);
     out.extend(crate::e2e::view::plaintext_note(msg));
     out
 }
 
 /// Like [`message_body`] with interaction state (spoilers, collapsed
-/// attachments, downloads).
+/// attachments, downloads). The body, each attachment and the link previews
+/// share the row text budget ([`fold::Budget`]).
 pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, RenderMsg> {
     // Encrypted messages that are not shown decrypted (pending, failed).
     if let Some(p) = crate::e2e::view::placeholder(msg) {
         return p;
     }
     let mut col: Column<'static, RenderMsg> = column![].spacing(SPACE_1);
+    let rest = rc.state.level(&msg.id, fold::EXPAND_REST);
+    let mut budget = fold::Budget::new(rest);
     // UIKit blocks hide the markdown body (docs/uikit.md §3.1).
     let blocks = crate::uikit::message_blocks(msg, rc);
-    let folded = rc.interactive
-        && fold::body_folds(msg)
-        && !rc.state.is_expanded(&msg.id, fold::EXPAND_BODY);
-    let text = if folded {
-        folded_text_part(msg, rc)
-    } else {
-        text_part(msg, rc)
-    };
     if blocks.is_none()
-        && let Some(text) = text
+        && let Some(text) = body_part(msg, rc, &mut budget)
     {
-        col = col.push(folded_text(text, msg, rc));
+        col = col.push(text);
     }
-    for a in attachments::attachments(msg, rc) {
+    for a in attachments::attachments(msg, rc, &mut budget) {
         col = col.push(a);
     }
     if let Some(b) = blocks {
         col = col.push(b);
     }
-    for e in body_trailer(msg, rc) {
+    for e in trailer(msg, rc, &mut budget) {
         col = col.push(e);
+    }
+    if budget.hidden() || rest > 0 {
+        col = col.push(more_less(
+            &msg.id,
+            fold::EXPAND_REST,
+            budget.hidden(),
+            rest > 0,
+            rc,
+        ));
     }
     // One text selection over the whole body (text, attachments, blocks).
     rustket_ui::widget::selectable::scope(col)
@@ -304,59 +348,124 @@ pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, 
         .into()
 }
 
-/// `text` clipped with a "Show more" link when `msg` is long (interactive
-/// renders only).
-fn folded_text(
-    text: Element<'static, RenderMsg>,
+/// The text part of `msg` as the first part of the row `budget`: folded
+/// (leading blocks, clipped to [`fold::BODY_FOLD_HEIGHT`]) when it is long
+/// and not expanded, cut where the budget ends.
+fn body_part(
     msg: &Message,
     rc: &RenderCtx<'_>,
-) -> Element<'static, RenderMsg> {
-    use iced::widget::{button, container};
-    if !rc.interactive || !fold::body_folds(msg) {
-        return text;
+    budget: &mut fold::Budget,
+) -> Option<Element<'static, RenderMsg>> {
+    let root = msg.md.as_deref().filter(|r| !r.is_empty());
+    if root.is_none() && msg.msg.trim().is_empty() {
+        return None;
     }
-    let expanded = rc.state.is_expanded(&msg.id, fold::EXPAND_BODY);
-    let label = if expanded {
-        rust_i18n::t!("room_render.show_less")
-    } else {
-        rust_i18n::t!("room_render.show_more")
+    let level = rc.state.level(&msg.id, fold::EXPAND_BODY);
+    let fold::Shown::Upto(chars) = budget.next(level) else {
+        return None;
     };
-    let toggle = button(
-        iced::widget::text(label.into_owned())
-            .size(rustket_ui::theme::TEXT_SMALL)
-            .font(rustket_ui::theme::font_semibold()),
-    )
-    .padding(0)
-    .style(rustket_ui::style::button_link)
-    .on_press(RenderMsg::ToggleExpanded(msg.id.clone(), fold::EXPAND_BODY));
-    let text = if expanded {
-        text
-    } else {
-        container(text)
+    let height = rc.interactive && level == 0 && fold::body_folds(msg, rc.use_real_names);
+    let (text, spent) = match root {
+        Some(root) => {
+            let shown = if height {
+                &root[..fold::folded_blocks(root, msg, rc.use_real_names)]
+            } else {
+                root
+            };
+            md::blocks(shown, msg, rc, chars, level == 0)
+        }
+        None => md::plain_paragraph(msg, rc, chars),
+    };
+    budget.spend(spent.used);
+    Some(part_controls(
+        text,
+        &msg.id,
+        fold::EXPAND_BODY,
+        level,
+        height,
+        spent.cut,
+        rc,
+    ))
+}
+
+/// `el`, a part of a row, with its "Show more" (it was cut, or `height`:
+/// clipped to [`fold::BODY_FOLD_HEIGHT`]) and "Show less" (it was
+/// expanded) links.
+fn part_controls(
+    el: Element<'static, RenderMsg>,
+    mid: &str,
+    key: usize,
+    level: u32,
+    height: bool,
+    cut: bool,
+    rc: &RenderCtx<'_>,
+) -> Element<'static, RenderMsg> {
+    use iced::widget::container;
+    let Some(links) = part_controls_line(mid, key, level, cut || height, rc) else {
+        return el;
+    };
+    let el = if height {
+        container(el)
             .max_height(fold::BODY_FOLD_HEIGHT)
             .clip(true)
             .into()
+    } else {
+        el
     };
-    column![text, toggle].spacing(SPACE_1).into()
+    column![el, links].spacing(SPACE_1).into()
+}
+
+/// The "Show more" / "Show less" links of a part, if it has either.
+fn part_controls_line(
+    mid: &str,
+    key: usize,
+    level: u32,
+    more: bool,
+    rc: &RenderCtx<'_>,
+) -> Option<Element<'static, RenderMsg>> {
+    (more || level > 0).then(|| more_less(mid, key, more, level > 0, rc))
+}
+
+/// "Show more" (one more step of part `key`) and "Show less" (fold it
+/// again) links; renders without interaction state show "Show more" inert.
+fn more_less(
+    mid: &str,
+    key: usize,
+    more: bool,
+    less: bool,
+    rc: &RenderCtx<'_>,
+) -> Element<'static, RenderMsg> {
+    use iced::widget::{button, row};
+    let link = |label: std::borrow::Cow<'_, str>, on: Option<RenderMsg>| {
+        button(
+            iced::widget::text(label.into_owned())
+                .size(rustket_ui::theme::TEXT_SMALL)
+                .font(rustket_ui::theme::font_semibold()),
+        )
+        .padding(0)
+        .style(rustket_ui::style::button_link)
+        .on_press_maybe(on)
+    };
+    let mut r = row![].spacing(rustket_ui::theme::SPACE_3);
+    if more {
+        r = r.push(link(
+            rust_i18n::t!("room_render.show_more"),
+            rc.interactive
+                .then(|| RenderMsg::ShowMore(mid.to_owned(), key)),
+        ));
+    }
+    if less && rc.interactive {
+        r = r.push(link(
+            rust_i18n::t!("room_render.show_less"),
+            Some(RenderMsg::ToggleExpanded(mid.to_owned(), key)),
+        ));
+    }
+    r.into()
 }
 
 /// The `video_conf` block of a `videoconf` message (`crate::videoconf`).
 pub fn video_conf(msg: &Message, rc: &RenderCtx<'_>) -> Option<Element<'static, RenderMsg>> {
     crate::videoconf::block::view(msg, rc)
-}
-
-/// The text part of a folded body: its leading blocks only
-/// ([`fold::folded_blocks`]).
-fn folded_text_part(msg: &Message, rc: &RenderCtx<'_>) -> Option<Element<'static, RenderMsg>> {
-    match &msg.md {
-        Some(root) if !root.is_empty() => Some(md::blocks(
-            &root[..fold::folded_blocks(root)],
-            &msg.id,
-            msg,
-            rc,
-        )),
-        _ => text_part(msg, rc),
-    }
 }
 
 /// The account's highlight words (`highlights` preference of `/me`, blank
@@ -373,15 +482,6 @@ pub(crate) fn highlight_words(ws: &Workspace) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Only the text (markdown) part of `msg`, if it has any.
-pub fn text_part(msg: &Message, rc: &RenderCtx<'_>) -> Option<Element<'static, RenderMsg>> {
-    match &msg.md {
-        Some(root) if !root.is_empty() => Some(md::blocks(root, &msg.id, msg, rc)),
-        _ if !msg.msg.trim().is_empty() => Some(md::plain_paragraph(msg, rc)),
-        _ => None,
-    }
 }
 
 /// An `md` tree that is not a message's own (UIKit `mrkdwn` text objects,
@@ -425,15 +525,16 @@ pub fn resolve_room(ws: &Workspace, target: &str) -> Option<String> {
         .map(|e| e.rid().to_owned())
 }
 
-/// Image URL a link preview of `u` shows, if any.
-pub fn preview_image(u: &rocketchat::models::MessageUrl) -> Option<String> {
-    if u.ignore_parse == Some(true) {
-        return None;
-    }
-    attachments::preview_data(u)?
-        .image
-        .as_deref()
-        .and_then(safe_url)
+/// Image URLs the link previews of `urls` show (at most one per preview,
+/// of the previews [`attachments::link_previews`] shows).
+pub fn preview_images(
+    urls: &[rocketchat::models::MessageUrl],
+) -> impl Iterator<Item = String> + '_ {
+    urls.iter()
+        .filter(|u| u.ignore_parse != Some(true))
+        .filter_map(attachments::preview_data)
+        .take(attachments::MAX_LINK_PREVIEWS)
+        .filter_map(|d| d.image.as_deref().and_then(safe_url))
 }
 
 /// Plural category of `n` in the current locale for keys with
@@ -445,6 +546,32 @@ pub fn plural(n: u64) -> &'static str {
 /// [`plural`] for `locale`, by its plural rule ([`crate::i18n::plural_rule`]).
 pub fn plural_for(locale: &str, n: u64) -> &'static str {
     crate::i18n::plural_rule(locale).category(n)
+}
+
+/// The first `max_chars` characters of `s`.
+pub fn char_prefix(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((cut, _)) => &s[..cut],
+        None => s,
+    }
+}
+
+/// The first `max_chars` characters of [`plain_text`], read only as far
+/// as they go (excerpts and titles).
+pub fn plain_text_prefix(msg: &Message, max_chars: usize) -> String {
+    let s = msg.plain_text_prefix(max_chars);
+    if s.trim().is_empty()
+        && let Some(a) = msg.attachments.as_ref().and_then(|a| a.first())
+    {
+        return a
+            .description
+            .as_deref()
+            .or(a.text.as_deref())
+            .or(a.title.as_deref())
+            .map(|t| char_prefix(t, max_chars).to_owned())
+            .unwrap_or_default();
+    }
+    s
 }
 
 /// Copy of `msg` as plain text (for "Copy text").
@@ -463,14 +590,37 @@ pub fn plain_text(msg: &Message) -> String {
     s
 }
 
-/// Key for `lazy` rows: everything in a message that changes its rendering.
-pub fn message_key(msg: &Message) -> u64 {
+/// Bytes of a text a row key reads: its length and both ends.
+const KEY_WINDOW: usize = 1024;
+
+/// Hashes the length and both ends of `s` ([`KEY_WINDOW`] bytes each).
+fn hash_window(s: &str, h: &mut impl Hasher) {
+    let b = s.as_bytes();
+    b.len().hash(h);
+    if b.len() <= 2 * KEY_WINDOW {
+        b.hash(h);
+    } else {
+        b[..KEY_WINDOW].hash(h);
+        b[b.len() - KEY_WINDOW..].hash(h);
+    }
+}
+
+/// Key for `lazy` rows: what in a message changes its rendering, read in
+/// bounded parts. `updated_at` changes with every edit, reaction, thread
+/// reply and pin on the server; the text stands in by its length and
+/// ends, the reactions by their counts and whether `me` (username) is
+/// among them, the followers by their count, the first three (the
+/// avatars shown) and whether `me_id` follows.
+pub fn message_key(msg: &Message, me: Option<&str>, me_id: Option<&str>) -> u64 {
     let mut h = DefaultHasher::new();
-    msg.id.hash(&mut h);
+    hash_window(&msg.id, &mut h);
     msg.updated_at.map(|d| d.timestamp_millis()).hash(&mut h);
-    msg.msg.hash(&mut h);
+    hash_window(&msg.msg, &mut h);
     // E2E state marker (pending, decrypted by this process, …).
-    msg.e2e.hash(&mut h);
+    msg.e2e
+        .as_deref()
+        .map(|e| hash_window(e, &mut h))
+        .hash(&mut h);
     msg.tcount.hash(&mut h);
     msg.tlm.map(|d| d.timestamp_millis()).hash(&mut h);
     msg.dcount.hash(&mut h);
@@ -478,15 +628,30 @@ pub fn message_key(msg: &Message) -> u64 {
     msg.starred.as_ref().map(Vec::len).hash(&mut h);
     msg.temp.hash(&mut h);
     if let Some(r) = &msg.reactions {
+        r.len().hash(&mut h);
         for (k, v) in r {
-            k.hash(&mut h);
-            v.usernames.hash(&mut h);
+            hash_window(k, &mut h);
+            v.usernames.len().hash(&mut h);
+            me.is_some_and(|me| v.usernames.iter().any(|u| u == me))
+                .hash(&mut h);
         }
     }
-    msg.replies.hash(&mut h);
+    if let Some(r) = &msg.replies {
+        r.len().hash(&mut h);
+        for uid in r.iter().take(3) {
+            hash_window(uid, &mut h);
+        }
+        me_id
+            .is_some_and(|me| r.iter().any(|u| u == me))
+            .hash(&mut h);
+    } else {
+        0xffu8.hash(&mut h);
+    }
     h.finish()
 }
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod selection_tests;
 
@@ -509,5 +674,121 @@ mod state_tests {
         st.forget("m");
         assert!(!st.is_expanded("m", 0));
         assert_eq!(st.key("m"), k0);
+    }
+
+    /// "Show more" raises a part's level, each level its own key; "Show
+    /// less" (the toggle) and forgetting the message fold it again.
+    #[test]
+    fn show_more_levels() {
+        let mut st = RenderState::new();
+        let k0 = st.key("m");
+        assert!(st.handle(&RenderMsg::ShowMore("m".into(), fold::EXPAND_REST)));
+        let k1 = st.key("m");
+        assert!(st.handle(&RenderMsg::ShowMore("m".into(), fold::EXPAND_REST)));
+        assert_eq!(st.level("m", fold::EXPAND_REST), 2);
+        assert!(st.key("m") != k1 && k1 != k0);
+        assert!(st.handle(&RenderMsg::ToggleExpanded("m".into(), fold::EXPAND_REST)));
+        assert_eq!(st.level("m", fold::EXPAND_REST), 0);
+        assert_eq!(st.key("m"), k0);
+        assert!(st.handle(&RenderMsg::ShowMore("m".into(), fold::expand_attachment(3))));
+        st.forget("m");
+        assert_eq!(st.key("m"), k0);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod key_tests {
+    use super::message_key;
+    use rocketchat::RcDate;
+    use rocketchat::models::{Message, Reaction};
+
+    fn msg(text: String, users: &[&str]) -> Message {
+        Message {
+            id: "m1".into(),
+            msg: text,
+            updated_at: RcDate::from_millis(1_000),
+            reactions: Some(
+                [(
+                    ":tada:".to_owned(),
+                    Reaction {
+                        usernames: users.iter().map(|u| (*u).to_owned()).collect(),
+                        names: None,
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    /// The row key reads what stands for the text and the reactors, not all
+    /// of them: other reactors with the same count and own flag, or text
+    /// past its window, do not change it; `updated_at`, the length, the
+    /// window, a count and the own flag do.
+    #[test]
+    fn message_key_reads_a_bounded_part() {
+        let long = "a".repeat(100_000);
+        let mut edited = long.clone();
+        edited.replace_range(50_000..50_001, "b");
+        let k = |m: &Message| message_key(m, Some("me"), Some("u-me"));
+        let base = msg(long.clone(), &["me", "bob", "carol"]);
+        assert_eq!(k(&base), k(&msg(edited, &["me", "bob", "carol"])));
+        assert_eq!(k(&base), k(&msg(long.clone(), &["me", "dave", "erin"])));
+        assert_ne!(k(&base), k(&msg(long.clone(), &["me", "bob"])));
+        assert_ne!(
+            k(&base),
+            k(&msg(format!("{long}a"), &["me", "bob", "carol"]))
+        );
+        assert_ne!(
+            k(&base),
+            k(&msg(format!("b{}", &long[1..]), &["me", "bob", "carol"]))
+        );
+        let later = Message {
+            updated_at: RcDate::from_millis(2_000),
+            ..base.clone()
+        };
+        assert_ne!(k(&base), k(&later));
+        // The own flag: the same count without the user.
+        assert_ne!(k(&base), k(&msg(long.clone(), &["ann", "bob", "carol"])));
+        // Followers: a count, the first three and the own flag.
+        let follow = |ids: &[&str]| Message {
+            replies: Some(ids.iter().map(|u| (*u).to_owned()).collect()),
+            ..base.clone()
+        };
+        let many = ["a", "b", "c", "d", "e"];
+        assert_eq!(k(&follow(&many)), k(&follow(&["a", "b", "c", "x", "y"])));
+        assert_ne!(k(&follow(&many)), k(&follow(&["a", "b", "z", "d", "e"])));
+        assert_ne!(k(&follow(&many)), k(&follow(&["a", "b", "c", "d", "u-me"])));
+        assert_ne!(k(&follow(&many)), k(&follow(&many[..4])));
+        assert_ne!(k(&base), k(&follow(&[])));
+    }
+    /// Excerpts read a prefix: an ordinary message gives its whole plain
+    /// text, an attachment stands in for an empty text as before.
+    #[test]
+    fn plain_text_prefix_matches_plain_text() {
+        use super::{plain_text, plain_text_prefix};
+        let text = Message {
+            msg: "Hello *there*\nsecond line".into(),
+            ..Default::default()
+        };
+        assert_eq!(plain_text_prefix(&text, 4096), plain_text(&text));
+        assert_eq!(plain_text_prefix(&text, 5), "Hello");
+        let with_att = Message {
+            msg: "  ".into(),
+            attachments: Some(vec![rocketchat::models::MessageAttachment {
+                text: Some("card text".into()),
+                title: Some("title".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(plain_text_prefix(&with_att, 4096), plain_text(&with_att));
+        assert_eq!(plain_text_prefix(&with_att, 4), "card");
+        let long = Message {
+            msg: "x".repeat(100_000),
+            ..Default::default()
+        };
+        assert_eq!(plain_text_prefix(&long, 4096).len(), 4096);
     }
 }
