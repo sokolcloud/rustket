@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +51,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,6 +60,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -81,7 +85,6 @@ import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.QuoteBars
 import io.github.sokolcloud.rustket.app.QuoteDraft
 import io.github.sokolcloud.rustket.app.QuoteRules
-import io.github.sokolcloud.rustket.app.ReplyRules
 import io.github.sokolcloud.rustket.app.ReportGate
 import io.github.sokolcloud.rustket.app.RoomPhase
 import io.github.sokolcloud.rustket.app.RoomPresence
@@ -124,7 +127,7 @@ fun RoomScreen(
             if (s == null) {
                 ScreenColumn(padding) { Progress(str(R.string.room_timeline_loading)) }
             } else {
-                Room(core, entry, s, state.row, covered, padding)
+                Room(core, entry, screen, s, state.row, covered, padding)
             }
         }
         RoomScreenState.Waiting -> ScreenColumn(padding) { Progress(str(R.string.app_loading_rooms)) }
@@ -166,7 +169,15 @@ private fun Presence(session: RoomSession, covered: Boolean) {
 }
 
 @Composable
-private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: RoomRow, covered: Boolean, padding: PaddingValues) {
+private fun Room(
+    core: AppCore,
+    entry: AccountEntry,
+    screen: Screen.Room,
+    session: RoomSession,
+    row: RoomRow,
+    covered: Boolean,
+    padding: PaddingValues,
+) {
     Presence(session, covered)
     val phase by session.phase.collectAsStateWithLifecycle()
     val view by session.view.collectAsStateWithLifecycle()
@@ -192,7 +203,7 @@ private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: 
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Progress(str(R.string.room_timeline_loading))
                     }
-                else -> Messages(core, entry.serverId, session, view, me, snapshot.header.send)
+                else -> Messages(core, entry.serverId, session, view, snapshot.header.canReact)
             }
         }
         Typing(snapshot?.typing?.let { tr(it) })
@@ -200,6 +211,12 @@ private fun Room(core: AppCore, entry: AccountEntry, session: RoomSession, row: 
             ComposerArea(core.composer(session.key), session, snapshot.header.send)
         }
     }
+    val composer = core.composer(session.key)
+    val formats = rememberRoomFormats()
+    val onQuote = remember(composer, core) {
+        { q: QuoteDraft -> if (!composer.addQuote(q)) core.post(SendText.quoteLimit()) }
+    }
+    MessageActionsLayer(core, entry.serverId, session, view, me, formats, screen, onQuote)
 }
 
 /** The typing line: a slot of its own, so that it never pushes the messages. */
@@ -245,8 +262,7 @@ private fun UnreadBarLine(bar: UnreadBar, onJump: () -> Unit, onMarkRead: () -> 
  * scrolled up it stays, and a button to the bottom says how many messages came below.
  */
 @Composable
-private fun Messages(core: AppCore, serverId: String, session: RoomSession, view: TimelineView, me: String?, send: SendAvailability) {
-    val composer = core.composer(session.key)
+private fun Messages(core: AppCore, serverId: String, session: RoomSession, view: TimelineView, canReact: Boolean) {
     // The place and what the list follows are kept by the session as plain data (a rotation,
     // another screen over the room); the list's state itself lives only in this composition.
     val memory = remember(session, view.epoch) { session.listMemory(view.epoch) }
@@ -274,11 +290,11 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
     val formats = rememberRoomFormats()
     val newBelow = follow.below(view)
     val highlight by session.highlight.collectAsStateWithLifecycle()
-    // A quote is tappable only when its message is a row of the view drawn.
-    val canGoTo = remember(view) { { id: String -> QuoteRules.target(id, view) != null } }
-    val onQuote = remember(composer, core) {
-        { q: QuoteDraft -> if (!composer.addQuote(q)) core.post(SendText.quoteLimit()) }
-    }
+    val busy by session.actions.busy.collectAsStateWithLifecycle()
+    val currentView by rememberUpdatedState(view)
+    // A quote is tappable only when its message is a row of the view drawn: one lambda for every
+    // view, which reads the view where a quote asks (only the quotes follow a new view).
+    val canGoTo = remember { { id: String -> QuoteRules.target(id, currentView) != null } }
 
     // The rows of this list are no report about the next one (a rotation, a new timeline).
     DisposableEffect(session, listState) { onDispose { session.layoutGone() } }
@@ -286,7 +302,6 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
     // What is on screen, reported while the list is settled or follows a finger (not in a fling
     // or a jump); the top reached asks for older messages.
     var touching by remember { mutableStateOf(false) }
-    val currentView by rememberUpdatedState(view)
     LaunchedEffect(session, listState) {
         snapshotFlow {
             val info = listState.layoutInfo
@@ -372,12 +387,11 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
                         session,
                         item,
                         view.epoch,
-                        me,
                         formats,
                         highlighted = item.row.id == highlight,
-                        canQuote = ReplyRules.canQuote(item.row, send),
-                        onQuote = onQuote,
                         canGoTo = canGoTo,
+                        canReact = canReact,
+                        busy = if (busy.isEmpty()) emptySet() else busy.filterTo(HashSet()) { it.id == item.row.id },
                     )
                     is TimelineItem.Day -> DaySeparator(item, formats)
                     is TimelineItem.Divider -> UnreadDivider()
@@ -512,6 +526,7 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
         return
     }
     val state by composer.state.collectAsStateWithLifecycle()
+    val editing = state.editing
     // The field's own value (typing never waits for a flow); rebuilt when the core replaced the
     // text (a send took it, a refusal put it back, a restore), each edit tagged with the version
     // it was made on, so that a key typed on a text just taken never brings it back.
@@ -520,8 +535,24 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
         val (start, end) = state.selection()
         mutableStateOf(TextFieldValue(state.text, TextRange(start, end)))
     }
+    // The field takes the focus when an edit begins (the keyboard comes up, as the desktop focuses it).
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(editing?.id) { if (editing != null) focus.requestFocus() }
     Column(modifier = Modifier.fillMaxWidth()) {
         state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
+        if (state.lookingUp) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    str(R.string.mobile_composer_quote_loading),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+        if (editing != null) EditBar(editing.excerpt, saving = editing.saving, onCancel = session.actions::cancelEdit)
         if (state.quotes.isNotEmpty()) {
             // Bounded: many quotes scroll, and the bars take only what the field and the button
             // leave (down to nothing in a low window with the keyboard up).
@@ -540,16 +571,66 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
                 },
                 placeholder = { Text(str(R.string.room_composer_placeholder)) },
                 maxLines = 5,
+                // A save under way takes the text as it went.
+                readOnly = editing?.saving == true,
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
                 shape = MaterialTheme.shapes.large,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).focusRequester(focus),
             )
             Spacer(Modifier.width(4.dp))
-            IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {
-                Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
+            if (editing == null) {
+                IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {
+                    Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
+                }
+            } else if (editing.saving) {
+                val saving = str(R.string.room_composer_save)
+                Box(Modifier.size(48.dp).semantics { contentDescription = saving }, contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                IconButton(onClick = session.actions::save, enabled = state.canSend) {
+                    Icon(AppIcons.Check, contentDescription = str(R.string.room_composer_save))
+                }
+            }
+        }
+    }
+}
+
+/** The message being edited, as the desktop's composer shows it: "Editing message", its start, and "cancel". */
+@Composable
+private fun EditBar(excerpt: String, saving: Boolean, onCancel: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 10.dp)) {
+            Icon(AppIcons.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    str(R.string.room_composer_editing),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (excerpt.isNotEmpty()) {
+                    Text(
+                        excerpt,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // Not while a save is under way: its answer belongs to this edit.
+            IconButton(onClick = onCancel, enabled = !saving) {
+                Icon(AppIcons.Close, contentDescription = str(R.string.mobile_composer_cancel_edit), modifier = Modifier.size(18.dp))
             }
         }
     }

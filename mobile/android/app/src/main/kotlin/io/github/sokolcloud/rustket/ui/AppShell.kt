@@ -78,7 +78,7 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
         val entry = ScreenRules.selectedEntry(nav, accounts) { it.serverId }
         val timed: TimedSnapshot? = entry?.let { e -> key(e) { e.timed.collectAsStateWithLifecycle().value } }
         val screen = ScreenRules.decide(start, nav, ids, timed?.snapshot?.phase, core.debug)
-        BackHandler(enabled = ScreenRules.back(nav, screen) != null) { core.back(screen) }
+        BackHandler(enabled = ScreenRules.back(nav, screen) != null) { core.backFrom(screen) }
 
         if (screen == Screen.Diagnostics) {
             diagnostics()
@@ -122,7 +122,7 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
                         },
                     )
                     screen is Screen.Room && roomState != null -> TopAppBar(
-                        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+                        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
                         title = { RoomTitle(core, screen.serverId, roomState) },
                     )
                     screen is Screen.Account -> TopAppBar(

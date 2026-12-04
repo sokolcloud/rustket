@@ -32,6 +32,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.SavedEdit
 import io.github.sokolcloud.rustket.app.SavedNav
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.ConnectionState
@@ -60,6 +61,13 @@ class MainActivity : ComponentActivity() {
                 state.getStringArray(KEY_QUOTE_EXCERPTS),
             )
             if (nav.room != null) core.restoreQuotes(nav.room, quotes)
+            // A message being edited there, after its draft and quotes (they go aside).
+            val editId = state.getString(KEY_EDIT_ID)
+            val editText = state.getString(KEY_EDIT_TEXT)
+            if (nav.room != null && editId != null && editText != null) {
+                val edit = SavedEdit(editId, editText, state.getBoolean(KEY_EDIT_CHANGED), state.getString(KEY_EDIT_EXCERPT).orEmpty())
+                core.restoreEdit(nav.room, edit)
+            }
         }
         takeLink(intent, restored = savedInstanceState != null)
         lifecycleScope.launch {
@@ -107,6 +115,13 @@ class MainActivity : ComponentActivity() {
             outState.putStringArray(KEY_QUOTE_IDS, quotes.map { it.id }.toTypedArray())
             outState.putStringArray(KEY_QUOTE_AUTHORS, quotes.map { it.author }.toTypedArray())
             outState.putStringArray(KEY_QUOTE_EXCERPTS, quotes.map { it.excerpt }.toTypedArray())
+        }
+        // A message being edited, whole or not at all (a cut text saved would cut the message).
+        nav.room?.let(core::edit)?.let { edit ->
+            outState.putString(KEY_EDIT_ID, edit.id)
+            outState.putString(KEY_EDIT_TEXT, edit.text)
+            outState.putBoolean(KEY_EDIT_CHANGED, edit.changed)
+            outState.putString(KEY_EDIT_EXCERPT, edit.excerpt)
         }
     }
 
@@ -229,3 +244,7 @@ private const val KEY_DRAFT = "nav.room.draft"
 private const val KEY_QUOTE_IDS = "nav.room.quote_ids"
 private const val KEY_QUOTE_AUTHORS = "nav.room.quote_authors"
 private const val KEY_QUOTE_EXCERPTS = "nav.room.quote_excerpts"
+private const val KEY_EDIT_ID = "nav.room.edit_id"
+private const val KEY_EDIT_TEXT = "nav.room.edit_text"
+private const val KEY_EDIT_CHANGED = "nav.room.edit_changed"
+private const val KEY_EDIT_EXCERPT = "nav.room.edit_excerpt"

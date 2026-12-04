@@ -6,12 +6,14 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageAction
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.WhoReacted
 import io.github.sokolcloud.rustket.waitUntil
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
@@ -105,6 +107,57 @@ class FakeRoom : RoomHandle {
 
     override fun detach() {
         calls += "detach"
+    }
+
+    /** What the message actions answer (each may throw); every call is recorded. */
+    var actionsAnswer: suspend (String) -> List<MessageAction> = { MessageAction.entries }
+    var reactAnswer: suspend (String, String, Boolean) -> Unit = { _, _, _ -> }
+    var whoAnswer: suspend (String) -> WhoReacted = { WhoReacted(emptyList(), 0u) }
+    var linkAnswer: suspend (String) -> String = { "https://chat.example.com/channel/room?msg=$it" }
+    var sourceAnswer: suspend (String) -> String = { "source $it" }
+    var editAnswer: suspend (String, String) -> Unit = { _, _ -> }
+    var deleteAnswer: suspend (String) -> Unit = {}
+
+    override suspend fun messageActions(id: String): List<MessageAction> {
+        calls += "actions:$id"
+        check()
+        return actionsAnswer(id)
+    }
+
+    override suspend fun react(id: String, reaction: String, on: Boolean) {
+        calls += "react:$id|$reaction|$on"
+        check()
+        reactAnswer(id, reaction, on)
+    }
+
+    override suspend fun whoReacted(id: String): WhoReacted {
+        calls += "who:$id"
+        check()
+        return whoAnswer(id)
+    }
+
+    override suspend fun messageLink(id: String): String {
+        calls += "link:$id"
+        check()
+        return linkAnswer(id)
+    }
+
+    override suspend fun editSource(id: String): String {
+        calls += "source:$id"
+        check()
+        return sourceAnswer(id)
+    }
+
+    override suspend fun edit(id: String, text: String) {
+        calls += "edit:$id|$text"
+        check()
+        editAnswer(id, text)
+    }
+
+    override suspend fun deleteMessage(id: String) {
+        calls += "delete:$id"
+        check()
+        deleteAnswer(id)
     }
 }
 
@@ -773,5 +826,30 @@ class RoomSessionTest {
         // A pair of surrogates is never cut in two.
         val emoji = "x".repeat(DraftRules.MAX_SAVED - 1) + "😀"
         assertEquals(DraftRules.MAX_SAVED - 1, DraftRules.forSavedState(emoji)!!.length)
+    }
+
+    @Test
+    fun aChangedEditWaitsInTheRoomWhenItIsLeftWithoutTheQuestion() = runBlocking<Unit> {
+        val composer = Composer()
+        composer.type("draft")
+        val s = session(composer = composer)
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.actions.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("changed")
+        // A link or a notification switches the room: nobody was asked, nothing is lost.
+        s.close()
+        assertEquals("changed", composer.state.value.text)
+        assertNotNull(composer.state.value.editing)
+        assertEquals("draft", composer.state.value.draftText)
+        // An unchanged edit goes with the room, the draft comes back.
+        val t = session(composer = composer)
+        t.phase.await("open") { it == RoomPhase.Open }
+        composer.cancelEdit()
+        t.actions.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        t.close()
+        assertNull(composer.state.value.editing)
+        assertEquals("draft", composer.state.value.text)
     }
 }

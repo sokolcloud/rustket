@@ -70,8 +70,11 @@ class PictureLoader<T : Any>(
     sealed interface Result<out T> {
         data class Loaded<T>(val image: T) : Result<T>
 
-        /** [retryAtMs] (on [clock]) when it may be tried again; null: not by itself. */
-        data class Failed(val retryAtMs: Long?) : Result<Nothing>
+        /**
+         * [retryAtMs] (on [clock]) when it may be tried again; null: not by itself. [lasting]:
+         * the picture cannot be shown (too large, refused, not an image): a retry would fail again.
+         */
+        data class Failed(val retryAtMs: Long?, val lasting: Boolean = false) : Result<Nothing>
     }
 
     private class Flight<T>(val deferred: Deferred<T?>, var waiters: Int)
@@ -112,7 +115,7 @@ class PictureLoader<T : Any>(
             cache[key]?.let { return Result.Loaded(it) }
             failures[key]?.let { f ->
                 val at = f.retryAtMs
-                if (at == null || clock() < at) return Result.Failed(at)
+                if (at == null || clock() < at) return Result.Failed(at, f.kind == PictureFailure.LASTING)
             }
             epoch = epochs[key.serverId] ?: 0L
             flight = flights.getOrPut(key) { Flight(start(key, epoch), 0) }
@@ -126,7 +129,10 @@ class PictureLoader<T : Any>(
                 if (currentCoroutineContext().isActive) return Result.Failed(null) else throw e
             }
             if (image != null) return Result.Loaded(image)
-            return synchronized(lock) { Result.Failed(failures[key]?.retryAtMs) }
+            return synchronized(lock) {
+                val f = failures[key]
+                Result.Failed(f?.retryAtMs, f?.kind == PictureFailure.LASTING)
+            }
         } finally {
             synchronized(lock) {
                 flight.waiters--

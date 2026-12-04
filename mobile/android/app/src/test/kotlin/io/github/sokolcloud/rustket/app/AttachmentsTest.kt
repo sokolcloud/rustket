@@ -282,10 +282,10 @@ class AttachmentsTest {
 
     @Test
     fun aCustomEmojiKeepsItsPlaceWhileItsPictureLoads() {
-        assertEquals(EmojiGlyph.TEXT, ReactionRules.glyph(hasPicture = false, loaded = false, failed = false))
-        assertEquals(EmojiGlyph.BLANK, ReactionRules.glyph(hasPicture = true, loaded = false, failed = false))
-        assertEquals(EmojiGlyph.PICTURE, ReactionRules.glyph(hasPicture = true, loaded = true, failed = false))
-        assertEquals(EmojiGlyph.TEXT, ReactionRules.glyph(hasPicture = true, loaded = false, failed = true))
+        assertEquals(ReactionGlyph.TEXT, ReactionRules.glyph(hasPicture = false, loaded = false, failed = false))
+        assertEquals(ReactionGlyph.BLANK, ReactionRules.glyph(hasPicture = true, loaded = false, failed = false))
+        assertEquals(ReactionGlyph.PICTURE, ReactionRules.glyph(hasPicture = true, loaded = true, failed = false))
+        assertEquals(ReactionGlyph.TEXT, ReactionRules.glyph(hasPicture = true, loaded = false, failed = true))
     }
 
     @Test

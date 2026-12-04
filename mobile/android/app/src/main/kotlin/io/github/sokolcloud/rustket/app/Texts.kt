@@ -126,6 +126,10 @@ object ErrorText {
         Refusal.MESSAGE_LOCKED -> text("mobile.refusal.message_locked")
         Refusal.ROOM_NOT_WRITABLE -> send?.let(SendText::blocked) ?: text("mobile.refusal.room_not_writable")
         Refusal.COMMAND_NOT_SENT -> text("mobile.refusal.command_not_sent")
+        Refusal.MESSAGE_GONE -> text("mobile.refusal.message_gone")
+        Refusal.NOT_SENT -> text("mobile.refusal.not_sent")
+        Refusal.ENCRYPTED -> text("mobile.refusal.encrypted")
+        Refusal.UNKNOWN_EMOJI -> text("mobile.refusal.unknown_emoji")
         Refusal.OTHER -> text("mobile.refusal.other")
     }
 

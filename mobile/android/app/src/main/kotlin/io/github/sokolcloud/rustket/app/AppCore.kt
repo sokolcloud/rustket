@@ -373,19 +373,37 @@ class AppCore(
      */
     fun composer(room: OpenRoom): Composer = synchronized(composers) { composers.getOrPut(room) { Composer() } }
 
-    /** The unsent text of [room], for the activity's saved state; null when there is none. */
+    /** The unsent text of [room], for the activity's saved state; null when there is none (never a text being edited). */
     fun draft(room: OpenRoom): String? =
-        synchronized(composers) { composers[room] }?.state?.value?.text?.takeIf { it.isNotEmpty() }
+        synchronized(composers) { composers[room] }?.state?.value?.draftText?.takeIf { it.isNotEmpty() }
 
     /** Puts a saved draft back after the process was killed. */
     fun restoreDraft(room: OpenRoom, text: String) = composer(room).restore(text)
 
     /** The messages the draft of [room] quotes, while the process lives. */
     fun quotes(room: OpenRoom): List<QuoteDraft> =
-        synchronized(composers) { composers[room] }?.state?.value?.quotes.orEmpty()
+        synchronized(composers) { composers[room] }?.state?.value?.draftQuotes.orEmpty()
 
     /** Puts saved quotes back after the process was killed. */
     fun restoreQuotes(room: OpenRoom, quotes: List<QuoteDraft>) = composer(room).restoreQuotes(quotes)
+
+    /** The message being edited in [room], for the activity's saved state. */
+    fun edit(room: OpenRoom): SavedEdit? = synchronized(composers) { composers[room] }?.savedEdit()
+
+    /** Puts a saved edit back after the process was killed (after its draft and quotes). */
+    fun restoreEdit(room: OpenRoom, edit: SavedEdit) = composer(room).restoreEdit(edit)
+
+    /**
+     * Back from [screen] (the system's back, the top bar's arrow): leaving a room with a changed
+     * edit first asks ([MessageActions.leaving]); otherwise as [back].
+     */
+    fun backFrom(screen: Screen) {
+        if (screen is Screen.Room) {
+            val s = sessionFlow.value?.takeIf { it.key == OpenRoom(screen.serverId, screen.rid) }
+            if (s != null && s.actions.holdLeave()) return
+        }
+        back(screen)
+    }
 
     private fun dropDrafts(serverId: String) = synchronized(composers) {
         draftOwners.forget(serverId)

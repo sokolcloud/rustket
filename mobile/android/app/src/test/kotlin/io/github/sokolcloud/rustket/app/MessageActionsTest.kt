@@ -1,0 +1,747 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.await
+import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
+import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageAction
+import io.github.sokolcloud.rustket.ffi.MessageBody
+import io.github.sokolcloud.rustket.ffi.ReactionStub
+import io.github.sokolcloud.rustket.ffi.ReactionUsers
+import io.github.sokolcloud.rustket.ffi.Reactor
+import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.WhoReacted
+import io.github.sokolcloud.rustket.waitUntil
+import java.io.File
+import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Acting on a message: the menu, reactions, who reacted, edit, delete, the link (A6). */
+class MessageActionsTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val posted = CopyOnWriteArrayList<LocalizedText>()
+    private val room = FakeRoom()
+    private val now = AtomicLong(1_000)
+    private val composer = Composer()
+
+    @After
+    fun stop() = scope.cancel()
+
+    private fun actions(handle: () -> RoomHandle? = { room }, send: SendAvailability? = SendAvailability.ALLOWED) =
+        MessageActions(scope, handle, composer, { posted += it }, {}, { send }, now::get)
+
+    private fun model(row: io.github.sokolcloud.rustket.ffi.MessageRow) = MessageModels.of(row, null)
+
+    private fun chip(key: String, emoji: String, count: UInt = 1u, mine: Boolean = false, image: String? = null) =
+        ReactionStub(key, emoji, image, count, mine)
+
+    private fun open(a: MessageActions): MenuState.Open = runBlocking {
+        a.menu.await("menu filled") { it is MenuState.Open && it.entries != null } as MenuState.Open
+    }
+
+    // The menu
+
+    @Test
+    fun theMenuIsWhatTheFacadeListsInItsOrderWithCopyTextWhereTheDesktopHasIt() {
+        val all = MessageAction.entries
+        assertEquals(
+            listOf(MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT, MenuItem.DELETE),
+            MenuRules.entries(all, hasText = true),
+        )
+        assertTrue(MenuRules.quick(all))
+        // Each action alone.
+        assertEquals(listOf(MenuItem.QUOTE), MenuRules.entries(listOf(MessageAction.QUOTE), hasText = false))
+        assertEquals(listOf(MenuItem.REACTIONS), MenuRules.entries(listOf(MessageAction.REACTIONS), hasText = false))
+        assertEquals(listOf(MenuItem.COPY_LINK), MenuRules.entries(listOf(MessageAction.COPY_LINK), hasText = false))
+        assertEquals(listOf(MenuItem.EDIT), MenuRules.entries(listOf(MessageAction.EDIT), hasText = false))
+        assertEquals(listOf(MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.DELETE), hasText = false))
+        assertEquals(emptyList<MenuItem>(), MenuRules.entries(listOf(MessageAction.REACT), hasText = false))
+        assertFalse(MenuRules.quick(listOf(MessageAction.QUOTE)))
+        // Copy text before what follows it on the desktop, after what comes before it.
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.DELETE), hasText = true))
+        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT), MenuRules.entries(listOf(MessageAction.QUOTE), hasText = true))
+        assertEquals(listOf(MenuItem.COPY_TEXT), MenuRules.entries(emptyList(), hasText = true))
+        assertEquals(emptyList<MenuItem>(), MenuRules.entries(emptyList(), hasText = false))
+        // The facade's order is kept, not sorted again.
+        assertEquals(
+            listOf(MenuItem.DELETE, MenuItem.QUOTE),
+            MenuRules.entries(listOf(MessageAction.DELETE, MessageAction.QUOTE), hasText = false),
+        )
+        for (item in MenuItem.entries) assertResolvable(text(item.key))
+    }
+
+    @Test
+    fun theMenuOpensAtOnceAndTakesNoTapUntilItFilledAMomentAgo() = runBlocking<Unit> {
+        val answer = CompletableDeferred<List<MessageAction>>()
+        room.actionsAnswer = { answer.await() }
+        val a = actions()
+        val row = message("m", 1)
+        a.openMenu(row, model(row), hasText = true)
+        val waiting = a.menu.value as MenuState.Open
+        assertNull("empty while the answer is awaited", waiting.entries)
+        assertFalse(waiting.takesTap(now.get()))
+        assertNull(a.choose(MenuItem.COPY_TEXT))
+        assertNull(a.choose(MenuItem.DELETE))
+        answer.complete(listOf(MessageAction.REACT, MessageAction.DELETE))
+        val filled = open(a)
+        assertEquals(listOf(MenuItem.COPY_TEXT, MenuItem.DELETE), filled.entries)
+        assertTrue(filled.quick)
+        // A tap at the moment it filled was meant for the empty menu.
+        assertNull(a.choose(MenuItem.DELETE))
+        assertNull(a.delete.value)
+        now.addAndGet(MenuRules.ARM_MS)
+        // Not listed: nothing.
+        assertNull(a.choose(MenuItem.EDIT))
+        assertNotNull(a.choose(MenuItem.DELETE))
+        assertEquals(MenuState.Closed, a.menu.value)
+        assertEquals(DeleteState("m", fromEdit = false), a.delete.value)
+        // Asked again each time the menu opens.
+        a.openMenu(row, model(row), hasText = true)
+        waitUntil("asked twice") { room.calls.count { it == "actions:m" } == 2 }
+    }
+
+    @Test
+    fun aMessageGoneClosesTheMenuWithItsSentence() = runBlocking<Unit> {
+        room.actionsAnswer = { throw FfiException.Refused(Refusal.MESSAGE_GONE) }
+        val a = actions()
+        val row = message("m", 1)
+        a.openMenu(row, model(row), hasText = true)
+        a.menu.await("closed") { it == MenuState.Closed }
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("mobile.refusal.message_gone")), posted.toList())
+        // A released handle (the room left): closed without a word.
+        posted.clear()
+        room.actionsAnswer = { throw IllegalStateException("released") }
+        a.openMenu(row, model(row), hasText = true)
+        a.menu.await("closed") { it == MenuState.Closed }
+        delay(50)
+        assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aRowTheFacadeListsNothingForOffersOnlyWhatTheRowAlreadyOffers() = runBlocking<Unit> {
+        val a = actions()
+        val failed = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))
+        for (row in listOf(
+            message("s", 1, delivery = Delivery.Sending),
+            message("f", 1, delivery = failed),
+            message("e", 1, ephemeral = true),
+            message("y", 1, body = MessageBody.System(text("room_render.sys.uj"))),
+            message("r", 1, body = MessageBody.Removed),
+        )) {
+            assertFalse(row.id, MenuRules.mayAct(row))
+            a.openMenu(row, model(row), hasText = true)
+            val m = a.menu.value as MenuState.Open
+            assertEquals(row.id, listOf(MenuItem.COPY_TEXT), m.entries)
+            assertFalse(m.quick)
+            assertTrue("taken at once", m.takesTap(now.get()))
+            a.dismissMenu()
+            a.openMenu(row, model(row), hasText = false)
+            assertEquals(row.id, MenuState.Closed, a.menu.value)
+        }
+        assertTrue("never asked", room.calls.none { it.startsWith("actions:") })
+        assertTrue(MenuRules.mayAct(message("x", 1, body = MessageBody.Encrypted)))
+        // Sent, but the facade lists nothing now: "Copy text" alone, or no menu.
+        room.actionsAnswer = { emptyList() }
+        val row = message("m", 1)
+        a.openMenu(row, model(row), hasText = true)
+        assertEquals(listOf(MenuItem.COPY_TEXT), open(a).entries)
+        a.openMenu(row, model(row), hasText = false)
+        a.menu.await("no menu") { it == MenuState.Closed }
+    }
+
+    @Test
+    fun aLateAnswerFillsOnlyTheMenuItWasAskedFor() = runBlocking<Unit> {
+        val first = CompletableDeferred<List<MessageAction>>()
+        room.actionsAnswer = { id -> if (id == "a") first.await() else listOf(MessageAction.DELETE) }
+        val a = actions()
+        val ra = message("a", 1)
+        val rb = message("b", 2)
+        a.openMenu(ra, model(ra), hasText = false)
+        a.openMenu(rb, model(rb), hasText = false)
+        assertEquals("b", open(a).id)
+        first.complete(listOf(MessageAction.QUOTE))
+        delay(50)
+        val m = a.menu.value as MenuState.Open
+        assertEquals("b", m.id)
+        assertEquals(listOf(MenuItem.DELETE), m.entries)
+    }
+
+    // Reactions
+
+    @Test
+    fun aChipSetsOrRemovesByItsKeyShowsBusyAndTakesNoSecondTap() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        room.reactAnswer = { _, _, _ -> gate.await() }
+        val a = actions()
+        val given = chip(":+1:", "👍️", 2u, mine = true)
+        val other = chip(":tada:", "🎉")
+        a.tapChip("m", given)
+        waitUntil("called") { "react:m|:+1:|false" in room.calls }
+        assertTrue(ReactRules.busy(a.busy.value, "m", given))
+        assertFalse("another message", ReactRules.busy(a.busy.value, "n", given))
+        assertFalse("another chip", ReactRules.busy(a.busy.value, "m", other))
+        // A second tap while busy: no second call.
+        a.tapChip("m", given)
+        a.chooseQuick("👍", listOf(given))
+        delay(50)
+        assertEquals(1, room.calls.count { it.startsWith("react:") })
+        gate.complete(Unit)
+        a.busy.await("answered") { it.isEmpty() }
+        // Not given: set, with the server's key as it came.
+        a.tapChip("m", other)
+        waitUntil("set") { "react:m|:tada:|true" in room.calls }
+        a.busy.await("answered") { it.isEmpty() }
+        assertTrue("no sentence for a success", posted.isEmpty())
+    }
+
+    @Test
+    fun aRefusedReactionSaysWhyAndLeavesTheChip() = runBlocking<Unit> {
+        room.reactAnswer = { _, _, _ -> throw FfiException.Refused(Refusal.UNKNOWN_EMOJI) }
+        val a = actions()
+        a.tapChip("m", chip(":gone:", ":gone:", mine = true))
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(text("mobile.refusal.unknown_emoji"), posted.single())
+        a.busy.await("not busy") { it.isEmpty() }
+        // A transport error: its sentence; a released handle: nothing.
+        posted.clear()
+        room.reactAnswer = { _, _, _ -> throw FfiException.Network("down") }
+        a.tapChip("m", chip(":x:", "❌"))
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(text("errors.network"), posted.single())
+        a.busy.await("not busy") { it.isEmpty() }
+    }
+
+    @Test
+    fun theQuickRowMarksWhatWasGivenAndItsTapRemovesIt() = runBlocking<Unit> {
+        assertEquals(listOf("👏", "👍", "😍", "😀", "🤔", "😃"), QuickRules.DEFAULT)
+        val reactions = listOf(
+            // The table's emoji carries a variation selector; the row's emoji may not.
+            chip(":+1:", "👍️", 3u, mine = true),
+            chip(":clap:", "👏", 1u, mine = false),
+            // A custom emoji is never a Unicode one, whatever its text.
+            chip(":smiley:", "😃", 1u, mine = true, image = "https://chat.example.com/emoji-custom/smiley.png"),
+        )
+        val row = QuickRules.row(QuickRules.DEFAULT, reactions)
+        assertEquals(":+1:", row[1].givenKey)
+        assertNull("given by others only", row[0].givenKey)
+        assertNull(row[5].givenKey)
+        assertEquals(":+1:" to false, QuickRules.tap(row[1]))
+        assertEquals("👏" to true, QuickRules.tap(row[0]))
+        // Through the menu: the tap closes it and calls once.
+        room.actionsAnswer = { listOf(MessageAction.REACT) }
+        val a = actions()
+        val m = message("m", 1, reactions = reactions)
+        a.openMenu(m, model(m), hasText = false)
+        open(a)
+        now.addAndGet(MenuRules.ARM_MS)
+        a.chooseQuick("👍", reactions)
+        assertEquals(MenuState.Closed, a.menu.value)
+        waitUntil("removed") { "react:m|:+1:|false" in room.calls }
+        a.busy.await("answered") { it.isEmpty() }
+        a.openMenu(m, model(m), hasText = false)
+        open(a)
+        now.addAndGet(MenuRules.ARM_MS)
+        a.chooseQuick("👏", reactions)
+        waitUntil("added") { "react:m|👏|true" in room.calls }
+    }
+
+    @Test
+    fun thePickerReactsOnceForItsMessageAndCloses() = runBlocking<Unit> {
+        room.actionsAnswer = { listOf(MessageAction.REACT) }
+        val a = actions()
+        val m = message("m", 1)
+        a.openMenu(m, model(m), hasText = false)
+        open(a)
+        // Not from an empty or just-filled menu.
+        a.openPicker()
+        assertNull(a.picker.value)
+        now.addAndGet(MenuRules.ARM_MS)
+        a.openPicker()
+        assertEquals("m", a.picker.value)
+        assertEquals(MenuState.Closed, a.menu.value)
+        a.pick("other", "🎉", emptyList())
+        assertEquals("m", a.picker.value)
+        a.pick("m", "🎉", emptyList())
+        assertNull(a.picker.value)
+        a.pick("m", "🎉", emptyList())
+        waitUntil("reacted") { "react:m|🎉|true" in room.calls }
+        delay(50)
+        assertEquals(1, room.calls.count { it.startsWith("react:") })
+        // A menu without React offers neither the row nor the picker.
+        room.actionsAnswer = { listOf(MessageAction.DELETE) }
+        a.openMenu(m, model(m), hasText = false)
+        open(a)
+        now.addAndGet(MenuRules.ARM_MS)
+        a.openPicker()
+        assertNull(a.picker.value)
+    }
+
+    @Test
+    fun thePickersEmojiAreKnownToTheServersTable() {
+        val all = PickerEmoji.GROUPS.flatMap { it.emoji }
+        assertTrue("about a hundred: ${all.size}", all.size in 90..130)
+        assertEquals("no emoji twice", all.size, all.map(QuickRules::bare).toSet().size)
+        for (g in PickerEmoji.GROUPS) assertResolvable(text(g.titleKey))
+        // The core's table (rustket-core/data/emoji.tsv): what the facade maps to a server key.
+        val fixtures = File(checkNotNull(System.getProperty("rustket.fixturesDir")) { "rustket.fixturesDir" })
+        val table = fixtures.resolve("../../../rustket-core/data/emoji.tsv")
+        assertTrue("$table", table.isFile)
+        val known = table.readLines().mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size >= 3 && f[0] == "E") QuickRules.bare(f[2]) else null
+        }.toSet()
+        for (e in all + QuickRules.DEFAULT) assertTrue("$e is not in the table", QuickRules.bare(e) in known)
+    }
+
+    // Who reacted
+
+    @Test
+    fun whoReactedIsTheFacadesCopyInItsOrder() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val custom = "https://chat.example.com/emoji-custom/parrot.gif"
+        val name = "‮" + "x".repeat(300)
+        val who = WhoReacted(
+            listOf(
+                ReactionUsers(":+1:", "👍️", null, 120u, true, listOf(Reactor("alice", "Alice", "https://chat.example.com/avatar/alice")), 119u),
+                ReactionUsers(":parrot:", ":parrot:", custom, 1u, false, listOf(Reactor("bob", name, "https://chat.example.com/avatar/bob")), 0u),
+            ),
+            7u,
+        )
+        room.whoAnswer = { gate.await(); who }
+        val a = actions()
+        a.openWho("m")
+        assertEquals(WhoState.Loading("m"), a.who.value)
+        gate.complete(Unit)
+        val ready = a.who.await("ready") { it is WhoState.Ready } as WhoState.Ready
+        assertEquals(who, ready.who)
+        assertEquals(custom, ready.who.reactions[1].imageUrl)
+        assertEquals(text("mobile.room.more_reactions", "count" to "119"), RowTexts.moreReactions(ready.who.reactions[0].moreUsers))
+        assertEquals(text("mobile.room.more_reactions", "count" to "7"), RowTexts.moreReactions(ready.who.moreReactions))
+        assertNull(RowTexts.moreReactions(ready.who.reactions[1].moreUsers))
+        assertTrue("the state names no user", "alice" !in ready.toString() && "x".repeat(10) !in ready.toString())
+        // Refused: its sentence in the sheet.
+        room.whoAnswer = { throw FfiException.Refused(Refusal.NOT_SENT) }
+        a.openWho("m")
+        assertEquals(WhoState.Failed("m", text("mobile.refusal.not_sent")), a.who.await("failed") { it is WhoState.Failed })
+        // Closed before the answer: it stays closed.
+        val late = CompletableDeferred<Unit>()
+        room.whoAnswer = { late.await(); who }
+        a.openWho("m")
+        a.dismissWho()
+        late.complete(Unit)
+        delay(50)
+        assertEquals(WhoState.Closed, a.who.value)
+    }
+
+    // Edit
+
+    @Test
+    fun anEditTakesTheFieldAndKeepsTheDraftAndTheReplyAside() = runBlocking<Unit> {
+        val a = actions()
+        composer.type("my draft")
+        composer.addQuote(QuoteDraft("q", "bob", "quoted"))
+        room.sourceAnswer = { "old text\nsecond line" }
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        val s = composer.state.value
+        assertEquals("old text\nsecond line", s.text)
+        assertEquals("old text", s.editing?.excerpt)
+        assertTrue(s.quotes.isEmpty())
+        assertEquals("my draft", s.draftText)
+        assertEquals(listOf("q"), s.draftQuotes.map { it.id })
+        assertFalse("unchanged", s.editing!!.changed)
+        assertTrue("an emptied text may be saved (it asks to delete)", s.copy(text = "").canSend)
+        // A send cannot start while editing: the button saves.
+        assertNull(composer.begin(SendAvailability.ALLOWED))
+        composer.type("new text")
+        assertTrue(composer.state.value.editing!!.changed)
+        composer.type("old text\nsecond line")
+        assertFalse("back to the source", composer.state.value.editing!!.changed)
+        composer.type("new text")
+        a.save()
+        waitUntil("saved") { "edit:m|new text" in room.calls }
+        composer.state.await("left") { it.editing == null }
+        assertEquals("my draft", composer.state.value.text)
+        assertEquals(listOf("q"), composer.state.value.quotes.map { it.id })
+        // Cancel brings them back too.
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("something else")
+        a.cancelEdit()
+        assertEquals("my draft", composer.state.value.text)
+        assertNull(composer.state.value.editing)
+        assertEquals(1, room.calls.count { it.startsWith("edit:") })
+    }
+
+    @Test
+    fun aRefusedSourceSaysWhyAndLeavesTheComposer() = runBlocking<Unit> {
+        val a = actions(send = SendAvailability.READ_ONLY)
+        composer.type("draft")
+        for ((e, sentence) in listOf(
+            FfiException.Refused(Refusal.MESSAGE_LOCKED) to text("mobile.refusal.message_locked"),
+            FfiException.Refused(Refusal.ENCRYPTED) to text("mobile.refusal.encrypted"),
+            FfiException.Refused(Refusal.ROOM_NOT_WRITABLE) to text("room_composer.block.read_only"),
+            FfiException.MessageTooLong(5000u) to text("room_composer.too_long", "count" to 5000L),
+            FfiException.EncryptionRequired() to text("mobile.composer.encrypted"),
+        )) {
+            posted.clear()
+            room.sourceAnswer = { throw e }
+            a.beginEdit("m")
+            waitUntil("said") { posted.isNotEmpty() }
+            assertEquals(sentence, posted.single())
+            assertNull(composer.state.value.editing)
+            assertEquals("draft", composer.state.value.text)
+        }
+    }
+
+    @Test
+    fun aSaveTakesOneCallAndEachOutcomeKeepsOrEndsTheEdit() = runBlocking<Unit> {
+        val a = actions()
+        composer.type("draft")
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        // Refused as a command: its sentence, the text and the edit stay.
+        val gate = CompletableDeferred<Unit>()
+        room.editAnswer = { _, _ -> gate.await(); throw FfiException.Refused(Refusal.COMMAND_NOT_SENT) }
+        composer.type("/shrug")
+        a.save()
+        waitUntil("asked") { room.calls.any { it.startsWith("edit:") } }
+        assertTrue(composer.state.value.editing!!.saving)
+        assertFalse("no second save while one runs", composer.state.value.canSend)
+        a.save()
+        // The field is read-only while it saves.
+        composer.type("typed meanwhile")
+        assertEquals("/shrug", composer.state.value.text)
+        gate.complete(Unit)
+        composer.state.await("refused") { it.editing?.saving == false }
+        assertEquals(1, room.calls.count { it.startsWith("edit:") })
+        assertEquals("/shrug", composer.state.value.text)
+        assertEquals(text("mobile.refusal.command_not_sent"), composer.state.value.error)
+        // Too long and a transport error: the same.
+        room.editAnswer = { _, _ -> throw FfiException.MessageTooLong(10u) }
+        a.save()
+        composer.state.await("refused") { it.error == text("room_composer.too_long", "count" to 10L) }
+        assertNotNull(composer.state.value.editing)
+        room.editAnswer = { _, _ -> throw FfiException.Network("down") }
+        a.save()
+        composer.state.await("refused") { it.error == text("errors.network") }
+        assertEquals("/shrug", composer.state.value.text)
+        // The message gone meanwhile: its sentence, the text stays to be copied.
+        room.editAnswer = { _, _ -> throw FfiException.Refused(Refusal.MESSAGE_GONE) }
+        a.save()
+        composer.state.await("refused") { it.error == text("mobile.refusal.message_gone") }
+        assertNotNull(composer.state.value.editing)
+        // Emptied: the facade refuses it, and the question is whether to delete the message.
+        room.editAnswer = { _, text -> if (text.isBlank()) throw FfiException.InvalidArgument("empty") }
+        composer.type("  ")
+        a.save()
+        a.delete.await("asked") { it != null }
+        assertEquals(DeleteState("m", fromEdit = true), a.delete.value)
+        assertNull("no sentence besides the question", composer.state.value.error)
+        assertNotNull(composer.state.value.editing)
+        // Deleted from there: the edit ends, the draft comes back.
+        a.confirmDelete()
+        a.delete.await("done") { it == null }
+        assertTrue("delete:m" in room.calls)
+        assertNull(composer.state.value.editing)
+        assertEquals("draft", composer.state.value.text)
+    }
+
+    @Test
+    fun leavingAsksOnlyForAChangedEdit() = runBlocking<Unit> {
+        val a = actions()
+        assertFalse(a.holdLeave())
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        assertFalse("unchanged: leaves without a question", a.holdLeave())
+        assertFalse(a.leaving.value)
+        composer.type("changed")
+        assertTrue(EditRules.asksBeforeLeaving(composer.state.value))
+        assertTrue(a.holdLeave())
+        assertTrue(a.leaving.value)
+        a.answerLeave(discard = false)
+        assertFalse(a.leaving.value)
+        assertEquals("changed", composer.state.value.text)
+        assertTrue(a.holdLeave())
+        a.answerLeave(discard = true)
+        assertNull(composer.state.value.editing)
+    }
+
+    @Test
+    fun anEditSurvivesARestoreAndNeverBecomesTheSavedDraft() = runBlocking<Unit> {
+        val a = actions()
+        composer.type("draft")
+        composer.addQuote(QuoteDraft("q", "bob", "quoted"))
+        room.sourceAnswer = { "source" }
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("edited")
+        val saved = composer.savedEdit()
+        assertEquals(SavedEdit("m", "edited", true, "source"), saved)
+        assertEquals("draft", composer.state.value.draftText)
+        assertTrue("no text in toString", "edited" !in saved.toString() && "draft" !in composer.state.value.toString())
+        // A new process: the draft and quotes come back first, then the edit takes the field.
+        val restored = Composer()
+        restored.restore(composer.state.value.draftText)
+        restored.restoreQuotes(composer.state.value.draftQuotes)
+        restored.restoreEdit(saved!!)
+        val r = restored.state.value
+        assertEquals("edited", r.text)
+        assertEquals("draft", r.draftText)
+        assertEquals(listOf("q"), r.draftQuotes.map { it.id })
+        assertTrue(r.editing!!.changed)
+        // The core's draft read when the room opens goes aside, not into the edited text.
+        val fresh = Composer()
+        fresh.restoreEdit(SavedEdit("m", "same", false, "same"))
+        fresh.restore("core draft")
+        assertEquals("same", fresh.state.value.text)
+        assertEquals("core draft", fresh.state.value.draftText)
+        assertFalse(fresh.state.value.editing!!.changed)
+        fresh.type("other")
+        assertTrue(fresh.state.value.editing!!.changed)
+        // A text too long for the saved state is not kept at all (a cut one would cut the message).
+        val big = Composer()
+        big.beginEdit("m", "x", "x")
+        big.type("y".repeat(DraftRules.MAX_SAVED + 1))
+        assertNull(big.savedEdit())
+        // A refused send meanwhile goes back to the draft aside.
+        val c = Composer()
+        c.type("to send")
+        val out = c.begin(SendAvailability.ALLOWED)
+        assertNotNull(out)
+        c.beginEdit("m", "src", "src")
+        c.refused(text("mobile.refusal.other"))
+        assertEquals("src", c.state.value.text)
+        assertEquals("to send", c.state.value.draftText)
+        c.cancelEdit()
+        assertEquals("to send", c.state.value.text)
+        assertEquals(text("mobile.refusal.other"), c.state.value.error)
+    }
+
+    @Test
+    fun theCoresDraftIsNeverTheEditedTextAndLeavingTheRoomKeepsAChangedEdit() = runBlocking<Unit> {
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            scope,
+            { room.observer = it; room },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+            composer,
+            10,
+        )
+        s.start { true }
+        s.phase.await("open") { it == RoomPhase.Open }
+        room.publish(timeline(message("m", 1, me = true)))
+        composer.type("draft")
+        waitUntil("draft set") { room.drafts.lastOrNull() == "draft" }
+        room.sourceAnswer = { "message text" }
+        s.actions.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("message text edited")
+        s.screen(true)
+        s.screen(false)
+        delay(100)
+        assertTrue("the edited text never goes to the core: ${room.drafts.size}", room.drafts.none { it.startsWith("message text") })
+        // A quote chosen while editing waits with the draft.
+        assertTrue(composer.addQuote(QuoteDraft("q", "bob", "x")))
+        assertTrue(composer.state.value.quotes.isEmpty())
+        assertEquals(listOf("q"), composer.state.value.draftQuotes.map { it.id })
+        // An answer after the room was left says nothing in another room.
+        val late = CompletableDeferred<Unit>()
+        room.reactAnswer = { _, _, _ -> late.await(); throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        s.actions.tapChip("m", chip(":x:", "❌"))
+        waitUntil("asked") { room.calls.any { it.startsWith("react:") } }
+        s.close()
+        late.complete(Unit)
+        delay(100)
+        assertTrue(posted.isEmpty())
+        // Left without the question (a link, a notification): the changed edit waits in the composer.
+        assertNotNull("a changed edit is kept", composer.state.value.editing)
+        assertEquals("message text edited", composer.state.value.text)
+        assertEquals("draft", composer.state.value.draftText)
+        assertEquals("draft", room.drafts.last())
+        // Nothing starts once left.
+        s.actions.openWho("m")
+        assertEquals(WhoState.Closed, s.actions.who.value)
+    }
+
+    // Delete
+
+    @Test
+    fun aDeleteIsAskedShowsBusyAndARefusalStaysInPlace() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        room.deleteAnswer = { gate.await(); throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        val a = actions()
+        a.askDelete("m")
+        assertEquals(DeleteState("m", fromEdit = false), a.delete.value)
+        assertTrue("nothing deleted before the answer", room.calls.none { it.startsWith("delete:") })
+        a.confirmDelete()
+        assertTrue(a.delete.value!!.busy)
+        a.confirmDelete()
+        a.dismissDelete()
+        assertNotNull("no dismiss while busy", a.delete.value)
+        gate.complete(Unit)
+        a.delete.await("refused") { it?.busy == false }
+        assertEquals(text("admin.not_allowed"), a.delete.value!!.error)
+        assertEquals(1, room.calls.count { it == "delete:m" })
+        // Again: deleted, the question goes.
+        room.deleteAnswer = {}
+        a.confirmDelete()
+        a.delete.await("done") { it == null }
+        a.askDelete("m")
+        a.dismissDelete()
+        assertNull(a.delete.value)
+    }
+
+    // The link and the clipboard
+
+    @Test
+    fun theLinkIsTheFacadesAndARefusalSaysWhy() = runBlocking<Unit> {
+        val a = actions()
+        assertEquals("https://chat.example.com/channel/room?msg=m", a.link("m"))
+        room.linkAnswer = { throw FfiException.Refused(Refusal.ENCRYPTED) }
+        assertNull(a.link("m"))
+        assertEquals(text("mobile.refusal.encrypted"), posted.single())
+        // A link at the facade's 8 KiB bound comes whole.
+        val long = "https://chat.example.com/channel/room?msg=" + "a".repeat(8 * 1024)
+        room.linkAnswer = { long }
+        assertEquals(long, a.link("m"))
+        // Left: nothing.
+        assertNull(actions(handle = { null }).link("m"))
+    }
+
+    @Test
+    fun theAppConfirmsACopyOnlyBelowAndroid13() {
+        assertNull(ClipboardRules.confirmation(33, link = false))
+        assertNull(ClipboardRules.confirmation(35, link = true))
+        assertEquals(text("room_timeline.copied"), ClipboardRules.confirmation(32, link = false))
+        assertEquals(text("room_timeline.link_copied"), ClipboardRules.confirmation(26, link = true))
+        assertResolvable(text("room_timeline.copied"))
+        assertResolvable(text("room_timeline.link_copied"))
+    }
+
+    // Sentences
+
+    @Test
+    fun eachNewRefusalHasItsSentenceAndTheScreensWordsAreGenerated() {
+        assertEquals(text("mobile.refusal.message_gone"), ErrorText.refusal(Refusal.MESSAGE_GONE, null))
+        assertEquals(text("mobile.refusal.not_sent"), ErrorText.refusal(Refusal.NOT_SENT, null))
+        assertEquals(text("mobile.refusal.encrypted"), ErrorText.refusal(Refusal.ENCRYPTED, null))
+        assertEquals(text("mobile.refusal.unknown_emoji"), ErrorText.refusal(Refusal.UNKNOWN_EMOJI, null))
+        assertTrue(ActionText.gone(FfiException.Refused(Refusal.MESSAGE_GONE)))
+        assertFalse(ActionText.gone(FfiException.Refused(Refusal.NOT_SENT)))
+        assertEquals(text("mobile.room.closed_gone"), ActionText.of(FfiException.UnknownRoom(), null))
+        assertEquals(text("mobile.error.server_generic"), ActionText.of(FfiException.Server("the server failed (HTTP 502)"), null))
+        for (key in listOf(
+            "room_timeline.act_react", "room_timeline.act_reactions", "room_timeline.delete_title",
+            "room_timeline.delete_body", "room_timeline.delete_confirm", "room_timeline.cancel",
+            "room_timeline.reactions_title", "room_timeline.reactions_empty", "room_composer.editing",
+            "room_composer.save", "room_composer.delete.title", "room_composer.delete.body",
+            "room_composer.delete.confirm", "admin.unsaved_title", "account.revert",
+            "mobile.composer.unsaved_edit", "mobile.composer.keep_editing", "mobile.composer.cancel_edit",
+            "mobile.composer.quote_loading", "mobile.room.remove_reaction", "mobile.room.add_this_reaction",
+            "room_composer.edit_failed", "room_timeline.delete_failed",
+        )) {
+            assertResolvable(text(key))
+        }
+        assertResolvable(text("mobile.room.quick_reaction", "emoji" to "👍"))
+        assertResolvable(text("mobile.room.quick_reaction_given", "emoji" to "👍"))
+    }
+
+    @Test
+    fun theBarSaysTheStartOfTheEditedTextBoundedHoweverLong() {
+        assertEquals("first", EditRules.excerpt("\n  \nfirst\nsecond"))
+        assertEquals("x".repeat(ReplyRules.EXCERPT) + "…", EditRules.excerpt("x".repeat(300_000)))
+        assertEquals("", EditRules.excerpt(""))
+        // A line of white space as long as the bound: nothing to show, nothing read past it.
+        assertEquals("", EditRules.excerpt(" ".repeat(10_000) + "late"))
+    }
+
+    // Fix round
+
+    @Test
+    fun whoReactedKeysStayUniqueWhenAReactionListsAUserTwice() {
+        val carol = Reactor("carol", "Carol", "https://chat.example.com/avatar/carol")
+        val who = WhoReacted(
+            listOf(
+                ReactionUsers(":+1:", "👍", null, 3u, false, listOf(carol, carol, carol), 2u),
+                ReactionUsers(":tada:", "🎉", null, 2u, false, listOf(carol, carol), 0u),
+            ),
+            1u,
+        )
+        val keys = WhoRules.keys(who)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(listOf("r0", "u0/0", "u0/1", "u0/2", "m0", "r1", "u1/0", "u1/1", "more"), keys)
+    }
+
+    @Test
+    fun aCancelledSavesLateAnswerLeavesTheNextEditOfTheSameMessageAlone() = runBlocking<Unit> {
+        val a = actions()
+        val first = CompletableDeferred<Unit>()
+        room.editAnswer = { _, text -> if (text == "first") first.await() else throw FfiException.Network("down") }
+        composer.type("draft")
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("first")
+        a.save()
+        composer.state.await("saving") { it.editing?.saving == true }
+        assertFalse("a save under way is not unsaved", a.holdLeave())
+        // The edit ended meanwhile (the bar's cancel is disabled now; the composer still allows it).
+        composer.cancelEdit()
+        a.beginEdit("m")
+        composer.state.await("editing again") { it.editing != null }
+        composer.type("second")
+        first.complete(Unit)
+        waitUntil("the first save answered") { "edit:m|first" in room.calls }
+        delay(100)
+        assertEquals("second", composer.state.value.text)
+        assertNotNull("the late answer does not end the new edit", composer.state.value.editing)
+        // A refusal of the old save does not land on the new edit either; its own does.
+        a.save()
+        composer.state.await("refused") { it.error == text("errors.network") }
+        assertEquals("second", composer.state.value.text)
+    }
+
+    @Test
+    fun lookingUpIsNeverLostToATypingField() {
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val typist = Thread {
+            var i = 0
+            while (!stop.get()) composer.type(if (i++ % 2 == 0) "a" else "b")
+        }
+        typist.start()
+        try {
+            val end = System.nanoTime() + 2_000_000_000L
+            var on = false
+            while (System.nanoTime() < end) {
+                assertEquals("the last write stays", on, composer.state.value.lookingUp)
+                on = !on
+                composer.lookingUp(on)
+            }
+        } finally {
+            stop.set(true)
+            typist.join()
+        }
+    }
+}

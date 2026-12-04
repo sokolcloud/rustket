@@ -57,23 +57,6 @@ class RoomReplyTest {
     private fun quote(id: String) = QuoteDraft(id, "bob", "text $id")
 
     @Test
-    fun onlySentMessagesWithTextOfTheServerMayBeQuoted() {
-        val ok = message("m", 1)
-        assertTrue(ReplyRules.canQuote(ok, SendAvailability.ALLOWED))
-        assertFalse("on its way", ReplyRules.canQuote(message("m", 1, delivery = Delivery.Sending), SendAvailability.ALLOWED))
-        assertFalse("failed", ReplyRules.canQuote(message("m", 1, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))), SendAvailability.ALLOWED))
-        assertFalse("only on this device", ReplyRules.canQuote(message("m", 1, ephemeral = true), SendAvailability.ALLOWED))
-        assertFalse("encrypted", ReplyRules.canQuote(message("m", 1, body = MessageBody.Encrypted), SendAvailability.ALLOWED))
-        assertFalse("removed", ReplyRules.canQuote(message("m", 1, body = MessageBody.Removed), SendAvailability.ALLOWED))
-        assertFalse("system", ReplyRules.canQuote(message("m", 1, body = MessageBody.System(text("room_render.sys.uj"))), SendAvailability.ALLOWED))
-        // A room that does not take the user's messages offers no quote (its composer is a line).
-        for (blocked in SendAvailability.entries.filter { it != SendAvailability.ALLOWED }) {
-            assertFalse("$blocked", ReplyRules.canQuote(ok, blocked))
-        }
-        assertFalse(ReplyRules.canQuote(ok, null))
-    }
-
-    @Test
     fun theQuoteBarShowsTheAuthorAndTheStartOfTheText() {
         val long = "x".repeat(200)
         val row = message("m", 1, body = rich(block(BlockKind.Paragraph, 0), block(BlockKind.Paragraph, 0, span(long))))
@@ -323,7 +306,9 @@ class RoomReplyTest {
         // Everything chosen survives a restart.
         assertEquals(c.state.value.quotes, DraftRules.quotesForSavedState(c.state.value.quotes))
         assertResolvable(SendText.quoteLimit())
-        assertEquals(text("mobile.composer.quote_limit", "max" to "20"), SendText.quoteLimit())
+        // A plural group: right in Russian for any limit.
+        assertEquals(text("mobile.composer.quote_limit", "count" to 20), SendText.quoteLimit())
+        for (n in listOf(1, 2, 5, 21)) assertResolvable(text("mobile.composer.quote_limit", "count" to n))
     }
 
     @Test
@@ -334,10 +319,10 @@ class RoomReplyTest {
 
     @Test
     fun theLongPressSaysWhatItsMenuHolds() {
-        assertEquals("room_timeline.more", ReplyRules.menuLabel(quotable = true, hasText = true))
-        assertEquals("room_timeline.act_quote", ReplyRules.menuLabel(quotable = true, hasText = false))
-        assertEquals("room_timeline.act_copy_text", ReplyRules.menuLabel(quotable = false, hasText = true))
-        for (q in listOf(true, false)) assertResolvable(text(ReplyRules.menuLabel(q, true)))
+        // A message the facade may list actions for: "More"; one it lists none for: its one entry.
+        assertEquals("room_timeline.more", ReplyRules.menuLabel(mayAct = true))
+        assertEquals("room_timeline.act_copy_text", ReplyRules.menuLabel(mayAct = false))
+        for (q in listOf(true, false)) assertResolvable(text(ReplyRules.menuLabel(q)))
     }
 
     @Test

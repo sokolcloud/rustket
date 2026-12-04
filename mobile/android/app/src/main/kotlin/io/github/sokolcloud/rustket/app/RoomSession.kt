@@ -5,6 +5,7 @@ import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageAction
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Room
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
@@ -13,6 +14,7 @@ import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendOptions
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import io.github.sokolcloud.rustket.ffi.WhoReacted
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +57,23 @@ interface RoomHandle {
     /** Sets the room's draft in the core (empty clears it); the room list's mark follows. */
     fun setDraft(text: String)
 
+    /** What the user may do with message [id] now, in menu order (`message_actions`). */
+    suspend fun messageActions(id: String): List<MessageAction>
+
+    /** Sets ([on]) or removes the user's reaction [reaction] on message [id]. */
+    suspend fun react(id: String, reaction: String, on: Boolean)
+
+    suspend fun whoReacted(id: String): WhoReacted
+
+    suspend fun messageLink(id: String): String
+
+    /** The text the edit field of message [id] starts with. */
+    suspend fun editSource(id: String): String
+
+    suspend fun edit(id: String, text: String)
+
+    suspend fun deleteMessage(id: String)
+
     /** Ends the handle: no callback starts afterwards; releases the object. */
     fun detach()
 }
@@ -77,6 +96,20 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun draft(): String = room.draft()
 
     override fun setDraft(text: String) = room.setDraft(text)
+
+    override suspend fun messageActions(id: String): List<MessageAction> = room.messageActions(id)
+
+    override suspend fun react(id: String, reaction: String, on: Boolean) = room.react(id, reaction, on)
+
+    override suspend fun whoReacted(id: String): WhoReacted = room.whoReacted(id)
+
+    override suspend fun messageLink(id: String): String = room.messageLink(id)
+
+    override suspend fun editSource(id: String): String = room.editSource(id)
+
+    override suspend fun edit(id: String, text: String) = room.edit(id, text)
+
+    override suspend fun deleteMessage(id: String) = room.deleteMessage(id)
 
     override fun detach() {
         room.detach()
@@ -178,6 +211,16 @@ class RoomSession(
     private var jump: Job? = null
     private var highlightJob: Job? = null
     private var seq = 0L
+
+    /** What the user does with a message: the menu, reactions, who reacted, edit, delete, the link. */
+    val actions = MessageActions(
+        scope = scope,
+        handle = { synchronized(lock) { handle.takeUnless { closed } } },
+        composer = composer,
+        post = { t -> if (!synchronized(lock) { closed }) post(t) },
+        log = log,
+        send = { flows.timeline.value?.header?.send },
+    )
 
     /** Each row's model by id with the revision and user name it was built for; only the view builder uses it. */
     private val models = HashMap<String, Triple<ULong, String?, MessageModel>>()
@@ -351,10 +394,11 @@ class RoomSession(
             }
             if (kept.isNotEmpty()) composer.restore(kept)
             synchronized(lock) { if (draftCore == null) draftCore = kept }
-            composer.state.map { it.text }.distinctUntilChanged().collectLatest { text ->
+            // The draft, never a message's text being edited (it waits aside then).
+            composer.state.map { it.draftText }.distinctUntilChanged().collectLatest { text ->
                 if (text.isNotEmpty()) delay(draftPauseMs)
                 // Only the text this waited for: a newer one is on its way here with its own pause.
-                synchronized(lock) { if (composer.state.value.text == text) flushDraft() }
+                synchronized(lock) { if (composer.state.value.draftText == text) flushDraft() }
             }
         }
     }
@@ -366,7 +410,7 @@ class RoomSession(
      */
     private fun flushDraft() {
         val core = draftCore
-        val text = composer.state.value.text
+        val text = composer.state.value.draftText
         if (closed || text == core || core == null && text.isEmpty()) return
         draftCore = text
         handle?.setDraft(text)
@@ -490,7 +534,11 @@ class RoomSession(
         val out = composer.begin(send) ?: return
         appScope.launch {
             try {
-                loadQuoted(h, out.quoting)
+                try {
+                    loadQuoted(h, out.quoting)
+                } finally {
+                    composer.lookingUp(false)
+                }
                 h.send(out.text, out.quoting)
                 composer.sent()
                 // The own message, also when the list was scrolled up (as the desktop).
@@ -534,6 +582,8 @@ class RoomSession(
                 flows.timeline.first { it == null || !it.loadingBefore }
             } ?: return
             if (!QuoteRules.needsOlder(snapshot, ids) || ++pages > JumpRules.MAX_PAGES) return
+            // The composer says that the send waits for the pages (cleared by the caller).
+            composer.lookingUp(true)
             val loaded = try {
                 h.loadOlder()
             } catch (e: CancellationException) {
@@ -679,13 +729,17 @@ class RoomSession(
     fun close() {
         val h = synchronized(lock) {
             if (closed) return
-            // The room is left: what was typed goes to the core now.
+            // The room is left: an unchanged edit goes with it, a changed one waits in the room's
+            // composer (left by a link or a notification, nobody was asked); what was typed goes
+            // to the core now.
+            if (!EditRules.keptOnLeave(composer.state.value)) composer.cancelEdit()
             flushDraft()
             closed = true
             applied = false
             visibleFlow.value = false
             handle.also { handle = null }
         }
+        actions.close()
         h?.detach()
         scope.cancel()
     }

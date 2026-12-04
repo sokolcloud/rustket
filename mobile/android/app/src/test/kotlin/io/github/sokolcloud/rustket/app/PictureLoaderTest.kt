@@ -323,8 +323,22 @@ class PictureLoaderTest {
         answers.clear()
         l.retry("s1")
         l.load(image("/file-upload/b.png")).image()
-        assertEquals(PictureLoader.Result.Failed(null), l.load(image("/file-upload/c.svg")))
+        // One that cannot be shown says so: the view draws the file, not "tap to try again".
+        assertEquals(PictureLoader.Result.Failed(null, lasting = true), l.load(image("/file-upload/c.svg")))
         assertEquals(5, l.downloads)
+    }
+
+    @Test
+    fun aPictureOverTheFacadesLimitIsLastingAndAPassingFailureIsNot() = runBlocking<Unit> {
+        val l = loader()
+        // `fetch_asset` answers `Unsupported` above 8 MiB.
+        answers["/file-upload/huge.png"] = FfiException.Unsupported("larger than 8 MiB")
+        answers["/file-upload/net.png"] = FfiException.Network("x")
+        assertEquals(PictureLoader.Result.Failed(null, lasting = true), l.load(image("/file-upload/huge.png")))
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), l.load(image("/file-upload/net.png")))
+        // Asked again (a view coming back): the same answer, no second download of 8 MiB.
+        assertEquals(PictureLoader.Result.Failed(null, lasting = true), l.load(image("/file-upload/huge.png")))
+        assertEquals(2, l.downloads)
     }
 
     @Test

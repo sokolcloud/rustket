@@ -145,8 +145,11 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   jump), `RoomSessionTest` (the open room over a fake handle: visibility, detaching once, sending,
   retry and discard, mark read, the jump, a new epoch, the core's draft), `AttachmentsTest` (each
   attachment kind to what is drawn, with missing fields, the nesting, a picture's place, sizes, the
-  bounds of a row's texts), `RoomReplyTest` (what may be quoted, the quote bar's state, what a send
-  passes on, each refusal's sentence, a tap on a quote).
+  bounds of a row's texts), `RoomReplyTest` (the quote bar's state, what a send passes on, each refusal's
+  sentence, a tap on a quote), `MessageActionsTest` (the menu from an action list, its wait and
+  `MessageGone`, a chip's tap, the quick row and the picker, who reacted, the editing state and each
+  outcome of a save, the draft and reply kept aside, the leave question, delete, the link and the
+  clipboard's confirmation).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -232,7 +235,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   revision). Attachments (`ui/Attachments`): a picture in a place reserved from its claimed size
   (`ImageBox`, as the desktop's `fit_size`), so nothing moves when it arrives; an SVG, a non-image
   answer or one Android cannot decode shows as a file in that place, a failed download says so and
-  a tap retries; a file card with its kind's mark, name, size in the user's units and extension; a
+  a tap retries (an answer that cannot be shown, too large for the facade or not a picture, shows
+  the file there instead, without a retry); a file card with its kind's mark, name, size in the user's units and extension; a
   quote with author, time, text and its own attachments, tappable (to the quoted message) only when
   that message is a row of the open timeline; an integration's card and a link preview with their link through the safe path; a
   removed file as one quiet line. Reactions show custom emoji as pictures (an empty place of the
@@ -260,12 +264,36 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `OlderMessages`) and "mark read" (without threads, as the desktop's bar). The composer
   (`app/Composer`): the field empties when a send starts and stays editable, one send at a time, a
   refused send puts its text back with the reason (kept until the text changes or the next send;
-  each `Refusal` has its own sentence, a slash command the app cannot run keeps its text). The
-  long-press menu quotes a sent message (not one on its way, failed or only on this device, which
-  offers copying only): the composer shows each quote's author and the start of its text with a
+  each `Refusal` has its own sentence, a slash command the app cannot run keeps its text). Acting
+  on a message (`app/Actions`: `MessageActions`, `MenuRules`, `QuickRules`; `ui/MessageActions`): a
+  long press opens the message's menu as a sheet, at once, and fills it with what
+  `Room.message_actions` lists, asked again each time, in the facade's order (the desktop's) plus
+  "Copy text" where the desktop's menu has it; nothing in it takes a tap until the answer is in and a
+  moment has passed, and `MessageGone` closes it with its sentence. A row the facade lists nothing
+  for (on its way, failed, only on this device, a system or removed message) has only "Copy text"
+  (or no menu). When `React` is listed the sheet starts with Rocket.Chat's mobile app's six default
+  reactions (a given one is marked and its tap removes it, by its key) and "Add reaction", a small
+  picker of about a hundred common emoji in the desktop's groups. A reaction chip (48 dp to touch)
+  sets or removes the user's reaction where `RoomHeader.can_react` allows it, by the chip's key; it
+  shows busy until the call answers and takes no second tap meanwhile, and nothing changes before the
+  timeline does. A long press on a chip, the "+N" after them and "Who reacted" open a read-only sheet
+  of `who_reacted` (a copy taken when it opens). "Edit" puts the message's `edit_source` into the
+  composer under an "Editing message" bar with cancel; the draft and a reply being composed wait
+  aside and come back when the edit is saved or cancelled (the room list's draft is never the edited
+  text); the send button saves (`edit`), the field is read-only while it saves, a refusal keeps the
+  text with its sentence, and an emptied text asks whether to delete the message instead. The edit is
+  kept across a rotation, the background and a process death (whole, or not at all when it is longer
+  than the saved state carries); back drops it, asking first when the text was changed (not while it
+  saves, and the bar's cancel waits for the save too); a changed edit left another way (a link, a
+  notification) waits in the room until it is opened again.
+  "Delete" asks with the desktop's words and shows busy until the answer; a refusal stays in the
+  dialog. "Copy link" copies `message_link`, "Copy text" the row's whole text; below Android 13 the
+  app confirms a copy, from 13 on the system does. Every action runs in the room's session: an answer
+  after the room was left says nothing. "Quote" (the facade's `Quote`): the composer shows each quote's author and the start of its text with a
   cancel button (at most 20 per reply, the bars scroll in a bounded place), the quotes go with the
   next send (`SendOptions.quoting`; a quote of a message above the loaded pages first loads older
-  pages, since the facade quotes only rows of its timeline), come back when it is refused, and are
+  pages, since the facade quotes only rows of its timeline, while the composer says that it waits),
+  come back when it is refused, and are
   kept as the text is,
   the text kept per room and user while the process lives and for the room on screen in the
   activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
@@ -273,8 +301,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   the field empties, and fills an empty field when the room opens. The account screen shows the
   server's version (`AccountInfo.server_version`) and the rule for marking rooms read
   (`mark_read_on_open`, shared by every account and the desktop) and a link to the privacy policy
-  (opened through the safe path). The accent is the brand blue (`#156FF5`; `#ADC6FF` on
-  `#002E69` in the dark scheme). A room archived while open stays
+  (opened through the safe path). The accent is the brand blue, a shade darker so that it reads as text (`#1366E8`; `#ADC6FF`
+  on `#002E69` in the dark scheme). A room archived while open stays
   on screen with its composer's line.
 - The logic of the screens (which screen, which sentence for an error or a state, where a link
   goes, the confirmation's accept delay, the lifecycle order) is in plain classes under `app/`,

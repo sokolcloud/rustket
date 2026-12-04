@@ -1,13 +1,13 @@
 package io.github.sokolcloud.rustket.ui
 
 import android.content.ActivityNotFoundException
-import android.content.ClipData
 import android.content.Intent
-import android.os.Build
 import android.text.format.DateFormat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,11 +35,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,10 +47,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -76,13 +74,16 @@ import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.BusyReaction
 import io.github.sokolcloud.rustket.app.DayLabel
 import io.github.sokolcloud.rustket.app.DayRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.LinkOpener
-import io.github.sokolcloud.rustket.app.EmojiGlyph
 import io.github.sokolcloud.rustket.app.MentionLook
-import io.github.sokolcloud.rustket.app.QuoteDraft
+import io.github.sokolcloud.rustket.app.MenuRules
+import io.github.sokolcloud.rustket.app.MessageActions
+import io.github.sokolcloud.rustket.app.ReactRules
+import io.github.sokolcloud.rustket.app.ReactionGlyph
 import io.github.sokolcloud.rustket.app.ReactionRules
 import io.github.sokolcloud.rustket.app.ReplyRules
 import io.github.sokolcloud.rustket.app.RichBlock
@@ -96,12 +97,8 @@ import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
-import io.github.sokolcloud.rustket.ffi.ReactionStub
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** The room's times in the device's locale, zone and 12/24-hour setting; [today] for the day labels. */
 class RoomFormats(
@@ -171,8 +168,10 @@ private val AVATAR = 36.dp
 /**
  * One message: the author's avatar and name with the time (unless it continues the previous
  * message's group), the body, its attachments, reactions and thread replies, and how it was
- * delivered. A long press offers "quote" (a message that may be quoted, [canQuote]) and "copy
- * text"; a message that exists only on this device offers only "copy text".
+ * delivered. A long press opens the message's menu ([MessageActions.openMenu]: what the facade
+ * lists, or "copy text" alone for a row it lists nothing for); a row with neither has none.
+ * Reaction chips react where the room allows it ([canReact]), and a long press on one says who
+ * reacted.
  */
 @Composable
 fun MessageLine(
@@ -181,37 +180,39 @@ fun MessageLine(
     session: RoomSession,
     item: TimelineItem.Message,
     epoch: ULong,
-    me: String?,
     formats: RoomFormats,
     highlighted: Boolean = false,
-    canQuote: Boolean = false,
-    onQuote: (QuoteDraft) -> Unit = {},
     /** Whether a quote of a message id has a row to go to ([AttachmentContext.canGoTo]). */
     canGoTo: (String) -> Boolean = { false },
+    /** The room lets the user react (`RoomHeader.can_react`). */
+    canReact: Boolean = false,
+    /** Reactions of this row whose call has not answered. */
+    busy: Set<BusyReaction> = emptySet(),
 ) {
     val row = item.row
     val model = item.model
-    // Per row and per epoch: a new timeline forgets what was revealed or opened.
-    var menu by remember(epoch, row.id) { mutableStateOf(false) }
+    val actions = session.actions
+    // Per row and per epoch: a new timeline forgets what was revealed.
     var revealed by remember(epoch, row.id) { mutableStateOf(false) }
     val resolver = LocalTexts.current
-    val hasText = when (val body = row.body) {
+    val hasText = when (row.body) {
         is MessageBody.Rich -> model.body.orEmpty().any { b -> b.runs.any { it.text.isNotEmpty() } }
         is MessageBody.System -> true
         MessageBody.Encrypted, MessageBody.Removed -> false
     }
-    val quotable = canQuote && !row.ephemeral
+    val mayAct = MenuRules.mayAct(row)
     val pending = row.delivery == Delivery.Sending
-    val menuLabel = tr(text(ReplyRules.menuLabel(quotable, hasText)))
-    val longPress = if (!hasText && !quotable) {
+    val menuLabel = tr(text(ReplyRules.menuLabel(mayAct)))
+    val openMenu = if (hasText || mayAct) ({ actions.openMenu(row, model, hasText) }) else null
+    val longPress = if (openMenu == null) {
         Modifier
     } else {
         Modifier
-            .pointerInput(row.id) { detectTapGestures(onLongPress = { menu = true }) }
+            .pointerInput(row.id, row.revision) { detectTapGestures(onLongPress = { openMenu() }) }
             // TalkBack reaches the menu as the row's long-press action.
             .semantics {
                 onLongClick(label = menuLabel) {
-                    menu = true
+                    openMenu()
                     true
                 }
             }
@@ -251,51 +252,16 @@ fun MessageLine(
                                 session::goToQuoted,
                                 canGoTo,
                                 core.clock,
-                                onLongPress = if (hasText || quotable) ({ menu = true }) else null,
+                                onLongPress = openMenu,
                             ),
                         )
                     }
-                    if (row.reactions.isNotEmpty() || row.moreReactions > 0u) Reactions(serverId, row.reactions, row.moreReactions)
+                    if (row.reactions.isNotEmpty() || row.moreReactions > 0u) {
+                        Reactions(serverId, row, canReact, busy, actions)
+                    }
                     row.threadReplies?.takeIf { it > 0u }?.let { Replies(it) }
                     if (row.delivery is Delivery.Failed) Failed(session, row)
                 }
-            }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            val clipboard = LocalClipboard.current
-            val scope = rememberCoroutineScope()
-            if (quotable) {
-                DropdownMenuItem(
-                    text = { Text(str(R.string.room_timeline_act_quote)) },
-                    onClick = {
-                        menu = false
-                        onQuote(ReplyRules.draft(row, model))
-                    },
-                )
-            }
-            if (hasText) {
-                DropdownMenuItem(
-                    text = { Text(str(R.string.room_timeline_act_copy_text)) },
-                    onClick = {
-                        menu = false
-                        scope.launch {
-                            // The whole text, not the prefix drawn: built off the main thread, its
-                            // times formatted back on it (the formats are not thread-safe).
-                            val copied = when (body) {
-                                is MessageBody.Rich -> {
-                                    val blocks = withContext(Dispatchers.Default) { RichRules.unformatted(body.text, me) }
-                                    RichRules.plain(blocks, formats.stamp)
-                                }
-                                is MessageBody.System -> resolver.resolve(body.text)
-                                else -> ""
-                            }
-                            if (copied.isEmpty()) return@launch
-                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", copied)))
-                            // Android 13 and later confirm a copy themselves.
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) core.post(text("room_timeline.copied"))
-                        }
-                    },
-                )
             }
         }
     }
@@ -563,42 +529,79 @@ private fun annotated(
     }
 }
 
+/**
+ * The reaction chips (as the facade lists them: sorted by key, at most 50) and "+N". A tap sets
+ * or removes the user's reaction where the room allows it ([canReact]; elsewhere it says who
+ * reacted, as a long press does everywhere); a chip whose call has not answered shows busy and
+ * takes no tap. Nothing changes before the timeline shows it. Each chip is 48 dp to touch.
+ */
 @Composable
-private fun Reactions(serverId: String, reactions: List<ReactionStub>, more: UInt) {
+private fun Reactions(serverId: String, row: MessageRow, canReact: Boolean, busy: Set<BusyReaction>, actions: MessageActions) {
     val colors = MaterialTheme.colorScheme
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // As the facade lists them: sorted by key, at most 50.
-        for (r in reactions) {
+    val whoLabel = str(R.string.room_timeline_act_reactions)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (r in row.reactions) {
             val description = tr(RowTexts.reaction(r.emoji, r.count, r.mine))
-            val shape = RoundedCornerShape(12.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .heightIn(min = 24.dp)
-                    .background(if (r.mine) colors.primaryContainer else colors.surfaceContainerHigh, shape)
-                    .border(1.dp, if (r.mine) colors.primary else Color.Transparent, shape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .semantics(mergeDescendants = true) { contentDescription = description },
-            ) {
-                EmojiGlyph(serverId, r.emoji, r.imageUrl)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    r.count.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (r.mine) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    fontWeight = if (r.mine) FontWeight.Bold else null,
-                )
+            val waiting = ReactRules.busy(busy, row.id, r)
+            val clickLabel = when {
+                !canReact -> whoLabel
+                r.mine -> str(R.string.mobile_room_remove_reaction)
+                else -> str(R.string.mobile_room_add_this_reaction)
             }
-        }
-        RowTexts.moreReactions(more)?.let { label ->
+            val shape = RoundedCornerShape(12.dp)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .heightIn(min = 24.dp)
-                    .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .minimumInteractiveComponentSize()
+                    .combinedClickable(
+                        onClickLabel = clickLabel,
+                        onLongClickLabel = whoLabel,
+                        role = Role.Button,
+                        onLongClick = { actions.openWho(row.id) },
+                        onClick = { if (!canReact) actions.openWho(row.id) else if (!waiting) actions.tapChip(row.id, r) },
+                    )
+                    .semantics(mergeDescendants = true) { contentDescription = description },
             ) {
-                Text(tr(label), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .heightIn(min = 24.dp)
+                        .background(if (r.mine) colors.primaryContainer else colors.surfaceContainerHigh, shape)
+                        .border(1.dp, if (r.mine) colors.primary else Color.Transparent, shape)
+                        .alpha(if (waiting) 0.5f else 1f)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    EmojiGlyph(serverId, r.emoji, r.imageUrl)
+                    Spacer(Modifier.width(4.dp))
+                    if (waiting) {
+                        CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp)
+                    } else {
+                        Text(
+                            r.count.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (r.mine) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            fontWeight = if (r.mine) FontWeight.Bold else null,
+                        )
+                    }
+                }
+            }
+        }
+        RowTexts.moreReactions(row.moreReactions)?.let { label ->
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(onClickLabel = whoLabel, role = Role.Button) { actions.openWho(row.id) },
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .heightIn(min = 24.dp)
+                        .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(tr(label), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
             }
         }
     }
@@ -610,7 +613,7 @@ private fun Reactions(serverId: String, reactions: List<ReactionStub>, more: UIn
  * picture or the picture cannot be had. The chip says which emoji it is in any case.
  */
 @Composable
-private fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
+internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
     val picture = imageUrl?.takeIf { it.isNotEmpty() }?.let { rememberPicture(serverId, it, EMOJI_SIZE) }
     val state = picture?.value
     val bitmap = (state as? PictureState.Loaded)?.picture as? Picture.Bitmap
@@ -623,7 +626,7 @@ private fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(EMOJI_SIZE),
         )
-        glyph == EmojiGlyph.BLANK -> Spacer(Modifier.size(EMOJI_SIZE))
+        glyph == ReactionGlyph.BLANK -> Spacer(Modifier.size(EMOJI_SIZE))
         else -> Text(
             emoji,
             style = MaterialTheme.typography.bodySmall,

@@ -236,7 +236,7 @@ object QuoteRules {
 }
 
 /** What a reaction's emoji shows. */
-enum class EmojiGlyph {
+enum class ReactionGlyph {
     /** The custom emoji's picture. */
     PICTURE,
 
@@ -252,11 +252,11 @@ object ReactionRules {
      * [hasPicture]: a custom emoji with a picture address; [loaded]: its picture is here;
      * [failed]: it will not come (a failure, or no picture Android decodes).
      */
-    fun glyph(hasPicture: Boolean, loaded: Boolean, failed: Boolean): EmojiGlyph = when {
-        !hasPicture -> EmojiGlyph.TEXT
-        loaded -> EmojiGlyph.PICTURE
-        failed -> EmojiGlyph.TEXT
-        else -> EmojiGlyph.BLANK
+    fun glyph(hasPicture: Boolean, loaded: Boolean, failed: Boolean): ReactionGlyph = when {
+        !hasPicture -> ReactionGlyph.TEXT
+        loaded -> ReactionGlyph.PICTURE
+        failed -> ReactionGlyph.TEXT
+        else -> ReactionGlyph.BLANK
     }
 }
 

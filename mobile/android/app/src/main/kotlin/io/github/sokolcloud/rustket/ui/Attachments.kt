@@ -404,7 +404,12 @@ fun rememberPicture(serverId: String, url: String, size: Dp): PictureHandle {
             if (state.value !is PictureState.Loaded) state.value = PictureState.Loading
             state.value = when (val r = loader.load(key)) {
                 is PictureLoader.Result.Loaded -> PictureState.Loaded(r.image)
-                is PictureLoader.Result.Failed -> if (state.value is PictureState.Loaded) state.value else PictureState.Failed
+                is PictureLoader.Result.Failed -> when {
+                    state.value is PictureState.Loaded -> state.value
+                    // Too large or not an image: the file, in the picture's place; no retry.
+                    r.lasting -> PictureState.Loaded(Picture.NotRaster)
+                    else -> PictureState.Failed
+                }
             }
         }
     }

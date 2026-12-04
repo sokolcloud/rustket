@@ -166,6 +166,34 @@ object AppIcons {
     /** A thread's replies under a message. */
     val Thread: ImageVector get() = Bubbles
 
+    // The message menu (Material Symbols' add_reaction, group, content_copy, link, edit, delete, check).
+    val AddReaction = filled(
+        "add_reaction",
+        "M7,9.5C7,8.67 7.67,8 8.5,8S10,8.67 10,9.5 9.33,11 8.5,11 7,10.33 7,9.5zM12,17.5c2.33,0 4.31,-1.46 " +
+            "5.11,-3.5H6.89C7.69,16.04 9.67,17.5 12,17.5zM15.5,11c0.83,0 1.5,-0.67 1.5,-1.5S16.33,8 15.5,8 14,8.67 " +
+            "14,9.5 14.67,11 15.5,11zM22,1h-2v2h-2v2h2v2h2V5h2V3h-2V1zM20,12c0,4.42 -3.58,8 -8,8s-8,-3.58 -8,-8 " +
+            "3.58,-8 8,-8c1.46,0 2.82,0.4 4,1.08V2.84C14.77,2.3 13.42,2 11.99,2 6.47,2 2,6.48 2,12s4.47,10 9.99,10 " +
+            "C17.52,22 22,17.52 22,12c0,-1.05 -0.17,-2.05 -0.47,-3h-2.13c0.38,0.93 0.6,1.94 0.6,3z",
+    )
+    val Reactors: ImageVector get() = People
+    val Copy = filled(
+        "copy",
+        "M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 " +
+            "2,-2V7c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z",
+    )
+    val Link = filled(
+        "link",
+        "M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 " +
+            "-3.1,-3.1zM8,13h8v-2H8v2zM17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5,-2.24 " +
+            "5,-5s-2.24,-5 -5,-5z",
+    )
+    val Edit: ImageVector get() = Pencil
+    val Delete = filled(
+        "delete",
+        "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z",
+    )
+    val Check = filled("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
+
     fun kind(kind: KindIcon): ImageVector = when (kind) {
         KindIcon.CHANNEL -> Hash
         KindIcon.PRIVATE -> Lock

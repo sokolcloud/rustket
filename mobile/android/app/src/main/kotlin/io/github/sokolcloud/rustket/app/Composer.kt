@@ -1,11 +1,9 @@
 package io.github.sokolcloud.rustket.app
 
-import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
-import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,7 +59,7 @@ object SendText {
     ): LocalizedText = failure(ErrorText.info(e), send, quoting, quoteNotLoaded)
 
     /** Why a quote was not added: one reply quotes at most [Composer.MAX_QUOTES] messages. */
-    fun quoteLimit(): LocalizedText = text("mobile.composer.quote_limit", "max" to Composer.MAX_QUOTES.toString())
+    fun quoteLimit(): LocalizedText = text("mobile.composer.quote_limit", "count" to Composer.MAX_QUOTES)
 }
 
 /**
@@ -79,24 +77,61 @@ data class Outgoing(val text: String, val quoting: List<String>) {
 }
 
 /**
+ * A message being edited in the composer ([Composer.beginEdit]), as the desktop's composer edits
+ * one: the field holds the new text, the room's draft and the quotes being composed wait aside
+ * ([asideText], [asideQuotes], [asideError]) and come back when the edit ends.
+ */
+data class Editing(
+    val id: String,
+    /** The start of the text being replaced (the bar above the field says what is edited). */
+    val excerpt: String,
+    /** The field differs from the text being replaced: leaving the room asks first. */
+    val changed: Boolean = false,
+    /** A save has not answered yet: the field is read-only and no second save starts. */
+    val saving: Boolean = false,
+    /** The save under way ([EditOut.save]): only its answer acts on this edit. */
+    val save: Long = 0,
+    val asideText: String = "",
+    val asideQuotes: List<QuoteDraft> = emptyList(),
+    val asideError: LocalizedText? = null,
+) {
+    // The user's data: never in a log line through toString.
+    override fun toString(): String = "Editing(changed=$changed, saving=$saving, aside=${asideText.length})"
+}
+
+/**
  * The composer of one room as the screen shows it. [version] grows whenever the core replaces
- * the text (a send takes it, a refusal puts it back, a restore): the field is rebuilt from it then.
+ * the text (a send takes it, a refusal puts it back, a restore, an edit begins or ends): the
+ * field is rebuilt from it then.
  */
 data class ComposerState(
     val text: String = "",
     val version: Long = 0,
     /** A send of ours has not answered yet: the button is off (the field stays editable). */
     val sending: Boolean = false,
-    /** Why the last send was refused (its text is back in the field). */
+    /** Why the last send (or save) was refused (its text is back in the field). */
     val error: LocalizedText? = null,
     /** The cursor (or the selection) in [text]; -1: at its end. */
     val selectionStart: Int = -1,
     val selectionEnd: Int = -1,
     /** The messages the next send quotes, in the order they were chosen. */
     val quotes: List<QuoteDraft> = emptyList(),
+    /** A message being edited: [text] is its new text then. */
+    val editing: Editing? = null,
+    /** A send waits for older pages that hold a quoted message ([RoomSession.send]). */
+    val lookingUp: Boolean = false,
 ) {
-    /** The button sends: something besides white space, no send under way. */
-    val canSend: Boolean get() = !sending && text.isNotBlank()
+    /**
+     * The button sends (something besides white space, no send under way), or saves an edit
+     * (no save under way; an emptied text asks to delete the message, as on the desktop).
+     */
+    val canSend: Boolean get() = editing?.let { !it.saving } ?: (!sending && text.isNotBlank())
+
+    /** The room's draft: the field, or what waits aside while a message is edited. */
+    val draftText: String get() = editing?.asideText ?: text
+
+    /** The quotes of the draft (aside while a message is edited). */
+    val draftQuotes: List<QuoteDraft> get() = editing?.asideQuotes ?: quotes
 
     /** The selection within [text] (the end of the text when unknown or out of range). */
     fun selection(): Pair<Int, Int> {
@@ -107,7 +142,17 @@ data class ComposerState(
 
     // A draft is the user's text: never in a log line through toString.
     override fun toString(): String =
-        "ComposerState(version=$version, sending=$sending, length=${text.length}, quotes=${quotes.size})"
+        "ComposerState(version=$version, sending=$sending, length=${text.length}, quotes=${quotes.size}, editing=$editing)"
+}
+
+/** What a save takes out of the composer: the message and its new text. */
+data class EditOut(val id: String, val text: String, val save: Long = 0) {
+    override fun toString(): String = "EditOut(length=${text.length})"
+}
+
+/** An edit kept in the activity's saved state ([Composer.savedEdit]). */
+data class SavedEdit(val id: String, val text: String, val changed: Boolean, val excerpt: String) {
+    override fun toString(): String = "SavedEdit(changed=$changed, length=${text.length})"
 }
 
 /**
@@ -117,6 +162,10 @@ data class ComposerState(
  * facade answers; a refused send puts the text back in front of what was typed since and the
  * quotes before those chosen since, with the reason. One send at a time: a second tap while one
  * is under way does nothing. Thread-safe.
+ *
+ * A message being edited ([beginEdit]) takes the field until it is saved ([editSaved]) or
+ * cancelled ([cancelEdit]); the draft and the quotes wait aside meanwhile, and a send refused
+ * then puts its text back there.
  *
  * Every edit says which [ComposerState.version] of the text it was made on: an edit the field
  * made on the text the core just replaced (a key typed between the tap on send and the next
@@ -134,6 +183,12 @@ class Composer {
     /** The quotes taken by the send under way. */
     private var inFlightQuotes: List<QuoteDraft> = emptyList()
 
+    /** The text the edit replaces (null: not known after a restore, the edit counts as changed). */
+    private var editSource: String? = null
+
+    /** Saves begun ([beginSave]), so that an answer finds its own save. */
+    private var saves = 0L
+
     val state: StateFlow<ComposerState> = flow.asStateFlow()
 
     /** The user typed [text] in the field built from version [base], the cursor at [selStart]..[selEnd]. */
@@ -142,12 +197,19 @@ class Composer {
         when {
             // The reason of a refusal stays until the text really changes: the keyboard edits
             // the rebuilt field by itself (its composing region, the cursor) with the same text.
-            base == s.version -> flow.value = s.copy(
-                text = text,
-                error = s.error.takeIf { text == s.text },
-                selectionStart = selStart,
-                selectionEnd = selEnd,
-            )
+            base == s.version -> if (s.editing?.saving == true) {
+                // A save under way: its text stays as it went (the field is read-only then).
+                Unit
+            } else {
+                flow.value = changed(
+                    s.copy(
+                        text = text,
+                        error = s.error.takeIf { text == s.text },
+                        selectionStart = selStart,
+                        selectionEnd = selEnd,
+                    ),
+                )
+            }
             stale[base]?.let { text.startsWith(it) } == true -> {
                 // Typed on a replaced text: only what was added counts.
                 val added = text.substring(stale.getValue(base).length)
@@ -162,16 +224,26 @@ class Composer {
     /** [edit] on the text as it is now (tests, a restore). */
     fun type(text: String) = edit(text, flow.value.version)
 
-    /** The text after a restore (the process was killed with the room open). */
+    /** The text after a restore (the process was killed with the room open); aside while a message is edited. */
     fun restore(text: String) = synchronized(this) {
         val s = flow.value
-        if (s.text.isEmpty() && !s.sending) replace(text, s)
+        val e = s.editing
+        when {
+            s.sending -> Unit
+            e != null -> if (e.asideText.isEmpty()) flow.value = s.copy(editing = e.copy(asideText = text))
+            s.text.isEmpty() -> replace(text, s)
+        }
     }
 
-    /** The quotes after a restore, unless the user chose some meanwhile. */
+    /** The quotes after a restore, unless the user chose some meanwhile; aside while a message is edited. */
     fun restoreQuotes(quotes: List<QuoteDraft>) = synchronized(this) {
         val s = flow.value
-        if (s.quotes.isEmpty() && !s.sending && quotes.isNotEmpty()) flow.value = s.copy(quotes = quotes.distinctBy { it.id })
+        val e = s.editing
+        if (s.sending || quotes.isEmpty()) return@synchronized
+        when {
+            e != null -> if (e.asideQuotes.isEmpty()) flow.value = s.copy(editing = e.copy(asideQuotes = quotes.distinctBy { it.id }))
+            s.quotes.isEmpty() -> flow.value = s.copy(quotes = quotes.distinctBy { it.id })
+        }
     }
 
     /**
@@ -181,16 +253,113 @@ class Composer {
      */
     fun addQuote(quote: QuoteDraft): Boolean = synchronized(this) {
         val s = flow.value
-        if (s.quotes.any { it.id == quote.id }) return true
+        val quotes = s.draftQuotes
+        if (quotes.any { it.id == quote.id }) return true
         // With the quotes of a send in flight: a refusal puts them back next to these.
-        if ((inFlightQuotes + s.quotes).distinctBy { it.id }.size >= MAX_QUOTES) return false
-        flow.value = s.copy(quotes = s.quotes + quote)
+        if ((inFlightQuotes + quotes).distinctBy { it.id }.size >= MAX_QUOTES) return false
+        // While a message is edited the reply waits aside, and so does what it quotes.
+        val e = s.editing
+        flow.value = if (e != null) s.copy(editing = e.copy(asideQuotes = quotes + quote)) else s.copy(quotes = quotes + quote)
         true
     }
 
     /** The user cancelled the quote of message [id]. */
     fun removeQuote(id: String) = synchronized(this) {
         flow.update { s -> s.copy(quotes = s.quotes.filterNot { it.id == id }) }
+    }
+
+    /** Whether a send waits for the pages that hold a quoted message (the composer says so). */
+    fun lookingUp(on: Boolean) = synchronized(this) { flow.update { it.copy(lookingUp = on) } }
+
+    /**
+     * Message [id] is edited from now on: the field holds [source] (`edit_source`), the draft
+     * and the quotes go aside. Editing another message replaces that edit (its changes go, as on
+     * the desktop); the same message again changes nothing. False while a save is under way.
+     */
+    fun beginEdit(id: String, source: String, excerpt: String): Boolean = synchronized(this) {
+        val s = flow.value
+        val e = s.editing
+        if (e != null && (e.saving || e.id == id)) return e.id == id && !e.saving
+        val editing = e?.copy(id = id, excerpt = excerpt, changed = false)
+            ?: Editing(id, excerpt, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
+        editSource = source
+        replace(source, s.copy(error = null, quotes = emptyList(), editing = editing))
+        true
+    }
+
+    /** The text to save, or null when no edit is open or a save is under way; the field is read-only until it answers. */
+    fun beginSave(): EditOut? = synchronized(this) {
+        val s = flow.value
+        val e = s.editing ?: return null
+        if (e.saving) return null
+        val n = ++saves
+        flow.value = s.copy(editing = e.copy(saving = true, save = n), error = null)
+        EditOut(e.id, s.text, n)
+    }
+
+    /** Under the lock: [out] is the save the open edit waits for (a later edit of the same message is not). */
+    private fun waitsFor(out: EditOut): Boolean = flow.value.editing?.let { it.saving && it.id == out.id && it.save == out.save } == true
+
+    /** The save [out] went through (or was unchanged): the draft comes back. */
+    fun editSaved(out: EditOut) = synchronized(this) {
+        if (waitsFor(out)) leaveEdit()
+    }
+
+    /** The save [out] did not go through: the text stays, with why ([reason]; null: nothing to say). */
+    fun editRefused(out: EditOut, reason: LocalizedText?) = synchronized(this) {
+        if (!waitsFor(out)) return@synchronized
+        val s = flow.value
+        val e = s.editing ?: return@synchronized
+        flow.value = s.copy(editing = e.copy(saving = false), error = reason)
+    }
+
+    /** The user cancelled the edit (or left the room): its text goes, the draft comes back. */
+    fun cancelEdit() = synchronized(this) {
+        if (flow.value.editing != null) leaveEdit()
+    }
+
+    /** Message [id] was deleted from here: an edit of it ends. */
+    fun messageDeleted(id: String) = synchronized(this) {
+        if (flow.value.editing?.id == id) leaveEdit()
+    }
+
+    /**
+     * The edit for the activity's saved state: kept only when its text fits whole (a cut text
+     * saved would cut the message); null otherwise.
+     */
+    fun savedEdit(): SavedEdit? {
+        val s = flow.value
+        val e = s.editing ?: return null
+        if (s.text.length > DraftRules.MAX_SAVED) return null
+        return SavedEdit(e.id, s.text, e.changed, e.excerpt)
+    }
+
+    /**
+     * An edit after a restore (the process was killed while it was open), unless the user began
+     * something meanwhile; the draft and quotes restored before it go aside. Its source is not
+     * known then: unchanged, it is taken for the source.
+     */
+    fun restoreEdit(saved: SavedEdit) = synchronized(this) {
+        val s = flow.value
+        if (s.editing != null || s.sending) return@synchronized
+        editSource = if (saved.changed) null else saved.text
+        val editing = Editing(saved.id, saved.excerpt, changed = saved.changed, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
+        replace(saved.text, s.copy(error = null, quotes = emptyList(), editing = editing))
+    }
+
+    /** Under the lock: the edit ends, the draft and its quotes come back. */
+    private fun leaveEdit() {
+        val s = flow.value
+        val e = s.editing ?: return
+        editSource = null
+        replace(e.asideText, s.copy(quotes = e.asideQuotes, error = e.asideError, editing = null))
+    }
+
+    /** Under the lock: [s] with its edit's [Editing.changed] as its text is. */
+    private fun changed(s: ComposerState): ComposerState {
+        val e = s.editing ?: return s
+        val changed = editSource?.let { s.text != it } ?: true
+        return if (changed == e.changed) s else s.copy(editing = e.copy(changed = changed))
     }
 
     /**
@@ -200,7 +369,7 @@ class Composer {
      */
     fun begin(send: SendAvailability): Outgoing? = synchronized(this) {
         val s = flow.value
-        if (send != SendAvailability.ALLOWED || !s.canSend) return null
+        if (send != SendAvailability.ALLOWED || s.editing != null || !s.canSend) return null
         inFlight = s.text
         inFlightQuotes = s.quotes
         replace("", s.copy(sending = true, error = null, quotes = emptyList()))
@@ -222,6 +391,19 @@ class Composer {
         val taken = inFlight
         inFlight = null
         val now = flow.value
+        val e = now.editing
+        if (e != null) {
+            // A message is edited meanwhile: the refused text and quotes go back to the draft aside.
+            val quotes = (inFlightQuotes + e.asideQuotes).distinctBy { it.id }
+            inFlightQuotes = emptyList()
+            val text = when {
+                taken == null -> e.asideText
+                e.asideText.isEmpty() -> taken
+                else -> taken + "\n" + e.asideText
+            }
+            flow.value = now.copy(sending = false, editing = e.copy(asideText = text, asideQuotes = quotes, asideError = reason))
+            return@synchronized
+        }
         val quotes = (inFlightQuotes + now.quotes).distinctBy { it.id }
         inFlightQuotes = emptyList()
         val s = now.copy(sending = false, error = reason, quotes = quotes)
@@ -232,13 +414,13 @@ class Composer {
         }
     }
 
-    fun dismissError() = flow.update { it.copy(error = null) }
+    fun dismissError() = synchronized(this) { flow.update { it.copy(error = null) } }
 
     /** Under the lock: [text] replaces the field's text (a new version). */
     private fun replace(text: String, from: ComposerState) {
         stale[from.version] = flow.value.text
         while (stale.size > STALE_KEPT) stale.remove(stale.keys.first())
-        flow.value = from.copy(text = text, version = from.version + 1, selectionStart = -1, selectionEnd = -1)
+        flow.value = changed(from.copy(text = text, version = from.version + 1, selectionStart = -1, selectionEnd = -1))
     }
 
     companion object {
@@ -272,17 +454,6 @@ object ReplyRules {
     const val EXCERPT = 80
 
     /**
-     * Whether [row] may be quoted from a room whose composer is [send]: a sent message with text
-     * of the server (not one on its way, failed, only on this device, encrypted, removed or a
-     * system message), in a room that takes the user's messages.
-     */
-    fun canQuote(row: MessageRow, send: SendAvailability?): Boolean =
-        send == SendAvailability.ALLOWED &&
-            row.delivery == Delivery.Sent &&
-            !row.ephemeral &&
-            row.body is MessageBody.Rich
-
-    /**
      * The quote of [row] as the composer's bar shows it: the author's user name (else the shown
      * name), and the first line of the text as drawn ([model]), at most [EXCERPT] characters;
      * a message with only a file shows the file's name.
@@ -296,14 +467,10 @@ object ReplyRules {
     }
 
     /**
-     * The label TalkBack reads for a row's long-press: the one action of its menu, or "More"
-     * when the menu holds both ([quotable]: "Quote"; [hasText]: "Copy text").
+     * The label TalkBack reads for a row's long-press: "More" when the facade may list actions
+     * for it ([mayAct], [MenuRules.mayAct]), otherwise the one entry its menu holds, "Copy text".
      */
-    fun menuLabel(quotable: Boolean, hasText: Boolean): String = when {
-        quotable && hasText -> "room_timeline.more"
-        quotable -> "room_timeline.act_quote"
-        else -> "room_timeline.act_copy_text"
-    }
+    fun menuLabel(mayAct: Boolean): String = if (mayAct) "room_timeline.more" else "room_timeline.act_copy_text"
 
     private fun firstName(nodes: List<AttachmentNode>): String? = nodes.firstNotNullOfOrNull { node ->
         when (val s = node.shown) {

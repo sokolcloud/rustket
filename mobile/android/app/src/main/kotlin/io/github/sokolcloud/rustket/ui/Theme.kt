@@ -11,9 +11,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-// The desktop's blue (`BRAND_BLUE`, the launcher icon's); a light blue with a dark text colour
-// in the dark scheme. Used where the system gives no wallpaper colours (Android 8 to 11).
-private val Brand = Color(0xFF156FF5)
+// The desktop's blue, a shade darker so that it reads as text on the light background (4.5:1);
+// a light blue with a dark text colour in the dark scheme. Used where the system gives no
+// wallpaper colours (Android 8 to 11).
+private val Brand = Color(0xFF1366E8)
 private val BrandDark = Color(0xFFADC6FF)
 private val OnBrandDark = Color(0xFF002E69)
 
