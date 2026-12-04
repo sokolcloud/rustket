@@ -386,10 +386,15 @@ impl RoomsMock {
             let m = &r.json()["message"];
             let now = RcDate::now().timestamp_millis();
             let rid = m["rid"].as_str().unwrap_or_default().to_owned();
-            let echo = json!({
+            let mut echo = json!({
                 "_id": m["_id"], "rid": rid, "msg": m["msg"], "ts": iso(now),
                 "_updatedAt": iso(now), "u": {"_id": UID, "username": "alice", "name": "Alice"},
             });
+            for key in ["tmid", "tshow"] {
+                if !m[key].is_null() {
+                    echo[key] = m[key].clone();
+                }
+            }
             self.history
                 .lock()
                 .unwrap()
@@ -598,6 +603,7 @@ pub fn send_quoting(room: &Arc<Room>, text: &str, quoting: &[&str]) -> Result<St
     let (r, text) = (room.clone(), text.to_owned());
     let options = rustket_ffi::SendOptions {
         quoting: quoting.iter().map(|q| (*q).to_owned()).collect(),
+        ..Default::default()
     };
     call("send", async move { r.send(text, options).await })
 }
@@ -653,4 +659,158 @@ pub fn unsubscribed(mock: &MockRc, id: &str) -> bool {
     mock.ddp_frames()
         .iter()
         .any(|(_, f)| f["msg"] == "unsub" && f["id"] == id)
+}
+
+// --- threads ----------------------------------------------------------------
+
+/// The thread routes (`tests/threads.rs`): `chat.getThreadMessages` and
+/// `chat.getMessage` answered from the history store, `chat.readThread`
+/// recorded; each can fail or be held.
+#[derive(Default)]
+pub struct ThreadRoutes {
+    rooms: Arc<RoomsMock>,
+    /// Fails the next n thread pages (500).
+    pub page_fail: AtomicUsize,
+    /// Answers the next thread page with this instead.
+    pub page_reply: Mutex<Option<Reply>>,
+    pub page_gate: Mutex<Option<Gate>>,
+    /// Answers `chat.getMessage` of an id with this instead of the store
+    /// (taken once).
+    pub message_reply: Mutex<HashMap<String, Reply>>,
+    /// Holds the next `chat.getMessage` of an id until the gate opens.
+    pub message_gate: Mutex<HashMap<String, Gate>>,
+    /// Fails the next n `chat.readThread` (500).
+    pub read_fail: AtomicUsize,
+    pub read_gate: Mutex<Option<Gate>>,
+}
+
+impl ThreadRoutes {
+    pub fn install(mock: &MockRc, rooms: &Arc<RoomsMock>) -> Arc<Self> {
+        let state = Arc::new(Self {
+            rooms: rooms.clone(),
+            ..Self::default()
+        });
+        let s = state.clone();
+        mock.route_fn("GET", "/api/v1/chat.getThreadMessages", move |r| {
+            let gate = s.page_gate.lock().unwrap().take();
+            let reply = s.page(r);
+            match gate {
+                Some(g) => reply.held(&g),
+                None => reply,
+            }
+        });
+        let s = state.clone();
+        mock.route_fn("GET", "/api/v1/chat.getMessage", move |r| {
+            let id = r.query_param("msgId").unwrap_or_default();
+            let gate = s.message_gate.lock().unwrap().remove(&id);
+            let reply = match s.message_reply.lock().unwrap().remove(&id) {
+                Some(reply) => reply,
+                None => match s.find(&id) {
+                    Some(m) => Reply::json(200, json!({"message": m, "success": true})),
+                    // Rocket.Chat's own answer for an unknown id.
+                    None => Reply::json(400, json!({"success": false})),
+                },
+            };
+            match gate {
+                Some(g) => reply.held(&g),
+                None => reply,
+            }
+        });
+        let s = state.clone();
+        mock.route_fn("POST", "/api/v1/chat.readThread", move |_| {
+            let reply = if take_one(&s.read_fail) {
+                server_error("thread reading is broken")
+            } else {
+                Reply::json(200, json!({"success": true}))
+            };
+            match s.read_gate.lock().unwrap().take() {
+                Some(g) => reply.held(&g),
+                None => reply,
+            }
+        });
+        state
+    }
+
+    /// Message `id` of the store, any room.
+    pub fn find(&self, id: &str) -> Option<Value> {
+        self.rooms
+            .history
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .find(|(_, m)| m["_id"] == id)
+            .map(|(_, m)| m.clone())
+    }
+
+    fn page(&self, r: &super::mock_rc::Request) -> Reply {
+        if take_one(&self.page_fail) {
+            return server_error("threads unavailable");
+        }
+        if let Some(reply) = self.page_reply.lock().unwrap().take() {
+            return reply;
+        }
+        let tmid = r.query_param("tmid").unwrap_or_default();
+        let offset: usize = r
+            .query_param("offset")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let count: usize = r
+            .query_param("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(50);
+        let mut all: Vec<(i64, Value)> = self
+            .rooms
+            .history
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .filter(|(_, m)| m["tmid"] == tmid.as_str())
+            .cloned()
+            .collect();
+        all.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+        let total = all.len();
+        let messages: Vec<Value> = all
+            .into_iter()
+            .skip(offset)
+            .take(count)
+            .map(|(_, m)| m)
+            .collect();
+        Reply::json(
+            200,
+            json!({"messages": messages, "count": messages.len(), "offset": offset,
+                   "total": total, "success": true}),
+        )
+    }
+}
+
+/// A setup with the thread routes.
+pub fn thread_setup(name: &str) -> (Setup, Arc<ThreadRoutes>) {
+    let s = setup(name);
+    let t = ThreadRoutes::install(&s.mock, &s.rooms);
+    (s, t)
+}
+
+pub fn open_thread(
+    account: &Arc<Account>,
+    rid: &str,
+    id: &str,
+    obs: &Arc<RoomRec>,
+) -> Result<Arc<Room>, FfiError> {
+    let (a, rid, id, obs) = (account.clone(), rid.to_owned(), id.to_owned(), obs.clone());
+    call(
+        "open_thread",
+        async move { a.open_thread(rid, id, obs).await },
+    )
+}
+
+/// `Room.send` of a reply, also to the room with `also_to_room`.
+pub fn reply(room: &Arc<Room>, text: &str, also_to_room: bool) -> Result<String, FfiError> {
+    let (r, text) = (room.clone(), text.to_owned());
+    let options = rustket_ffi::SendOptions {
+        also_to_room,
+        ..Default::default()
+    };
+    call("send", async move { r.send(text, options).await })
 }

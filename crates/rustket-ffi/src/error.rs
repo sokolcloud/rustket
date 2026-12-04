@@ -140,6 +140,11 @@ pub enum Refusal {
     /// The reaction is neither one the message carries nor an emoji this
     /// server knows. Nothing was sent.
     UnknownEmoji,
+    /// Threads are turned off on this server (`Threads_enabled`): checked
+    /// by the facade before a thread call (opening a thread, a reply, its
+    /// paging). A refusal of a thread call by the server stays
+    /// `NotAllowed`. Sentence: "Threads are turned off on this server."
+    ThreadsOff,
     /// Another refusal of the server, without a kind of its own.
     Other,
 }
@@ -442,6 +447,25 @@ impl From<rocketchat::Error> for FfiError {
 /// (`authenticationHono.ts`, also before 8.x).
 const NOT_LOGGED_IN: &str = "You must be logged in";
 
+/// Rocket.Chat's own answer that a message does not exist: a REST failure
+/// of status 400 with neither `errorType`, `error` nor `message` (the bare
+/// `{"success":false}` of `API.v1.failure()` in `chat.getMessage`), or a
+/// code that names a missing message. Never a proxy's page or JSON body, a
+/// rate limit, a rejected session or the network.
+pub(crate) fn is_message_gone(e: &rocketchat::Error) -> bool {
+    match e {
+        rocketchat::Error::Api {
+            status: 400,
+            error: None,
+            error_type: None,
+            message: None,
+            ..
+        } => true,
+        rocketchat::Error::Api { .. } => refusal_of(e.api_error_code()) == Refusal::MessageGone,
+        _ => false,
+    }
+}
+
 /// The refusal a Rocket.Chat error code names (`errorType`, else `error`, of
 /// a REST answer; a DDP method error's `error`).
 fn refusal_of(code: Option<&str>) -> Refusal {
@@ -574,6 +598,21 @@ mod tests {
             message: message.map(str::to_owned),
             details: None,
         }
+    }
+
+    /// Only Rocket.Chat's bare failure ends a thread, not a gateway's JSON
+    /// 400 that carries a `message` (review F4m finding 3).
+    #[test]
+    fn message_gone_is_only_rocket_chats_bare_failure() {
+        let bare = E::from_response(400, None, br#"{"success":false}"#);
+        assert!(is_message_gone(&bare));
+        let gateway = E::from_response(400, None, br#"{"message":"Bad Request"}"#);
+        assert!(!is_message_gone(&gateway));
+        assert!(!is_message_gone(&E::from_response(
+            400,
+            None,
+            b"<html>bad</html>"
+        )));
     }
 
     // `Network` needs a real `reqwest::Error`: the server_info tests cover it.

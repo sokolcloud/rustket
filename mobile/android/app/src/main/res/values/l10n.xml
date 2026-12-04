@@ -215,6 +215,7 @@
     </plurals>
     <string name="room_panel_encrypted">Encrypted</string>
     <string name="room_panel_status_offline">Offline</string>
+    <string name="room_panel_thread">Thread</string>
     <string name="room_render_edited">(edited)</string>
     <string name="room_render_role_leader">leader</string>
     <string name="room_render_role_moderator">moderator</string>
@@ -337,6 +338,7 @@
     </plurals>
     <string name="sidebar_search">Search</string>
     <string name="sidebar_teams">Teams</string>
+    <string name="sidebar_thread_removed">Message removed</string>
     <string name="sidebar_threads">Threads</string>
     <string name="sidebar_unread">Unread</string>
     <string name="sidebar_unread_collapsed">Unread: %1$s</string>

@@ -26,6 +26,11 @@ pub enum MessageAction {
     Edit,
     /// Delete the message (`Room.delete_message`); ask the user first.
     Delete,
+    /// Reply in the message's thread: open `Account.open_thread(rid, id)`
+    /// and focus the composer. Offered on sent top-level messages where
+    /// the user may post, while threads are on and not in an omnichannel
+    /// room.
+    ReplyInThread,
 }
 
 /// The users who reacted to a message, by reaction (`Room.who_reacted`).

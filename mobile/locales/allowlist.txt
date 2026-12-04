@@ -170,6 +170,9 @@ room_timeline.discard
 room_timeline.act_copy_text
 room_timeline.copied
 room_timeline.replies
+# Thread titles the facade emits (ThreadInfo.title).
+room_panel.thread
+sidebar.thread_removed
 room_render.edited
 room_composer.placeholder
 room_composer.send

@@ -223,6 +223,7 @@
     </plurals>
     <string name="room_panel_encrypted">Зашифрована</string>
     <string name="room_panel_status_offline">Не в сети</string>
+    <string name="room_panel_thread">Тред</string>
     <string name="room_render_edited">(изменено)</string>
     <string name="room_render_role_leader">лидер</string>
     <string name="room_render_role_moderator">модератор</string>
@@ -351,6 +352,7 @@
     </plurals>
     <string name="sidebar_search">Поиск</string>
     <string name="sidebar_teams">Команды</string>
+    <string name="sidebar_thread_removed">Сообщение удалено</string>
     <string name="sidebar_threads">Треды</string>
     <string name="sidebar_unread">Непрочитанные</string>
     <string name="sidebar_unread_collapsed">Непрочитанных: %1$s</string>
