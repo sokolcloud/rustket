@@ -1572,7 +1572,10 @@ fn live_quote_reply() {
     let id = call("send", async move {
         r.send(
             "agreed".into(),
-            rustket_ffi::SendOptions { quoting: vec![q] },
+            rustket_ffi::SendOptions {
+                quoting: vec![q],
+                ..Default::default()
+            },
         )
         .await
     })
@@ -1825,5 +1828,178 @@ fn live_message_edited_and_deleted() {
             m.t
         ),
     }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+// --- threads (F4) ----------------------------------------------------------------
+
+fn f4_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f4-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Posts `text` as a reply to thread `tmid` of `rid`; returns its id.
+fn post_reply(rest: &Rest, rid: &str, tmid: &str, text: &str) -> String {
+    let m = rocketchat::models::OutgoingMessage {
+        tmid: Some(tmid.to_owned()),
+        ..rocketchat::models::OutgoingMessage::new(rid, text)
+    };
+    block("chat.sendMessage", rest.0.send_message(&m))
+        .unwrap_or_else(|e| panic!("chat.sendMessage: {e}"))
+        .id
+}
+
+fn open_thread_live(
+    account: &std::sync::Arc<rustket_ffi::Account>,
+    rid: &str,
+    id: &str,
+) -> (
+    std::sync::Arc<rustket_ffi::Room>,
+    std::sync::Arc<support::rooms::RoomRec>,
+) {
+    let obs = support::rooms::RoomRec::new();
+    let (a, rid, id, o) = (account.clone(), rid.to_owned(), id.to_owned(), obs.clone());
+    let room = call(
+        "open_thread",
+        async move { a.open_thread(rid, id, o).await },
+    )
+    .unwrap();
+    (room, obs)
+}
+
+/// Proves opening, paging and replying in a thread against the real
+/// server: 60 replies come in pages of 50 and the rest, oldest first; a
+/// reply with `also_to_room` reaches the thread, the room (with `tmid`) and
+/// the server's thread.
+#[test]
+fn live_thread_open_page_reply() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = bob_rest.post(&room.rid, "f4 parent");
+    let replies: Vec<String> = (0..60)
+        .map(|i| post_reply(&bob_rest, &room.rid, &parent, &format!("f4 reply {i:02}")))
+        .collect();
+    let device = Device::new(&server, "live-thread");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    assert_eq!(th.tmid().as_deref(), Some(parent.as_str()));
+    let t = wait_timeline(&obs, "the first page", |t| {
+        t.first_page_loaded && !t.loading_before
+    });
+    assert_eq!(t.rows.len(), 50);
+    assert!(t.has_more_before);
+    assert_eq!(
+        t.thread.as_ref().unwrap().parent.as_ref().unwrap().id,
+        parent
+    );
+    while older(&th).unwrap() {}
+    let t = th.snapshot();
+    let ids: Vec<&str> = t.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, replies.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(t.thread.as_ref().unwrap().replies, 60);
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    let t2 = th.clone();
+    let mine = call("send", async move {
+        t2.send(
+            "f4 alice also to the room".into(),
+            rustket_ffi::SendOptions {
+                also_to_room: true,
+                ..Default::default()
+            },
+        )
+        .await
+    })
+    .unwrap();
+    wait_timeline(&obs, "the reply sent", |t| {
+        t.rows
+            .iter()
+            .any(|r| r.id == mine && r.delivery == Delivery::Sent)
+    });
+    let rt = wait_timeline(&room_obs, "the reply in the room", |t| {
+        t.rows.iter().any(|r| r.id == mine)
+    });
+    let row = rt.rows.iter().find(|r| r.id == mine).unwrap();
+    assert_eq!(row.tmid.as_deref(), Some(parent.as_str()));
+    assert_eq!(row.in_thread.as_deref(), Some("f4 parent"));
+    let page = block(
+        "chat.getThreadMessages",
+        bob_rest.0.thread_messages_latest(&parent, 0, 5),
+    )
+    .unwrap();
+    assert!(page.items.iter().any(|m| m.id == mine));
+    drop(r);
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves opening a thread by a reply's id: the handle is the parent's
+/// thread and the reply is among its rows after paging.
+#[test]
+fn live_thread_by_reply_id() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = bob_rest.post(&room.rid, "f4 parent by reply");
+    let replies: Vec<String> = (0..55)
+        .map(|i| post_reply(&bob_rest, &room.rid, &parent, &format!("f4 r{i:02}")))
+        .collect();
+    let device = Device::new(&server, "live-thread-reply");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &replies[2]);
+    assert_eq!(th.tmid().as_deref(), Some(parent.as_str()));
+    wait_timeline(&obs, "the parent and the first page", |t| {
+        t.first_page_loaded
+            && t.thread
+                .as_ref()
+                .is_some_and(|i| i.parent.as_ref().is_some_and(|p| p.id == parent))
+    });
+    while !th.snapshot().rows.iter().any(|r| r.id == replies[2]) {
+        assert!(older(&th).unwrap(), "the reply was never paged in");
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves the mark by call: bob's reply lists alice's thread as unread in
+/// her room header; `mark_read` on the thread handle unlists it.
+#[test]
+fn live_thread_mark_by_call() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = alice_rest.post(&room.rid, "f4 alice's parent");
+    let device = Device::new(&server, "live-thread-mark");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    post_reply(&bob_rest, &room.rid, &parent, "f4 bob's reply");
+    wait_timeline(&room_obs, "the thread listed unread", |t| {
+        t.header.unread_threads.contains(&parent)
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    wait_timeline(&obs, "the thread's page", |t| t.first_page_loaded);
+    let t2 = th.clone();
+    assert_eq!(
+        call("mark_read", async move { t2.mark_read(false).await }),
+        Ok(())
+    );
+    wait_timeline(&room_obs, "the thread unlisted", |t| {
+        !t.header.unread_threads.contains(&parent)
+    });
+    drop((r, th));
     assert_eq!(logout(&alice), Ok(()));
 }

@@ -257,6 +257,7 @@
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">离线</string>
+    <string name="room_panel_thread">讨论串</string>
     <string name="room_render_edited">（已编辑）</string>
     <string name="room_render_file">文件</string>
     <string name="room_render_file_removed">文件已删除</string>
@@ -395,6 +396,7 @@
     </plurals>
     <string name="sidebar_search">搜索</string>
     <string name="sidebar_teams">团队</string>
+    <string name="sidebar_thread_removed">消息已删除</string>
     <string name="sidebar_threads">讨论串</string>
     <string name="sidebar_unread">未读</string>
     <string name="sidebar_unread_collapsed">未读：%1$s</string>

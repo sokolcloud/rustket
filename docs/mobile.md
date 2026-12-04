@@ -1227,6 +1227,69 @@ the notice.
   with a raster decoder that cannot render SVG, or show the file card. An
   empty avatar address (a room id longer than 255 bytes) is no picture: show
   the placeholder.
+- Threads: `Account.open_thread(rid, message_id, observer)` returns a
+  `Room` handle on the thread of `message_id` (the parent's id or a reply's:
+  a reply opens its parent's thread). `Room.tmid()` is the thread's id
+  (`None` on a room handle); `rid()` is the room's. The same list code shows
+  it, with these differences: `rows` are the replies, oldest first, without
+  the parent; `TimelineSnapshot.thread` (`ThreadInfo`, `None` on a room
+  handle) carries the parent (draw it above the oldest reply, with the
+  paging row between them while `has_more_before`), `parent_error`, the
+  title, the reply count, the bell's state (`following`, shown only from
+  part 2 on) and `also_send_default`; `unread_divider_id` and
+  `first_unread_id` are `None` and `reading` is `NotWaiting` (no unread
+  divider, no unread bar); `header` is the room's (its `unread_threads`
+  tells whether this thread is unread: `contains(tmid)`); `typing` is the
+  thread's typing line; `draft()` / `set_draft` are the thread's own draft.
+  The thread's first snapshot is published before the call returns, and the
+  first page (50 replies) follows; `load_older` pages back (and retries a
+  failed parent). An id the facade holds (a row of an open room or thread)
+  answers at once; another costs one `chat.getMessage` first (rate-limited
+  by the server: 10 per 60 s), and a reply whose parent is not held a second
+  one after the answer (the snapshot shows `parent: None` meanwhile; a
+  parent of a system type the room hides stays `None` with no
+  `parent_error`: show no spinner for it).
+  Kotlin's cancellation leaves nothing open; Swift ignores
+  `Task.cancel()`: a host that gave up calls `detach()` on the result. The
+  room is watched while a thread of it is open, also with no room handle.
+  `send` on a thread handle posts a reply; `SendOptions.also_to_room` also
+  shows it in the room. `retry_send` and `discard` of a failed reply work
+  from either handle. The message actions work on replies and on the
+  parent (`ReplyInThread` is not offered on the parent inside its own
+  thread). Refusals of the open: `NotSignedIn`, `UnknownRoom`,
+  `Refused { ThreadsOff }`, `Refused { NotAllowed }` (omnichannel rooms or
+  the server), `Refused { MessageGone }` (no such message here, an id or a
+  `tmid` longer than 255 bytes), `Refused { NotSent }`, `Refused { Other }`,
+  and the transport errors of the fetch (`RateLimited`, `Network`,
+  `Timeout`, `Server`). `send`, `retry_send` and `load_older` on a thread
+  handle with threads off are `Refused { ThreadsOff }`. A send is
+  `Refused { MessageGone }` while the parent was deleted without replies
+  (it left the room's rows) and nothing has shown since that it exists; the
+  server's answer then either brings it back or ends the thread with
+  `ThreadGone`. A parent removed with its replies kept (`Removed`, "Thread
+  removed") still takes replies: keep the composer.
+  The account ends a thread handle with `on_closed(ThreadGone)` when the
+  server says the parent no longer exists (a parent of another room
+  counts); a deleted parent alone does not end it (the parent row reads
+  `Removed`, the title "Thread removed"). A failed parent fetch (a proxy's
+  page, a 401, a rate limit) is `parent_error` and keeps the thread; the
+  room's end ends its threads with `Gone`, a sign-out with `SignedOut`.
+- A thread is not marked read by the facade yet. `mark_read(_)` on a thread
+  handle sends `chat.readThread` for the thread (the flag is ignored; a
+  second call while one runs waits for it and sends its own afterwards) and
+  answers when the server did; `set_visible` on a thread handle changes only
+  that handle (the room's reading does not start, nothing is marked) and
+  `message_shown` on it does nothing. `mark_read` on a thread is `Ok`
+  without a request when the room has no subscription, and `NotConnected`
+  while the account has no connection. While a thread screen covers the
+  room's screen, the room handle is not on screen: call `set_visible(false)`
+  on it (and `true` again when the room's screen is back). A visible room
+  handle keeps the room's reading rule running, and its new messages are
+  marked read. Until the facade's read rule is built,
+  a host calls `mark_read` on the thread handle when the thread's newest
+  reply is on screen. What that costs: a reply the server announced but has
+  not sent yet (one with links is sent after its preview is fetched) can be
+  marked read unseen.
 - Ending a handle: `detach()` (idempotent). No callback starts afterwards
   (one already running may finish), and the last handle of a room releases
   its server-side subscriptions;
@@ -1259,6 +1322,7 @@ that would hide one. `Refusal`, with the sentence each wants:
 | `MessageGone` | the message is not a row of this room (deleted meanwhile, never loaded, an id of another room), or the server no longer has it (`error-message-not-found`, `error-invalid-message`, "No message found") | "This message no longer exists." (refresh the menu) |
 | `NotSent` | the message is not on the server yet: `Sending`, `Failed`, or `ephemeral` | "This message has not been sent." (offer retry or discard for a failed one) |
 | `Encrypted` | the message is end-to-end encrypted and this version does not edit it or give its link | "Not available for encrypted messages." |
+| `ThreadsOff` | threads are turned off on the server (`Threads_enabled`): `open_thread`, a reply, a thread page | "Threads are turned off on this server." |
 | `UnknownEmoji` | `react` with a reaction that is neither a key of the message nor an emoji of the server | "This emoji is not available on this server." |
 | `Other` | any other refusal of the server (a code without a kind of its own) | "The server refused this." |
 
@@ -1429,6 +1493,98 @@ What a host adapts to after the slice that added the message actions:
    longer than 255 bytes is `InvalidArgument` as before.
 8. A message whose id or sender's id is longer than 255 bytes stays out of
    `rows` and takes no action from the phone (Open items).
+
+#### Changes for hosts in the threads slice (F4)
+
+What a host adapts to after the slice that added threads (part 1: no
+thread list, no follow call, no read rule yet):
+
+1. `MessageRow.thread_replies` is gone: `MessageRow.thread`
+   (`ThreadSummary`: `replies`, `last_reply_ms`, `participants`,
+   `following`, `unread`), `None` on rows that are no parent and inside a
+   thread. Show "%{count} reply" (`room_timeline.replies`), "Last reply
+   %{time}" (`room_timeline.last_reply`), up to three faces
+   (`Participant.avatar_url` through `fetch_asset`) and the unread mark
+   (`unread`: a `ThreadMark`; when `filled`, a filled mark in the colour of
+   `variant` labelled `room_timeline.rc_thread_dot_mention` for `Mention`,
+   `room_timeline.rc_thread_dot_all` for `GroupMention`,
+   `room_timeline.rc_thread_dot_unread` otherwise; else a dot in that
+   colour, no label). A tap opens `Account.open_thread(rid, row.id)`.
+2. `MessageRow.tmid` and `MessageRow.in_thread`: a reply also sent to the
+   room shows "Replied in a thread: %{text}" (`room_timeline.in_thread_of`)
+   or "Replied in a thread" (`room_timeline.in_thread`, when `in_thread` is
+   empty) above it; a tap opens `open_thread(rid, row.id)` and focuses the
+   row (item 5). A row with `tmid` but no `in_thread` has no thread to open.
+3. `RoomHeader.threads` (threads are on and the room is not omnichannel),
+   `threads_unread` (an `Indicator`, drawn as in the room list) and
+   `unread_threads` (the ids of the room's unread threads, the server's
+   order, at most `MAX_UNREAD_THREADS` = 50, ids over 255 bytes skipped,
+   empty when `threads` is false), for a control "open the next unread
+   thread" until the list exists. There is no thread list yet: do not show
+   a Threads button.
+4. New call `Account.open_thread(rid, message_id, observer) -> Room` and
+   `Room.tmid()` (Rooms, Threads). Show `thread.parent` above the oldest
+   reply, the title `thread.title` (a `LocalizedText`: `mobile.text`,
+   `preview.encrypted`, `sidebar.thread_removed` or `room_panel.thread`),
+   "%{count} reply" (`room_panel.thread_replies`) from `thread.replies`, no
+   unread divider and no unread bar. An open whose id the facade does not
+   hold waits for one `chat.getMessage`, up to the REST client's 60 s: show
+   a progress the user can leave. Kotlin: cancelling the call leaves
+   nothing open. Swift: `detach()` the result of a call the host gave up on.
+5. Which id to pass, and focusing a reply: pass the thread's own id when
+   you have it (`row.id` of a row with `thread`, a notification's `tmid`);
+   for the "Replied in a thread" line pass `row.id` (held: nothing is
+   fetched before the answer). When `room.tmid()` differs from the id
+   passed, focus that reply: wait for `first_page_loaded`, call `load_older`
+   while the row is not in `rows` and `has_more_before` is true, stop on an
+   error (`RateLimited` included) and show the thread at its newest reply,
+   as when the row is never found.
+6. Opening refusals: `Refused { MessageGone }` ("This message no longer
+   exists."), `Refused { ThreadsOff }` ("Threads are turned off on this
+   server."), `Refused { NotAllowed }`, `Refused { NotSent }`,
+   `Refused { Other }`, `UnknownRoom`, `NotSignedIn`, and the transport
+   errors of the one `chat.getMessage` (`RateLimited` with its wait,
+   `Network`, `Timeout`, `Server`).
+7. `Refusal::ThreadsOff`, `RoomClosedReason::ThreadGone` ("This thread no
+   longer exists.", close the screen) and `MessageAction::ReplyInThread`
+   are new: exhaustive `when`/`switch` need a branch each. `FollowState`
+   (`Following`, `NotFollowing`, `Unknown`; `Unknown` is not produced yet),
+   `ThreadMark`, `ThreadSummary`, `Participant` and `ThreadInfo` are new.
+8. `SendOptions.also_to_room` (default `false`): the checkbox "Also send to
+   channel" (`room_panel.thread_also_send`) on a thread handle, offered
+   when `header.send` allows sending. Leave it unchecked while
+   `thread.also_send_default` is `None`; set it from the value the first
+   time it is `Some` (unless the user changed the box meanwhile), and again
+   after each `send` returns. On a room handle the flag is ignored.
+9. On a thread handle `mark_read(_)` marks the thread (the flag is
+   ignored) and answers after the server; nothing marks a thread by itself
+   yet: call `mark_read` when the thread's newest reply is on screen (a
+   reply announced but not yet sent can be marked unseen). `set_visible` and
+   `message_shown` on a thread handle never mark the room or the thread.
+   While a thread screen covers the room's screen, the room handle is not
+   on screen: call `set_visible(false)` on it (and `true` again when the
+   room's screen is back). A visible room handle keeps the room's reading
+   rule running, and its new messages are marked read. Marking a room's last unread thread clears the room's alert on the
+   server (as on the desktop and the web).
+10. `MessageAction::ReplyInThread`: `open_thread(rid, id)` and focus the
+    composer.
+11. Thread screen strings (desktop keys the app slice adds to the
+    allowlist): "Thread" (`room_panel.thread`), "Loading older replies…"
+    (`room_panel.thread_loading`), "Couldn't load replies." with "Retry"
+    (`room_panel.thread_failed`, `room_panel.retry`), "Show older replies"
+    (`room_panel.thread_older`), "Jump to latest"
+    (`room_timeline.jump_to_latest`). A failed page is `history_error` as
+    in a room; a failed parent (`thread.parent_error`): show it with
+    "Retry", which calls `load_older`.
+12. Where the phone differs from the desktop, on purpose: the thread's
+    title is the parent's first line (Rocket.Chat's `makeThreadName`; the
+    desktop's panel collapses the whole text to 80 characters); the "Replied
+    in a thread" line opens the thread at that reply (the desktop opens it
+    at the parent); a spoiler's text shows in `in_thread` and the title, as
+    in the room list's preview, until the core has a masking helper.
+
+The facade exports `room_panel.thread` and `sidebar.thread_removed`
+(`mobile/locales/allowlist.txt`), the keys `ThreadInfo.title` emits.
 
 #### Signing out and removing a server
 
@@ -1868,6 +2024,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
+| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time) and no mark from visibility or reports, the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs or errors |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes |
 | `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
@@ -1890,7 +2047,10 @@ token and `remove_server`, a restore at start, a wrong password, a visible
 room marked read (rule A, and rule B after its first unread was reported),
 a quote reply (the server's quote attachment names the quoted id; a command
 refused) and an uploaded picture read back as an `Image` (made over REST)
-in rooms named `f1-…`,
+in rooms named `f1-…`, a thread opened, paged (60 replies) and replied in
+(also to the room), a thread opened by a reply's id, and a thread marked
+read by call (the room header's `unread_threads` unlists it) in rooms named
+`f4-…`,
 the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
@@ -2535,6 +2695,13 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   and runs the full initial load: `last_sync` is not persisted.
 
 ## Open items and unverified points
+
+- Threads (F4) part 1 is built without the read rule: the facade does not
+  mark a thread by itself; a host calls `mark_read` on the thread handle
+  when the newest reply is on screen, and so can mark a reply read that the
+  server announced but has not sent yet. The read rule, the thread list
+  (`Room.thread_list`), the follow call and the Threads button come with
+  part 2.
 
 - Sizes of a row (above), two points left open and one decided:
   - A message whose id or sender's id is longer than 255 bytes is not shown,

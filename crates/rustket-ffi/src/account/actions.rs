@@ -10,7 +10,7 @@
 //! through that the list would no longer offer. Calls that change the
 //! message answer after the timeline that shows the change is published.
 
-use rocketchat::models::{Message, Reaction};
+use rocketchat::models::{Message, Reaction, RoomType};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::Workspace;
 use rustket_core::actions::{self as core, Act};
@@ -71,6 +71,8 @@ pub(crate) enum ActDone {
     Reacted {
         epoch: u64,
         rid: String,
+        /// The thread of the handle that reacted.
+        tmid: Option<String>,
         id: String,
         key: String,
         on: bool,
@@ -88,6 +90,8 @@ pub(crate) enum ActDone {
     Deleted {
         epoch: u64,
         rid: String,
+        /// The thread of the handle that deleted.
+        tmid: Option<String>,
         id: String,
         result: rocketchat::Result<()>,
         /// The message as the server has it after the delete
@@ -100,7 +104,7 @@ pub(crate) enum ActDone {
 pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
     match cmd {
         ActCmd::Actions { id, reply } => {
-            let r = in_room(actor, handle).and_then(|rid| actions(actor, &rid, &id));
+            let r = in_room(actor, handle).and_then(|at| actions(actor, &at, &id));
             rooms::answer(actor, reply, r);
         }
         ActCmd::React {
@@ -108,38 +112,38 @@ pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
             reaction,
             on,
             reply,
-        } => match in_room(actor, handle).and_then(|rid| react(actor, &rid, &id, &reaction, on)) {
+        } => match in_room(actor, handle).and_then(|at| react(actor, &at, &id, &reaction, on)) {
             Ok(Some(start)) => start(actor, reply),
             Ok(None) => rooms::answer(actor, reply, Ok(())),
             Err(e) => rooms::answer(actor, reply, Err(e)),
         },
         ActCmd::EditSource { id, reply } => {
             let r = in_room(actor, handle)
-                .and_then(|rid| editable(actor, &rid, &id).map(|m| source(m).to_owned()));
+                .and_then(|at| editable(actor, &at, &id).map(|m| source(m).to_owned()));
             rooms::answer(actor, reply, r);
         }
         ActCmd::Edit { id, text, reply } => {
-            match in_room(actor, handle).and_then(|rid| edit(actor, &rid, &id, &text)) {
+            match in_room(actor, handle).and_then(|at| edit(actor, &at, &id, &text)) {
                 Ok(Some(start)) => start(actor, reply),
                 Ok(None) => rooms::answer(actor, reply, Ok(())),
                 Err(e) => rooms::answer(actor, reply, Err(e)),
             }
         }
         ActCmd::Delete { id, reply } => {
-            match in_room(actor, handle).and_then(|rid| delete(actor, &rid, &id)) {
+            match in_room(actor, handle).and_then(|at| delete(actor, &at, &id)) {
                 Ok(start) => start(actor, reply),
                 Err(e) => rooms::answer(actor, reply, Err(e)),
             }
         }
         ActCmd::Link { id, reply } => {
-            let r = in_room(actor, handle).and_then(|rid| message_link(actor, &rid, &id));
+            let r = in_room(actor, handle).and_then(|at| message_link(actor, &at, &id));
             rooms::answer(actor, reply, r);
         }
         ActCmd::WhoReacted { id, reply } => {
             let real = rooms::real_names(actor);
-            let r = in_room(actor, handle).and_then(|rid| {
+            let r = in_room(actor, handle).and_then(|at| {
                 let real = actor.ws.use_real_names(real);
-                let m = sent(actor, &rid, &id)?;
+                let m = sent(actor, &at, &id)?;
                 Ok(who_reacted(m, &actor.ws, &actor.url, real))
             });
             rooms::answer(actor, reply, r);
@@ -152,6 +156,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
         ActDone::Reacted {
             epoch,
             rid,
+            tmid,
             id,
             key,
             on,
@@ -164,7 +169,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     // The server's record: exact also when a stream record
                     // or another device's change came in between.
                     Some(Ok(m)) if m.rid == rid && m.id == id => actor.ws.apply_message(m),
-                    _ => patch_reaction(&mut actor.ws, &rid, &id, &key, on),
+                    _ => patch_reaction(&mut actor.ws, &rid, tmid.as_deref(), &id, &key, on),
                 }
             }
             rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
@@ -188,6 +193,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
         ActDone::Deleted {
             epoch,
             rid,
+            tmid,
             id,
             result,
             after,
@@ -206,6 +212,10 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     {
                         actor.ws.apply_message(m);
                     }
+                    // The server keeps a parent with replies as a removed
+                    // row: without its record read back, the local copy
+                    // stays until the stream or the next sync shows it.
+                    Some(Err(_)) if has_replies(&actor.ws, &rid, tmid.as_deref(), &id) => {}
                     _ => actor.ws.apply_message_deleted(&rid, &id),
                 }
             }
@@ -221,35 +231,74 @@ fn refused(refusal: Refusal) -> FfiError {
     FfiError::Refused { refusal }
 }
 
-fn in_room(actor: &Actor, handle: u64) -> Result<String, FfiError> {
-    let rid = rooms::handle_rid(actor, handle)?;
+/// Where a handle's actions look: its room, and on a thread handle the
+/// thread (its replies and its parent instead of the room's rows).
+struct At {
+    rid: String,
+    tmid: Option<String>,
+}
+
+fn in_room(actor: &Actor, handle: u64) -> Result<At, FfiError> {
+    let (rid, kind) = rooms::handle_of(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    Ok(rid)
+    Ok(At {
+        rid,
+        tmid: kind.tmid().map(str::to_owned),
+    })
 }
 
-/// Message `id` as a row of `rid`'s timeline, whatever its state:
-/// `MessageGone` when the timeline shows no such row.
-fn row<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<(&'a Message, bool), FfiError> {
+/// The message `id` of `rid` held by its room timeline, or by the open
+/// thread `tmid` (a reply or the parent), with its delivery state.
+fn held<'a>(
+    ws: &'a Workspace,
+    rid: &str,
+    tmid: Option<&str>,
+    id: &str,
+) -> Option<(&'a Message, bool)> {
+    let pending = |s: &DeliveryState| matches!(s, DeliveryState::Sent);
+    let Some(tmid) = tmid else {
+        return ws
+            .timeline(rid)
+            .and_then(|t| t.get(id))
+            .map(|i| (&i.message, pending(&i.state)));
+    };
+    let t = ws.thread(tmid).filter(|t| t.rid() == rid)?;
+    t.get(id)
+        .map(|i| (&i.message, pending(&i.state)))
+        .or_else(|| t.parent().filter(|p| p.id == id).map(|p| (p, true)))
+}
+
+/// Whether the local copy of message `id` (the room's row, or the open
+/// thread's parent) starts a thread with replies.
+fn has_replies(ws: &Workspace, rid: &str, tmid: Option<&str>, id: &str) -> bool {
+    let replies = |m: &Message| m.tcount.is_some_and(|n| n > 0);
+    held(ws, rid, None, id).is_some_and(|(m, _)| replies(m))
+        || held(ws, rid, tmid, id).is_some_and(|(m, _)| replies(m))
+}
+
+/// Message `id` as a row of the handle's timeline (on a thread handle: a
+/// reply or the parent), whatever its state: `MessageGone` when it shows no
+/// such row.
+fn row<'a>(actor: &'a Actor, at: &At, id: &str) -> Result<(&'a Message, bool), FfiError> {
     let gone = || refused(Refusal::MessageGone);
     // Longer than any shown message's id: no row, before any lookup.
     if id.len() > MAX_ID_LEN {
         return Err(gone());
     }
     let ws = &actor.ws;
-    let item = ws.timeline(rid).and_then(|t| t.get(id)).ok_or_else(gone)?;
-    if !shown_filter(ws, rid)(&item.message) {
+    let (m, sent) = held(ws, &at.rid, at.tmid.as_deref(), id).ok_or_else(gone)?;
+    if !shown_filter(ws, &at.rid)(m) {
         return Err(gone());
     }
-    let sent = matches!(item.state, DeliveryState::Sent) && !ws.is_ephemeral(rid, id);
-    Ok((&item.message, sent))
+    Ok((m, sent && !ws.is_ephemeral(&at.rid, id)))
 }
 
-/// Message `id` as a sent row of `rid`: `NotSent` for a pending, failed or
-/// ephemeral one, `MessageGone` for a removed one.
-fn sent<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<&'a Message, FfiError> {
-    let (m, sent) = row(actor, rid, id)?;
+/// Message `id` as a sent row of the handle: `NotSent` for a pending,
+/// failed or ephemeral one, `MessageGone` for a removed one.
+fn sent<'a>(actor: &'a Actor, at: &At, id: &str) -> Result<&'a Message, FfiError> {
+    let (m, sent) = row(actor, at, id)?;
     if !sent {
         return Err(refused(Refusal::NotSent));
     }
@@ -285,11 +334,16 @@ fn listed(
     let decrypted = rustket_core::e2e::shown::is_decrypted(m);
     let keeps = core::encryption_keeps(ws, m, decrypted);
     let plain = matches!(outgoing::mode(ws, &m.rid), Mode::Plain);
+    let omnichannel = ws
+        .room(&m.rid)
+        .is_some_and(|e| matches!(e.room_type(), RoomType::Livechat | RoomType::Voip));
     core::available(ws, m, now, || false)
         .into_iter()
         .filter(|a| keeps(*a))
         .filter_map(|a| match a {
             Act::React => Some(MessageAction::React),
+            // `open_thread` refuses an omnichannel room.
+            Act::ReplyInThread => (!omnichannel).then_some(MessageAction::ReplyInThread),
             Act::Quote => (plain && !is_e2e(m) && link(ws, url, &m.rid, &m.id).is_some())
                 .then_some(MessageAction::Quote),
             Act::Reactions => Some(MessageAction::Reactions),
@@ -303,12 +357,17 @@ fn listed(
         .collect()
 }
 
-fn actions(actor: &Actor, rid: &str, id: &str) -> Result<Vec<MessageAction>, FfiError> {
-    let (m, sent) = row(actor, rid, id)?;
+fn actions(actor: &Actor, at: &At, id: &str) -> Result<Vec<MessageAction>, FfiError> {
+    let (m, sent) = row(actor, at, id)?;
     if !sent || m.is_system() || m.t.as_deref() == Some("rm") {
         return Ok(Vec::new());
     }
-    Ok(listed(&actor.ws, &actor.url, m, rooms::wall_now(actor)))
+    let mut list = listed(&actor.ws, &actor.url, m, rooms::wall_now(actor));
+    // The parent inside its own thread.
+    if at.tmid.as_deref() == Some(id) {
+        list.retain(|a| *a != MessageAction::ReplyInThread);
+    }
+    Ok(list)
 }
 
 /// Whether `m`'s source fits what an edit may carry: the server's limit and
@@ -350,15 +409,15 @@ pub(super) fn link(ws: &Workspace, url: &ServerUrl, rid: &str, mid: &str) -> Opt
     Some(compose::permalink(&site, kind, name, rid, mid)).filter(|l| l.len() <= MAX_LINK_LEN)
 }
 
-fn message_link(actor: &Actor, rid: &str, id: &str) -> Result<String, FfiError> {
-    let m = sent(actor, rid, id)?;
+fn message_link(actor: &Actor, at: &At, id: &str) -> Result<String, FfiError> {
+    let m = sent(actor, at, id)?;
     if m.is_system() {
         return Err(refused(Refusal::NotAllowed));
     }
     if is_e2e(m) {
         return Err(refused(Refusal::Encrypted));
     }
-    link(&actor.ws, &actor.url, rid, id).ok_or_else(|| refused(Refusal::NotAllowed))
+    link(&actor.ws, &actor.url, &at.rid, id).ok_or_else(|| refused(Refusal::NotAllowed))
 }
 
 // --- react ------------------------------------------------------------------
@@ -384,23 +443,23 @@ fn reaction_key(ws: &Workspace, m: &Message, reaction: &str) -> Option<String> {
 
 fn react(
     actor: &mut Actor,
-    rid: &str,
+    at: &At,
     id: &str,
     reaction: &str,
     on: bool,
 ) -> Result<Option<Start>, FfiError> {
-    let m = sent(actor, rid, id)?;
+    let m = sent(actor, at, id)?;
     if m.is_system() {
         return Err(refused(Refusal::NotAllowed));
     }
-    if let Some(b) = permissions::react_block(&actor.ws, rid) {
+    if let Some(b) = permissions::react_block(&actor.ws, &at.rid) {
         return Err(blocked(b));
     }
     let key = reaction_key(&actor.ws, m, reaction).ok_or(refused(Refusal::UnknownEmoji))?;
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let (rid, id) = (rid.to_owned(), id.to_owned());
+    let (rid, tmid, id) = (at.rid.clone(), at.tmid.clone(), id.to_owned());
     Ok(Some(Box::new(move |actor: &mut Actor, reply| {
         let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
         tokio::spawn(async move {
@@ -413,6 +472,7 @@ fn react(
             let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Reacted {
                 epoch,
                 rid,
+                tmid,
                 id,
                 key,
                 on,
@@ -427,17 +487,21 @@ fn react(
 /// Sets (`on`) or removes the user's reaction `key` on message `id` of
 /// `rid` as the server does after `chat.react` with `shouldReact`: nothing
 /// when it already holds. Only when the server's record could not be read
-/// back; the stream brings it later.
-fn patch_reaction(ws: &mut Workspace, rid: &str, id: &str, key: &str, on: bool) {
+/// back; the stream brings it later. On a thread handle (`tmid`) the copy
+/// is the thread's (a reply, or the parent).
+fn patch_reaction(
+    ws: &mut Workspace,
+    rid: &str,
+    tmid: Option<&str>,
+    id: &str,
+    key: &str,
+    on: bool,
+) {
     let Some(me) = ws.username().map(str::to_owned) else {
         return;
     };
     let my_name = ws.me().and_then(|u| u.name.clone());
-    let Some(mut m) = ws
-        .timeline(rid)
-        .and_then(|t| t.get(id))
-        .map(|i| i.message.clone())
-    else {
+    let Some(mut m) = held(ws, rid, tmid, id).map(|(m, _)| m.clone()) else {
         return;
     };
     let mut reactions = m.reactions.take().unwrap_or_default();
@@ -487,23 +551,24 @@ fn source(m: &Message) -> &str {
         .unwrap_or(&m.msg)
 }
 
-/// Message `id` of `rid` if the user may edit it now: the check of the list.
-fn editable<'a>(actor: &'a Actor, rid: &str, id: &str) -> Result<&'a Message, FfiError> {
-    let m = sent(actor, rid, id)?;
+/// Message `id` of the handle if the user may edit it now: the check of the
+/// list.
+fn editable<'a>(actor: &'a Actor, at: &At, id: &str) -> Result<&'a Message, FfiError> {
+    let m = sent(actor, at, id)?;
     if is_e2e(m) {
         return Err(refused(Refusal::Encrypted));
     }
     if let Some(b) = permissions::edit_block(&actor.ws, m, rooms::wall_now(actor)) {
         return Err(blocked(b));
     }
-    if !matches!(outgoing::mode(&actor.ws, rid), Mode::Plain) {
+    if !matches!(outgoing::mode(&actor.ws, &at.rid), Mode::Plain) {
         return Err(FfiError::EncryptionRequired);
     }
     source_fits(&actor.ws, m)?;
     Ok(m)
 }
 
-fn edit(actor: &mut Actor, rid: &str, id: &str, raw: &str) -> Result<Option<Start>, FfiError> {
+fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>, FfiError> {
     let typed = compose::typed(raw);
     if typed.is_empty() {
         return Err(FfiError::invalid_argument(
@@ -515,7 +580,7 @@ fn edit(actor: &mut Actor, rid: &str, id: &str, raw: &str) -> Result<Option<Star
     if compose::parse_slash(without_quote_lines(&typed).trim_start()).is_some() {
         return Err(rooms::command_refused());
     }
-    let m = editable(actor, rid, id)?;
+    let m = editable(actor, at, id)?;
     if typed == source(m).trim() {
         return Ok(None);
     }
@@ -530,7 +595,7 @@ fn edit(actor: &mut Actor, rid: &str, id: &str, raw: &str) -> Result<Option<Star
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let (rid, id) = (rid.to_owned(), id.to_owned());
+    let (rid, id) = (at.rid.clone(), id.to_owned());
     Ok(Some(Box::new(move |actor: &mut Actor, reply| {
         spawn_edit(actor, rest, rid, id, text, reply);
     })))
@@ -557,15 +622,15 @@ fn spawn_edit(
 
 // --- delete -----------------------------------------------------------------
 
-fn delete(actor: &mut Actor, rid: &str, id: &str) -> Result<Start, FfiError> {
-    let m = sent(actor, rid, id)?;
+fn delete(actor: &mut Actor, at: &At, id: &str) -> Result<Start, FfiError> {
+    let m = sent(actor, at, id)?;
     if let Some(b) = permissions::delete_block(&actor.ws, m, rooms::wall_now(actor)) {
         return Err(blocked(b));
     }
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let (rid, id) = (rid.to_owned(), id.to_owned());
+    let (rid, tmid, id) = (at.rid.clone(), at.tmid.clone(), id.to_owned());
     Ok(Box::new(move |actor: &mut Actor, reply| {
         let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
         tokio::spawn(async move {
@@ -578,6 +643,7 @@ fn delete(actor: &mut Actor, rid: &str, id: &str) -> Result<Start, FfiError> {
             let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Deleted {
                 epoch,
                 rid,
+                tmid,
                 id,
                 result,
                 after,
@@ -715,6 +781,7 @@ mod tests {
             .filter(|a| keeps(*a))
             .filter_map(|a| match a {
                 Act::React => Some(MessageAction::React),
+                Act::ReplyInThread => Some(MessageAction::ReplyInThread),
                 Act::Quote => Some(MessageAction::Quote),
                 Act::Reactions => Some(MessageAction::Reactions),
                 Act::CopyLink => Some(MessageAction::CopyLink),
@@ -842,65 +909,75 @@ mod tests {
                 "own",
                 &plain,
                 &mine,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
-            ("theirs", &plain, &theirs, vec![React, Quote, CopyLink]),
+            (
+                "theirs",
+                &plain,
+                &theirs,
+                vec![React, ReplyInThread, Quote, CopyLink],
+            ),
             (
                 "moderator",
                 &moderator,
                 &theirs,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             (
                 "reacted",
                 &plain,
                 &reacted,
-                vec![React, Quote, Reactions, CopyLink],
+                vec![React, ReplyInThread, Quote, Reactions, CopyLink],
             ),
             ("read-only", &read_only, &mine, vec![CopyLink]),
             (
                 "encrypted room",
                 &encrypted,
                 &mine,
-                vec![React, CopyLink, Delete],
+                vec![React, ReplyInThread, CopyLink, Delete],
             ),
-            ("encrypted message", &encrypted, &e2e, vec![React, Delete]),
+            (
+                "encrypted message",
+                &encrypted,
+                &e2e,
+                vec![React, ReplyInThread, Delete],
+            ),
             ("system", &plain, &system, vec![]),
             (
                 "over the limit",
                 &plain,
                 &long,
-                vec![React, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Delete],
             ),
             (
                 "past the limits",
                 &limited,
                 &old,
-                vec![React, Quote, CopyLink],
+                vec![React, ReplyInThread, Quote, CopyLink],
             ),
             (
                 "in the limits",
                 &limited,
                 &mine,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             (
                 "no editing",
                 &no_editing,
                 &mine,
-                vec![React, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Delete],
             ),
             (
                 "moderator, no editing",
                 &mod_no_editing,
                 &theirs,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             (
                 "direct message",
                 &direct,
                 &mine,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             ("archived", &archived, &mine, vec![React, CopyLink, Delete]),
             (
@@ -921,21 +998,26 @@ mod tests {
                 "post-readonly",
                 &post_ro,
                 &mine,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             (
                 "bypassing the limits",
                 &bypass,
                 &old,
-                vec![React, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
             ),
             (
                 "force-delete past the limit",
                 &force,
                 &old,
-                vec![React, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Delete],
             ),
-            ("no link", &no_link, &mine, vec![React, Edit, Delete]),
+            (
+                "no link",
+                &no_link,
+                &mine,
+                vec![React, ReplyInThread, Edit, Delete],
+            ),
         ];
         for (name, world, m, want) in cases {
             let w = ws(world);

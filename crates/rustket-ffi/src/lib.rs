@@ -63,8 +63,9 @@ pub use dto::room_list::{
 };
 pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
 pub use dto::timeline::{
-    Asset, Author, Delivery, MessageBody, MessageRow, ReactionStub, RoomClosedReason, RoomHeader,
-    RoomReading, SendAvailability, SendOptions, TimelineSnapshot,
+    Asset, Author, Delivery, FollowState, MAX_UNREAD_THREADS, MessageBody, MessageRow, Participant,
+    ReactionStub, RoomClosedReason, RoomHeader, RoomReading, SendAvailability, SendOptions,
+    ThreadInfo, ThreadMark, ThreadSummary, TimelineSnapshot,
 };
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal};
 pub use logging::{LogLevel, LogSink, set_log_sink};

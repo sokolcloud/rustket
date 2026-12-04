@@ -140,10 +140,72 @@ pub fn message_link(ws: &Workspace, server: &ServerUrl, rid: &str, mid: &str) ->
     permalink(&site_base(server, ws), kind, &name, rid, mid)
 }
 
+/// The user's `alsoSendThreadToChannel` preference (`default`, `always`,
+/// `never`; the server default when unset).
+pub fn also_send_preference(ws: &Workspace) -> String {
+    ws.me()
+        .and_then(|u| u.preferences())
+        .and_then(|p| p.get("alsoSendThreadToChannel"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            ws.settings()
+                .str("Accounts_Default_User_Preferences_alsoSendThreadToChannel")
+        })
+        .unwrap_or("default")
+        .to_owned()
+}
+
+/// Initial "Also send to channel" state like the web's `ThreadChat`:
+/// `always`/`never` as set, otherwise on for the first reply of a thread.
+pub fn also_send_default(ws: &Workspace, tcount: Option<u64>) -> bool {
+    match also_send_preference(ws).as_str() {
+        "always" => true,
+        "never" => false,
+        _ => tcount.unwrap_or(0) == 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    fn also_send_ws(preference: Option<&str>) -> Workspace {
+        let mut me = serde_json::json!({"_id": "me", "username": "me", "roles": ["user"]});
+        if let Some(p) = preference {
+            me["settings"] = serde_json::json!({"preferences": {"alsoSendThreadToChannel": p}});
+        }
+        let mut ws = Workspace::new();
+        ws.apply_initial(crate::sync::InitialData {
+            me: serde_json::from_value(me).unwrap(),
+            ..Default::default()
+        });
+        ws
+    }
+
+    #[test]
+    fn also_send_defaults_follow_the_preference() {
+        let ws = also_send_ws(None);
+        assert!(also_send_default(&ws, None), "first reply");
+        assert!(also_send_default(&ws, Some(0)));
+        assert!(!also_send_default(&ws, Some(3)));
+        let ws = also_send_ws(Some("always"));
+        assert!(also_send_default(&ws, Some(3)));
+        let ws = also_send_ws(Some("never"));
+        assert!(!also_send_default(&ws, Some(0)));
+        // Unset: the server's default user preference.
+        let mut ws = also_send_ws(None);
+        ws.apply_setting(
+            crate::workspace::Change::Inserted,
+            rocketchat::models::Setting {
+                id: "Accounts_Default_User_Preferences_alsoSendThreadToChannel".into(),
+                value: serde_json::json!("always"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(also_send_preference(&ws), "always");
+        assert!(also_send_default(&ws, Some(5)));
+    }
 
     #[test]
     fn code_blocks_are_closed_and_length_counts_utf16() {

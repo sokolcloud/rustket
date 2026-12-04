@@ -296,7 +296,7 @@ pub struct Indicator {
 }
 
 /// What a badge means, weakest first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum BadgeVariant {
     /// Notifications are off.
     Muted,

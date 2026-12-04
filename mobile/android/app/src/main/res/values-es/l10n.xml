@@ -267,6 +267,7 @@
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">Fuera de línea</string>
+    <string name="room_panel_thread">Hilo</string>
     <string name="room_render_edited">(editado)</string>
     <string name="room_render_file">Archivo</string>
     <string name="room_render_file_removed">Archivo eliminado</string>
@@ -411,6 +412,7 @@
     </plurals>
     <string name="sidebar_search">Buscar</string>
     <string name="sidebar_teams">Equipos</string>
+    <string name="sidebar_thread_removed">Mensaje eliminado</string>
     <string name="sidebar_threads">Hilos</string>
     <string name="sidebar_unread">No leídos</string>
     <string name="sidebar_unread_collapsed">No leídos: %1$s</string>

@@ -1,0 +1,36 @@
+{
+    "messages": [
+        {
+            "_id": "GXb9T8AJaY2TmWFuX",
+            "rid": "6b122c13d843e8459dc27505",
+            "msg": "reply text",
+            "tmid": "jfppkSNkcDspWNZy9",
+            "tshow": true,
+            "ts": "2026-12-04T02:57:23.331Z",
+            "u": {
+                "_id": "Er3h8XYKahaopbSA7",
+                "username": "alice",
+                "name": "Alice"
+            },
+            "_updatedAt": "2026-12-04T02:57:23.336Z",
+            "md": [
+                {
+                    "type": "PARAGRAPH",
+                    "value": [
+                        {
+                            "type": "PLAIN_TEXT",
+                            "value": "reply text"
+                        }
+                    ]
+                }
+            ],
+            "mentions": [],
+            "channels": [],
+            "urls": []
+        }
+    ],
+    "count": 1,
+    "offset": 0,
+    "total": 1,
+    "success": true
+}

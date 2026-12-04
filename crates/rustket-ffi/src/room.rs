@@ -4,8 +4,8 @@
 //! The work lives in the account's actor (`account/rooms.rs`): a handle only
 //! sends commands and reads its last published timeline from its slot.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::oneshot;
 
@@ -52,6 +52,9 @@ pub(crate) struct RoomShared {
     notify: NotifyHandle,
     /// Closed by the host, or ended by the actor (`on_closed`).
     closed: AtomicBool,
+    /// A thread handle's thread, set by the actor before `open_thread`
+    /// answers; never set on a room handle.
+    pub(crate) tmid: OnceLock<String>,
 }
 
 impl RoomShared {
@@ -65,6 +68,7 @@ impl RoomShared {
             observer: cell,
             notify,
             closed: AtomicBool::new(false),
+            tmid: OnceLock::new(),
         })
     }
 
@@ -166,6 +170,9 @@ impl Room {
                 send: SendAvailability::Allowed,
                 can_react: false,
                 dm_status: None,
+                threads: false,
+                threads_unread: None,
+                unread_threads: Vec::new(),
             },
             rows: Vec::new(),
             has_more_before: false,
@@ -176,15 +183,23 @@ impl Room {
             typing: None,
             reading: crate::dto::timeline::RoomReading::NotWaiting,
             first_unread_id: None,
+            thread: None,
         }
     }
 }
 
 #[uniffi::export]
 impl Room {
-    /// The room id.
+    /// The room id (on a thread handle too).
     pub fn rid(&self) -> String {
         self.rid.clone()
+    }
+
+    /// The thread of a handle `Account.open_thread` returned (the parent's
+    /// id, also when it was opened by a reply's id); `None` for a room
+    /// handle. Fixed for the handle's life; never waits.
+    pub fn tmid(&self) -> Option<String> {
+        self.shared.tmid.get().cloned()
     }
 
     /// The latest timeline, as last published to the observer (the first one
@@ -316,6 +331,7 @@ impl Room {
             handle,
             text,
             quoting: options.quoting,
+            also_to_room: options.also_to_room,
             reply,
         })
         .await
