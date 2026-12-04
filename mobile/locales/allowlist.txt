@@ -229,3 +229,14 @@ admin.unsaved_title
 account.revert
 room_composer.edit_failed
 room_timeline.delete_failed
+# Threads on Android (A7m): the summary, "replied in a thread", the thread screen.
+room_timeline.last_reply
+room_timeline.in_thread
+room_timeline.in_thread_of
+room_timeline.rc_thread_dot_mention
+room_timeline.rc_thread_dot_all
+room_timeline.rc_thread_dot_unread
+room_timeline.act_reply_thread
+room_panel.thread_replies
+room_panel.thread_also_send
+room_panel.retry

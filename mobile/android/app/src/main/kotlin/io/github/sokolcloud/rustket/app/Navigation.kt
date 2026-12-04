@@ -19,6 +19,11 @@ data class AddServerRequest(val id: Long, val prefill: String?, val fromLink: Bo
 /** A room opened from the list (its screen), of account [serverId]. */
 data class OpenRoom(val serverId: String, val rid: String)
 
+/** A thread opened from room [rid] of account [serverId]: [id] is the message it was opened by (the parent or a reply). */
+data class OpenThread(val serverId: String, val rid: String, val id: String) {
+    val room: OpenRoom get() = OpenRoom(serverId, rid)
+}
+
 /** What the user chose to look at; the screen itself follows from this and the core's state. */
 data class NavState(
     val selected: String? = null,
@@ -28,22 +33,27 @@ data class NavState(
     val room: OpenRoom? = null,
     /** The account screen of this server, over its room list. */
     val accountScreen: String? = null,
+    /** The thread on screen, over [room] (only while [room] is its room: [ScreenRules.normal]). */
+    val thread: OpenThread? = null,
 )
 
 /**
  * What survives the process being killed in the background (the activity's saved state): the
  * workspace, the room on screen, the account screen. Ids only, no name.
  */
-data class SavedNav(val selected: String?, val room: OpenRoom?, val accountScreen: String?) {
+data class SavedNav(val selected: String?, val room: OpenRoom?, val accountScreen: String?, val thread: OpenThread? = null) {
     companion object {
-        fun of(nav: NavState) = SavedNav(nav.selected, nav.room, nav.accountScreen)
+        fun of(nav: NavState) = SavedNav(nav.selected, nav.room, nav.accountScreen, nav.thread)
     }
 
-    /** [nav] with this restored; a room or account screen only for the restored workspace. */
-    fun applyTo(nav: NavState): NavState = nav.copy(
-        selected = selected,
-        room = room?.takeIf { it.serverId == selected },
-        accountScreen = accountScreen?.takeIf { it == selected },
+    /** [nav] with this restored; a room or account screen only for the restored workspace, a thread only over its room. */
+    fun applyTo(nav: NavState): NavState = ScreenRules.normal(
+        nav.copy(
+            selected = selected,
+            room = room?.takeIf { it.serverId == selected },
+            accountScreen = accountScreen?.takeIf { it == selected },
+            thread = thread,
+        ),
     )
 }
 
@@ -67,6 +77,11 @@ sealed interface Screen {
     /** A room opened from the list (signed in or suspended). */
     data class Room(val serverId: String, val rid: String) : Screen
 
+    /** A thread over its room ([OpenThread]). */
+    data class Thread(val serverId: String, val rid: String, val id: String) : Screen {
+        val key: OpenThread get() = OpenThread(serverId, rid, id)
+    }
+
     /** Who is signed in where, sign-out, removing the workspace (signed in or suspended). */
     data class Account(val serverId: String) : Screen
 
@@ -76,6 +91,13 @@ sealed interface Screen {
 }
 
 object ScreenRules {
+    /** [nav] with a thread only over its own room: a room left or changed takes its thread along. */
+    fun normal(nav: NavState): NavState =
+        if (nav.thread == null || nav.thread.room == nav.room) nav else nav.copy(thread = null)
+
+    /** The thread [nav] holds open (over its room), null when none. */
+    fun thread(nav: NavState): OpenThread? = normal(nav).thread
+
     /** The request shown when there is no server at all. */
     val FIRST_SERVER = AddServerRequest(0, null)
 
@@ -115,7 +137,9 @@ object ScreenRules {
             is AccountPhase.SignedOut -> Screen.Login(id)
             AccountPhase.SignedIn, AccountPhase.Suspended -> when {
                 nav.accountScreen == id -> Screen.Account(id)
-                nav.room?.serverId == id -> Screen.Room(id, nav.room.rid)
+                nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
+                    ?.let { Screen.Thread(id, it.rid, it.id) }
+                    ?: Screen.Room(id, nav.room.rid)
                 else -> Screen.Home(id)
             }
             is AccountPhase.Failed -> Screen.Failed(id, phase.error)
@@ -130,7 +154,9 @@ object ScreenRules {
     fun back(nav: NavState, screen: Screen): NavState? = when (screen) {
         Screen.Diagnostics -> nav.copy(diagnostics = false)
         is Screen.AddServer -> if (screen.cancellable) nav.copy(addServer = null) else null
-        is Screen.Room -> nav.copy(room = null)
+        is Screen.Room -> nav.copy(room = null, thread = null)
+        // Back to the room as it was.
+        is Screen.Thread -> nav.copy(thread = null)
         is Screen.Account -> nav.copy(accountScreen = null)
         // The account's own screens and the start: back leaves the app, as from a home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,

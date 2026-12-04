@@ -164,6 +164,7 @@
     <string name="mobile_refusal_not_sent">此消息尚未发送。</string>
     <string name="mobile_refusal_other">服务器拒绝了此操作。</string>
     <string name="mobile_refusal_room_not_writable">你无法在此聊天室发送消息。</string>
+    <string name="mobile_refusal_threads_off">此服务器已关闭讨论串。</string>
     <string name="mobile_refusal_unknown_emoji">此服务器上没有这个表情符号。</string>
     <string name="mobile_room_add_this_reaction">添加此回应</string>
     <string name="mobile_room_closed_gone">该聊天室已不可用：它已被删除，或你已不再是成员。</string>
@@ -179,6 +180,7 @@
     <string name="mobile_room_remove_reaction">移除回应</string>
     <string name="mobile_room_sending">正在发送…</string>
     <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
+    <string name="mobile_room_unread_threads">未读讨论串</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>
     <string name="mobile_room_mark_draft">草稿</string>
@@ -196,6 +198,7 @@
     <string name="mobile_settings_read_rule_scope">适用于此设备上的所有工作区</string>
     <string name="mobile_sync_idle">已是最新</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_closed_gone">此讨论串已不存在。</string>
     <string name="preview_attachment">附件</string>
     <string name="preview_audio">音频</string>
     <string name="preview_author">%1$s：%2$s</string>
@@ -252,12 +255,17 @@
         <item quantity="other">消息最多可包含 %1$d 个字符。</item>
     </plurals>
     <string name="room_panel_encrypted">已加密</string>
+    <string name="room_panel_retry">重试</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">离线</string>
     <string name="room_panel_thread">讨论串</string>
+    <string name="room_panel_thread_also_send">同时发送至频道</string>
+    <plurals name="room_panel_thread_replies">
+        <item quantity="other">%1$d 条回复</item>
+    </plurals>
     <string name="room_render_edited">（已编辑）</string>
     <string name="room_render_file">文件</string>
     <string name="room_render_file_removed">文件已删除</string>
@@ -331,6 +339,7 @@
     <string name="room_timeline_act_quote">引用</string>
     <string name="room_timeline_act_react">添加回应</string>
     <string name="room_timeline_act_reactions">谁做出了回应</string>
+    <string name="room_timeline_act_reply_thread">在讨论串中回复</string>
     <string name="room_timeline_cancel">取消</string>
     <string name="room_timeline_close">关闭</string>
     <string name="room_timeline_copied">已复制到剪贴板</string>
@@ -341,8 +350,11 @@
     <string name="room_timeline_discard">丢弃</string>
     <string name="room_timeline_empty_title">暂无消息</string>
     <string name="room_timeline_history_failed">无法加载更早的消息。</string>
+    <string name="room_timeline_in_thread">已在讨论串中回复</string>
+    <string name="room_timeline_in_thread_of">已在讨论串中回复：%1$s</string>
     <string name="room_timeline_jump_first_unread">跳到第一条未读</string>
     <string name="room_timeline_jump_to_latest">跳到最新</string>
+    <string name="room_timeline_last_reply">最后回复 %1$s</string>
     <string name="room_timeline_link_copied">链接已复制</string>
     <string name="room_timeline_loading">正在加载消息…</string>
     <string name="room_timeline_loading_older">正在加载更早的消息…</string>
@@ -350,6 +362,9 @@
     <string name="room_timeline_more">更多</string>
     <string name="room_timeline_new_messages">新消息：%1$s</string>
     <string name="room_timeline_not_sent">消息未发送</string>
+    <string name="room_timeline_rc_thread_dot_all">提及所有</string>
+    <string name="room_timeline_rc_thread_dot_mention">提及你</string>
+    <string name="room_timeline_rc_thread_dot_unread">未读</string>
     <string name="room_timeline_reactions_empty">没有回应</string>
     <string name="room_timeline_reactions_title">回应</string>
     <plurals name="room_timeline_replies">

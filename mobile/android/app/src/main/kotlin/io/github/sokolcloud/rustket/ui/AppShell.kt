@@ -92,7 +92,12 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
         val snackbar = remember { SnackbarHostState() }
         Messages(core, snackbar)
         val search = entry?.let { e -> key(e) { e.search.collectAsStateWithLifecycle().value } }
-        val roomState = if (screen is Screen.Room && entry != null) roomState(core, entry, screen.rid) else null
+        val roomState = when {
+            entry == null -> null
+            screen is Screen.Room -> roomState(core, entry, screen.rid)
+            screen is Screen.Thread -> roomState(core, entry, screen.rid)
+            else -> null
+        }
 
         Scaffold(
             topBar = {
@@ -105,7 +110,7 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
                     if (start == StartState.Started && (accounts.isNotEmpty() || core.debug)) {
                         // Removing applies to the account on screen, not one hidden behind
                         // "add server" or a room.
-                        val removable = entry?.takeIf { screen !is Screen.AddServer && screen !is Screen.Room }
+                        val removable = entry?.takeIf { screen !is Screen.AddServer && screen !is Screen.Room && screen !is Screen.Thread }
                         WorkspaceMenu(core, title, accounts, entry, removable, onRemove = { removing = it.serverId })
                     } else {
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -124,6 +129,11 @@ fun AppShell(core: AppCore, diagnostics: @Composable () -> Unit) {
                     screen is Screen.Room && roomState != null -> TopAppBar(
                         navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
                         title = { RoomTitle(core, screen.serverId, roomState) },
+                        actions = { UnreadThreadsAction(core, screen) },
+                    )
+                    screen is Screen.Thread && roomState != null -> TopAppBar(
+                        navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
+                        title = { ThreadTitle(core, screen) },
                     )
                     screen is Screen.Account -> TopAppBar(
                         navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
@@ -249,6 +259,7 @@ private fun Body(
         is Screen.Login -> screen.serverId
         is Screen.Home -> screen.serverId
         is Screen.Room -> screen.serverId
+        is Screen.Thread -> screen.serverId
         is Screen.Account -> screen.serverId
         is Screen.Failed -> screen.serverId
         Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics -> null
@@ -291,6 +302,10 @@ private fun Screens(
         is Screen.Login -> if (entry != null && timed != null) LoginScreen(core, entry, timed.snapshot, padding)
         is Screen.Home -> if (entry != null && timed != null) RoomListScreen(core, entry, timed, listState, padding)
         is Screen.Room -> if (roomState != null && entry != null) RoomScreen(core, entry, screen, roomState, covered, padding)
+        // Keyed: another thread is a screen of its own.
+        is Screen.Thread -> if (roomState != null && entry != null) {
+            key(screen.key) { ThreadScreen(core, entry, screen, roomState, covered, padding) }
+        }
         is Screen.Account -> if (entry != null && timed != null) {
             AccountScreen(core, entry, timed, onRemove = { onRemove(entry.serverId) }, padding = padding)
         }

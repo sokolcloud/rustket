@@ -74,6 +74,12 @@ import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.ThreadFocus
+import io.github.sokolcloud.rustket.app.ThreadRules
+import io.github.sokolcloud.rustket.ffi.ThreadSummary
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import io.github.sokolcloud.rustket.app.BusyReaction
 import io.github.sokolcloud.rustket.app.DayLabel
 import io.github.sokolcloud.rustket.app.DayRules
@@ -237,6 +243,8 @@ fun MessageLine(
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // A room's reply also sent to it: a tap opens its thread there.
+                    if (session.thread == null) row.inThread?.let { InThreadLine(it) { session.openThread(row.id, ThreadFocus.Row(row.id)) } }
                     if (!item.grouped) Header(row, formats)
                     Body(row, model.body, revealed, { revealed = true }, formats, opener::open)
                     if (item.grouped && (row.edited || pending)) Marks(row)
@@ -259,7 +267,9 @@ fun MessageLine(
                     if (row.reactions.isNotEmpty() || row.moreReactions > 0u) {
                         Reactions(serverId, row, canReact, busy, actions)
                     }
-                    row.threadReplies?.takeIf { it > 0u }?.let { Replies(it) }
+                    if (session.thread == null) {
+                        row.thread?.let { ThreadLine(it, formats) { session.openThread(row.id, ThreadFocus.None) } }
+                    }
                     if (row.delivery is Delivery.Failed) Failed(session, row)
                 }
             }
@@ -639,12 +649,74 @@ internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
 
 private val EMOJI_SIZE = 18.dp
 
+/**
+ * A parent's thread summary: "%{count} reply", "Last reply …" and the unread mark; the whole
+ * line (48 dp high) opens the thread.
+ */
 @Composable
-private fun Replies(count: ULong) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(AppIcons.Thread, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+private fun ThreadLine(summary: ThreadSummary, formats: RoomFormats, onOpen: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onOpen),
+    ) {
+        Icon(AppIcons.Thread, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            tr(RowTexts.replies(summary.replies)),
+            style = MaterialTheme.typography.labelLarge,
+            color = primary,
+            maxLines = 1,
+        )
+        summary.lastReplyMs?.let { ms ->
+            Spacer(Modifier.width(8.dp))
+            Text(
+                tr(ThreadRules.lastReply(formats.time(ms))),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        summary.unread?.let { mark ->
+            Spacer(Modifier.width(8.dp))
+            val label = ThreadRules.markLabel(mark)?.let { tr(it) }
+            val color = toneColors(RowRules.tone(mark.variant)).first
+            val size = if (mark.filled) 12.dp else 8.dp
+            Box(
+                Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(color)
+                    .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
+            )
+        }
+    }
+}
+
+/** "Replied in a thread: …" above a reply also sent to the room; a tap opens the thread at it. */
+@Composable
+private fun InThreadLine(excerpt: String, onOpen: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onOpen),
+    ) {
+        Icon(AppIcons.Thread, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(4.dp))
-        Text(tr(RowTexts.replies(count)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Text(
+            tr(ThreadRules.inThread(excerpt)),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

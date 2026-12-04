@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.BlockKind
 import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.EmojiRef
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.MentionRef
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
@@ -17,6 +18,8 @@ import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.TextBlock
 import io.github.sokolcloud.rustket.ffi.TextSpan
+import io.github.sokolcloud.rustket.ffi.ThreadInfo
+import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 
 fun span(
@@ -55,10 +58,16 @@ fun message(
     reactions: List<ReactionStub> = emptyList(),
     moreReactions: UInt = 0u,
     ephemeral: Boolean = false,
-) = MessageRow(id, revision, ts, author, body, false, null, attachments, reactions, moreReactions, delivery, ephemeral)
+    thread: ThreadSummary? = null,
+    tmid: String? = null,
+    inThread: String? = null,
+) = MessageRow(id, revision, ts, author, body, false, thread, tmid, inThread, attachments, reactions, moreReactions, delivery, ephemeral)
 
-fun header(send: SendAvailability = SendAvailability.ALLOWED) =
-    RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, true, null)
+fun header(
+    send: SendAvailability = SendAvailability.ALLOWED,
+    unreadThreads: List<String> = emptyList(),
+    threadsUnread: Indicator? = null,
+) = RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, true, null, true, threadsUnread, unreadThreads)
 
 fun timeline(
     vararg rows: MessageRow,
@@ -71,4 +80,6 @@ fun timeline(
     reading: RoomReading = RoomReading.NOT_WAITING,
     firstUnread: String? = null,
     loaded: Boolean = !loading,
-) = TimelineSnapshot("R", epoch, 1u, header(send), rows.toList(), more, loading, loaded, error, divider, null, reading, firstUnread)
+    thread: ThreadInfo? = null,
+    unreadThreads: List<String> = emptyList(),
+) = TimelineSnapshot("R", epoch, 1u, header(send, unreadThreads), rows.toList(), more, loading, loaded, error, divider, null, reading, firstUnread, thread)

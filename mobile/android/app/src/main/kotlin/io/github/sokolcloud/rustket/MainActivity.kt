@@ -32,6 +32,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.OpenThread
 import io.github.sokolcloud.rustket.app.SavedEdit
 import io.github.sokolcloud.rustket.app.SavedNav
 import io.github.sokolcloud.rustket.app.text
@@ -106,6 +107,8 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_ROOM_SERVER, nav.room?.serverId)
         outState.putString(KEY_ROOM, nav.room?.rid)
         outState.putString(KEY_ACCOUNT, nav.accountScreen)
+        // The thread over the room: the message it was opened by (its draft is the facade's).
+        outState.putString(KEY_THREAD, nav.thread?.id)
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
         // the saved state can carry.
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
@@ -128,10 +131,12 @@ class MainActivity : ComponentActivity() {
     private fun readNav(state: Bundle): SavedNav {
         val server = state.getString(KEY_ROOM_SERVER)
         val rid = state.getString(KEY_ROOM)
+        val thread = state.getString(KEY_THREAD)
         return SavedNav(
             selected = state.getString(KEY_SELECTED),
             room = if (server != null && rid != null) OpenRoom(server, rid) else null,
             accountScreen = state.getString(KEY_ACCOUNT),
+            thread = if (server != null && rid != null && thread != null) OpenThread(server, rid, thread) else null,
         )
     }
 
@@ -240,6 +245,7 @@ private const val KEY_SELECTED = "nav.selected"
 private const val KEY_ROOM_SERVER = "nav.room.server"
 private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
+private const val KEY_THREAD = "nav.thread"
 private const val KEY_DRAFT = "nav.room.draft"
 private const val KEY_QUOTE_IDS = "nav.room.quote_ids"
 private const val KEY_QUOTE_AUTHORS = "nav.room.quote_authors"

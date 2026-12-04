@@ -68,6 +68,16 @@ sealed interface TimelineItem {
         override val key: String get() = "top"
     }
 
+    /** A thread's parent while it is not there: loading ([error] null) or failed (its sentence and "Retry"). */
+    data class ThreadHead(val error: ErrorInfo?) : TimelineItem {
+        override val key: String get() = "thread:head"
+    }
+
+    /** The line between a thread's parent and its replies. */
+    data object ThreadDivider : TimelineItem {
+        override val key: String get() = "thread:divider"
+    }
+
     companion object {
         fun messageKey(id: String) = "m:$id"
 
@@ -130,7 +140,20 @@ data class TimelineView(
             val rows = snapshot.rows
             val out = ArrayList<TimelineItem>(rows.size * 2 + 2)
             // Built oldest first, then reversed.
-            out += TimelineItem.Top(top(snapshot))
+            val thread = snapshot.thread
+            if (thread != null) {
+                // The parent above the oldest reply, the paging row between them.
+                val parent = thread.parent
+                when {
+                    parent != null -> out += TimelineItem.Message(parent, false, model(parent))
+                    thread.parentError != null -> out += TimelineItem.ThreadHead(thread.parentError)
+                    // A parent the room hides stays null with no error: no spinner once the page is in.
+                    !snapshot.firstPageLoaded -> out += TimelineItem.ThreadHead(null)
+                }
+                out += TimelineItem.ThreadDivider
+            }
+            val top = top(snapshot)
+            if (thread == null || top != TopState.Start) out += TimelineItem.Top(top)
             var previous: MessageRow? = null
             var previousDay: LocalDate? = null
             val days = HashMap<LocalDate, Int>()

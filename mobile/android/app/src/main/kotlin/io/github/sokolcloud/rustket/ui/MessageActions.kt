@@ -68,6 +68,7 @@ import io.github.sokolcloud.rustket.app.RichRules
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowTexts
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.ThreadFocus
 import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.WhoRules
@@ -98,7 +99,7 @@ fun MessageActionsLayer(
     view: TimelineView,
     me: String?,
     formats: RoomFormats,
-    screen: Screen.Room,
+    screen: Screen,
     onQuote: (QuoteDraft) -> Unit,
 ) {
     val actions = session.actions
@@ -205,6 +206,7 @@ private fun MenuSheet(
                     val open = actions.choose(item) ?: return@MenuLine
                     when (item) {
                         MenuItem.QUOTE -> onQuote(ReplyRules.draft(open.row, open.model))
+                        MenuItem.REPLY_THREAD -> session.openThread(open.id, ThreadFocus.Composer)
                         MenuItem.COPY_TEXT -> copyScope.launch {
                             val copied = when (val body = open.row.body) {
                                 // The whole text, not the prefix drawn: built off the main thread, its
@@ -234,6 +236,7 @@ private fun MenuSheet(
 }
 
 private fun MenuItem.icon(): ImageVector = when (this) {
+    MenuItem.REPLY_THREAD -> AppIcons.Thread
     MenuItem.QUOTE -> AppIcons.Quote
     MenuItem.REACTIONS -> AppIcons.Reactors
     MenuItem.COPY_TEXT -> AppIcons.Copy

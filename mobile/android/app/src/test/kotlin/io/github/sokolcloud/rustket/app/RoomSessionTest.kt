@@ -68,8 +68,9 @@ class FakeRoom : RoomHandle {
         return olderAnswer
     }
 
-    override suspend fun send(text: String, quoting: List<String>): String {
-        calls += if (quoting.isEmpty()) "send:$text" else "send:$text|quoting:${quoting.joinToString(",")}"
+    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean): String {
+        calls += (if (quoting.isEmpty()) "send:$text" else "send:$text|quoting:${quoting.joinToString(",")}") +
+            (if (alsoToRoom) "|also" else "")
         check()
         return sendAnswer()
     }

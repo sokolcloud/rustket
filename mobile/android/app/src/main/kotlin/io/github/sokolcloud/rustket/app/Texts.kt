@@ -130,6 +130,7 @@ object ErrorText {
         Refusal.NOT_SENT -> text("mobile.refusal.not_sent")
         Refusal.ENCRYPTED -> text("mobile.refusal.encrypted")
         Refusal.UNKNOWN_EMOJI -> text("mobile.refusal.unknown_emoji")
+        Refusal.THREADS_OFF -> text("mobile.refusal.threads_off")
         Refusal.OTHER -> text("mobile.refusal.other")
     }
 

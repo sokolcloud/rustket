@@ -168,6 +168,7 @@
     <string name="mobile_refusal_not_sent">This message has not been sent.</string>
     <string name="mobile_refusal_other">The server refused this.</string>
     <string name="mobile_refusal_room_not_writable">You cannot write in this room.</string>
+    <string name="mobile_refusal_threads_off">Threads are turned off on this server.</string>
     <string name="mobile_refusal_unknown_emoji">This emoji is not available on this server.</string>
     <string name="mobile_room_add_this_reaction">Add this reaction</string>
     <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
@@ -183,6 +184,7 @@
     <string name="mobile_room_remove_reaction">Remove reaction</string>
     <string name="mobile_room_sending">Sending…</string>
     <string name="mobile_room_spoiler">Spoiler — tap to reveal</string>
+    <string name="mobile_room_unread_threads">Unread threads</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>
     <string name="mobile_room_mark_draft">Draft</string>
@@ -200,6 +202,7 @@
     <string name="mobile_settings_read_rule_scope">For every workspace on this device</string>
     <string name="mobile_sync_idle">Up to date</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_closed_gone">This thread no longer exists.</string>
     <string name="preview_attachment">Attachment</string>
     <string name="preview_audio">Audio</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -257,12 +260,18 @@
         <item quantity="other">Messages may have at most %1$d characters.</item>
     </plurals>
     <string name="room_panel_encrypted">Encrypted</string>
+    <string name="room_panel_retry">Retry</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">Offline</string>
     <string name="room_panel_thread">Thread</string>
+    <string name="room_panel_thread_also_send">Also send to channel</string>
+    <plurals name="room_panel_thread_replies">
+        <item quantity="one">%1$d reply</item>
+        <item quantity="other">%1$d replies</item>
+    </plurals>
     <string name="room_render_edited">(edited)</string>
     <string name="room_render_file">File</string>
     <string name="room_render_file_removed">File removed</string>
@@ -336,6 +345,7 @@
     <string name="room_timeline_act_quote">Quote</string>
     <string name="room_timeline_act_react">Add reaction</string>
     <string name="room_timeline_act_reactions">Who reacted</string>
+    <string name="room_timeline_act_reply_thread">Reply in thread</string>
     <string name="room_timeline_cancel">Cancel</string>
     <string name="room_timeline_close">Close</string>
     <string name="room_timeline_copied">Copied to clipboard</string>
@@ -346,8 +356,11 @@
     <string name="room_timeline_discard">Discard</string>
     <string name="room_timeline_empty_title">No messages yet</string>
     <string name="room_timeline_history_failed">Couldn\'t load older messages.</string>
+    <string name="room_timeline_in_thread">Replied in a thread</string>
+    <string name="room_timeline_in_thread_of">Replied in a thread: %1$s</string>
     <string name="room_timeline_jump_first_unread">Jump to first unread</string>
     <string name="room_timeline_jump_to_latest">Jump to latest</string>
+    <string name="room_timeline_last_reply">Last reply %1$s</string>
     <string name="room_timeline_link_copied">Link copied</string>
     <string name="room_timeline_loading">Loading messages…</string>
     <string name="room_timeline_loading_older">Loading older messages…</string>
@@ -355,6 +368,9 @@
     <string name="room_timeline_more">More</string>
     <string name="room_timeline_new_messages">New messages: %1$s</string>
     <string name="room_timeline_not_sent">Message not sent</string>
+    <string name="room_timeline_rc_thread_dot_all">Mention All</string>
+    <string name="room_timeline_rc_thread_dot_mention">Mentions you</string>
+    <string name="room_timeline_rc_thread_dot_unread">Unread</string>
     <string name="room_timeline_reactions_empty">No reactions</string>
     <string name="room_timeline_reactions_title">Reactions</string>
     <plurals name="room_timeline_replies">

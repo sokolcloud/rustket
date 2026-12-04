@@ -647,3 +647,21 @@ mobile.composer.quote_loading:
   es: "Cargando el mensaje citado…"
   th: "กำลังโหลดข้อความที่อ้างอิง…"
   zh: "正在加载被引用的消息…"
+mobile.refusal.threads_off:
+  en: "Threads are turned off on this server."
+  ru: "Треды на этом сервере отключены."
+  es: "Los hilos están desactivados en este servidor."
+  th: "เธรดถูกปิดใช้งานบนเซิร์ฟเวอร์นี้"
+  zh: "此服务器已关闭讨论串。"
+mobile.thread.closed_gone:
+  en: "This thread no longer exists."
+  ru: "Этого треда больше нет."
+  es: "Este hilo ya no existe."
+  th: "เธรดนี้ไม่มีอยู่แล้ว"
+  zh: "此讨论串已不存在。"
+mobile.room.unread_threads:
+  en: "Unread threads"
+  ru: "Непрочитанные треды"
+  es: "Hilos no leídos"
+  th: "เธรดที่ยังไม่ได้อ่าน"
+  zh: "未读讨论串"

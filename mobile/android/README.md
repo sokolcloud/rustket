@@ -181,6 +181,23 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
       io.github.sokolcloud.rustket.test/androidx.test.runner.AndroidJUnitRunner
   ```
 
+## Threads
+
+A thread opens from its room: the summary under a parent ("%{count} reply", "Last reply",
+the unread mark), "Replied in a thread" above a reply also sent to the room (the thread then
+goes to that reply when its first page holds it), the menu's "Reply in thread" (the composer
+takes the focus) and the room's "Unread threads" button (the first of `unread_threads`). The
+thread screen (`Screen.Thread`, `NavState.thread` over `NavState.room`) is the room screen's code
+over a second `RoomSession` on the thread's handle (`AppCore.threadSession`): the parent above
+the replies, paging, the composer with "Also send to channel" (`AlsoSendBox`), the message
+actions. Back returns to the room as it was; the room's handle is not visible meanwhile. Not
+there yet: the thread list, following and its bell, faces in the summary, paging to find a
+reply, a notification that opens a thread. The facade does not mark threads read yet: the app's
+temporary rule (`app/ThreadMarker.kt`, to be deleted with it) calls `mark_read` on the thread's
+handle when the thread is on screen, its first page is in, no jump runs, the room lists it as
+unread and its newest row is laid out; once per newest row and listing, a failure retried after
+5 s.
+
 ## App structure
 
 - `RustketApp` calls `NativeBridge.initTls(applicationContext)` (plain JNI, needed by

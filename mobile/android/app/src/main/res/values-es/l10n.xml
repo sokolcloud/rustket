@@ -172,6 +172,7 @@
     <string name="mobile_refusal_not_sent">Este mensaje no se ha enviado.</string>
     <string name="mobile_refusal_other">El servidor lo rechazó.</string>
     <string name="mobile_refusal_room_not_writable">No puedes escribir en esta sala.</string>
+    <string name="mobile_refusal_threads_off">Los hilos están desactivados en este servidor.</string>
     <string name="mobile_refusal_unknown_emoji">Este emoji no está disponible en este servidor.</string>
     <string name="mobile_room_add_this_reaction">Añadir esta reacción</string>
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
@@ -187,6 +188,7 @@
     <string name="mobile_room_remove_reaction">Quitar reacción</string>
     <string name="mobile_room_sending">Enviando…</string>
     <string name="mobile_room_spoiler">Spoiler: toca para mostrarlo</string>
+    <string name="mobile_room_unread_threads">Hilos no leídos</string>
     <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
     <string name="mobile_room_kind_private_team">Equipo privado</string>
     <string name="mobile_room_mark_draft">Borrador</string>
@@ -204,6 +206,7 @@
     <string name="mobile_settings_read_rule_scope">Para todos los espacios de trabajo de este dispositivo</string>
     <string name="mobile_sync_idle">Actualizado</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_closed_gone">Este hilo ya no existe.</string>
     <string name="preview_attachment">Adjunto</string>
     <string name="preview_audio">Audio</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -262,12 +265,19 @@
         <item quantity="other">Los mensajes pueden tener como máximo %1$d caracteres.</item>
     </plurals>
     <string name="room_panel_encrypted">Cifrada</string>
+    <string name="room_panel_retry">Reintentar</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">Fuera de línea</string>
     <string name="room_panel_thread">Hilo</string>
+    <string name="room_panel_thread_also_send">Enviar también al canal</string>
+    <plurals name="room_panel_thread_replies">
+        <item quantity="one">%1$d respuesta</item>
+        <item quantity="many">%1$d respuestas</item>
+        <item quantity="other">%1$d respuestas</item>
+    </plurals>
     <string name="room_render_edited">(editado)</string>
     <string name="room_render_file">Archivo</string>
     <string name="room_render_file_removed">Archivo eliminado</string>
@@ -341,6 +351,7 @@
     <string name="room_timeline_act_quote">Citar</string>
     <string name="room_timeline_act_react">Añadir reacción</string>
     <string name="room_timeline_act_reactions">Quién reaccionó</string>
+    <string name="room_timeline_act_reply_thread">Responder en hilo</string>
     <string name="room_timeline_cancel">Cancelar</string>
     <string name="room_timeline_close">Cerrar</string>
     <string name="room_timeline_copied">Copiado al portapapeles</string>
@@ -351,8 +362,11 @@
     <string name="room_timeline_discard">Descartar</string>
     <string name="room_timeline_empty_title">Aún no hay mensajes</string>
     <string name="room_timeline_history_failed">No se pudieron cargar los mensajes anteriores.</string>
+    <string name="room_timeline_in_thread">Respondió en un hilo</string>
+    <string name="room_timeline_in_thread_of">Respondió en un hilo: %1$s</string>
     <string name="room_timeline_jump_first_unread">Ir al primer mensaje sin leer</string>
     <string name="room_timeline_jump_to_latest">Ir a lo más reciente</string>
+    <string name="room_timeline_last_reply">Última respuesta %1$s</string>
     <string name="room_timeline_link_copied">Enlace copiado</string>
     <string name="room_timeline_loading">Cargando mensajes…</string>
     <string name="room_timeline_loading_older">Cargando mensajes anteriores…</string>
@@ -360,6 +374,9 @@
     <string name="room_timeline_more">Más</string>
     <string name="room_timeline_new_messages">Mensajes nuevos: %1$s</string>
     <string name="room_timeline_not_sent">Mensaje no enviado</string>
+    <string name="room_timeline_rc_thread_dot_all">Mencionar a todos</string>
+    <string name="room_timeline_rc_thread_dot_mention">Te menciona</string>
+    <string name="room_timeline_rc_thread_dot_unread">No leído</string>
     <string name="room_timeline_reactions_empty">No hay reacciones</string>
     <string name="room_timeline_reactions_title">Reacciones</string>
     <plurals name="room_timeline_replies">

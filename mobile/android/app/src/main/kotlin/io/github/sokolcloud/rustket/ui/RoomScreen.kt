@@ -22,10 +22,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +63,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +82,8 @@ import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Composer
 import io.github.sokolcloud.rustket.app.ErrorText
+import io.github.sokolcloud.rustket.app.ThreadFocus
+import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.FollowRules
 import io.github.sokolcloud.rustket.app.LaidOut
 import io.github.sokolcloud.rustket.app.OnScreen
@@ -137,6 +143,35 @@ fun RoomScreen(
 }
 
 /**
+ * A thread over its room: the room screen's code over the thread's session
+ * ([AppCore.threadSession]); in a loading state until its handle (and first snapshot) is in.
+ */
+@Composable
+fun ThreadScreen(
+    core: AppCore,
+    entry: AccountEntry,
+    screen: Screen.Thread,
+    state: RoomScreenState,
+    covered: Boolean,
+    padding: PaddingValues,
+) {
+    when (state) {
+        is RoomScreenState.Shown -> {
+            val session by core.threadSession.collectAsStateWithLifecycle()
+            val s = session?.takeIf { it.thread == screen.key }
+            if (s == null) {
+                ScreenColumn(padding) { Progress(str(R.string.room_timeline_loading)) }
+            } else {
+                Room(core, entry, screen, s, state.row, covered, padding)
+            }
+        }
+        RoomScreenState.Waiting -> ScreenColumn(padding) { Progress(str(R.string.app_loading_rooms)) }
+        // The room left or deleted meanwhile: the thread closes (its room's screen then leaves too).
+        RoomScreenState.Gone -> LaunchedEffect(screen) { core.back(screen) }
+    }
+}
+
+/**
  * Tells [session] whether the room is on screen ([RoomPresence]): this screen is composed (so
  * it is the one on top), the activity is resumed, its window has the focus, and no dialog of
  * the app covers it. A pause hides the room at once, before the app's move to the background
@@ -172,7 +207,7 @@ private fun Presence(session: RoomSession, covered: Boolean) {
 private fun Room(
     core: AppCore,
     entry: AccountEntry,
-    screen: Screen.Room,
+    screen: Screen,
     session: RoomSession,
     row: RoomRow,
     covered: Boolean,
@@ -208,10 +243,10 @@ private fun Room(
         }
         Typing(snapshot?.typing?.let { tr(it) })
         if (snapshot != null) {
-            ComposerArea(core.composer(session.key), session, snapshot.header.send)
+            ComposerArea(session.composer, session, snapshot.header.send)
         }
     }
-    val composer = core.composer(session.key)
+    val composer = session.composer
     val formats = rememberRoomFormats()
     val onQuote = remember(composer, core) {
         { q: QuoteDraft -> if (!composer.addQuote(q)) core.post(SendText.quoteLimit()) }
@@ -396,6 +431,8 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
                     is TimelineItem.Day -> DaySeparator(item, formats)
                     is TimelineItem.Divider -> UnreadDivider()
                     is TimelineItem.Top -> TopLine(item, view.messages, onRetry = session::loadOlder)
+                    is TimelineItem.ThreadHead -> ThreadHeadLine(item, onRetry = session::loadOlder)
+                    TimelineItem.ThreadDivider -> HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 }
             }
         }
@@ -470,6 +507,23 @@ private fun JumpToBottom(newBelow: Int, modifier: Modifier, onClick: () -> Unit)
     }
 }
 
+/** A thread's parent not there yet: a small progress line, or its failure with "Retry". */
+@Composable
+private fun ThreadHeadLine(item: TimelineItem.ThreadHead, onRetry: () -> Unit) {
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    val error = item.error
+    if (error == null) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+    } else {
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            ErrorLine(tr(ErrorText.room(error)))
+            TextButton(onClick = onRetry) { Text(str(R.string.room_panel_retry)) }
+        }
+    }
+}
+
 @Composable
 private fun TopLine(item: TimelineItem.Top, messages: Int, onRetry: () -> Unit) {
     val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
@@ -538,7 +592,10 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
     // The field takes the focus when an edit begins (the keyboard comes up, as the desktop focuses it).
     val focus = remember { FocusRequester() }
     LaunchedEffect(editing?.id) { if (editing != null) focus.requestFocus() }
+    // "Reply in thread" opened this thread: the field takes the focus once.
+    LaunchedEffect(session) { if (session.takeComposerFocus()) focus.requestFocus() }
     Column(modifier = Modifier.fillMaxWidth()) {
+        if (session.thread != null && editing == null) AlsoSendLine(session)
         state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
         if (state.lookingUp) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -596,6 +653,24 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
                 }
             }
         }
+    }
+}
+
+/** A thread's "Also send to channel" box (a 48 dp row, the whole row toggles it). */
+@Composable
+private fun AlsoSendLine(session: RoomSession) {
+    val checked by session.alsoSend.checked.collectAsStateWithLifecycle()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = session.alsoSend::set)
+            .padding(horizontal = 8.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
+        Text(str(R.string.room_panel_thread_also_send), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -716,6 +791,40 @@ fun RoomTitle(core: AppCore, serverId: String, state: RoomScreenState) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+/** A thread's top bar title: its title and "%{count} reply". */
+@Composable
+fun ThreadTitle(core: AppCore, screen: Screen.Thread) {
+    val session by core.threadSession.collectAsStateWithLifecycle()
+    val s = session?.takeIf { it.thread == screen.key }
+    val info = s?.timeline?.collectAsStateWithLifecycle()?.value?.thread
+    Column {
+        Text(info?.let { tr(it.title) } ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (info != null) {
+            Text(
+                tr(ThreadRules.replies(info.replies)),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** The room's "Unread threads" button: shown while the room has unread threads; a tap opens the first. */
+@Composable
+fun UnreadThreadsAction(core: AppCore, screen: Screen.Room) {
+    val session by core.session.collectAsStateWithLifecycle()
+    val s = session?.takeIf { it.key == OpenRoom(screen.serverId, screen.rid) && it.thread == null } ?: return
+    val header = s.timeline.collectAsStateWithLifecycle().value?.header
+    val button = ThreadRules.button(header) ?: return
+    val (bg, fg) = toneColors(button.tone)
+    IconButton(onClick = { s.openThread(button.first, ThreadFocus.None) }) {
+        BadgedBox(badge = { Badge(containerColor = bg, contentColor = fg) { Text(button.count.toString()) } }) {
+            Icon(AppIcons.Thread, contentDescription = str(R.string.mobile_room_unread_threads))
         }
     }
 }

@@ -42,8 +42,11 @@ interface RoomHandle {
 
     suspend fun loadOlder(): Boolean
 
-    /** Sends [text] quoting the messages [quoting] (ids of sent rows of this room); the new row's id. */
-    suspend fun send(text: String, quoting: List<String>): String
+    /**
+     * Sends [text] quoting the messages [quoting] (ids of sent rows of this room); the new row's id.
+     * [alsoToRoom]: a thread's reply is shown in the room too (ignored on a room).
+     */
+    suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean = false): String
 
     suspend fun retrySend(id: String)
 
@@ -85,7 +88,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun loadOlder(): Boolean = room.loadOlder()
 
-    override suspend fun send(text: String, quoting: List<String>): String = room.send(text, SendOptions(quoting))
+    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean): String =
+        room.send(text, SendOptions(quoting = quoting, alsoToRoom = alsoToRoom))
 
     override suspend fun retrySend(id: String) = room.retrySend(id)
 
@@ -172,11 +176,18 @@ class RoomSession(
     private val post: (LocalizedText) -> Unit,
     private val log: (String) -> Unit,
     /** What is typed in this room; the core's draft follows it (the room list's mark). */
-    private val composer: Composer = Composer(),
+    val composer: Composer = Composer(),
     /** How long typing pauses before the core's draft follows the field. */
     private val draftPauseMs: Long = DRAFT_PAUSE_MS,
     /** The signed-in user's name, whose mentions stand out. */
     private val me: () -> String? = { null },
+    /** A thread's first move ([ThreadFocus]); a room's is [ThreadFocus.None]. */
+    focus: ThreadFocus = ThreadFocus.None,
+    /** Opens the thread of message [id] of this room (a room's session only). */
+    private val onOpenThread: (id: String, focus: ThreadFocus) -> Unit = { _, _ -> },
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Set on a thread's session: [open] opens the thread, and leaving cancels an open still under way. */
+    val thread: OpenThread? = null,
 ) {
     private val flows = RoomFlows()
     private val lock = Any()
@@ -211,6 +222,13 @@ class RoomSession(
     private var jump: Job? = null
     private var highlightJob: Job? = null
     private var seq = 0L
+    private var focusRow: String? = (focus as? ThreadFocus.Row)?.id
+    private var focusComposer = focus == ThreadFocus.Composer
+    private var jumpPaused = false
+    private val marker = ThreadMarker()
+
+    /** A thread's "Also send to channel" box. */
+    val alsoSend = AlsoSendBox()
 
     /** What the user does with a message: the menu, reactions, who reacted, edit, delete, the link. */
     val actions = MessageActions(
@@ -255,9 +273,10 @@ class RoomSession(
     fun start(ready: suspend () -> Boolean) {
         scope.launch {
             if (!ready()) return@launch
-            // The open runs to its end even when the room is left meanwhile: a handle it brings
-            // is then detached at once rather than left behind.
-            appScope.launch { openHandle() }
+            // A room's open runs to its end even when the room is left meanwhile: a handle it
+            // brings is then detached at once rather than left behind. A thread's open (up to a
+            // minute) ends with the session: Kotlin's cancellation leaves nothing open.
+            if (thread != null) openHandle() else appScope.launch { openHandle() }
         }
         scope.launch {
             flows.closedReason.filterNotNull().first().let { reason ->
@@ -283,7 +302,10 @@ class RoomSession(
                 val built = TimelineView.of(snapshot, zone(), divider = divider, model = model(snapshot))
                 // The bar's inputs as they are now, for the new view: what is on screen and
                 // the wait go to the screen in the same value as the state they were judged by.
-                synchronized(lock) { viewFlow.value = withBar(built, waitedLong) }
+                synchronized(lock) {
+                    viewFlow.value = withBar(built, waitedLong)
+                    if (thread != null) threadStep(snapshot)
+                }
             }
         }
     }
@@ -295,7 +317,8 @@ class RoomSession(
      */
     private fun model(snapshot: TimelineSnapshot): (MessageRow) -> MessageModel {
         val name = me()
-        val ids = snapshot.rows.mapTo(HashSet(snapshot.rows.size)) { it.id }
+        val ids = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
+        snapshot.thread?.parent?.let { ids += it.id }
         models.keys.retainAll(ids)
         return { row ->
             val kept = models[row.id]
@@ -416,15 +439,18 @@ class RoomSession(
         handle?.setDraft(text)
     }
 
-    private fun openFailure(kind: ErrorKind, e: FfiException): LocalizedText = when (kind) {
-        ErrorKind.UnknownRoom -> text("mobile.room.closed_gone")
-        ErrorKind.NotSignedIn -> text("mobile.room.closed_signed_out")
+    private fun openFailure(kind: ErrorKind, e: FfiException): LocalizedText = when {
+        kind == ErrorKind.UnknownRoom -> text("mobile.room.closed_gone")
+        kind == ErrorKind.NotSignedIn -> text("mobile.room.closed_signed_out")
+        // A thread's refusal is its own sentence ("This message no longer exists.").
+        thread != null -> ErrorText.room(e)
         else -> text("mobile.room.open_failed", "error" to ErrorText.room(e))
     }
 
     private fun closedText(reason: RoomClosedReason): LocalizedText = when (reason) {
         RoomClosedReason.GONE -> text("mobile.room.closed_gone")
         RoomClosedReason.SIGNED_OUT -> text("mobile.room.closed_signed_out")
+        RoomClosedReason.THREAD_GONE -> ThreadRules.gone()
     }
 
     /** Under [lock]: tells the facade when the wanted visibility differs from what it was told. */
@@ -436,6 +462,7 @@ class RoomSession(
         reporter.shown(target)
         visibleFlow.value = target
         if (target) viewingFlow.value += 1
+        checkMark()
     }
 
     /**
@@ -460,6 +487,7 @@ class RoomSession(
         onScreen = rows.mapTo(HashSet()) { it.id }
         reporter.layout(rows)
         noteFirstBelow()
+        checkMark()
     }
 
     /**
@@ -479,7 +507,10 @@ class RoomSession(
      * An app-made jump is about to move the list (to the bottom): until [endJump], what the
      * list lays out is not reported, and the rows passed over are never counted as seen.
      */
-    fun beginJump() = synchronized(lock) { reporter.pause() }
+    fun beginJump() = synchronized(lock) {
+        jumpPaused = true
+        reporter.pause()
+    }
 
     /**
      * The jump of [beginJump] ended with [rows] on screen (null when it did not end on a
@@ -487,6 +518,7 @@ class RoomSession(
      * the range of what was seen restarts, as when the room becomes visible again).
      */
     fun endJump(rows: List<OnScreen>?, epoch: ULong) = synchronized(lock) {
+        jumpPaused = false
         if (closed) return@synchronized
         if (applied) {
             handle?.setVisible(false)
@@ -496,6 +528,7 @@ class RoomSession(
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
         reporter.restart(fresh)
         noteFirstBelow()
+        checkMark()
     }
 
     /**
@@ -532,6 +565,7 @@ class RoomSession(
     fun send(composer: Composer, send: SendAvailability) {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         val out = composer.begin(send) ?: return
+        val alsoToRoom = thread != null && alsoSend.checked.value
         appScope.launch {
             try {
                 try {
@@ -539,8 +573,9 @@ class RoomSession(
                 } finally {
                     composer.lookingUp(false)
                 }
-                h.send(out.text, out.quoting)
+                h.send(out.text, out.quoting, alsoToRoom)
                 composer.sent()
+                if (thread != null) alsoSend.sent(flows.timeline.value?.thread?.alsoSendDefault)
                 // The own message, also when the list was scrolled up (as the desktop).
                 synchronized(lock) { if (!closed) scrollFlow.value = ScrollRequest(ScrollTarget.Bottom, ++seq) }
             } catch (e: CancellationException) {
@@ -715,6 +750,7 @@ class RoomSession(
     /** The screen scrolled where [request] asked (or gave up); a jump to a row marks it for a moment. */
     fun scrolled(request: ScrollRequest, reached: Boolean = true) {
         if (!scrollFlow.compareAndSet(request, null)) return
+        synchronized(lock) { checkMark() }
         val target = request.target as? ScrollTarget.Row ?: return
         if (!reached) return
         highlightJob?.cancel()
@@ -722,6 +758,65 @@ class RoomSession(
         highlightJob = scope.launch {
             delay(HIGHLIGHT_MS)
             highlightFlow.compareAndSet(target.id, null)
+        }
+    }
+
+    /** Opens the thread of message [id] of this room ("Reply in thread", a summary, "Replied in a thread"). */
+    fun openThread(id: String, focus: ThreadFocus) = onOpenThread(id, focus)
+
+    /** "Reply in thread" opened this thread: true once, when the composer should take the focus. */
+    fun takeComposerFocus(): Boolean = synchronized(lock) { focusComposer.also { focusComposer = false } }
+
+    /**
+     * Under [lock], on a thread's session, for each new [snapshot]: the box follows the facade's
+     * default; a reply to go to ([ThreadFocus.Row]) is asked for once the first page is in, if it
+     * is among its rows (no paging to find it); then the read rule.
+     */
+    private fun threadStep(snapshot: TimelineSnapshot) {
+        alsoSend.observe(snapshot.thread?.alsoSendDefault)
+        val id = focusRow
+        if (id != null && (snapshot.firstPageLoaded || snapshot.historyError != null)) {
+            focusRow = null
+            if (snapshot.rows.any { it.id == id } && !closed) scrollFlow.value = ScrollRequest(ScrollTarget.Row(id, newViewing = true), ++seq)
+        }
+        checkMark()
+    }
+
+    /**
+     * Under [lock]: the thread's read rule ([ThreadMarker]) against the view drawn and the rows
+     * laid out; a call it asks for runs on [scope], a failure is tried again after its pause.
+     */
+    private fun checkMark() {
+        if (thread == null) return
+        val h = handle ?: return
+        if (closed) return
+        val snapshot = viewFlow.value.snapshot ?: return
+        val info = snapshot.thread ?: return
+        val newest = snapshot.rows.lastOrNull()?.id ?: info.parent?.id
+        val conditions = ThreadMarker.Conditions(
+            onScreen = applied,
+            firstPageLoaded = snapshot.firstPageLoaded,
+            jumping = jumpPaused || scrollFlow.value != null || jump?.isActive == true || focusRow != null,
+            listed = info.tmid in snapshot.header.unreadThreads,
+            newest = newest,
+            newestLaidOut = newest != null && newest in onScreen,
+        )
+        if (!marker.due(conditions, clock())) return
+        scope.launch {
+            val ok = try {
+                h.markRead(false)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("thread mark read failed: ${e.javaClass.simpleName}")
+                false
+            }
+            synchronized(lock) { marker.answered(ok, clock()) }
+            if (!ok) {
+                delay(ThreadMarker.RETRY_MS)
+                synchronized(lock) { checkMark() }
+            }
         }
     }
 

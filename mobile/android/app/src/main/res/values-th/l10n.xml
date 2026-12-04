@@ -164,6 +164,7 @@
     <string name="mobile_refusal_not_sent">ข้อความนี้ยังไม่ได้ส่ง</string>
     <string name="mobile_refusal_other">เซิร์ฟเวอร์ปฏิเสธการดำเนินการนี้</string>
     <string name="mobile_refusal_room_not_writable">คุณเขียนข้อความในห้องนี้ไม่ได้</string>
+    <string name="mobile_refusal_threads_off">เธรดถูกปิดใช้งานบนเซิร์ฟเวอร์นี้</string>
     <string name="mobile_refusal_unknown_emoji">อีโมจินี้ไม่มีในเซิร์ฟเวอร์นี้</string>
     <string name="mobile_room_add_this_reaction">แสดงความรู้สึกนี้</string>
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
@@ -179,6 +180,7 @@
     <string name="mobile_room_remove_reaction">นำความรู้สึกออก</string>
     <string name="mobile_room_sending">กำลังส่ง…</string>
     <string name="mobile_room_spoiler">สปอยเลอร์ — แตะเพื่อแสดง</string>
+    <string name="mobile_room_unread_threads">เธรดที่ยังไม่ได้อ่าน</string>
     <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
     <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>
     <string name="mobile_room_mark_draft">ฉบับร่าง</string>
@@ -196,6 +198,7 @@
     <string name="mobile_settings_read_rule_scope">สำหรับทุกเวิร์กสเปซบนอุปกรณ์นี้</string>
     <string name="mobile_sync_idle">เป็นข้อมูลล่าสุดแล้ว</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_closed_gone">เธรดนี้ไม่มีอยู่แล้ว</string>
     <string name="preview_attachment">ไฟล์แนบ</string>
     <string name="preview_audio">เสียง</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -252,12 +255,17 @@
         <item quantity="other">ข้อความมีได้ไม่เกิน %1$d ตัวอักษร</item>
     </plurals>
     <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
+    <string name="room_panel_retry">ลองอีกครั้ง</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
     <string name="room_panel_size_mb">MB</string>
     <string name="room_panel_status_offline">ออฟไลน์</string>
     <string name="room_panel_thread">เธรด</string>
+    <string name="room_panel_thread_also_send">ส่งไปยังช่องด้วย</string>
+    <plurals name="room_panel_thread_replies">
+        <item quantity="other">ตอบกลับ %1$d รายการ</item>
+    </plurals>
     <string name="room_render_edited">(แก้ไขแล้ว)</string>
     <string name="room_render_file">ไฟล์</string>
     <string name="room_render_file_removed">ไฟล์ถูกลบแล้ว</string>
@@ -331,6 +339,7 @@
     <string name="room_timeline_act_quote">อ้างอิง</string>
     <string name="room_timeline_act_react">แสดงความรู้สึก</string>
     <string name="room_timeline_act_reactions">ใครแสดงความรู้สึก</string>
+    <string name="room_timeline_act_reply_thread">ตอบกลับในเธรด</string>
     <string name="room_timeline_cancel">ยกเลิก</string>
     <string name="room_timeline_close">ปิด</string>
     <string name="room_timeline_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>
@@ -341,8 +350,11 @@
     <string name="room_timeline_discard">ทิ้ง</string>
     <string name="room_timeline_empty_title">ยังไม่มีข้อความ</string>
     <string name="room_timeline_history_failed">โหลดข้อความก่อนหน้าไม่ได้</string>
+    <string name="room_timeline_in_thread">ตอบกลับในเธรด</string>
+    <string name="room_timeline_in_thread_of">ตอบกลับในเธรด: %1$s</string>
     <string name="room_timeline_jump_first_unread">ไปที่ข้อความแรกที่ยังไม่ได้อ่าน</string>
     <string name="room_timeline_jump_to_latest">ไปที่ล่าสุด</string>
+    <string name="room_timeline_last_reply">ตอบกลับล่าสุด %1$s</string>
     <string name="room_timeline_link_copied">คัดลอกลิงก์แล้ว</string>
     <string name="room_timeline_loading">กำลังโหลดข้อความ…</string>
     <string name="room_timeline_loading_older">กำลังโหลดข้อความก่อนหน้า…</string>
@@ -350,6 +362,9 @@
     <string name="room_timeline_more">เพิ่มเติม</string>
     <string name="room_timeline_new_messages">ข้อความใหม่: %1$s</string>
     <string name="room_timeline_not_sent">ส่งข้อความไม่สำเร็จ</string>
+    <string name="room_timeline_rc_thread_dot_all">กล่าวถึงทั้งหมด</string>
+    <string name="room_timeline_rc_thread_dot_mention">กล่าวถึงคุณ</string>
+    <string name="room_timeline_rc_thread_dot_unread">ไม่ได้อ่าน</string>
     <string name="room_timeline_reactions_empty">ไม่มีการแสดงความรู้สึก</string>
     <string name="room_timeline_reactions_title">การแสดงความรู้สึก</string>
     <plurals name="room_timeline_replies">

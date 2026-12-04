@@ -198,7 +198,11 @@ class AppCore(
     private val readRuleFlow = MutableStateFlow<Boolean?>(null)
     private val readRuleWrites = Channel<Boolean>(Channel.CONFLATED)
     private val sessionFlow = MutableStateFlow<RoomSession?>(null)
+    private val threadSessionFlow = MutableStateFlow<RoomSession?>(null)
     private val composers = HashMap<OpenRoom, Composer>()
+    private val threadComposers = HashMap<OpenThread, Composer>()
+    /** What the next thread session of [NavState.thread] does first ([openThread]). */
+    @Volatile private var threadFocus: Pair<OpenThread, ThreadFocus>? = null
     private val draftOwners = DraftOwners()
     private val ids = AtomicLong(1)
 
@@ -248,6 +252,9 @@ class AppCore(
      */
     val session: StateFlow<RoomSession?> = sessionFlow.asStateFlow()
 
+    /** The open thread of the thread screen ([NavState.thread]), over the room's [session]. */
+    val threadSession: StateFlow<RoomSession?> = threadSessionFlow.asStateFlow()
+
     /** How every account's room list is shown (shared); null until the core has started. */
     val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
@@ -268,6 +275,7 @@ class AppCore(
         lifecycle.launch()
         scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
         scope.launch { navFlow.map { it.room }.distinctUntilChanged().collect(::switchRoom) }
+        scope.launch { navFlow.map { ScreenRules.thread(it) }.distinctUntilChanged().collect(::switchThread) }
         scope.launch {
             // One writer, in order; a burst of changes writes the last.
             for (prefs in prefsWrites) rustket.setRoomListPrefs(prefs)
@@ -297,7 +305,14 @@ class AppCore(
     // Navigation
 
     fun select(serverId: String) {
-        navFlow.update { it.copy(selected = serverId, addServer = null, diagnostics = false) }
+        updateNav {
+            it.copy(
+                selected = serverId,
+                addServer = null,
+                diagnostics = false,
+                thread = it.thread?.takeIf { t -> t.serverId == serverId },
+            )
+        }
         // A room a link asked for in another workspace is no longer wanted.
         roomRequestFlow.update { it?.takeIf { request -> request.serverId == serverId } }
     }
@@ -306,7 +321,10 @@ class AppCore(
      * The activity's saved navigation after the process was killed in the background: applied
      * once, only while nothing has changed the navigation since the start.
      */
-    fun restoreNav(saved: SavedNav) = navFlow.update { if (it == NavState()) saved.applyTo(it) else it }
+    fun restoreNav(saved: SavedNav) = updateNav { if (it == NavState()) saved.applyTo(it) else it }
+
+    /** Every change of the navigation: a thread stays only over its own room ([ScreenRules.normal]). */
+    private fun updateNav(change: (NavState) -> NavState) = navFlow.update { ScreenRules.normal(change(it)) }
 
     // The room list
 
@@ -315,7 +333,14 @@ class AppCore(
         val entry = entry(serverId) ?: return
         entry.openRowFlow.value = row
         roomRequestFlow.value = null
-        navFlow.update { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null) }
+        updateNav { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null, thread = null) }
+    }
+
+    /** Opens the thread of message [id] (a parent or a reply) of [room], over the room's screen. */
+    fun openThread(room: OpenRoom, id: String, focus: ThreadFocus = ThreadFocus.None) {
+        val t = OpenThread(room.serverId, room.rid, id)
+        threadFocus = t to focus
+        updateNav { if (it.room == room) it.copy(thread = t) else it }
     }
 
     // The open room
@@ -339,6 +364,7 @@ class AppCore(
             log = log,
             composer = composer(room),
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
+            onOpenThread = { id, focus -> openThread(room, id, focus) },
         )
         sessionFlow.value = session
         session.start { roomReady(room) }
@@ -347,10 +373,50 @@ class AppCore(
             // The facade ended it (deleted, left, signed out) or it could not be opened.
             if (navFlow.value.room == room) {
                 post(closed.why)
-                navFlow.update { it.copy(room = it.room?.takeIf { r -> r != room }) }
+                updateNav { it.copy(room = it.room?.takeIf { r -> r != room }) }
             }
         }
     }
+
+    /** Ends the session of the thread left, starts one for [thread]. */
+    private fun switchThread(thread: OpenThread?) {
+        val old = threadSessionFlow.value
+        if (old?.thread == thread) return
+        threadSessionFlow.value = null
+        old?.close()
+        if (thread == null) return
+        val room = thread.room
+        val focus = threadFocus?.takeIf { it.first == thread }?.second ?: ThreadFocus.None
+        threadFocus = null
+        val sessionScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        val session = RoomSession(
+            key = room,
+            thread = thread,
+            scope = sessionScope,
+            appScope = scope,
+            open = { observer -> FfiRoomHandle(roomAccount(room).openThread(room.rid, thread.id, observer)) },
+            zone = ZoneId::systemDefault,
+            post = ::post,
+            log = log,
+            composer = threadComposer(thread),
+            me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
+            focus = focus,
+        )
+        threadSessionFlow.value = session
+        session.start { roomReady(room) }
+        sessionScope.launch {
+            val closed = session.phase.first { it is RoomPhase.Closed } as RoomPhase.Closed
+            // The facade ended it (the thread or its room gone, signed out) or it could not be opened.
+            if (ScreenRules.thread(navFlow.value) == thread) {
+                post(closed.why)
+                updateNav { it.copy(thread = it.thread?.takeIf { t -> t != thread }) }
+            }
+        }
+    }
+
+    /** The composer of [thread], while the process lives (its draft is the facade's too). */
+    private fun threadComposer(thread: OpenThread): Composer =
+        synchronized(composers) { threadComposers.getOrPut(thread) { Composer() } }
 
     private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()
 
@@ -398,6 +464,10 @@ class AppCore(
      * edit first asks ([MessageActions.leaving]); otherwise as [back].
      */
     fun backFrom(screen: Screen) {
+        if (screen is Screen.Thread) {
+            val s = threadSessionFlow.value?.takeIf { it.thread == screen.key }
+            if (s != null && s.actions.holdLeave()) return
+        }
         if (screen is Screen.Room) {
             val s = sessionFlow.value?.takeIf { it.key == OpenRoom(screen.serverId, screen.rid) }
             if (s != null && s.actions.holdLeave()) return
@@ -408,16 +478,20 @@ class AppCore(
     private fun dropDrafts(serverId: String) = synchronized(composers) {
         draftOwners.forget(serverId)
         composers.keys.removeAll { it.serverId == serverId }
+        threadComposers.keys.removeAll { it.serverId == serverId }
     }
 
     /** [userId] is signed in at [serverId]: another user's drafts there go. */
     private fun draftsOf(serverId: String, userId: String) = synchronized(composers) {
-        if (draftOwners.signedIn(serverId, userId)) composers.keys.removeAll { it.serverId == serverId }
+        if (draftOwners.signedIn(serverId, userId)) {
+            composers.keys.removeAll { it.serverId == serverId }
+            threadComposers.keys.removeAll { it.serverId == serverId }
+        }
     }
 
     fun openAccountScreen(serverId: String) {
         dropRoomRequest()
-        navFlow.update { it.copy(selected = serverId, accountScreen = serverId) }
+        updateNav { it.copy(selected = serverId, accountScreen = serverId) }
     }
 
     /**
@@ -508,11 +582,12 @@ class AppCore(
         when (val d = decision.first) {
             is RoomRequestDecision.Open -> {
                 entry.openRowFlow.value = decision.second.row(d.rid)
-                navFlow.update {
+                updateNav {
                     it.copy(
                         selected = request.serverId,
                         room = OpenRoom(request.serverId, d.rid),
                         accountScreen = null,
+                        thread = null,
                         addServer = null,
                         diagnostics = false,
                     )
@@ -525,7 +600,7 @@ class AppCore(
 
     fun openAddServer(prefill: String? = null, fromLink: Boolean = false) {
         if (!fromLink) dropRoomRequest()
-        navFlow.update {
+        updateNav {
             it.copy(addServer = AddServerRequest(ids.getAndIncrement(), prefill, fromLink), diagnostics = false)
         }
     }
@@ -538,14 +613,14 @@ class AppCore(
         roomRequestFlow.value = null
     }
 
-    fun closeAddServer() = navFlow.update { it.copy(addServer = null) }
+    fun closeAddServer() = updateNav { it.copy(addServer = null) }
 
     /** The system back button on [screen]; false when the app has nothing to close. */
-    fun back(screen: Screen) = navFlow.update { ScreenRules.back(it, screen) ?: it }
+    fun back(screen: Screen) = updateNav { ScreenRules.back(it, screen) ?: it }
 
     fun showDiagnostics(show: Boolean) {
         if (show) dropRoomRequest()
-        navFlow.update { it.copy(diagnostics = show && debug) }
+        updateNav { it.copy(diagnostics = show && debug) }
     }
 
     fun post(text: LocalizedText) = messagesFlow.update { it + UserMessage(ids.getAndIncrement(), text) }
@@ -671,7 +746,7 @@ class AppCore(
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
-        navFlow.update { it.copy(room = it.room?.takeIf { r -> r.serverId != entry.serverId }) }
+        updateNav { it.copy(room = it.room?.takeIf { r -> r.serverId != entry.serverId }) }
         dropDrafts(entry.serverId)
         avatarEvents.dropAccount(entry.serverId)
         roomRequestFlow.update { it?.takeIf { request -> request.serverId != entry.serverId } }
@@ -728,7 +803,7 @@ class AppCore(
     private fun signedOut(entry: AccountEntry) {
         closeSearch(entry)
         entry.openRowFlow.value = null
-        navFlow.update {
+        updateNav {
             it.copy(
                 room = it.room?.takeIf { room -> room.serverId != entry.serverId },
                 accountScreen = it.accountScreen?.takeIf { id -> id != entry.serverId },

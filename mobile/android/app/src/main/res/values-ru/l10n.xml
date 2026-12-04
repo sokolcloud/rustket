@@ -176,6 +176,7 @@
     <string name="mobile_refusal_not_sent">Это сообщение ещё не отправлено.</string>
     <string name="mobile_refusal_other">Сервер отклонил это действие.</string>
     <string name="mobile_refusal_room_not_writable">Вы не можете писать в этой комнате.</string>
+    <string name="mobile_refusal_threads_off">Треды на этом сервере отключены.</string>
     <string name="mobile_refusal_unknown_emoji">Этот эмодзи недоступен на этом сервере.</string>
     <string name="mobile_room_add_this_reaction">Поставить эту реакцию</string>
     <string name="mobile_room_closed_gone">Комната недоступна: её удалили или вас в ней больше нет.</string>
@@ -191,6 +192,7 @@
     <string name="mobile_room_remove_reaction">Убрать реакцию</string>
     <string name="mobile_room_sending">Отправляется…</string>
     <string name="mobile_room_spoiler">Спойлер — нажмите, чтобы показать</string>
+    <string name="mobile_room_unread_threads">Непрочитанные треды</string>
     <string name="mobile_room_kind_group_direct">Групповая переписка</string>
     <string name="mobile_room_kind_private_team">Приватная команда</string>
     <string name="mobile_room_mark_draft">Черновик</string>
@@ -208,6 +210,7 @@
     <string name="mobile_settings_read_rule_scope">Для всех рабочих пространств на этом устройстве</string>
     <string name="mobile_sync_idle">Данные актуальны</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_closed_gone">Этого треда больше нет.</string>
     <string name="preview_attachment">Вложение</string>
     <string name="preview_audio">Аудио</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -267,12 +270,20 @@
         <item quantity="other">Сообщение может содержать не более %1$d символов.</item>
     </plurals>
     <string name="room_panel_encrypted">Зашифрована</string>
+    <string name="room_panel_retry">Повторить</string>
     <string name="room_panel_size_b">Б</string>
     <string name="room_panel_size_gb">ГБ</string>
     <string name="room_panel_size_kb">КБ</string>
     <string name="room_panel_size_mb">МБ</string>
     <string name="room_panel_status_offline">Не в сети</string>
     <string name="room_panel_thread">Тред</string>
+    <string name="room_panel_thread_also_send">Также отправить в канал</string>
+    <plurals name="room_panel_thread_replies">
+        <item quantity="one">%1$d ответ</item>
+        <item quantity="few">%1$d ответа</item>
+        <item quantity="many">%1$d ответов</item>
+        <item quantity="other">%1$d ответов</item>
+    </plurals>
     <string name="room_render_edited">(изменено)</string>
     <string name="room_render_file">Файл</string>
     <string name="room_render_file_removed">Файл удалён</string>
@@ -346,6 +357,7 @@
     <string name="room_timeline_act_quote">Цитировать</string>
     <string name="room_timeline_act_react">Добавить реакцию</string>
     <string name="room_timeline_act_reactions">Кто отреагировал</string>
+    <string name="room_timeline_act_reply_thread">Ответить в треде</string>
     <string name="room_timeline_cancel">Отмена</string>
     <string name="room_timeline_close">Закрыть</string>
     <string name="room_timeline_copied">Скопировано в буфер обмена</string>
@@ -356,8 +368,11 @@
     <string name="room_timeline_discard">Удалить</string>
     <string name="room_timeline_empty_title">Сообщений пока нет</string>
     <string name="room_timeline_history_failed">Не удалось загрузить ранние сообщения.</string>
+    <string name="room_timeline_in_thread">Ответ в треде</string>
+    <string name="room_timeline_in_thread_of">Ответ в треде: %1$s</string>
     <string name="room_timeline_jump_first_unread">К первому непрочитанному</string>
     <string name="room_timeline_jump_to_latest">К последним</string>
+    <string name="room_timeline_last_reply">Последний ответ: %1$s</string>
     <string name="room_timeline_link_copied">Ссылка скопирована</string>
     <string name="room_timeline_loading">Загрузка сообщений…</string>
     <string name="room_timeline_loading_older">Загрузка более ранних сообщений…</string>
@@ -365,6 +380,9 @@
     <string name="room_timeline_more">Ещё</string>
     <string name="room_timeline_new_messages">Новых сообщений: %1$s</string>
     <string name="room_timeline_not_sent">Сообщение не отправлено</string>
+    <string name="room_timeline_rc_thread_dot_all">Упоминать всех</string>
+    <string name="room_timeline_rc_thread_dot_mention">Упоминает вас</string>
+    <string name="room_timeline_rc_thread_dot_unread">Не прочитано</string>
     <string name="room_timeline_reactions_empty">Реакций нет</string>
     <string name="room_timeline_reactions_title">Реакции</string>
     <plurals name="room_timeline_replies">

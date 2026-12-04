@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 
 /** An entry of a message's menu, in the desktop's order ([MenuRules.entries]). */
 enum class MenuItem(val key: String, val group: Int) {
+    REPLY_THREAD("room_timeline.act_reply_thread", 0),
     QUOTE("room_timeline.act_quote", 0),
     REACTIONS("room_timeline.act_reactions", 0),
     COPY_TEXT("room_timeline.act_copy_text", 1),
@@ -51,6 +52,7 @@ object MenuRules {
         for (a in actions) {
             val item = when (a) {
                 MessageAction.REACT -> null
+                MessageAction.REPLY_IN_THREAD -> MenuItem.REPLY_THREAD
                 MessageAction.QUOTE -> MenuItem.QUOTE
                 MessageAction.REACTIONS -> MenuItem.REACTIONS
                 MessageAction.COPY_LINK -> MenuItem.COPY_LINK
@@ -355,7 +357,7 @@ class MessageActions(
             MenuItem.REACTIONS -> openWho(m.id)
             MenuItem.EDIT -> beginEdit(m.id)
             MenuItem.DELETE -> askDelete(m.id)
-            MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.COPY_LINK -> Unit
+            MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD -> Unit
         }
         return m
     }
