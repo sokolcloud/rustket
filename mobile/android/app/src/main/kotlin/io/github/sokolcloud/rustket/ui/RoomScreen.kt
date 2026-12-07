@@ -822,7 +822,7 @@ fun UnreadThreadsAction(core: AppCore, screen: Screen.Room) {
     val header = s.timeline.collectAsStateWithLifecycle().value?.header
     val button = ThreadRules.button(header) ?: return
     val (bg, fg) = toneColors(button.tone)
-    IconButton(onClick = { s.openThread(button.first, ThreadFocus.None) }) {
+    IconButton(onClick = { s.openThread(button.first, button.first, ThreadFocus.None) }) {
         BadgedBox(badge = { Badge(containerColor = bg, contentColor = fg) { Text(button.count.toString()) } }) {
             Icon(AppIcons.Thread, contentDescription = str(R.string.mobile_room_unread_threads))
         }

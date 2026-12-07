@@ -190,8 +190,10 @@ takes the focus) and the room's "Unread threads" button (the first of `unread_th
 thread screen (`Screen.Thread`, `NavState.thread` over `NavState.room`) is the room screen's code
 over a second `RoomSession` on the thread's handle (`AppCore.threadSession`): the parent above
 the replies, paging, the composer with "Also send to channel" (`AlsoSendBox`), the message
-actions. Back returns to the room as it was; the room's handle is not visible meanwhile. Not
-there yet: the thread list, following and its bell, faces in the summary, paging to find a
+actions. A thread has one composer however it was opened (keyed by its `tmid`), and its text,
+quotes and edit are kept in the activity's saved state as the room's are. Back returns to the
+room as it was; the room's handle is not visible meanwhile. Not there yet: the thread list,
+following and its bell, faces in the summary, paging to find a
 reply, a notification that opens a thread. The facade does not mark threads read yet: the app's
 temporary rule (`app/ThreadMarker.kt`, to be deleted with it) calls `mark_read` on the thread's
 handle when the thread is on screen, its first page is in, no jump runs, the room lists it as

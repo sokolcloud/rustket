@@ -69,6 +69,7 @@ import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowTexts
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ThreadFocus
+import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.WhoRules
@@ -206,7 +207,7 @@ private fun MenuSheet(
                     val open = actions.choose(item) ?: return@MenuLine
                     when (item) {
                         MenuItem.QUOTE -> onQuote(ReplyRules.draft(open.row, open.model))
-                        MenuItem.REPLY_THREAD -> session.openThread(open.id, ThreadFocus.Composer)
+                        MenuItem.REPLY_THREAD -> ThreadRules.opening(open.row).let { session.openThread(it.id, it.tmid, ThreadFocus.Composer) }
                         MenuItem.COPY_TEXT -> copyScope.launch {
                             val copied = when (val body = open.row.body) {
                                 // The whole text, not the prefix drawn: built off the main thread, its

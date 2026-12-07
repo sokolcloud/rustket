@@ -84,9 +84,13 @@ class FakeRoom : RoomHandle {
         calls += "discard:$id"
     }
 
+    /** What `mark_read` waits for before it answers (each call). */
+    var readAnswer: suspend () -> Unit = {}
+
     override suspend fun markRead(includeThreads: Boolean) {
         calls += "read:$includeThreads"
         check()
+        readAnswer()
     }
 
     /** The core's draft of the room. */
@@ -153,6 +157,7 @@ class FakeRoom : RoomHandle {
         calls += "edit:$id|$text"
         check()
         editAnswer(id, text)
+        calls += "edit answered:$id|$text"
     }
 
     override suspend fun deleteMessage(id: String) {

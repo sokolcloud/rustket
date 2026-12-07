@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -141,6 +142,43 @@ class RoomListCoreTest {
         core.logout(id)
         entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
         waitFor { core.draft(r1) == null && core.draft(r2) == null }
+    }
+
+    @Test
+    fun aThreadHasOneComposerHoweverItIsOpened() = runBlocking<Unit> {
+        val id = entry.serverId
+        // Opened by a reply's "Replied in a thread" and by the parent's summary: one composer.
+        val byReply = OpenThread(id, "R1", "r1", tmid = "P")
+        val byParent = OpenThread(id, "R1", "P")
+        assertSame(core.threadComposer(byReply), core.threadComposer(byParent))
+        core.threadComposer(byReply).type("hello")
+        assertEquals("hello", core.threadDraft(byParent))
+        assertNull("the room's own draft is apart", core.draft(OpenRoom(id, "R1")))
+        core.logout(id)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        waitFor { core.threadDraft(byParent) == null }
+    }
+
+    @Test
+    fun aThreadsTextQuotesAndEditComeBackAfterAProcessDeath() = runBlocking<Unit> {
+        val id = entry.serverId
+        // The activity's saved state of a thread, put back: the draft and its quotes, then the edit.
+        val saved = OpenThread(id, "R2", "r9", tmid = "Q")
+        val quote = QuoteDraft("q", "bob", "quoted")
+        val edit = SavedEdit("e", "edited text", true, "edited")
+        core.restoreThread(saved, "typed", listOf(quote), edit)
+        val c = core.threadComposer(OpenThread(id, "R2", "Q")).state.value
+        assertEquals("edited text", c.text)
+        assertEquals("e", c.editing?.id)
+        assertEquals("typed", c.draftText)
+        assertEquals(listOf(quote), c.draftQuotes)
+        assertEquals("typed", core.threadDraft(saved))
+        assertEquals(listOf(quote), core.threadQuotes(saved))
+        assertEquals(edit, core.threadEdit(saved))
+        // Signed out: they go.
+        core.logout(id)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        waitFor { core.threadDraft(saved) == null && core.threadEdit(saved) == null }
     }
 
     @Test

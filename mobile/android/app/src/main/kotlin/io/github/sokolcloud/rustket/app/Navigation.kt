@@ -19,8 +19,11 @@ data class AddServerRequest(val id: Long, val prefill: String?, val fromLink: Bo
 /** A room opened from the list (its screen), of account [serverId]. */
 data class OpenRoom(val serverId: String, val rid: String)
 
-/** A thread opened from room [rid] of account [serverId]: [id] is the message it was opened by (the parent or a reply). */
-data class OpenThread(val serverId: String, val rid: String, val id: String) {
+/**
+ * A thread opened from room [rid] of account [serverId]: [id] is the message it was opened by
+ * (the parent or a reply), [tmid] the thread's own id (its parent's), which keys its composer.
+ */
+data class OpenThread(val serverId: String, val rid: String, val id: String, val tmid: String = id) {
     val room: OpenRoom get() = OpenRoom(serverId, rid)
 }
 
@@ -78,8 +81,8 @@ sealed interface Screen {
     data class Room(val serverId: String, val rid: String) : Screen
 
     /** A thread over its room ([OpenThread]). */
-    data class Thread(val serverId: String, val rid: String, val id: String) : Screen {
-        val key: OpenThread get() = OpenThread(serverId, rid, id)
+    data class Thread(val serverId: String, val rid: String, val id: String, val tmid: String = id) : Screen {
+        val key: OpenThread get() = OpenThread(serverId, rid, id, tmid)
     }
 
     /** Who is signed in where, sign-out, removing the workspace (signed in or suspended). */
@@ -138,7 +141,7 @@ object ScreenRules {
             AccountPhase.SignedIn, AccountPhase.Suspended -> when {
                 nav.accountScreen == id -> Screen.Account(id)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
-                    ?.let { Screen.Thread(id, it.rid, it.id) }
+                    ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: Screen.Room(id, nav.room.rid)
                 else -> Screen.Home(id)
             }

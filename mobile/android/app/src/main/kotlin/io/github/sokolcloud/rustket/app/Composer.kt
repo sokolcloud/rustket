@@ -515,6 +515,10 @@ object DraftRules {
         return text.substring(0, end)
     }
 
+    /**
+     * Worst case in the saved state: four texts of this size (the room's draft and edit, the
+     * thread's draft and edit), about 256 KB as UTF-16, besides the quotes' excerpts.
+     */
     const val MAX_SAVED = 32_000
 
     /** The quotes that go into the saved state with the draft: at most [MAX_SAVED_QUOTES]. */

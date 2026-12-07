@@ -312,6 +312,20 @@ class RoomReplyTest {
     }
 
     @Test
+    fun aThreadsParentCountsAsLoadedForAQuote() {
+        val parent = message("P", 1)
+        val info = io.github.sokolcloud.rustket.ffi.ThreadInfo(
+            "P", parent, null, text("room_panel.thread"), 60u, io.github.sokolcloud.rustket.ffi.FollowState.FOLLOWING, null,
+        )
+        val thread = timeline(message("r60", 60), more = true, thread = info)
+        // The parent is never a row: quoting it needs no older page, nor is a refusal blamed on it.
+        assertFalse(QuoteRules.needsOlder(thread, listOf("P")))
+        assertFalse(QuoteRules.notLoaded(thread, listOf("P")))
+        // A reply above the loaded page still does.
+        assertTrue(QuoteRules.needsOlder(thread, listOf("P", "r1")))
+    }
+
+    @Test
     fun manyQuoteBarsScrollInABoundedPlace() {
         assertEquals(3 * QuoteBars.BAR_DP, QuoteBars.maxHeightDp(800))
         assertEquals(QuoteBars.BAR_DP, QuoteBars.maxHeightDp(400))

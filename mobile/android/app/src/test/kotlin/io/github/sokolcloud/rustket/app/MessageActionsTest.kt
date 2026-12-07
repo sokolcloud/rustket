@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -42,11 +43,15 @@ class MessageActionsTest {
     private val now = AtomicLong(1_000)
     private val composer = Composer()
 
+    /** The app's scope of these tests: what runs there (a save) is seen to end. */
+    private val appJob = SupervisorJob(scope.coroutineContext[Job])
+    private val appScope = CoroutineScope(scope.coroutineContext + appJob)
+
     @After
     fun stop() = scope.cancel()
 
     private fun actions(handle: () -> RoomHandle? = { room }, send: SendAvailability? = SendAvailability.ALLOWED) =
-        MessageActions(scope, handle, composer, { posted += it }, {}, { send }, now::get)
+        MessageActions(scope, appScope, handle, composer, { posted += it }, {}, { send }, now::get)
 
     private fun model(row: io.github.sokolcloud.rustket.ffi.MessageRow) = MessageModels.of(row, null)
 
@@ -714,8 +719,8 @@ class MessageActionsTest {
         composer.state.await("editing again") { it.editing != null }
         composer.type("second")
         first.complete(Unit)
-        waitUntil("the first save answered") { "edit:m|first" in room.calls }
-        delay(100)
+        // The first save's answer came, and its coroutine (the composer told) ended.
+        waitUntil("the first save answered") { "edit answered:m|first" in room.calls && appJob.children.none() }
         assertEquals("second", composer.state.value.text)
         assertNotNull("the late answer does not end the new edit", composer.state.value.editing)
         // A refusal of the old save does not land on the new edit either; its own does.
@@ -744,5 +749,41 @@ class MessageActionsTest {
             stop.set(true)
             typist.join()
         }
+    }
+
+    @Test
+    fun anEditSavedJustBeforeLeavingTheRoomEndsWithItsAnswer() = runBlocking<Unit> {
+        val s = RoomSession(
+            OpenRoom("S", "R"),
+            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            appScope,
+            { room.observer = it; room },
+            { ZoneId.of("UTC") },
+            { posted += it },
+            {},
+            composer,
+            10,
+        )
+        s.start { true }
+        s.phase.await("open") { it == RoomPhase.Open }
+        room.publish(timeline(message("m", 1, me = true)))
+        composer.type("draft")
+        val answer = CompletableDeferred<Unit>()
+        room.editAnswer = { _, _ -> answer.await() }
+        room.sourceAnswer = { "message text" }
+        s.actions.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("message text edited")
+        s.actions.save()
+        composer.state.await("saving") { it.editing?.saving == true }
+        // Back at once: no question while saving, and the room's session ends.
+        assertFalse(s.actions.holdLeave())
+        s.close()
+        answer.complete(Unit)
+        // The facade saved it: the edit ends in the room's composer and the draft comes back.
+        val after = composer.state.await("the edit ended") { it.editing == null }
+        assertEquals("draft", after.text)
+        assertNull(after.error)
+        assertTrue(posted.isEmpty())
     }
 }

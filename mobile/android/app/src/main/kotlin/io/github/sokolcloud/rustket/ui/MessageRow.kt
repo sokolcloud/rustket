@@ -106,12 +106,13 @@ import io.github.sokolcloud.rustket.ffi.MessageRow
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** The room's times in the device's locale, zone and 12/24-hour setting; [today] for the day labels. */
+/** The room's times in the device's locale, [zone] and 12/24-hour setting; [today] for the day labels. */
 class RoomFormats(
     val time: (Long) -> String,
     val date: (Long) -> String,
     val stamp: (Long) -> String,
     val today: LocalDate,
+    val zone: ZoneId,
 )
 
 /** The formats, read again each minute (the 12/24-hour setting and the zone are no configuration change). */
@@ -131,7 +132,7 @@ fun rememberRoomFormats(): RoomFormats {
             return { ms -> f.format(java.util.Date(ms)) }
         }
         val hours = if (is24) "Hm" else "hm"
-        RoomFormats(format(hours), format("yMMMMd"), format("yMMMd$hours"), today)
+        RoomFormats(format(hours), format("yMMMMd"), format("yMMMd$hours"), today, zone)
     }
 }
 
@@ -244,7 +245,12 @@ fun MessageLine(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // A room's reply also sent to it: a tap opens its thread there.
-                    if (session.thread == null) row.inThread?.let { InThreadLine(it) { session.openThread(row.id, ThreadFocus.Row(row.id)) } }
+                    if (session.thread == null) row.inThread?.let {
+                        InThreadLine(it) {
+                            val open = ThreadRules.opening(row)
+                            session.openThread(open.id, open.tmid, ThreadFocus.Row(row.id))
+                        }
+                    }
                     if (!item.grouped) Header(row, formats)
                     Body(row, model.body, revealed, { revealed = true }, formats, opener::open)
                     if (item.grouped && (row.edited || pending)) Marks(row)
@@ -268,7 +274,7 @@ fun MessageLine(
                         Reactions(serverId, row, canReact, busy, actions)
                     }
                     if (session.thread == null) {
-                        row.thread?.let { ThreadLine(it, formats) { session.openThread(row.id, ThreadFocus.None) } }
+                        row.thread?.let { ThreadLine(it, formats) { session.openThread(row.id, row.id, ThreadFocus.None) } }
                     }
                     if (row.delivery is Delivery.Failed) Failed(session, row)
                 }
@@ -674,7 +680,7 @@ private fun ThreadLine(summary: ThreadSummary, formats: RoomFormats, onOpen: () 
         summary.lastReplyMs?.let { ms ->
             Spacer(Modifier.width(8.dp))
             Text(
-                tr(ThreadRules.lastReply(formats.time(ms))),
+                tr(ThreadRules.lastReply(ThreadRules.lastReplyTime(ms, formats.today, formats.zone, formats.time, formats.stamp))),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

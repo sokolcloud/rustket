@@ -33,6 +33,7 @@ import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.OpenThread
+import io.github.sokolcloud.rustket.app.QuoteDraft
 import io.github.sokolcloud.rustket.app.SavedEdit
 import io.github.sokolcloud.rustket.app.SavedNav
 import io.github.sokolcloud.rustket.app.text
@@ -53,22 +54,16 @@ class MainActivity : ComponentActivity() {
         savedInstanceState?.let { state ->
             val nav = readNav(state)
             core.restoreNav(nav)
-            // The text typed in the room that was open (kept over the process's death).
-            val draft = state.getString(KEY_DRAFT)
-            if (nav.room != null && draft != null) core.restoreDraft(nav.room, draft)
-            val quotes = DraftRules.quotesFromSavedState(
-                state.getStringArray(KEY_QUOTE_IDS),
-                state.getStringArray(KEY_QUOTE_AUTHORS),
-                state.getStringArray(KEY_QUOTE_EXCERPTS),
-            )
-            if (nav.room != null) core.restoreQuotes(nav.room, quotes)
-            // A message being edited there, after its draft and quotes (they go aside).
-            val editId = state.getString(KEY_EDIT_ID)
-            val editText = state.getString(KEY_EDIT_TEXT)
-            if (nav.room != null && editId != null && editText != null) {
-                val edit = SavedEdit(editId, editText, state.getBoolean(KEY_EDIT_CHANGED), state.getString(KEY_EDIT_EXCERPT).orEmpty())
-                core.restoreEdit(nav.room, edit)
+            // The text typed in the room that was open (kept over the process's death), its
+            // quotes, then a message being edited there (they go aside).
+            if (nav.room != null) {
+                val room = nav.room
+                state.getString(KEY_DRAFT)?.let { core.restoreDraft(room, it) }
+                core.restoreQuotes(room, readQuotes(state, ROOM))
+                readEdit(state, ROOM)?.let { core.restoreEdit(room, it) }
             }
+            // The same of the thread over it.
+            nav.thread?.let { t -> core.restoreThread(t, state.getString(KEY_THREAD_DRAFT), readQuotes(state, THREAD), readEdit(state, THREAD)) }
         }
         takeLink(intent, restored = savedInstanceState != null)
         lifecycleScope.launch {
@@ -107,36 +102,63 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_ROOM_SERVER, nav.room?.serverId)
         outState.putString(KEY_ROOM, nav.room?.rid)
         outState.putString(KEY_ACCOUNT, nav.accountScreen)
-        // The thread over the room: the message it was opened by (its draft is the facade's).
+        // The thread over the room: the message it was opened by, and the thread's own id.
         outState.putString(KEY_THREAD, nav.thread?.id)
+        outState.putString(KEY_THREAD_TMID, nav.thread?.tmid)
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
-        // the saved state can carry.
+        // the saved state can carry; the core keeps drafts in memory only.
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
         // And what it quotes, so that a restored draft does not lose the quote it answers.
-        val quotes = DraftRules.quotesForSavedState(nav.room?.let(core::quotes).orEmpty())
-        if (quotes.isNotEmpty()) {
-            outState.putStringArray(KEY_QUOTE_IDS, quotes.map { it.id }.toTypedArray())
-            outState.putStringArray(KEY_QUOTE_AUTHORS, quotes.map { it.author }.toTypedArray())
-            outState.putStringArray(KEY_QUOTE_EXCERPTS, quotes.map { it.excerpt }.toTypedArray())
+        putQuotes(outState, ROOM, nav.room?.let(core::quotes).orEmpty())
+        putEdit(outState, ROOM, nav.room?.let(core::edit))
+        // The same of the thread on screen, which has a composer of its own.
+        nav.thread?.let { t ->
+            outState.putString(KEY_THREAD_DRAFT, DraftRules.forSavedState(core.threadDraft(t)))
+            putQuotes(outState, THREAD, core.threadQuotes(t))
+            putEdit(outState, THREAD, core.threadEdit(t))
         }
-        // A message being edited, whole or not at all (a cut text saved would cut the message).
-        nav.room?.let(core::edit)?.let { edit ->
-            outState.putString(KEY_EDIT_ID, edit.id)
-            outState.putString(KEY_EDIT_TEXT, edit.text)
-            outState.putBoolean(KEY_EDIT_CHANGED, edit.changed)
-            outState.putString(KEY_EDIT_EXCERPT, edit.excerpt)
-        }
+    }
+
+    private fun putQuotes(outState: Bundle, prefix: String, all: List<QuoteDraft>) {
+        val quotes = DraftRules.quotesForSavedState(all)
+        if (quotes.isEmpty()) return
+        outState.putStringArray("$prefix$QUOTE_IDS", quotes.map { it.id }.toTypedArray())
+        outState.putStringArray("$prefix$QUOTE_AUTHORS", quotes.map { it.author }.toTypedArray())
+        outState.putStringArray("$prefix$QUOTE_EXCERPTS", quotes.map { it.excerpt }.toTypedArray())
+    }
+
+    private fun readQuotes(state: Bundle, prefix: String): List<QuoteDraft> = DraftRules.quotesFromSavedState(
+        state.getStringArray("$prefix$QUOTE_IDS"),
+        state.getStringArray("$prefix$QUOTE_AUTHORS"),
+        state.getStringArray("$prefix$QUOTE_EXCERPTS"),
+    )
+
+    /** A message being edited, whole or not at all (a cut text saved would cut the message). */
+    private fun putEdit(outState: Bundle, prefix: String, edit: SavedEdit?) {
+        if (edit == null) return
+        outState.putString("$prefix$EDIT_ID", edit.id)
+        outState.putString("$prefix$EDIT_TEXT", edit.text)
+        outState.putBoolean("$prefix$EDIT_CHANGED", edit.changed)
+        outState.putString("$prefix$EDIT_EXCERPT", edit.excerpt)
+    }
+
+    private fun readEdit(state: Bundle, prefix: String): SavedEdit? {
+        val id = state.getString("$prefix$EDIT_ID") ?: return null
+        val text = state.getString("$prefix$EDIT_TEXT") ?: return null
+        return SavedEdit(id, text, state.getBoolean("$prefix$EDIT_CHANGED"), state.getString("$prefix$EDIT_EXCERPT").orEmpty())
     }
 
     private fun readNav(state: Bundle): SavedNav {
         val server = state.getString(KEY_ROOM_SERVER)
         val rid = state.getString(KEY_ROOM)
         val thread = state.getString(KEY_THREAD)
+        // A state saved before the thread's own id was: the message it was opened by.
+        val tmid = state.getString(KEY_THREAD_TMID) ?: thread
         return SavedNav(
             selected = state.getString(KEY_SELECTED),
             room = if (server != null && rid != null) OpenRoom(server, rid) else null,
             accountScreen = state.getString(KEY_ACCOUNT),
-            thread = if (server != null && rid != null && thread != null) OpenThread(server, rid, thread) else null,
+            thread = if (server != null && rid != null && thread != null && tmid != null) OpenThread(server, rid, thread, tmid) else null,
         )
     }
 
@@ -246,11 +268,17 @@ private const val KEY_ROOM_SERVER = "nav.room.server"
 private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
 private const val KEY_THREAD = "nav.thread"
+private const val KEY_THREAD_TMID = "nav.thread.tmid"
 private const val KEY_DRAFT = "nav.room.draft"
-private const val KEY_QUOTE_IDS = "nav.room.quote_ids"
-private const val KEY_QUOTE_AUTHORS = "nav.room.quote_authors"
-private const val KEY_QUOTE_EXCERPTS = "nav.room.quote_excerpts"
-private const val KEY_EDIT_ID = "nav.room.edit_id"
-private const val KEY_EDIT_TEXT = "nav.room.edit_text"
-private const val KEY_EDIT_CHANGED = "nav.room.edit_changed"
-private const val KEY_EDIT_EXCERPT = "nav.room.edit_excerpt"
+private const val KEY_THREAD_DRAFT = "nav.thread.draft"
+
+// Prefixes of a composer's keys: the room's ("nav.room.quote_ids", …) and the thread's.
+private const val ROOM = "nav.room."
+private const val THREAD = "nav.thread."
+private const val QUOTE_IDS = "quote_ids"
+private const val QUOTE_AUTHORS = "quote_authors"
+private const val QUOTE_EXCERPTS = "quote_excerpts"
+private const val EDIT_ID = "edit_id"
+private const val EDIT_TEXT = "edit_text"
+private const val EDIT_CHANGED = "edit_changed"
+private const val EDIT_EXCERPT = "edit_excerpt"

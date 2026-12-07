@@ -183,9 +183,10 @@ class RoomSession(
     private val me: () -> String? = { null },
     /** A thread's first move ([ThreadFocus]); a room's is [ThreadFocus.None]. */
     focus: ThreadFocus = ThreadFocus.None,
-    /** Opens the thread of message [id] of this room (a room's session only). */
-    private val onOpenThread: (id: String, focus: ThreadFocus) -> Unit = { _, _ -> },
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** Opens thread [tmid] of this room by its message [id] (a room's session only). */
+    private val onOpenThread: (id: String, tmid: String, focus: ThreadFocus) -> Unit = { _, _, _ -> },
+    /** A monotonic clock in milliseconds (the app's [AppCore.clock]): the marker's pause, the menu's arming. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Set on a thread's session: [open] opens the thread, and leaving cancels an open still under way. */
     val thread: OpenThread? = null,
 ) {
@@ -233,11 +234,13 @@ class RoomSession(
     /** What the user does with a message: the menu, reactions, who reacted, edit, delete, the link. */
     val actions = MessageActions(
         scope = scope,
+        appScope = appScope,
         handle = { synchronized(lock) { handle.takeUnless { closed } } },
         composer = composer,
         post = { t -> if (!synchronized(lock) { closed }) post(t) },
         log = log,
         send = { flows.timeline.value?.header?.send },
+        clock = clock,
     )
 
     /** Each row's model by id with the revision and user name it was built for; only the view builder uses it. */
@@ -761,8 +764,8 @@ class RoomSession(
         }
     }
 
-    /** Opens the thread of message [id] of this room ("Reply in thread", a summary, "Replied in a thread"). */
-    fun openThread(id: String, focus: ThreadFocus) = onOpenThread(id, focus)
+    /** Opens thread [tmid] of this room by its message [id] ("Reply in thread", a summary, "Replied in a thread", the button). */
+    fun openThread(id: String, tmid: String, focus: ThreadFocus) = onOpenThread(id, tmid, focus)
 
     /** "Reply in thread" opened this thread: true once, when the composer should take the focus. */
     fun takeComposerFocus(): Boolean = synchronized(lock) { focusComposer.also { focusComposer = false } }
@@ -812,7 +815,11 @@ class RoomSession(
                 log("thread mark read failed: ${e.javaClass.simpleName}")
                 false
             }
-            synchronized(lock) { marker.answered(ok, clock()) }
+            synchronized(lock) {
+                marker.answered(ok, clock())
+                // A reply laid out while the call was out (the marker refused it then).
+                if (ok) checkMark()
+            }
             if (!ok) {
                 delay(ThreadMarker.RETRY_MS)
                 synchronized(lock) { checkMark() }

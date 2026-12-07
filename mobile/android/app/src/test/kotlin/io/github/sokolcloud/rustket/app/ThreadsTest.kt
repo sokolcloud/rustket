@@ -3,6 +3,9 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.BadgeVariant
+import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FollowState
 import io.github.sokolcloud.rustket.ffi.Indicator
@@ -15,8 +18,10 @@ import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.waitUntil
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -282,5 +287,68 @@ class ThreadsTest {
         missing.view.await("view") { it.messages == 1 }
         assertNull(missing.scroll.value)
         missing.close()
+    }
+
+    // Fix round (A7m review)
+
+    @Test
+    fun aThreadOpensAsItsOwnThreadAndAnUnsentReplyByItsParent() {
+        // The parent's summary, a sent reply's "Replied in a thread", the button: the thread is the parent's.
+        assertEquals(ThreadOpen("P", "P"), ThreadRules.opening(message("P", 1)))
+        assertEquals(ThreadOpen("r1", "P"), ThreadRules.opening(message("r1", 2, tmid = "P", inThread = "")))
+        // An own reply still sending, or failed, has no id the server knows: opened by the parent.
+        assertEquals(ThreadOpen("P", "P"), ThreadRules.opening(message("c1", 3, me = true, tmid = "P", inThread = "", delivery = Delivery.Sending)))
+        val failed = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))
+        assertEquals(ThreadOpen("P", "P"), ThreadRules.opening(message("c2", 4, me = true, tmid = "P", inThread = "", delivery = failed)))
+        // The saved state keeps the thread's own id with the message it was opened by.
+        val byReply = OpenThread("a", "R", "r1", tmid = "P")
+        val saved = SavedNav.of(NavState(selected = "a", room = room, thread = byReply))
+        val screen = decide(saved.applyTo(NavState()))
+        assertEquals(Screen.Thread("a", "R", "r1", "P"), screen)
+        assertEquals(byReply, (screen as Screen.Thread).key)
+    }
+
+    @Test
+    fun aRoomThatEndsSaysItOnceNotAlsoForItsThread() {
+        // Gone or signed out: both handles end, the room's screen says it.
+        assertTrue(ThreadRules.roomEnds(text("mobile.room.closed_gone")))
+        assertTrue(ThreadRules.roomEnds(text("mobile.room.closed_signed_out")))
+        // The thread's own end, or a refused open: the thread says it.
+        assertFalse(ThreadRules.roomEnds(ThreadRules.gone()))
+        assertFalse(ThreadRules.roomEnds(text("mobile.refusal.threads_off")))
+    }
+
+    @Test
+    fun theLastReplySaysItsDayWhenItIsNotToday() {
+        val zone = ZoneId.of("Asia/Bangkok")
+        val today = LocalDate.of(2026, 12, 7)
+        val time = { ms: Long -> "time $ms" }
+        val stamp = { ms: Long -> "stamp $ms" }
+        // 2026-12-07 11:04 and 2026-12-06 23:30 in Bangkok (UTC+7).
+        val todayMs = java.time.ZonedDateTime.of(2026, 12, 7, 11, 4, 0, 0, zone).toInstant().toEpochMilli()
+        val lastNightMs = java.time.ZonedDateTime.of(2026, 12, 6, 23, 30, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals("time $todayMs", ThreadRules.lastReplyTime(todayMs, today, zone, time, stamp))
+        assertEquals("stamp $lastNightMs", ThreadRules.lastReplyTime(lastNightMs, today, zone, time, stamp))
+    }
+
+    @Test
+    fun aReplyLaidOutWhileAMarkIsAnsweredIsMarkedAfterIt() = runBlocking<Unit> {
+        val answer = CompletableDeferred<Unit>()
+        handle.readAnswer = { answer.await() }
+        val s = threadSession()
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2), thread = info(), unreadThreads = listOf("P")))
+        s.view.await("r1") { it.snapshot?.rows?.size == 1 }
+        s.screen(true)
+        s.layout(listOf(OnScreen("r1", false)), 1u)
+        waitUntil("marking for r1") { "read:false" in handle.calls }
+        // Bob's r2 comes and is laid out while the call is out; the server lists the thread again.
+        handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info(), unreadThreads = listOf("P")))
+        s.view.await("r2") { it.snapshot?.rows?.size == 2 }
+        s.layout(listOf(OnScreen("r1", false), OnScreen("r2", false)), 1u)
+        assertEquals(1, handle.calls.count { it == "read:false" })
+        answer.complete(Unit)
+        waitUntil("marked again for r2") { handle.calls.count { it == "read:false" } == 2 }
+        s.close()
     }
 }

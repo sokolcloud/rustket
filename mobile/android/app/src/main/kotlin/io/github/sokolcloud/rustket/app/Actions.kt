@@ -257,19 +257,23 @@ object ActionText {
  * What the user does with a message of the open room: the menu ([openMenu], filled with
  * `message_actions`, asked again each time), reactions (a chip, the quick row, the picker: no
  * change before the timeline shows it; one call per reaction at a time), who reacted, edit (in
- * [composer]), delete (asked first) and the link. Every call runs on [scope], the room
- * session's: leaving the room stops waiting for the answers (the facade still finishes what it
- * started) and no sentence of this room shows after it. [handle] is null once the room is left.
+ * [composer]), delete (asked first) and the link. Every call but a save runs on [scope], the
+ * room session's: leaving the room stops waiting for the answers (the facade still finishes what
+ * it started); a save waits on [appScope] (its answer ends the edit in the room's composer). No
+ * sentence of this room shows after it is left. [handle] is null once the room is left.
  */
 class MessageActions(
     private val scope: CoroutineScope,
+    /** Outlives the room's session: a save runs to its answer there ([save]). */
+    private val appScope: CoroutineScope,
     private val handle: () -> RoomHandle?,
     private val composer: Composer,
     private val post: (LocalizedText) -> Unit,
     private val log: (String) -> Unit,
     /** The room's header now: a `RoomNotWritable` refusal says its reason. */
     private val send: () -> SendAvailability?,
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** A monotonic clock in milliseconds: the menu's arming never follows the wall clock. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val menuFlow = MutableStateFlow<MenuState>(MenuState.Closed)
     private val busyFlow = MutableStateFlow<Set<BusyReaction>>(emptySet())
@@ -494,12 +498,13 @@ class MessageActions(
     /**
      * The send button while a message is edited: saves the field with `edit`. Saved (or
      * unchanged): the draft comes back. An emptied text asks to delete the message instead.
-     * Anything else keeps the text and the edit, with why.
+     * Anything else keeps the text and the edit, with why. Runs on [appScope]: the facade
+     * finishes a save when the room is left meanwhile, and its answer still ends the edit.
      */
     fun save() {
         val h = handle() ?: return
         val out = composer.beginSave() ?: return
-        scope.launch {
+        appScope.launch {
             try {
                 h.edit(out.id, out.text)
                 composer.editSaved(out)

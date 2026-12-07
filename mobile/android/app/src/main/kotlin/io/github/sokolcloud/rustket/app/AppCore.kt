@@ -336,9 +336,9 @@ class AppCore(
         updateNav { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null, thread = null) }
     }
 
-    /** Opens the thread of message [id] (a parent or a reply) of [room], over the room's screen. */
-    fun openThread(room: OpenRoom, id: String, focus: ThreadFocus = ThreadFocus.None) {
-        val t = OpenThread(room.serverId, room.rid, id)
+    /** Opens the thread [tmid] of [room] by its message [id] (the parent or a reply), over the room's screen. */
+    fun openThread(room: OpenRoom, id: String, focus: ThreadFocus = ThreadFocus.None, tmid: String = id) {
+        val t = OpenThread(room.serverId, room.rid, id, tmid)
         threadFocus = t to focus
         updateNav { if (it.room == room) it.copy(thread = t) else it }
     }
@@ -364,7 +364,8 @@ class AppCore(
             log = log,
             composer = composer(room),
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
-            onOpenThread = { id, focus -> openThread(room, id, focus) },
+            onOpenThread = { id, tmid, focus -> openThread(room, id, focus, tmid) },
+            clock = clock,
         )
         sessionFlow.value = session
         session.start { roomReady(room) }
@@ -401,22 +402,49 @@ class AppCore(
             composer = threadComposer(thread),
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
             focus = focus,
+            clock = clock,
         )
         threadSessionFlow.value = session
         session.start { roomReady(room) }
         sessionScope.launch {
             val closed = session.phase.first { it is RoomPhase.Closed } as RoomPhase.Closed
-            // The facade ended it (the thread or its room gone, signed out) or it could not be opened.
+            // The facade ended it (the thread or its room gone, signed out) or it could not be
+            // opened. A room that ends ends its thread too: the room's watcher says that, once.
             if (ScreenRules.thread(navFlow.value) == thread) {
-                post(closed.why)
+                if (!ThreadRules.roomEnds(closed.why)) post(closed.why)
                 updateNav { it.copy(thread = it.thread?.takeIf { t -> t != thread }) }
             }
         }
     }
 
-    /** The composer of [thread], while the process lives (its draft is the facade's too). */
-    private fun threadComposer(thread: OpenThread): Composer =
-        synchronized(composers) { threadComposers.getOrPut(thread) { Composer() } }
+    /**
+     * The composer of [thread], while the process lives: one per thread, however it was opened
+     * (by its parent or a reply). The activity saves its draft, quotes and edit as a room's.
+     */
+    internal fun threadComposer(thread: OpenThread): Composer =
+        synchronized(composers) { threadComposers.getOrPut(composerKey(thread)) { Composer() } }
+
+    private fun threadComposerOrNull(thread: OpenThread): Composer? = synchronized(composers) { threadComposers[composerKey(thread)] }
+
+    /** A thread's composer goes by the thread, not by the message it was opened by. */
+    private fun composerKey(thread: OpenThread) = OpenThread(thread.serverId, thread.rid, thread.tmid, thread.tmid)
+
+    /** The unsent text of [thread], for the activity's saved state ([draft] for a thread). */
+    fun threadDraft(thread: OpenThread): String? = threadComposerOrNull(thread)?.state?.value?.draftText?.takeIf { it.isNotEmpty() }
+
+    /** The messages the draft of [thread] quotes. */
+    fun threadQuotes(thread: OpenThread): List<QuoteDraft> = threadComposerOrNull(thread)?.state?.value?.draftQuotes.orEmpty()
+
+    /** The reply being edited in [thread], for the activity's saved state. */
+    fun threadEdit(thread: OpenThread): SavedEdit? = threadComposerOrNull(thread)?.savedEdit()
+
+    /** Puts a thread's saved draft, quotes and edit back after the process was killed (the edit last: they go aside). */
+    fun restoreThread(thread: OpenThread, draft: String?, quotes: List<QuoteDraft>, edit: SavedEdit?) {
+        val c = threadComposer(thread)
+        draft?.let(c::restore)
+        c.restoreQuotes(quotes)
+        edit?.let(c::restoreEdit)
+    }
 
     private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()
 

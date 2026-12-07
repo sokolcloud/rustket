@@ -1,9 +1,13 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.BadgeVariant
+import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.ThreadMark
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +59,9 @@ class AlsoSendBox {
     }
 }
 
+/** How a thread is opened: by message [id], as thread [tmid] (its parent's id). */
+data class ThreadOpen(val id: String, val tmid: String)
+
 /** The room's "Unread threads" button. */
 data class ThreadButton(
     /** The thread a tap opens (the first of `unread_threads`). */
@@ -72,6 +79,27 @@ object ThreadRules {
         val count = indicator?.count?.takeIf { it > 0u } ?: ids.size.toULong()
         return ThreadButton(first, count, RowRules.tone(indicator?.variant))
     }
+
+    /**
+     * How the thread of [row] (a parent, or a reply also sent to the room) opens: as the thread
+     * it is in, by the row itself once it is sent (the list goes to it), by the parent while it
+     * is not (the facade refuses an unsent message's id).
+     */
+    fun opening(row: MessageRow): ThreadOpen {
+        val tmid = row.tmid ?: row.id
+        return ThreadOpen(if (row.delivery == Delivery.Sent) row.id else tmid, tmid)
+    }
+
+    /**
+     * Whether a thread's end [why] is its room's too (the room gone, signed out): both handles
+     * end then, and the room's screen says it, once.
+     */
+    fun roomEnds(why: LocalizedText): Boolean =
+        why == text("mobile.room.closed_gone") || why == text("mobile.room.closed_signed_out")
+
+    /** The time of a thread's last reply: the time alone today, with its date on another day. */
+    fun lastReplyTime(ms: Long, today: LocalDate, zone: ZoneId, time: (Long) -> String, stamp: (Long) -> String): String =
+        if (DayRules.today(ms, zone) == today) time(ms) else stamp(ms)
 
     /** "Last reply %{time}" ([time]: as the row's own time is shown). */
     fun lastReply(time: String): LocalizedText = text("room_timeline.last_reply", "time" to time)

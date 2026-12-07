@@ -230,7 +230,9 @@ object QuoteRules {
         snapshot != null && snapshot.hasMoreBefore && missing(snapshot, ids)
 
     private fun missing(snapshot: TimelineSnapshot, ids: List<String>): Boolean {
-        val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size)) { it.id }
+        val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
+        // A thread's parent is loaded with it, never a row of its pages.
+        snapshot.thread?.parent?.let { rows += it.id }
         return ids.any { it !in rows }
     }
 }
