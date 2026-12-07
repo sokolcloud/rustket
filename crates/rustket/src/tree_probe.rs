@@ -277,10 +277,31 @@ pub fn shoot<'a, M: 'a>(
     dir: &std::path::Path,
     name: &str,
 ) {
+    shoot_in(
+        view,
+        width,
+        height,
+        dir,
+        name,
+        rustket_ui::theme::Mode::Light,
+        None,
+    );
+}
+
+/// [`shoot`] in `mode`, with the mouse at `cursor` (hover states) when given.
+pub fn shoot_in<'a, M: 'a>(
+    view: impl Into<Element<'a, M>>,
+    width: f32,
+    height: f32,
+    dir: &std::path::Path,
+    name: &str,
+    mode: rustket_ui::theme::Mode,
+    cursor: Option<iced::Point>,
+) {
     use iced::advanced::renderer::{Headless, Style};
     use iced::{Length, Size, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
-    let mode = rustket_ui::theme::Mode::Light;
+    let cursor = cursor.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
     let tokens = rustket_ui::theme::active_tokens(mode);
     let room = tokens.surface_room;
     let framed: Element<'a, M> = iced::widget::container(view)
@@ -301,11 +322,18 @@ pub fn shoot<'a, M: 'a>(
         &mut renderer,
     );
     // Buttons take their status on the first redraw.
+    let mut events = Vec::new();
+    if let mouse::Cursor::Available(at) = cursor {
+        events.push(iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: at,
+        }));
+    }
+    events.push(iced::Event::Window(iced::window::Event::RedrawRequested(
+        std::time::Instant::now(),
+    )));
     let _ = ui.update(
-        &[iced::Event::Window(iced::window::Event::RedrawRequested(
-            std::time::Instant::now(),
-        ))],
-        mouse::Cursor::Unavailable,
+        &events,
+        cursor,
         &mut renderer,
         &mut iced::advanced::clipboard::Null,
         &mut Vec::new(),
@@ -316,7 +344,7 @@ pub fn shoot<'a, M: 'a>(
         &Style {
             text_color: tokens.text_primary,
         },
-        mouse::Cursor::Unavailable,
+        cursor,
     );
     let rgba = renderer.screenshot(Size::new(w, h), 1.0, tokens.surface_rail);
     let mut out = Vec::new();

@@ -314,6 +314,10 @@ pub struct Tokens {
     pub rc_ghost: Color,
     /// Text and dot on the ghost badge.
     pub rc_ghost_fg: Color,
+    /// Read receipt: read by everyone (Fuselage `info`).
+    pub rc_info: Color,
+    /// Read receipt: not read by everyone yet (Fuselage `secondary-info`).
+    pub rc_secondary_info: Color,
 
     // Presence.
     pub presence_online: Color,
@@ -452,6 +456,8 @@ token_colors!(
     rc_jump_bg,
     rc_ghost,
     rc_ghost_fg,
+    rc_info,
+    rc_secondary_info,
     presence_online,
     presence_away,
     presence_away_ring,
@@ -574,6 +580,8 @@ pub static LIGHT: Tokens = Tokens {
     rc_jump_bg: hex(0xFFF8E0),
     rc_ghost: hex(0x6C737A),
     rc_ghost_fg: Color::WHITE,
+    rc_info: hex(0x095AD2),
+    rc_secondary_info: hex(0x6C737A),
 
     presence_online: BRAND_SUCCESS,
     presence_away: hex(0xF5B000),
@@ -683,6 +691,8 @@ pub static DARK: Tokens = Tokens {
     rc_jump_bg: hex(0x3C3625),
     rc_ghost: hex(0x9EA2A8),
     rc_ghost_fg: Color::WHITE,
+    rc_info: hex(0x739EDE),
+    rc_secondary_info: hex(0x9EA2A8),
 
     presence_online: hex(0x1DBF84),
     presence_away: BRAND_WARNING,
@@ -1214,7 +1224,7 @@ mod tests {
     /// (spec §0.3); several fail AA on purpose, so `contrast_report` skips them.
     #[test]
     fn rc_tokens_pin_rocketchat_values() {
-        let pins: [(&str, u32, u32); 17] = [
+        let pins: [(&str, u32, u32); 19] = [
             ("rc_sidebar_danger", 0xB43C4C, 0xB43C4C),
             ("rc_sidebar_warning", 0x955828, 0x955828),
             ("rc_sidebar_primary", 0x2C65BA, 0x2C65BA),
@@ -1232,6 +1242,8 @@ mod tests {
             ("rc_jump_bg", 0xFFF8E0, 0x3C3625),
             ("rc_ghost", 0x6C737A, 0x9EA2A8),
             ("rc_ghost_fg", 0xFFFFFF, 0xFFFFFF),
+            ("rc_info", 0x095AD2, 0x739EDE),
+            ("rc_secondary_info", 0x6C737A, 0x9EA2A8),
         ];
         let get = |t: &Tokens, name: &str| {
             t.colors()

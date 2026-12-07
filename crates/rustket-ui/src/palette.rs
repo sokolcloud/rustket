@@ -553,7 +553,7 @@ mod tests {
             text: Some(rgb(0xF0F0F0)),
         };
         for base in [LIGHT, DARK] {
-            assert_eq!(rc(&base).len(), 17);
+            assert_eq!(rc(&base).len(), 19);
             for name in Seeds::NAMES {
                 let mut s = Seeds::default();
                 assert!(s.set(name, rgb(0x777777)));

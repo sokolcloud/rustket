@@ -192,6 +192,8 @@ pub(crate) struct Common {
     minute: i64,
     now_local: DateTime<Local>,
     today: i32,
+    /// The room's rows show read marks (`receipts::room_allows`).
+    pub receipts: bool,
 }
 
 impl Common {
@@ -220,6 +222,7 @@ impl Common {
             minute: now.timestamp() / 60,
             now_local,
             today: now_local.date_naive().num_days_from_ce(),
+            receipts: rustket_core::receipts::room_allows(ws, rid),
         }
     }
 }
@@ -437,10 +440,13 @@ pub(crate) fn row<'a>(
     env: Env<'a>,
     common: &Common,
     r: &PlannedRow<'a>,
-    flags: RowFlags,
+    mut flags: RowFlags,
 ) -> Element<'a, Msg> {
     let item: &'a TimelineItem = r.item;
     let m = &item.message;
+    let collapse = collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
+        .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL));
+    flags.receipt = receipt(env.ws, common.receipts, item, collapse);
     let state = match &item.state {
         DeliveryState::Sent => 0u8,
         DeliveryState::Sending => 1,
@@ -465,8 +471,7 @@ pub(crate) fn row<'a>(
         locale: common.locale,
         minute: if own { common.minute } else { 0 },
         today: if r.new_day { common.today } else { 0 },
-        collapse: collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
-            .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL)),
+        collapse,
         thread_parent: row::thread_parent_excerpt(&env, m).map_or(0, |s| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             s.hash(&mut h);
@@ -476,7 +481,6 @@ pub(crate) fn row<'a>(
     };
     let unread_before = r.unread_before;
     let now = common.now;
-    let collapse = dep.collapse;
     lazy(dep, move |_| {
         let row = row::build(&env, item, flags, collapse, now);
         if day.is_none() && !unread_before {
@@ -492,6 +496,23 @@ pub(crate) fn row<'a>(
         c.push(row).into()
     })
     .into()
+}
+
+/// The read mark of `item` in a list whose room shows marks (`receipts`):
+/// none on a collapsed row.
+fn receipt(
+    ws: &Workspace,
+    receipts: bool,
+    item: &TimelineItem,
+    collapse: Option<Collapse>,
+) -> Option<rustket_ui::widget::ReadMark> {
+    if !receipts || collapse.is_some() {
+        return None;
+    }
+    rustket_core::receipts::mark(ws, item).map(|m| match m {
+        rustket_core::receipts::ReadMark::NotEveryone => rustket_ui::widget::ReadMark::NotEveryone,
+        rustket_core::receipts::ReadMark::Everyone => rustket_ui::widget::ReadMark::Everyone,
+    })
 }
 
 /// Row `el` of message `mid` as a jump target: in a container with
@@ -1464,5 +1485,40 @@ mod tests {
         );
         assert_eq!(before, other);
         assert_ne!(other, key(&images));
+    }
+
+    /// `messagesRead` changes only `unread`, which the message key does not
+    /// read: the row's flags carry the mark, so its key changes and the row
+    /// rebuilds. A collapsed row and a room without marks show none.
+    #[test]
+    fn row_key_changes_with_unread_only() {
+        use rustket_ui::widget::ReadMark;
+        let ws = Workspace::new();
+        let mut item = TimelineItem {
+            message: serde_json::from_value(serde_json::json!({
+                "_id": "m", "rid": "r", "msg": "hi", "u": {"_id": "u", "username": "u"},
+                "ts": "2026-12-07T10:00:00.000Z", "unread": true,
+            }))
+            .unwrap(),
+            state: DeliveryState::Sent,
+        };
+        let key = |item: &TimelineItem| {
+            let flags = RowFlags {
+                receipt: receipt(&ws, true, item, None),
+                ..RowFlags::default()
+            };
+            let mut h = std::hash::DefaultHasher::new();
+            flags.hash(&mut h);
+            (render::message_key(&item.message, None, None), h.finish())
+        };
+        let before = key(&item);
+        assert_eq!(receipt(&ws, true, &item, None), Some(ReadMark::NotEveryone));
+        item.message.unread = None;
+        let after = key(&item);
+        assert_eq!(receipt(&ws, true, &item, None), Some(ReadMark::Everyone));
+        assert_eq!(before.0, after.0, "the message key ignores `unread`");
+        assert_ne!(before.1, after.1);
+        assert_eq!(receipt(&ws, false, &item, None), None);
+        assert_eq!(receipt(&ws, true, &item, Some(Collapse::Filtered)), None);
     }
 }

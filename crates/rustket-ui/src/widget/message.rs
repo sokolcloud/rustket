@@ -20,6 +20,17 @@ use crate::theme::{
 pub const GUTTER: f32 = 48.0;
 /// Avatar size used in message rows.
 pub const MESSAGE_AVATAR: f32 = 36.0;
+/// Size of the read mark at the end of a row's first line.
+pub const READ_MARK_SIZE: f32 = 14.0;
+
+/// The read mark of a message (one check or two).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadMark {
+    /// Not read by every member yet.
+    NotEveryone,
+    /// Read by every member.
+    Everyone,
+}
 
 /// Everything a message row shows. Build with [`MessageRowProps::new`] and set
 /// the public fields.
@@ -62,6 +73,10 @@ pub struct MessageRowProps<'a, Message> {
     pub edited_label: String,
     pub pinned_label: String,
     pub starred_label: String,
+    /// Read mark at the right end of the first line.
+    pub read_mark: Option<ReadMark>,
+    /// Its tooltip (i18n).
+    pub read_mark_label: String,
 }
 
 impl<'a, Message> MessageRowProps<'a, Message> {
@@ -97,6 +112,8 @@ impl<'a, Message> MessageRowProps<'a, Message> {
             edited_label: "Edited".into(),
             pinned_label: "Pinned".into(),
             starred_label: "Starred".into(),
+            read_mark: None,
+            read_mark_label: "Read by everyone".into(),
         }
     }
 }
@@ -107,6 +124,25 @@ fn marker<'a, Message: 'a>(i: Icon, label: &str) -> Element<'a, Message> {
         label.to_owned(),
         TooltipPosition::Top,
     )
+}
+
+/// A read mark under `look`: one check ([`ReadMark::NotEveryone`]) or two,
+/// with `label` as its tooltip.
+pub fn read_mark_in<'a, M: 'a>(look: IndicatorLook, mark: ReadMark, label: &str) -> Element<'a, M> {
+    let i = match mark {
+        ReadMark::NotEveryone => Icon::Check,
+        ReadMark::Everyone => Icon::CheckCheck,
+    };
+    tooltip(
+        icon::sized(i, READ_MARK_SIZE).style(style::read_mark(look, mark)),
+        label.to_owned(),
+        TooltipPosition::Top,
+    )
+}
+
+/// [`read_mark_in`] in the look active when the row is built.
+fn read_mark<'a, M: 'a>(mark: ReadMark, label: &str) -> Element<'a, M> {
+    read_mark_in(indicator_look(), mark, label)
 }
 
 /// Row background: selected > mention > own > hover, in the look active
@@ -207,7 +243,19 @@ pub fn message_row<'a, Message: Clone + 'a>(
         if p.is_pending {
             when = when.push(icon::sized(Icon::Clock, 12.0).style(style::text_hint));
         }
-        main = main.push(give_way(who, when).spacing(SPACE_2));
+        let header = give_way(who, when).spacing(SPACE_2);
+        main = match p.read_mark {
+            // The time and the markers stay in `when`; the mark ends the line.
+            Some(mark) => main.push(
+                row![
+                    container(header).width(Length::Fill),
+                    read_mark(mark, &p.read_mark_label)
+                ]
+                .spacing(SPACE_2)
+                .align_y(Alignment::Center),
+            ),
+            None => main.push(header),
+        };
     }
 
     let mut body_row = row![container(p.body).width(Length::Fill)]
@@ -226,6 +274,9 @@ pub fn message_row<'a, Message: Clone + 'a>(
         }
         if p.is_pending {
             body_row = body_row.push(icon::sized(Icon::Clock, 12.0).style(style::text_hint));
+        }
+        if let Some(mark) = p.read_mark {
+            body_row = body_row.push(read_mark(mark, &p.read_mark_label));
         }
     }
     main = main.push(body_row);
@@ -286,11 +337,17 @@ pub fn message_row<'a, Message: Clone + 'a>(
         );
     }
     if let Some(toolbar) = p.actions_toolbar {
+        // The card ends left of the read mark: it stays visible on hover.
+        let right = if p.read_mark.is_some() {
+            SPACE_5 + SPACE_2 + READ_MARK_SIZE
+        } else {
+            SPACE_5
+        };
         on_hover.push(
             container(toolbar)
                 .width(Length::Fill)
                 .align_x(alignment::Horizontal::Right)
-                .padding(Padding::ZERO.right(SPACE_5))
+                .padding(Padding::ZERO.right(right))
                 .into(),
         );
     }
@@ -617,9 +674,13 @@ mod overflow_tests {
     use crate::probe::{Overflow, bounds_at, check, long_contents, renderer};
     use crate::widget::{ChipKind, chip};
 
-    fn row_for(author: &str, login: &str) -> Element<'static, ()> {
-        let mut p =
-            MessageRowProps::new(space().width(36).height(36), author, "12:22 PM", text("ok"));
+    fn props(author: &str, login: &str, body: &str) -> MessageRowProps<'static, ()> {
+        let mut p = MessageRowProps::new(
+            space().width(36).height(36),
+            author,
+            "12:22 PM",
+            text(body.to_owned()).wrapping(text::Wrapping::WordOrGlyph),
+        );
         p.author_badges = vec![
             chip("Bot", ChipKind::Primary),
             ellipsis(format!("@{login}"))
@@ -628,33 +689,66 @@ mod overflow_tests {
                 .into(),
         ];
         (p.edited, p.pinned, p.starred, p.is_pending) = (true, true, true, true);
+        p
+    }
+
+    fn row_for(author: &str, login: &str) -> Element<'static, ()> {
+        message_row(props(author, login, "ok"))
+    }
+
+    fn row_with_mark(author: &str, login: &str) -> Element<'static, ()> {
+        let mut p = props(author, login, "ok");
+        p.read_mark = Some(ReadMark::NotEveryone);
         message_row(p)
     }
+
+    /// Paths of the header parts: without a mark, and with one (the header
+    /// sits in a container in a row that ends with the mark).
+    struct Paths {
+        make: fn(&str, &str) -> Element<'static, ()>,
+        author: &'static [usize],
+        when: &'static [usize],
+    }
+
+    const PATHS: [Paths; 2] = [
+        Paths {
+            make: row_for,
+            author: &[0, 1, 0, 0, 0],
+            when: &[0, 1, 0, 1],
+        },
+        Paths {
+            make: row_with_mark,
+            author: &[0, 1, 0, 0, 0, 0, 0],
+            when: &[0, 1, 0, 0, 0, 1],
+        },
+    ];
 
     // The badges were laid out before the author: next to a long login a
     // short name got no width at all.
     #[test]
     fn author_keeps_its_space_before_the_badges() {
         let r = &mut renderer();
-        let author = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0, 0, 0]).unwrap();
-        let when = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0, 1]).unwrap();
-        let wide = check(r, row_for("Alice", "alice"), 900.0, 400.0);
-        for (name, c) in long_contents() {
-            for width in [300.0, 372.0] {
-                let o = check(r, row_for("Alice", c.as_str()), width, 400.0);
-                let case = format!("{name} at {width}");
-                assert!(
-                    (author(&o).width - author(&wide).width).abs() < 0.5,
-                    "{case}: author {:?}",
-                    author(&o)
-                );
-                assert!(
-                    (when(&o).width - when(&wide).width).abs() < 0.5,
-                    "{case}: time and markers {:?}",
-                    when(&o)
-                );
-                assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
-                assert_eq!(o.ink_beyond, 0, "{case}");
+        for paths in &PATHS {
+            let author = |o: &Overflow| bounds_at(&o.node, paths.author).unwrap();
+            let when = |o: &Overflow| bounds_at(&o.node, paths.when).unwrap();
+            let wide = check(r, (paths.make)("Alice", "alice"), 900.0, 400.0);
+            for (name, c) in long_contents() {
+                for width in [300.0, 372.0] {
+                    let o = check(r, (paths.make)("Alice", c.as_str()), width, 400.0);
+                    let case = format!("{name} at {width}");
+                    assert!(
+                        (author(&o).width - author(&wide).width).abs() < 0.5,
+                        "{case}: author {:?}",
+                        author(&o)
+                    );
+                    assert!(
+                        (when(&o).width - when(&wide).width).abs() < 0.5,
+                        "{case}: time and markers {:?}",
+                        when(&o)
+                    );
+                    assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                }
             }
         }
     }
@@ -664,27 +758,153 @@ mod overflow_tests {
     #[test]
     fn long_author_gives_way_to_time_and_markers() {
         let r = &mut renderer();
-        let header = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0]).unwrap();
-        let one_line = header(&check(r, row_for("Alice", "alice"), 440.0, 400.0)).height;
-        for (name, c) in long_contents() {
-            for width in [300.0, 372.0, 440.0] {
-                for (author, login) in [
-                    (c.as_str(), "alice"),
-                    ("Alice", c.as_str()),
-                    (c.as_str(), c.as_str()),
-                ] {
-                    let o = check(r, row_for(author, login), width, 400.0);
-                    let case = format!("{name} {:?} at {width}", (author.len(), login.len()));
-                    assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
-                    assert_eq!(o.ink_beyond, 0, "{case}");
-                    let h = header(&o);
-                    assert!((h.height - one_line).abs() < 0.5, "{case}: {h:?}");
-                    let main = bounds_at(&o.node, &[0, 1]).unwrap();
-                    assert!(
-                        h.x + h.width <= main.x + main.width + 0.5,
-                        "{case}: {h:?} in {main:?}"
-                    );
+        for paths in &PATHS {
+            let header = |o: &Overflow| bounds_at(&o.node, &[0, 1, 0]).unwrap();
+            let one_line = header(&check(r, (paths.make)("Alice", "alice"), 440.0, 400.0)).height;
+            for (name, c) in long_contents() {
+                for width in [300.0, 372.0, 440.0] {
+                    for (author, login) in [
+                        (c.as_str(), "alice"),
+                        ("Alice", c.as_str()),
+                        (c.as_str(), c.as_str()),
+                    ] {
+                        let o = check(r, (paths.make)(author, login), width, 400.0);
+                        let case = format!("{name} {:?} at {width}", (author.len(), login.len()));
+                        assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
+                        assert_eq!(o.ink_beyond, 0, "{case}");
+                        let h = header(&o);
+                        assert!((h.height - one_line).abs() < 0.5, "{case}: {h:?}");
+                        let main = bounds_at(&o.node, &[0, 1]).unwrap();
+                        assert!(
+                            h.x + h.width <= main.x + main.width + 0.5,
+                            "{case}: {h:?} in {main:?}"
+                        );
+                    }
                 }
+            }
+        }
+    }
+
+    const MARK_WIDTHS: [f32; 5] = [300.0, 328.0, 348.0, 388.0, 440.0];
+
+    fn marked(
+        author: &str,
+        login: &str,
+        body: &str,
+        sequential: bool,
+        toolbar: bool,
+    ) -> Element<'static, ()> {
+        let mut p = props(author, login, body);
+        p.is_sequential = sequential;
+        p.read_mark = Some(ReadMark::Everyone);
+        if toolbar {
+            p.actions_toolbar = Some(message_toolbar(
+                (0..4)
+                    .map(|_| space().width(28).height(28).into())
+                    .collect(),
+            ));
+        }
+        message_row(p)
+    }
+
+    /// The mark: the last child of the header row (headed) or of the body
+    /// row (sequential).
+    fn mark_bounds(o: &Overflow, sequential: bool) -> iced::Rectangle {
+        let line = &o.node.children()[0].children()[1].children()[0];
+        let last = line.children().len() - 1;
+        bounds_at(&o.node, &[0, 1, 0, last]).unwrap_or_else(|| panic!("{sequential}"))
+    }
+
+    #[test]
+    fn tick_ends_the_first_line() {
+        let r = &mut renderer();
+        for look in [IndicatorLook::Rustket, IndicatorLook::RocketChat] {
+            crate::theme::with_indicator_look(look, || {
+                let one_line = bounds_at(
+                    &check(
+                        r,
+                        marked("Alice", "alice", "ok", false, false),
+                        440.0,
+                        400.0,
+                    )
+                    .node,
+                    &[0, 1, 0],
+                )
+                .unwrap()
+                .height;
+                for (name, c) in long_contents() {
+                    // A plain text stands in for the app's markdown body,
+                    // which lays out control characters itself.
+                    let b: String = super::super::sanitize_bidi(&c)
+                        .chars()
+                        .map(|ch| if ch.is_control() { ' ' } else { ch })
+                        .collect();
+                    for width in MARK_WIDTHS {
+                        for (sequential, author, login, body) in [
+                            (false, c.as_str(), "alice", "ok"),
+                            (false, "Alice", c.as_str(), "ok"),
+                            (false, c.as_str(), c.as_str(), b.as_str()),
+                            (true, "Alice", "alice", b.as_str()),
+                        ] {
+                            let o = check(
+                                r,
+                                marked(author, login, body, sequential, false),
+                                width,
+                                2000.0,
+                            );
+                            let case = format!(
+                                "{look:?} {name} seq={sequential} {:?} at {width}",
+                                (author.len(), login.len(), body.len())
+                            );
+                            assert!(o.overdrawn.is_empty(), "{case}: squeezed {:?}", o.overdrawn);
+                            assert_eq!(o.ink_beyond, 0, "{case}");
+                            let main = bounds_at(&o.node, &[0, 1]).unwrap();
+                            let tick = mark_bounds(&o, sequential);
+                            assert!(
+                                (tick.width - READ_MARK_SIZE).abs() < 0.5,
+                                "{case}: {tick:?}"
+                            );
+                            assert!(
+                                (tick.x + tick.width - (main.x + main.width)).abs() < 0.5,
+                                "{case}: {tick:?} in {main:?}"
+                            );
+                            if sequential {
+                                // After the body and the other markers.
+                                let body = bounds_at(&o.node, &[0, 1, 0, 0]).unwrap();
+                                assert!(body.x + body.width <= tick.x, "{case}: {body:?}");
+                                continue;
+                            }
+                            let header = bounds_at(&o.node, &[0, 1, 0]).unwrap();
+                            assert!((header.height - one_line).abs() < 0.5, "{case}: {header:?}");
+                            let when = bounds_at(&o.node, &[0, 1, 0, 0, 0, 1]).unwrap();
+                            assert!(when.x + when.width <= tick.x, "{case}: {when:?} {tick:?}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn toolbar_leaves_the_tick_visible() {
+        let r = &mut renderer();
+        for sequential in [false, true] {
+            for width in MARK_WIDTHS {
+                let o = check(
+                    r,
+                    marked("Alice", "alice", "ok", sequential, true),
+                    width,
+                    400.0,
+                );
+                let tick = mark_bounds(&o, sequential);
+                let layers = o.node.children();
+                let toolbar = bounds_at(&o.node, &[layers.len() - 1, 0]).unwrap();
+                let case = format!("seq={sequential} at {width}");
+                assert!(toolbar.width > 100.0, "{case}: {toolbar:?}");
+                assert!(
+                    toolbar.x + toolbar.width <= tick.x + 0.5,
+                    "{case}: {toolbar:?} {tick:?}"
+                );
             }
         }
     }

@@ -18,7 +18,7 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, TEXT_CAPTION, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     AvatarShape, AvatarSource, BadgeKind, ChipKind, MESSAGE_AVATAR, MenuEntry, MessageRowProps,
-    Placement, TooltipPosition, avatar, chip, context_menu, discussion_summary, ellipsis,
+    Placement, ReadMark, TooltipPosition, avatar, chip, context_menu, discussion_summary, ellipsis,
     icon_button_with, message_row, message_toolbar, popover_menu, reaction_pill, sanitize_bidi,
     system_message_row, thread_summary_kind, tooltip,
 };
@@ -77,6 +77,9 @@ pub(crate) struct RowFlags {
     pub picking: bool,
     /// This message is selected.
     pub picked: bool,
+    /// Read mark (`rustket_core::receipts::mark`; `None` where the list
+    /// shows none).
+    pub receipt: Option<ReadMark>,
 }
 
 pub(crate) fn time_label(ts: Option<RcDate>, clock_24h: bool) -> String {
@@ -743,6 +746,9 @@ pub(crate) fn build(
     p.edited = m.is_edited() && env.ws.settings().show_edited_status();
     p.pinned = m.pinned == Some(true);
     p.starred = env.ws.user_id().is_some_and(|id| m.is_starred_by(id));
+    p.read_mark = flags
+        .receipt
+        .filter(|_| !ignored && item.state == DeliveryState::Sent);
     p.is_mention_highlight = mentions_me(env, m);
     p.is_selected = flags.selected;
     p.is_jump_target = flags.selected;
@@ -757,6 +763,11 @@ pub(crate) fn build(
     };
     p.pinned_label = t!("room_timeline.pinned").into_owned();
     p.starred_label = t!("room_timeline.starred").into_owned();
+    p.read_mark_label = match p.read_mark {
+        Some(ReadMark::NotEveryone) => t!("room_timeline.receipt_not_everyone"),
+        _ => t!("room_timeline.receipt_everyone"),
+    }
+    .into_owned();
     match &item.state {
         DeliveryState::Sent => {
             let acts = interact::available(env.ws, env.source, m, now);
@@ -1087,6 +1098,222 @@ mod tests {
                     o.overdrawn
                 );
                 assert_eq!(o.ink_beyond, 0, "{name} at {width}");
+            }
+        }
+    }
+
+    /// What an [`Env`] borrows, owned by the test.
+    struct Parts {
+        ws: Workspace,
+        server_id: ServerId,
+        server: ServerUrl,
+        images: Images,
+        render: RenderState,
+        prefs: UiPrefs,
+        source: Source,
+        collapse: super::super::list::CollapseCache,
+    }
+
+    impl Parts {
+        fn new() -> Self {
+            let mut ws = Workspace::new();
+            ws.apply_me(rocketchat::models::User {
+                id: "me".into(),
+                username: Some("me".into()),
+                name: Some("Alice Example".into()),
+                ..Default::default()
+            });
+            Self {
+                ws,
+                server_id: ServerId("s".into()),
+                server: ServerUrl::parse("http://localhost:3000").expect("url"),
+                images: Images::new(None),
+                render: RenderState::default(),
+                prefs: UiPrefs::default(),
+                source: Source::Room,
+                collapse: super::super::list::CollapseCache::default(),
+            }
+        }
+
+        fn env(&self) -> Env<'_> {
+            Env {
+                server_id: &self.server_id,
+                server: &self.server,
+                ws: &self.ws,
+                images: &self.images,
+                render: &self.render,
+                prefs: &self.prefs,
+                rid: "r1",
+                source: &self.source,
+                collapse: &self.collapse,
+            }
+        }
+    }
+
+    fn own(id: &str, msg: &str, state: DeliveryState) -> TimelineItem {
+        TimelineItem {
+            message: RcMessage {
+                id: id.into(),
+                rid: "r1".into(),
+                msg: msg.into(),
+                ts: Some(RcDate(Utc::now())),
+                u: UserRef {
+                    id: "me".into(),
+                    username: Some("me".into()),
+                    name: Some("Alice Example".into()),
+                },
+                ..Default::default()
+            },
+            state,
+        }
+    }
+
+    fn glyphs(el: El) -> (bool, bool) {
+        let texts = crate::tree_probe::texts(el);
+        let has = |i: Icon| texts.contains(&char::from(i).to_string());
+        (has(Icon::Check), has(Icon::CheckCheck))
+    }
+
+    fn with_mark(mark: Option<ReadMark>, sequential: bool) -> RowFlags {
+        RowFlags {
+            receipt: mark,
+            sequential,
+            ..RowFlags::default()
+        }
+    }
+
+    #[test]
+    fn row_shows_receipt_mark() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let item = own("m1", "ok", DeliveryState::Sent);
+        for sequential in [false, true] {
+            let row = |mark| build(&env, &item, with_mark(mark, sequential), None, Utc::now());
+            assert_eq!(glyphs(row(None)), (false, false), "{sequential}");
+            assert_eq!(
+                glyphs(row(Some(ReadMark::NotEveryone))),
+                (true, false),
+                "{sequential}"
+            );
+            assert_eq!(
+                glyphs(row(Some(ReadMark::Everyone))),
+                (false, true),
+                "{sequential}"
+            );
+        }
+    }
+
+    #[test]
+    fn row_hides_mark_when_collapsed_or_pending() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let flags = with_mark(Some(ReadMark::Everyone), false);
+        let sent = own("m1", "ok", DeliveryState::Sent);
+        assert_eq!(
+            glyphs(build(&env, &sent, flags, None, Utc::now())),
+            (false, true)
+        );
+        for why in [Collapse::Ignored, Collapse::Blocked, Collapse::Filtered] {
+            let row = build(&env, &sent, flags, Some(why), Utc::now());
+            assert_eq!(glyphs(row), (false, false), "{why:?}");
+        }
+        for state in [
+            DeliveryState::Sending,
+            DeliveryState::Failed { error: "x".into() },
+        ] {
+            let mut item = own("m2", "ok", state);
+            item.message.temp = Some(true);
+            let row = build(&env, &item, flags, None, Utc::now());
+            assert_eq!(glyphs(row), (false, false), "{:?}", item.state);
+        }
+    }
+
+    /// One headed and three sequential own rows with read marks, unhovered
+    /// and hovered (the headed row, a sequential row), in both looks, light
+    /// and dark, into `$RUSTKET_SHOT_DIR`. Switches the process-wide render
+    /// mode: run it alone (`cargo test -p rustket --lib receipt_mark_pictures
+    /// -- --ignored`).
+    #[test]
+    #[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+    fn receipt_mark_pictures() {
+        use rustket_ui::theme::{IndicatorLook, Mode, with_indicator_look};
+        struct LightAfter;
+        impl Drop for LightAfter {
+            fn drop(&mut self) {
+                render::set_mode(Mode::Light);
+            }
+        }
+        let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+            return;
+        };
+        std::fs::create_dir_all(&dir).expect("shot dir");
+        let _light = LightAfter;
+        rust_i18n::set_locale("en");
+        let parts = Parts::new();
+        let env = parts.env();
+        let items = [
+            own("m1", "Here is the build for today.", DeliveryState::Sent),
+            own("m2", "It passed every test.", DeliveryState::Sent),
+            own(
+                "m3",
+                "A longer line that wraps: the release notes list the fixes of this week, \
+                 the read marks and the new colours of the Rocket.Chat look.",
+                DeliveryState::Sent,
+            ),
+            own("m4", "Please have a look.", DeliveryState::Sent),
+        ];
+        let marks = [
+            ReadMark::Everyone,
+            ReadMark::Everyone,
+            ReadMark::Everyone,
+            ReadMark::NotEveryone,
+        ];
+        let view = || -> El {
+            let mut col = iced::widget::Column::new().width(iced::Length::Fill);
+            for (i, (item, mark)) in items.iter().zip(marks).enumerate() {
+                col = col.push(build(
+                    &env,
+                    item,
+                    with_mark(Some(mark), i > 0),
+                    None,
+                    Utc::now(),
+                ));
+            }
+            col.into()
+        };
+        let (width, height) = (600.0, 200.0);
+        let rows = crate::tree_probe::overflow(view(), width, height).node;
+        let centre = |i: usize| rows.children()[i].bounds().center();
+        for mode in [Mode::Light, Mode::Dark] {
+            render::set_mode(mode);
+            for look in [IndicatorLook::Rustket, IndicatorLook::RocketChat] {
+                with_indicator_look(look, || {
+                    for (hover, cursor) in [
+                        ("plain", None),
+                        ("hover-headed", Some(centre(0))),
+                        ("hover-sequential", Some(centre(2))),
+                    ] {
+                        let name = format!(
+                            "receipts-{}-{}-{hover}.png",
+                            if mode == Mode::Dark { "dark" } else { "light" },
+                            if look == IndicatorLook::RocketChat {
+                                "rocketchat"
+                            } else {
+                                "rustket"
+                            },
+                        );
+                        crate::tree_probe::shoot_in(
+                            view(),
+                            width,
+                            height,
+                            &dir,
+                            &name,
+                            mode,
+                            cursor,
+                        );
+                    }
+                });
             }
         }
     }

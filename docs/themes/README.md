@@ -132,6 +132,8 @@ Under the "Rustket" setting they are not used.
 | `rc_jump_bg` | `#FFF8E0` | `#3C3625` | the message you jumped to, for 2 seconds |
 | `rc_ghost` | `#6C737A` | `#9EA2A8` | the workspace badge on the rail and title bar |
 | `rc_ghost_fg` | `#FFFFFF` | `#FFFFFF` | text and dot on the workspace badge |
+| `rc_info` | `#095AD2` | `#739EDE` | read mark: read by everyone |
+| `rc_secondary_info` | `#6C737A` | `#9EA2A8` | read mark: not read by everyone yet |
 
 ### Fonts and corner radius
 

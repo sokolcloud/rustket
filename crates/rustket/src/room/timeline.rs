@@ -634,6 +634,8 @@ impl Timeline {
                 selected: selected == Some(m.id.as_str()),
                 picking: self.picked.is_some(),
                 picked: self.picked.as_ref().is_some_and(|p| p.contains(&m.id)),
+                // Set by `list::row`.
+                receipt: None,
             };
             let el = list::row(env, &common, r, flags);
             let el = if flags.selected {

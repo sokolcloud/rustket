@@ -125,6 +125,18 @@ room_timeline.starred:
   es: "Destacado"
   th: "ติดดาวแล้ว"
   zh: "已加星标"
+room_timeline.receipt_not_everyone:
+  en: "Not read by everyone yet"
+  ru: "Ещё не все прочитали"
+  es: "Aún no lo han leído todos"
+  th: "ยังอ่านไม่ครบทุกคน"
+  zh: "尚未全部已读"
+room_timeline.receipt_everyone:
+  en: "Read by everyone"
+  ru: "Прочитали все"
+  es: "Leído por todos"
+  th: "อ่านครบทุกคนแล้ว"
+  zh: "全部已读"
 room_timeline.not_sent:
   en: "Message not sent"
   ru: "Сообщение не отправлено"

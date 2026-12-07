@@ -45,6 +45,28 @@ pub fn text_hint(theme: &Theme) -> text::Style {
     }
 }
 
+/// The read mark of a message row: the hint colour in the Rustket look;
+/// Rocket.Chat's `secondary-info` (not read by everyone yet) or `info` (read
+/// by everyone).
+pub fn read_mark(
+    look: crate::theme::IndicatorLook,
+    mark: crate::widget::ReadMark,
+) -> impl Fn(&Theme) -> text::Style {
+    move |theme| {
+        let t = tokens(theme);
+        let color = match (look, mark) {
+            (crate::theme::IndicatorLook::Rustket, _) => t.text_hint,
+            (crate::theme::IndicatorLook::RocketChat, crate::widget::ReadMark::NotEveryone) => {
+                t.rc_secondary_info
+            }
+            (crate::theme::IndicatorLook::RocketChat, crate::widget::ReadMark::Everyone) => {
+                t.rc_info
+            }
+        };
+        text::Style { color: Some(color) }
+    }
+}
+
 pub fn text_link(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(tokens(theme).link),
@@ -741,5 +763,33 @@ pub fn scrollable(theme: &Theme, status: w_scrollable::Status) -> w_scrollable::
             shadow: shadow(t, 2.0, 8.0),
             icon: t.text_secondary,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::IndicatorLook;
+    use crate::widget::ReadMark;
+
+    #[test]
+    fn read_mark_style_per_look() {
+        for mode in [crate::theme::Mode::Light, crate::theme::Mode::Dark] {
+            let theme = crate::theme(mode);
+            let t = tokens(&theme);
+            assert_eq!(t.mode, mode);
+            let color = |look, mark| read_mark(look, mark)(&theme).color;
+            for mark in [ReadMark::NotEveryone, ReadMark::Everyone] {
+                assert_eq!(color(IndicatorLook::Rustket, mark), Some(t.text_hint));
+            }
+            assert_eq!(
+                color(IndicatorLook::RocketChat, ReadMark::NotEveryone),
+                Some(t.rc_secondary_info)
+            );
+            assert_eq!(
+                color(IndicatorLook::RocketChat, ReadMark::Everyone),
+                Some(t.rc_info)
+            );
+        }
     }
 }
