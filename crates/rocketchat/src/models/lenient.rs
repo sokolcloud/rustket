@@ -57,9 +57,36 @@ pub struct Counted<T> {
     pub dropped: usize,
 }
 
+/// Longest element `_id` a drop log line quotes; a longer one is logged by
+/// its length.
+const LOGGED_ID_MAX: usize = 64;
+
+/// The `_id` of a list element as its drop is logged, kept on the stack: the
+/// element itself is consumed by the parse.
+enum LoggedId {
+    Missing,
+    Short([u8; LOGGED_ID_MAX], usize),
+    Long(usize),
+}
+
+impl LoggedId {
+    fn of(item: &Value) -> Self {
+        match item.get("_id").and_then(Value::as_str) {
+            None => Self::Missing,
+            Some(id) if id.len() > LOGGED_ID_MAX => Self::Long(id.len()),
+            Some(id) => {
+                let mut buf = [0; LOGGED_ID_MAX];
+                buf[..id.len()].copy_from_slice(id.as_bytes());
+                Self::Short(buf, id.len())
+            }
+        }
+    }
+}
+
 /// Parses a top-level list (messages, rooms, …), skipping invalid elements.
-/// Drops are logged at warn level with the element `_id` and the error without
-/// payload text ([`SafeJsonError`]), never content.
+/// Drops are logged at warn level with the element `_id` (its length when it
+/// is over 64 bytes) and the error without payload text ([`SafeJsonError`]),
+/// never content.
 pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
     let items = match v {
         Value::Array(items) => items,
@@ -68,15 +95,27 @@ pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
     let raw_len = items.len();
     let mut out = Vec::with_capacity(raw_len);
     for item in items {
-        let id = item.get("_id").and_then(Value::as_str).map(str::to_owned);
-        match serde_json::from_value(item) {
-            Ok(t) => out.push(t),
-            Err(e) => tracing::warn!(
-                id = id.as_deref().unwrap_or("?"),
-                ty = std::any::type_name::<T>(),
-                error = %SafeJsonError(&e),
-                "skipping invalid list element"
-            ),
+        let id = LoggedId::of(&item);
+        let e = match serde_json::from_value(item) {
+            Ok(t) => {
+                out.push(t);
+                continue;
+            }
+            Err(e) => e,
+        };
+        let ty = std::any::type_name::<T>();
+        let error = SafeJsonError(&e);
+        match id {
+            LoggedId::Long(id_len) => {
+                tracing::warn!(id_len, ty, %error, "skipping invalid list element");
+            }
+            LoggedId::Short(buf, len) => {
+                let id = std::str::from_utf8(&buf[..len]).unwrap_or("?");
+                tracing::warn!(id, ty, %error, "skipping invalid list element");
+            }
+            LoggedId::Missing => {
+                tracing::warn!(id = "?", ty, %error, "skipping invalid list element");
+            }
         }
     }
     Counted {
@@ -132,4 +171,83 @@ pub fn opt_map<'de, D: Deserializer<'de>, T: DeserializeOwned>(
         ),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct E {
+        #[serde(rename = "_id")]
+        _id: String,
+        _n: u32,
+    }
+
+    /// The warn lines `counted` writes for `v`. The subscriber takes every
+    /// level: a lower maximum would make the callsites of concurrent tests
+    /// that capture debug lines (`json_error`) skip them.
+    fn logged(v: Value) -> (Counted<E>, Vec<String>) {
+        let buf = Buf::default();
+        let w = buf.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        let c = tracing::subscriber::with_default(sub, || counted::<E>(v));
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let warn = out.lines().filter(|l| l.contains("WARN"));
+        (c, warn.map(str::to_owned).collect())
+    }
+
+    /// A 4 MiB `_id` on an element that does not parse writes a short line
+    /// with its length; a short id is logged itself.
+    #[test]
+    fn counted_logs_a_bounded_id() {
+        let long = "i".repeat(4 << 20);
+        let (c, lines) = logged(json!([
+            {"_id": long, "_n": "bad"},
+            {"_id": "short-id-1", "_n": "bad"},
+            {"_id": "ok", "_n": 1},
+            {"_n": "bad"},
+        ]));
+        assert_eq!((c.items.len(), c.raw_len, c.dropped), (1, 4, 3));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].len() < 200, "{} bytes", lines[0].len());
+        assert!(lines[0].contains("id_len=4194304"), "{}", lines[0]);
+        assert!(!lines[0].contains("iiii"), "{}", lines[0]);
+        assert!(lines[1].contains("id=\"short-id-1\""), "{}", lines[1]);
+        assert!(lines[2].contains("id=\"?\""), "{}", lines[2]);
+        // At exactly 64 bytes the id is still logged; one byte more, only its length.
+        let at = "j".repeat(64);
+        let over = "k".repeat(65);
+        let (_, lines) = logged(json!([{"_id": at, "_n": "x"}, {"_id": over, "_n": "x"}]));
+        assert!(lines[0].contains(&format!("id=\"{at}\"")), "{}", lines[0]);
+        assert!(
+            lines[1].contains("id_len=65") && !lines[1].contains("kkk"),
+            "{}",
+            lines[1]
+        );
+    }
 }

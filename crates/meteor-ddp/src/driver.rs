@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::{CapacityError, Error as WsError};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, trace, warn};
@@ -188,6 +189,8 @@ struct Conn {
     ping_sent: Option<Instant>,
     ping_counter: u64,
     ready_at: Option<Instant>,
+    /// Lost to an inbound message over `max_message_size`.
+    oversized: bool,
 }
 
 pub(crate) struct Driver {
@@ -482,14 +485,16 @@ impl Driver {
             ping_sent: None,
             ping_counter: 0,
             ready_at: None,
+            oversized: false,
         };
         let mut outcome = self
             .connection_loop(&mut ws, &mut conn, handshake_deadline)
             .await;
         if let Outcome::Lost { stable, .. } = &mut outcome {
-            *stable = conn
-                .ready_at
-                .is_some_and(|t| t.elapsed() >= self.config.backoff.stable_after);
+            *stable = self
+                .config
+                .backoff
+                .counts_as_stable(conn.ready_at.map(|t| t.elapsed()), conn.oversized);
         }
 
         let call_error = if matches!(outcome, Outcome::Closed) {
@@ -582,7 +587,13 @@ impl Driver {
                 frame = ws.next() => {
                     let msg = match frame {
                         None => return lost("connection closed by server"),
-                        Some(Err(e)) => return lost(format!("websocket error: {e}")),
+                        Some(Err(e)) => {
+                            conn.oversized = matches!(
+                                e,
+                                WsError::Capacity(CapacityError::MessageTooLong { .. })
+                            );
+                            return lost(format!("websocket error: {e}"));
+                        }
                         Some(Ok(msg)) => msg,
                     };
                     match msg {

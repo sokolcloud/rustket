@@ -68,6 +68,11 @@ pub struct BackoffConfig {
     pub jitter: f64,
     /// A connection that stayed ready this long resets the attempt counter.
     pub stable_after: Duration,
+    /// The same for a connection lost to an inbound message over
+    /// [`DdpConfig::max_message_size`]; never below `stable_after`. The server
+    /// re-sends a message on every change to it, so a short one would make
+    /// such losses reconnect at once again and again.
+    pub oversized_stable_after: Duration,
 }
 
 impl Default for BackoffConfig {
@@ -78,6 +83,7 @@ impl Default for BackoffConfig {
             factor: 2.0,
             jitter: 0.5,
             stable_after: Duration::from_secs(30),
+            oversized_stable_after: Duration::from_secs(600),
         }
     }
 }
@@ -95,6 +101,18 @@ impl BackoffConfig {
             1.0
         };
         Duration::try_from_secs_f64(capped * scale).unwrap_or(self.max)
+    }
+
+    /// Whether a lost connection resets the attempt counter: `lived` is how
+    /// long it was ready (`None` when it never was), `oversized` whether it was
+    /// lost to an inbound message over the size limit.
+    pub(crate) fn counts_as_stable(&self, lived: Option<Duration>, oversized: bool) -> bool {
+        let threshold = if oversized {
+            self.stable_after.max(self.oversized_stable_after)
+        } else {
+            self.stable_after
+        };
+        lived.is_some_and(|lived| lived >= threshold)
     }
 }
 
@@ -231,5 +249,46 @@ mod tests {
             let full = b.delay(attempt);
             assert!(d <= full && d >= full / 2, "{d:?} vs {full:?}");
         }
+    }
+
+    #[test]
+    fn oversized_loss_needs_the_longer_threshold() {
+        let b = BackoffConfig::default();
+        let secs = |s| Some(Duration::from_secs(s));
+        // Never ready: never stable.
+        assert!(!b.counts_as_stable(None, false));
+        assert!(!b.counts_as_stable(None, true));
+        // An ordinary loss: 30 s.
+        assert!(!b.counts_as_stable(secs(29), false));
+        assert!(b.counts_as_stable(secs(30), false));
+        assert!(b.counts_as_stable(secs(31), false));
+        // An oversized message: 10 min.
+        assert!(!b.counts_as_stable(secs(31), true));
+        assert!(!b.counts_as_stable(Some(Duration::from_millis(599_999)), true));
+        assert!(b.counts_as_stable(secs(600), true));
+        assert!(b.counts_as_stable(secs(3600), true));
+
+        // Never below `stable_after`.
+        let short = BackoffConfig {
+            oversized_stable_after: Duration::from_secs(5),
+            ..BackoffConfig::default()
+        };
+        assert!(!short.counts_as_stable(secs(10), true));
+        assert!(short.counts_as_stable(secs(30), true));
+        // Both zero: every ready connection is stable.
+        let zero = BackoffConfig {
+            stable_after: Duration::ZERO,
+            oversized_stable_after: Duration::ZERO,
+            ..BackoffConfig::default()
+        };
+        assert!(zero.counts_as_stable(Some(Duration::ZERO), true));
+        assert!(!zero.counts_as_stable(None, true));
+        // `Duration::MAX`: an oversized loss is never stable.
+        let never = BackoffConfig {
+            oversized_stable_after: Duration::MAX,
+            ..BackoffConfig::default()
+        };
+        assert!(!never.counts_as_stable(secs(u64::MAX / 2), true));
+        assert!(never.counts_as_stable(secs(30), false));
     }
 }

@@ -205,8 +205,8 @@ impl RestClient {
         }
         let status = resp.status().as_u16();
         let reset = ratelimit_reset_ms(resp.headers(), chrono::Utc::now().timestamp_millis());
-        let body = resp.bytes().await.map_err(map_timeout)?;
         if !(200..300).contains(&status) {
+            let body = super::error_body(resp).await.map_err(map_timeout)?;
             tracing::debug!(
                 status,
                 app_id,
@@ -215,6 +215,7 @@ impl RestClient {
             );
             return Err(Error::from_response(status, reset, &body));
         }
+        let body = resp.bytes().await.map_err(map_timeout)?;
         InteractionResponse::from_body(&body)
     }
 
@@ -316,12 +317,15 @@ impl RestClient {
         }
         let status = resp.status().as_u16();
         let reset = ratelimit_reset_ms(resp.headers(), chrono::Utc::now().timestamp_millis());
+        if !(200..300).contains(&status) {
+            let body = super::error_body(resp).await?;
+            return Err(Error::from_response(status, reset, &body));
+        }
         let body = resp.bytes().await?;
-        let failed = !(200..300).contains(&status)
-            || serde_json::from_slice::<Value>(&body).is_ok_and(|v| {
-                v.get("success").and_then(Value::as_bool) == Some(false)
-                    || v.get("status").and_then(Value::as_str) == Some("error")
-            });
+        let failed = serde_json::from_slice::<Value>(&body).is_ok_and(|v| {
+            v.get("success").and_then(Value::as_bool) == Some(false)
+                || v.get("status").and_then(Value::as_str) == Some("error")
+        });
         if failed {
             return Err(Error::from_response(status, reset, &body));
         }

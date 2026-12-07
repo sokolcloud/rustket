@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{body_json, http_response, joined, json_ok, serve, serve_noread};
@@ -825,4 +827,320 @@ async fn delete_own_account_body_and_errors() {
         body_json(&reqs[3]),
         json!({"password": rocketchat::auth::sha256_hex("right"), "confirmRelinquish": true})
     );
+}
+
+/// A server that answers every request with `status` and a body that never
+/// ends (8 KiB chunks, about 8 MB/s at most). The count goes up by one for
+/// each connection on which a write failed: the client closed it.
+async fn serve_endless(status: &'static str) -> (u16, Arc<AtomicUsize>) {
+    serve_endless_with(status, 8192, Duration::from_millis(1)).await
+}
+
+/// [`serve_endless`] with `chunk` bytes every `every`.
+async fn serve_endless_with(
+    status: &'static str,
+    chunk: usize,
+    every: Duration,
+) -> (u16, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let closed = Arc::new(AtomicUsize::new(0));
+    let count = closed.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let count = count.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let mut seen = Vec::new();
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+                );
+                if s.write_all(head.as_bytes()).await.is_err() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                let chunk = vec![b'x'; chunk];
+                loop {
+                    if s.write_all(&chunk).await.is_err() {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    tokio::time::sleep(every).await;
+                }
+            });
+        }
+    });
+    (port, closed)
+}
+
+/// Waits until the server counted `n` connections closed by the client.
+async fn wait_closed(closed: &AtomicUsize, n: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while closed.load(Ordering::SeqCst) < n {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the client kept a connection open: {} of {n} closed",
+            closed.load(Ordering::SeqCst)
+        )
+    });
+}
+
+/// A non-2xx answer whose body never ends gives its error after at most
+/// 64 KiB, and the client drops the connection (the test fails by its own
+/// timeout when the body is read whole).
+#[tokio::test]
+async fn endless_error_bodies_are_read_to_64_kib() {
+    for status in ["500 Internal Server Error", "404 Not Found"] {
+        let (pa, closed) = serve_endless(status).await;
+        let code: u16 = status[..3].parse().unwrap();
+        let c = client(&format!("http://127.0.0.1:{pa}"));
+        let e = tokio::time::timeout(Duration::from_secs(20), c.me())
+            .await
+            .expect("the error body was read past 64 KiB")
+            .unwrap_err();
+        match &e {
+            Error::Status { status, body } => {
+                assert_eq!(*status, code);
+                assert_eq!(body.len(), 512, "from_response keeps 512 characters");
+            }
+            other => panic!("{other:?}"),
+        }
+        let e = tokio::time::timeout(Duration::from_secs(20), c.download("/file-upload/x"))
+            .await
+            .expect("the download error body was read past 64 KiB")
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&e, Error::Status { status, .. } if *status == code),
+            "{e:?}"
+        );
+        wait_closed(&closed, 2).await;
+    }
+}
+
+/// A failed download whose error body trickles (one byte every 20 ms, so
+/// every single read is within the read timeout) gives its error once the
+/// read timeout has passed.
+#[tokio::test]
+async fn trickling_download_error_bodies_end_at_the_read_timeout() {
+    let (pa, closed) = serve_endless_with("404 Not Found", 1, Duration::from_millis(20)).await;
+    let config = RestConfig {
+        read_timeout: Duration::from_millis(300),
+        ..RestConfig::default()
+    };
+    let c = client_with(&format!("http://127.0.0.1:{pa}"), config);
+    let e = tokio::time::timeout(Duration::from_secs(20), c.download("/file-upload/x"))
+        .await
+        .expect("the trickling error body was read past the read timeout")
+        .err()
+        .unwrap();
+    assert!(matches!(&e, Error::Status { status: 404, .. }), "{e:?}");
+    wait_closed(&closed, 1).await;
+}
+
+fn block_action() -> rocketchat::uikit::UserInteraction {
+    rocketchat::uikit::UserInteraction::BlockAction {
+        action_id: "a".into(),
+        payload: rocketchat::uikit::BlockActionPayload {
+            block_id: "b".into(),
+            value: None,
+        },
+        container: rocketchat::uikit::Container::Message("m1".into()),
+        mid: Some("m1".into()),
+        tmid: None,
+        rid: Some("r1".into()),
+        trigger_id: "T".into(),
+    }
+}
+
+/// Method calls, app calls and the translation file read a non-2xx body that
+/// never ends to 64 KiB too, and drop the connection.
+#[tokio::test]
+async fn endless_error_bodies_of_other_calls_are_read_to_64_kib() {
+    let (pa, closed) = serve_endless("502 Bad Gateway").await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let bound = Duration::from_secs(20);
+    let is_502 = |e: &Error| matches!(e, Error::Status { status: 502, .. });
+    let e = tokio::time::timeout(bound, c.method_call::<Value>("loadHistory", json!([])))
+        .await
+        .expect("method.call read the error body past 64 KiB")
+        .unwrap_err();
+    assert!(is_502(&e), "{e:?}");
+    let e = tokio::time::timeout(
+        bound,
+        c.ui_interaction_with_timeout("app1", &block_action(), Duration::from_secs(60)),
+    )
+    .await
+    .expect("ui.interaction read the error body past 64 KiB")
+    .unwrap_err();
+    assert!(is_502(&e), "{e:?}");
+    let e = tokio::time::timeout(bound, c.app_settings("app1"))
+        .await
+        .expect("apps/<id>/settings read the error body past 64 KiB")
+        .unwrap_err();
+    assert!(is_502(&e), "{e:?}");
+    let e = tokio::time::timeout(bound, c.server_translations("en"))
+        .await
+        .expect("the translation file read the error body past 64 KiB")
+        .unwrap_err();
+    assert!(is_502(&e), "{e:?}");
+    wait_closed(&closed, 4).await;
+}
+
+/// Short error bodies of method calls, app calls and the translation file
+/// give the errors they always gave.
+#[tokio::test]
+async fn short_error_bodies_of_other_calls_keep_their_errors() {
+    let reset = (chrono::Utc::now().timestamp_millis() + 600_000).to_string();
+    let frame = json!({
+        "msg": "result",
+        "id": "1",
+        "error": {
+            "isClientSafe": true,
+            "error": "error-action-not-allowed",
+            "reason": "Not allowed",
+            "message": "Not allowed [error-action-not-allowed]",
+            "errorType": "Meteor.Error"
+        }
+    })
+    .to_string();
+    let method_body = json!({"success": false, "message": frame}).to_string();
+    let (pa, _) = serve(move |req| {
+        let rate_limited = || {
+            http_response(
+                "429 Too Many Requests",
+                &[("Content-Type", "application/json"), ("x-ratelimit-reset", &reset)],
+                r#"{"success":false,"error":"Error, too many requests. [error-too-many-requests]"}"#,
+            )
+        };
+        Some(if req.contains("/method.call/") {
+            bad_request(&method_body)
+        } else if req.contains("/apps/ui.interaction/") || req.contains("/apps/limited/settings") {
+            rate_limited()
+        } else if req.contains("/apps/off/settings") {
+            json_ok(r#"{"success":false,"error":"App not found"}"#)
+        } else {
+            http_response("404 Not Found", &[("Content-Type", "text/plain")], "Not Found")
+        })
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    match c
+        .method_call::<Value>("loadHistory", json!([]))
+        .await
+        .unwrap_err()
+    {
+        Error::Method(me) => {
+            assert_eq!(me.code().as_deref(), Some("error-action-not-allowed"));
+            assert_eq!(me.reason.as_deref(), Some("Not allowed"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let limited = |e: Error| match e {
+        Error::RateLimited {
+            retry_after,
+            message,
+        } => {
+            let after = retry_after.unwrap();
+            assert!(after > Duration::from_secs(500) && after <= Duration::from_secs(600));
+            assert_eq!(
+                message.as_deref(),
+                Some("Error, too many requests. [error-too-many-requests]")
+            );
+        }
+        other => panic!("{other:?}"),
+    };
+    limited(c.ui_interaction("app1", &block_action()).await.unwrap_err());
+    limited(c.app_settings("limited").await.unwrap_err());
+    match c.app_settings("off").await.unwrap_err() {
+        Error::Api { status, error, .. } => {
+            assert_eq!(status, 200);
+            assert_eq!(error.as_deref(), Some("App not found"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match c.server_translations("en").await.unwrap_err() {
+        Error::Status { status, body } => {
+            assert_eq!(status, 404);
+            assert_eq!(body, "Not Found");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Short error bodies give the errors they always gave: the API envelope,
+/// a rate limit with its reset, a plain text status.
+#[tokio::test]
+async fn short_error_bodies_keep_their_errors() {
+    let reset = (chrono::Utc::now().timestamp_millis() + 600_000).to_string();
+    let (pa, _) = serve(move |req| {
+        Some(if req.contains("/me") {
+            bad_request(r#"{"success":false,"error":"Nope [error-x]","errorType":"error-x","message":"Nope"}"#)
+        } else if req.contains("rate") {
+            http_response(
+                "429 Too Many Requests",
+                &[("Content-Type", "application/json"), ("x-ratelimit-reset", &reset)],
+                r#"{"success":false,"error":"Error, too many requests. [error-too-many-requests]"}"#,
+            )
+        } else {
+            http_response("503 Service Unavailable", &[("Content-Type", "text/plain")], "down for maintenance")
+        })
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    match c.me().await.unwrap_err() {
+        Error::Api {
+            status,
+            error,
+            error_type,
+            message,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(error.as_deref(), Some("Nope [error-x]"));
+            assert_eq!(error_type.as_deref(), Some("error-x"));
+            assert_eq!(message.as_deref(), Some("Nope"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let e = c
+        .get::<Value>("rate.limited", &rocketchat::rest::Query::new())
+        .await
+        .unwrap_err();
+    match e {
+        Error::RateLimited {
+            retry_after,
+            message,
+        } => {
+            let after = retry_after.unwrap();
+            assert!(after > Duration::from_secs(500) && after <= Duration::from_secs(600));
+            assert_eq!(
+                message.as_deref(),
+                Some("Error, too many requests. [error-too-many-requests]")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let e = c.download("/file-upload/x").await.err().unwrap();
+    match e {
+        Error::Status { status, body } => {
+            assert_eq!(status, 503);
+            assert_eq!(body, "down for maintenance");
+        }
+        other => panic!("{other:?}"),
+    }
 }
