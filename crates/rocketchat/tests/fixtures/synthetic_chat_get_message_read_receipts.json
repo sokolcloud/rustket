@@ -19,7 +19,7 @@
       "userId": "bO8bU5eR2iD4xY7zK",
       "messageId": "aB3dE5fG7hJ9kL1mN",
       "ts": "2026-12-03T09:12:05.481Z",
-      "_updatedAt": "2026-12-03T09:12:05.130Z",
+      "_updatedAt": "2026-12-03T09:12:05.488Z",
       "user": {
         "_id": "bO8bU5eR2iD4xY7zK",
         "username": "bob",
@@ -32,7 +32,7 @@
       "userId": "dA4vE7uS9eR1iD3xQ",
       "messageId": "aB3dE5fG7hJ9kL1mN",
       "ts": "2026-12-03T09:18:30.777Z",
-      "_updatedAt": "2026-12-03T09:18:30.130Z"
+      "_updatedAt": "2026-12-03T09:18:30.784Z"
     },
     {
       "_id": "aB3dE5fG7hJ9kL1mNbO8bU5eR2iD4xY7zL",
@@ -40,7 +40,7 @@
       "userId": "bO8bU5eR2iD4xY7zK",
       "messageId": "aB3dE5fG7hJ9kL1mN",
       "ts": "2026-12-03T09:25:59.300Z",
-      "_updatedAt": "2026-12-03T09:25:59.130Z",
+      "_updatedAt": "2026-12-03T09:25:59.307Z",
       "user": {
         "_id": "bO8bU5eR2iD4xY7zK",
         "username": "bob"

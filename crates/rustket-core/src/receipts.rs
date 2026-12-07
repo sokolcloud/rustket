@@ -263,6 +263,11 @@ mod tests {
             assert_eq!(mark(&ws, &item), None);
         }
         assert!(!offers_list(&ws, &pending));
+        let unsent = TimelineItem {
+            message: msg("q", "r", 1000, "me"),
+            state: DeliveryState::Sending,
+        };
+        assert_eq!(mark(&ws, &unsent), None);
 
         ws.open_room("r");
         ws.apply_ephemeral_message(msg("eph", "r", 2000, "u"));

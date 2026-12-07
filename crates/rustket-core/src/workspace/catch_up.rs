@@ -170,8 +170,9 @@ fn feeds_timelines(name: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::feeds_timelines;
+    use super::{Workspace, feeds_timelines};
 
     #[test]
     fn timeline_streams() {
@@ -199,7 +200,10 @@ mod tests {
     /// held catch-up time brings back what a lost event would have said.
     #[test]
     fn messages_read_stream_feeds_timelines() {
-        assert!(feeds_timelines("stream-notify-room:r1/messagesRead"));
-        assert!(!feeds_timelines("stream-notify-room-users:r1/messagesRead"));
+        let mut ws = Workspace::new();
+        ws.open_room("r1");
+        assert!(!ws.timeline("r1").unwrap().is_held());
+        ws.streams_down(&["stream-notify-room:r1/messagesRead".to_owned()]);
+        assert!(ws.timeline("r1").unwrap().is_held());
     }
 }

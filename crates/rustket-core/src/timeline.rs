@@ -1199,6 +1199,12 @@ mod tests {
         b.ts = Some(ts(1100));
         b.updated_at = b.ts;
         t.extend([a, b]);
+        assert_eq!(
+            t.mark_read_where(500, |m| m.tmid.is_none()),
+            0,
+            "ts == until stays"
+        );
+        assert_eq!(t.parent().unwrap().unread, Some(true));
         let n = t.mark_read_where(2000, |m| m.tmid.is_none() || m.tshow == Some(true));
         assert_eq!(n, 2);
         assert_eq!(t.parent().unwrap().unread, None);

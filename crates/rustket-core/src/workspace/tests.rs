@@ -427,6 +427,47 @@ fn thread_event_clears_replies_and_room_tshow_copy() {
 }
 
 #[test]
+fn events_raise_the_floor_for_later_copies() {
+    let mut ws = read_receipts_room();
+    ws.apply_messages_read("r1", Some(ts(5000)), None);
+    ws.apply_messages_read("r1", Some(ts(5000)), Some("p"));
+    // Copies asked before the events: same `_updatedAt`, still unread.
+    let stale = |id: &str, ms: i64, tmid: Option<&str>| {
+        let mut m = msg(id, "r1", ms, "u");
+        m.unread = Some(true);
+        m.tmid = tmid.map(Into::into);
+        m
+    };
+    ws.apply_message(stale("c", 1300, None));
+    ws.apply_message(stale("a", 1100, Some("p")));
+    assert_eq!(unread_in(ws.timeline("r1").unwrap(), "c"), None);
+    assert_eq!(unread_in(ws.thread("p").unwrap(), "a"), None);
+}
+
+#[test]
+fn events_stay_in_their_room_and_thread() {
+    let mut ws = read_receipts_room();
+    let mut q = msg("q", "r1", 1400, "u");
+    q.unread = Some(true);
+    let mut d = msg("d", "r1", 1500, "u");
+    d.unread = Some(true);
+    d.tmid = Some("q".into());
+    d.tshow = Some(true);
+    ws.apply_message(q);
+    ws.apply_message(d);
+    ws.apply_messages_read("r2", Some(ts(5000)), None);
+    let th = ws.thread("p").unwrap();
+    assert_eq!(th.parent().unwrap().unread, Some(true));
+    assert_eq!(unread_in(th, "b"), Some(true));
+    ws.apply_messages_read("r1", Some(ts(5000)), Some("p"));
+    assert_eq!(
+        unread_in(ws.timeline("r1").unwrap(), "d"),
+        Some(true),
+        "other thread"
+    );
+}
+
+#[test]
 fn missing_until_changes_nothing() {
     let mut ws = read_receipts_room();
     let (vr, vt) = (
