@@ -7,10 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read receipts, on servers that keep them: a check at the right end of a
+  message's first line, one while someone in the room has not read the
+  message and two when everyone has (blue in the Rocket.Chat look), with a
+  tooltip. Shown in a room's feed and its thread panels, not in
+  omnichannel rooms.
+- "Read receipts" in a message's menu, where the server keeps lists of
+  readers: who has read the message and when, with a filter from 13
+  readers on and 200 rows at a time. While not everyone has read it, a
+  "Not yet" tab lists the members without a receipt, in rooms of up to 100
+  members.
+- Settings, Help: a "Read receipts" card with the server's two settings,
+  the two marks and the rules.
+
 ### Changed
 
 - In the quick switcher a user's avatar initials come from the display name
   alone, as in the directory.
+- A click on a reaction sets what the message showed (add it, or take it
+  back) instead of flipping whatever the server holds, so a second quick
+  click no longer undoes the first. If the row was out of date and the
+  server already holds that state, the click changes nothing until the
+  message is updated.
+- A message whose formatting is very large (20,001 to 24,576 parts, for
+  example several thousand emoji) is shown formatted; it fell back to plain
+  text. A link or image whose address is longer than 8 KiB shows its label
+  as plain text, a mention longer than 255 bytes shows as plain `@name`,
+  and an emoji with an over-long code shows as text.
+- While the server keeps read receipts, Rustket reports your reading as
+  the web client does: a room or a followed thread is reported read for
+  each newer message from someone else that was on screen in the focused
+  window with the view at the newest message, not only while it shows
+  unread, so the marks your colleagues see follow what you have read. A
+  room is still not marked before its first unread message was seen
+  (unless "Mark rooms as read on open" is on). A room opened on such a
+  server loads its first page once its live updates are subscribed, at
+  most 3 seconds later. Without read receipts nothing changes.
 
 ### Fixed
 
@@ -36,6 +70,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fingerprint.
 - The unread bar and the connection strip put their buttons on a second
   line when the window is too narrow for one.
+- A server or a proxy that answers a request with an endless or very large
+  error page no longer makes Rustket hold it in memory until the request
+  times out, and a failed download whose error page arrives a byte at a
+  time ends within a minute instead of hanging: an error answer is read to
+  at most 64 KiB.
+- A message too large for the connection (over 16 MiB) no longer makes
+  every Rustket in its room reconnect at once, again and again, each time
+  someone reacts to it or replies in its thread: the pauses between such
+  reconnects now grow up to 30 seconds until the connection has held for
+  ten minutes. Within ten minutes after a connection problem, such a
+  message can delay the reconnect by up to 30 seconds; Retry now
+  reconnects at once.
+- The notification for a very long end-to-end encrypted message carries at
+  most 4 KiB of its text.
+- A log line about a server record that could not be read no longer
+  carries an identifier longer than 64 bytes.
 
 ## [0.4.1] - 2026-12-03
 

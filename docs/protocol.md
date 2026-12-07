@@ -204,6 +204,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - API calls have only a 60 s total limit. A read timeout would also cap the time to the first
     byte, so API calls don't use one.
   - Downloads have a 30 s read timeout (time to first byte and between reads) and no total limit.
+  - A non-2xx body (API calls, method calls, app calls, the server's translation files and
+    downloads) is read to at most 64 KiB; the rest is not read. A download's error body is read
+    for at most one read timeout after the response head.
   - Uploads are guarded by a watchdog: they abort after 60 s without sending progress, or 120 s
     without a response once the whole body is sent (`Error::Timeout`).
   - All values are configurable in `RestConfig`.
@@ -380,10 +383,13 @@ test cannot trigger without changing global server state).
   if that takes longer than `resync_wait` (15 s) it is emitted anyway (`complete: false`) and
   again once they are (`complete: true`).
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.
-- Limits: DDP frames are capped at 16 MiB. Any user can submit a message with an empty `msg` and
-  an arbitrary `md`, which the server relays verbatim (also through REST history). The models
-  drop any `md` / `descriptionMd` tree over 32 JSON levels, 20,000 values or 1 MiB of text
-  before decoding it (decoding cost grows with depth times size); `msg` stays.
+- Limits: DDP frames are capped at 16 MiB. A connection lost to a frame over that limit resets
+  the reconnect backoff only when it was ready for 10 minutes
+  (`BackoffConfig::oversized_stable_after`), other losses after 30 s (`stable_after`). Any user
+  can submit a message with an empty `msg` and an arbitrary `md`, which the server relays
+  verbatim (also through REST history). The models drop any `md` / `descriptionMd` tree over 32
+  JSON levels, 20,000 values or 1 MiB of text before decoding it (decoding cost grows with depth
+  times size); `msg` stays.
 - Offline: streams are only (re)subscribed on a live connection; a subscribe that times out
   because the connection dropped is retried as soon as it is back (no backoff, not reported as
   degraded). `watch_room` called offline returns at once and `RoomWatch::missing()` lists the

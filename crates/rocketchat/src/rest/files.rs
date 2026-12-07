@@ -408,7 +408,12 @@ impl RestClient {
         }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            let body = response.bytes().await.unwrap_or_default();
+            let body =
+                tokio::time::timeout(self.config().read_timeout, super::error_body(response))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
             return Err(Error::from_response(status, None, &body));
         }
         let content_type = response

@@ -210,10 +210,11 @@ impl RestClient {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        let body = resp.bytes().await?;
         if !(200..300).contains(&status) {
+            let body = crate::rest::error_body(resp).await?;
             return Err(Error::from_response(status, None, &body));
         }
+        let body = resp.bytes().await?;
         server_translations_from_bytes(&body)
     }
 }

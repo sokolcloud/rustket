@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rocketchat::models::Message;
+use rocketchat::models::{Message, Reaction};
 
 use crate::presence::Presence;
 
@@ -95,6 +95,27 @@ pub fn total(groups: &[ReactionGroup]) -> usize {
     groups.iter().map(|g| g.users.len()).sum()
 }
 
+/// `shouldReact` of a click on reaction `emoji` (with or without colons) of
+/// `m` by user `me`: the opposite of the own reaction the client shows, so
+/// the server never flips a state the user did not see; `None` (the server
+/// toggles) when the message or the own username is not known.
+pub fn should_react(m: Option<&Message>, me: Option<&str>, emoji: &str) -> Option<bool> {
+    let (m, me) = (m?, me?);
+    // Stored keys carry colons; the server adds them the same way.
+    let key = format!(":{}:", emoji.replace(':', ""));
+    let mine = m
+        .reactions
+        .as_ref()
+        .and_then(|map| map.get(&key))
+        .is_some_and(|r| reacted_by(r, me));
+    Some(!mine)
+}
+
+/// User `me` is among the users of reaction `r`.
+pub fn reacted_by(r: &Reaction, me: &str) -> bool {
+    r.usernames.iter().any(|u| u == me)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -160,5 +181,33 @@ mod tests {
                 ("bob", vec![":thumbsup:", ":eyes:"]),
             ]
         );
+    }
+
+    /// A click asks for the opposite of the own state shown, whichever way
+    /// the call site writes the emoji; unknown message or user: a toggle.
+    #[test]
+    fn should_react_follows_the_own_state() {
+        let m = msg(serde_json::json!({
+            ":tada:": {"usernames": ["alice", "bob"]},
+            ":eyes:": {"usernames": ["carol"]},
+            ":empty:": {"usernames": []},
+        }));
+        for emoji in [":tada:", "tada"] {
+            assert_eq!(should_react(Some(&m), Some("bob"), emoji), Some(false));
+        }
+        // Another user's reaction with the same emoji.
+        for emoji in [":eyes:", "eyes"] {
+            assert_eq!(should_react(Some(&m), Some("bob"), emoji), Some(true));
+        }
+        // No such reaction yet, an emptied one, a message without reactions.
+        assert_eq!(should_react(Some(&m), Some("bob"), ":smile:"), Some(true));
+        assert_eq!(should_react(Some(&m), Some("bob"), "empty"), Some(true));
+        let bare = Message::default();
+        assert_eq!(should_react(Some(&bare), Some("bob"), "tada"), Some(true));
+        // A username is matched exactly.
+        assert_eq!(should_react(Some(&m), Some("Bob"), "tada"), Some(true));
+        // Unknown message or own username.
+        assert_eq!(should_react(None, Some("bob"), ":tada:"), None);
+        assert_eq!(should_react(Some(&m), None, ":tada:"), None);
     }
 }

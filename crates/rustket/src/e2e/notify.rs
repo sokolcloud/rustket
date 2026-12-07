@@ -16,7 +16,7 @@ pub fn prepare(ws: &Workspace, mut n: Box<DesktopNotification>) -> Box<DesktopNo
         m.decrypt_notification(&n.payload.rid, &serde_json::json!({ "content": content }))
     });
     let body = match decrypted {
-        Some(text) if !text.trim().is_empty() => text,
+        Some(text) if !text.trim().is_empty() => cut(text),
         _ => t!("e2e.encrypted_message").into_owned(),
     };
     // Keep the server's "<sender>: " prefix (group rooms), replace the rest.
@@ -31,6 +31,24 @@ pub fn prepare(ws: &Workspace, mut n: Box<DesktopNotification>) -> Box<DesktopNo
     n.payload.message.msg = body;
     n.payload.message.content = None;
     n
+}
+
+/// Longest decrypted body a notification carries, in bytes.
+const BODY_MAX: usize = 4096;
+
+/// `text` cut to [`BODY_MAX`] bytes at a character boundary, with "…" when
+/// cut.
+fn cut(mut text: String) -> String {
+    if text.len() > BODY_MAX {
+        let mut end = BODY_MAX;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('\u{2026}');
+        text.shrink_to_fit();
+    }
+    text
 }
 
 #[cfg(test)]
@@ -78,5 +96,47 @@ mod tests {
         let n = prepare(&ws, Box::new(n));
         assert_eq!(n.text, "bob: hello there");
         assert_eq!(n.payload.message.msg, "hello there");
+    }
+
+    /// A decrypted body over 4 KiB is cut at a character boundary, with "…",
+    /// in the text and in the payload; one of exactly 4 KiB is kept whole.
+    #[tokio::test]
+    async fn long_decrypted_bodies_are_cut() {
+        let (mgr, key, _) = crate::e2e::shown::tests::manager_with_key("r-l").await;
+        let mut ws = Workspace::new();
+        ws.set_e2e(Some(mgr));
+        let notify = |msg: &str| {
+            let mut n = DesktopNotification {
+                text: "bob:".into(),
+                ..Default::default()
+            };
+            n.payload.rid = "r-l".into();
+            n.payload.message.t = Some("e2e".into());
+            n.payload.message.content = Some(
+                key.encrypt_json(&serde_json::json!({ "msg": msg }))
+                    .unwrap()
+                    .to_json(),
+            );
+            prepare(&ws, Box::new(n))
+        };
+        let long = format!("{}\u{e9}", "a".repeat(4095));
+        assert_eq!(long.len(), 4097);
+        let n = notify(&long);
+        let want = format!("{}\u{2026}", "a".repeat(4095));
+        assert_eq!(n.payload.message.msg, want);
+        assert_eq!(n.text, format!("bob: {want}"));
+        let exact = "b".repeat(4096);
+        let n = notify(&exact);
+        assert_eq!(n.payload.message.msg, exact);
+        let n = notify("short \u{e9}");
+        assert_eq!(n.text, "bob: short \u{e9}");
+    }
+
+    /// A cut text gives back the memory of the rest.
+    #[test]
+    fn cut_texts_give_the_memory_back() {
+        let cut = cut("a".repeat(1 << 20));
+        assert_eq!(cut.len(), BODY_MAX + '\u{2026}'.len_utf8());
+        assert!(cut.capacity() < 2 * BODY_MAX, "{}", cut.capacity());
     }
 }

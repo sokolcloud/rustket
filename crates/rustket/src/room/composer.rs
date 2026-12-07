@@ -932,11 +932,23 @@ impl Composer {
                                 Action::task(Task::batch([self.after_edit(ctx), self.focus()]))
                                     .with(used)
                             }
-                            PickTarget::React(mid) => Action::task(ctx.rest_task(
-                                move |rest| async move { rest.react(&mid, &key, None).await },
-                                Message::Reacted,
-                            ))
-                            .with(used),
+                            PickTarget::React(mid) => {
+                                let should = rustket_core::reactions::should_react(
+                                    find_message(
+                                        ctx.workspace,
+                                        &self.rid,
+                                        self.tmid.as_deref(),
+                                        &mid,
+                                    ),
+                                    ctx.workspace.username(),
+                                    &key,
+                                );
+                                Action::task(ctx.rest_task(
+                                    move |rest| async move { rest.react(&mid, &key, should).await },
+                                    Message::Reacted,
+                                ))
+                                .with(used)
+                            }
                         }
                     }
                 }

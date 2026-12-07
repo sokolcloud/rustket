@@ -41,7 +41,8 @@ pub enum Msg {
     Act(String, Act),
     /// Open (`Some(mid)`) or close the "more" menu of a message.
     Menu(Option<String>),
-    /// Toggle reaction `emoji` on message `mid`.
+    /// Add or remove (the opposite of what the row shows) reaction `emoji`
+    /// on message `mid`.
     React(String, String),
     OpenThread(String),
     OpenRoom(String),
@@ -315,8 +316,13 @@ impl Interactions {
                 if !rustket_core::permissions::can_react(ctx.workspace, ctx.rid) {
                     return Action::none();
                 }
+                let should = rustket_core::reactions::should_react(
+                    find_message(ctx.workspace, ctx.rid, &self.source, &mid),
+                    ctx.workspace.username(),
+                    &emoji,
+                );
                 Action::task(ctx.rest_task(
-                    move |rest| async move { rest.react(&mid, &emoji, None).await },
+                    move |rest| async move { rest.react(&mid, &emoji, should).await },
                     |r| Msg::ActionDone(Act::React, r),
                 ))
             }
