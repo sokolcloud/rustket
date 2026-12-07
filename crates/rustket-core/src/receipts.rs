@@ -110,13 +110,22 @@ impl Readers {
     }
 
     /// Rows whose username or name contains `filter`, case-folded; all when
-    /// empty.
+    /// empty. One leading `@` (as in `@username`) asks for the username only.
     pub fn matching<'a>(&'a self, filter: &'a str) -> impl Iterator<Item = &'a ReadReceipt> + 'a {
-        let filter = filter.trim().to_lowercase();
+        let filter = filter.trim();
+        let (filter, username_only) = match filter.strip_prefix('@') {
+            Some(rest) => (rest.to_lowercase(), true),
+            None => (filter.to_lowercase(), false),
+        };
         self.rows.iter().filter(move |r| {
             filter.is_empty()
                 || r.user.as_ref().is_some_and(|u| {
-                    [u.username.as_deref(), u.name.as_deref()]
+                    let name = if username_only {
+                        None
+                    } else {
+                        u.name.as_deref()
+                    };
+                    [u.username.as_deref(), name]
                         .into_iter()
                         .flatten()
                         .any(|s| s.to_lowercase().contains(&filter))
@@ -420,6 +429,24 @@ mod tests {
         assert_eq!(ids("öLUND"), ["2"]);
         assert_eq!(ids("name"), ["1"]);
         assert!(ids("zzz").is_empty());
+    }
+
+    /// `@username`, as the dialog's second line shows it, finds the reader by
+    /// username only.
+    #[test]
+    fn readers_matching_takes_one_leading_at_as_username() {
+        let list = vec![
+            receipt("1", "a", Some("alice"), Some(1)),
+            receipt("2", "b", Some("bob"), Some(2)),
+            receipt("3", "n", None, Some(3)),
+        ];
+        let r = Readers::new(list, "x");
+        let ids = |f: &str| r.matching(f).map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("@ALI"), ["1"]);
+        assert_eq!(ids(" @bo "), ["2"]);
+        assert_eq!(ids("@"), ["1", "2", "3"]);
+        assert!(ids("@name").is_empty(), "names are not usernames");
+        assert!(ids("@@ali").is_empty());
     }
 
     #[test]

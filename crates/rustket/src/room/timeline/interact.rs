@@ -102,9 +102,15 @@ pub struct Interactions {
     pub viewer: Viewer,
     pub menu: Option<String>,
     dialog: Option<Dialog>,
-    /// Loads of the read receipts dialog so far (its `seq`).
+    /// Loads of the read receipts dialog so far (its `seq`), counted from
+    /// this list's own base ([`RECEIPTS_BASE`]).
     receipts_seq: u64,
 }
+
+/// Lists made so far: each counts its dialog loads from its own base, so a
+/// room view opened again never takes an answer meant for the view before it
+/// (room tasks carry the room, not the view).
+static RECEIPTS_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn toast_error(title: String, body: String) -> Effect {
     Effect::Toast(BannerKind::Error, title, body)
@@ -157,7 +163,7 @@ impl Interactions {
             viewer: Viewer::new(),
             menu: None,
             dialog: None,
-            receipts_seq: 0,
+            receipts_seq: RECEIPTS_BASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
         }
     }
 
@@ -376,7 +382,8 @@ impl Interactions {
                     }
                     Err(f) => {
                         let why = rustket_core::receipts::classify(f.error());
-                        dialogs::ReceiptsState::Failed(why, receipts_error_text(why, f.error()))
+                        let text = receipts_error_text(why, f.error(), ctx.session.is_some());
+                        dialogs::ReceiptsState::Failed(why, text)
                     }
                 };
                 // Read by everyone while the list was on its way.
@@ -394,6 +401,10 @@ impl Interactions {
                 else {
                     return Action::none();
                 };
+                // A second click while the first retry loads.
+                if !matches!(state, dialogs::ReceiptsState::Failed(..)) {
+                    return Action::none();
+                }
                 *loaded_unread = find_message(ctx.workspace, ctx.rid, &self.source, mid)
                     .is_some_and(|m| m.unread == Some(true));
                 self.receipts_seq += 1;
@@ -878,6 +889,7 @@ fn fetch_receipts(ctx: &UpdateCtx<'_>, mid: String, seq: u64) -> Action<Msg> {
 fn receipts_error_text(
     why: rustket_core::receipts::ReceiptsFailure,
     e: &rocketchat::Error,
+    connected: bool,
 ) -> String {
     use rocketchat::Error as E;
     use rustket_core::receipts::ReceiptsFailure as F;
@@ -887,9 +899,11 @@ fn receipts_error_text(
         F::NoAccess => t!("room_timeline.receipts_no_access").into_owned(),
         F::RateLimited => t!("errors.rate_limited").into_owned(),
         F::Other => match e {
-            E::Unauthorized { .. } | E::Timeout(_) | E::Tls(_) | E::Certificate { .. } => {
-                crate::error::user_text(e)
-            }
+            // `rest_task` without a session, or a token the server no longer
+            // takes: never "Wrong username or password".
+            E::Unauthorized { .. } if !connected => t!("errors.network").into_owned(),
+            E::Unauthorized { .. } => t!("app.session_expired").into_owned(),
+            E::Timeout(_) | E::Tls(_) | E::Certificate { .. } => crate::error::user_text(e),
             E::Http(_) if e.is_transient() => crate::error::user_text(e),
             _ => t!("errors.unexpected_answer").into_owned(),
         },
@@ -1882,6 +1896,15 @@ mod tests {
                 t!("errors.unexpected_answer"),
             ),
             (E::Timeout("SECRET"), F::Other, t!("errors.timeout")),
+            // No session yet (`rest_task`): never "Wrong username or password".
+            (
+                E::Unauthorized {
+                    message: Some("SECRET".into()),
+                    code: None,
+                },
+                F::Other,
+                t!("errors.network"),
+            ),
         ];
         let mut r = Receipts::new();
         let mut i = Interactions::new(Source::Room);
@@ -1909,6 +1932,7 @@ mod tests {
                 t!("errors.not_rocketchat").as_ref(),
                 "{case}"
             );
+            assert_ne!(shown.as_str(), t!("errors.unauthorized").as_ref(), "{case}");
             let a = i.update(Msg::ReceiptsRetry, &mut ctx);
             assert_eq!(a.task.units(), 1, "{case}");
             let (_, again, state, ..) = receipts_dialog(&i);
@@ -1920,12 +1944,12 @@ mod tests {
             Msg::ReceiptsLoaded {
                 mid: "m1".into(),
                 seq,
-                result: Err(api(400, "error-invalid-room").into()),
+                result: Err(E::Timeout("t").into()),
             },
             &mut ctx,
         );
         let texts = r.texts(&i);
-        assert!(texts.contains(&t!("room_timeline.receipts_no_access").into_owned()));
+        assert!(texts.contains(&t!("errors.timeout").into_owned()));
         assert!(texts.contains(&t!("room_timeline.retry").into_owned()));
         let retry = crate::tree_probe::click_text(
             i.overlay(&r.view_ctx()).unwrap().1,
@@ -2475,5 +2499,201 @@ mod tests {
             &mut r.ctx(),
         );
         assert_ne!(members_seq(&i), seq, "the first dialog's answer");
+    }
+
+    /// A 401 with a session: the token is no longer taken, not a wrong
+    /// password; without one: the network text.
+    #[test]
+    fn unauthorized_load_is_no_sign_in_text() {
+        use rustket_core::receipts::ReceiptsFailure as F;
+        let e = rocketchat::Error::Unauthorized {
+            message: Some("SECRET".into()),
+            code: None,
+        };
+        assert_eq!(
+            receipts_error_text(F::Other, &e, true),
+            t!("app.session_expired")
+        );
+        assert_eq!(
+            receipts_error_text(F::Other, &e, false),
+            t!("errors.network")
+        );
+    }
+
+    /// No session for the members call either: the caption, no sign-in text.
+    #[test]
+    fn members_without_a_session_say_no_sign_in_text() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        members_answer(
+            &mut i,
+            &mut r.ctx(),
+            Err(crate::error::Failure::from(crate::room::no_session())),
+        );
+        let texts = r.texts(&i);
+        assert!(texts.contains(&t!("room_timeline.receipts_members_failed").into_owned()));
+        assert!(!texts.contains(&t!("errors.unauthorized").into_owned()));
+    }
+
+    /// A room view opened again (a new `Interactions`) does not take the
+    /// answer meant for the view before it: room tasks carry the room, not
+    /// the view.
+    #[test]
+    fn reopened_view_drops_the_earlier_views_answer() {
+        let mut r = Receipts::new();
+        let mut before = Interactions::new(Source::Room);
+        let _ = before.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let early = receipts_dialog(&before).1;
+        let mut again = Interactions::new(Source::Room);
+        let _ = again.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let _ = again.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq: early,
+                result: Ok(readers(1)),
+            },
+            &mut r.ctx(),
+        );
+        assert_eq!(receipts_dialog(&again).2, &dialogs::ReceiptsState::Loading);
+    }
+
+    /// Retry only where a second try can help: a rate limit and the other
+    /// errors, not "no read receipts", "message gone" or "no access".
+    #[test]
+    fn retry_only_where_it_can_help() {
+        use rocketchat::Error as E;
+        let api = |code: &str| E::Api {
+            status: 400,
+            error: None,
+            error_type: Some(code.into()),
+            message: None,
+            details: None,
+        };
+        let cases = [
+            (api("error-action-not-allowed"), false),
+            (api("error-invalid-message"), false),
+            (api("error-invalid-room"), false),
+            (
+                E::RateLimited {
+                    retry_after: None,
+                    message: None,
+                },
+                true,
+            ),
+            (E::Timeout("t"), true),
+            (api("error-something-else"), true),
+        ];
+        let retry = t!("room_timeline.retry").into_owned();
+        for (e, offered) in cases {
+            let case = format!("{e:?}");
+            let mut r = Receipts::new();
+            let mut i = Interactions::new(Source::Room);
+            let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+            let seq = receipts_dialog(&i).1;
+            let _ = i.update(
+                Msg::ReceiptsLoaded {
+                    mid: "m1".into(),
+                    seq,
+                    result: Err(e.into()),
+                },
+                &mut r.ctx(),
+            );
+            assert!(
+                matches!(receipts_dialog(&i).2, dialogs::ReceiptsState::Failed(..)),
+                "{case}"
+            );
+            assert_eq!(r.texts(&i).contains(&retry), offered, "{case}");
+        }
+    }
+
+    /// Retry acts only from the failed state: a double click sends one
+    /// request.
+    #[test]
+    fn retry_twice_asks_once() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let seq = receipts_dialog(&i).1;
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Err(rocketchat::Error::Timeout("t").into()),
+            },
+            &mut r.ctx(),
+        );
+        assert_eq!(i.update(Msg::ReceiptsRetry, &mut r.ctx()).task.units(), 1);
+        assert_eq!(i.update(Msg::ReceiptsRetry, &mut r.ctx()).task.units(), 0);
+        assert_eq!(receipts_dialog(&i).1, seq + 1);
+        // Loaded: nothing to retry either.
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq: seq + 1,
+                result: Ok(readers(1)),
+            },
+            &mut r.ctx(),
+        );
+        assert_eq!(i.update(Msg::ReceiptsRetry, &mut r.ctx()).task.units(), 0);
+        assert_eq!(loaded(&i).total, 1);
+    }
+
+    /// "Show more" is a button that asks for more, in the plain dialog and
+    /// in the "Read" tab.
+    #[test]
+    fn show_more_asks_for_more() {
+        let r = Receipts::new();
+        let state =
+            dialogs::ReceiptsState::Loaded(rustket_core::receipts::Readers::new(readers(2), "bob"));
+        let more = t!("room_render.show_more").into_owned();
+        let clicked = crate::tree_probe::click_text(
+            dialogs::read_receipts(&state, true, "", 1, &r.view_ctx()),
+            &more,
+        );
+        assert!(
+            matches!(clicked.as_deref(), Some([Msg::ReceiptsMore])),
+            "{clicked:?}"
+        );
+        let tab = dialogs::MembersView::Tab(Vec::new());
+        let clicked = crate::tree_probe::click_text(
+            dialogs::read_receipts_with_members(
+                &state,
+                true,
+                "",
+                1,
+                dialogs::ReceiptsTab::Read,
+                tab,
+                &r.view_ctx(),
+            ),
+            &more,
+        );
+        assert!(
+            matches!(clicked.as_deref(), Some([Msg::ReceiptsMore])),
+            "{clicked:?}"
+        );
+    }
+
+    /// A filter that matches nobody says so (plain dialog and "Read" tab);
+    /// one typed as `@username` finds the reader.
+    #[test]
+    fn filter_without_match_says_so() {
+        let none = t!("room_panel.no_members").into_owned();
+        for tab in [false, true] {
+            let mut r = Receipts::new();
+            let mut i = Interactions::new(Source::Room);
+            open_loaded(&mut i, &mut r.ctx(), "m1", readers(20));
+            if tab {
+                members_answer(&mut i, &mut r.ctx(), Ok((room_members(), 5)));
+                assert!(r.texts(&i).iter().any(|t| t.starts_with("Not yet")));
+            }
+            assert!(!r.texts(&i).contains(&none), "tab={tab}");
+            let _ = i.update(Msg::ReceiptsFilter("zzz".into()), &mut r.ctx());
+            assert!(listed_readers(&r, &i).is_empty(), "tab={tab}");
+            assert!(r.texts(&i).contains(&none), "tab={tab}");
+            let _ = i.update(Msg::ReceiptsFilter("@u0003".into()), &mut r.ctx());
+            assert_eq!(listed_readers(&r, &i), ["u0003"], "tab={tab}");
+            assert!(!r.texts(&i).contains(&none), "tab={tab}");
+        }
     }
 }

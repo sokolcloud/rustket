@@ -643,17 +643,25 @@ fn receipts_body<'a>(
     .style(style::text_secondary);
     let body: Element<'a, Message> = match state {
         ReceiptsState::Loading => common::loading(),
-        ReceiptsState::Failed(_, why) => column![
-            text(why.clone())
-                .size(TEXT_BODY)
-                .style(style::text_secondary),
-            secondary_button(
-                t!("room_timeline.retry").into_owned(),
-                Some(Message::ReceiptsRetry)
-            ),
-        ]
-        .spacing(SPACE_3)
-        .into(),
+        ReceiptsState::Failed(failure, why) => {
+            let mut col = column![
+                text(why.clone())
+                    .size(TEXT_BODY)
+                    .style(style::text_secondary)
+            ]
+            .spacing(SPACE_3);
+            // The other answers do not change on a second try.
+            if matches!(
+                failure,
+                ReceiptsFailure::RateLimited | ReceiptsFailure::Other
+            ) {
+                col = col.push(secondary_button(
+                    t!("room_timeline.retry").into_owned(),
+                    Some(Message::ReceiptsRetry),
+                ));
+            }
+            col.into()
+        }
         ReceiptsState::Loaded(readers) if readers.total == 0 => text(if unread {
             t!("room_timeline.receipts_none_yet").into_owned()
         } else {
@@ -662,52 +670,17 @@ fn receipts_body<'a>(
         .size(TEXT_BODY)
         .style(style::text_hint)
         .into(),
-        ReceiptsState::Loaded(readers) => {
-            let real = common::use_real_names(ctx);
-            let now = chrono::Local::now();
-            let mut list = column![].spacing(2).width(Length::Fill);
-            let mut matching = readers.matching(filter);
-            for r in matching.by_ref().take(shown) {
-                list = list.push(reader_row(r, real, now, ctx));
-            }
-            if matching.next().is_some() {
-                list = list.push(
-                    container(secondary_button(
-                        t!("room_render.show_more").into_owned(),
-                        Some(Message::ReceiptsMore),
-                    ))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill)
-                    .padding(SPACE_2),
-                );
-            }
-            let mut col = column![
+        ReceiptsState::Loaded(readers) => readers_list(
+            column![
                 text(t!("room_timeline.receipts_read", count = readers.total).into_owned())
                     .size(TEXT_CAPTION)
                     .font(font_semibold())
-            ]
-            .spacing(SPACE_2);
-            if readers.total > RECEIPTS_FILTER_FROM {
-                col = col.push(common::search_field(
-                    filter,
-                    t!("room_panel.search_members").into_owned(),
-                    Message::ReceiptsFilter,
-                ));
-            }
-            // The scrollbar beside the rows, not over their times.
-            col.push(
-                container(
-                    scrollable(list)
-                        .direction(scrollable::Direction::Vertical(
-                            scrollable::Scrollbar::new().spacing(SPACE_1),
-                        ))
-                        .height(Length::Shrink),
-                )
-                .max_height(360)
-                .width(Length::Fill),
-            )
-            .into()
-        }
+            ],
+            readers,
+            filter,
+            shown,
+            ctx,
+        ),
     };
     column![status, body].spacing(SPACE_3).into()
 }
@@ -793,8 +766,56 @@ fn tabbed_body<'a>(
     column![status, tabs, content].spacing(SPACE_3).into()
 }
 
+/// `head`, then the filter field above more than [`RECEIPTS_FILTER_FROM`]
+/// readers, then the first `shown` readers matching `filter` with "Show more"
+/// below them, or why none is listed.
+fn readers_list<'a>(
+    head: iced::widget::Column<'a, Message>,
+    readers: &'a Readers,
+    filter: &str,
+    shown: usize,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let mut col = head.spacing(SPACE_2);
+    if readers.total > RECEIPTS_FILTER_FROM {
+        col = col.push(common::search_field(
+            filter,
+            t!("room_panel.search_members").into_owned(),
+            Message::ReceiptsFilter,
+        ));
+    }
+    let mut matching = readers.matching(filter).peekable();
+    if matching.peek().is_none() {
+        return col
+            .push(
+                text(t!("room_panel.no_members").into_owned())
+                    .size(TEXT_BODY)
+                    .style(style::text_hint),
+            )
+            .into();
+    }
+    let real = common::use_real_names(ctx);
+    let now = chrono::Local::now();
+    let mut list = column![].spacing(2).width(Length::Fill);
+    for r in matching.by_ref().take(shown) {
+        list = list.push(reader_row(r, real, now, ctx));
+    }
+    if matching.next().is_some() {
+        list = list.push(
+            container(secondary_button(
+                t!("room_render.show_more").into_owned(),
+                Some(Message::ReceiptsMore),
+            ))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(SPACE_2),
+        );
+    }
+    col.push(scrolled_list(list)).into()
+}
+
 /// The rows below `list`, scrolled within 360 px (the scrollbar beside the
-/// rows).
+/// rows, not over their times).
 fn scrolled_list<'a>(list: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
     container(
         scrollable(list)
@@ -822,33 +843,7 @@ fn readers_tab<'a>(
             .style(style::text_hint)
             .into();
     }
-    let real = common::use_real_names(ctx);
-    let now = chrono::Local::now();
-    let mut list = column![].spacing(2).width(Length::Fill);
-    let mut matching = readers.matching(filter);
-    for r in matching.by_ref().take(shown) {
-        list = list.push(reader_row(r, real, now, ctx));
-    }
-    if matching.next().is_some() {
-        list = list.push(
-            container(secondary_button(
-                t!("room_render.show_more").into_owned(),
-                Some(Message::ReceiptsMore),
-            ))
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .padding(SPACE_2),
-        );
-    }
-    let mut col = column![].spacing(SPACE_2);
-    if readers.total > RECEIPTS_FILTER_FROM {
-        col = col.push(common::search_field(
-            filter,
-            t!("room_panel.search_members").into_owned(),
-            Message::ReceiptsFilter,
-        ));
-    }
-    col.push(scrolled_list(list)).into()
+    readers_list(column![], readers, filter, shown, ctx)
 }
 
 /// The "Not yet" tab: what it lists, then the members.
@@ -1116,18 +1111,37 @@ mod tests {
             let parts = Parts::new(real);
             let ctx = parts.ctx();
             for (name, c) in crate::tree_probe::long_contents() {
-                for extra in [0, RECEIPTS_FILTER_FROM] {
+                // Unfiltered: the user-less row too; 43 rows scroll, so the
+                // scrollbar is laid out beside the times.
+                for (extra, filter) in [
+                    (0, String::new()),
+                    (RECEIPTS_FILTER_FROM, c.clone()),
+                    (40, String::new()),
+                ] {
                     let state = ReceiptsState::Loaded(long_readers(&c, extra));
                     let case = format!("{name} real={real} extra={extra}");
                     let o = crate::tree_probe::overflow(
-                        receipts_body(&state, true, &c, 1000, &ctx),
+                        receipts_body(&state, true, &filter, 1000, &ctx),
                         BODY,
                         2000.0,
                     );
                     assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
                     assert_eq!(o.ink_beyond, 0, "{case}");
+                    if extra == 40 {
+                        // Body, its scrolled list, the rows' times: left of
+                        // the scrollbar (10) and its spacing.
+                        let times: Vec<_> = (0..3 + extra)
+                            .filter_map(|k| {
+                                crate::tree_probe::bounds_at(&o.node, &[1, 2, 0, 0, k, 0, 2])
+                            })
+                            .collect();
+                        assert_eq!(times.len(), 3 + extra, "{case}");
+                        for t in times {
+                            assert!(t.x + t.width <= BODY - 14.0 + 0.5, "{case}: {t:?}");
+                        }
+                    }
                     let o = crate::tree_probe::overflow(
-                        read_receipts(&state, false, &c, 1000, &ctx),
+                        read_receipts(&state, false, &filter, 1000, &ctx),
                         1280.0,
                         2000.0,
                     );
@@ -1162,7 +1176,7 @@ mod tests {
 
     /// The dialog loaded with a few readers and with more than
     /// [`RECEIPTS_FILTER_FROM`] (the filter shown), empty for a message not
-    /// read by everyone, and failed with Retry; light and dark, into
+    /// read by everyone, and failed (no read receipts: no Retry); light and dark, into
     /// `$RUSTKET_SHOT_DIR`. Switches the process-wide render mode: run it
     /// alone (`cargo test -p rustket --lib read_receipts_pictures -- --ignored`).
     #[test]
