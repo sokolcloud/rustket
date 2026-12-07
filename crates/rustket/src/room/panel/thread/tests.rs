@@ -548,6 +548,65 @@ fn receipts_read_an_unfollowed_thread_per_new_reply() {
     assert!(t.reading, "asked again after the failure");
 }
 
+/// Read receipts (S6): the dialog of a thread reply asks its readers again,
+/// once, when the reply turns read by everyone (`Thread::on_changes`).
+#[test]
+fn receipts_dialog_of_a_reply_reloads_once_when_read() {
+    let mut env = Env::new(None);
+    crate::room::tests::receipts_on(&mut env.ws);
+    env.ws.apply_setting(
+        rustket_core::workspace::Change::Updated,
+        Setting {
+            id: "Message_Read_Receipt_Store_Users".into(),
+            value: json!(true),
+            ..Default::default()
+        },
+    );
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let reply = |unread: bool, at: i64| {
+        let mut m = message("r1", "bob", T0 + 1, Some("P"));
+        m.unread = unread.then_some(true);
+        m.updated_at = RcDate::from_millis(T0 + at);
+        m
+    };
+    env.ws.apply_message(reply(true, 1));
+    let _ = t.update(
+        Msg::Item(ItemMsg::Act("r1".into(), Act::ReadReceipts)),
+        &mut env.ctx(),
+    );
+    let (seq, loading) = t.items.receipts_load().expect("the dialog");
+    assert!(loading);
+    let _ = t.update(
+        Msg::Item(ItemMsg::ReceiptsLoaded {
+            mid: "r1".into(),
+            seq,
+            result: Ok(Vec::new()),
+        }),
+        &mut env.ctx(),
+    );
+    assert_eq!(t.items.receipts_load(), Some((seq, false)));
+    // Another reply changes the thread: nothing to ask.
+    let _ = env.ws.take_changes();
+    env.ws
+        .apply_message(message("r2", "bob", T0 + 2, Some("P")));
+    let ch = env.ws.take_changes();
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    assert_eq!(t.items.receipts_load(), Some((seq, false)));
+    // The reply turns read: asked again, once.
+    env.ws.apply_message(reply(false, 3));
+    let ch = env.ws.take_changes();
+    assert!(ch.threads.contains("P"));
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    assert_eq!(t.items.receipts_load(), Some((seq + 1, true)));
+    env.ws
+        .apply_message(message("r3", "bob", T0 + 4, Some("P")));
+    let ch = env.ws.take_changes();
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    assert_eq!(t.items.receipts_load(), Some((seq + 1, true)), "once");
+}
+
 /// Review R2: without read receipts a followed thread is read once at its
 /// first page, as before them; the page's changes ask nothing more.
 #[test]

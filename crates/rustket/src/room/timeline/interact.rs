@@ -80,6 +80,15 @@ pub enum Msg {
     ReceiptsFilter(String),
     /// "Show more" in the read receipts dialog.
     ReceiptsMore,
+    /// The room's first members and their count, asked for with the read
+    /// receipts dialog's load `seq` of `mid`.
+    ReceiptsMembers {
+        mid: String,
+        seq: u64,
+        result: Res<(Vec<rocketchat::models::UserSummary>, u64)>,
+    },
+    /// A tab of the read receipts dialog.
+    ReceiptsTab(dialogs::ReceiptsTab),
 }
 
 impl Msg {
@@ -204,13 +213,18 @@ impl Interactions {
                 state,
                 filter,
                 shown,
+                tab,
+                members,
                 ..
             }) => {
-                let unread = find_message(ctx.workspace, ctx.rid, &self.source, mid)
-                    .is_some_and(|m| m.unread == Some(true));
+                let m = find_message(ctx.workspace, ctx.rid, &self.source, mid);
+                let unread = m.is_some_and(|m| m.unread == Some(true));
+                let members = members_view(m, state, members, ctx);
                 Some((
                     7,
-                    dialogs::read_receipts(state, unread, filter, *shown, ctx),
+                    dialogs::read_receipts_with_members(
+                        state, unread, filter, *shown, *tab, members, ctx,
+                    ),
                     Msg::CloseDialog,
                 ))
             }
@@ -374,6 +388,7 @@ impl Interactions {
                     seq,
                     state,
                     loaded_unread,
+                    members,
                     ..
                 }) = &mut self.dialog
                 else {
@@ -384,7 +399,12 @@ impl Interactions {
                 self.receipts_seq += 1;
                 *seq = self.receipts_seq;
                 *state = dialogs::ReceiptsState::Loading;
-                fetch_receipts(ctx, mid.clone(), *seq)
+                // The members too when they failed as well.
+                let again = *loaded_unread && *members == dialogs::MembersState::Failed;
+                if again {
+                    *members = dialogs::MembersState::Loading(*seq);
+                }
+                fetch_receipts_with(ctx, mid.clone(), *seq, again)
             }
             Msg::ReceiptsFilter(text) => {
                 if let Some(Dialog::ReadReceipts { filter, shown, .. }) = &mut self.dialog {
@@ -396,6 +416,29 @@ impl Interactions {
             Msg::ReceiptsMore => {
                 if let Some(Dialog::ReadReceipts { shown, .. }) = &mut self.dialog {
                     *shown = shown.saturating_add(dialogs::DIALOG_RECEIPTS);
+                }
+                Action::none()
+            }
+            Msg::ReceiptsMembers { mid, seq, result } => {
+                if let Some(Dialog::ReadReceipts {
+                    mid: open, members, ..
+                }) = &mut self.dialog
+                    && *open == mid
+                    && *members == dialogs::MembersState::Loading(seq)
+                {
+                    *members = match result {
+                        Ok((list, total)) => dialogs::MembersState::Loaded(list, total),
+                        Err(e) => {
+                            tracing::debug!(error = %e, "room members for read receipts failed");
+                            dialogs::MembersState::Failed
+                        }
+                    };
+                }
+                Action::none()
+            }
+            Msg::ReceiptsTab(to) => {
+                if let Some(Dialog::ReadReceipts { tab, .. }) = &mut self.dialog {
+                    *tab = to;
                 }
                 Action::none()
             }
@@ -622,8 +665,13 @@ impl Interactions {
                     filter: String::new(),
                     shown: dialogs::DIALOG_RECEIPTS,
                     tab: dialogs::ReceiptsTab::Read,
+                    members: if m.unread == Some(true) {
+                        dialogs::MembersState::Loading(seq)
+                    } else {
+                        dialogs::MembersState::None
+                    },
                 });
-                fetch_receipts(ctx, mid, seq)
+                fetch_receipts_with(ctx, mid, seq, m.unread == Some(true))
             }
             Act::Forward => Action::effect(Effect::Forward(vec![crate::room::ForwardRef::of(&m)])),
             // The room timeline intercepts it before it gets here.
@@ -715,6 +763,104 @@ impl Interactions {
         *state = dialogs::ReceiptsState::Loading;
         fetch_receipts(ctx, mid.clone(), *seq)
     }
+}
+
+#[cfg(test)]
+impl Interactions {
+    /// The read receipts dialog's load `seq` and whether it is loading.
+    pub(crate) fn receipts_load(&self) -> Option<(u64, bool)> {
+        match &self.dialog {
+            Some(Dialog::ReadReceipts { seq, state, .. }) => {
+                Some((*seq, *state == dialogs::ReceiptsState::Loading))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What the read receipts dialog shows of the members without a receipt
+/// for `m` (see [`dialogs::MembersView`]).
+fn members_view(
+    m: Option<&RcMessage>,
+    state: &dialogs::ReceiptsState,
+    members: &dialogs::MembersState,
+    ctx: &ViewCtx<'_>,
+) -> dialogs::MembersView {
+    use dialogs::{MembersState as S, MembersView as V};
+    let (Some(m), dialogs::ReceiptsState::Loaded(readers)) = (m, state) else {
+        return V::Hidden;
+    };
+    if m.unread != Some(true) {
+        return V::Hidden;
+    }
+    match members {
+        S::Loaded(_, total) if *total > dialogs::NOT_READ_MEMBERS => V::TooMany(*total),
+        S::Loaded(list, _) => {
+            let ws = ctx.workspace;
+            V::Tab(rustket_core::receipts::not_read(
+                list,
+                readers,
+                &m.u.id,
+                ws.user_id(),
+                ws.subscription(ctx.rid).and_then(|s| s.ls),
+                m.ts,
+            ))
+        }
+        S::Failed => V::Failed,
+        S::None | S::Loading(_) => V::Hidden,
+    }
+}
+
+/// [`fetch_receipts`], with `members` also the room's first
+/// [`dialogs::NOT_READ_MEMBERS`] members and their count
+/// (`Msg::ReceiptsMembers`), both asked at once in one task.
+fn fetch_receipts_with(ctx: &UpdateCtx<'_>, mid: String, seq: u64, members: bool) -> Action<Msg> {
+    use crate::error::Failure;
+    use iced::futures::{FutureExt, stream};
+    use rocketchat::models::RoomType;
+    if !members {
+        return fetch_receipts(ctx, mid, seq);
+    }
+    let rest = ctx.rest();
+    let rid = ctx.rid.to_owned();
+    let direct = ctx.workspace.room(ctx.rid).map(|e| e.room_type()) == Some(RoomType::Direct);
+    let receipts = {
+        let (rest, mid) = (rest.clone(), mid.clone());
+        async move {
+            let result = match rest {
+                Some(r) => r.message_read_receipts(&mid).await.map_err(Failure::from),
+                None => Err(Failure::from(crate::room::no_session())),
+            };
+            Msg::ReceiptsLoaded { mid, seq, result }
+        }
+    };
+    let members = async move {
+        let result = match rest {
+            // `rooms.membersOrderedByRole` refuses DMs.
+            Some(r) if direct => r
+                .room_members_by_type(&rid, RoomType::Direct, 0, dialogs::NOT_READ_MEMBERS)
+                .await
+                .map(|p| (p.items, p.total))
+                .map_err(Failure::from),
+            Some(r) => {
+                let opts = rocketchat::rest::RoomMembersOptions {
+                    count: Some(dialogs::NOT_READ_MEMBERS),
+                    offset: Some(0),
+                    ..Default::default()
+                };
+                r.room_members(&rid, &opts)
+                    .await
+                    .map(|p| (p.items, p.total))
+                    .map_err(Failure::from)
+            }
+            None => Err(Failure::from(crate::room::no_session())),
+        };
+        Msg::ReceiptsMembers { mid, seq, result }
+    };
+    Action::task(iced::Task::stream(stream::select(
+        receipts.into_stream(),
+        members.into_stream(),
+    )))
 }
 
 /// `chat.getMessageReadReceipts` of `mid` for the dialog's load `seq`.
@@ -2045,5 +2191,289 @@ mod tests {
         assert_eq!(receipts_dialog(&i).4, "u0");
         assert_eq!(receipts_dialog(&i).5, dialogs::DIALOG_RECEIPTS);
         assert_eq!(listed_readers(&r, &i).len(), 200);
+    }
+
+    /// A member `id` of room `r` who joined at `joined` ms (`m1` was sent at
+    /// 1_800_000_000_000).
+    fn member(id: &str, joined: i64) -> rocketchat::models::UserSummary {
+        serde_json::from_value(json!({
+            "_id": id, "username": id, "name": format!("Name {id}"),
+            "subscription": {"_id": format!("s-{id}"), "ts": {"$date": joined}},
+        }))
+        .unwrap()
+    }
+
+    /// The members load the open dialog waits for.
+    fn members_seq(i: &Interactions) -> u64 {
+        match &i.dialog {
+            Some(Dialog::ReadReceipts {
+                members: dialogs::MembersState::Loading(seq),
+                ..
+            }) => *seq,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn members_answer(
+        i: &mut Interactions,
+        ctx: &mut UpdateCtx<'_>,
+        result: Res<(Vec<rocketchat::models::UserSummary>, u64)>,
+    ) {
+        let seq = members_seq(i);
+        let _ = i.update(
+            Msg::ReceiptsMembers {
+                mid: "m1".into(),
+                seq,
+                result,
+            },
+            ctx,
+        );
+    }
+
+    /// bob (the author), alice (read it), carol, dave (joined after `m1`)
+    /// and me.
+    fn room_members() -> Vec<rocketchat::models::UserSummary> {
+        const T0: i64 = 1_800_000_000_000;
+        vec![
+            member("bob", T0 - 5),
+            member("alice", T0 - 4),
+            member("carol", T0 - 3),
+            member("dave", T0 + 60_000),
+            member("me", T0 - 1),
+        ]
+    }
+
+    fn not_yet(n: usize) -> String {
+        t!("room_timeline.receipts_not_read", count = n).into_owned()
+    }
+
+    /// Read receipts (S9): opening the dialog of a message not read by
+    /// everyone asks the readers and the room's first 100 members in one
+    /// task; a message read by everyone asks the readers only.
+    #[tokio::test]
+    async fn read_receipts_ask_the_members_while_unread() {
+        use iced::futures::StreamExt;
+        let mut r = Receipts::new();
+        r.message("m2", false);
+        let mut i = Interactions::new(Source::Room);
+        let mut ctx = r.ctx();
+        let outputs = |a: Action<Msg>| async move {
+            let stream = iced_runtime::task::into_stream(a.task).unwrap();
+            stream
+                .filter_map(|a| async move {
+                    match a {
+                        iced_runtime::Action::Output(m) => Some(m),
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .await
+        };
+        let a = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut ctx);
+        assert_eq!(a.task.units(), 1);
+        let seq = members_seq(&i);
+        let got = outputs(a).await;
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().any(|m| matches!(m,
+            Msg::ReceiptsLoaded { mid, seq: s, .. } if mid == "m1" && *s == seq)));
+        assert!(got.iter().any(|m| matches!(m,
+            Msg::ReceiptsMembers { mid, seq: s, .. } if mid == "m1" && *s == seq)));
+        // Read by everyone: no members.
+        let _ = i.update(Msg::CloseDialog, &mut ctx);
+        let a = i.update(Msg::Act("m2".into(), Act::ReadReceipts), &mut ctx);
+        assert!(matches!(
+            &i.dialog,
+            Some(Dialog::ReadReceipts {
+                members: dialogs::MembersState::None,
+                ..
+            })
+        ));
+        let got = outputs(a).await;
+        assert!(
+            matches!(got.as_slice(), [Msg::ReceiptsLoaded { .. }]),
+            "{got:?}"
+        );
+    }
+
+    /// The "Not yet" tab lists the members without a receipt in server
+    /// order (not the author, not the readers), a later joiner with its
+    /// note; a click on a member opens the profile.
+    #[test]
+    fn not_yet_tab_lists_the_members_without_a_receipt() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(
+            &mut i,
+            &mut r.ctx(),
+            "m1",
+            vec![reader("alice", Some("alice"), 1_800_000_100_000)],
+        );
+        let texts = r.texts(&i);
+        assert!(!texts.contains(&not_yet(3)), "before the members");
+        members_answer(&mut i, &mut r.ctx(), Ok((room_members(), 5)));
+        let texts = r.texts(&i);
+        let read = t!("room_timeline.receipts_read", count = 1).into_owned();
+        assert!(
+            texts.contains(&read) && texts.contains(&not_yet(3)),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&"alice".to_owned()), "the Read tab first");
+        let clicked =
+            crate::tree_probe::click_text(i.overlay(&r.view_ctx()).unwrap().1, &not_yet(3));
+        let Some([Msg::ReceiptsTab(tab)]) = clicked.as_deref() else {
+            panic!("{clicked:?}");
+        };
+        let _ = i.update(Msg::ReceiptsTab(*tab), &mut r.ctx());
+        let texts = r.texts(&i);
+        let caption = t!("room_timeline.receipts_not_read_caption").into_owned();
+        let later = t!("room_timeline.receipts_joined_later").into_owned();
+        let at = |s: &str| texts.iter().position(|t| t == s);
+        assert!(at(&caption).is_some(), "{texts:?}");
+        assert!(
+            at("carol") < at("dave") && at("dave") < at("me"),
+            "{texts:?}"
+        );
+        assert!(at("carol").is_some());
+        assert!(at("alice").is_none() && at("bob").is_none(), "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| **t == later).count(), 1);
+        assert_eq!(at(&later), at("dave").map(|k| k + 1), "under dave");
+        let clicked = crate::tree_probe::click_text(i.overlay(&r.view_ctx()).unwrap().1, "dave");
+        assert!(
+            matches!(clicked.as_deref(), Some([Msg::OpenUser(u)]) if u == "dave"),
+            "{clicked:?}"
+        );
+        // Read already (my `ls` after the message): not listed.
+        let mut sub = r.ws.subscription("r").unwrap().clone();
+        sub.ls = RcDate::from_millis(1_800_000_000_500);
+        r.ws.apply_subscription(rustket_core::workspace::Change::Updated, sub);
+        let texts = r.texts(&i);
+        assert!(texts.contains(&not_yet(2)) && !texts.contains(&"me".to_owned()));
+    }
+
+    #[test]
+    fn not_yet_tab_hidden_when_read_by_everyone() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(1));
+        members_answer(&mut i, &mut r.ctx(), Ok((room_members(), 5)));
+        let _ = i.update(
+            Msg::ReceiptsTab(dialogs::ReceiptsTab::NotRead),
+            &mut r.ctx(),
+        );
+        assert!(r.texts(&i).contains(&not_yet(4)));
+        // Read by everyone now: no tab, whatever tab was chosen.
+        r.message("m1", false);
+        let texts = r.texts(&i);
+        assert!(!texts.iter().any(|t| t.starts_with("Not yet")), "{texts:?}");
+        assert!(texts.contains(&t!("room_timeline.receipt_everyone").into_owned()));
+        assert!(texts.contains(&"u0000".to_owned()), "the readers");
+    }
+
+    #[test]
+    fn not_yet_tab_over_100_members_shows_the_count() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        let hundred: Vec<_> = (0..100).map(|k| member(&format!("x{k:03}"), 1)).collect();
+        members_answer(&mut i, &mut r.ctx(), Ok((hundred.clone(), 250)));
+        let texts = r.texts(&i);
+        let count = t!("room_timeline.receipts_room_members", count = 250).into_owned();
+        assert!(texts.contains(&count), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Not yet")));
+        assert!(texts.contains(&t!("room_timeline.receipts_read", count = 2).into_owned()));
+        // Exactly 100 members: the tab.
+        let _ = i.update(Msg::CloseDialog, &mut r.ctx());
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        members_answer(&mut i, &mut r.ctx(), Ok((hundred, 100)));
+        let texts = r.texts(&i);
+        assert!(
+            texts.contains(&not_yet(100)) && !texts.contains(&count),
+            "{texts:?}"
+        );
+    }
+
+    /// The members call failed (also a broadcast room without
+    /// `view-broadcast-member-list`): a caption under the readers; Retry of
+    /// a failed list asks the members again too.
+    #[test]
+    fn not_yet_tab_members_failed_caption() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        let refused = rocketchat::Error::Api {
+            status: 400,
+            error: Some("SECRET".into()),
+            error_type: Some("error-not-allowed".into()),
+            message: None,
+            details: None,
+        };
+        members_answer(&mut i, &mut r.ctx(), Err(refused.into()));
+        let failed = t!("room_timeline.receipts_members_failed").into_owned();
+        let texts = r.texts(&i);
+        assert!(texts.contains(&failed), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.starts_with("Not yet") || t.contains("SECRET"))
+        );
+        assert!(texts.contains(&"u0001".to_owned()), "the readers stay");
+        // The readers fail too; Retry asks both again.
+        let seq = receipts_dialog(&i).1;
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Err(rocketchat::Error::Timeout("t").into()),
+            },
+            &mut r.ctx(),
+        );
+        let a = i.update(Msg::ReceiptsRetry, &mut r.ctx());
+        assert_eq!(a.task.units(), 1);
+        assert_eq!(members_seq(&i), seq + 1);
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq: seq + 1,
+                result: Ok(readers(2)),
+            },
+            &mut r.ctx(),
+        );
+        members_answer(&mut i, &mut r.ctx(), Ok((room_members(), 5)));
+        let texts = r.texts(&i);
+        assert!(
+            texts.contains(&not_yet(4)) && !texts.contains(&failed),
+            "{texts:?}"
+        );
+    }
+
+    /// A members answer of another message or an earlier load is dropped.
+    #[test]
+    fn late_members_answer_is_dropped() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(1));
+        let seq = members_seq(&i);
+        for (mid, s) in [("m2", seq), ("m1", seq.wrapping_sub(1))] {
+            let _ = i.update(
+                Msg::ReceiptsMembers {
+                    mid: mid.into(),
+                    seq: s,
+                    result: Ok((room_members(), 5)),
+                },
+                &mut r.ctx(),
+            );
+            assert_eq!(members_seq(&i), seq, "{mid} {s}");
+        }
+        let _ = i.update(Msg::CloseDialog, &mut r.ctx());
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(1));
+        let _ = i.update(
+            Msg::ReceiptsMembers {
+                mid: "m1".into(),
+                seq,
+                result: Ok((room_members(), 5)),
+            },
+            &mut r.ctx(),
+        );
+        assert_ne!(members_seq(&i), seq, "the first dialog's answer");
     }
 }

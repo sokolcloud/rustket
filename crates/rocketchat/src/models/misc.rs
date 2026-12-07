@@ -96,6 +96,25 @@ pub struct UserSummary {
     pub outside: Option<bool>,
     #[serde(rename = "_updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<RcDate>,
+    /// The member's subscription to the room (room member lists only).
+    #[serde(
+        deserialize_with = "super::lenient::opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub subscription: Option<MemberSubscription>,
+}
+
+/// The part of a room member's subscription that member lists carry
+/// (`rooms.membersOrderedByRole`, `im.members`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemberSubscription {
+    /// When the member joined the room.
+    #[serde(
+        deserialize_with = "super::lenient::opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ts: Option<RcDate>,
 }
 
 /// Room entry in `spotlight` / `rooms.autocomplete.*`.

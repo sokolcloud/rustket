@@ -113,6 +113,9 @@ pub struct Timeline {
     /// re-arms the sensor (a row moved or dropped by a rebuild reports no
     /// hide, so only the current generation counts).
     unread_in_view: Option<(String, u64)>,
+    /// The first history page waits for the room watch (set by the room
+    /// view): a jump waits for it as for a page on its way.
+    first_page_waits: bool,
 }
 
 /// The first history page is on its way: what the timeline holds came on
@@ -176,7 +179,14 @@ impl Timeline {
             seek: None,
             picked: None,
             unread_in_view: None,
+            first_page_waits: false,
         }
+    }
+
+    /// The room view's first history page waits for the room watch (or no
+    /// longer).
+    pub(crate) fn set_first_page_waits(&mut self, waits: bool) {
+        self.first_page_waits = waits;
     }
 
     /// The generation of the built window (the sensor key of the first
@@ -372,7 +382,7 @@ impl Timeline {
         let Some(tl) = ctx.workspace.timeline(ctx.rid) else {
             return Action::none();
         };
-        if first_page_pending(tl) {
+        if first_page_pending(tl) || self.first_page_waits {
             self.seek = Some(Seek {
                 mid: Some(mid.to_owned()),
                 ts: ts.map_or(i64::MAX, |t| t.timestamp_millis()),
@@ -418,7 +428,7 @@ impl Timeline {
             self.seek = None;
             return Action::none();
         };
-        if first_page_pending(tl) {
+        if first_page_pending(tl) || self.first_page_waits {
             return Action::none();
         }
         match &seek.mid {

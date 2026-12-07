@@ -915,6 +915,39 @@ fn room_members_online() {
     assert_eq!(members[0].status, Some(UserStatus::Online));
 }
 
+/// Read receipts (S9): a room member carries when it joined
+/// (`subscription.ts`); a member without one, or with a bad one, is kept.
+#[test]
+fn room_members_carry_join_time() {
+    let members: Vec<UserSummary> = get("room_members_online", "members");
+    let joined = members[0].subscription.as_ref().and_then(|s| s.ts);
+    assert_eq!(
+        joined.map(|d| d.timestamp_millis()),
+        Some(1_794_745_895_058),
+        "2026-11-15T12:31:35.058Z"
+    );
+    let plain: Vec<UserSummary> = get("channels_members", "members");
+    assert!(plain.iter().all(|m| m.subscription.is_none()));
+    for bad in [
+        serde_json::json!({"_id": "x", "subscription": "yes"}),
+        serde_json::json!({"_id": "x", "subscription": {"ts": "soon"}}),
+    ] {
+        let m: UserSummary = serde_json::from_value(bad.clone()).unwrap();
+        assert_eq!(m.id, "x", "{bad}");
+        assert!(m.subscription.and_then(|s| s.ts).is_none(), "{bad}");
+    }
+    let ddp: UserSummary = serde_json::from_value(
+        serde_json::json!({"_id": "x", "subscription": {"ts": {"$date": 1_000}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        ddp.subscription
+            .and_then(|s| s.ts)
+            .map(|d| d.timestamp_millis()),
+        Some(1_000)
+    );
+}
+
 /// A message of only `[ ](permalink)` lines (a forward without a comment):
 /// the server turns each link into a quote attachment.
 #[test]

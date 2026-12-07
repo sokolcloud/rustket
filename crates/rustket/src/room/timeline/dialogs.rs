@@ -75,6 +75,8 @@ pub enum Dialog {
         /// Matching readers listed.
         shown: usize,
         tab: ReceiptsTab,
+        /// The room's members, for the "Not yet" tab.
+        members: MembersState,
     },
 }
 
@@ -91,9 +93,37 @@ pub enum ReceiptsState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiptsTab {
     Read,
-    /// Members without a receipt (not offered yet).
-    #[allow(dead_code)]
+    /// Members without a receipt ([`MembersView::Tab`]).
     NotRead,
+}
+
+/// The room's members of the read receipts dialog: asked once with the
+/// readers, only while the message is not read by everyone.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MembersState {
+    /// Not asked: the message was read by everyone.
+    None,
+    /// Asked with the dialog's load `seq`.
+    Loading(u64),
+    /// The first [`NOT_READ_MEMBERS`] members and the room's member count.
+    Loaded(Vec<rocketchat::models::UserSummary>, u64),
+    Failed,
+}
+
+/// Members above which the dialog has no "Not yet" tab.
+pub const NOT_READ_MEMBERS: u64 = 100;
+
+/// What the read receipts dialog shows of the members without a receipt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MembersView {
+    /// Nothing: read by everyone, or the readers or members not loaded.
+    Hidden,
+    /// The "Not yet" tab with these members.
+    Tab(Vec<rustket_core::receipts::NotRead>),
+    /// More members than [`NOT_READ_MEMBERS`]: their count.
+    TooMany(u64),
+    /// The members could not be listed.
+    Failed,
 }
 
 /// Readers the read receipts dialog lists at first and adds per "Show more".
@@ -682,6 +712,236 @@ fn receipts_body<'a>(
     column![status, body].spacing(SPACE_3).into()
 }
 
+/// [`read_receipts`] with the room's members (S9), while the message is not
+/// read by everyone: the "Read" and "Not yet" tabs once both lists are
+/// loaded, or under the readers why no member is listed.
+pub fn read_receipts_with_members<'a>(
+    state: &'a ReceiptsState,
+    unread: bool,
+    filter: &str,
+    shown: usize,
+    tab: ReceiptsTab,
+    members: MembersView,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let ReceiptsState::Loaded(readers) = state else {
+        return read_receipts(state, unread, filter, shown, ctx);
+    };
+    let why = match members {
+        _ if !unread => return read_receipts(state, unread, filter, shown, ctx),
+        MembersView::Hidden => return read_receipts(state, unread, filter, shown, ctx),
+        MembersView::Tab(not_read) => {
+            return dialog(
+                t!("room_timeline.receipts_title").into_owned(),
+                tabbed_body(readers, not_read, filter, shown, tab, ctx),
+                Vec::new(),
+                Some(Message::CloseDialog),
+            );
+        }
+        MembersView::TooMany(total) => {
+            t!("room_timeline.receipts_room_members", count = total).into_owned()
+        }
+        MembersView::Failed => t!("room_timeline.receipts_members_failed").into_owned(),
+    };
+    dialog(
+        t!("room_timeline.receipts_title").into_owned(),
+        column![
+            receipts_body(state, unread, filter, shown, ctx),
+            text(why).size(TEXT_SMALL).style(style::text_hint),
+        ]
+        .spacing(SPACE_3),
+        Vec::new(),
+        Some(Message::CloseDialog),
+    )
+}
+
+/// The status line, the two tabs and the chosen tab's list.
+fn tabbed_body<'a>(
+    readers: &'a Readers,
+    not_read: Vec<rustket_core::receipts::NotRead>,
+    filter: &str,
+    shown: usize,
+    tab: ReceiptsTab,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let status = text(t!("room_timeline.receipt_not_everyone").into_owned())
+        .size(TEXT_SMALL)
+        .style(style::text_secondary);
+    let pill = |label: String, to: ReceiptsTab| {
+        button(text(label).size(TEXT_CAPTION).font(font_semibold()))
+            .padding([3, 10])
+            .style(style::button_reaction(tab == to))
+            .on_press(Message::ReceiptsTab(to))
+    };
+    let tabs = row![
+        pill(
+            t!("room_timeline.receipts_read", count = readers.total).into_owned(),
+            ReceiptsTab::Read
+        ),
+        pill(
+            t!("room_timeline.receipts_not_read", count = not_read.len()).into_owned(),
+            ReceiptsTab::NotRead
+        ),
+    ]
+    .spacing(SPACE_1)
+    .wrap()
+    .vertical_spacing(SPACE_1);
+    let content = match tab {
+        ReceiptsTab::Read => readers_tab(readers, filter, shown, ctx),
+        ReceiptsTab::NotRead => not_read_tab(&not_read, ctx),
+    };
+    column![status, tabs, content].spacing(SPACE_3).into()
+}
+
+/// The rows below `list`, scrolled within 360 px (the scrollbar beside the
+/// rows).
+fn scrolled_list<'a>(list: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+    container(
+        scrollable(list)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().spacing(SPACE_1),
+            ))
+            .height(Length::Shrink),
+    )
+    .max_height(360)
+    .width(Length::Fill)
+    .into()
+}
+
+/// The "Read" tab: the readers as [`receipts_body`] lists them, without its
+/// count (the tab carries it).
+fn readers_tab<'a>(
+    readers: &'a Readers,
+    filter: &str,
+    shown: usize,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    if readers.total == 0 {
+        return text(t!("room_timeline.receipts_none_yet").into_owned())
+            .size(TEXT_BODY)
+            .style(style::text_hint)
+            .into();
+    }
+    let real = common::use_real_names(ctx);
+    let now = chrono::Local::now();
+    let mut list = column![].spacing(2).width(Length::Fill);
+    let mut matching = readers.matching(filter);
+    for r in matching.by_ref().take(shown) {
+        list = list.push(reader_row(r, real, now, ctx));
+    }
+    if matching.next().is_some() {
+        list = list.push(
+            container(secondary_button(
+                t!("room_render.show_more").into_owned(),
+                Some(Message::ReceiptsMore),
+            ))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(SPACE_2),
+        );
+    }
+    let mut col = column![].spacing(SPACE_2);
+    if readers.total > RECEIPTS_FILTER_FROM {
+        col = col.push(common::search_field(
+            filter,
+            t!("room_panel.search_members").into_owned(),
+            Message::ReceiptsFilter,
+        ));
+    }
+    col.push(scrolled_list(list)).into()
+}
+
+/// The "Not yet" tab: what it lists, then the members.
+fn not_read_tab<'a>(
+    not_read: &[rustket_core::receipts::NotRead],
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let real = common::use_real_names(ctx);
+    let mut list = column![].spacing(2).width(Length::Fill);
+    for n in not_read {
+        list = list.push(member_row(n, real, ctx));
+    }
+    column![
+        text(t!("room_timeline.receipts_not_read_caption").into_owned())
+            .size(TEXT_SMALL)
+            .style(style::text_hint),
+        scrolled_list(list),
+    ]
+    .spacing(SPACE_2)
+    .into()
+}
+
+/// One member without a receipt: avatar, name (and `@username`), "joined
+/// later" under a later joiner; a click opens the profile of a member with
+/// a username.
+fn member_row<'a>(
+    n: &rustket_core::receipts::NotRead,
+    real: bool,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let m = &n.member;
+    let name = m.name.as_deref().filter(|s| !s.trim().is_empty());
+    let username = m.username.as_deref().filter(|u| !u.trim().is_empty());
+    let (shown, second) = match username {
+        Some(u) => (
+            common::user_display(ctx.workspace, real, u, name),
+            (real && name.is_some()).then(|| format!("@{u}")),
+        ),
+        None => (
+            name.map_or_else(
+                || t!("room_timeline.receipts_unknown_user").into_owned(),
+                str::to_owned,
+            ),
+            None,
+        ),
+    };
+    let shown = sanitize_bidi(&shown).into_owned();
+    let face = match username {
+        Some(u) => common::user_avatar(ctx, u, &shown, 28.0),
+        None => avatar(
+            ctx.images.avatar(
+                ctx.server_id,
+                ctx.server,
+                &rustket_core::room_list::Avatar::UserId { uid: m.id.clone() },
+                &shown,
+            ),
+            28.0,
+            AvatarShape::Rounded,
+        )
+        .into(),
+    };
+    let mut names = column![ellipsis(shown).size(TEXT_BODY).font(font_semibold())];
+    if let Some(second) = second {
+        names = names.push(
+            ellipsis(sanitize_bidi(&second).into_owned())
+                .size(TEXT_SMALL)
+                .style(|theme: &iced::Theme| style::text_secondary(theme).color),
+        );
+    }
+    if n.joined_after {
+        names = names.push(
+            text(t!("room_timeline.receipts_joined_later").into_owned())
+                .size(TEXT_SMALL)
+                .style(style::text_hint),
+        );
+    }
+    let line = row![face, names.width(Length::Fill)]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center);
+    match username {
+        Some(u) => button(line)
+            .padding([SPACE_1, SPACE_2])
+            .width(Length::Fill)
+            .style(style::button_list_item(false))
+            .on_press(Message::OpenUser(u.to_owned()))
+            .into(),
+        None => container(line)
+            .padding([SPACE_1, SPACE_2])
+            .width(Length::Fill)
+            .into(),
+    }
+}
+
 static EMPTY: RenderState = RenderState::new();
 
 /// Full-window image viewer: fit or 1:1 with zoom, open in browser, save.
@@ -994,6 +1254,174 @@ mod tests {
                     &dir,
                     &format!(
                         "read-receipts-{}-{name}.png",
+                        if mode == Mode::Dark { "dark" } else { "light" }
+                    ),
+                    mode,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// A member without a receipt; `later`: joined after the message.
+    fn not_read(
+        id: &str,
+        username: Option<&str>,
+        name: Option<&str>,
+        later: bool,
+    ) -> rustket_core::receipts::NotRead {
+        rustket_core::receipts::NotRead {
+            member: rocketchat::models::UserSummary {
+                id: id.into(),
+                username: username.map(str::to_owned),
+                name: name.map(str::to_owned),
+                ..Default::default()
+            },
+            joined_after: later,
+        }
+    }
+
+    /// Read receipts (S9): both tabs, the over-100 caption and the failed
+    /// caption fit the card's body with long names (real names or
+    /// usernames), the later joiner's note included.
+    #[test]
+    fn not_yet_tab_fits() {
+        const BODY: f32 = 460.0 - 2.0 * rustket_ui::theme::SPACE_6;
+        for real in [false, true] {
+            let parts = Parts::new(real);
+            let ctx = parts.ctx();
+            for (name, c) in crate::tree_probe::long_contents() {
+                let state = ReceiptsState::Loaded(long_readers(&c, RECEIPTS_FILTER_FROM));
+                let members = || {
+                    MembersView::Tab(vec![
+                        not_read("a", Some(&c), Some(&c), true),
+                        not_read("b", None, Some(&c), false),
+                        not_read("c", None, None, true),
+                    ])
+                };
+                let views = [
+                    (ReceiptsTab::Read, members()),
+                    (ReceiptsTab::NotRead, members()),
+                    (ReceiptsTab::Read, MembersView::TooMany(12_345)),
+                    (ReceiptsTab::Read, MembersView::Failed),
+                ];
+                for (tab, view) in views {
+                    let case = format!("{name} real={real} {tab:?} {view:?}");
+                    let body = match view {
+                        MembersView::Tab(list) => {
+                            let ReceiptsState::Loaded(readers) = &state else {
+                                unreachable!()
+                            };
+                            tabbed_body(readers, list, "", 1000, tab, &ctx)
+                        }
+                        other => iced::widget::column![
+                            receipts_body(&state, true, "", 1000, &ctx),
+                            text(format!("{other:?}")).size(TEXT_SMALL),
+                        ]
+                        .into(),
+                    };
+                    let o = crate::tree_probe::overflow(body, BODY, 4000.0);
+                    assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                }
+                for view in [
+                    MembersView::Tab(vec![not_read("a", Some(&c), Some(&c), true)]),
+                    MembersView::TooMany(12_345),
+                    MembersView::Failed,
+                ] {
+                    let o = crate::tree_probe::overflow(
+                        read_receipts_with_members(
+                            &state,
+                            true,
+                            "",
+                            1000,
+                            ReceiptsTab::NotRead,
+                            view,
+                            &ctx,
+                        ),
+                        1280.0,
+                        4000.0,
+                    );
+                    assert!(o.overdrawn.is_empty(), "{name}: {:?}", o.overdrawn);
+                    assert!(o.node.size().width <= 460.0 + 0.5, "{name}");
+                }
+            }
+        }
+    }
+
+    /// The dialog with the "Not yet" tab chosen (a later joiner among the
+    /// members), with the caption of a room over 100 members and with the
+    /// members call failed; light and dark, into `$RUSTKET_SHOT_DIR`.
+    /// Switches the process-wide render mode: run it alone.
+    #[test]
+    #[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+    fn not_yet_pictures() {
+        use crate::room::render;
+        use rustket_ui::theme::Mode;
+        struct LightAfter;
+        impl Drop for LightAfter {
+            fn drop(&mut self) {
+                render::set_mode(Mode::Light);
+            }
+        }
+        let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+            return;
+        };
+        std::fs::create_dir_all(&dir).expect("shot dir");
+        let _light = LightAfter;
+        rust_i18n::set_locale("en");
+        let parts = Parts::new(true);
+        let ctx = parts.ctx();
+        let now = chrono::Utc::now().timestamp_millis();
+        let readers = ReceiptsState::Loaded(Readers::new(
+            vec![
+                reader("u1", Some("alice"), Some("Alice Example"), now - 3_600_000),
+                reader("u2", Some("bob"), None, now - 60_000),
+            ],
+            "author",
+        ));
+        let members = || {
+            MembersView::Tab(vec![
+                not_read("m1", Some("carol"), Some("Carol Jones"), false),
+                not_read(
+                    "m2",
+                    Some("konstantin.konstantinopolsky"),
+                    Some("Konstantin Konstantinopolsky-Wolkenstein von Rosenberg"),
+                    false,
+                ),
+                not_read("m3", Some("dave"), Some("Dave Newcomer"), true),
+                not_read("m4", None, Some("Erin (no username)"), false),
+            ])
+        };
+        let cases = [
+            ("not-yet", ReceiptsTab::NotRead, members()),
+            ("read-tab", ReceiptsTab::Read, members()),
+            ("over-100", ReceiptsTab::Read, MembersView::TooMany(250)),
+            ("members-failed", ReceiptsTab::Read, MembersView::Failed),
+        ];
+        let (width, height) = (520.0, 620.0);
+        for mode in [Mode::Light, Mode::Dark] {
+            render::set_mode(mode);
+            for (name, tab, view) in &cases {
+                let view: Element<'_, Message> = container(read_receipts_with_members(
+                    &readers,
+                    true,
+                    "",
+                    DIALOG_RECEIPTS,
+                    *tab,
+                    view.clone(),
+                    &ctx,
+                ))
+                .center(Length::Fill)
+                .into();
+                crate::tree_probe::shoot_in(
+                    view,
+                    width,
+                    height,
+                    &dir,
+                    &format!(
+                        "not-yet-{}-{name}.png",
                         if mode == Mode::Dark { "dark" } else { "light" }
                     ),
                     mode,

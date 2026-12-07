@@ -68,6 +68,7 @@ pub(crate) fn view<'a>(d: &Data<'_>) -> Vec<Element<'a, Message>> {
     }
     cards.push(room_card(d));
     cards.push(global_card(d));
+    cards.push(receipts_card(d));
     cards.push(section(
         t!("settings.keyboard").into_owned(),
         vec![action_row(
@@ -78,6 +79,62 @@ pub(crate) fn view<'a>(d: &Data<'_>) -> Vec<Element<'a, Message>> {
         )],
     ));
     cards
+}
+
+/// Read receipts: the server's two settings, the two marks as the
+/// indicator scheme in use draws them, and how they work.
+fn receipts_card<'a>(d: &Data<'_>) -> Element<'a, Message> {
+    use rustket_ui::widget::{ReadMark, read_mark_in};
+    let look = crate::themes::indicator_look(d.cfg.ui.indicator_scheme);
+    let mut rows: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(a) = &d.env.account {
+        rows.push(setting(
+            t!("help.receipts_enabled").into_owned(),
+            on_off(a.server.read_receipts),
+            None,
+        ));
+        rows.push(setting(
+            t!("help.receipts_detailed").into_owned(),
+            on_off(a.server.read_receipts_detailed),
+            None,
+        ));
+    }
+    let marks = [
+        (
+            ReadMark::NotEveryone,
+            "room_timeline.receipt_not_everyone",
+            "help.receipts_not_everyone",
+        ),
+        (
+            ReadMark::Everyone,
+            "room_timeline.receipt_everyone",
+            "help.receipts_everyone",
+        ),
+    ];
+    let marks = marks.into_iter().map(|(mark, label, says)| {
+        row![
+            read_mark_in(look, mark, &t!(label)),
+            text(t!(says).into_owned())
+                .size(TEXT_SMALL)
+                .width(Length::Fill),
+        ]
+        .spacing(SPACE_2)
+        .align_y(Alignment::Center)
+        .into()
+    });
+    rows.push(Column::with_children(marks).spacing(SPACE_2).into());
+    let entry = t!("room_timeline.act_read_receipts");
+    rows.push(
+        column![
+            caption(t!("help.receipts_rule").into_owned()),
+            caption(t!("help.receipts_own").into_owned()),
+            caption(t!("help.receipts_menu", entry = entry).into_owned()),
+            caption(t!("help.receipts_where").into_owned()),
+        ]
+        .spacing(SPACE_2)
+        .into(),
+    );
+    section(t!("help.receipts_title").into_owned(), rows)
 }
 
 // --- small pieces -------------------------------------------------------------

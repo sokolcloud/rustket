@@ -707,3 +707,33 @@ room_timeline.rc_thread_dot_unread:
   es: "No leído"
   th: "ไม่ได้อ่าน"
   zh: "未读"
+room_timeline.receipts_not_read:
+  en: "Not yet (%{count})"
+  ru: "Ещё нет (%{count})"
+  es: "Aún no (%{count})"
+  th: "ยังไม่ได้อ่าน (%{count})"
+  zh: "未读 (%{count})"
+room_timeline.receipts_not_read_caption:
+  en: "Members without a read receipt for this message."
+  ru: "Участники, от которых нет отметки о прочтении."
+  es: "Miembros sin confirmación de lectura de este mensaje."
+  th: "สมาชิกที่ยังไม่มีการยืนยันการอ่านข้อความนี้"
+  zh: "尚无此消息已读回执的成员。"
+room_timeline.receipts_joined_later:
+  en: "Joined later: counts once they open the room"
+  ru: "Вступил(а) позже: учитывается, когда откроет комнату"
+  es: "Se unió después: cuenta cuando abra la sala"
+  th: "เข้าร่วมภายหลัง: นับเมื่อเปิดห้อง"
+  zh: "后来加入：打开聊天室后计入"
+room_timeline.receipts_room_members:
+  en: "This room has %{count} members: only those who have read it are listed."
+  ru: "Участников в комнате: %{count}. Показаны только прочитавшие."
+  es: "Esta sala tiene %{count} miembros: solo se muestran quienes lo leyeron."
+  th: "ห้องนี้มีสมาชิก %{count} คน: แสดงเฉพาะผู้ที่อ่านแล้ว"
+  zh: "此聊天室有 %{count} 名成员：仅列出已读成员。"
+room_timeline.receipts_members_failed:
+  en: "The member list is not available: only those who have read it are listed."
+  ru: "Список участников недоступен: показаны только прочитавшие."
+  es: "La lista de miembros no está disponible: solo se muestran quienes lo leyeron."
+  th: "ดูรายชื่อสมาชิกไม่ได้: แสดงเฉพาะผู้ที่อ่านแล้ว"
+  zh: "无法获取成员列表：仅列出已读成员。"

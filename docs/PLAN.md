@@ -163,6 +163,11 @@ external player), message attachments/quotes, link previews, reactions, custom e
 avatars/aliases/bot emoji avatars, date separators, unread divider, grouping,
 edited/pinned/starred markers, thread and discussion summaries, read receipts.
 
+Read receipts: done on the desktop (a mark at the end of each message's first line,
+"Read receipts" in the message menu with the readers and, in rooms of at most 100
+members, the members without a receipt; a card on the Help page). The mobile apps
+do not show them yet. Rules: `docs/protocol.md` (read receipts).
+
 ### Phase 5 — Composer and message actions
 Multi-line editor (Enter/Shift+Enter), autocomplete popups for `@`, `#`, `:`, `/`,
 emoji picker (categories, search, recent, custom), uploads (portal picker, drag and

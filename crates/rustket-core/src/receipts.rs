@@ -2,11 +2,11 @@
 //! read mark, when the readers list is offered, and the list itself. Shared by
 //! the desktop client and the mobile facade.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use rocketchat::RcDate;
-use rocketchat::models::{Message, ReadReceipt, RoomType};
+use rocketchat::models::{Message, ReadReceipt, RoomType, UserSummary};
 
 use crate::timeline::{DeliveryState, TimelineItem};
 use crate::workspace::Workspace;
@@ -123,6 +123,44 @@ impl Readers {
                 })
         })
     }
+}
+
+/// A room member without a read receipt for a message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotRead {
+    pub member: UserSummary,
+    /// Joined the room after the message was sent: the server counts the
+    /// member once it opens the room.
+    pub joined_after: bool,
+}
+
+/// `members` in server order, minus `readers`, the author and `me` when
+/// `my_ls` is later than `message_ts` (read by the user, whose own receipt
+/// may predate the lists of readers); `joined_after` when the member's
+/// `subscription.ts` is later than `message_ts`.
+pub fn not_read(
+    members: &[UserSummary],
+    readers: &Readers,
+    author_id: &str,
+    me: Option<&str>,
+    my_ls: Option<RcDate>,
+    message_ts: Option<RcDate>,
+) -> Vec<NotRead> {
+    let read: HashSet<&str> = readers.rows.iter().map(|r| r.user_id.as_str()).collect();
+    let later = |at: Option<RcDate>| matches!((at, message_ts), (Some(a), Some(m)) if a > m);
+    let me_read = later(my_ls);
+    members
+        .iter()
+        .filter(|m| {
+            m.id != author_id
+                && !read.contains(m.id.as_str())
+                && !(me_read && me == Some(m.id.as_str()))
+        })
+        .map(|m| NotRead {
+            member: m.clone(),
+            joined_after: later(m.subscription.as_ref().and_then(|s| s.ts)),
+        })
+        .collect()
 }
 
 /// Time (none last), then username (none last), then user id for a stable order.
@@ -422,5 +460,91 @@ mod tests {
         );
         assert_eq!(classify(&api(400, "error-x")), ReceiptsFailure::Other);
         assert_eq!(classify(&api(401, "x")), ReceiptsFailure::Other);
+    }
+
+    /// A member `id` who joined at `joined` ms.
+    fn member(id: &str, joined: Option<i64>) -> UserSummary {
+        UserSummary {
+            id: id.into(),
+            username: Some(id.into()),
+            subscription: joined
+                .map(|ms| rocketchat::models::MemberSubscription { ts: Some(ts(ms)) }),
+            ..Default::default()
+        }
+    }
+
+    fn ids(list: &[NotRead]) -> Vec<&str> {
+        list.iter().map(|n| n.member.id.as_str()).collect()
+    }
+
+    #[test]
+    fn not_read_subtracts_readers_and_author() {
+        let members: Vec<UserSummary> = ["dave", "author", "alice", "bob", "carol"]
+            .iter()
+            .map(|id| member(id, Some(1_000)))
+            .collect();
+        let readers = Readers::new(
+            vec![
+                receipt("r1", "alice", Some("alice"), Some(5_000)),
+                receipt("r2", "carol", None, None),
+            ],
+            "author",
+        );
+        let list = not_read(&members, &readers, "author", None, None, Some(ts(2_000)));
+        assert_eq!(ids(&list), ["dave", "bob"], "server order kept");
+        assert!(list.iter().all(|n| !n.joined_after));
+        // No readers: everyone but the author.
+        let list = not_read(&members, &Readers::default(), "author", None, None, None);
+        assert_eq!(ids(&list), ["dave", "alice", "bob", "carol"]);
+    }
+
+    #[test]
+    fn not_read_marks_joined_after() {
+        let members = vec![
+            member("early", Some(1_000)),
+            member("same", Some(2_000)),
+            member("late", Some(3_000)),
+            member("unknown", None),
+        ];
+        let list = not_read(
+            &members,
+            &Readers::default(),
+            "a",
+            None,
+            None,
+            Some(ts(2_000)),
+        );
+        let after: Vec<(&str, bool)> = list
+            .iter()
+            .map(|n| (n.member.id.as_str(), n.joined_after))
+            .collect();
+        assert_eq!(
+            after,
+            [
+                ("early", false),
+                ("same", false),
+                ("late", true),
+                ("unknown", false)
+            ]
+        );
+        // A message without a time: nobody is a later joiner.
+        let list = not_read(&members, &Readers::default(), "a", None, None, None);
+        assert!(list.iter().all(|n| !n.joined_after));
+    }
+
+    #[test]
+    fn not_read_omits_me_when_my_ls_is_later() {
+        let members = vec![member("me", Some(1_000)), member("bob", Some(1_000))];
+        let none = Readers::default();
+        let at = Some(ts(2_000));
+        let mine = |ls: Option<i64>| {
+            ids(&not_read(&members, &none, "a", Some("me"), ls.map(ts), at)).len()
+        };
+        assert_eq!(mine(Some(3_000)), 1, "read it");
+        assert_eq!(mine(Some(2_000)), 2, "ls not later");
+        assert_eq!(mine(Some(1_000)), 2, "not read yet");
+        assert_eq!(mine(None), 2);
+        let list = not_read(&members, &none, "a", None, Some(ts(3_000)), at);
+        assert_eq!(ids(&list), ["me", "bob"], "who \"me\" is unknown");
     }
 }
