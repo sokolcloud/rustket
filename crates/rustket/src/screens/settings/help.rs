@@ -124,15 +124,32 @@ fn receipts_card<'a>(d: &Data<'_>) -> Element<'a, Message> {
     });
     rows.push(Column::with_children(marks).spacing(SPACE_2).into());
     let entry = t!("room_timeline.act_read_receipts");
+    let mut rules = column![
+        caption(t!("help.receipts_rule").into_owned()),
+        caption(
+            if d.cfg.ui.mark_read_on_open {
+                t!("help.receipts_own")
+            } else {
+                t!("help.receipts_own_first_unread")
+            }
+            .into_owned()
+        ),
+    ];
+    // The menu entry exists only while the server keeps lists of readers.
+    if d.env
+        .account
+        .as_ref()
+        .is_none_or(|a| a.server.read_receipts_detailed)
+    {
+        rules = rules.push(caption(
+            t!("help.receipts_menu", entry = entry).into_owned(),
+        ));
+    }
     rows.push(
-        column![
-            caption(t!("help.receipts_rule").into_owned()),
-            caption(t!("help.receipts_own").into_owned()),
-            caption(t!("help.receipts_menu", entry = entry).into_owned()),
-            caption(t!("help.receipts_where").into_owned()),
-        ]
-        .spacing(SPACE_2)
-        .into(),
+        rules
+            .push(caption(t!("help.receipts_where").into_owned()))
+            .spacing(SPACE_2)
+            .into(),
     );
     section(t!("help.receipts_title").into_owned(), rows)
 }

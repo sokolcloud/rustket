@@ -1793,6 +1793,12 @@ help.receipts_own:
   es: "Rustket indica al servidor que has leído una sala o un hilo cuando está en pantalla en la ventana activa y desplazado hasta el último mensaje."
   th: "Rustket จะแจ้งเซิร์ฟเวอร์ว่าคุณอ่านห้องหรือเธรดแล้ว เมื่อห้องหรือเธรดนั้นแสดงอยู่ในหน้าต่างที่ใช้งานและเลื่อนถึงข้อความล่าสุด"
   zh: "当聊天室或讨论串显示在当前窗口中并滚动到最新消息时，Rustket 会告知服务器你已读。"
+help.receipts_own_first_unread:
+  en: "Rustket tells the server that you have read a room or a thread when it is on screen in the focused window and scrolled to the newest message; a room, once its first unread message has been on screen too."
+  ru: "Rustket сообщает серверу, что вы прочитали комнату или тред, когда они открыты в активном окне и прокручены до последнего сообщения; комнату — когда к тому же её первое непрочитанное сообщение уже было на экране."
+  es: "Rustket indica al servidor que has leído una sala o un hilo cuando está en pantalla en la ventana activa y desplazado hasta el último mensaje; una sala, cuando además su primer mensaje no leído ya estuvo en pantalla."
+  th: "Rustket จะแจ้งเซิร์ฟเวอร์ว่าคุณอ่านห้องหรือเธรดแล้ว เมื่อห้องหรือเธรดนั้นแสดงอยู่ในหน้าต่างที่ใช้งานและเลื่อนถึงข้อความล่าสุด สำหรับห้อง ข้อความแรกที่ยังไม่ได้อ่านต้องเคยแสดงบนหน้าจอแล้วด้วย"
+  zh: "当聊天室或讨论串显示在当前窗口中并滚动到最新消息时，Rustket 会告知服务器你已读；对聊天室而言，还需其第一条未读消息已在屏幕上显示过。"
 help.receipts_menu:
   en: "“%{entry}” in a message's menu lists who has read it."
   ru: "Пункт «%{entry}» в меню сообщения показывает, кто его прочитал."
@@ -1800,8 +1806,8 @@ help.receipts_menu:
   th: "“%{entry}” ในเมนูข้อความจะแสดงว่าใครอ่านแล้ว"
   zh: "消息菜单中的“%{entry}”会列出已读的人。"
 help.receipts_where:
-  en: "Not shown in omnichannel rooms, search results, All unreads, Activity, Later and the lists of pinned and starred messages."
-  ru: "Не показываются в омниканальных комнатах, в результатах поиска, в разделах «Все непрочитанные», «Активность» и «Позже» и в списках закреплённых и отмеченных сообщений."
-  es: "No se muestran en salas omnicanal, resultados de búsqueda, Todos los no leídos, Actividad, Más tarde ni en las listas de mensajes fijados y destacados."
-  th: "ไม่แสดงในห้องออมนิแชนเนล ผลการค้นหา ยังไม่ได้อ่านทั้งหมด กิจกรรม ภายหลัง และรายการข้อความที่ปักหมุดและข้อความที่ติดดาว"
-  zh: "不在全渠道聊天室、搜索结果、“全部未读”、“动态”、“稍后”以及已固定的消息和星标消息列表中显示。"
+  en: "Shown only in a room's feed and its thread panels, not in omnichannel rooms."
+  ru: "Показываются только в ленте комнаты и в панелях её тредов, но не в омниканальных комнатах."
+  es: "Solo se muestran en el chat de una sala y en los paneles de sus hilos, no en salas omnicanal."
+  th: "แสดงเฉพาะในฟีดของห้องและแผงของเธรดในห้องนั้น ไม่แสดงในห้องออมนิแชนเนล"
+  zh: "仅显示在聊天室的消息流及其讨论串面板中，不在全渠道聊天室中显示。"

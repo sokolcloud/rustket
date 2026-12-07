@@ -805,20 +805,48 @@ fn members_view(
         return V::Hidden;
     }
     match members {
-        S::Loaded(_, total) if *total > dialogs::NOT_READ_MEMBERS => V::TooMany(*total),
+        // A list cut by the server's count limit is no complete list either.
+        S::Loaded(list, total)
+            if *total > dialogs::NOT_READ_MEMBERS || (list.len() as u64) < *total =>
+        {
+            V::TooMany(*total)
+        }
         S::Loaded(list, _) => {
             let ws = ctx.workspace;
-            V::Tab(rustket_core::receipts::not_read(
-                list,
-                readers,
-                &m.u.id,
-                ws.user_id(),
-                ws.subscription(ctx.rid).and_then(|s| s.ls),
-                m.ts,
-            ))
+            // A reply shown only in its thread turns read by thread reads:
+            // the receipts decide alone (no room `ls`, no "joined later").
+            let (my_ls, ts) = if m.tmid.is_some() && m.tshow != Some(true) {
+                (None, None)
+            } else {
+                (ws.subscription(ctx.rid).and_then(|s| s.ls), m.ts)
+            };
+            let not_read =
+                rustket_core::receipts::not_read(list, readers, &m.u.id, ws.user_id(), my_ls, ts);
+            if not_read.is_empty() {
+                V::NoneListed
+            } else {
+                V::Tab(not_read)
+            }
         }
         S::Failed => V::Failed,
         S::None | S::Loading(_) => V::Hidden,
+    }
+}
+
+/// How the read receipts dialog lists a room's members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MembersCall {
+    /// `im.members`: `rooms.membersOrderedByRole` refuses DMs.
+    ByType,
+    /// `rooms.membersOrderedByRole`: its members carry their subscription.
+    OrderedByRole,
+}
+
+fn members_call(t: Option<rocketchat::models::RoomType>) -> MembersCall {
+    if t == Some(rocketchat::models::RoomType::Direct) {
+        MembersCall::ByType
+    } else {
+        MembersCall::OrderedByRole
     }
 }
 
@@ -834,7 +862,7 @@ fn fetch_receipts_with(ctx: &UpdateCtx<'_>, mid: String, seq: u64, members: bool
     }
     let rest = ctx.rest();
     let rid = ctx.rid.to_owned();
-    let direct = ctx.workspace.room(ctx.rid).map(|e| e.room_type()) == Some(RoomType::Direct);
+    let call = members_call(ctx.workspace.room(ctx.rid).map(|e| e.room_type()));
     let receipts = {
         let (rest, mid) = (rest.clone(), mid.clone());
         async move {
@@ -847,8 +875,7 @@ fn fetch_receipts_with(ctx: &UpdateCtx<'_>, mid: String, seq: u64, members: bool
     };
     let members = async move {
         let result = match rest {
-            // `rooms.membersOrderedByRole` refuses DMs.
-            Some(r) if direct => r
+            Some(r) if call == MembersCall::ByType => r
                 .room_members_by_type(&rid, RoomType::Direct, 0, dialogs::NOT_READ_MEMBERS)
                 .await
                 .map(|p| (p.items, p.total))
@@ -2393,6 +2420,79 @@ mod tests {
         assert!(texts.contains(&"u0000".to_owned()), "the readers");
     }
 
+    /// Final review R1: every member listed has a receipt (the one the
+    /// server still waits for is not listed, as a deactivated account): no
+    /// empty "Not yet" tab, the readers and a caption that says why.
+    #[test]
+    fn no_empty_not_yet_tab() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(
+            &mut i,
+            &mut r.ctx(),
+            "m1",
+            vec![reader("alice", Some("alice"), 1_800_000_100_000)],
+        );
+        let members = vec![
+            member("bob", 1_799_999_999_995),
+            member("alice", 1_799_999_999_996),
+        ];
+        members_answer(&mut i, &mut r.ctx(), Ok((members, 2)));
+        let texts = r.texts(&i);
+        assert!(!texts.iter().any(|t| t.starts_with("Not yet")), "{texts:?}");
+        let none = t!("room_timeline.receipts_not_read_none").into_owned();
+        assert!(texts.contains(&none), "{texts:?}");
+        assert!(texts.contains(&"alice".to_owned()), "the readers");
+    }
+
+    /// Final review R4: a member list shorter than its `total` (the
+    /// server's count limit below 100) is the room's count, not a tab.
+    #[test]
+    fn cut_member_list_shows_the_count() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        let fifty: Vec<_> = (0..50).map(|k| member(&format!("x{k:03}"), 1)).collect();
+        members_answer(&mut i, &mut r.ctx(), Ok((fifty, 80)));
+        let texts = r.texts(&i);
+        let count = t!("room_timeline.receipts_room_members", count = 80).into_owned();
+        assert!(texts.contains(&count), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Not yet")), "{texts:?}");
+    }
+
+    /// Final review R3: for a reply shown only in its thread the receipts
+    /// decide alone: me with a room `ls` after it is listed, and no member
+    /// carries "Joined later" (the server counts thread reads).
+    #[test]
+    fn not_yet_of_a_thread_reply_follows_the_receipts() {
+        let mut r = Receipts::new();
+        let mut m = by_bob("m1", true);
+        m.tmid = Some("t".into());
+        m.tshow = None;
+        r.ws.open_thread("r", "t");
+        r.ws.apply_message(m);
+        let mut sub = r.ws.subscription("r").unwrap().clone();
+        sub.ls = RcDate::from_millis(1_800_000_000_500);
+        r.ws.apply_subscription(rustket_core::workspace::Change::Updated, sub);
+        let mut i = Interactions::new(Source::Thread("t".into()));
+        open_loaded(
+            &mut i,
+            &mut r.ctx(),
+            "m1",
+            vec![reader("alice", Some("alice"), 1_800_000_100_000)],
+        );
+        members_answer(&mut i, &mut r.ctx(), Ok((room_members(), 5)));
+        let _ = i.update(
+            Msg::ReceiptsTab(dialogs::ReceiptsTab::NotRead),
+            &mut r.ctx(),
+        );
+        let texts = r.texts(&i);
+        let later = t!("room_timeline.receipts_joined_later").into_owned();
+        assert!(texts.contains(&not_yet(3)), "{texts:?}");
+        assert!(texts.contains(&"me".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&later), "{texts:?}");
+    }
+
     #[test]
     fn not_yet_tab_over_100_members_shows_the_count() {
         let mut r = Receipts::new();
@@ -2556,6 +2656,44 @@ mod tests {
             &mut r.ctx(),
         );
         assert_eq!(receipts_dialog(&again).2, &dialogs::ReceiptsState::Loading);
+    }
+
+    /// Final review R6: a view whose list loaded twice (a Retry) does not
+    /// reach the seqs of a view opened after it: their seqs lie 2^32 apart.
+    #[test]
+    fn loads_of_two_views_never_share_a_seq() {
+        let mut r = Receipts::new();
+        let mut before = Interactions::new(Source::Room);
+        let _ = before.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let first = receipts_dialog(&before).1;
+        let _ = before.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq: first,
+                result: Err(rocketchat::Error::Timeout("t").into()),
+            },
+            &mut r.ctx(),
+        );
+        let _ = before.update(Msg::ReceiptsRetry, &mut r.ctx());
+        let last = receipts_dialog(&before).1;
+        assert_eq!(last, first + 1);
+        let mut again = Interactions::new(Source::Room);
+        let _ = again.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let next = receipts_dialog(&again).1;
+        assert!(next > last && next - last > 1 << 31, "{last} {next}");
+    }
+
+    /// Final review R6: DMs are listed by `im.members` (the server refuses
+    /// them in `rooms.membersOrderedByRole`); other rooms by
+    /// `rooms.membersOrderedByRole`, whose members carry their
+    /// subscription ("joined later").
+    #[test]
+    fn members_call_per_room_type() {
+        use rocketchat::models::RoomType as T;
+        assert_eq!(members_call(Some(T::Direct)), MembersCall::ByType);
+        for t in [Some(T::Channel), Some(T::Private), None] {
+            assert_eq!(members_call(t), MembersCall::OrderedByRole, "{t:?}");
+        }
     }
 
     /// Retry only where a second try can help: a rate limit and the other

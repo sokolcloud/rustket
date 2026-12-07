@@ -518,7 +518,9 @@ impl Timeline {
             return Action::none();
         }
         let p = &tl.pagination;
-        if p.has_more_before && !p.loading_before && p.error.is_none() {
+        // The first page that waits for the room watch is not started here;
+        // the sensor's key holds `loading_before`, so it fires again later.
+        if p.has_more_before && !p.loading_before && p.error.is_none() && !self.first_page_waits {
             Action::effect(Effect::LoadOlder)
         } else {
             Action::none()

@@ -1040,6 +1040,12 @@ fn receipts_card_follows_the_settings() {
             "{receipts} {lists}"
         );
         assert_eq!(value_after(&t, detailed), word(lists), "{receipts} {lists}");
+        // Final review R5: the menu entry exists only with lists of readers.
+        assert_eq!(
+            has(&t, "in a message's menu lists who has read it"),
+            lists,
+            "{receipts} {lists}"
+        );
         no_raw_keys(&t);
     }
     let t = texts(&cfg, &env);
@@ -1049,8 +1055,9 @@ fn receipts_card_follows_the_settings() {
         "Every member of the room has read it.",
         "A message counts as read once every member",
         "Rustket tells the server that you have read a room",
+        "its first unread message has been on screen",
         "“Read receipts” in a message's menu lists who has read it.",
-        "Not shown in omnichannel rooms",
+        "Shown only in a room's feed and its thread panels, not in omnichannel rooms.",
     ] {
         assert!(has(&t, s), "missing: {s}");
     }
@@ -1063,7 +1070,17 @@ fn receipts_card_follows_the_settings() {
         },
     );
     assert!(!has(&none, enabled) && !has(&none, detailed));
+    assert!(has(&none, "in a message's menu lists who has read it"));
     assert!(has(&none, "Every member of the room has read it."));
+    // With "Mark rooms as read on open" a room does not wait.
+    let mut on_open = rustket_cfg();
+    on_open.ui.mark_read_on_open = true;
+    let t = texts(&on_open, &env);
+    assert!(has(
+        &t,
+        "Rustket tells the server that you have read a room"
+    ));
+    assert!(!has(&t, "first unread message"), "{t:?}");
 }
 
 /// The pixels of `view` drawn `width` wide in light mode.

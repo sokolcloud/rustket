@@ -3662,6 +3662,116 @@ mod tests {
         }
         let _ = rv.update(Message::WatchWaited(rv.open_tag), &mut ctx);
         assert!(started(ctx.workspace));
+        // Final review R6: once the page started the jump no longer waits.
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let page = vec![from_bob("x", 400_000)];
+        let _ = rv.update(Message::HistoryPage(c, t, Ok(page)), &mut ctx);
+        after_update(&mut rv, &mut ctx);
+        assert_eq!(rv.timeline.selected(), Some("x"));
+    }
+
+    /// Final review R6: the room watch answers with this opening's tag.
+    #[tokio::test]
+    async fn the_watch_answers_with_the_open_tag() {
+        use iced::futures::StreamExt;
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        let (mut rv, ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        let stream = iced_runtime::task::into_stream(rv.watch_task(&ctx)).unwrap();
+        let got: Vec<_> = stream
+            .filter_map(|a| async move {
+                match a {
+                    iced_runtime::Action::Output(m) => Some(m),
+                    _ => None,
+                }
+            })
+            .collect()
+            .await;
+        assert!(
+            matches!(got.as_slice(), [Message::Watched(t, Err(_))] if *t == rv.open_tag),
+            "{}",
+            got.len()
+        );
+        assert!(rv.watching);
+    }
+
+    /// Final review R6: with read receipts on, a room marked unread on
+    /// another device (`ls` back before a message Rustket marked read, the
+    /// thread alert kept) is not marked read again when that message shows.
+    #[test]
+    fn unread_mark_from_elsewhere_is_kept() {
+        let mut ws = workspace();
+        receipts_on(&mut ws);
+        unread_room(&mut ws, 0);
+        unread_sub(&mut ws, 0, Some(vec!["t".into()]));
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        after_update(&mut rv, &mut ctx);
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let page = vec![from_bob("old", 500_000), from_bob("m", 2_000_000)];
+        let _ = rv.update(Message::HistoryPage(c, t, Ok(page)), &mut ctx);
+        after_update(&mut rv, &mut ctx);
+        sensor_shows(&mut rv, &mut ctx, "m");
+        after_update(&mut rv, &mut ctx);
+        assert!(rv.marking_read);
+        let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
+        after_update(&mut rv, &mut ctx);
+        assert!(!rv.marking_read);
+        // Marked unread elsewhere: `ls` back before "m", the alert kept.
+        let mut sub = ctx.workspace.subscription("R1").unwrap().clone();
+        sub.ls = RcDate::from_millis(1_500_000);
+        ctx.workspace
+            .apply_subscription(rustket_core::Change::Updated, sub);
+        unread_sub(ctx.workspace, 0, Some(vec!["t".into()]));
+        after_update(&mut rv, &mut ctx);
+        sensor_shows(&mut rv, &mut ctx, "m");
+        after_update(&mut rv, &mut ctx);
+        assert!(
+            !rv.marking_read,
+            "the unread mark from elsewhere was undone"
+        );
+    }
+
+    /// Final review R2: a live message while the first page waits for the
+    /// room watch draws the list, whose top sensor does not start the page.
+    #[tokio::test]
+    async fn the_top_sensor_waits_with_the_first_page() {
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        let (mut rv, mut ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        let started = |ws: &Workspace| {
+            let p = &ws.timeline("R1").unwrap().pagination;
+            p.loading_before || p.error.is_some()
+        };
+        ctx.workspace.apply_message(from_bob("live", 2_000_000));
+        after_update(&mut rv, &mut ctx);
+        let _ = rv.update(Message::Timeline(timeline::Message::ReachedTop), &mut ctx);
+        assert!(!started(ctx.workspace), "started by the top sensor");
+        assert!(rv.page_after_watch);
+        let _ = rv.update(Message::WatchWaited(rv.open_tag), &mut ctx);
+        assert!(started(ctx.workspace) && !rv.page_after_watch);
     }
 
     /// Review R1: with read receipts on, a message from someone else that

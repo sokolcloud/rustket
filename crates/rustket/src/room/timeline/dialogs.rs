@@ -120,8 +120,12 @@ pub enum MembersView {
     Hidden,
     /// The "Not yet" tab with these members.
     Tab(Vec<rustket_core::receipts::NotRead>),
-    /// More members than [`NOT_READ_MEMBERS`]: their count.
+    /// More members than [`NOT_READ_MEMBERS`], or fewer listed than the
+    /// room has: their count.
     TooMany(u64),
+    /// Every member listed has a receipt (the server waits for one it does
+    /// not list, such as a deactivated account).
+    NoneListed,
     /// The members could not be listed.
     Failed,
 }
@@ -714,6 +718,7 @@ pub fn read_receipts_with_members<'a>(
         MembersView::TooMany(total) => {
             t!("room_timeline.receipts_room_members", count = total).into_owned()
         }
+        MembersView::NoneListed => t!("room_timeline.receipts_not_read_none").into_owned(),
         MembersView::Failed => t!("room_timeline.receipts_members_failed").into_owned(),
     };
     dialog(

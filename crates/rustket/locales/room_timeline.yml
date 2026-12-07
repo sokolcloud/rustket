@@ -737,3 +737,9 @@ room_timeline.receipts_members_failed:
   es: "La lista de miembros no está disponible: solo se muestran quienes lo leyeron."
   th: "ดูรายชื่อสมาชิกไม่ได้: แสดงเฉพาะผู้ที่อ่านแล้ว"
   zh: "无法获取成员列表：仅列出已读成员。"
+room_timeline.receipts_not_read_none:
+  en: "Every member listed has a read receipt; the server is still waiting for a member it does not list, such as a deactivated account."
+  ru: "У всех перечисленных участников есть отметка о прочтении; сервер ещё ждёт участника, которого не показывает, например деактивированную учётную запись."
+  es: "Todos los miembros listados tienen confirmación de lectura; el servidor aún espera a un miembro que no muestra, como una cuenta desactivada."
+  th: "สมาชิกทุกคนในรายการมีการยืนยันการอ่านแล้ว เซิร์ฟเวอร์ยังรอสมาชิกที่ไม่ได้แสดง เช่น บัญชีที่ปิดใช้งาน"
+  zh: "列出的成员均已有已读回执；服务器仍在等待未列出的成员，例如已禁用的账户。"
