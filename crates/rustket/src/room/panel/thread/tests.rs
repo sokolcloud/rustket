@@ -492,6 +492,160 @@ fn reply_arriving_during_read_is_read_again() {
     assert!(!t.read_again);
 }
 
+/// Read receipts (S0): an unfollowed thread (not in `tunread`) on screen
+/// at the bottom is read at its first page and once per new reply from
+/// someone else; never while hidden or scrolled up, nor for own replies;
+/// a failed mark is asked again at the next change.
+#[test]
+fn receipts_read_an_unfollowed_thread_per_new_reply() {
+    let mut env = Env::new(None);
+    crate::room::tests::receipts_on(&mut env.ws);
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    t.set_visible(true);
+    let first = t.ticket.unwrap();
+    let replies = vec![message("r1", "bob", T0 + 1, Some("P"))];
+    let _ = t.update(Msg::Page(first, Ok(page(replies, 0, 1))), &mut env.ctx());
+    assert!(t.reading, "the first page is read");
+    // The page's changes reach the view while the mark is in flight.
+    let ch = env.ws.take_changes();
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    let _ = t.update(Msg::MarkedRead(Ok(())), &mut env.ctx());
+    assert!(!t.reading, "nothing new since the mark");
+    fn reply(env: &mut Env, t: &mut Thread, id: &str, uid: &str, ms: i64) {
+        env.ws.apply_message(message(id, uid, T0 + ms, Some("P")));
+        let ch = env.ws.take_changes();
+        assert!(ch.threads.contains("P"));
+        let _ = t.on_changes(&ch, &mut env.ctx());
+    }
+    reply(&mut env, &mut t, "r2", "bob", 2);
+    assert!(t.reading, "a new reply from bob is read");
+    let _ = t.update(Msg::MarkedRead(Ok(())), &mut env.ctx());
+    reply(&mut env, &mut t, "r3", "me", 3);
+    assert!(!t.reading, "own replies never count");
+    // Hidden, then scrolled up: not read; read once back.
+    t.set_visible(false);
+    reply(&mut env, &mut t, "r4", "bob", 4);
+    assert!(!t.reading, "hidden");
+    t.set_visible(true);
+    t.follow.at_bottom = false;
+    reply(&mut env, &mut t, "r5", "bob", 5);
+    assert!(!t.reading, "scrolled up");
+    t.follow.at_bottom = true;
+    let _ = t.mark_read(&env.ctx());
+    assert!(t.reading, "back at the bottom");
+    // A failed mark: the next change asks again.
+    let failed = Err(crate::error::Failure::from(crate::room::no_session()));
+    let _ = t.update(Msg::MarkedRead(failed), &mut env.ctx());
+    assert!(!t.reading);
+    let mut p = parent(5);
+    p.updated_at = RcDate::from_millis(T0 + 10);
+    env.ws.apply_message(p);
+    let ch = env.ws.take_changes();
+    assert!(ch.threads.contains("P"));
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    assert!(t.reading, "asked again after the failure");
+}
+
+/// Review R2: without read receipts a followed thread is read once at its
+/// first page, as before them; the page's changes ask nothing more.
+#[test]
+fn without_receipts_a_followed_thread_is_read_once() {
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(1));
+    let mut sub = env.ws.subscription("R1").unwrap().clone();
+    sub.tunread = Some(vec!["P".into()]);
+    env.ws
+        .apply_subscription(rustket_core::workspace::Change::Updated, sub);
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    t.set_visible(true);
+    let first = t.ticket.unwrap();
+    let replies = vec![message("r1", "bob", T0 + 1, Some("P"))];
+    let _ = t.update(Msg::Page(first, Ok(page(replies, 0, 1))), &mut env.ctx());
+    assert!(t.reading, "the first page is read");
+    let ch = env.ws.take_changes();
+    assert!(ch.threads.contains("P"));
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    // The answer comes before the subscription change that drops `P`.
+    let _ = t.update(Msg::MarkedRead(Ok(())), &mut env.ctx());
+    assert!(!t.reading, "asked a second time");
+}
+
+/// Read receipts (S0): nothing is read while the offline cache is shown.
+#[test]
+fn receipts_do_not_read_a_thread_from_the_cache() {
+    let mut env = Env::new(None);
+    let mut ws = Workspace::new();
+    let me = UserRef {
+        id: "me".into(),
+        username: Some("me".into()),
+        name: None,
+    };
+    assert!(ws.apply_cached(rustket_core::cache::CachedState {
+        me: Some(User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        }),
+        subscriptions: vec![Sub {
+            id: "s1".into(),
+            rid: "R1".into(),
+            name: "general".into(),
+            t: RoomType::Channel,
+            u: me,
+            open: true,
+            ..Default::default()
+        }],
+        rooms: vec![Room {
+            id: "R1".into(),
+            t: RoomType::Channel,
+            name: Some("general".into()),
+            ..Default::default()
+        }],
+        settings: vec![Setting {
+            id: "Threads_enabled".into(),
+            value: json!(true),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    crate::room::tests::receipts_on(&mut ws);
+    ws.open_room("R1");
+    env.ws = ws;
+    assert!(env.ws.from_cache());
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    t.set_visible(true);
+    env.ws
+        .apply_message(message("r1", "bob", T0 + 1, Some("P")));
+    let ch = env.ws.take_changes();
+    assert!(ch.threads.contains("P"));
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    let _ = t.mark_read(&env.ctx());
+    assert!(!t.reading, "read from the cache");
+}
+
+#[test]
+fn without_receipts_an_unfollowed_thread_is_not_read() {
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    t.set_visible(true);
+    let first = t.ticket.unwrap();
+    let replies = vec![message("r1", "bob", T0 + 1, Some("P"))];
+    let _ = t.update(Msg::Page(first, Ok(page(replies, 0, 1))), &mut env.ctx());
+    assert!(!t.reading, "first page");
+    env.ws
+        .apply_message(message("r2", "bob", T0 + 2, Some("P")));
+    let ch = env.ws.take_changes();
+    let _ = t.on_changes(&ch, &mut env.ctx());
+    assert!(!t.reading, "new reply");
+}
+
 /// Review: a reset of the room's timelines (resync, history import) left
 /// the open thread empty for good.
 #[test]

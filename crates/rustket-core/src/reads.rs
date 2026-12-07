@@ -8,8 +8,9 @@
 //! reports the result with [`ReadQueue::finish`]. Callers tag requests with
 //! an origin `O` and get it back in [`Done`].
 //!
-//! The read-state rules the app applies before queueing: [`newest_from_others`]
-//! and [`mark_clears`].
+//! The read-state rules the app applies before queueing: [`newest_from_others`],
+//! [`mark_clears`], [`room_read_due`], [`newest_reply_from_others`] and
+//! [`thread_read_due`].
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -289,20 +290,67 @@ fn done<O>(item: Item<O>, ok: bool) -> Done<O> {
 /// (own and pending messages never make a room unread; like the web's read
 /// state manager).
 pub fn newest_from_others(ws: &Workspace, rid: &str) -> Option<i64> {
+    newest_in(ws, ws.timeline(rid)?)
+}
+
+/// `ts` (ms) of the newest reply from someone else in thread `tmid`'s
+/// timeline (pending and own replies never count; the parent is not a
+/// reply).
+pub fn newest_reply_from_others(ws: &Workspace, tmid: &str) -> Option<i64> {
+    newest_in(ws, ws.thread(tmid)?)
+}
+
+fn newest_in(ws: &Workspace, t: &crate::timeline::Timeline) -> Option<i64> {
     let me = ws.user_id();
-    ws.timeline(rid)?
-        .iter()
+    t.iter()
         .rev()
         .filter(|i| !i.is_pending() && me != Some(i.message.u.id.as_str()))
         .find_map(|i| i.message.ts)
         .map(|d| d.timestamp_millis())
 }
 
-/// Whether a read mark (without threads) clears anything: the room is
-/// unread, or only the alert is set without unread threads (the web's
-/// `attemptMarkAsRead` sends nothing otherwise).
+/// Whether a read mark (without threads) clears anything the sidebar
+/// shows: the room is unread, or only the alert is set without unread
+/// threads (the server keeps the alert of unread threads). The web sends
+/// `subscriptions.read` whenever `alert || unread` (its read state
+/// manager); with read receipts on, [`room_read_due`] follows it.
 pub fn mark_clears(sub: &rocketchat::models::Subscription) -> bool {
     sub.unread > 0 || (sub.alert && !sub.has_unread_threads())
+}
+
+/// Whether the automatic room read (without threads) is due: unread > 0
+/// and a message from someone else newer than `marked_upto`; or the alert
+/// without unread threads; or, with read receipts on, the alert with unread
+/// threads and a message from someone else newer than `marked_upto` (the
+/// server keeps the thread alert, `readMessages.ts`, but moves `ls`, which
+/// the receipts count).
+pub fn room_read_due(
+    sub: &rocketchat::models::Subscription,
+    receipts: bool,
+    newest_from_others: Option<i64>,
+    marked_upto: Option<i64>,
+) -> bool {
+    let newer = newest_from_others > marked_upto;
+    if sub.unread > 0 {
+        return newer;
+    }
+    if !sub.alert {
+        return false;
+    }
+    !sub.has_unread_threads() || (receipts && newer)
+}
+
+/// Whether the open thread is due a read mark: listed in `tunread`, or,
+/// with read receipts on, a reply from someone else newer than
+/// `marked_upto` is loaded (the web marks a thread read on every first
+/// page and every new reply).
+pub fn thread_read_due(
+    listed: bool,
+    receipts: bool,
+    newest_from_others: Option<i64>,
+    marked_upto: Option<i64>,
+) -> bool {
+    listed || (receipts && newest_from_others > marked_upto)
 }
 
 #[cfg(test)]
@@ -469,5 +517,86 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(Outcome::of(&Err(denied)), Outcome::Failed);
+    }
+
+    fn alerted(unread: u64, threads: &[&str]) -> rocketchat::models::Subscription {
+        use crate::test_util::sub;
+        let mut s = sub("r", "room", rocketchat::models::RoomType::Channel);
+        s.unread = unread;
+        s.alert = true;
+        s.tunread = Some(threads.iter().map(|t| (*t).to_owned()).collect());
+        s
+    }
+
+    #[test]
+    fn room_read_due_follows_unread_alert_and_receipts() {
+        // Unread: only a newer message from others is due (an unread mark
+        // made elsewhere stays), with or without receipts.
+        for receipts in [false, true] {
+            let s = alerted(2, &[]);
+            assert!(room_read_due(&s, receipts, Some(5), Some(4)));
+            assert!(room_read_due(&s, receipts, Some(5), None));
+            assert!(!room_read_due(&s, receipts, Some(5), Some(5)));
+            assert!(!room_read_due(&s, receipts, None, None));
+        }
+        // Alert without unread threads: always due.
+        for receipts in [false, true] {
+            assert!(room_read_due(&alerted(0, &[]), receipts, None, Some(9)));
+        }
+        // Alert with unread threads: only with receipts, once per newer
+        // message from others.
+        let s = alerted(0, &["t"]);
+        assert!(!room_read_due(&s, false, Some(5), Some(4)));
+        assert!(room_read_due(&s, true, Some(5), Some(4)));
+        assert!(!room_read_due(&s, true, Some(5), Some(5)));
+        assert!(room_read_due(&s, true, Some(6), Some(5)));
+        assert!(!room_read_due(&s, true, None, None));
+        // Nothing set: never.
+        let mut quiet = alerted(0, &["t"]);
+        quiet.alert = false;
+        assert!(!room_read_due(&quiet, true, Some(5), None));
+    }
+
+    #[test]
+    fn thread_read_due_follows_tunread_and_receipts() {
+        assert!(thread_read_due(true, false, None, Some(3)));
+        assert!(thread_read_due(true, true, None, Some(3)));
+        assert!(!thread_read_due(false, false, Some(5), None));
+        assert!(thread_read_due(false, true, Some(5), None));
+        assert!(thread_read_due(false, true, Some(5), Some(4)));
+        assert!(!thread_read_due(false, true, Some(5), Some(5)));
+        assert!(!thread_read_due(false, true, None, None));
+    }
+
+    #[test]
+    fn newest_from_others_skips_own_and_pending_messages() {
+        use crate::test_util::{me, msg, room};
+        use crate::workspace::Change;
+        use rocketchat::models::RoomType;
+        let mut ws = Workspace::new();
+        ws.apply_me(me("me", "me"));
+        ws.apply_room(Change::Inserted, room("r", "room", RoomType::Channel));
+        ws.open_room("r");
+        ws.apply_message(msg("p", "r", 1, "bob"));
+        ws.open_thread("r", "p");
+        assert_eq!(
+            newest_reply_from_others(&ws, "p"),
+            None,
+            "the parent is no reply"
+        );
+        assert_eq!(newest_from_others(&ws, "r"), Some(1));
+        let reply = |id: &str, ms: i64, uid: &str| {
+            let mut m = msg(id, "r", ms, uid);
+            m.tmid = Some("p".into());
+            m
+        };
+        ws.apply_message(reply("a", 2, "bob"));
+        ws.apply_message(reply("b", 3, "me"));
+        ws.add_pending(reply("c", 4, "bob"));
+        assert!(ws.thread("p").unwrap().iter().any(|i| i.is_pending()));
+        assert_eq!(newest_reply_from_others(&ws, "p"), Some(2));
+        ws.apply_message(msg("own", "r", 5, "me"));
+        assert_eq!(newest_from_others(&ws, "r"), Some(1));
+        assert_eq!(newest_reply_from_others(&ws, "other"), None);
     }
 }

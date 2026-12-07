@@ -13,7 +13,8 @@ pub mod timeline;
 pub mod upload;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::widget::{column, container, opaque, row, space, stack};
 use iced::{Element, Length, Subscription, Task};
@@ -24,7 +25,7 @@ use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 pub use rustket_core::permissions::preview_blocked;
 pub(crate) use rustket_core::reads::mark_clears;
-use rustket_core::reads::newest_from_others;
+use rustket_core::reads::{newest_from_others, room_read_due};
 use rustket_core::timeline::PageTicket;
 use rustket_core::workspace::Changes;
 use rustket_core::{ServerId, Workspace};
@@ -365,6 +366,9 @@ pub enum Message {
     Composer(composer::Message),
     Panel(panel::Message),
     Watched(Res<WatchGuard>),
+    /// [`WATCH_WAIT`] passed since the open with this tag
+    /// ([`RoomView::start_first_page`]): its first page waits no longer.
+    WatchWaited(u64),
     HistoryPage(
         HistoryCursor,
         PageTicket,
@@ -437,12 +441,33 @@ pub struct RoomView {
     open_epoch: Option<(u64, u64)>,
     /// A `watch_room` call is in flight.
     watching: bool,
+    /// The first history page waits for the room watch (read receipts on,
+    /// [`page_waits_for_watch`]): started by `Watched`, by
+    /// `WatchWaited` or by whatever else loads a page first.
+    page_after_watch: bool,
+    /// The tag of this open's `WatchWaited`: the timer of an earlier open
+    /// of the same room does not start this one's page.
+    wait_tag: Option<u64>,
     /// Set after the first history page arrived.
     pub loaded: bool,
 }
 
+/// Longest wait of the first history page for the room watch.
+pub const WATCH_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether the first history page of `rid` waits for the room watch: with a
+/// session, a room whose history is shown, and read receipts on. A
+/// `messagesRead` event sent between the page and the watch would be lost
+/// for good (`stream-notify-room` events exist only once the watch
+/// settled); a sync per open would spend `chat.syncMessages`' rate limit.
+pub fn page_waits_for_watch(has_session: bool, ws: &Workspace, rid: &str) -> bool {
+    has_session && !preview_blocked(ws, rid) && ws.settings().read_receipts_enabled()
+}
+
 impl RoomView {
-    /// Opens `rid`: workspace timeline, room watch, first history page, read mark.
+    /// Opens `rid`: workspace timeline, room watch, first history page, read
+    /// mark. With read receipts on the first page waits for the watch (at
+    /// most [`WATCH_WAIT`], [`page_waits_for_watch`]).
     pub fn open(ctx: &mut UpdateCtx<'_>) -> (Self, Action<Message>) {
         let rid = ctx.rid.to_owned();
         ctx.workspace.open_room(&rid);
@@ -468,6 +493,8 @@ impl RoomView {
             dismissed_ls: None,
             open_epoch: ctx.workspace.timeline(&rid).map(|t| t.epoch()),
             watching: false,
+            page_after_watch: false,
+            wait_tag: None,
             loaded: false,
         };
         let watch = if ctx.session.is_some() {
@@ -475,12 +502,7 @@ impl RoomView {
         } else {
             Task::none()
         };
-        // A channel the server does not let non-members read: no history.
-        let mut action = if preview_blocked(ctx.workspace, &rid) {
-            Action::none()
-        } else {
-            view.load_older(ctx)
-        };
+        let mut action = view.start_first_page(ctx.session.is_some(), ctx);
         action.task = Task::batch([action.task, watch]);
         let composer = view.composer.on_open(ctx).map(Message::Composer);
         action.task = Task::batch([action.task, composer.task]);
@@ -528,17 +550,21 @@ impl RoomView {
 
     /// Whether the automatic read mark should run: the room is unread and a
     /// message from someone else newer than the last read mark arrived, or
-    /// only the alert is set without unread threads. An unread mark made
-    /// elsewhere (unread > 0, no newer message) is kept, and so are unread
-    /// threads: the automatic mark leaves them (and with them the alert).
+    /// only the alert is set without unread threads, or (read receipts on)
+    /// the alert comes with unread threads and a newer message from someone
+    /// else arrived ([`room_read_due`]). An unread mark made elsewhere
+    /// (unread > 0, no newer message) is kept, and so are unread threads:
+    /// the automatic mark leaves them (and with them the alert).
     pub fn wants_auto_read(&self, ws: &Workspace) -> bool {
         let Some(sub) = ws.subscription(&self.rid) else {
             return false;
         };
-        if sub.unread == 0 {
-            return sub.alert && !sub.has_unread_threads();
-        }
-        newest_from_others(ws, &self.rid) > self.marked_upto
+        room_read_due(
+            sub,
+            ws.settings().read_receipts_enabled(),
+            newest_from_others(ws, &self.rid),
+            self.marked_upto,
+        )
     }
 
     /// Whether the user can see the newest messages: the room is shown,
@@ -569,13 +595,17 @@ impl RoomView {
     /// messages are older than the loaded history. The automatic read mark
     /// waits and the unread bar shows; the explicit "Mark as read" (the
     /// bar, Esc) does not wait. An alert from unread threads alone is
-    /// never marked automatically ([`Self::wants_auto_read`]): no wait.
+    /// never marked automatically without read receipts
+    /// ([`Self::wants_auto_read`]): no wait then; with receipts on it
+    /// waits like any alert.
     pub fn awaiting_first_unread(&self, ws: &Workspace) -> bool {
         let Some(sub) = ws.subscription(&self.rid) else {
             return false;
         };
+        let thread_alert_waits = ws.settings().read_receipts_enabled();
         if self.mark_on_open
-            || (sub.unread == 0 && (!sub.alert || sub.has_unread_threads()))
+            || (sub.unread == 0
+                && (!sub.alert || (sub.has_unread_threads() && !thread_alert_waits)))
             || self.dismissed_ls == Some(sub.ls.map(|d| d.timestamp_millis()))
         {
             return false;
@@ -746,7 +776,7 @@ impl RoomView {
 
     /// After a (re)connect or resync: re-subscribe the room watch if it is
     /// missing and reload the history when the first page never arrived or
-    /// failed.
+    /// failed (a first page waiting for the watch starts now).
     pub fn on_reconnect(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         let mut tasks = Vec::new();
         if self.watch.is_none() && !self.watching {
@@ -783,7 +813,38 @@ impl RoomView {
         )
     }
 
+    /// The first history page at `open`: none for a channel the server does
+    /// not let non-members read, after the room watch (at most
+    /// [`WATCH_WAIT`]) when [`page_waits_for_watch`], else at once.
+    fn start_first_page(&mut self, has_session: bool, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        if preview_blocked(ctx.workspace, &self.rid) {
+            Action::none()
+        } else if page_waits_for_watch(has_session, ctx.workspace, &self.rid) {
+            static TAGS: AtomicU64 = AtomicU64::new(0);
+            let tag = TAGS.fetch_add(1, Ordering::Relaxed);
+            self.page_after_watch = true;
+            self.wait_tag = Some(tag);
+            Action::task(Task::perform(tokio::time::sleep(WATCH_WAIT), move |_| {
+                Message::WatchWaited(tag)
+            }))
+        } else {
+            self.load_older(ctx)
+        }
+    }
+
+    /// The first page that waited for the room watch, once.
+    fn start_waiting_page(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        if std::mem::take(&mut self.page_after_watch) {
+            self.load_older(ctx)
+        } else {
+            Action::none()
+        }
+    }
+
+    /// Requests the next older history page; the first one no longer waits
+    /// for the room watch.
     fn load_older(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        self.page_after_watch = false;
         let Some((cursor, ticket)) = ctx.workspace.begin_load_older_ticket(&self.rid) else {
             return Action::none();
         };
@@ -884,16 +945,17 @@ impl RoomView {
             Message::Composer(m) => self.composer.update(m, ctx).map(Message::Composer),
             Message::Panel(m) => self.panel.update(m, ctx).map(Message::Panel),
             Message::Omni(m) => self.omni.update(m, ctx).map(Message::Omni),
-            Message::Watched(Ok(guard)) => {
+            // Settled either way: a page that waited for it starts.
+            Message::Watched(result) => {
                 self.watching = false;
-                self.watch = Some(guard);
-                Action::none()
+                match result {
+                    Ok(guard) => self.watch = Some(guard),
+                    Err(e) => tracing::warn!(rid = %self.rid, error = %e, "room watch failed"),
+                }
+                self.start_waiting_page(ctx)
             }
-            Message::Watched(Err(e)) => {
-                self.watching = false;
-                tracing::warn!(rid = %self.rid, error = %e, "room watch failed");
-                Action::none()
-            }
+            Message::WatchWaited(tag) if self.wait_tag == Some(tag) => self.start_waiting_page(ctx),
+            Message::WatchWaited(_) => Action::none(),
             Message::HistoryPage(cursor, ticket, result) => {
                 if let Err(e) = &result {
                     tracing::warn!(rid = %self.rid, error = %e, "history page failed");
@@ -916,8 +978,12 @@ impl RoomView {
                     let newest = newest_from_others(ctx.workspace, &self.rid);
                     // Read when opened but unread now (messages arrived
                     // before the page) and no mark in flight: only what
-                    // the server counts as seen (`ls`) is seen.
-                    let seen = if mark_clears(sub) && !self.marking_read {
+                    // the server counts as seen (`ls`) is seen. With read
+                    // receipts on, an alert held by unread threads counts
+                    // too (`room_read_due`).
+                    let receipts = ctx.workspace.settings().read_receipts_enabled();
+                    let unseen = mark_clears(sub) || (receipts && sub.alert);
+                    let seen = if unseen && !self.marking_read {
                         newest.min(sub.ls.map(|d| d.timestamp_millis()))
                     } else {
                         newest
@@ -1085,8 +1151,10 @@ impl RoomView {
         {
             ctx.workspace.refresh_unread_since(&self.rid);
         }
-        // Joined after a preview the server refused to show: load the history.
+        // Joined after a preview the server refused to show: load the history
+        // (not a first page that waits for the room watch).
         let history = if changes.rooms.contains(&self.rid)
+            && !self.page_after_watch
             && !preview_blocked(ctx.workspace, &self.rid)
             && ctx.workspace.timeline(&self.rid).is_some_and(|t| {
                 !t.pagination.loaded && !t.pagination.loading_before && t.pagination.error.is_none()
@@ -1131,15 +1199,16 @@ impl RoomView {
     /// server counts every message (`Unread_Count*`, by default DMs and
     /// omnichannel only), else the loaded unread messages once all are
     /// loaded (`unread` then counts mentions). No bar while the first page
-    /// loads, nor when every unread message arrived below the frozen view
-    /// ("jump to latest" counts those), like Rocket.Chat's indicator.
+    /// loads or waits for the room watch, nor when every unread message
+    /// arrived below the frozen view ("jump to latest" counts those), like
+    /// Rocket.Chat's indicator.
     pub fn unread_bar_count(&self, ws: &Workspace) -> Option<Option<u64>> {
         if !self.awaiting_first_unread(ws) {
             return None;
         }
         let sub = ws.subscription(&self.rid)?;
         let tl = ws.timeline(&self.rid)?;
-        if tl.pagination.loading_before && !tl.pagination.loaded {
+        if (tl.pagination.loading_before || self.page_after_watch) && !tl.pagination.loaded {
             return None;
         }
         let not_loaded = timeline::unread_not_loaded(ws, &self.rid);
@@ -3182,6 +3251,334 @@ mod tests {
             rv.marking_read,
             "readable room with unread=1 after reload is never marked"
         );
+    }
+
+    pub(crate) fn receipts_on(ws: &mut Workspace) {
+        ws.apply_setting(
+            rustket_core::Change::Updated,
+            rocketchat::models::Setting {
+                id: "Message_Read_Receipt_Enabled".into(),
+                value: serde_json::json!(true),
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Read receipts (S4): the first page waits for the room watch only
+    /// with a session, a room whose history is shown and receipts on.
+    #[test]
+    fn page_waits_for_the_watch_only_with_receipts_and_a_session() {
+        let mut ws = workspace();
+        assert!(!page_waits_for_watch(true, &ws, "R1"), "receipts off");
+        receipts_on(&mut ws);
+        assert!(page_waits_for_watch(true, &ws, "R1"));
+        assert!(!page_waits_for_watch(false, &ws, "R1"), "no session");
+        // A channel the user has not joined and may not preview.
+        ws.apply_room(
+            rustket_core::Change::Inserted,
+            Room {
+                id: "R2".into(),
+                t: RoomType::Channel,
+                name: Some("closed".into()),
+                ..Default::default()
+            },
+        );
+        ws.apply_permission(
+            rustket_core::Change::Inserted,
+            rocketchat::models::Permission {
+                id: "preview-c-room".into(),
+                roles: vec!["admin".into()],
+                updated_at: None,
+            },
+        );
+        assert!(preview_blocked(&ws, "R2"));
+        assert!(!page_waits_for_watch(true, &ws, "R2"), "preview blocked");
+    }
+
+    /// Read receipts (S4): a first page that waits for the room watch
+    /// starts once, on the watch's answer (also a failure), on the timer or
+    /// on a reconnect, and not on a subscription change meanwhile.
+    #[test]
+    fn waiting_first_page_starts_once() {
+        // Started: without a REST client it fails at once.
+        fn started(ws: &Workspace) -> bool {
+            let p = &ws.timeline("R1").unwrap().pagination;
+            p.error.is_some() || p.loading_before
+        }
+        let mut ws = workspace();
+        receipts_on(&mut ws);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        assert!(
+            started(ctx.workspace),
+            "no session: the page starts at open"
+        );
+        assert!(!rv.page_after_watch);
+        // What `open` leaves with a session.
+        let wait = |rv: &mut RoomView, ctx: &mut UpdateCtx<'_>| {
+            ctx.workspace.reset_room_timelines("R1");
+            rv.page_after_watch = true;
+            rv.wait_tag = Some(TAG);
+            assert!(!started(ctx.workspace));
+        };
+        const TAG: u64 = u64::MAX;
+        let failed = || Message::Watched(Err(Failure::from(no_session())));
+        for (first, second) in [
+            (failed(), Message::WatchWaited(TAG)),
+            (Message::WatchWaited(TAG), failed()),
+        ] {
+            wait(&mut rv, &mut ctx);
+            unread_sub(ctx.workspace, 1, None);
+            let ch = ctx.workspace.take_changes();
+            let _ = rv.on_changes(&ch, &mut ctx);
+            assert!(!started(ctx.workspace), "a subscription change waits too");
+            let _ = rv.update(first, &mut ctx);
+            assert!(started(ctx.workspace) && !rv.page_after_watch);
+            ctx.workspace.reset_room_timelines("R1");
+            let _ = rv.update(second, &mut ctx);
+            assert!(!started(ctx.workspace), "started twice");
+        }
+        wait(&mut rv, &mut ctx);
+        let _ = rv.on_reconnect(&mut ctx);
+        assert!(started(ctx.workspace) && !rv.page_after_watch);
+        ctx.workspace.reset_room_timelines("R1");
+        let _ = rv.update(Message::WatchWaited(TAG), &mut ctx);
+        assert!(!started(ctx.workspace), "the reconnect's page was the one");
+    }
+
+    /// What `App::after_update` does after every update.
+    fn after_update(rv: &mut RoomView, ctx: &mut UpdateCtx<'_>) {
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, ctx);
+        if rv.wants_auto_read(ctx.workspace) {
+            let _ = rv.mark_read(ctx);
+        }
+        let _ = rv.set_visible(true, ctx);
+    }
+
+    /// Read receipts (S0): an alert held by unread threads (`unread` 0)
+    /// with a plain message from someone else since `ls` gets the automatic
+    /// room read (without threads) once its first unread message was seen,
+    /// then once per newer message; without receipts it never does.
+    #[test]
+    fn thread_alert_is_read_per_new_message_with_receipts() {
+        for receipts in [true, false] {
+            let mut ws = workspace();
+            if receipts {
+                receipts_on(&mut ws);
+            }
+            unread_room(&mut ws, 0);
+            unread_sub(&mut ws, 0, Some(vec!["t".into()]));
+            let sid = ServerId("s".into());
+            let url = ServerUrl::parse("http://chat.test").unwrap();
+            let images = Images::new(None);
+            let prefs = UiPrefs::default();
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "R1",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let (mut rv, _) = RoomView::open(&mut ctx);
+            assert!(!rv.read_on_show, "the sidebar rule is unchanged");
+            let after = after_update;
+            after(&mut rv, &mut ctx);
+            let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+            let page = vec![from_bob("old", 500_000), from_bob("m", 2_000_000)];
+            let _ = rv.update(Message::HistoryPage(c, t, Ok(page)), &mut ctx);
+            after(&mut rv, &mut ctx);
+            if receipts {
+                // The first unread message "m" (after `ls`) is not seen yet.
+                assert!(!rv.marking_read, "marked with the first unread unseen");
+                assert!(!rv.readable(ctx.workspace));
+                assert!(rv.unread_bar_count(ctx.workspace).is_some());
+                sensor_shows(&mut rv, &mut ctx, "m");
+                after(&mut rv, &mut ctx);
+                assert!(rv.marking_read, "read once the first unread was seen");
+            } else {
+                assert!(rv.readable(ctx.workspace));
+                assert!(!rv.marking_read);
+            }
+            let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
+            after(&mut rv, &mut ctx);
+            assert!(!rv.marking_read, "once per message (receipts {receipts})");
+            // The server keeps the thread alert; another message comes.
+            ctx.workspace.apply_message(from_bob("n", 3_000_000));
+            unread_sub(ctx.workspace, 0, Some(vec!["t".into()]));
+            after(&mut rv, &mut ctx);
+            assert_eq!(rv.marking_read, receipts, "receipts {receipts}");
+            let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
+            // Own messages never count.
+            let mut own = message("o", 4_000_000);
+            own.u = UserRef {
+                id: "me".into(),
+                username: Some("me".into()),
+                name: None,
+            };
+            ctx.workspace.apply_message(own);
+            after(&mut rv, &mut ctx);
+            assert!(!rv.marking_read, "own message (receipts {receipts})");
+        }
+    }
+
+    /// An unread room with read receipts on, opened with a session: the
+    /// first page waits for the room watch (and its timer).
+    fn waiting_open<'a>(
+        ws: &'a mut Workspace,
+        sid: &'a ServerId,
+        url: &'a ServerUrl,
+        images: &'a Images,
+        prefs: &'a UiPrefs,
+    ) -> (RoomView, UpdateCtx<'a>) {
+        receipts_on(ws);
+        let mut ctx = UpdateCtx {
+            server_id: sid,
+            server: url,
+            rid: "R1",
+            workspace: ws,
+            session: None,
+            images,
+            prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        ctx.workspace.reset_room_timelines("R1");
+        let a = rv.start_first_page(true, &mut ctx);
+        assert!(rv.page_after_watch);
+        assert_eq!(a.task.units(), 1, "the watch's timer");
+        let p = &ctx.workspace.timeline("R1").unwrap().pagination;
+        assert!(!p.loading_before && p.error.is_none(), "no page yet");
+        (rv, ctx)
+    }
+
+    /// Read receipts (S4): an open with a session and receipts on starts no
+    /// page; the watch's answer (or its timer) does, once; without
+    /// receipts the page starts at once.
+    #[tokio::test]
+    async fn open_with_a_session_waits_for_the_watch() {
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        let (mut rv, mut ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        let failed = || Message::Watched(Err(Failure::from(no_session())));
+        let _ = rv.update(failed(), &mut ctx);
+        let p = &ctx.workspace.timeline("R1").unwrap().pagination;
+        assert!(
+            p.loading_before || p.error.is_some(),
+            "started by the watch"
+        );
+        assert!(!rv.page_after_watch);
+
+        let mut ws = workspace();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        ctx.workspace.reset_room_timelines("R1");
+        let _ = rv.start_first_page(true, &mut ctx);
+        assert!(!rv.page_after_watch, "receipts off");
+        let p = &ctx.workspace.timeline("R1").unwrap().pagination;
+        assert!(p.loading_before || p.error.is_some(), "started at once");
+    }
+
+    /// Review R4: the timer of an earlier open of the same room does not
+    /// start the page of a later one; its own timer does.
+    #[tokio::test]
+    async fn an_earlier_opens_timer_does_not_start_the_page() {
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        let (first, mut ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        let earlier = first.wait_tag.unwrap();
+        let _ = first.close(ctx.workspace, None);
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        ctx.workspace.reset_room_timelines("R1");
+        let _ = rv.start_first_page(true, &mut ctx);
+        let started = |ws: &Workspace| {
+            let p = &ws.timeline("R1").unwrap().pagination;
+            p.loading_before || p.error.is_some()
+        };
+        let _ = rv.update(Message::WatchWaited(earlier), &mut ctx);
+        assert!(
+            !started(ctx.workspace),
+            "started by the earlier open's timer"
+        );
+        assert!(rv.page_after_watch);
+        let own = rv.wait_tag.unwrap();
+        let _ = rv.update(Message::WatchWaited(own), &mut ctx);
+        assert!(started(ctx.workspace) && !rv.page_after_watch);
+    }
+
+    /// Review R1: with read receipts on, a message from someone else that
+    /// arrives while the first page waits for the watch does not mark a
+    /// room whose alert comes with unread threads.
+    #[tokio::test]
+    async fn live_message_before_the_first_page_does_not_mark_the_room() {
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        unread_room(&mut ws, 0);
+        unread_sub(&mut ws, 0, Some(vec!["t".into()]));
+        let (mut rv, mut ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        after_update(&mut rv, &mut ctx);
+        assert!(!rv.marking_read);
+        ctx.workspace.apply_message(from_bob("live", 2_000_000));
+        unread_sub(ctx.workspace, 0, Some(vec!["t".into()]));
+        after_update(&mut rv, &mut ctx);
+        assert!(!rv.marking_read, "marked before any history was loaded");
+        assert!(rv.wants_auto_read(ctx.workspace));
+        assert!(!rv.readable(ctx.workspace));
+    }
+
+    /// Review R3: no unread bar while the first page waits for the watch.
+    #[tokio::test]
+    async fn no_unread_bar_while_the_page_waits_for_the_watch() {
+        let (sid, url, images, prefs) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://chat.test").unwrap(),
+            Images::new(None),
+            UiPrefs::default(),
+        );
+        let mut ws = workspace();
+        unread_room(&mut ws, 3);
+        let (mut rv, mut ctx) = waiting_open(&mut ws, &sid, &url, &images, &prefs);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(rv.awaiting_first_unread(ctx.workspace));
+        assert_eq!(rv.unread_bar_count(ctx.workspace), None);
+        first_page(&mut rv, &mut ctx, unread_page());
+        assert_eq!(rv.unread_bar_count(ctx.workspace), Some(Some(3)));
     }
 
     // In a narrow room column "Mark as read" was squeezed and its label drawn
