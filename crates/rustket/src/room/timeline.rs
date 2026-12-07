@@ -527,15 +527,19 @@ impl Timeline {
         if let Some(set) = &mut self.picked {
             set.retain(|mid| tl.contains(mid));
         }
+        // The read receipts dialog's message turned read by everyone.
+        let receipts = self.items.follow_receipts(ctx).task.map(Message::Item);
         // An own message being sent while scrolled up: jump down to it.
         if self.follow.on_changes(tl) {
             self.seek = None;
-            return Action::task(self.snap_to_bottom());
+            return Action::task(Task::batch([receipts, self.snap_to_bottom()]));
         }
         if self.seek.is_some() {
-            return self.continue_seek(ctx);
+            let mut a = self.continue_seek(ctx);
+            a.task = Task::batch([receipts, a.task]);
+            return a;
         }
-        Action::none()
+        Action::task(receipts)
     }
 
     /// Window focus is handled by the app (`RoomView::set_visible`), which

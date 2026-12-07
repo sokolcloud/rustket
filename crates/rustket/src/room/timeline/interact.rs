@@ -69,6 +69,17 @@ pub enum Msg {
     UiKit(Box<crate::uikit::UiKitMsg>),
     /// The reminder dialog's time picker.
     Remind(crate::later::when::Msg),
+    /// The readers of `mid`, asked for by the read receipts dialog's load `seq`.
+    ReceiptsLoaded {
+        mid: String,
+        seq: u64,
+        result: Res<Vec<rocketchat::models::ReadReceipt>>,
+    },
+    ReceiptsRetry,
+    /// The read receipts dialog's filter.
+    ReceiptsFilter(String),
+    /// "Show more" in the read receipts dialog.
+    ReceiptsMore,
 }
 
 impl Msg {
@@ -82,6 +93,8 @@ pub struct Interactions {
     pub viewer: Viewer,
     pub menu: Option<String>,
     dialog: Option<Dialog>,
+    /// Loads of the read receipts dialog so far (its `seq`).
+    receipts_seq: u64,
 }
 
 fn toast_error(title: String, body: String) -> Effect {
@@ -135,6 +148,7 @@ impl Interactions {
             viewer: Viewer::new(),
             menu: None,
             dialog: None,
+            receipts_seq: 0,
         }
     }
 
@@ -185,6 +199,21 @@ impl Interactions {
                     Msg::CloseDialog,
                 ))
             }
+            Some(Dialog::ReadReceipts {
+                mid,
+                state,
+                filter,
+                shown,
+                ..
+            }) => {
+                let unread = find_message(ctx.workspace, ctx.rid, &self.source, mid)
+                    .is_some_and(|m| m.unread == Some(true));
+                Some((
+                    7,
+                    dialogs::read_receipts(state, unread, filter, *shown, ctx),
+                    Msg::CloseDialog,
+                ))
+            }
             None => self
                 .viewer
                 .overlay(ctx)
@@ -210,7 +239,8 @@ impl Interactions {
             Dialog::Delete { mid, .. }
             | Dialog::Report { mid, .. }
             | Dialog::Reactions { mid, .. }
-            | Dialog::Remind { mid, .. },
+            | Dialog::Remind { mid, .. }
+            | Dialog::ReadReceipts { mid, .. },
         ) = &self.dialog
             && !contains(mid)
         {
@@ -294,7 +324,10 @@ impl Interactions {
                 )),
             },
             Msg::OpenUser(u) => {
-                if matches!(self.dialog, Some(Dialog::Reactions { .. })) {
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::Reactions { .. } | Dialog::ReadReceipts { .. })
+                ) {
                     self.dialog = None;
                 }
                 Action::effect(Effect::OpenPanel(Kind::UserInfo(u)))
@@ -302,6 +335,67 @@ impl Interactions {
             Msg::ReactionsTab(tab) => {
                 if let Some(Dialog::Reactions { tab: t, .. }) = &mut self.dialog {
                     *t = tab;
+                }
+                Action::none()
+            }
+            Msg::ReceiptsLoaded { mid, seq, result } => {
+                let Some(Dialog::ReadReceipts {
+                    mid: open,
+                    seq: current,
+                    state,
+                    ..
+                }) = &mut self.dialog
+                else {
+                    return Action::none();
+                };
+                if *open != mid || *current != seq {
+                    return Action::none();
+                }
+                *state = match result {
+                    Ok(list) => {
+                        let author = find_message(ctx.workspace, ctx.rid, &self.source, &mid)
+                            .map(|m| m.u.id.as_str())
+                            .unwrap_or_default();
+                        dialogs::ReceiptsState::Loaded(rustket_core::receipts::Readers::new(
+                            list, author,
+                        ))
+                    }
+                    Err(f) => {
+                        let why = rustket_core::receipts::classify(f.error());
+                        dialogs::ReceiptsState::Failed(why, receipts_error_text(why, f.error()))
+                    }
+                };
+                // Read by everyone while the list was on its way.
+                self.follow_receipts(ctx)
+            }
+            Msg::ReceiptsRetry => {
+                let Some(Dialog::ReadReceipts {
+                    mid,
+                    seq,
+                    state,
+                    loaded_unread,
+                    ..
+                }) = &mut self.dialog
+                else {
+                    return Action::none();
+                };
+                *loaded_unread = find_message(ctx.workspace, ctx.rid, &self.source, mid)
+                    .is_some_and(|m| m.unread == Some(true));
+                self.receipts_seq += 1;
+                *seq = self.receipts_seq;
+                *state = dialogs::ReceiptsState::Loading;
+                fetch_receipts(ctx, mid.clone(), *seq)
+            }
+            Msg::ReceiptsFilter(text) => {
+                if let Some(Dialog::ReadReceipts { filter, shown, .. }) = &mut self.dialog {
+                    *filter = text;
+                    *shown = dialogs::DIALOG_RECEIPTS;
+                }
+                Action::none()
+            }
+            Msg::ReceiptsMore => {
+                if let Some(Dialog::ReadReceipts { shown, .. }) = &mut self.dialog {
+                    *shown = shown.saturating_add(dialogs::DIALOG_RECEIPTS);
                 }
                 Action::none()
             }
@@ -517,6 +611,20 @@ impl Interactions {
                 });
                 Action::none()
             }
+            Act::ReadReceipts => {
+                self.receipts_seq += 1;
+                let seq = self.receipts_seq;
+                self.dialog = Some(Dialog::ReadReceipts {
+                    mid: mid.clone(),
+                    seq,
+                    state: dialogs::ReceiptsState::Loading,
+                    loaded_unread: m.unread == Some(true),
+                    filter: String::new(),
+                    shown: dialogs::DIALOG_RECEIPTS,
+                    tab: dialogs::ReceiptsTab::Read,
+                });
+                fetch_receipts(ctx, mid, seq)
+            }
             Act::Forward => Action::effect(Effect::Forward(vec![crate::room::ForwardRef::of(&m)])),
             // The room timeline intercepts it before it gets here.
             Act::Select => Action::none(),
@@ -579,6 +687,66 @@ impl Interactions {
             }
             Act::Pin | Act::Unpin | Act::Follow | Act::Unfollow => rest_act(ctx, act),
         }
+    }
+}
+
+impl Interactions {
+    /// Asks the read receipts dialog's list again, once, when its message
+    /// turned read by everyone after the list was asked for.
+    pub fn follow_receipts(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        let Some(Dialog::ReadReceipts {
+            mid,
+            seq,
+            state,
+            loaded_unread,
+            ..
+        }) = &mut self.dialog
+        else {
+            return Action::none();
+        };
+        let read = find_message(ctx.workspace, ctx.rid, &self.source, mid)
+            .is_some_and(|m| m.unread != Some(true));
+        if !*loaded_unread || !read {
+            return Action::none();
+        }
+        *loaded_unread = false;
+        self.receipts_seq += 1;
+        *seq = self.receipts_seq;
+        *state = dialogs::ReceiptsState::Loading;
+        fetch_receipts(ctx, mid.clone(), *seq)
+    }
+}
+
+/// `chat.getMessageReadReceipts` of `mid` for the dialog's load `seq`.
+fn fetch_receipts(ctx: &UpdateCtx<'_>, mid: String, seq: u64) -> Action<Msg> {
+    let key = mid.clone();
+    Action::task(ctx.rest_task(
+        move |rest| async move { rest.message_read_receipts(&key).await },
+        move |result| Msg::ReceiptsLoaded { mid, seq, result },
+    ))
+}
+
+/// What the read receipts dialog says about a failed load: never the
+/// server's own text, and a 404 is "no read receipts", not "not a
+/// Rocket.Chat server".
+fn receipts_error_text(
+    why: rustket_core::receipts::ReceiptsFailure,
+    e: &rocketchat::Error,
+) -> String {
+    use rocketchat::Error as E;
+    use rustket_core::receipts::ReceiptsFailure as F;
+    match why {
+        F::Unavailable => t!("room_timeline.receipts_unavailable").into_owned(),
+        F::MessageGone => t!("room_timeline.receipts_message_gone").into_owned(),
+        F::NoAccess => t!("room_timeline.receipts_no_access").into_owned(),
+        F::RateLimited => t!("errors.rate_limited").into_owned(),
+        F::Other => match e {
+            E::Unauthorized { .. } | E::Timeout(_) | E::Tls(_) | E::Certificate { .. } => {
+                crate::error::user_text(e)
+            }
+            E::Http(_) if e.is_transient() => crate::error::user_text(e),
+            _ => t!("errors.unexpected_answer").into_owned(),
+        },
     }
 }
 
@@ -1237,5 +1405,645 @@ mod tests {
         assert!(thread.contains(&Act::Forward) && !thread.contains(&Act::Select));
         // No reactions, no "Who reacted".
         assert!(!room.contains(&Act::Reactions));
+    }
+
+    /// What an [`UpdateCtx`] and a [`ViewCtx`] borrow: room `r` with read
+    /// receipts and lists of readers on, and message `m1` by bob, not read
+    /// by everyone yet.
+    struct Receipts {
+        ws: Workspace,
+        images: crate::images::Images,
+        prefs: rustket_core::config::UiPrefs,
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+    }
+
+    impl Receipts {
+        fn new() -> Self {
+            use rocketchat::models::Setting;
+            use rustket_core::workspace::Change;
+            let mut ws = joined();
+            for id in [
+                "Message_Read_Receipt_Enabled",
+                "Message_Read_Receipt_Store_Users",
+            ] {
+                ws.apply_setting(
+                    Change::Updated,
+                    Setting {
+                        id: id.into(),
+                        value: json!(true),
+                        ..Default::default()
+                    },
+                );
+            }
+            let mut r = Self {
+                ws,
+                images: crate::images::Images::new(None),
+                prefs: rustket_core::config::UiPrefs::default(),
+                sid: rustket_core::ServerId("s".into()),
+                url: rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+            };
+            r.message("m1", true);
+            r.message("m2", true);
+            r
+        }
+
+        /// Message `mid` by bob; `unread`: not read by everyone yet.
+        fn message(&mut self, mid: &str, unread: bool) {
+            self.ws.apply_message(by_bob(mid, unread));
+        }
+
+        fn ctx(&mut self) -> UpdateCtx<'_> {
+            UpdateCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "r",
+                workspace: &mut self.ws,
+                session: None,
+                images: &self.images,
+                prefs: &self.prefs,
+            }
+        }
+
+        fn view_ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "r",
+                workspace: &self.ws,
+                images: &self.images,
+                prefs: &self.prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            }
+        }
+
+        /// The texts of the open dialog.
+        fn texts(&self, i: &Interactions) -> Vec<String> {
+            let ctx = self.view_ctx();
+            let (key, el, _) = i.overlay(&ctx).expect("a dialog");
+            assert_eq!(key, 7);
+            crate::tree_probe::texts(el)
+        }
+    }
+
+    /// Message `mid` of room `r` by bob; `unread`: not read by everyone yet.
+    fn by_bob(mid: &str, unread: bool) -> RcMessage {
+        let mut m = reply(mid, "x");
+        m.tmid = None;
+        m.u.id = "bob".into();
+        m.u.username = Some("bob".into());
+        m.unread = unread.then_some(true);
+        m
+    }
+
+    /// The room timeline asks the dialog's list again when its message
+    /// turns read (`Timeline::on_changes`).
+    #[test]
+    fn room_timeline_reloads_the_dialog_when_read() {
+        use crate::room::timeline::{Message as Tm, Timeline};
+        let mut r = Receipts::new();
+        let mut ctx = r.ctx();
+        let mut tl = Timeline::new("r");
+        let _ = tl.update(Tm::Item(Msg::Act("m1".into(), Act::ReadReceipts)), &mut ctx);
+        let seq = receipts_dialog(&tl.items).1;
+        let _ = tl.update(
+            Tm::Item(Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Ok(readers(1)),
+            }),
+            &mut ctx,
+        );
+        let _ = ctx.workspace.take_changes();
+        ctx.workspace.apply_message(by_bob("m2", false));
+        let ch = ctx.workspace.take_changes();
+        assert_eq!(
+            tl.on_changes(&ch, &mut ctx).task.units(),
+            0,
+            "another message"
+        );
+        ctx.workspace.apply_message(by_bob("m1", false));
+        let ch = ctx.workspace.take_changes();
+        assert_eq!(tl.on_changes(&ch, &mut ctx).task.units(), 1);
+        assert_eq!(receipts_dialog(&tl.items).1, seq + 1);
+    }
+
+    /// A reader of `m1`: `user` with username `u` (none: no `user`), read at
+    /// `ts` ms.
+    fn reader(uid: &str, user: Option<&str>, ts: i64) -> rocketchat::models::ReadReceipt {
+        serde_json::from_value(json!({
+            "_id": format!("rr-{uid}-{ts}"), "roomId": "r", "messageId": "m1", "userId": uid,
+            "ts": {"$date": ts},
+            "user": user.map(|u| json!({"_id": uid, "username": u})),
+        }))
+        .unwrap()
+    }
+
+    fn readers(n: usize) -> Vec<rocketchat::models::ReadReceipt> {
+        (0..n)
+            .map(|k| {
+                let u = format!("u{k:04}");
+                reader(&u, Some(&u), 1_800_000_000_000 + k as i64)
+            })
+            .collect()
+    }
+
+    fn receipts_dialog(
+        i: &Interactions,
+    ) -> (&str, u64, &dialogs::ReceiptsState, bool, &str, usize) {
+        match &i.dialog {
+            Some(Dialog::ReadReceipts {
+                mid,
+                seq,
+                state,
+                loaded_unread,
+                filter,
+                shown,
+                ..
+            }) => (mid, *seq, state, *loaded_unread, filter, *shown),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Opens the dialog of `mid` and answers its load with `list`.
+    fn open_loaded(
+        i: &mut Interactions,
+        ctx: &mut UpdateCtx<'_>,
+        mid: &str,
+        list: Vec<rocketchat::models::ReadReceipt>,
+    ) {
+        let a = i.update(Msg::Act(mid.into(), Act::ReadReceipts), ctx);
+        assert_eq!(a.task.units(), 1, "one request");
+        let seq = receipts_dialog(i).1;
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: mid.into(),
+                seq,
+                result: Ok(list),
+            },
+            ctx,
+        );
+    }
+
+    fn loaded(i: &Interactions) -> &rustket_core::receipts::Readers {
+        match receipts_dialog(i).2 {
+            dialogs::ReceiptsState::Loaded(r) => r,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_receipts_dialog_loads_and_lists() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let mut ctx = r.ctx();
+        let a = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut ctx);
+        assert_eq!(a.task.units(), 1);
+        let (mid, seq, state, loaded_unread, filter, shown) = receipts_dialog(&i);
+        assert_eq!(
+            (mid, state, loaded_unread, filter, shown),
+            (
+                "m1",
+                &dialogs::ReceiptsState::Loading,
+                true,
+                "",
+                dialogs::DIALOG_RECEIPTS
+            )
+        );
+        let list = vec![
+            reader("bob", Some("bob"), 1_800_000_000_000),
+            reader("alice", Some("alice"), 1_800_000_000_300),
+            reader("carol", Some("carol"), 1_800_000_000_100),
+            reader("alice", Some("alice"), 1_800_000_000_200),
+        ];
+        let a = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Ok(list),
+            },
+            &mut ctx,
+        );
+        assert_eq!(a.task.units(), 0, "nothing more to ask");
+        let shown: Vec<&str> = loaded(&i).rows.iter().map(|r| r.user_id.as_str()).collect();
+        assert_eq!(
+            shown,
+            ["carol", "alice"],
+            "oldest first, the author left out"
+        );
+        let texts = r.texts(&i);
+        for t in [
+            t!("room_timeline.receipts_title").into_owned(),
+            t!("room_timeline.receipt_not_everyone").into_owned(),
+            t!("room_timeline.receipts_read", count = 2).into_owned(),
+            "carol".into(),
+            "alice".into(),
+        ] {
+            assert!(texts.contains(&t), "{t}: {texts:?}");
+        }
+        assert!(!texts.contains(&"bob".to_owned()));
+    }
+
+    #[test]
+    fn late_answer_for_other_message_is_dropped() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let mut ctx = r.ctx();
+        let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut ctx);
+        let first = receipts_dialog(&i).1;
+        let answer = |mid: &str, seq| Msg::ReceiptsLoaded {
+            mid: mid.into(),
+            seq,
+            result: Ok(readers(1)),
+        };
+        // Another message's answer, and an earlier load's.
+        let _ = i.update(answer("m2", first), &mut ctx);
+        assert_eq!(receipts_dialog(&i).2, &dialogs::ReceiptsState::Loading);
+        let _ = i.update(answer("m1", first.wrapping_sub(1)), &mut ctx);
+        assert_eq!(receipts_dialog(&i).2, &dialogs::ReceiptsState::Loading);
+        // Closed and opened again: the first dialog's answer is late.
+        let _ = i.update(Msg::CloseDialog, &mut ctx);
+        let _ = i.update(answer("m1", first), &mut ctx);
+        assert!(i.dialog.is_none());
+        let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut ctx);
+        let second = receipts_dialog(&i).1;
+        assert_ne!(first, second);
+        let _ = i.update(answer("m1", first), &mut ctx);
+        assert_eq!(receipts_dialog(&i).2, &dialogs::ReceiptsState::Loading);
+        let _ = i.update(answer("m1", second), &mut ctx);
+        assert_eq!(loaded(&i).total, 1);
+    }
+
+    /// Each failure has its own words; never the server's text, and a 404
+    /// is "no read receipts here", not "not a Rocket.Chat server". Retry
+    /// asks again.
+    #[test]
+    fn read_receipts_errors_are_worded() {
+        use rocketchat::Error as E;
+        use rustket_core::receipts::ReceiptsFailure as F;
+        let api = |status: u16, code: &str| E::Api {
+            status,
+            error: Some(format!("SECRET {code}")),
+            error_type: Some(code.into()),
+            message: Some("SECRET server text".into()),
+            details: None,
+        };
+        let cases = [
+            (
+                api(400, "error-action-not-allowed"),
+                F::Unavailable,
+                t!("room_timeline.receipts_unavailable"),
+            ),
+            (
+                E::Status {
+                    status: 404,
+                    body: "SECRET page".into(),
+                },
+                F::Unavailable,
+                t!("room_timeline.receipts_unavailable"),
+            ),
+            (
+                api(400, "error-invalid-message"),
+                F::MessageGone,
+                t!("room_timeline.receipts_message_gone"),
+            ),
+            (
+                api(400, "error-invalid-room"),
+                F::NoAccess,
+                t!("room_timeline.receipts_no_access"),
+            ),
+            (
+                E::RateLimited {
+                    retry_after: None,
+                    message: Some("SECRET".into()),
+                },
+                F::RateLimited,
+                t!("errors.rate_limited"),
+            ),
+            (
+                api(400, "error-something-else"),
+                F::Other,
+                t!("errors.unexpected_answer"),
+            ),
+            (
+                E::Status {
+                    status: 500,
+                    body: "SECRET".into(),
+                },
+                F::Other,
+                t!("errors.unexpected_answer"),
+            ),
+            (E::Timeout("SECRET"), F::Other, t!("errors.timeout")),
+        ];
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let mut ctx = r.ctx();
+        let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut ctx);
+        for (e, why, text) in cases {
+            let case = format!("{e:?}");
+            let seq = receipts_dialog(&i).1;
+            let a = i.update(
+                Msg::ReceiptsLoaded {
+                    mid: "m1".into(),
+                    seq,
+                    result: Err(e.into()),
+                },
+                &mut ctx,
+            );
+            assert_eq!(a.task.units(), 0, "{case}");
+            let dialogs::ReceiptsState::Failed(w, shown) = receipts_dialog(&i).2 else {
+                panic!("{case}");
+            };
+            assert_eq!((*w, shown.as_str()), (why, text.as_ref()), "{case}");
+            assert!(!shown.contains("SECRET"), "{case}");
+            assert_ne!(
+                shown.as_str(),
+                t!("errors.not_rocketchat").as_ref(),
+                "{case}"
+            );
+            let a = i.update(Msg::ReceiptsRetry, &mut ctx);
+            assert_eq!(a.task.units(), 1, "{case}");
+            let (_, again, state, ..) = receipts_dialog(&i);
+            assert_eq!((again, state), (seq + 1, &dialogs::ReceiptsState::Loading));
+        }
+        // The dialog shows the text and Retry.
+        let seq = receipts_dialog(&i).1;
+        let _ = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Err(api(400, "error-invalid-room").into()),
+            },
+            &mut ctx,
+        );
+        let texts = r.texts(&i);
+        assert!(texts.contains(&t!("room_timeline.receipts_no_access").into_owned()));
+        assert!(texts.contains(&t!("room_timeline.retry").into_owned()));
+        let retry = crate::tree_probe::click_text(
+            i.overlay(&r.view_ctx()).unwrap().1,
+            &t!("room_timeline.retry"),
+        );
+        assert!(matches!(retry.as_deref(), Some([Msg::ReceiptsRetry])));
+    }
+
+    /// An empty list: no receipt yet while not read by everyone; read by
+    /// everyone, why no one is listed.
+    #[test]
+    fn read_receipts_empty_texts() {
+        let r = Receipts::new();
+        let ctx = r.view_ctx();
+        let empty =
+            dialogs::ReceiptsState::Loaded(rustket_core::receipts::Readers::new(Vec::new(), "bob"));
+        let none_yet = t!("room_timeline.receipts_none_yet").into_owned();
+        let no_list = t!("room_timeline.receipts_no_list").into_owned();
+        let texts = crate::tree_probe::texts(dialogs::read_receipts(&empty, true, "", 200, &ctx));
+        assert!(
+            texts.contains(&none_yet) && !texts.contains(&no_list),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&t!("room_timeline.receipt_not_everyone").into_owned()));
+        let texts = crate::tree_probe::texts(dialogs::read_receipts(&empty, false, "", 200, &ctx));
+        assert!(
+            texts.contains(&no_list) && !texts.contains(&none_yet),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&t!("room_timeline.receipt_everyone").into_owned()));
+        // Only the author read it: empty too.
+        let author = dialogs::ReceiptsState::Loaded(rustket_core::receipts::Readers::new(
+            vec![reader("bob", Some("bob"), 1)],
+            "bob",
+        ));
+        let texts = crate::tree_probe::texts(dialogs::read_receipts(&author, true, "", 200, &ctx));
+        assert!(texts.contains(&none_yet), "{texts:?}");
+    }
+
+    #[test]
+    fn reader_time_today_and_older() {
+        use chrono::{Duration, Local, TimeZone};
+        let mut r = Receipts::new();
+        let today = Local::now().date_naive();
+        let at = |day: chrono::NaiveDate, h: u32, m: u32| {
+            Local
+                .from_local_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+                .earliest()
+                .unwrap()
+        };
+        let now = at(today, 23, 0);
+        let ts = |t: chrono::DateTime<Local>| RcDate::from_millis(t.timestamp_millis());
+        let morning = ts(at(today, 9, 5));
+        let before = ts(at(today - Duration::days(400), 14, 7));
+        r.prefs.clock_24h = true;
+        assert_eq!(dialogs::reader_time(morning, now, &r.view_ctx()), "09:05");
+        let older = dialogs::reader_time(before, now, &r.view_ctx());
+        assert!(
+            older.ends_with(" 14:07") && older.len() > " 14:07".len(),
+            "{older}"
+        );
+        assert_eq!(
+            older,
+            crate::room::panel::common::date_time_label(before.unwrap(), &r.view_ctx())
+        );
+        r.prefs.clock_24h = false;
+        assert_eq!(dialogs::reader_time(morning, now, &r.view_ctx()), "9:05 AM");
+        assert!(dialogs::reader_time(before, now, &r.view_ctx()).ends_with(" 2:07 PM"));
+        assert_eq!(dialogs::reader_time(None, now, &r.view_ctx()), "");
+    }
+
+    #[test]
+    fn reader_click_opens_profile_and_closes_dialog() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(
+            &mut i,
+            &mut r.ctx(),
+            "m1",
+            vec![reader("alice", Some("alice"), 1)],
+        );
+        let clicked = crate::tree_probe::click_text(i.overlay(&r.view_ctx()).unwrap().1, "alice");
+        let Some([Msg::OpenUser(u)]) = clicked.as_deref() else {
+            panic!("{clicked:?}");
+        };
+        assert_eq!(u, "alice");
+        let a = i.update(Msg::OpenUser("alice".into()), &mut r.ctx());
+        assert!(!i.has_overlay());
+        assert!(
+            matches!(a.effects.as_slice(), [Effect::OpenPanel(Kind::UserInfo(u))] if u == "alice")
+        );
+    }
+
+    /// A reader the server sent without a username (or without a user) is
+    /// listed by name or as "Unknown user", and a click does nothing.
+    #[test]
+    fn reader_without_username_is_not_clickable() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let mut nameless = reader("dave", None, 2);
+        nameless.user = Some(rocketchat::models::UserRef {
+            id: "dave".into(),
+            username: None,
+            name: Some("Dave Named".into()),
+        });
+        open_loaded(
+            &mut i,
+            &mut r.ctx(),
+            "m1",
+            vec![reader("ghost", None, 1), nameless],
+        );
+        let unknown = t!("room_timeline.receipts_unknown_user").into_owned();
+        for label in [unknown.as_str(), "Dave Named"] {
+            let clicked = crate::tree_probe::click_text(i.overlay(&r.view_ctx()).unwrap().1, label);
+            assert_eq!(clicked.map(|m| m.len()), Some(0), "{label}");
+        }
+        assert!(i.has_overlay());
+    }
+
+    #[test]
+    fn dialog_closes_when_message_deleted() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        i.prune(|mid| mid != "m2");
+        assert!(i.has_overlay(), "another message went");
+        i.prune(|mid| mid != "m1");
+        assert!(!i.has_overlay());
+    }
+
+    /// Asked while not read by everyone; once the message turns read the
+    /// list is asked again, once.
+    #[test]
+    fn dialog_reloads_once_when_message_turns_read() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(2));
+        let seq = receipts_dialog(&i).1;
+        assert_eq!(i.follow_receipts(&r.ctx()).task.units(), 0, "still unread");
+        r.message("m1", false);
+        let a = i.follow_receipts(&r.ctx());
+        assert_eq!(a.task.units(), 1);
+        let (_, again, state, loaded_unread, ..) = receipts_dialog(&i);
+        assert_eq!(
+            (again, state, loaded_unread),
+            (seq + 1, &dialogs::ReceiptsState::Loading, false)
+        );
+        assert_eq!(i.follow_receipts(&r.ctx()).task.units(), 0, "once");
+        let a = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq: seq + 1,
+                result: Ok(readers(3)),
+            },
+            &mut r.ctx(),
+        );
+        assert_eq!(a.task.units(), 0);
+        assert_eq!(loaded(&i).total, 3);
+        assert_eq!(i.follow_receipts(&r.ctx()).task.units(), 0);
+        // Opened when already read: never asked again.
+        let _ = i.update(Msg::CloseDialog, &mut r.ctx());
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(1));
+        assert!(!receipts_dialog(&i).3);
+        assert_eq!(i.follow_receipts(&r.ctx()).task.units(), 0);
+    }
+
+    /// Read by everyone while the list was on its way: the answer is shown
+    /// and the list asked again.
+    #[test]
+    fn dialog_reloads_when_message_turned_read_while_loading() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        let _ = i.update(Msg::Act("m1".into(), Act::ReadReceipts), &mut r.ctx());
+        let seq = receipts_dialog(&i).1;
+        r.message("m1", false);
+        let a = i.update(
+            Msg::ReceiptsLoaded {
+                mid: "m1".into(),
+                seq,
+                result: Ok(readers(1)),
+            },
+            &mut r.ctx(),
+        );
+        assert_eq!(a.task.units(), 1);
+        let (_, again, state, loaded_unread, ..) = receipts_dialog(&i);
+        assert_eq!(
+            (again, state, loaded_unread),
+            (seq + 1, &dialogs::ReceiptsState::Loading, false)
+        );
+    }
+
+    /// The usernames the open dialog lists.
+    fn listed_readers(r: &Receipts, i: &Interactions) -> Vec<String> {
+        r.texts(i)
+            .into_iter()
+            .filter(|t| t.starts_with('u') && t.len() == 5)
+            .collect()
+    }
+
+    #[test]
+    fn read_receipts_lists_200_then_more() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(250));
+        let show_more = t!("room_render.show_more").into_owned();
+        let shown = listed_readers(&r, &i);
+        assert_eq!(shown.len(), 200);
+        assert_eq!((shown[0].as_str(), shown[199].as_str()), ("u0000", "u0199"));
+        assert!(r.texts(&i).contains(&show_more));
+        let _ = i.update(Msg::ReceiptsMore, &mut r.ctx());
+        assert_eq!(listed_readers(&r, &i).len(), 250);
+        assert!(!r.texts(&i).contains(&show_more));
+        assert!(
+            r.texts(&i)
+                .contains(&t!("room_timeline.receipts_read", count = 250).into_owned())
+        );
+    }
+
+    #[test]
+    fn read_receipts_filter_finds_reader_beyond_200() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(250));
+        assert!(!listed_readers(&r, &i).contains(&"u0240".to_owned()));
+        let _ = i.update(Msg::ReceiptsFilter("U024".into()), &mut r.ctx());
+        assert_eq!(
+            listed_readers(&r, &i),
+            (240..250).map(|k| format!("u{k:04}")).collect::<Vec<_>>()
+        );
+        assert!(
+            !r.texts(&i)
+                .contains(&t!("room_render.show_more").into_owned())
+        );
+    }
+
+    #[test]
+    fn filter_hidden_up_to_12_readers() {
+        let field = |r: &Receipts, i: &Interactions| {
+            let (_, el, _) = i.overlay(&r.view_ctx()).unwrap();
+            let tree = iced::advanced::widget::Tree::new(&el);
+            !crate::tree_probe::states(&tree, crate::tree_probe::text_input_tag()).is_empty()
+        };
+        for (n, shown) in [
+            (dialogs::RECEIPTS_FILTER_FROM, false),
+            (dialogs::RECEIPTS_FILTER_FROM + 1, true),
+        ] {
+            let mut r = Receipts::new();
+            let mut i = Interactions::new(Source::Room);
+            open_loaded(&mut i, &mut r.ctx(), "m1", readers(n));
+            assert_eq!(field(&r, &i), shown, "{n}");
+            assert_eq!(listed_readers(&r, &i).len(), n);
+        }
+    }
+
+    #[test]
+    fn filter_resets_the_page() {
+        let mut r = Receipts::new();
+        let mut i = Interactions::new(Source::Room);
+        open_loaded(&mut i, &mut r.ctx(), "m1", readers(450));
+        let _ = i.update(Msg::ReceiptsMore, &mut r.ctx());
+        assert_eq!(receipts_dialog(&i).5, 2 * dialogs::DIALOG_RECEIPTS);
+        let _ = i.update(Msg::ReceiptsFilter("u0".into()), &mut r.ctx());
+        assert_eq!(receipts_dialog(&i).4, "u0");
+        assert_eq!(receipts_dialog(&i).5, dialogs::DIALOG_RECEIPTS);
+        assert_eq!(listed_readers(&r, &i).len(), 200);
     }
 }

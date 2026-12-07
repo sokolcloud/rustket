@@ -247,6 +247,142 @@ pub fn texts<M>(view: Element<'_, M>) -> Vec<String> {
     texts.0
 }
 
+/// [`texts`] of each of `views`, built one after the other on the cache of
+/// the one before, as the app rebuilds its view: a `lazy` whose key did not
+/// change keeps what it built before.
+pub fn texts_in_turn<'a, M: 'a>(
+    views: impl IntoIterator<Item = Element<'a, M>>,
+) -> Vec<Vec<String>> {
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Pixels, Rectangle, Size};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    struct Texts(Vec<String>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+            self.0.push(text.to_owned());
+        }
+    }
+
+    let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+        rustket_ui::theme::font_regular(),
+        Pixels(rustket_ui::theme::TEXT_BODY),
+    ));
+    let mut cache = Cache::default();
+    let mut out = Vec::new();
+    for view in views {
+        let mut ui = UserInterface::build(view, Size::new(1280.0, 800.0), cache, &mut renderer);
+        let mut texts = Texts(Vec::new());
+        ui.operate(&renderer, &mut texts);
+        out.push(texts.0);
+        cache = ui.into_cache();
+    }
+    out
+}
+
+/// The messages a left click on the first text widget showing `label` in
+/// `view` (laid out at 1280x800) publishes; `None` when no such text is
+/// laid out.
+pub fn click_text<M>(view: Element<'_, M>, label: &str) -> Option<Vec<M>> {
+    use iced::advanced::widget::{Id, Operation};
+    use iced::{Rectangle, mouse};
+
+    struct Find<'l>(&'l str, Option<Rectangle>);
+    impl Operation for Find<'_> {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            if self.1.is_none() && text == self.0 {
+                self.1 = Some(bounds);
+            }
+        }
+    }
+
+    let (mut ui, mut renderer) = probe_ui(view);
+    let mut find = Find(label, None);
+    ui.operate(&renderer, &mut find);
+    let at = find.1?.center();
+    let events = [
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ];
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &events,
+        mouse::Cursor::Available(at),
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    Some(messages)
+}
+
+/// The texts of the overlays (tooltips) that `view`, laid out `width` x
+/// `height`, opens once the mouse moves to `at`.
+pub fn hover_texts<M>(
+    mut view: Element<'_, M>,
+    width: f32,
+    height: f32,
+    at: iced::Point,
+) -> Vec<String> {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::{Shell, clipboard};
+    use iced::{Rectangle, Size, Vector, mouse};
+    type Plain = iced::advanced::text::paragraph::Plain<
+        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    >;
+    fn walk(tree: &Tree, out: &mut Vec<String>) {
+        if tree.tag == Tag::of::<Plain>() {
+            out.push(tree.state.downcast_ref::<Plain>().content().to_owned());
+        }
+        for c in &tree.children {
+            walk(c, out);
+        }
+    }
+    let renderer = renderer();
+    let mut tree = Tree::new(&view);
+    let size = Size::new(width, height);
+    let node = view
+        .as_widget_mut()
+        .layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
+    let mut before = Vec::new();
+    walk(&tree, &mut before);
+    let viewport = Rectangle::with_size(size);
+    let mut messages = Vec::new();
+    let mut shell = Shell::new(&mut messages);
+    view.as_widget_mut().update(
+        &mut tree,
+        &iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        Layout::new(&node),
+        mouse::Cursor::Available(at),
+        &renderer,
+        &mut clipboard::Null,
+        &mut shell,
+        &viewport,
+    );
+    if let Some(mut overlay) = view.as_widget_mut().overlay(
+        &mut tree,
+        Layout::new(&node),
+        &renderer,
+        &viewport,
+        Vector::ZERO,
+    ) {
+        let _ = overlay.as_overlay_mut().layout(&renderer, size);
+    }
+    let mut after = Vec::new();
+    walk(&tree, &mut after);
+    // Only what the overlays laid out.
+    after
+        .into_iter()
+        .filter(|t| !t.is_empty() && !before.contains(t))
+        .collect()
+}
+
 pub use rustket_ui::probe::{Overflow, bounds_at, long_contents, wrapping_contents};
 
 /// The CPU renderer of the headless tests, the bundled fonts loaded.

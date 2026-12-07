@@ -737,6 +737,7 @@ impl Thread {
             if let Some(t) = ctx.workspace.thread(&self.tmid) {
                 let parent = self.tmid.clone();
                 self.items.prune(|mid| mid == parent || t.contains(mid));
+                tasks.push(self.items.follow_receipts(ctx).task.map(Msg::Item));
                 // An own reply being sent while scrolled up: jump down.
                 snap = self.follow.on_changes(t);
             }

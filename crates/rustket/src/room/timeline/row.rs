@@ -1228,6 +1228,33 @@ mod tests {
         }
     }
 
+    /// The mark's tooltip names its own state, in headed rows.
+    #[test]
+    fn read_mark_tooltip_names_its_state() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let item = own("m1", "ok", DeliveryState::Sent);
+        let not_everyone = t!("room_timeline.receipt_not_everyone").into_owned();
+        let everyone = t!("room_timeline.receipt_everyone").into_owned();
+        assert_ne!(not_everyone, everyone);
+        let width = 600.0;
+        // The mark ends the header line: 20 px of row padding to its right,
+        // 8 px above the line.
+        let at = iced::Point::new(
+            width - rustket_ui::theme::SPACE_5 - 7.0,
+            rustket_ui::theme::SPACE_2 + 9.0,
+        );
+        for (mark, own_tip, other) in [
+            (ReadMark::NotEveryone, &not_everyone, &everyone),
+            (ReadMark::Everyone, &everyone, &not_everyone),
+        ] {
+            let row = build(&env, &item, with_mark(Some(mark), false), None, Utc::now());
+            let tips = crate::tree_probe::hover_texts(row, width, 400.0, at);
+            assert!(tips.contains(own_tip), "{mark:?}: {tips:?}");
+            assert!(!tips.contains(other), "{mark:?}: {tips:?}");
+        }
+    }
+
     /// One headed and three sequential own rows with read marks, unhovered
     /// and hovered (the headed row, a sequential row), in both looks, light
     /// and dark, into `$RUSTKET_SHOT_DIR`. Switches the process-wide render

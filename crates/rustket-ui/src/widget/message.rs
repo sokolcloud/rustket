@@ -820,14 +820,10 @@ mod overflow_tests {
         let r = &mut renderer();
         for look in [IndicatorLook::Rustket, IndicatorLook::RocketChat] {
             crate::theme::with_indicator_look(look, || {
+                // Measured without a mark: the mark must not make the
+                // header line taller.
                 let one_line = bounds_at(
-                    &check(
-                        r,
-                        marked("Alice", "alice", "ok", false, false),
-                        440.0,
-                        400.0,
-                    )
-                    .node,
+                    &check(r, row_for("Alice", "alice"), 440.0, 400.0).node,
                     &[0, 1, 0],
                 )
                 .unwrap()
@@ -902,10 +898,80 @@ mod overflow_tests {
                 let case = format!("seq={sequential} at {width}");
                 assert!(toolbar.width > 100.0, "{case}: {toolbar:?}");
                 assert!(
-                    toolbar.x + toolbar.width <= tick.x + 0.5,
+                    toolbar.x + toolbar.width <= tick.x - SPACE_2 + 0.5,
                     "{case}: {toolbar:?} {tick:?}"
                 );
             }
         }
+    }
+
+    /// `view` laid out `width` wide and drawn (light theme): its layout, its
+    /// RGBA pixels and the picture's width.
+    fn drawn(
+        r: &mut iced::Renderer,
+        view: Element<'static, ()>,
+        width: f32,
+    ) -> (iced::advanced::layout::Node, Vec<u8>, usize) {
+        use crate::theme::{Mode, active_tokens};
+        use iced::advanced::Renderer as _;
+        use iced::advanced::layout::{Layout, Limits};
+        use iced::advanced::renderer::{Headless as _, Style};
+        use iced::advanced::widget::Tree;
+        use iced::{Rectangle, Size, mouse};
+        let mut el = view;
+        let mut tree = Tree::new(&el);
+        let node = el.as_widget_mut().layout(
+            &mut tree,
+            r,
+            &Limits::new(Size::ZERO, Size::new(width, 400.0)),
+        );
+        let size = Size::new(width.ceil() as u32, node.size().height.ceil() as u32);
+        let viewport = Rectangle::with_size(Size::new(size.width as f32, size.height as f32));
+        r.reset(viewport);
+        el.as_widget().draw(
+            &tree,
+            r,
+            &crate::theme(Mode::Light),
+            &Style {
+                text_color: active_tokens(Mode::Light).text_primary,
+            },
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let px = r.screenshot(size, 1.0, active_tokens(Mode::Light).surface_room);
+        (node, px, size.width as usize)
+    }
+
+    /// The row's mark takes the look active when the row is built: blue
+    /// (`rc_info`) for "read by everyone" only in the Rocket.Chat look.
+    #[test]
+    fn tick_follows_the_indicator_look() {
+        let r = &mut renderer();
+        let mut blue = |look: IndicatorLook, mark: ReadMark| {
+            let row = crate::theme::with_indicator_look(look, || {
+                let mut p = props("Alice", "alice", "ok");
+                p.read_mark = Some(mark);
+                message_row(p)
+            });
+            let (node, px, stride) = drawn(r, row, 440.0);
+            let tick = bounds_at(&node, &[0, 1, 0, 1]).unwrap();
+            let mut n = 0;
+            for y in tick.y as usize..(tick.y + tick.height).ceil() as usize {
+                for x in tick.x as usize..(tick.x + tick.width).ceil() as usize {
+                    let i = (y * stride + x) * 4;
+                    let (red, green, b) =
+                        (i32::from(px[i]), i32::from(px[i + 1]), i32::from(px[i + 2]));
+                    if b > red + 60 && b > green + 20 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(blue(IndicatorLook::RocketChat, ReadMark::Everyone) > 0);
+        assert_eq!(blue(IndicatorLook::RocketChat, ReadMark::NotEveryone), 0);
+        assert_eq!(blue(IndicatorLook::Rustket, ReadMark::Everyone), 0);
+        assert_eq!(blue(IndicatorLook::Rustket, ReadMark::NotEveryone), 0);
     }
 }

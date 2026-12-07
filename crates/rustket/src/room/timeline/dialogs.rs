@@ -1,21 +1,24 @@
 //! Modal dialogs of message lists: delete confirmation, report, who reacted,
-//! image lightbox.
+//! who has read it, image lightbox.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
 
 use iced::widget::{button, column, container, image, row, scrollable, text, text_input};
 use iced::{Alignment, ContentFit, Element, Length};
+use rocketchat::RcDate;
+use rocketchat::models::ReadReceipt;
 use rust_i18n::t;
 use rustket_core::reactions::{self, ReactionGroup, Reactor};
+use rustket_core::receipts::{Readers, ReceiptsFailure};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, TEXT_SMALL, font_semibold,
 };
 use rustket_ui::widget::{
-    danger_button, dialog, ellipsis, icon_button_with, loading_placeholder, reaction_pill,
-    sanitize_bidi, secondary_button,
+    AvatarShape, avatar, danger_button, dialog, ellipsis, icon_button_with, loading_placeholder,
+    reaction_pill, sanitize_bidi, secondary_button,
 };
 
 use super::interact::Msg as Message;
@@ -59,7 +62,44 @@ pub enum Dialog {
         tmid: Option<String>,
         picker: crate::later::when::WhenPicker,
     },
+    /// Who has read `mid`; `seq` drops answers of an earlier load.
+    /// `loaded_unread`: the message was not read by everyone when the list
+    /// was asked for (it is asked again once it is).
+    ReadReceipts {
+        mid: String,
+        seq: u64,
+        state: ReceiptsState,
+        loaded_unread: bool,
+        /// The filter field (more than [`RECEIPTS_FILTER_FROM`] readers).
+        filter: String,
+        /// Matching readers listed.
+        shown: usize,
+        tab: ReceiptsTab,
+    },
 }
+
+/// The readers list of the read receipts dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReceiptsState {
+    Loading,
+    Loaded(Readers),
+    /// Why, and the text the dialog shows.
+    Failed(ReceiptsFailure, String),
+}
+
+/// The tab of the read receipts dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiptsTab {
+    Read,
+    /// Members without a receipt (not offered yet).
+    #[allow(dead_code)]
+    NotRead,
+}
+
+/// Readers the read receipts dialog lists at first and adds per "Show more".
+pub const DIALOG_RECEIPTS: usize = 200;
+/// Readers above which the read receipts dialog has a filter field.
+pub const RECEIPTS_FILTER_FROM: usize = 12;
 
 /// Who reacted to a message, grouped once per change of the message (not
 /// on every view pass). Names are the message's own (`Reaction.names`);
@@ -428,6 +468,220 @@ pub fn reactions<'a>(
     )
 }
 
+/// When a reader read the message: the time today, else date and time.
+pub fn reader_time(
+    ts: Option<RcDate>,
+    now: chrono::DateTime<chrono::Local>,
+    ctx: &ViewCtx<'_>,
+) -> String {
+    use chrono::TimeZone;
+    let Some(ts) = ts else {
+        return String::new();
+    };
+    let Some(local) = chrono::Local
+        .timestamp_millis_opt(ts.timestamp_millis())
+        .single()
+    else {
+        return String::new();
+    };
+    if local.date_naive() == now.date_naive() {
+        super::row::time_label(Some(ts), ctx.prefs.clock_24h)
+    } else {
+        common::date_time_label(ts, ctx)
+    }
+}
+
+/// The name a reader row shows and its second line (`@username` under a
+/// real name).
+fn reader_names(r: &ReadReceipt, real: bool, ctx: &ViewCtx<'_>) -> (String, Option<String>) {
+    let Some(user) = r.user.as_ref() else {
+        return (t!("room_timeline.receipts_unknown_user").into_owned(), None);
+    };
+    let name = user.name.as_deref().filter(|n| !n.trim().is_empty());
+    match user.username.as_deref().filter(|u| !u.trim().is_empty()) {
+        Some(username) => {
+            let shown = common::user_display(ctx.workspace, real, username, name);
+            let second = (real && name.is_some()).then(|| format!("@{username}"));
+            (shown, second)
+        }
+        None => (
+            name.map_or_else(
+                || t!("room_timeline.receipts_unknown_user").into_owned(),
+                str::to_owned,
+            ),
+            None,
+        ),
+    }
+}
+
+/// One reader: avatar, name (and `@username`), when; a click opens the
+/// profile of a reader with a username.
+fn reader_row<'a>(
+    r: &ReadReceipt,
+    real: bool,
+    now: chrono::DateTime<chrono::Local>,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let (shown, second) = reader_names(r, real, ctx);
+    let shown = sanitize_bidi(&shown).into_owned();
+    let username = r
+        .user
+        .as_ref()
+        .and_then(|u| u.username.as_deref())
+        .filter(|u| !u.trim().is_empty());
+    let face = match username {
+        Some(u) => common::user_avatar(ctx, u, &shown, 28.0),
+        None => avatar(
+            ctx.images.avatar(
+                ctx.server_id,
+                ctx.server,
+                &rustket_core::room_list::Avatar::UserId {
+                    uid: r.user_id.clone(),
+                },
+                &shown,
+            ),
+            28.0,
+            AvatarShape::Rounded,
+        )
+        .into(),
+    };
+    let mut names = column![ellipsis(shown).size(TEXT_BODY).font(font_semibold())];
+    if let Some(second) = second {
+        names = names.push(
+            ellipsis(sanitize_bidi(&second).into_owned())
+                .size(TEXT_SMALL)
+                .style(|theme: &iced::Theme| style::text_secondary(theme).color),
+        );
+    }
+    let line = row![
+        face,
+        names.width(Length::Fill),
+        text(reader_time(r.ts, now, ctx))
+            .size(TEXT_CAPTION)
+            .wrapping(text::Wrapping::None)
+            .style(style::text_hint),
+    ]
+    .spacing(SPACE_2)
+    .align_y(Alignment::Center);
+    match username {
+        Some(u) => button(line)
+            .padding([SPACE_1, SPACE_2])
+            .width(Length::Fill)
+            .style(style::button_list_item(false))
+            .on_press(Message::OpenUser(u.to_owned()))
+            .into(),
+        None => container(line)
+            .padding([SPACE_1, SPACE_2])
+            .width(Length::Fill)
+            .into(),
+    }
+}
+
+/// Who has read a message: whether everyone has (`unread`: not yet, as the
+/// timeline holds the message), then the readers, oldest first, with a
+/// filter above more than [`RECEIPTS_FILTER_FROM`] and "Show more" below the
+/// first `shown` matches.
+pub fn read_receipts<'a>(
+    state: &'a ReceiptsState,
+    unread: bool,
+    filter: &str,
+    shown: usize,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    dialog(
+        t!("room_timeline.receipts_title").into_owned(),
+        receipts_body(state, unread, filter, shown, ctx),
+        Vec::new(),
+        Some(Message::CloseDialog),
+    )
+}
+
+/// The body of [`read_receipts`].
+fn receipts_body<'a>(
+    state: &'a ReceiptsState,
+    unread: bool,
+    filter: &str,
+    shown: usize,
+    ctx: &ViewCtx<'a>,
+) -> Element<'a, Message> {
+    let status = text(if unread {
+        t!("room_timeline.receipt_not_everyone").into_owned()
+    } else {
+        t!("room_timeline.receipt_everyone").into_owned()
+    })
+    .size(TEXT_SMALL)
+    .style(style::text_secondary);
+    let body: Element<'a, Message> = match state {
+        ReceiptsState::Loading => common::loading(),
+        ReceiptsState::Failed(_, why) => column![
+            text(why.clone())
+                .size(TEXT_BODY)
+                .style(style::text_secondary),
+            secondary_button(
+                t!("room_timeline.retry").into_owned(),
+                Some(Message::ReceiptsRetry)
+            ),
+        ]
+        .spacing(SPACE_3)
+        .into(),
+        ReceiptsState::Loaded(readers) if readers.total == 0 => text(if unread {
+            t!("room_timeline.receipts_none_yet").into_owned()
+        } else {
+            t!("room_timeline.receipts_no_list").into_owned()
+        })
+        .size(TEXT_BODY)
+        .style(style::text_hint)
+        .into(),
+        ReceiptsState::Loaded(readers) => {
+            let real = common::use_real_names(ctx);
+            let now = chrono::Local::now();
+            let mut list = column![].spacing(2).width(Length::Fill);
+            let mut matching = readers.matching(filter);
+            for r in matching.by_ref().take(shown) {
+                list = list.push(reader_row(r, real, now, ctx));
+            }
+            if matching.next().is_some() {
+                list = list.push(
+                    container(secondary_button(
+                        t!("room_render.show_more").into_owned(),
+                        Some(Message::ReceiptsMore),
+                    ))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .padding(SPACE_2),
+                );
+            }
+            let mut col = column![
+                text(t!("room_timeline.receipts_read", count = readers.total).into_owned())
+                    .size(TEXT_CAPTION)
+                    .font(font_semibold())
+            ]
+            .spacing(SPACE_2);
+            if readers.total > RECEIPTS_FILTER_FROM {
+                col = col.push(common::search_field(
+                    filter,
+                    t!("room_panel.search_members").into_owned(),
+                    Message::ReceiptsFilter,
+                ));
+            }
+            // The scrollbar beside the rows, not over their times.
+            col.push(
+                container(
+                    scrollable(list)
+                        .direction(scrollable::Direction::Vertical(
+                            scrollable::Scrollbar::new().spacing(SPACE_1),
+                        ))
+                        .height(Length::Shrink),
+                )
+                .max_height(360)
+                .width(Length::Fill),
+            )
+            .into()
+        }
+    };
+    column![status, body].spacing(SPACE_3).into()
+}
+
 static EMPTY: RenderState = RenderState::new();
 
 /// Full-window image viewer: fit or 1:1 with zoom, open in browser, save.
@@ -509,4 +763,243 @@ pub fn lightbox(
     .height(Length::Fill)
     .style(style::container_modal)
     .into()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use rocketchat::models::{ReadReceipt, UserRef};
+    use rustket_core::receipts::Readers;
+
+    use super::*;
+
+    /// What a [`ViewCtx`] borrows.
+    struct Parts {
+        ws: rustket_core::Workspace,
+        images: crate::images::Images,
+        prefs: rustket_core::config::UiPrefs,
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+    }
+
+    impl Parts {
+        fn new(real_names: bool) -> Self {
+            let prefs = rustket_core::config::UiPrefs {
+                use_real_names: Some(real_names),
+                ..Default::default()
+            };
+            Self {
+                ws: rustket_core::Workspace::new(),
+                images: crate::images::Images::new(None),
+                prefs,
+                sid: rustket_core::ServerId("s".into()),
+                url: rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "r",
+                workspace: &self.ws,
+                images: &self.images,
+                prefs: &self.prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            }
+        }
+    }
+
+    fn reader(uid: &str, username: Option<&str>, name: Option<&str>, ts: i64) -> ReadReceipt {
+        ReadReceipt {
+            id: format!("rr-{uid}"),
+            room_id: "r".into(),
+            user_id: uid.into(),
+            message_id: "m1".into(),
+            ts: RcDate::from_millis(ts),
+            user: Some(UserRef {
+                id: uid.into(),
+                username: username.map(str::to_owned),
+                name: name.map(str::to_owned),
+            }),
+        }
+    }
+
+    /// Readers with `c` as username and name, one without a username, one
+    /// without a user, `extra` plain ones; read a year ago (the longest
+    /// time label).
+    fn long_readers(c: &str, extra: usize) -> Readers {
+        let old = chrono::Utc::now().timestamp_millis() - 400 * 86_400_000;
+        let mut list = vec![
+            reader("a", Some(c), Some(c), old),
+            reader("b", None, Some(c), old + 1),
+            ReadReceipt {
+                user: None,
+                ..reader("c", None, None, old + 2)
+            },
+        ];
+        list.extend(
+            (0..extra).map(|k| reader(&format!("x{k}"), Some(&format!("x{k}")), None, old + 3)),
+        );
+        Readers::new(list, "author")
+    }
+
+    /// The dialog's body fits the card (460 less its padding) with long
+    /// names, real names or usernames, with and without the filter; the
+    /// whole card keeps its width (layout only: its shadow is ink).
+    #[test]
+    fn read_receipts_dialog_fits() {
+        const BODY: f32 = 460.0 - 2.0 * rustket_ui::theme::SPACE_6;
+        for real in [false, true] {
+            let parts = Parts::new(real);
+            let ctx = parts.ctx();
+            for (name, c) in crate::tree_probe::long_contents() {
+                for extra in [0, RECEIPTS_FILTER_FROM] {
+                    let state = ReceiptsState::Loaded(long_readers(&c, extra));
+                    let case = format!("{name} real={real} extra={extra}");
+                    let o = crate::tree_probe::overflow(
+                        receipts_body(&state, true, &c, 1000, &ctx),
+                        BODY,
+                        2000.0,
+                    );
+                    assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{case}");
+                    let o = crate::tree_probe::overflow(
+                        read_receipts(&state, false, &c, 1000, &ctx),
+                        1280.0,
+                        2000.0,
+                    );
+                    assert!(o.overdrawn.is_empty(), "{case}: {:?}", o.overdrawn);
+                    assert!(
+                        o.node.size().width <= 460.0 + 0.5,
+                        "{case}: {:?}",
+                        o.node.size()
+                    );
+                }
+            }
+            for state in [
+                ReceiptsState::Loading,
+                ReceiptsState::Failed(
+                    ReceiptsFailure::Other,
+                    t!("errors.unexpected_answer").into_owned(),
+                ),
+                ReceiptsState::Loaded(Readers::default()),
+            ] {
+                for unread in [false, true] {
+                    let o = crate::tree_probe::overflow(
+                        receipts_body(&state, unread, "", 200, &ctx),
+                        BODY,
+                        2000.0,
+                    );
+                    assert!(o.overdrawn.is_empty(), "{state:?}: {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{state:?}");
+                }
+            }
+        }
+    }
+
+    /// The dialog loaded with a few readers and with more than
+    /// [`RECEIPTS_FILTER_FROM`] (the filter shown), empty for a message not
+    /// read by everyone, and failed with Retry; light and dark, into
+    /// `$RUSTKET_SHOT_DIR`. Switches the process-wide render mode: run it
+    /// alone (`cargo test -p rustket --lib read_receipts_pictures -- --ignored`).
+    #[test]
+    #[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+    fn read_receipts_pictures() {
+        use crate::room::render;
+        use rustket_ui::theme::Mode;
+        struct LightAfter;
+        impl Drop for LightAfter {
+            fn drop(&mut self) {
+                render::set_mode(Mode::Light);
+            }
+        }
+        let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+            return;
+        };
+        std::fs::create_dir_all(&dir).expect("shot dir");
+        let _light = LightAfter;
+        rust_i18n::set_locale("en");
+        let parts = Parts::new(true);
+        let ctx = parts.ctx();
+        let now = chrono::Utc::now().timestamp_millis();
+        let today = chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(9, 41, 0)
+            .and_then(|t| {
+                use chrono::TimeZone;
+                chrono::Local.from_local_datetime(&t).earliest()
+            })
+            .map_or(now, |t| t.timestamp_millis());
+        let old = now - 9 * 86_400_000;
+        let few = Readers::new(
+            vec![
+                reader("u1", Some("alice"), Some("Alice Example"), today),
+                reader("u2", Some("bob"), None, today + 60_000),
+                reader(
+                    "u3",
+                    Some("konstantin.konstantinopolsky"),
+                    Some("Konstantin Konstantinopolsky-Wolkenstein von Rosenberg"),
+                    today + 120_000,
+                ),
+                reader("u4", None, Some("Carol (no username)"), old),
+                ReadReceipt {
+                    user: None,
+                    ..reader("u5", None, None, old + 1)
+                },
+            ],
+            "author",
+        );
+        let many = Readers::new(
+            (0..30)
+                .map(|k| {
+                    reader(
+                        &format!("m{k}"),
+                        Some(&format!("member{k:02}")),
+                        Some(&format!("Member Number {k}")),
+                        old + k * 3_600_000,
+                    )
+                })
+                .collect(),
+            "author",
+        );
+        let cases = [
+            ("loaded", ReceiptsState::Loaded(few), true),
+            ("many", ReceiptsState::Loaded(many), false),
+            ("empty", ReceiptsState::Loaded(Readers::default()), true),
+            (
+                "failed",
+                ReceiptsState::Failed(
+                    ReceiptsFailure::Unavailable,
+                    t!("room_timeline.receipts_unavailable").into_owned(),
+                ),
+                true,
+            ),
+        ];
+        let (width, height) = (520.0, 720.0);
+        for mode in [Mode::Light, Mode::Dark] {
+            render::set_mode(mode);
+            for (name, state, unread) in &cases {
+                let view: Element<'_, Message> =
+                    container(read_receipts(state, *unread, "", DIALOG_RECEIPTS, &ctx))
+                        .center(Length::Fill)
+                        .into();
+                crate::tree_probe::shoot_in(
+                    view,
+                    width,
+                    height,
+                    &dir,
+                    &format!(
+                        "read-receipts-{}-{name}.png",
+                        if mode == Mode::Dark { "dark" } else { "light" }
+                    ),
+                    mode,
+                    None,
+                );
+            }
+        }
+    }
 }
