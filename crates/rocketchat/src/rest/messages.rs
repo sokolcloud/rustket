@@ -8,7 +8,8 @@ use super::{Query, RestClient, field, paginated};
 use crate::RcDate;
 use crate::error::Result;
 use crate::models::{
-    History, Message, OutgoingMessage, Paginated, SearchProvider, SearchResult, SyncMessages,
+    History, Message, OutgoingMessage, Paginated, ReadReceipt, SearchProvider, SearchResult,
+    SyncMessages, lenient,
 };
 
 /// Options of [`RestClient::load_history_with`].
@@ -360,6 +361,20 @@ impl RestClient {
     ) -> Result<Paginated<Message>> {
         self.room_message_list("chat.getMentionedMessages", rid, offset, count)
             .await
+    }
+
+    /// Readers of message `message_id` (`chat.getMessageReadReceipts`, licensed module
+    /// `message-read-receipt`). Unsorted, not paged; invalid elements are skipped.
+    pub async fn message_read_receipts(&self, message_id: &str) -> Result<Vec<ReadReceipt>> {
+        // The server's schema rejects any parameter but `messageId`.
+        let v: Value = self
+            .get(
+                "chat.getMessageReadReceipts",
+                &Query::new().push("messageId", message_id),
+            )
+            .await?;
+        let receipts: Value = field(v, "receipts")?;
+        Ok(lenient::counted(receipts).items)
     }
 }
 

@@ -2000,3 +2000,35 @@ fn rocketchat_outcomes_agree_with_the_app() {
         }
     }
 }
+
+/// Read receipts (S8): both settings reach the server facts, off by default
+/// (the licensed module is off without a licence).
+#[test]
+fn server_facts_read_receipts() {
+    let mut settings = rustket_core::settings::Settings::new();
+    let facts = crate::help::server::ServerFacts::from_settings(&settings);
+    assert!(!facts.read_receipts && !facts.read_receipts_detailed);
+    settings.set_value("Message_Read_Receipt_Enabled", true.into());
+    let facts = crate::help::server::ServerFacts::from_settings(&settings);
+    assert!(facts.read_receipts && !facts.read_receipts_detailed);
+    settings.set_value("Message_Read_Receipt_Store_Users", true.into());
+    let facts = crate::help::server::ServerFacts::from_settings(&settings);
+    assert!(facts.read_receipts && facts.read_receipts_detailed);
+    // `AccountEnv` reads them from the workspace.
+    let mut ws = rustket_core::Workspace::new();
+    for id in [
+        "Message_Read_Receipt_Enabled",
+        "Message_Read_Receipt_Store_Users",
+    ] {
+        ws.apply_setting(
+            rustket_core::workspace::Change::Updated,
+            rocketchat::models::Setting {
+                id: id.into(),
+                value: serde_json::json!(true),
+                ..Default::default()
+            },
+        );
+    }
+    let a = crate::help::model::AccountEnv::of(String::new(), &ws, false);
+    assert!(a.server.read_receipts && a.server.read_receipts_detailed);
+}

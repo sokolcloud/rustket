@@ -14,9 +14,9 @@ use iced::widget::{button, checkbox, column, container, row, scrollable, sensor,
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::models::{Message as RcMessage, Paginated};
 use rust_i18n::t;
-use rustket_core::Workspace;
 use rustket_core::timeline::{DeliveryState, PAGE_SIZE, PageTicket, TimelineItem};
 use rustket_core::workspace::Changes;
+use rustket_core::{Workspace, reads};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold};
@@ -88,6 +88,12 @@ pub struct Thread {
     reading: bool,
     /// Unread replies arrived while `chat.readThread` was in flight.
     read_again: bool,
+    /// Newest reply from someone else (`ts` ms) covered by a read mark: with
+    /// read receipts on, newer ones are marked even when the thread is not
+    /// in `tunread` ([`reads::thread_read_due`]).
+    read_upto: Option<i64>,
+    /// `read_upto` before the read mark in flight: restored when it fails.
+    read_undo: Option<Option<i64>>,
     /// The room is on screen: only then does the thread mark itself read.
     visible: bool,
     /// Reply to scroll to and highlight once loaded (notification, search
@@ -146,6 +152,8 @@ impl Thread {
             follow_busy: false,
             reading: false,
             read_again: false,
+            read_upto: None,
+            read_undo: None,
             visible: false,
             focus: None,
             selected: None,
@@ -314,15 +322,21 @@ impl Thread {
             .is_some_and(|l| l.contains(&self.tmid))
     }
 
-    /// `chat.readThread` when the thread has unread replies, is on screen
+    /// `chat.readThread` when the thread is due a read mark (unread replies,
+    /// or with read receipts on a new reply from someone else), is on screen
     /// and the view is at the bottom.
     pub fn mark_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
         // Not while the offline cache is shown (the server's state is unknown).
-        if !self.visible
-            || ctx.workspace.from_cache()
-            || !self.follow.at_bottom
-            || !self.thread_unread(ctx.workspace, ctx.rid)
-        {
+        if !self.visible || ctx.workspace.from_cache() || !self.follow.at_bottom {
+            return Task::none();
+        }
+        let newest = reads::newest_reply_from_others(ctx.workspace, &self.tmid);
+        if !reads::thread_read_due(
+            self.thread_unread(ctx.workspace, ctx.rid),
+            ctx.workspace.settings().read_receipts_enabled(),
+            newest,
+            self.read_upto,
+        ) {
             return Task::none();
         }
         if self.reading {
@@ -331,6 +345,8 @@ impl Thread {
             return Task::none();
         }
         self.reading = true;
+        self.read_undo = Some(self.read_upto);
+        self.read_upto = self.read_upto.max(newest);
         let tmid = self.tmid.clone();
         ctx.rest_task(
             move |rest| async move { rest.read_thread(&tmid).await },
@@ -577,11 +593,16 @@ impl Thread {
             }
             Msg::MarkedRead(r) => {
                 self.reading = false;
+                let undo = self.read_undo.take();
                 if let Err(e) = r {
                     tracing::debug!(tmid = %self.tmid, error = %e, "chat.readThread failed");
+                    // Not marked: the next change asks again.
+                    if let Some(upto) = undo {
+                        self.read_upto = upto;
+                    }
                 }
                 // A reply that arrived meanwhile may have marked it unread
-                // again (still gated by unread and bottom).
+                // again (still gated by the read rule and bottom).
                 if std::mem::take(&mut self.read_again) {
                     return Action::task(self.mark_read(ctx));
                 }
@@ -716,6 +737,7 @@ impl Thread {
             if let Some(t) = ctx.workspace.thread(&self.tmid) {
                 let parent = self.tmid.clone();
                 self.items.prune(|mid| mid == parent || t.contains(mid));
+                tasks.push(self.items.follow_receipts(ctx).task.map(Msg::Item));
                 // An own reply being sent while scrolled up: jump down.
                 snap = self.follow.on_changes(t);
             }
@@ -728,6 +750,12 @@ impl Thread {
                 tasks.push(self.snap_to_bottom());
             }
             tasks.push(self.ensure_loaded(ctx));
+        }
+        // New replies with read receipts on (the rule decides whether
+        // anything is sent).
+        if changes.threads.contains(&self.tmid) && ctx.workspace.settings().read_receipts_enabled()
+        {
+            tasks.push(self.mark_read(ctx));
         }
         Action {
             task: Task::batch(tasks),

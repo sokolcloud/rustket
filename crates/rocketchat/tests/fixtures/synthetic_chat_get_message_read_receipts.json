@@ -1,0 +1,52 @@
+{
+  "receipts": [
+    {
+      "_id": "aB3dE5fG7hJ9kL1mNuS3rI4dX5yZ6wV7tQ",
+      "roomId": "Xy12Ab34Cd56Ef78G",
+      "userId": "uS3rI4dX5yZ6wV7tQ",
+      "messageId": "aB3dE5fG7hJ9kL1mN",
+      "ts": "2026-12-03T09:15:42.123Z",
+      "_updatedAt": "2026-12-03T09:15:42.130Z",
+      "user": {
+        "_id": "uS3rI4dX5yZ6wV7tQ",
+        "username": "alice",
+        "name": "Alice Example"
+      }
+    },
+    {
+      "_id": "aB3dE5fG7hJ9kL1mNbO8bU5eR2iD4xY7zK",
+      "roomId": "Xy12Ab34Cd56Ef78G",
+      "userId": "bO8bU5eR2iD4xY7zK",
+      "messageId": "aB3dE5fG7hJ9kL1mN",
+      "ts": "2026-12-03T09:12:05.481Z",
+      "_updatedAt": "2026-12-03T09:12:05.488Z",
+      "user": {
+        "_id": "bO8bU5eR2iD4xY7zK",
+        "username": "bob",
+        "name": "Bob Builder"
+      }
+    },
+    {
+      "_id": "aB3dE5fG7hJ9kL1mNdA4vE7uS9eR1iD3xQ",
+      "roomId": "Xy12Ab34Cd56Ef78G",
+      "userId": "dA4vE7uS9eR1iD3xQ",
+      "messageId": "aB3dE5fG7hJ9kL1mN",
+      "ts": "2026-12-03T09:18:30.777Z",
+      "_updatedAt": "2026-12-03T09:18:30.784Z"
+    },
+    {
+      "_id": "aB3dE5fG7hJ9kL1mNbO8bU5eR2iD4xY7zL",
+      "roomId": "Xy12Ab34Cd56Ef78G",
+      "userId": "bO8bU5eR2iD4xY7zK",
+      "messageId": "aB3dE5fG7hJ9kL1mN",
+      "ts": "2026-12-03T09:25:59.300Z",
+      "_updatedAt": "2026-12-03T09:25:59.307Z",
+      "user": {
+        "_id": "bO8bU5eR2iD4xY7zK",
+        "username": "bob"
+      }
+    },
+    "not a receipt"
+  ],
+  "success": true
+}

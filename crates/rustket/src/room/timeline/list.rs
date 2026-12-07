@@ -192,6 +192,8 @@ pub(crate) struct Common {
     minute: i64,
     now_local: DateTime<Local>,
     today: i32,
+    /// The room's rows show read marks (`receipts::room_allows`).
+    pub receipts: bool,
 }
 
 impl Common {
@@ -220,6 +222,7 @@ impl Common {
             minute: now.timestamp() / 60,
             now_local,
             today: now_local.date_naive().num_days_from_ce(),
+            receipts: rustket_core::receipts::room_allows(ws, rid),
         }
     }
 }
@@ -437,10 +440,13 @@ pub(crate) fn row<'a>(
     env: Env<'a>,
     common: &Common,
     r: &PlannedRow<'a>,
-    flags: RowFlags,
+    mut flags: RowFlags,
 ) -> Element<'a, Msg> {
     let item: &'a TimelineItem = r.item;
     let m = &item.message;
+    let collapse = collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
+        .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL));
+    flags.receipt = receipt(env.ws, common.receipts, item, collapse);
     let state = match &item.state {
         DeliveryState::Sent => 0u8,
         DeliveryState::Sending => 1,
@@ -465,8 +471,7 @@ pub(crate) fn row<'a>(
         locale: common.locale,
         minute: if own { common.minute } else { 0 },
         today: if r.new_day { common.today } else { 0 },
-        collapse: collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
-            .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL)),
+        collapse,
         thread_parent: row::thread_parent_excerpt(&env, m).map_or(0, |s| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             s.hash(&mut h);
@@ -476,7 +481,6 @@ pub(crate) fn row<'a>(
     };
     let unread_before = r.unread_before;
     let now = common.now;
-    let collapse = dep.collapse;
     lazy(dep, move |_| {
         let row = row::build(&env, item, flags, collapse, now);
         if day.is_none() && !unread_before {
@@ -492,6 +496,23 @@ pub(crate) fn row<'a>(
         c.push(row).into()
     })
     .into()
+}
+
+/// The read mark of `item` in a list whose room shows marks (`receipts`):
+/// none on a collapsed row.
+fn receipt(
+    ws: &Workspace,
+    receipts: bool,
+    item: &TimelineItem,
+    collapse: Option<Collapse>,
+) -> Option<rustket_ui::widget::ReadMark> {
+    if !receipts || collapse.is_some() {
+        return None;
+    }
+    rustket_core::receipts::mark(ws, item).map(|m| match m {
+        rustket_core::receipts::ReadMark::NotEveryone => rustket_ui::widget::ReadMark::NotEveryone,
+        rustket_core::receipts::ReadMark::Everyone => rustket_ui::widget::ReadMark::Everyone,
+    })
 }
 
 /// Row `el` of message `mid` as a jump target: in a container with
@@ -1464,5 +1485,212 @@ mod tests {
         );
         assert_eq!(before, other);
         assert_ne!(other, key(&images));
+    }
+
+    /// `messagesRead` changes only `unread`, which the message key does not
+    /// read: the mark follows `unread` and reaches the hashed flags. A
+    /// collapsed row and a room without marks show none. That the rebuilt
+    /// row shows it: `row_key_follows_the_read_mark`.
+    #[test]
+    fn receipt_follows_unread_and_reaches_the_flags() {
+        use rustket_ui::widget::ReadMark;
+        let ws = Workspace::new();
+        let mut item = TimelineItem {
+            message: serde_json::from_value(serde_json::json!({
+                "_id": "m", "rid": "r", "msg": "hi", "u": {"_id": "u", "username": "u"},
+                "ts": "2026-12-07T10:00:00.000Z", "unread": true,
+            }))
+            .unwrap(),
+            state: DeliveryState::Sent,
+        };
+        let key = |item: &TimelineItem| {
+            let flags = RowFlags {
+                receipt: receipt(&ws, true, item, None),
+                ..RowFlags::default()
+            };
+            let mut h = std::hash::DefaultHasher::new();
+            flags.hash(&mut h);
+            (render::message_key(&item.message, None, None), h.finish())
+        };
+        let before = key(&item);
+        assert_eq!(receipt(&ws, true, &item, None), Some(ReadMark::NotEveryone));
+        item.message.unread = None;
+        let after = key(&item);
+        assert_eq!(receipt(&ws, true, &item, None), Some(ReadMark::Everyone));
+        assert_eq!(before.0, after.0, "the message key ignores `unread`");
+        assert_ne!(before.1, after.1);
+        assert_eq!(receipt(&ws, false, &item, None), None);
+        assert_eq!(receipt(&ws, true, &item, Some(Collapse::Filtered)), None);
+    }
+
+    /// What `row` borrows, owned by a test: a channel `r` with the read
+    /// receipts setting `receipts`, signed in as `me`.
+    struct Rows {
+        ws: Workspace,
+        sid: rustket_core::ServerId,
+        url: rocketchat::ServerUrl,
+        images: crate::images::Images,
+        render: render::RenderState,
+        prefs: rustket_core::config::UiPrefs,
+        source: super::super::interact::Source,
+        collapse: CollapseCache,
+    }
+
+    impl Rows {
+        fn new(receipts: bool, t: rocketchat::models::RoomType) -> Self {
+            use rocketchat::models::{Room, Setting, Subscription};
+            use rustket_core::workspace::Change;
+            let mut ws = Workspace::new();
+            ws.apply_me(
+                serde_json::from_value(serde_json::json!({"_id": "me", "username": "me"})).unwrap(),
+            );
+            ws.apply_subscription(
+                Change::Inserted,
+                Subscription {
+                    id: "s".into(),
+                    rid: "r".into(),
+                    name: "room".into(),
+                    t,
+                    u: UserRef {
+                        id: "me".into(),
+                        username: Some("me".into()),
+                        name: None,
+                    },
+                    ..Default::default()
+                },
+            );
+            ws.apply_room(
+                Change::Inserted,
+                Room {
+                    id: "r".into(),
+                    t,
+                    name: Some("room".into()),
+                    ..Default::default()
+                },
+            );
+            ws.apply_setting(
+                Change::Updated,
+                Setting {
+                    id: "Message_Read_Receipt_Enabled".into(),
+                    value: serde_json::json!(receipts),
+                    ..Default::default()
+                },
+            );
+            Self {
+                ws,
+                sid: rustket_core::ServerId("list-tests".into()),
+                url: rocketchat::ServerUrl::parse("http://chat.test").unwrap(),
+                images: crate::images::Images::new(None),
+                render: render::RenderState::default(),
+                prefs: rustket_core::config::UiPrefs::default(),
+                source: super::super::interact::Source::Room,
+                collapse: CollapseCache::default(),
+            }
+        }
+
+        fn ctx(&self) -> ViewCtx<'_> {
+            ViewCtx {
+                server_id: &self.sid,
+                server: &self.url,
+                rid: "r",
+                workspace: &self.ws,
+                images: &self.images,
+                prefs: &self.prefs,
+                connected: true,
+                panel: None,
+                now: std::time::Instant::now(),
+            }
+        }
+
+        fn env(&self) -> Env<'_> {
+            Env {
+                server_id: &self.sid,
+                server: &self.url,
+                ws: &self.ws,
+                images: &self.images,
+                render: &self.render,
+                prefs: &self.prefs,
+                rid: "r",
+                source: &self.source,
+                collapse: &self.collapse,
+            }
+        }
+
+        /// The `lazy` row of `item` as the room timeline builds it.
+        fn row<'a>(&'a self, item: &'a TimelineItem) -> Element<'a, Msg> {
+            let planned = PlannedRow {
+                item,
+                new_day: false,
+                unread_before: false,
+                sequential: false,
+            };
+            row(
+                self.env(),
+                &Common::new(&self.ctx(), "r"),
+                &planned,
+                RowFlags::default(),
+            )
+        }
+    }
+
+    fn sent(id: &str, uid: &str, unread: bool) -> TimelineItem {
+        let mut message = m(id, uid, T0, None);
+        message.unread = unread.then_some(true);
+        TimelineItem {
+            message,
+            state: DeliveryState::Sent,
+        }
+    }
+
+    /// One check, two checks in the texts of a built row.
+    fn marks(texts: &[String]) -> (bool, bool) {
+        use rustket_ui::icon::Icon;
+        let has = |i: Icon| texts.contains(&char::from(i).to_string());
+        (has(Icon::Check), has(Icon::CheckCheck))
+    }
+
+    /// `messagesRead` changes only `unread`: the rebuilt row shows the new
+    /// mark, since `row` puts the mark into the flags before it builds the
+    /// `RowKey` (set after it, the `lazy` row would keep its old mark).
+    #[test]
+    fn row_key_follows_the_read_mark() {
+        let rows = Rows::new(true, rocketchat::models::RoomType::Channel);
+        let (unread, read) = (sent("m", "me", true), sent("m", "me", false));
+        let seen = crate::tree_probe::texts_in_turn([
+            rows.row(&unread),
+            rows.row(&read),
+            rows.row(&unread),
+        ]);
+        assert_eq!(marks(&seen[0]), (true, false));
+        assert_eq!(marks(&seen[1]), (false, true), "rebuilt when read");
+        assert_eq!(marks(&seen[2]), (true, false));
+    }
+
+    /// A server without read receipts, and an omnichannel room on a server
+    /// with them, show no mark on any row, own or not, read or not.
+    #[test]
+    fn no_mark_where_the_room_has_no_receipts() {
+        use rocketchat::models::RoomType;
+        let items = [
+            sent("a", "me", true),
+            sent("b", "me", false),
+            sent("c", "bob", true),
+            sent("d", "bob", false),
+        ];
+        for (receipts, t, shown) in [
+            (true, RoomType::Channel, true),
+            (false, RoomType::Channel, false),
+            (false, RoomType::Direct, false),
+            (true, RoomType::Livechat, false),
+        ] {
+            let rows = Rows::new(receipts, t);
+            assert_eq!(Common::new(&rows.ctx(), "r").receipts, shown, "{t:?}");
+            for item in &items {
+                let texts = crate::tree_probe::texts(rows.row(item));
+                let (one, two) = marks(&texts);
+                let case = format!("{receipts} {t:?} {}", item.message.id);
+                assert_eq!(one || two, shown, "{case}");
+            }
+        }
     }
 }

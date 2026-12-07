@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read receipts, on servers that keep them: a check at the right end of a
+  message's first line, one while someone in the room has not read the
+  message and two when everyone has (blue in the Rocket.Chat look), with a
+  tooltip. Shown in a room's feed and its thread panels, not in
+  omnichannel rooms.
+- "Read receipts" in a message's menu, where the server keeps lists of
+  readers: who has read the message and when, with a filter from 13
+  readers on and 200 rows at a time. While not everyone has read it, a
+  "Not yet" tab lists the members without a receipt, in rooms of up to 100
+  members.
+- Settings, Help: a "Read receipts" card with the server's two settings,
+  the two marks and the rules.
+
 ### Changed
 
 - In the quick switcher a user's avatar initials come from the display name
@@ -21,6 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text. A link or image whose address is longer than 8 KiB shows its label
   as plain text, a mention longer than 255 bytes shows as plain `@name`,
   and an emoji with an over-long code shows as text.
+- While the server keeps read receipts, Rustket reports your reading as
+  the web client does: a room or a followed thread is reported read for
+  each newer message from someone else that was on screen in the focused
+  window with the view at the newest message, not only while it shows
+  unread, so the marks your colleagues see follow what you have read. A
+  room is still not marked before its first unread message was seen
+  (unless "Mark rooms as read on open" is on). A room opened on such a
+  server loads its first page once its live updates are subscribed, at
+  most 3 seconds later. Without read receipts nothing changes.
 
 ### Fixed
 

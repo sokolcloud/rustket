@@ -537,35 +537,46 @@ impl Workspace {
         }
     }
 
-    /// Read receipts: messages before `until` (exclusive, like the server's
-    /// `ts: {$lt: until}`) are no longer unread.
+    /// `messagesRead`: the server marked read, for good, every message of `rid`
+    /// before `until` (exclusive, like the server's `ts: {$lt: until}`) that a
+    /// room-level event covers (no `tmid`, or `tshow`), or with `tmid` every
+    /// reply of that thread before `until`. A missing `until` changes nothing.
     pub fn apply_messages_read(&mut self, rid: &str, until: Option<RcDate>, tmid: Option<&str>) {
-        let limit = until.map_or(i64::MAX, |d| d.timestamp_millis());
-        let mark = |t: &mut Timeline| {
-            let ids: Vec<Message> = t
-                .messages()
-                .filter(|m| m.unread == Some(true))
-                .filter(|m| m.ts.is_some_and(|ts| ts.timestamp_millis() < limit))
-                .cloned()
-                .collect();
-            let mut changed = false;
-            for mut m in ids {
-                m.unread = None;
-                changed |= t.upsert_from(m, false);
-            }
-            changed
+        let Some(until) = until.map(|d| d.timestamp_millis()) else {
+            return;
         };
         match tmid {
+            None => {
+                if let Some(t) = self.timelines.get_mut(rid)
+                    && t.mark_read_before(until) > 0
+                {
+                    self.mark_timeline(rid);
+                }
+                // Copies in the room's open threads: the parent and `tshow` replies.
+                let changed: Vec<String> = self
+                    .threads
+                    .iter_mut()
+                    .filter(|(_, t)| t.rid() == rid)
+                    .filter_map(|(id, t)| {
+                        (t.mark_read_where(until, |m| m.tmid.is_none() || m.tshow == Some(true))
+                            > 0)
+                        .then(|| id.clone())
+                    })
+                    .collect();
+                for id in changed {
+                    self.mark_thread(&id);
+                }
+            }
             Some(tmid) => {
                 if let Some(t) = self.threads.get_mut(tmid)
-                    && mark(t)
+                    && t.rid() == rid
+                    && t.mark_read_before(until) > 0
                 {
                     self.mark_thread(tmid);
                 }
-            }
-            None => {
+                // The room's copies of that thread's `tshow` replies.
                 if let Some(t) = self.timelines.get_mut(rid)
-                    && mark(t)
+                    && t.mark_read_where(until, |m| m.tmid.as_deref() == Some(tmid)) > 0
                 {
                     self.mark_timeline(rid);
                 }

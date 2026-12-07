@@ -311,6 +311,36 @@ test cannot trigger without changing global server state).
   from the cached one is sent as `SessionEvent::MeChanged`. `stream-notify-logged`
   (`Users:NameChanged`) is server-only (`allowWrite('none')`). `roles-change` `u.name` is the acting user's name, not the target's.
 - `{rid}/messagesRead` was not sent by `subscriptions.read` on the dev server (read receipts off).
+- **Read receipts** (licensed module `message-read-receipt`; the dev server has no licence, so
+  `Message_Read_Receipt_Enabled` and `Message_Read_Receipt_Store_Users` read `false` there and
+  `chat.getMessageReadReceipts` answers 400 `error-action-not-allowed`; shapes from the server
+  sources, fixtures `synthetic_*`):
+  - A message carries `unread: true` until every member has read it; the server then unsets
+    it and sends `stream-notify-room` `{rid}/messagesRead` with `[{until}]` (room) or
+    `[{tmid, until}]` (thread). `until` is strict: messages with `ts < until` are read, one at
+    `until` is not. Without `until` the event changes nothing.
+  - A room event clears the room's messages before `until`, and in an open thread's timeline
+    the parent and the `tshow` copies; a thread event clears the thread's replies and their
+    `tshow` copies in the room (the parent stays). The timeline an event is about (the
+    room's, or the thread's) keeps the highest `until` as a read floor: a page, sync, cache
+    seed or copy that arrives later with `unread: true` and `ts` below it is stored as read.
+    The copies cleared in the other timeline raise no floor there, and the thread parent
+    (stored outside the pages) gets none.
+  - Events exist only once the room watch has settled: with receipts on, the first history
+    page of an opened room waits for the watch (at most 3 s) instead of racing it; a reopened
+    room ignores the watch answers and timers of an earlier opening.
+  - The server marks messages read only from what each member's client reports (`ls`,
+    thread reads). With receipts on Rustket reports like the web client: the automatic
+    `subscriptions.read` (without `readThreads`) also runs when the alert is held by unread
+    threads and a newer message from someone else arrived, still only after the first unread
+    message was on screen; an open thread at the bottom is read (`chat.readThread`) once per
+    newer reply from someone else, followed or not. With receipts off nothing of this applies.
+  - `chat.getMessageReadReceipts` takes only `messageId`, returns `receipts` unsorted and
+    unpaged, possibly with several rows per user and without `user`; Rustket keeps the
+    earliest row per user and leaves out the author. The "Not yet" list comes from the
+    room's first 100 members (`rooms.membersOrderedByRole`, `im.members` for DMs), which
+    carry `subscription.ts` (when they joined): a member who joined after the message counts
+    once they open the room.
 - **Read marks**: DDP `readMessages` `[rid, readThreads]` and `readThreads` `[tmid]` do what REST
   `subscriptions.read` / `chat.readThread` do, answer `{"msg":"result","id":…}` without `result`,
   and fall under the DDP method limits (10 / 10 s per connection, 20 / 10 s per user) instead of

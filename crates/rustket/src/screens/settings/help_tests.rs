@@ -1009,3 +1009,185 @@ fn q4_mentions_esc_only_while_it_marks_read() {
         "Mark as read on the unread bar marks it read at once"
     ));
 }
+
+// --- read receipts ----------------------------------------------------------
+
+/// The text after `label` in `texts` (a setting row's value).
+fn value_after<'t>(texts: &'t [String], label: &str) -> Option<&'t str> {
+    let i = texts.iter().position(|t| t == label)?;
+    texts.get(i + 1).map(String::as_str)
+}
+
+/// Read receipts (S8): the card shows the server's two settings, the two
+/// marks and the rules; without an account no settings rows.
+#[test]
+fn receipts_card_follows_the_settings() {
+    rust_i18n::set_locale("en");
+    let cfg = rustket_cfg();
+    let (on, off) = (t!("help.on").into_owned(), t!("help.off").into_owned());
+    let enabled = "Read receipts on this server";
+    let detailed = "Lists of readers on this server";
+    let mut env = HelpEnv::default();
+    for (receipts, lists) in [(false, false), (true, false), (true, true)] {
+        let a = env.account.as_mut().unwrap();
+        a.server.read_receipts = receipts;
+        a.server.read_receipts_detailed = lists;
+        let t = texts(&cfg, &env);
+        let word = |b: bool| Some(if b { on.as_str() } else { off.as_str() });
+        assert_eq!(
+            value_after(&t, enabled),
+            word(receipts),
+            "{receipts} {lists}"
+        );
+        assert_eq!(value_after(&t, detailed), word(lists), "{receipts} {lists}");
+        // Final review R5: the menu entry exists only with lists of readers.
+        assert_eq!(
+            has(&t, "in a message's menu lists who has read it"),
+            lists,
+            "{receipts} {lists}"
+        );
+        no_raw_keys(&t);
+    }
+    let t = texts(&cfg, &env);
+    for s in [
+        "Read receipts",
+        "Sent; not every member of the room has read it yet.",
+        "Every member of the room has read it.",
+        "A message counts as read once every member",
+        "Rustket tells the server that you have read a room",
+        "its first unread message has been on screen",
+        "“Read receipts” in a message's menu lists who has read it.",
+        "Shown only in a room's feed and its thread panels, not in omnichannel rooms.",
+    ] {
+        assert!(has(&t, s), "missing: {s}");
+    }
+    assert!(!t.iter().any(|x| x.contains("%{")), "placeholder left");
+    let none = texts(
+        &cfg,
+        &HelpEnv {
+            account: None,
+            ..HelpEnv::default()
+        },
+    );
+    assert!(!has(&none, enabled) && !has(&none, detailed));
+    assert!(has(&none, "in a message's menu lists who has read it"));
+    assert!(has(&none, "Every member of the room has read it."));
+    // With "Mark rooms as read on open" a room does not wait.
+    let mut on_open = rustket_cfg();
+    on_open.ui.mark_read_on_open = true;
+    let t = texts(&on_open, &env);
+    assert!(has(
+        &t,
+        "Rustket tells the server that you have read a room"
+    ));
+    assert!(!has(&t, "first unread message"), "{t:?}");
+}
+
+/// The pixels of `view` drawn `width` wide in light mode.
+fn pixels<'a>(view: Element<'a, Message>, width: f32) -> Vec<[u8; 4]> {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::{Headless, Style};
+    use iced::advanced::widget::Tree;
+    use iced::{Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    load_fonts();
+    let mut renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+        rustket_ui::theme::font_regular(),
+        iced::Pixels(rustket_ui::theme::TEXT_BODY),
+    ));
+    let mut view = view;
+    let mut tree = Tree::new(&view);
+    let node = view.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(Size::ZERO, Size::new(width, f32::INFINITY)),
+    );
+    let size = Size::new(width, node.size().height.ceil().max(1.0));
+    let tokens = rustket_ui::theme::active_tokens(Mode::Light);
+    let mut ui = UserInterface::build(view, size, Cache::default(), &mut renderer);
+    ui.draw(
+        &mut renderer,
+        &rustket_ui::theme(Mode::Light),
+        &Style {
+            text_color: tokens.text_primary,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let rgba = renderer.screenshot(
+        Size::new(size.width as u32, size.height as u32),
+        1.0,
+        tokens.surface_room,
+    );
+    rgba.as_chunks::<4>().0.to_vec()
+}
+
+/// The card draws the marks in the indicator scheme of the config it is
+/// given, without the process-wide look (as `rocketchat_page`): the blue
+/// of "read by everyone" (`rc_info`) only under Rocket.Chat. Glyph edges
+/// are blended, so a pixel counts when it is near the token's hue.
+#[test]
+fn receipts_card_draws_the_scheme_in_use() {
+    rust_i18n::set_locale("en");
+    assert_eq!(
+        rustket_ui::theme::indicator_look(),
+        rustket_ui::theme::IndicatorLook::Rustket
+    );
+    let blue = rustket_ui::theme::active_tokens(Mode::Light).rc_info;
+    // Blue clearly above red and green, as only `rc_info` on this card is.
+    let bluish = |p: &[u8; 4]| {
+        let [r, g, b, _] = p.map(i32::from);
+        b - r > 60 && b - g > 40
+    };
+    assert!(bluish(&blue.into_rgba8()));
+    let env = HelpEnv::default();
+    let count = |cfg: &AppConfig| {
+        let d = Data {
+            cfg,
+            env: &env,
+            mode: Mode::Light,
+            theme_name: "Rustket".into(),
+        };
+        pixels(receipts_card(&d), 600.0)
+            .iter()
+            .filter(|p| bluish(p))
+            .count()
+    };
+    assert!(count(&rc_cfg()) > 10, "Rocket.Chat: no blue mark");
+    assert_eq!(count(&rustket_cfg()), 0, "Rustket: a blue mark");
+}
+
+/// The read receipts card in both indicator schemes, light and dark, into
+/// `$RUSTKET_SHOT_DIR` (`help-receipts-<scheme>-<mode>.png`).
+#[test]
+#[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+fn receipts_card_pictures() {
+    let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    rust_i18n::set_locale("en");
+    let mut env = HelpEnv::default();
+    let a = env.account.as_mut().unwrap();
+    a.server.read_receipts = true;
+    a.server.read_receipts_detailed = true;
+    for (scheme, cfg) in [("rustket", rustket_cfg()), ("rocketchat", rc_cfg())] {
+        for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            let d = Data {
+                cfg: &cfg,
+                env: &env,
+                mode,
+                theme_name: "Rustket".into(),
+            };
+            crate::tree_probe::shoot_in(
+                receipts_card(&d),
+                600.0,
+                520.0,
+                &dir,
+                &format!("help-receipts-{scheme}-{name}.png"),
+                mode,
+                None,
+            );
+        }
+    }
+}

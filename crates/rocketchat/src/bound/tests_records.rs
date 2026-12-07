@@ -1413,7 +1413,9 @@ fn every_field_has_a_rule() {
             "UserSummary",
             fields::<UserSummary>(),
             &USER_TABLE,
-            &["outside"],
+            // `subscription`: a member's own subscription in a list of a
+            // room's members (the "Not yet" tab of read receipts).
+            &["outside", "subscription"],
         ),
         (
             "AdminUser",

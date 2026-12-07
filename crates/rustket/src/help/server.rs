@@ -92,6 +92,10 @@ pub struct ServerFacts {
     pub threads_enabled: bool,
     /// `Message_AllowStarring` (starred threads in Favorites need it).
     pub allow_starring: bool,
+    /// `Message_Read_Receipt_Enabled` (licensed module).
+    pub read_receipts: bool,
+    /// `Message_Read_Receipt_Store_Users`: who read a message is kept.
+    pub read_receipts_detailed: bool,
 }
 
 impl Default for ServerFacts {
@@ -106,6 +110,8 @@ impl Default for ServerFacts {
             max_room_members: 100,
             threads_enabled: true,
             allow_starring: true,
+            read_receipts: false,
+            read_receipts_detailed: false,
         }
     }
 }
@@ -131,6 +137,8 @@ impl ServerFacts {
             max_room_members: s.notifications_max_room_members(),
             threads_enabled: s.threads_enabled(),
             allow_starring: s.allow_starring(),
+            read_receipts: s.read_receipts_enabled(),
+            read_receipts_detailed: s.read_receipts_detailed(),
         }
     }
 

@@ -24,6 +24,8 @@ pub enum Act {
     Forward,
     /// Start selecting messages (room timeline only); the timeline handles it.
     Select,
+    /// Who has read it (dialog).
+    ReadReceipts,
     Edit,
     Pin,
     Unpin,
@@ -64,6 +66,7 @@ impl Act {
             Act::CopyLink => Icon::Link,
             Act::Forward => Icon::Forward,
             Act::Select => Icon::SquareCheck,
+            Act::ReadReceipts => Icon::CheckCheck,
             Act::Edit => Icon::Pencil,
             Act::Pin => Icon::Pin,
             Act::Unpin => Icon::PinOff,
@@ -95,6 +98,7 @@ impl Act {
             Act::CopyLink => "room_timeline.act_copy_link",
             Act::Forward => "room_timeline.act_forward",
             Act::Select => "room_timeline.act_select",
+            Act::ReadReceipts => "room_timeline.act_read_receipts",
             Act::Edit => "room_timeline.act_edit",
             Act::Pin => "room_timeline.act_pin",
             Act::Unpin => "room_timeline.act_unpin",
@@ -130,7 +134,7 @@ impl Act {
     pub fn group(self) -> u8 {
         match self {
             Act::React | Act::ReplyInThread | Act::Quote | Act::Reactions => 0,
-            Act::CopyText | Act::CopyLink | Act::Forward | Act::Select => 1,
+            Act::CopyText | Act::CopyLink | Act::Forward | Act::Select | Act::ReadReceipts => 1,
             Act::Report | Act::ReportUser | Act::Delete => 3,
             _ => 2,
         }
@@ -174,6 +178,9 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
     if !omnichannel {
         v.push(Act::Forward);
         v.push(Act::Select);
+    }
+    if rustket_core::receipts::offers_list(ws, m) {
+        v.push(Act::ReadReceipts);
     }
     if perm::can_edit_message(ws, m, now) {
         v.push(Act::Edit);
@@ -831,5 +838,86 @@ mod tests {
         let live = ws(&[], &[], RoomType::Livechat);
         let acts = available(&live, &msg("a", "bob"), now());
         assert!(!acts.contains(&Act::Forward) && !acts.contains(&Act::Select));
+    }
+
+    fn receipts(enabled: bool, stored: bool, t: RoomType) -> Workspace {
+        use serde_json::json;
+        ws(
+            &[],
+            &[
+                ("Message_Read_Receipt_Enabled", json!(enabled)),
+                ("Message_Read_Receipt_Store_Users", json!(stored)),
+                ("Message_AllowEditing", json!(true)),
+            ],
+            t,
+        )
+    }
+
+    /// Offered when the server keeps receipts and who read: own messages
+    /// and others', not system messages.
+    #[test]
+    fn read_receipts_entry_needs_both_settings() {
+        let has = |w: &Workspace, m: &Message| available(w, m, now()).contains(&Act::ReadReceipts);
+        let on = receipts(true, true, RoomType::Channel);
+        assert!(has(&on, &msg("a", "me")) && has(&on, &msg("b", "bob")));
+        let mut sys = msg("c", "bob");
+        sys.t = Some("uj".into());
+        assert!(!has(&on, &sys));
+        for (enabled, stored) in [(true, false), (false, true), (false, false)] {
+            let w = receipts(enabled, stored, RoomType::Channel);
+            assert!(!has(&w, &msg("a", "me")), "{enabled} {stored}");
+        }
+        assert!(matches!(Act::ReadReceipts.icon(), Icon::CheckCheck));
+        assert!(!Act::ReadReceipts.in_toolbar());
+    }
+
+    /// The share group's last entry: after Copy text … Select, a separator,
+    /// then Edit (the web's place, between Copy text and Edit).
+    #[test]
+    fn read_receipts_between_copy_and_edit() {
+        let w = receipts(true, true, RoomType::Channel);
+        let acts = available(&w, &msg("a", "me"), now());
+        let at = acts.iter().position(|a| *a == Act::ReadReceipts).unwrap();
+        assert_eq!(
+            acts[at - 4..at],
+            [Act::CopyText, Act::CopyLink, Act::Forward, Act::Select]
+        );
+        assert_eq!(acts[at + 1], Act::Edit);
+        assert_eq!(Act::ReadReceipts.group(), 1);
+        let entries = menu_entries(&acts, |a| a);
+        let at = entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item(i) if i.on_select == Act::ReadReceipts))
+            .unwrap();
+        assert!(matches!(entries[at + 1], MenuEntry::Separator));
+        assert!(matches!(&entries[at + 2], MenuEntry::Item(i) if i.on_select == Act::Edit));
+        assert!(matches!(&entries[at - 1], MenuEntry::Item(i) if i.on_select == Act::Select));
+    }
+
+    #[test]
+    fn no_read_receipts_entry_in_omnichannel() {
+        for t in [RoomType::Livechat, RoomType::Voip] {
+            let w = receipts(true, true, t);
+            assert!(
+                !available(&w, &msg("a", "bob"), now()).contains(&Act::ReadReceipts),
+                "{t:?}"
+            );
+        }
+    }
+
+    /// Receipts are metadata: an encrypted message keeps the entry (the
+    /// E2E filter takes Copy link, Forward and Select away).
+    #[test]
+    fn read_receipts_entry_kept_for_e2e() {
+        use crate::room::timeline::interact::{self, Source};
+        let w = receipts(true, true, RoomType::Private);
+        let mut m = msg("a", "bob");
+        m.t = Some("e2e".into());
+        m.e2e = Some("pending".into());
+        let acts = interact::available(&w, &Source::Room, &m, now());
+        assert!(acts.contains(&Act::ReadReceipts), "{acts:?}");
+        assert!(!acts.contains(&Act::Forward));
+        let thread = interact::available(&w, &Source::Thread("p".into()), &m, now());
+        assert!(thread.contains(&Act::ReadReceipts));
     }
 }

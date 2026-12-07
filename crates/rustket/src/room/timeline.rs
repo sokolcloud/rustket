@@ -113,6 +113,9 @@ pub struct Timeline {
     /// re-arms the sensor (a row moved or dropped by a rebuild reports no
     /// hide, so only the current generation counts).
     unread_in_view: Option<(String, u64)>,
+    /// The first history page waits for the room watch (set by the room
+    /// view): a jump waits for it as for a page on its way.
+    first_page_waits: bool,
 }
 
 /// The first history page is on its way: what the timeline holds came on
@@ -176,7 +179,14 @@ impl Timeline {
             seek: None,
             picked: None,
             unread_in_view: None,
+            first_page_waits: false,
         }
+    }
+
+    /// The room view's first history page waits for the room watch (or no
+    /// longer).
+    pub(crate) fn set_first_page_waits(&mut self, waits: bool) {
+        self.first_page_waits = waits;
     }
 
     /// The generation of the built window (the sensor key of the first
@@ -372,7 +382,7 @@ impl Timeline {
         let Some(tl) = ctx.workspace.timeline(ctx.rid) else {
             return Action::none();
         };
-        if first_page_pending(tl) {
+        if first_page_pending(tl) || self.first_page_waits {
             self.seek = Some(Seek {
                 mid: Some(mid.to_owned()),
                 ts: ts.map_or(i64::MAX, |t| t.timestamp_millis()),
@@ -418,7 +428,7 @@ impl Timeline {
             self.seek = None;
             return Action::none();
         };
-        if first_page_pending(tl) {
+        if first_page_pending(tl) || self.first_page_waits {
             return Action::none();
         }
         match &seek.mid {
@@ -508,7 +518,9 @@ impl Timeline {
             return Action::none();
         }
         let p = &tl.pagination;
-        if p.has_more_before && !p.loading_before && p.error.is_none() {
+        // The first page that waits for the room watch is not started here;
+        // the sensor's key holds `loading_before`, so it fires again later.
+        if p.has_more_before && !p.loading_before && p.error.is_none() && !self.first_page_waits {
             Action::effect(Effect::LoadOlder)
         } else {
             Action::none()
@@ -527,15 +539,19 @@ impl Timeline {
         if let Some(set) = &mut self.picked {
             set.retain(|mid| tl.contains(mid));
         }
+        // The read receipts dialog's message turned read by everyone.
+        let receipts = self.items.follow_receipts(ctx).task.map(Message::Item);
         // An own message being sent while scrolled up: jump down to it.
         if self.follow.on_changes(tl) {
             self.seek = None;
-            return Action::task(self.snap_to_bottom());
+            return Action::task(Task::batch([receipts, self.snap_to_bottom()]));
         }
         if self.seek.is_some() {
-            return self.continue_seek(ctx);
+            let mut a = self.continue_seek(ctx);
+            a.task = Task::batch([receipts, a.task]);
+            return a;
         }
-        Action::none()
+        Action::task(receipts)
     }
 
     /// Window focus is handled by the app (`RoomView::set_visible`), which
@@ -634,6 +650,8 @@ impl Timeline {
                 selected: selected == Some(m.id.as_str()),
                 picking: self.picked.is_some(),
                 picked: self.picked.as_ref().is_some_and(|p| p.contains(&m.id)),
+                // Set by `list::row`.
+                receipt: None,
             };
             let el = list::row(env, &common, r, flags);
             let el = if flags.selected {

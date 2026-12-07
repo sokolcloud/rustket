@@ -46,6 +46,7 @@ pub mod presence;
 pub mod quiet;
 pub mod reactions;
 pub mod reads;
+pub mod receipts;
 pub mod reminders;
 pub mod room_list;
 pub mod scheduled;
