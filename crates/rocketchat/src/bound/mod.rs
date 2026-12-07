@@ -1,0 +1,1010 @@
+//! Bounds on records where they enter the client.
+//!
+//! A record (a message, a room, …) is held as a `serde_json::Value` and walked
+//! once under a [`Profile`]: its own and placing identifiers are checked
+//! (over [`MAX_ID`] bytes or not a string: [`Refused`]), keys without a rule
+//! are removed (`_rustketBounded` among them, at every level), structures and
+//! strings are bounded by the rule of their field, and the parts of the record
+//! are weighed against the profile's budget in the table's order. The walk
+//! records what it cut as notes, folded into the record's marks ([`Marks`]),
+//! and the record's weight.
+//!
+//! Two front ends share the tables and give equal results: [`walk`] in place
+//! (REST, the cache) and [`walk_ref`] copying from a borrowed value (the DDP
+//! pump), which copies only what it keeps. [`from_value`], [`from_ref`] and
+//! [`from_cache`] go on to the typed model through [`Bounded`]. Marks come only
+//! from the walk; only [`from_cache`] reads stored marks back, and merges them
+//! into the derived ones, so a forged mark can only add notes.
+//!
+//! Errors and log lines carry field names and lengths, never content.
+
+mod rules;
+pub mod text;
+mod walk;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_records;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use rules::{
+    ATTACHMENT, ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS,
+    EMAIL, ENABLED, FILE_INFO, ID_REF, LAST_MESSAGE, LAST_MESSAGE_TABLE, LIGHT_ATTACHMENT,
+    LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MENTION, MESSAGE, MESSAGE_TABLE, MESSAGE_URL,
+    OLD_ROOM_KEY, OUTBOX, OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION, RESPONSE_BY, ROOM,
+    ROOM_TABLE, SUBSCRIPTION, SUBSCRIPTION_TABLE, TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER,
+    USER_REF, USER_SERVICES, USER_SETTINGS, USER_TABLE, VISITOR_REF, WAITING_USER,
+};
+
+/// Bytes; exact, otherwise the record is refused or the field absent (per table).
+pub const MAX_ID: usize = 255;
+/// Bytes; exact, otherwise `None` or the list entry dropped.
+pub const MAX_USERNAME: usize = 255;
+/// Bytes; E2E key ids, exact, otherwise marked.
+pub const MAX_KEY_ID: usize = 16 * 1024;
+/// Bytes; types, roles, MIME, colours; exact or `None`.
+pub const MAX_TOKEN: usize = 255;
+/// Characters; cut at a grapheme boundary plus '…'.
+pub const MAX_LABEL: usize = 300;
+/// Bytes; exact or `None`.
+pub const MAX_URL: usize = 8 * 1024;
+/// Bytes; room and subscription `name`; exact or `None`.
+pub const MAX_NAME_LIST: usize = 16 * 1024;
+/// Bytes; room texts, comments; cut, marked.
+pub const MAX_PROSE: usize = 64 * 1024;
+/// Bytes; `msg`, attachment text; cut, marked.
+pub const MAX_TEXT: usize = 1 << 20;
+/// Weight of one JSON value.
+pub const VALUE_COST: usize = 256;
+/// Weight overhead of one entry of an identifier list: the entry weighs its
+/// string bytes plus this. It tracks the typed model of ids and usernames to
+/// about 15 %; an object entry (a mention, a channel) holds more typed bytes
+/// than it weighs, up to about 5.3× for a forged one of short strings.
+pub const ID_ENTRY_COST: usize = 48;
+/// Weight; a streamed element past it is refused (the transport's cap).
+pub const ELEMENT_HARD_CAP: usize = 512 << 20;
+
+/// Deepest raw `Value` field kept (VALUE and EXEMPT classes).
+pub const MAX_VALUE_DEPTH: usize = 16;
+/// Weight cap of a room's and a subscription's `customFields`: Rustket's own
+/// service data at the 256 KiB JSON bound weighs at most about 3.6 MB.
+pub const MAX_CUSTOM_FIELDS_WEIGHT: u64 = 4 << 20;
+/// Weight cap of `Message.content`: a v2 ciphertext at the 1 MiB JSON bound
+/// weighs 1,049,830.
+pub const MAX_CONTENT_WEIGHT: u64 = (MAX_TEXT + 4 * 1024) as u64;
+/// Weight cap of an omnichannel room's `v` and `servedBy`: a visitor with ten
+/// years of monthly `activity` weighs about 34 KB (the cap is reached at
+/// about 238 months), a `servedBy` at most about 1.6 KB.
+pub const MAX_OMNICHANNEL_REF_WEIGHT: u64 = 64 << 10;
+/// Bytes; wrapped E2E keys, exact.
+pub const MAX_KEY: usize = 16 * 1024;
+/// Approximate JSON size of a date, number or boolean field past which a
+/// lenient field is dropped (its model reads none that long).
+pub const MAX_FIXED: usize = 256;
+
+/// The `urls[].meta` keys a link preview reads (the desktop's
+/// `preview_data`); kept before the others, and only their loss is marked.
+pub const PREVIEW_META_KEYS: [&str; 15] = [
+    "ogTitle",
+    "twitterTitle",
+    "oembedTitle",
+    "pageTitle",
+    "ogDescription",
+    "twitterDescription",
+    "oembedDescription",
+    "description",
+    "ogImage",
+    "twitterImage",
+    "oembedThumbnailUrl",
+    "ogImageUrl",
+    "twitterImageSrc",
+    "ogSiteName",
+    "oembedProviderName",
+];
+
+/// The field marks of a record, kept under this key in cached JSON.
+pub const MARKS_KEY: &str = "_rustketBounded";
+
+/// What a value of a field is bounded as (design §3.4).
+#[derive(Debug, Clone, Copy)]
+pub enum Class {
+    /// Identifier, exact up to `bound` bytes.
+    Id,
+    /// Username, exact up to `bound` bytes.
+    Username,
+    /// E2E key id, exact up to `bound` bytes.
+    KeyId,
+    /// Type, role, MIME, colour, enum; exact up to `bound` bytes.
+    Token,
+    /// Address, exact up to `bound` bytes.
+    Url,
+    /// Room or subscription `name`, exact up to `bound` bytes.
+    NameList,
+    /// Wrapped E2E key, exact up to `bound` bytes.
+    Key,
+    /// Opaque string (a base64 preview), exact up to `bound` bytes.
+    Blob,
+    /// Name, cut at a grapheme boundary to `bound` characters with '…'.
+    Label,
+    /// Name, cut at a grapheme boundary to `bound` bytes with '…'.
+    LabelBytes,
+    /// Longer text, cut at a char boundary to `bound` bytes with '…'.
+    Prose,
+    /// Message text, cut at a char boundary to `bound` bytes.
+    Text,
+    /// An `md` tree, bounded by `md::normalize`.
+    Md,
+    /// An `md` tree replaced by one paragraph of one plain text: the first
+    /// `bound` characters of its whitespace-collapsed plain text (the light
+    /// last message, design §3.3.5).
+    MdPreview,
+    /// Raw value kept whole up to `bound` bytes of JSON and depth 16.
+    Value,
+    /// Raw value kept as it is (admin-, app-, server- or self-set).
+    Exempt,
+    /// Date, number or boolean.
+    Fixed(Fixed),
+    /// A nested object with its own table.
+    Object(&'static Table),
+    /// A list.
+    List(&'static ListRule),
+    /// `Message.reactions`: up to 256 keys of up to 255 bytes, each value
+    /// under this table (tails of usernames with `names` cut at the same
+    /// indexes).
+    Reactions(&'static Table),
+    /// A tree of attachments with this table: depth 4, 128 per level, 512 in all.
+    Attachments(&'static Table),
+    /// `urls[].meta`: up to 32 string entries of up to 8 KiB, those of
+    /// [`PREVIEW_META_KEYS`] first.
+    UrlMeta,
+    /// `AttachmentField.value`: a string cut to 16 KiB, a number or a boolean.
+    FieldValue,
+    /// A nested record walked under its own profile (`Room.lastMessage`):
+    /// refused, it is absent; its notes go to the outer record's marks as
+    /// [`Note::LastMessage`].
+    Record(&'static Profile),
+}
+
+/// The JSON a [`Class::Fixed`] field's model reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fixed {
+    Bool,
+    /// `u64`.
+    UInt,
+    /// `u32`.
+    U32,
+    /// `i64`.
+    Int,
+    /// `f64` (any number).
+    Float,
+    /// `RcDate` (strings, numbers and `{"$date": n}`).
+    Date,
+}
+
+/// How the field's model takes a value of the wrong JSON type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// `lenient::*` or `opt_root`: the field becomes `None` / its default
+    /// (in a list or map: the element is skipped). The walk removes it.
+    Lenient,
+    /// `Option<T>` or `null_default`: `null` is absent, any other wrong type
+    /// fails the containing object.
+    Opt,
+    /// `T` under the struct's `default`: absent is the default, `null` or
+    /// any other wrong type fails the containing object.
+    Req,
+    /// `Value` or `Option<Value>`: anything.
+    Any,
+}
+
+/// What happens to a value past its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// The record is refused (own or placing identifier).
+    Refuse,
+    /// The key is removed (`None`, the default).
+    Remove,
+    /// The string becomes empty.
+    Empty,
+    /// The object holding the field is dropped (a list entry, or the field
+    /// it is the value of).
+    DropEntry,
+    /// The string is cut by its class.
+    Cut,
+    /// The string is cut to this many characters plus '…'.
+    CutChars(usize),
+}
+
+/// What a rule notes when its value is over its bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// `text_cut` with the original byte length.
+    TextCut,
+    /// The top-level attachment index in `cut_attachments`.
+    AttachmentCut,
+    Flag(Flag),
+}
+
+/// Boolean marks of the four records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flag {
+    PartHidden,
+    PayloadPruned,
+    EncryptedTooLarge,
+    FnameCut,
+    TopicCut,
+    AnnouncementCut,
+    DescriptionCut,
+    NameOver,
+    E2eKeyIdOver,
+    CustomFieldsDropped,
+    LivechatDataDropped,
+    TagsCut,
+    TunreadCut,
+    OldKeysCut,
+    NameCut,
+    UsernameOver,
+    StatusTextCut,
+    BioCut,
+}
+
+/// Original counts of membership lists whose tail is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Total {
+    Replies,
+    Starred,
+    Muted,
+    Unmuted,
+}
+
+/// What the walk records about a cut; folded into the marks by [`Marks::note`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// The original byte length of a cut `msg`.
+    TextCut(u64),
+    /// A text inside this top-level attachment was cut.
+    AttachmentCut(u32),
+    /// Top-level attachments dropped.
+    MoreAttachments(u32),
+    /// Reaction keys dropped.
+    MoreReactions(u32),
+    /// The original username count of a reaction whose usernames were cut.
+    ReactionTotal(String, u32),
+    /// The original count of a membership list whose tail was kept.
+    Total(Total, u32),
+    Flag(Flag),
+    /// The notes of the nested last message.
+    LastMessage(Vec<Note>),
+}
+
+/// Which end of a list is kept past its count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Head,
+    /// Append-only membership lists.
+    Tail,
+    /// The entries whose date under this key is newest (an absent or
+    /// unreadable date is the oldest), newest first (equal dates in their
+    /// order).
+    Newest(&'static str),
+}
+
+/// An entry of a list.
+#[derive(Debug, Clone, Copy)]
+pub enum Elem {
+    /// A string of a class up to the bound; a longer entry is dropped, also
+    /// for a cut class (only reaction `names` are cut, by the reaction walk).
+    Str(Class, usize),
+    /// An object with its own table.
+    Object(&'static Table),
+}
+
+/// The rule of a list field.
+#[derive(Debug, Clone, Copy)]
+pub struct ListRule {
+    pub elem: Elem,
+    /// Entries kept at most.
+    pub max: usize,
+    pub keep: Keep,
+    /// The original count goes into this mark when entries are dropped.
+    pub total: Option<Total>,
+    /// Set when entries are dropped by the count or the budget.
+    pub mark: Option<Flag>,
+    /// Entries weigh their string bytes plus [`ID_ENTRY_COST`] (identifier
+    /// lists; an object entry's table holds only string fields).
+    pub id_cost: bool,
+    /// With `mark`: only a dropped entry for which this holds sets it (one
+    /// the client would show).
+    pub shown: Option<fn(&Value) -> bool>,
+}
+
+/// What the budget pass does with a part when the remaining weight is short
+/// (design §3.3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Short {
+    /// Always kept (each under its own field bound).
+    Keep,
+    /// The tail kept within the order's share (with the reactions).
+    Tail,
+    /// The head kept within the order's share.
+    Head,
+    /// Kept if it fits, else removed, with the mark.
+    Drop(Option<Flag>),
+    /// Kept whole up to this weight and counted like `Keep`; past it removed
+    /// with the rule's mark. For a value whose JSON bound does not bound its
+    /// weight and whose fate the budget must not decide.
+    Capped(u64),
+    /// A list keeps the head that fits, anything else is removed; with the mark.
+    Fit(Option<Flag>),
+    /// Attachments in order: each with its `md`, else without it, else it and
+    /// every one after it dropped (`more_attachments`).
+    Attachments,
+}
+
+/// The rule of one JSON key.
+#[derive(Debug, Clone, Copy)]
+pub struct Rule {
+    /// The JSON key.
+    pub key: &'static str,
+    /// The model's Rust field name.
+    pub field: &'static str,
+    pub class: Class,
+    /// Bytes or characters by class; for lists see [`ListRule::max`].
+    pub bound: usize,
+    pub slot: Slot,
+    pub over: Over,
+    pub mark: Option<Mark>,
+    /// A sibling key removed when this value is cut (`msg` drops `md`).
+    pub drops: Option<&'static str>,
+    /// Weight order (design §3.3.4); only a profile's top table uses it.
+    pub order: u8,
+    pub short: Short,
+    /// Checked like its class (a wrong type the model rejects still rejects
+    /// the record), then removed: the profile does not keep the field.
+    pub omit: bool,
+}
+
+impl Rule {
+    pub const fn new(
+        key: &'static str,
+        field: &'static str,
+        class: Class,
+        bound: usize,
+        slot: Slot,
+    ) -> Self {
+        let over = match class {
+            Class::Label | Class::LabelBytes | Class::Prose | Class::Text => Over::Cut,
+            _ => Over::Remove,
+        };
+        Self {
+            key,
+            field,
+            class,
+            bound,
+            slot,
+            over,
+            mark: None,
+            drops: None,
+            order: 1,
+            short: Short::Keep,
+            omit: false,
+        }
+    }
+
+    pub const fn omitted(mut self) -> Self {
+        self.omit = true;
+        self
+    }
+
+    pub const fn over(mut self, over: Over) -> Self {
+        self.over = over;
+        self
+    }
+
+    pub const fn mark(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    pub const fn drops(mut self, key: &'static str) -> Self {
+        self.drops = Some(key);
+        self
+    }
+
+    pub const fn order(mut self, order: u8, short: Short) -> Self {
+        self.order = order;
+        self.short = short;
+        self
+    }
+}
+
+/// The rules of one model type, keyed by JSON key.
+pub struct Table {
+    pub name: &'static str,
+    /// The model type the table bounds.
+    pub model: &'static str,
+    pub rules: &'static [Rule],
+}
+
+impl fmt::Debug for Table {
+    /// The name only: tables nest themselves (attachments).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Table({})", self.name)
+    }
+}
+
+impl Table {
+    /// The rule of a JSON key.
+    pub fn rule(&self, key: &str) -> Option<&'static Rule> {
+        self.rules.iter().find(|r| r.key == key)
+    }
+
+    /// The rule of a model field (Rust name).
+    pub fn rule_for_field(&self, field: &str) -> Option<&'static Rule> {
+        self.rules.iter().find(|r| r.field == field)
+    }
+
+    /// The JSON keys of the table.
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.rules.iter().map(|r| r.key)
+    }
+
+    /// The tables of the nested objects of this table, each once.
+    pub fn nested(&self) -> Vec<&'static Table> {
+        let mut out: Vec<&'static Table> = Vec::new();
+        for r in self.rules {
+            let t = match r.class {
+                Class::Object(t) | Class::Attachments(t) | Class::Reactions(t) => Some(t),
+                Class::Record(p) => Some(p.table),
+                Class::List(ListRule {
+                    elem: Elem::Object(t),
+                    ..
+                }) => Some(*t),
+                _ => None,
+            };
+            if let Some(t) = t
+                && !out.iter().any(|o| std::ptr::eq(*o, t))
+            {
+                out.push(t);
+            }
+        }
+        out
+    }
+}
+
+/// A record type's bounds: its table, its weight budget and the shares of
+/// the orders that split one.
+#[derive(Debug)]
+pub struct Profile {
+    pub name: &'static str,
+    pub table: &'static Table,
+    pub budget: usize,
+    /// `(order, weight)`: the parts of that order share this weight.
+    pub shares: &'static [(u8, usize)],
+    /// Noted when the walk cut or dropped anything of a known field, silent
+    /// drops included (`payload_pruned` of the E2E plaintext).
+    pub pruned: Option<Flag>,
+}
+
+impl Profile {
+    /// The JSON keys of the profile's top table.
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> {
+        self.table.keys()
+    }
+
+    /// Every table the profile reaches, its top table first, each once.
+    pub fn tables(&self) -> Vec<&'static Table> {
+        let mut out = vec![self.table];
+        let mut i = 0;
+        while i < out.len() {
+            for t in out[i].nested() {
+                if !out.iter().any(|o| std::ptr::eq(*o, t)) {
+                    out.push(t);
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn share(&self, order: u8) -> Option<usize> {
+        self.shares
+            .iter()
+            .find(|(o, _)| *o == order)
+            .map(|(_, s)| *s)
+    }
+}
+
+/// A record refused for an own or placing identifier: the JSON key and the
+/// length, nothing of the value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("record refused: `{field}` {}", self.reason())]
+pub struct Refused {
+    /// The JSON key.
+    pub field: &'static str,
+    /// The length in bytes; `None` when the value is not a string.
+    pub len: Option<usize>,
+}
+
+impl Refused {
+    fn reason(&self) -> String {
+        match self.len {
+            Some(len) => format!("is {len} bytes, over {MAX_ID}"),
+            None => "is not a string".to_owned(),
+        }
+    }
+}
+
+/// A record that did not pass the gate.
+#[derive(thiserror::Error)]
+pub enum GateError {
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// The walked value did not deserialize (the text carries no payload).
+    #[error("invalid record: {}", crate::SafeJsonError(.0))]
+    Invalid(serde_json::Error),
+}
+
+impl fmt::Debug for GateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(r) => f.debug_tuple("Refused").field(r).finish(),
+            Self::Invalid(e) => write!(f, "Invalid({})", crate::SafeJsonError(e)),
+        }
+    }
+}
+
+/// The marks of one record type: what the walk cut, serialized under
+/// [`MARKS_KEY`] in the cache and merged field-wise (max / or).
+pub trait Marks:
+    Default + Clone + PartialEq + fmt::Debug + Serialize + DeserializeOwned + Send + Sync + 'static
+{
+    /// Folds one note of the walk in; notes that are not this record's are ignored.
+    fn note(&mut self, note: &Note);
+    /// Field-wise merge: max of numbers, or of flags, union of sets. Idempotent.
+    fn merge(&mut self, other: &Self);
+    fn is_empty(&self) -> bool;
+
+    /// Takes the stored marks out of a cached record (an unreadable mark
+    /// object reads as none).
+    fn take_stored(v: &mut Value) -> Self {
+        v.as_object_mut()
+            .and_then(|o| o.remove(MARKS_KEY))
+            .and_then(|m| serde_json::from_value(m).ok())
+            .unwrap_or_default()
+    }
+
+    /// Drops what refers to parts the walked record does not have (a stored
+    /// mark naming a reaction or an attachment index it lacks).
+    fn fit_to(&mut self, _walked: &Value) {}
+
+    /// Writes the marks into a record for the cache (see [`store_marks`]).
+    fn store(&self, v: &mut Value) {
+        write_marks(v, self);
+    }
+
+    /// The marks of `notes`.
+    fn from_notes(notes: &[Note]) -> Self {
+        let mut m = Self::default();
+        for n in notes {
+            m.note(n);
+        }
+        m
+    }
+}
+
+/// A model built from a walked record (implemented by the models in the
+/// commits that gate them).
+pub trait Bounded: Sized {
+    type Marks: Marks;
+    /// The model of `value`, already walked, with its marks and weight.
+    fn from_walked(value: Value, marks: Self::Marks, weight: u32) -> serde_json::Result<Self>;
+}
+
+/// What a walk derived besides the bounded value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Walked<M> {
+    pub marks: M,
+    /// Weight of the bounded record (design §3.3.3).
+    pub weight: u32,
+}
+
+fn log_refused(p: &Profile, r: &Refused) {
+    tracing::debug!(
+        profile = p.name,
+        field = r.field,
+        len = r.len,
+        "record refused"
+    );
+}
+
+/// The marks of `notes`, fitted to the walked record (a note on a part the
+/// budget removed afterwards is dropped, as [`from_cache`] drops it).
+fn marks_of<M: Marks>(notes: &[Note], walked: &Value) -> M {
+    let mut marks = M::from_notes(notes);
+    marks.fit_to(walked);
+    marks
+}
+
+/// Walks `v` in place under `p`. On `Err`, `v` is unchanged.
+pub fn walk<M: Marks>(v: &mut Value, p: &Profile) -> Result<Walked<M>, Refused> {
+    walk::check_ids(v, p.table)?;
+    let src = std::mem::take(v);
+    let (out, notes, weight) = walk::run(walk::Src::Own(src), p);
+    *v = out;
+    Ok(Walked {
+        marks: marks_of(&notes, v),
+        weight,
+    })
+}
+
+/// Walks a copy of `v` under `p`, copying only what is kept.
+///
+/// What it keeps is copied before the budget pass, and each `md` tree is
+/// copied whole to be normalized, so an `md`-dense record can hold up to
+/// one more input `Value` while it is walked. A caller that owns the value
+/// should use [`walk`] (or [`from_value`]), which works in place.
+pub fn walk_ref<M: Marks>(v: &Value, p: &Profile) -> Result<(Value, Walked<M>), Refused> {
+    walk::check_ids(v, p.table)?;
+    let (out, notes, weight) = walk::run(walk::Src::Ref(v), p);
+    let marks = marks_of(&notes, &out);
+    Ok((out, Walked { marks, weight }))
+}
+
+/// The weight `v` has once walked under `p`, without keeping the walked copy.
+pub fn weigh(v: &Value, p: &Profile) -> Result<u32, Refused> {
+    walk::check_ids(v, p.table)?;
+    Ok(walk::run(walk::Src::Ref(v), p).2)
+}
+
+/// The weight of a record already walked under `p` (as [`walk`] reports it).
+pub fn weight_of(v: &Value, p: &Profile) -> u32 {
+    walk::weigh_record(v, p.table)
+}
+
+/// The model of a network record (REST): walked in place, marks derived only.
+pub fn from_value<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
+    let w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
+    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// The model of a borrowed network record (the DDP pump). It copies as
+/// [`walk_ref`] does: a caller that owns the value should use [`from_value`].
+pub fn from_ref<T: Bounded>(v: &Value, p: &Profile) -> Result<T, GateError> {
+    let (v, w) = walk_ref::<T::Marks>(v, p).inspect_err(|r| log_refused(p, r))?;
+    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// The model of a cached record: the stored marks are taken out, the record
+/// is walked like a network one, and the stored marks, fitted to the walked
+/// record first (a forged row costs no more than the record's own), are
+/// merged into the derived ones.
+pub fn from_cache<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
+    let mut stored = T::Marks::take_stored(&mut v);
+    let mut w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
+    stored.fit_to(&v);
+    w.marks.merge(&stored);
+    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// Writes `marks` under [`MARKS_KEY`] of a record for the cache (removes the
+/// key when there are none).
+pub fn store_marks<M: Marks>(v: &mut Value, marks: &M) {
+    marks.store(v);
+}
+
+/// `marks` under [`MARKS_KEY`] of `v` itself (the key removed when empty).
+fn write_marks<M: Marks>(v: &mut Value, marks: &M) {
+    let Some(o) = v.as_object_mut() else {
+        return;
+    };
+    if marks.is_empty() {
+        o.remove(MARKS_KEY);
+    } else if let Ok(m) = serde_json::to_value(marks) {
+        o.insert(MARKS_KEY.to_owned(), m);
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn max_opt<T: Ord + Copy>(a: &mut Option<T>, b: Option<T>) {
+    *a = match (*a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    };
+}
+
+/// Marks of a [`crate::models::Message`] (also of `LAST_MESSAGE`, `PLAINTEXT`, `OUTBOX`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MessageMarks {
+    /// Original byte length of a cut `msg`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_cut: Option<u64>,
+    /// Top-level attachment indexes whose text, description or a nested text was cut.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cut_attachments: Vec<u32>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_attachments: u32,
+    /// Reaction keys dropped.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_reactions: u32,
+    /// Original username counts of cut reactions.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reaction_totals: BTreeMap<String, u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replies_total: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starred_total: Option<u32>,
+    /// A displayed part (files, link previews, blocks) was dropped.
+    #[serde(skip_serializing_if = "is_false")]
+    pub part_hidden: bool,
+    /// E2E plaintext pruned.
+    #[serde(skip_serializing_if = "is_false")]
+    pub payload_pruned: bool,
+    /// `content` was too large to keep (wording only).
+    #[serde(skip_serializing_if = "is_false")]
+    pub encrypted_too_large: bool,
+}
+
+impl Marks for MessageMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::TextCut(n) => max_opt(&mut self.text_cut, Some(*n)),
+            Note::AttachmentCut(i) => {
+                if let Err(at) = self.cut_attachments.binary_search(i) {
+                    self.cut_attachments.insert(at, *i);
+                }
+            }
+            Note::MoreAttachments(n) => {
+                self.more_attachments = self.more_attachments.saturating_add(*n);
+            }
+            Note::MoreReactions(n) => self.more_reactions = self.more_reactions.saturating_add(*n),
+            Note::ReactionTotal(k, n) => {
+                let e = self.reaction_totals.entry(k.clone()).or_default();
+                *e = (*e).max(*n);
+            }
+            Note::Total(Total::Replies, n) => max_opt(&mut self.replies_total, Some(*n)),
+            Note::Total(Total::Starred, n) => max_opt(&mut self.starred_total, Some(*n)),
+            Note::Flag(Flag::PartHidden) => self.part_hidden = true,
+            Note::Flag(Flag::PayloadPruned) => self.payload_pruned = true,
+            Note::Flag(Flag::EncryptedTooLarge) => self.encrypted_too_large = true,
+            Note::Total(..) | Note::Flag(_) | Note::LastMessage(_) => {}
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        max_opt(&mut self.text_cut, o.text_cut);
+        for i in &o.cut_attachments {
+            self.note(&Note::AttachmentCut(*i));
+        }
+        self.more_attachments = self.more_attachments.max(o.more_attachments);
+        self.more_reactions = self.more_reactions.max(o.more_reactions);
+        for (k, n) in &o.reaction_totals {
+            self.note(&Note::ReactionTotal(k.clone(), *n));
+        }
+        max_opt(&mut self.replies_total, o.replies_total);
+        max_opt(&mut self.starred_total, o.starred_total);
+        self.part_hidden |= o.part_hidden;
+        self.payload_pruned |= o.payload_pruned;
+        self.encrypted_too_large |= o.encrypted_too_large;
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        let atts = walked
+            .get("attachments")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.cut_attachments.retain(|i| (*i as usize) < atts);
+        let reactions = walked.get("reactions").and_then(Value::as_object);
+        self.reaction_totals
+            .retain(|k, _| reactions.is_some_and(|r| r.contains_key(k)));
+    }
+}
+
+/// Marks of a [`crate::models::Room`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoomMarks {
+    #[serde(skip_serializing_if = "is_false")]
+    pub fname_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub topic_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub announcement_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub description_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub name_over: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub e2e_key_id_over: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub custom_fields_dropped: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub livechat_data_dropped: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub tags_cut: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_total: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unmuted_total: Option<u32>,
+    /// The marks of `lastMessage` (stored under its own key in the cache, not here).
+    #[serde(skip)]
+    pub last_message: MessageMarks,
+}
+
+impl Marks for RoomMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::Flag(Flag::FnameCut) => self.fname_cut = true,
+            Note::Flag(Flag::TopicCut) => self.topic_cut = true,
+            Note::Flag(Flag::AnnouncementCut) => self.announcement_cut = true,
+            Note::Flag(Flag::DescriptionCut) => self.description_cut = true,
+            Note::Flag(Flag::NameOver) => self.name_over = true,
+            Note::Flag(Flag::E2eKeyIdOver) => self.e2e_key_id_over = true,
+            Note::Flag(Flag::CustomFieldsDropped) => self.custom_fields_dropped = true,
+            Note::Flag(Flag::LivechatDataDropped) => self.livechat_data_dropped = true,
+            Note::Flag(Flag::TagsCut) => self.tags_cut = true,
+            Note::Total(Total::Muted, n) => max_opt(&mut self.muted_total, Some(*n)),
+            Note::Total(Total::Unmuted, n) => max_opt(&mut self.unmuted_total, Some(*n)),
+            Note::LastMessage(notes) => {
+                for n in notes {
+                    self.last_message.note(n);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.fname_cut |= o.fname_cut;
+        self.topic_cut |= o.topic_cut;
+        self.announcement_cut |= o.announcement_cut;
+        self.description_cut |= o.description_cut;
+        self.name_over |= o.name_over;
+        self.e2e_key_id_over |= o.e2e_key_id_over;
+        self.custom_fields_dropped |= o.custom_fields_dropped;
+        self.livechat_data_dropped |= o.livechat_data_dropped;
+        self.tags_cut |= o.tags_cut;
+        max_opt(&mut self.muted_total, o.muted_total);
+        max_opt(&mut self.unmuted_total, o.unmuted_total);
+        self.last_message.merge(&o.last_message);
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The room's own marks and those of `lastMessage`.
+    fn take_stored(v: &mut Value) -> Self {
+        let last_message = v
+            .get_mut("lastMessage")
+            .map(MessageMarks::take_stored)
+            .unwrap_or_default();
+        let mut m: Self = v
+            .as_object_mut()
+            .and_then(|o| o.remove(MARKS_KEY))
+            .and_then(|m| serde_json::from_value(m).ok())
+            .unwrap_or_default();
+        m.last_message = last_message;
+        m
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        match walked.get("lastMessage") {
+            Some(lm) if lm.is_object() => self.last_message.fit_to(lm),
+            _ => self.last_message = MessageMarks::default(),
+        }
+    }
+
+    /// The room's own marks at its root, those of `lastMessage` in it.
+    fn store(&self, v: &mut Value) {
+        let own = Self {
+            last_message: MessageMarks::default(),
+            ..self.clone()
+        };
+        write_marks(v, &own);
+        if let Some(lm) = v.get_mut("lastMessage") {
+            write_marks(lm, &self.last_message);
+        }
+    }
+}
+
+/// Marks of a [`crate::models::Subscription`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubscriptionMarks {
+    #[serde(skip_serializing_if = "is_false")]
+    pub name_over: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub fname_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub tunread_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub custom_fields_dropped: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub old_keys_cut: bool,
+}
+
+impl Marks for SubscriptionMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::Flag(Flag::NameOver) => self.name_over = true,
+            Note::Flag(Flag::FnameCut) => self.fname_cut = true,
+            Note::Flag(Flag::TunreadCut) => self.tunread_cut = true,
+            Note::Flag(Flag::CustomFieldsDropped) => self.custom_fields_dropped = true,
+            Note::Flag(Flag::OldKeysCut) => self.old_keys_cut = true,
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.name_over |= o.name_over;
+        self.fname_cut |= o.fname_cut;
+        self.tunread_cut |= o.tunread_cut;
+        self.custom_fields_dropped |= o.custom_fields_dropped;
+        self.old_keys_cut |= o.old_keys_cut;
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Marks of a [`crate::models::User`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UserMarks {
+    #[serde(skip_serializing_if = "is_false")]
+    pub name_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub username_over: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub status_text_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub bio_cut: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub custom_fields_dropped: bool,
+}
+
+impl Marks for UserMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::Flag(Flag::NameCut) => self.name_cut = true,
+            Note::Flag(Flag::UsernameOver) => self.username_over = true,
+            Note::Flag(Flag::StatusTextCut) => self.status_text_cut = true,
+            Note::Flag(Flag::BioCut) => self.bio_cut = true,
+            Note::Flag(Flag::CustomFieldsDropped) => self.custom_fields_dropped = true,
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.name_cut |= o.name_cut;
+        self.username_over |= o.username_over;
+        self.status_text_cut |= o.status_text_cut;
+        self.bio_cut |= o.bio_cut;
+        self.custom_fields_dropped |= o.custom_fields_dropped;
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}

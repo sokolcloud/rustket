@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   click no longer undoes the first. If the row was out of date and the
   server already holds that state, the click changes nothing until the
   message is updated.
+- A message whose formatting is very large (20,001 to 24,576 parts, for
+  example several thousand emoji) is shown formatted; it fell back to plain
+  text. A link or image whose address is longer than 8 KiB shows its label
+  as plain text, a mention longer than 255 bytes shows as plain `@name`,
+  and an emoji with an over-long code shows as text.
 
 ### Fixed
 

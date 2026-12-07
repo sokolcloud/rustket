@@ -11,8 +11,9 @@ pub type Root = Vec<Block>;
 
 /// Deepest JSON nesting accepted for an `md` tree. Real messages stay far below.
 pub const MAX_MD_DEPTH: usize = 32;
-/// Most JSON values accepted in one `md` tree.
-pub const MAX_MD_NODES: usize = 20_000;
+/// Most JSON values accepted in one `md` tree (an ordinary message of
+/// 5,000 emoji has about 20,000).
+pub const MAX_MD_NODES: usize = 24_576;
 /// Most string bytes accepted in one `md` tree.
 pub const MAX_MD_TEXT_BYTES: usize = 1 << 20;
 
@@ -20,6 +21,8 @@ pub const MAX_MD_TEXT_BYTES: usize = 1 << 20;
 /// with an empty `msg` and an arbitrary `md`, which the server stores and relays
 /// verbatim, and decoding the node enums costs memory proportional to depth
 /// times size, so oversized trees are dropped (the text in `msg` stays).
+/// Read only: [`normalize`] also bounds the values of single nodes. UIKit
+/// `blocks` use it as their size guard.
 pub fn within_limits(v: &Value) -> bool {
     let mut stack = vec![(v, 1usize)];
     let (mut nodes, mut bytes) = (0usize, 0usize);
@@ -46,13 +49,125 @@ pub fn within_limits(v: &Value) -> bool {
     true
 }
 
-/// Lenient `Option<Root>` field deserialiser that drops trees outside
-/// [`within_limits`] before decoding them.
+/// Longest LINK or IMAGE `src` kept as a link (`bound::MAX_URL`).
+pub const MAX_MD_SRC: usize = 8 * 1024;
+/// Longest mention value kept as a mention (`bound::MAX_ID`).
+pub const MAX_MD_MENTION: usize = 255;
+/// Longest EMOJI `unicode` kept as an emoji (the grammar's longest is about 35 bytes).
+pub const MAX_MD_EMOJI_UNICODE: usize = 64;
+/// Longest EMOJI `shortCode` kept as an emoji.
+pub const MAX_MD_EMOJI_SHORTCODE: usize = 255;
+/// Longest CODE `language` kept.
+pub const MAX_MD_CODE_LANGUAGE: usize = 255;
+
+/// Bounds an `md` tree in place. A tree outside [`within_limits`] gives
+/// `false` and is left untouched: the caller drops it (the text in `msg`
+/// stays). Inside them, nodes whose values are over their bounds are
+/// rewritten: a LINK or IMAGE with an over-long `src` becomes its label as
+/// plain text, an over-long mention `@…`/`#…` text, an over-long emoji the
+/// text the plain-text rendering writes for it; an over-long CODE language
+/// is removed. Idempotent; ordinary trees are left byte-equal.
+pub fn normalize(v: &mut Value) -> bool {
+    if !within_limits(v) {
+        return false;
+    }
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        if let Some(text) = node_as_text(v) {
+            *v = serde_json::json!({"type": "PLAIN_TEXT", "value": text});
+            continue;
+        }
+        match v {
+            Value::Array(a) => stack.extend(a.iter_mut()),
+            Value::Object(o) => {
+                if o.get("type").and_then(Value::as_str) == Some("CODE")
+                    && o.get("language")
+                        .and_then(Value::as_str)
+                        .is_some_and(|l| l.len() > MAX_MD_CODE_LANGUAGE)
+                {
+                    o.remove("language");
+                }
+                stack.extend(o.values_mut());
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// A copy of `v` bounded by [`normalize`], or `None` for a tree outside
+/// [`within_limits`] (checked before anything is copied).
+pub fn normalized(v: &Value) -> Option<Value> {
+    if !within_limits(v) {
+        return None;
+    }
+    let mut v = v.clone();
+    normalize(&mut v).then_some(v)
+}
+
+/// The plain text that replaces node `v`, when a value of it is over its bound.
+fn node_as_text(v: &Value) -> Option<String> {
+    let o = v.as_object()?;
+    let str_at = |path: &[&str]| -> Option<&str> {
+        let mut at = v;
+        for p in path {
+            at = at.get(p)?;
+        }
+        at.as_str()
+    };
+    match o.get("type")?.as_str()? {
+        "LINK" | "IMAGE" => {
+            if str_at(&["value", "src", "value"])?.len() <= MAX_MD_SRC {
+                return None;
+            }
+            let mut text = String::new();
+            if let Some(label) = v.get("value").and_then(|x| x.get("label")) {
+                let label: OneOrMany<Inline> =
+                    super::lenient::try_convert(label.clone()).unwrap_or_default();
+                for i in label.as_slice() {
+                    i.plain_text(&mut text);
+                }
+            }
+            // A blank LINK label shows its target, as the row renders it.
+            if o.get("type").and_then(Value::as_str) == Some("LINK") && text.trim().is_empty() {
+                text = str_at(&["value", "src", "value"])?.to_owned();
+            }
+            Some(text)
+        }
+        ty @ ("MENTION_USER" | "MENTION_CHANNEL") => {
+            let name = str_at(&["value", "value"])?;
+            (name.len() > MAX_MD_MENTION).then(|| {
+                let sigil = if ty == "MENTION_USER" { '@' } else { '#' };
+                format!("{sigil}{name}")
+            })
+        }
+        "EMOJI" => {
+            // An empty `unicode` is absent, as the row renders it.
+            let unicode = str_at(&["unicode"]).filter(|u| !u.is_empty());
+            let short = str_at(&["shortCode"]);
+            let over = unicode.is_some_and(|u| u.len() > MAX_MD_EMOJI_UNICODE)
+                || short.is_some_and(|s| s.len() > MAX_MD_EMOJI_SHORTCODE);
+            if !over {
+                return None;
+            }
+            // As `write_inline` renders it.
+            Some(match (unicode, short) {
+                (Some(u), _) => u.to_owned(),
+                (None, Some(s)) => format!(":{s}:"),
+                (None, None) => String::new(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Lenient `Option<Root>` field deserialiser that bounds the tree with
+/// [`normalize`] before decoding it and drops a tree outside the limits.
 pub fn opt_root<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Root>, D::Error> {
-    let Some(v) = Option::<Value>::deserialize(d)? else {
+    let Some(mut v) = Option::<Value>::deserialize(d)? else {
         return Ok(None);
     };
-    if !within_limits(&v) {
+    if !normalize(&mut v) {
         tracing::debug!("dropping oversized md tree");
         return Ok(None);
     }
@@ -638,6 +753,215 @@ mod tests {
         }))
         .unwrap();
         assert!(m.attachments.unwrap()[0].description_md.is_none());
+    }
+
+    fn emoji_wall(n: usize) -> Value {
+        let wall: Vec<Value> = (0..n)
+            .map(|_| serde_json::json!({"type": "EMOJI", "value": null, "unicode": "⚡"}))
+            .collect();
+        serde_json::json!([{"type": "BIG_EMOJI", "value": wall}])
+    }
+
+    fn values_in(v: &Value) -> usize {
+        let mut stack = vec![v];
+        let mut n = 0;
+        while let Some(v) = stack.pop() {
+            n += 1;
+            match v {
+                Value::Array(a) => stack.extend(a),
+                Value::Object(o) => stack.extend(o.values()),
+                _ => {}
+            }
+        }
+        n
+    }
+
+    fn paragraph(inlines: Vec<Value>) -> Value {
+        serde_json::json!([{"type": "PARAGRAPH", "value": inlines}])
+    }
+
+    fn first_inline(m: &crate::models::Message) -> &Inline {
+        let Some(Block::Paragraph { value }) = m.md.as_ref().and_then(|r| r.first()) else {
+            panic!("no paragraph")
+        };
+        &value[0]
+    }
+
+    /// An ordinary message of 5,000 ⚡ (20,004 values) keeps its `md`; a
+    /// tree one value over the node limit is still dropped.
+    #[test]
+    fn wide_ordinary_tree_is_kept() {
+        let wall = emoji_wall(5_000);
+        assert_eq!(values_in(&wall), 20_004);
+        assert!(message_with_md(wall).md.is_some());
+        // 6,143 nodes of 4 values plus 4 is 24,576: at the limit.
+        let at = emoji_wall(6_143);
+        assert_eq!(values_in(&at), 24_576);
+        assert!(message_with_md(at).md.is_some());
+        let mut over = emoji_wall(6_143);
+        over[0]["value"][0]["x"] = Value::Null;
+        assert_eq!(values_in(&over), 24_577);
+        assert!(message_with_md(over).md.is_none());
+    }
+
+    /// A LINK or IMAGE whose `src` is over 8 KiB keeps its label as plain
+    /// text; at 8 KiB it stays a link.
+    #[test]
+    fn overlong_link_keeps_its_label_as_text() {
+        let link = |ty: &str, n: usize| {
+            serde_json::json!({"type": ty, "value": {
+                "src": plain(&format!("https://e.org/{}", "a".repeat(n - 14))),
+                "label": [plain("see "), {"type": "BOLD", "value": [plain("this")]}]
+            }})
+        };
+        let m = message_with_md(paragraph(vec![link("LINK", 8 * 1024)]));
+        assert!(matches!(first_inline(&m), Inline::Link { .. }));
+        let m = message_with_md(paragraph(vec![link("IMAGE", 8 * 1024)]));
+        assert!(matches!(first_inline(&m), Inline::Image { .. }));
+        for ty in ["LINK", "IMAGE"] {
+            let m = message_with_md(paragraph(vec![link(ty, 8 * 1024 + 1), plain(" end")]));
+            assert_eq!(
+                first_inline(&m),
+                &Inline::PlainText {
+                    value: "see this".into()
+                },
+                "{ty}"
+            );
+            assert_eq!(m.plain_text(), "see this end");
+        }
+        // A blank label gives the `src`, as the row renders it.
+        let src = format!("https://e.org/{}", "a".repeat(8 * 1024));
+        let blank = serde_json::json!({"type": "LINK", "value": {
+            "src": plain(&src), "label": [plain(" ")]}});
+        let m = message_with_md(paragraph(vec![blank]));
+        assert_eq!(first_inline(&m), &Inline::PlainText { value: src });
+    }
+
+    /// An EMOJI with an empty `unicode` and an over-long `shortCode` gives
+    /// the shortcode, as the row renders it.
+    #[test]
+    fn emoji_with_empty_unicode_gives_its_shortcode() {
+        let e = serde_json::json!({"type": "EMOJI", "value": plain("s"), "unicode": "",
+            "shortCode": "s".repeat(256)});
+        let m = message_with_md(paragraph(vec![e]));
+        assert_eq!(
+            first_inline(&m),
+            &Inline::PlainText {
+                value: format!(":{}:", "s".repeat(256))
+            }
+        );
+    }
+
+    /// Mentions over 255 bytes, emoji over 64 bytes of `unicode` or 255 of
+    /// `shortCode` become plain text; a CODE language over 255 bytes is
+    /// dropped. At the bounds they stay.
+    #[test]
+    fn overlong_node_values_become_text() {
+        let mention =
+            |ty: &str, n: usize| serde_json::json!({"type": ty, "value": plain(&"u".repeat(n))});
+        for (ty, sigil) in [("MENTION_USER", '@'), ("MENTION_CHANNEL", '#')] {
+            let m = message_with_md(paragraph(vec![mention(ty, 255)]));
+            assert!(
+                matches!(
+                    first_inline(&m),
+                    Inline::MentionUser { .. } | Inline::MentionChannel { .. }
+                ),
+                "{ty}"
+            );
+            let m = message_with_md(paragraph(vec![mention(ty, 256)]));
+            assert_eq!(
+                first_inline(&m),
+                &Inline::PlainText {
+                    value: format!("{sigil}{}", "u".repeat(256))
+                }
+            );
+        }
+        let uni = |s: String| serde_json::json!({"type": "EMOJI", "value": null, "unicode": s});
+        let m = message_with_md(paragraph(vec![uni("é".repeat(32))]));
+        assert!(matches!(first_inline(&m), Inline::Emoji(_)));
+        let m = message_with_md(paragraph(vec![uni(format!("{}x", "é".repeat(32)))]));
+        assert_eq!(
+            first_inline(&m),
+            &Inline::PlainText {
+                value: format!("{}x", "é".repeat(32))
+            }
+        );
+        let short = |n: usize| serde_json::json!({"type": "EMOJI", "value": plain("s"), "shortCode": "s".repeat(n)});
+        let m = message_with_md(paragraph(vec![short(255)]));
+        assert!(matches!(first_inline(&m), Inline::Emoji(_)));
+        let m = message_with_md(paragraph(vec![short(256)]));
+        assert_eq!(
+            first_inline(&m),
+            &Inline::PlainText {
+                value: format!(":{}:", "s".repeat(256))
+            }
+        );
+        let code = |n: usize| {
+            serde_json::json!([{"type": "CODE", "language": "l".repeat(n), "value": [
+                {"type": "CODE_LINE", "value": plain("x")}]}])
+        };
+        let lang = |m: crate::models::Message| match m.md.as_ref().map(|r| &r[0]) {
+            Some(Block::Code { language, .. }) => language.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lang(message_with_md(code(255))), Some("l".repeat(255)));
+        assert_eq!(lang(message_with_md(code(256))), None);
+        // Attachments take the same path.
+        let m: crate::models::Message = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "r", "msg": "",
+            "attachments": [{"md": paragraph(vec![mention("MENTION_USER", 300)])}]
+        }))
+        .unwrap();
+        let md = m.attachments.unwrap()[0].md.clone().unwrap();
+        assert!(
+            matches!(&md[0], Block::Paragraph { value } if matches!(value[0], Inline::PlainText { .. }))
+        );
+    }
+
+    /// Every `md` and `descriptionMd` of the captured fixtures is left
+    /// byte-equal by `normalize`.
+    #[test]
+    fn fixtures_are_unchanged_by_normalize() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut trees = 0;
+        let mut dirs = vec![dir];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                    continue;
+                }
+                if p.extension().is_none_or(|x| x != "json") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&p).unwrap())
+                else {
+                    continue;
+                };
+                let mut stack = vec![&v];
+                while let Some(v) = stack.pop() {
+                    match v {
+                        Value::Array(a) => stack.extend(a),
+                        Value::Object(o) => {
+                            for (k, c) in o {
+                                if (k == "md" || k == "descriptionMd") && c.is_array() {
+                                    let mut n = c.clone();
+                                    if within_limits(c) {
+                                        trees += 1;
+                                        assert!(normalize(&mut n), "{}", p.display());
+                                        assert_eq!(&n, c, "{}", p.display());
+                                    }
+                                }
+                                stack.push(c);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(trees > 20, "{trees}");
     }
 
     #[test]
