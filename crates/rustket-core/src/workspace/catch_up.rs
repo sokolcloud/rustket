@@ -152,7 +152,7 @@ impl Workspace {
 
 /// Whether events of stream `name` (`"<stream>:<event>"`, as in `Degraded`)
 /// change a timeline in a way `chat.syncMessages` brings back: the message
-/// streams and a room's deletions and imports.
+/// streams and a room's deletions, imports and read marks.
 fn feeds_timelines(name: &str) -> bool {
     if let Some(event) = name
         .strip_prefix(streams::NOTIFY_ROOM)
@@ -161,7 +161,7 @@ fn feeds_timelines(name: &str) -> bool {
         return event.rsplit_once('/').is_some_and(|(_, e)| {
             matches!(
                 e,
-                "deleteMessage" | "deleteMessageBulk" | "messagesImported"
+                "deleteMessage" | "deleteMessageBulk" | "messagesImported" | "messagesRead"
             )
         });
     }
@@ -180,12 +180,12 @@ mod tests {
             "stream-notify-room:r1/deleteMessage",
             "stream-notify-room:r1/deleteMessageBulk",
             "stream-notify-room:r1/messagesImported",
+            "stream-notify-room:r1/messagesRead",
         ] {
             assert!(feeds_timelines(s), "{s}");
         }
         for s in [
             "stream-notify-room:r1/user-activity",
-            "stream-notify-room:r1/messagesRead",
             "stream-notify-room-users:r1/deleteMessage",
             "stream-notify-user:me/notification",
             "stream-notify-logged:user-status",
@@ -193,5 +193,13 @@ mod tests {
         ] {
             assert!(!feeds_timelines(s), "{s}");
         }
+    }
+
+    /// The bulk unset of `messagesRead` moves `_updatedAt`, so a sync from a
+    /// held catch-up time brings back what a lost event would have said.
+    #[test]
+    fn messages_read_stream_feeds_timelines() {
+        assert!(feeds_timelines("stream-notify-room:r1/messagesRead"));
+        assert!(!feeds_timelines("stream-notify-room-users:r1/messagesRead"));
     }
 }

@@ -364,6 +364,85 @@ fn room_sync_and_read_receipts() {
     assert_eq!(t.get("b").unwrap().message.unread, Some(true));
 }
 
+/// A room with an open thread `p`: the parent `p`, a plain reply `a`, a
+/// `tshow` reply `b` (in both timelines), and a room message `c`, all unread.
+fn read_receipts_room() -> Workspace {
+    let mut ws = Workspace::new();
+    ws.apply_subscription(Change::Inserted, sub("r1", "one", RoomType::Channel));
+    ws.open_room("r1");
+    let unread = |id: &str, ms: i64, tmid: Option<&str>, tshow: bool| {
+        let mut m = msg(id, "r1", ms, "u");
+        m.unread = Some(true);
+        m.tmid = tmid.map(Into::into);
+        m.tshow = tshow.then_some(true);
+        m
+    };
+    ws.apply_message(unread("p", 1000, None, false));
+    ws.open_thread("r1", "p");
+    ws.apply_message(unread("a", 1100, Some("p"), false));
+    ws.apply_message(unread("b", 1200, Some("p"), true));
+    ws.apply_message(unread("c", 1300, None, false));
+    ws.take_changes();
+    ws
+}
+
+fn unread_in(t: &Timeline, id: &str) -> Option<bool> {
+    t.get(id).unwrap().message.unread
+}
+
+#[test]
+fn room_event_clears_tshow_and_thread_copies() {
+    let mut ws = read_receipts_room();
+    ws.apply_messages_read("r1", Some(ts(5000)), None);
+    let room = ws.timeline("r1").unwrap();
+    for id in ["p", "b", "c"] {
+        assert_eq!(unread_in(room, id), None, "{id}");
+    }
+    let th = ws.thread("p").unwrap();
+    assert_eq!(th.parent().unwrap().unread, None);
+    assert_eq!(unread_in(th, "b"), None);
+    assert_eq!(
+        unread_in(th, "a"),
+        Some(true),
+        "a plain reply needs a thread event"
+    );
+    let c = ws.take_changes();
+    assert!(c.timelines.contains("r1") && c.threads.contains("p"));
+}
+
+#[test]
+fn thread_event_clears_replies_and_room_tshow_copy() {
+    let mut ws = read_receipts_room();
+    ws.apply_messages_read("r1", Some(ts(5000)), Some("p"));
+    let th = ws.thread("p").unwrap();
+    assert_eq!(unread_in(th, "a"), None);
+    assert_eq!(unread_in(th, "b"), None);
+    assert_eq!(th.parent().unwrap().unread, Some(true), "parent untouched");
+    let room = ws.timeline("r1").unwrap();
+    assert_eq!(unread_in(room, "b"), None);
+    assert_eq!(unread_in(room, "p"), Some(true));
+    assert_eq!(unread_in(room, "c"), Some(true));
+    let c = ws.take_changes();
+    assert!(c.timelines.contains("r1") && c.threads.contains("p"));
+}
+
+#[test]
+fn missing_until_changes_nothing() {
+    let mut ws = read_receipts_room();
+    let (vr, vt) = (
+        ws.timeline("r1").unwrap().version(),
+        ws.thread("p").unwrap().version(),
+    );
+    ws.apply_messages_read("r1", None, None);
+    ws.apply_messages_read("r1", None, Some("p"));
+    assert_eq!(ws.timeline("r1").unwrap().version(), vr);
+    assert_eq!(ws.thread("p").unwrap().version(), vt);
+    assert!(ws.take_changes().is_empty());
+    // An event with nothing to clear marks nothing either.
+    ws.apply_messages_read("r1", Some(ts(1)), None);
+    assert!(ws.take_changes().is_empty());
+}
+
 #[test]
 fn drafts_and_settings() {
     let mut ws = Workspace::new();

@@ -150,6 +150,11 @@ pub struct Timeline {
     /// Ids of messages shown from the offline cache ([`Self::seed_cached`]);
     /// dropped when the first page from the server arrives.
     seeded: HashSet<String>,
+    /// Read floor (ms): every message this timeline accepts with `ts` before it
+    /// has been marked read by the server (`messagesRead`). Raised by
+    /// [`Self::mark_read_before`], applied in [`Self::put`], kept by
+    /// [`Self::reset`]. The thread parent is stored outside `put` and gets none.
+    read_until: Option<i64>,
 }
 
 impl Timeline {
@@ -182,6 +187,7 @@ impl Timeline {
             next_request: 0,
             resets: 0,
             seeded: HashSet::new(),
+            read_until: None,
         }
     }
 
@@ -351,7 +357,13 @@ impl Timeline {
         self.put(m, DeliveryState::Sent)
     }
 
-    fn put(&mut self, m: Message, state: DeliveryState) -> bool {
+    fn put(&mut self, mut m: Message, state: DeliveryState) -> bool {
+        if let Some(floor) = self.read_until
+            && m.unread == Some(true)
+            && m.ts.is_some_and(|ts| ts.timestamp_millis() < floor)
+        {
+            m.unread = None;
+        }
         let ts = ts_ms(&m);
         if let Some(old_ts) = self.index.get(&m.id).copied() {
             let key = (old_ts, m.id.clone());
@@ -519,6 +531,65 @@ impl Timeline {
         self.items.values().filter(|i| i.is_pending())
     }
 
+    /// `messagesRead` for this whole timeline: every message with `ts` before
+    /// `until` (ms, exclusive) is read, and the read floor rises to `until`.
+    /// Walks only the range between the old floor and `until` (below the floor
+    /// every item is already read). Returns the number of messages changed.
+    pub(crate) fn mark_read_before(&mut self, until: i64) -> usize {
+        let old = self.read_until.unwrap_or(i64::MIN);
+        if until <= old {
+            return 0;
+        }
+        self.read_until = Some(until);
+        let mut changed = 0;
+        for item in self
+            .items
+            .range_mut((old, String::new())..(until, String::new()))
+            .map(|(_, i)| i)
+        {
+            if item.message.unread == Some(true) && item.message.ts.is_some() {
+                item.message.unread = None;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.bump();
+        }
+        changed
+    }
+
+    /// `messagesRead` for some of this timeline's messages (`pred`): those with
+    /// `ts` before `until` (ms, exclusive), thread parent included, are read.
+    /// The read floor stays. Returns the number of messages changed.
+    pub(crate) fn mark_read_where(&mut self, until: i64, pred: impl Fn(&Message) -> bool) -> usize {
+        let due = |m: &Message| {
+            m.unread == Some(true)
+                && m.ts.is_some_and(|ts| ts.timestamp_millis() < until)
+                && pred(m)
+        };
+        let mut changed = 0;
+        if let Some(p) = self.parent.as_mut()
+            && due(p)
+        {
+            p.unread = None;
+            changed += 1;
+        }
+        for item in self
+            .items
+            .range_mut(..(until, String::new()))
+            .map(|(_, i)| i)
+        {
+            if due(&item.message) {
+                item.message.unread = None;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.bump();
+        }
+        changed
+    }
+
     /// Rewrites messages in place (thread parent included), e.g. to show the
     /// decrypted content of end-to-end encrypted messages. `f` returns whether
     /// it changed the message; the version is bumped if any did. `_id`, `ts`
@@ -541,7 +612,8 @@ impl Timeline {
     /// when a sync reports more changes than can be applied incrementally or an
     /// import added messages; the next [`Self::begin_load_older`] starts again at
     /// the newest message.
-    /// Results of requests made before the reset are dropped.
+    /// Results of requests made before the reset are dropped. The read floor
+    /// stays: the server's marks do not come back.
     pub fn reset(&mut self) {
         self.items.retain(|_, i| i.is_pending());
         self.index = self
@@ -990,6 +1062,151 @@ mod tests {
     use crate::test_util::{fixture, msg, ts};
     use chrono::FixedOffset;
     use rocketchat::models::History;
+
+    fn unread(id: &str, rid: &str, ms: i64) -> Message {
+        let mut m = msg(id, rid, ms, "u");
+        m.unread = Some(true);
+        m
+    }
+
+    fn is_unread(t: &Timeline, id: &str) -> bool {
+        t.get(id).unwrap().message.unread == Some(true)
+    }
+
+    #[test]
+    fn room_event_clears_before_until_strictly() {
+        let mut t = Timeline::new_room("r");
+        t.extend([unread("a", "r", 1000), unread("b", "r", 2000)]);
+        assert_eq!(t.mark_read_before(2000), 1);
+        assert!(!is_unread(&t, "a"));
+        assert!(is_unread(&t, "b"), "ts == until stays unread");
+    }
+
+    #[test]
+    fn smaller_until_after_larger_changes_nothing() {
+        let mut t = Timeline::new_room("r");
+        t.extend([unread("a", "r", 1000), unread("b", "r", 3000)]);
+        assert_eq!(t.mark_read_before(2000), 1);
+        let v = t.version();
+        assert_eq!(t.mark_read_before(1500), 0);
+        assert_eq!(t.mark_read_before(2000), 0);
+        assert_eq!(t.version(), v);
+        assert!(is_unread(&t, "b"));
+    }
+
+    #[test]
+    fn second_event_walks_only_new_range() {
+        let mut t = Timeline::new_room("r");
+        t.extend([unread("a", "r", 1000), unread("b", "r", 2000)]);
+        assert_eq!(t.mark_read_before(1500), 1);
+        // An item below the floor that is unread again (put bypassed) is not
+        // walked: the floor guarantees everything below it is read.
+        let key = (1000, "a".to_owned());
+        t.items.get_mut(&key).unwrap().message.unread = Some(true);
+        assert_eq!(t.mark_read_before(2500), 1);
+        assert!(is_unread(&t, "a"));
+        assert!(!is_unread(&t, "b"));
+    }
+
+    #[test]
+    fn message_after_until_stays_unread() {
+        let mut t = Timeline::new_room("r");
+        t.mark_read_before(2000);
+        t.upsert(unread("a", "r", 2000));
+        t.upsert(unread("b", "r", 3000));
+        assert!(is_unread(&t, "a"));
+        assert!(is_unread(&t, "b"));
+    }
+
+    #[test]
+    fn stale_page_after_event_stays_read() {
+        let mut t = Timeline::new_room("r");
+        t.extend([unread("a", "r", 1000)]);
+        assert_eq!(t.mark_read_before(2000), 1);
+        let v = t.version();
+        // A page asked before the event: same `_updatedAt`, still unread.
+        assert!(!t.extend([unread("a", "r", 1000)]));
+        assert!(!is_unread(&t, "a"));
+        assert_eq!(t.version(), v);
+    }
+
+    #[test]
+    fn copy_below_floor_is_read() {
+        let mut t = Timeline::new_room("r");
+        t.mark_read_before(2000);
+        let mut edited = unread("a", "r", 1000);
+        edited.updated_at = Some(ts(5000));
+        assert!(t.upsert(edited));
+        assert!(!is_unread(&t, "a"));
+        let mut pending = unread("p", "r", 1500);
+        pending.temp = Some(true);
+        t.insert_pending(pending);
+        assert!(!is_unread(&t, "p"));
+    }
+
+    #[test]
+    fn newer_copy_without_unread_is_read() {
+        let mut t = Timeline::new_room("r");
+        t.extend([unread("a", "r", 1000)]);
+        let mut read = msg("a", "r", 1000, "u");
+        read.updated_at = Some(ts(1500));
+        assert!(t.upsert(read));
+        assert!(!is_unread(&t, "a"));
+    }
+
+    #[test]
+    fn seed_after_event_stays_read() {
+        let mut t = Timeline::new_room("r");
+        t.mark_read_before(2000);
+        assert!(t.seed_cached(None, vec![unread("a", "r", 1000), unread("b", "r", 3000)]));
+        assert!(!is_unread(&t, "a"));
+        assert!(is_unread(&t, "b"));
+    }
+
+    #[test]
+    fn floor_survives_reset() {
+        let mut t = Timeline::new_room("r");
+        t.mark_read_before(2000);
+        t.reset();
+        t.extend([unread("a", "r", 1000)]);
+        assert!(!is_unread(&t, "a"));
+    }
+
+    #[test]
+    fn parent_gets_no_floor() {
+        let mut t = Timeline::new_thread("r", "p");
+        let mut reply = unread("a", "r", 1000);
+        reply.tmid = Some("p".into());
+        t.extend([reply.clone()]);
+        assert_eq!(t.mark_read_before(2000), 1);
+        t.upsert(unread("p", "r", 500));
+        assert_eq!(t.parent().unwrap().unread, Some(true));
+        // A newer, still unread copy of the reply stays read.
+        reply.updated_at = Some(ts(3000));
+        t.upsert(reply);
+        assert!(!is_unread(&t, "a"));
+    }
+
+    #[test]
+    fn mark_read_where_reads_parent_and_matches_only() {
+        let mut t = Timeline::new_thread("r", "p");
+        t.upsert(unread("p", "r", 500));
+        let mut a = unread("a", "r", 1000);
+        a.tmid = Some("p".into());
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.tshow = Some(true);
+        b.ts = Some(ts(1100));
+        b.updated_at = b.ts;
+        t.extend([a, b]);
+        let n = t.mark_read_where(2000, |m| m.tmid.is_none() || m.tshow == Some(true));
+        assert_eq!(n, 2);
+        assert_eq!(t.parent().unwrap().unread, None);
+        assert!(is_unread(&t, "a"));
+        assert!(!is_unread(&t, "b"));
+        // No floor: a later copy of `a` keeps its flag.
+        assert_eq!(t.read_until, None);
+    }
 
     #[test]
     fn last_reactable_skips_pending_system_and_replies() {

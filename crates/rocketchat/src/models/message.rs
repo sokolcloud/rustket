@@ -168,7 +168,10 @@ pub struct Message {
     pub role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_fields: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient::opt"
+    )]
     pub unread: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temp: Option<bool>,

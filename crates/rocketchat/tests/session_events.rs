@@ -610,3 +610,24 @@ fn more_room_and_user_events() {
     assert_eq!(user.username.as_deref(), Some("bob"));
     assert!(user.name.is_none());
 }
+
+/// The room variant of `messagesRead` carries no `tmid` (or a null one).
+#[test]
+fn messages_read_room_variant() {
+    let SessionEvent::MessagesRead { rid, until, tmid } = decode("synthetic_messages_read_room")
+    else {
+        panic!()
+    };
+    assert_eq!(rid, RID);
+    assert_eq!(until.unwrap().timestamp_millis(), 1_764_753_342_123);
+    assert_eq!(tmid, None);
+
+    let mut m = load("synthetic_messages_read_room");
+    let fields = m.fields.as_mut().unwrap();
+    fields["args"][0]["tmid"] = Value::Null;
+    let SessionEvent::MessagesRead { until, tmid, .. } = decode_event(&m) else {
+        panic!()
+    };
+    assert_eq!(until.unwrap().timestamp_millis(), 1_764_753_342_123);
+    assert_eq!(tmid, None);
+}

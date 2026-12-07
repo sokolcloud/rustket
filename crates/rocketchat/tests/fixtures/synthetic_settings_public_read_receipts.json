@@ -1,0 +1,31 @@
+{
+  "settings": [
+    {
+      "_id": "Message_Read_Receipt_Enabled",
+      "value": true,
+      "enterprise": true,
+      "invalidValue": false,
+      "modules": [
+        "message-read-receipt"
+      ]
+    },
+    {
+      "_id": "Message_Read_Receipt_Store_Users",
+      "value": true,
+      "enterprise": true,
+      "invalidValue": false,
+      "modules": [
+        "message-read-receipt"
+      ]
+    },
+    {
+      "_id": "Message_AllowEditing",
+      "enterprise": false,
+      "value": true
+    }
+  ],
+  "count": 3,
+  "offset": 0,
+  "total": 3,
+  "success": true
+}

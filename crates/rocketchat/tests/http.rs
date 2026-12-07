@@ -826,3 +826,46 @@ async fn delete_own_account_body_and_errors() {
         json!({"password": rocketchat::auth::sha256_hex("right"), "confirmRelinquish": true})
     );
 }
+
+#[tokio::test]
+async fn message_read_receipts_asks_one_param() {
+    let (pa, log) = serve(|_| {
+        Some(json_ok(include_str!(
+            "fixtures/synthetic_chat_get_message_read_receipts.json"
+        )))
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let r = c.message_read_receipts("aB3dE5fG7hJ9kL1mN").await.unwrap();
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[0].user_id, "uS3rI4dX5yZ6wV7tQ");
+    let reqs = log.lock().unwrap().join("\n");
+    let line = reqs.lines().next().unwrap();
+    assert_eq!(
+        line,
+        "GET /api/v1/chat.getMessageReadReceipts?messageId=aB3dE5fG7hJ9kL1mN HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn message_read_receipts_not_allowed_is_an_api_error() {
+    let (pa, _) = serve(|req| {
+        Some(bad_request(if req.contains("messageId=gone") {
+            r#"{"success":false,"error":"Invalid message [error-invalid-message]","errorType":"error-invalid-message"}"#
+        } else if req.contains("messageId=hidden") {
+            r#"{"success":false,"error":"Invalid room [error-invalid-room]","errorType":"error-invalid-room"}"#
+        } else {
+            include_str!("fixtures/synthetic_chat_get_message_read_receipts_not_allowed.json")
+        }))
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let code = |e: Error| e.api_error_code().map(str::to_owned);
+    let e = c.message_read_receipts("m1").await.unwrap_err();
+    assert!(matches!(e, Error::Api { status: 400, .. }), "{e:?}");
+    assert_eq!(code(e).as_deref(), Some("error-action-not-allowed"));
+    let e = c.message_read_receipts("gone").await.unwrap_err();
+    assert_eq!(code(e).as_deref(), Some("error-invalid-message"));
+    let e = c.message_read_receipts("hidden").await.unwrap_err();
+    assert_eq!(code(e).as_deref(), Some("error-invalid-room"));
+}

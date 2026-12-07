@@ -143,6 +143,15 @@ impl Settings {
     pub fn read_receipts_enabled(&self) -> bool {
         self.bool_or("Message_Read_Receipt_Enabled", false)
     }
+    /// Who read a message is stored (`Message_Read_Receipt_Store_Users`): the
+    /// readers list exists.
+    pub fn read_receipts_detailed(&self) -> bool {
+        self.bool_or("Message_Read_Receipt_Store_Users", false)
+    }
+    /// Read receipts of federated rooms are processed.
+    pub fn federation_receipts(&self) -> bool {
+        self.bool_or("Federation_Service_EDU_Process_Receipt", false)
+    }
     pub fn threads_enabled(&self) -> bool {
         self.bool_or("Threads_enabled", true)
     }
@@ -272,6 +281,22 @@ mod tests {
         assert!(!s.allow_delete_own_account());
         s.set_value("Accounts_AllowDeleteOwnAccount", json!(true));
         assert!(s.allow_delete_own_account());
+    }
+
+    #[test]
+    fn read_receipt_settings() {
+        let s = Settings::new();
+        assert!(!s.read_receipts_enabled());
+        assert!(!s.read_receipts_detailed());
+        assert!(!s.federation_receipts());
+        let v: Value = crate::test_util::fixture("synthetic_settings_public_read_receipts.json");
+        let list: Vec<Setting> = serde_json::from_value(v["settings"].clone()).unwrap();
+        let mut s = Settings::from_list(list);
+        assert!(s.read_receipts_enabled());
+        assert!(s.read_receipts_detailed());
+        assert!(!s.federation_receipts());
+        s.set_value("Federation_Service_EDU_Process_Receipt", json!(true));
+        assert!(s.federation_receipts());
     }
 
     #[test]

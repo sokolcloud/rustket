@@ -997,3 +997,45 @@ fn search_provider_and_results() {
     );
     assert!(docs[0].ts >= docs[1].ts, "newest first");
 }
+
+/// `chat.getMessageReadReceipts` (synthetic: the dev server has no licence).
+#[test]
+fn read_receipts_parse() {
+    let c = lenient::counted::<ReadReceipt>(
+        raw("synthetic_chat_get_message_read_receipts")["receipts"].clone(),
+    );
+    assert_eq!((c.raw_len, c.dropped, c.items.len()), (5, 1, 4));
+    let alice = &c.items[0];
+    assert_eq!(alice.id, "aB3dE5fG7hJ9kL1mNuS3rI4dX5yZ6wV7tQ");
+    assert_eq!(alice.room_id, "Xy12Ab34Cd56Ef78G");
+    assert_eq!(alice.user_id, "uS3rI4dX5yZ6wV7tQ");
+    assert_eq!(alice.message_id, "aB3dE5fG7hJ9kL1mN");
+    assert_eq!(
+        alice.ts.unwrap().timestamp_millis(),
+        RcDate::parse_iso("2026-12-03T09:15:42.123Z")
+            .unwrap()
+            .timestamp_millis()
+    );
+    let user = alice.user.as_ref().unwrap();
+    assert_eq!(user.username.as_deref(), Some("alice"));
+    assert_eq!(user.name.as_deref(), Some("Alice Example"));
+    assert!(c.items.iter().all(|r| r.ts.is_some()));
+    assert!(
+        c.items[1].ts < c.items[0].ts,
+        "unsorted as the server sends it"
+    );
+    assert_eq!(c.items[2].user, None, "a receipt without `user` is kept");
+    assert_eq!(c.items[3].user_id, c.items[1].user_id);
+    assert_eq!(c.items[3].user.as_ref().unwrap().name, None);
+}
+
+/// `unread` survives the list parser of history pages; a non-boolean drops only
+/// the field, not the message.
+#[test]
+fn message_unread_survives_decode() {
+    let h: History = serde_json::from_value(raw("synthetic_message_unread")).unwrap();
+    assert_eq!((h.messages.len(), h.dropped), (2, 0));
+    assert_eq!(h.messages[0].unread, Some(true));
+    assert_eq!(h.messages[1].unread, None);
+    assert_eq!(h.messages[1].msg, "thread parent message");
+}

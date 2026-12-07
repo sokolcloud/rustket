@@ -1049,18 +1049,22 @@ mod tests {
             },
         );
         assert_eq!(ids(&ws, "foreign"), vec!["y"]);
-        // MessagesRead clears the unread flag.
+        // MessagesRead clears the unread flag before `until`; without `until`
+        // it changes nothing.
         let mut unread = msg("foreign", "z", 3, "bob");
         unread.unread = Some(true);
         put(&mut ws, unread);
-        apply_event(
-            &mut ws,
-            &SessionEvent::MessagesRead {
-                rid: "foreign".into(),
-                until: None,
-                tmid: None,
-            },
-        );
+        let read = |until: Option<RcDate>| SessionEvent::MessagesRead {
+            rid: "foreign".into(),
+            until,
+            tmid: None,
+        };
+        let version = ws.timeline("foreign").unwrap().version();
+        apply_event(&mut ws, &read(None));
+        let t = ws.timeline("foreign").unwrap();
+        assert_eq!(t.version(), version);
+        assert_eq!(t.get("z").unwrap().message.unread, Some(true));
+        apply_event(&mut ws, &read(RcDate::from_millis(4)));
         assert!(
             ws.timeline("foreign")
                 .unwrap()
