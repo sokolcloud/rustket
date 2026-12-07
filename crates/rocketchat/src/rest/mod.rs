@@ -129,6 +129,25 @@ impl Default for RestConfig {
     }
 }
 
+/// The most of a non-2xx body that is read ([`Error::from_response`] keeps
+/// 512 characters of it).
+pub(crate) const ERROR_BODY_MAX: usize = 64 * 1024;
+
+/// The first [`ERROR_BODY_MAX`] bytes of a non-2xx body; the rest is never
+/// read (dropping the response closes an HTTP/1 connection or resets an
+/// HTTP/2 stream).
+pub(crate) async fn error_body(mut resp: reqwest::Response) -> reqwest::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    while out.len() < ERROR_BODY_MAX {
+        let Some(chunk) = resp.chunk().await? else {
+            break;
+        };
+        let take = chunk.len().min(ERROR_BODY_MAX - out.len());
+        out.extend_from_slice(&chunk[..take]);
+    }
+    Ok(out)
+}
+
 /// Same scheme, host and effective port.
 pub(crate) fn same_origin(a: &url::Url, b: &url::Url) -> bool {
     a.scheme() == b.scheme()
@@ -350,11 +369,12 @@ impl RestClient {
         if resp.status().is_redirection() {
             return Err(redirect_error(&resp));
         }
-        let body = resp.bytes().await?;
         if !(200..300).contains(&status) {
             tracing::debug!(status, "REST error response");
+            let body = error_body(resp).await?;
             return Err(Error::from_response(status, reset, &body));
         }
+        let body = resp.bytes().await?;
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Object(Default::default()));
         }
@@ -486,7 +506,11 @@ impl RestClient {
         }
         let status = resp.status().as_u16();
         let ok_status = resp.status().is_success();
-        let bytes = resp.bytes().await?;
+        let bytes = if ok_status {
+            resp.bytes().await?
+        } else {
+            Bytes::from(error_body(resp).await?)
+        };
         let outer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         // The DDP frame is stringified into `message`; anything else is an HTTP error.
         let inner: Option<Value> = outer

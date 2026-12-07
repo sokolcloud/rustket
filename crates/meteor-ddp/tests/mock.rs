@@ -847,6 +847,99 @@ async fn backoff_resets_after_stable_connection() {
     client.close().await;
 }
 
+/// Sends a text frame over `max` bytes and waits for the client to report the
+/// loss; returns the reported attempt number.
+async fn lose_to_oversized_frame(
+    mut conn: MockConn,
+    state: &mut tokio::sync::watch::Receiver<ConnectionState>,
+    max: usize,
+) -> u32 {
+    let pad = format!("{}OVERSIZED-MARKER", "x".repeat(2 * max));
+    conn.send(json!({"msg": "changed", "collection": "c", "id": "1", "fields": {"pad": pad}}))
+        .await;
+    let lost = wait_state(state, |s| matches!(s, ConnectionState::Reconnecting { .. })).await;
+    // The server end stays open until the client has read the frame.
+    drop(conn);
+    let ConnectionState::Reconnecting {
+        attempt, reason, ..
+    } = lost
+    else {
+        unreachable!()
+    };
+    assert!(reason.contains("Message too long"), "{reason}");
+    assert!(!reason.contains("OVERSIZED-MARKER"), "{reason}");
+    attempt
+}
+
+/// Config for the oversized-frame tests: a small message limit, every
+/// connection stable at once for an ordinary loss, and a constant delay long
+/// enough for the test to see each `Reconnecting` state.
+fn oversized_config(server: &MockServer) -> DdpConfig {
+    let mut config = server.config();
+    config.max_message_size = 1024;
+    config.backoff.stable_after = Duration::ZERO;
+    config.backoff.initial = Duration::from_millis(300);
+    config.backoff.max = Duration::from_millis(300);
+    config.backoff.jitter = 0.0;
+    config
+}
+
+#[tokio::test]
+async fn oversized_frame_loss_does_not_reset_backoff() {
+    let mut server = MockServer::start().await;
+    let config = oversized_config(&server);
+    let max = config.max_message_size;
+    let (client, conn) = connect(&mut server, config).await;
+    let mut state = client.watch_state();
+
+    // Every connection is ready before its oversized frame; the count grows.
+    assert_eq!(lose_to_oversized_frame(conn, &mut state, max).await, 1);
+    for (session, expected) in [("s2", 2), ("s3", 3)] {
+        let conn = server.accept_handshake(session).await;
+        wait_state(&mut state, ConnectionState::is_connected).await;
+        assert_eq!(
+            lose_to_oversized_frame(conn, &mut state, max).await,
+            expected
+        );
+    }
+
+    // An ordinary loss of a connection that lived `stable_after` still resets it.
+    let conn = server.accept_handshake("s4").await;
+    wait_state(&mut state, ConnectionState::is_connected).await;
+    conn.kill();
+    let lost = wait_state(&mut state, |s| {
+        matches!(s, ConnectionState::Reconnecting { .. })
+    })
+    .await;
+    assert!(
+        matches!(lost, ConnectionState::Reconnecting { attempt: 1, .. }),
+        "{lost:?}"
+    );
+    let _conn = server.accept_handshake("s5").await;
+    wait_state(&mut state, ConnectionState::is_connected).await;
+    client.close().await;
+}
+
+#[tokio::test]
+async fn oversized_frame_loss_resets_after_its_own_threshold() {
+    let mut server = MockServer::start().await;
+    let mut config = oversized_config(&server);
+    config.backoff.oversized_stable_after = Duration::ZERO;
+    let max = config.max_message_size;
+    let (client, conn) = connect(&mut server, config).await;
+    let mut state = client.watch_state();
+
+    assert_eq!(lose_to_oversized_frame(conn, &mut state, max).await, 1);
+    for session in ["s2", "s3"] {
+        let conn = server.accept_handshake(session).await;
+        wait_state(&mut state, ConnectionState::is_connected).await;
+        assert_eq!(lose_to_oversized_frame(conn, &mut state, max).await, 1);
+    }
+    let _conn = server.accept_handshake("s4").await;
+    wait_state(&mut state, ConnectionState::is_connected).await;
+    client.close().await;
+}
+
 #[tokio::test]
 async fn presence_and_explicit_routing() {
     let mut server = MockServer::start().await;

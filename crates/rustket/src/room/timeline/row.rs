@@ -332,7 +332,7 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
             continue;
         }
         let piece = emoji_piece(key, &rc);
-        let mine = me.is_some_and(|u| r.usernames.iter().any(|x| x == u));
+        let mine = me.is_some_and(|u| rustket_core::reactions::reacted_by(r, u));
         let who = reactors_tip(r, rc.use_real_names);
         let pill = reaction_pill(
             emoji_element::<Message>(piece, 16.0),
