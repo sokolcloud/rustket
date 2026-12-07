@@ -3,6 +3,7 @@
 //! The realtime (DDP) session lives in [`session`], built on `meteor-ddp`.
 
 pub mod auth;
+pub mod bound;
 pub mod connect_failure;
 pub mod date;
 pub mod e2e;

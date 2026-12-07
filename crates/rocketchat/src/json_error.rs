@@ -244,15 +244,27 @@ fn capped(expected: &str) -> String {
 }
 
 /// Test support: what the events logged inside `f` (on this thread) record,
-/// as `field=value` pairs, so tests can check a log site quotes no payload.
+/// one line per event (its level, then `field=value` pairs), so tests can
+/// check a log site quotes no payload.
+///
+/// One subscriber for the whole test binary, set once as the global default
+/// and keeping only the events of threads inside this function. A scoped
+/// subscriber per test let a callsite first reached on another thread, while
+/// that subscriber was the only one, cache "never interested" and lose the
+/// test's lines.
 #[cfg(test)]
 pub(crate) fn captured_logs(f: impl FnOnce()) -> String {
     use std::fmt::Write;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Mutex, Once};
+    use std::thread::{self, ThreadId};
 
     use tracing::span;
 
-    struct Capture(Arc<Mutex<String>>);
+    /// The lines of each thread inside `captured_logs`.
+    static LINES: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
+    static INSTALL: Once = Once::new();
+
+    struct Capture;
     struct Fields<'a>(&'a mut String);
 
     impl tracing::field::Visit for Fields<'_> {
@@ -271,8 +283,12 @@ pub(crate) fn captured_logs(f: impl FnOnce()) -> String {
         fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
         fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            if let Ok(mut out) = self.0.lock() {
-                event.record(&mut Fields(&mut out));
+            let me = thread::current().id();
+            if let Ok(mut lines) = LINES.lock()
+                && let Some((_, out)) = lines.iter_mut().find(|(t, _)| *t == me)
+            {
+                let _ = write!(out, "{} ", event.metadata().level());
+                event.record(&mut Fields(out));
                 out.push('\n');
             }
         }
@@ -280,9 +296,23 @@ pub(crate) fn captured_logs(f: impl FnOnce()) -> String {
         fn exit(&self, _: &span::Id) {}
     }
 
-    let out = Arc::new(Mutex::new(String::new()));
-    tracing::subscriber::with_default(Capture(out.clone()), f);
-    out.lock().map(|s| s.clone()).unwrap_or_default()
+    INSTALL.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(Capture);
+    });
+    // A registration that raced the installation may have cached "never".
+    tracing::callsite::rebuild_interest_cache();
+    let me = thread::current().id();
+    if let Ok(mut lines) = LINES.lock() {
+        lines.push((me, String::new()));
+    }
+    f();
+    let Ok(mut lines) = LINES.lock() else {
+        return String::new();
+    };
+    match lines.iter().position(|(t, _)| *t == me) {
+        Some(i) => lines.swap_remove(i).1,
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]

@@ -496,7 +496,7 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
 }
 
 /// Parses a message-bearing payload. Oversized `md` trees are dropped by the
-/// model (see [`crate::models::md::within_limits`]).
+/// model (see [`crate::models::md::normalize`]).
 fn parse_message<T: DeserializeOwned>(v: &Value) -> Option<T> {
     parse(v)
 }

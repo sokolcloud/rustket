@@ -177,24 +177,9 @@ pub fn opt_map<'de, D: Deserializer<'de>, T: DeserializeOwned>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::sync::{Arc, Mutex};
-
     use serde_json::json;
 
     use super::*;
-
-    #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Buf {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
 
     #[derive(Debug, Deserialize)]
     struct E {
@@ -203,22 +188,13 @@ mod tests {
         _n: u32,
     }
 
-    /// The warn lines `counted` writes for `v`. The subscriber takes every
-    /// level: a lower maximum would make the callsites of concurrent tests
-    /// that capture debug lines (`json_error`) skip them.
+    /// The warn lines `counted` writes for `v`, through the test binary's
+    /// one capture subscriber (`json_error::captured_logs`).
     fn logged(v: Value) -> (Counted<E>, Vec<String>) {
-        let buf = Buf::default();
-        let w = buf.clone();
-        let sub = tracing_subscriber::fmt()
-            .with_writer(move || w.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .without_time()
-            .finish();
-        let c = tracing::subscriber::with_default(sub, || counted::<E>(v));
-        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-        let warn = out.lines().filter(|l| l.contains("WARN"));
-        (c, warn.map(str::to_owned).collect())
+        let mut c = None;
+        let out = crate::json_error::captured_logs(|| c = Some(counted::<E>(v)));
+        let warn = out.lines().filter(|l| l.starts_with("WARN"));
+        (c.unwrap(), warn.map(str::to_owned).collect())
     }
 
     /// A 4 MiB `_id` on an element that does not parse writes a short line
