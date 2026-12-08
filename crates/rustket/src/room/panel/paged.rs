@@ -132,6 +132,7 @@ mod tests {
             offset,
             total,
             raw_len: n,
+            refused: 0,
             dropped: 0,
         })
     }

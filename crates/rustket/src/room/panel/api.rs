@@ -24,6 +24,7 @@ pub fn paginated<T: serde::de::DeserializeOwned>(mut v: Value, key: &str) -> Pag
         offset,
         total,
         raw_len: c.raw_len,
+        refused: c.refused,
         dropped: c.dropped,
     }
 }
@@ -189,12 +190,18 @@ pub async fn search(
     text: String,
     offset: u64,
 ) -> Result<Paginated<Message>> {
-    let items = rest
-        .search_messages(&rid, text.trim(), offset, PAGE)
+    let page = rest
+        .search_messages_page(&rid, text.trim(), offset, PAGE)
         .await?;
-    let n = items.len() as u64;
-    Ok(Paginated {
-        raw_len: items.len(),
+    Ok(search_page(page, offset))
+}
+
+/// A `chat.search` page as the panel pages it: by the elements the server
+/// sent, kept or not.
+fn search_page(page: Paginated<Message>, offset: u64) -> Paginated<Message> {
+    let n = page.raw_len as u64;
+    Paginated {
+        raw_len: page.raw_len,
         count: n,
         offset,
         total: if n >= PAGE {
@@ -202,9 +209,10 @@ pub async fn search(
         } else {
             offset + n
         },
-        dropped: 0,
-        items,
-    })
+        refused: page.refused,
+        dropped: page.dropped,
+        items: page.items,
+    }
 }
 
 /// An uploaded file (`IUploadWithUser`).
@@ -783,6 +791,30 @@ pub async fn find_or_create_invite(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A search page with a refused and a dropped message still counts
+    /// them: the next page starts after them and a full page has more.
+    #[test]
+    fn search_pages_by_what_the_server_sent() {
+        let m = |id: &str| Message {
+            id: id.into(),
+            ..Default::default()
+        };
+        let sent = Paginated {
+            items: (0..PAGE - 2).map(|i| m(&i.to_string())).collect(),
+            count: PAGE,
+            offset: 0,
+            total: 0,
+            raw_len: PAGE as usize,
+            refused: 1,
+            dropped: 1,
+        };
+        let p = search_page(sent, 50);
+        assert_eq!(p.raw_len, PAGE as usize);
+        assert_eq!((p.refused, p.dropped), (1, 1));
+        assert!(p.total > 50 + PAGE, "a full page has more");
+        assert_eq!(p.items.len(), PAGE as usize - 2);
+    }
 
     #[test]
     fn paginated_skips_invalid() {

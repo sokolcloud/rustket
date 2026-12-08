@@ -100,10 +100,31 @@ pub struct Paginated<T> {
     pub count: u64,
     pub offset: u64,
     pub total: u64,
-    /// Elements the server returned (including dropped ones).
+    /// Elements the server returned (including refused and dropped ones).
     pub raw_len: usize,
+    /// Elements kept out by the client's bounds (see [`lenient::Counted`]).
+    pub refused: usize,
     /// Elements skipped because they failed to parse.
     pub dropped: usize,
+}
+
+impl<T> Paginated<T> {
+    pub(crate) fn from_counted(
+        c: lenient::Counted<T>,
+        count: u64,
+        offset: u64,
+        total: u64,
+    ) -> Self {
+        Self {
+            items: c.items,
+            count,
+            offset,
+            total,
+            raw_len: c.raw_len,
+            refused: c.refused,
+            dropped: c.dropped,
+        }
+    }
 }
 
 impl<T> Paginated<T> {
@@ -122,9 +143,17 @@ pub struct UpdatedSince<T, R = Removed> {
     /// Invalid entries are skipped (logged at warn), so one bad room never fails the list.
     pub update: Vec<T>,
     pub remove: Vec<R>,
+    /// Number of `update`/`remove` entries kept out by the client's bounds
+    /// (see [`lenient::Counted`]).
+    #[serde(skip)]
+    pub refused: usize,
     /// Number of `update`/`remove` entries skipped because they failed to parse.
     #[serde(skip)]
     pub dropped: usize,
+    /// The newest `_updatedAt` of every `update`/`remove` entry read,
+    /// refused and dropped ones included.
+    #[serde(skip)]
+    pub raw_newest_updated: Option<RcDate>,
 }
 
 impl<T, R> Default for UpdatedSince<T, R> {
@@ -132,7 +161,21 @@ impl<T, R> Default for UpdatedSince<T, R> {
         Self {
             update: Vec::new(),
             remove: Vec::new(),
+            refused: 0,
             dropped: 0,
+            raw_newest_updated: None,
+        }
+    }
+}
+
+impl<T, R> UpdatedSince<T, R> {
+    pub(crate) fn from_counted(update: lenient::Counted<T>, remove: lenient::Counted<R>) -> Self {
+        Self {
+            refused: update.refused + remove.refused,
+            dropped: update.dropped + remove.dropped,
+            raw_newest_updated: update.raw_newest_updated.max(remove.raw_newest_updated),
+            update: update.items,
+            remove: remove.items,
         }
     }
 }
@@ -150,13 +193,7 @@ impl<T: serde::de::DeserializeOwned, R: serde::de::DeserializeOwned> From<RawUpd
     for UpdatedSince<T, R>
 {
     fn from(raw: RawUpdatedSince) -> Self {
-        let update = lenient::counted(raw.update);
-        let remove = lenient::counted(raw.remove);
-        Self {
-            dropped: update.dropped + remove.dropped,
-            update: update.items,
-            remove: remove.items,
-        }
+        Self::from_counted(lenient::counted(raw.update), lenient::counted(raw.remove))
     }
 }
 

@@ -61,6 +61,8 @@ pub fn user_text(e: &rocketchat::Error) -> String {
         E::Url(m) => t!("errors.bad_url", reason = m).into_owned(),
         E::Http(_) if e.is_transient() => t!("errors.network").into_owned(),
         E::Status { status: 404, .. } => t!("errors.not_rocketchat").into_owned(),
+        E::BodyTooLarge => t!("errors.response_too_large").into_owned(),
+        E::Refused => t!("errors.response_too_large").into_owned(),
         E::Api { message, error, .. } => message
             .clone()
             .or_else(|| error.clone())
@@ -116,6 +118,15 @@ mod tests {
     use rocketchat::{ConnectFailure, Error};
 
     use super::*;
+
+    /// A body past its size bound has its own localised text.
+    #[test]
+    fn a_response_too_large_is_said_so() {
+        let shown = user_text(&Error::BodyTooLarge);
+        assert_eq!(shown, t!("errors.response_too_large"));
+        assert_ne!(shown, "errors.response_too_large", "a missing key");
+        assert_eq!(user_text(&Error::Refused), t!("errors.response_too_large"));
+    }
 
     /// The reason shows from the second failed attempt on; a refused
     /// WebSocket handshake says so, with its status, and a network failure

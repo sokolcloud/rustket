@@ -44,6 +44,7 @@ fn merge_members(a: Vec<TeamMember>, b: Vec<TeamMember>) -> Paginated<TeamMember
         offset: 0,
         total: n as u64,
         raw_len: n,
+        refused: 0,
         dropped: 0,
     }
 }

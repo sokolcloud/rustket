@@ -469,7 +469,8 @@ impl Workspace {
     /// room timeline is reset (so it reloads from the newest message; see
     /// `Timeline::pagination.loaded`) when entries were dropped, or when the
     /// server hides deleted messages without reporting them to the sync
-    /// ([`Settings::deletions_invisible_to_sync`]).
+    /// ([`Settings::deletions_invisible_to_sync`]). Refused entries reset
+    /// nothing: a reload would refuse them again.
     pub fn apply_room_sync(&mut self, s: RoomSync) {
         if s.dropped > 0 || self.settings.deletions_invisible_to_sync() {
             self.reset_room_timelines(&s.rid);

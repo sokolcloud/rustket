@@ -3,14 +3,16 @@
 
 use serde_json::{Value, json};
 
-use super::{Page, paged};
+use super::{Page, paged_records};
 use crate::RcDate;
 use crate::error::Result;
 use crate::models::Paginated;
 use crate::models::admin::{
-    ModerationReport, ReportedMessagesRow, UserReportedMessages, UserReportsByUser, UserReportsRow,
+    ModerationReport, ReportUser, ReportedMessage, ReportedMessagesRow, UserReportedMessages,
+    UserReportsByUser, UserReportsRow,
 };
-use crate::rest::{Query, RestClient, field};
+use crate::rest::record::{self, ListSlot, OneSlot, Scalars};
+use crate::rest::{Query, RestClient};
 
 /// Date range and search text of the report lists.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -49,13 +51,8 @@ impl RestClient {
         filter: &ModerationFilter,
         page: &Page,
     ) -> Result<Paginated<ReportedMessagesRow>> {
-        let v: Value = self
-            .get(
-                "moderation.reportsByUsers",
-                &filter.apply(page.apply(Query::new())),
-            )
-            .await?;
-        paged(v, "reports", page)
+        let q = filter.apply(page.apply(Query::new()));
+        paged_records(self, "moderation.reportsByUsers", &q, "reports", page).await
     }
 
     /// Tab "Users": reported users.
@@ -64,13 +61,8 @@ impl RestClient {
         filter: &ModerationFilter,
         page: &Page,
     ) -> Result<Paginated<UserReportsRow>> {
-        let v: Value = self
-            .get(
-                "moderation.userReports",
-                &filter.apply(page.apply(Query::new())),
-            )
-            .await?;
-        paged(v, "reports", page)
+        let q = filter.apply(page.apply(Query::new()));
+        paged_records(self, "moderation.userReports", &q, "reports", page).await
     }
 
     pub async fn moderation_user_reported_messages(
@@ -84,7 +76,25 @@ impl RestClient {
                 .push("userId", user_id)
                 .opt("selector", selector.filter(|s| !s.is_empty())),
         );
-        self.get("moderation.user.reportedMessages", &q).await
+        let cap = self.element_cap();
+        let p = self
+            .records(
+                self.get_request("moderation.user.reportedMessages", &q),
+                (
+                    OneSlot::<ReportUser>::new("user", cap),
+                    ListSlot::<ReportedMessage>::new("messages", cap),
+                ),
+            )
+            .await?;
+        let (count, offset, total) = numbers(&p.scalars)?;
+        let (user, messages) = p.slots;
+        Ok(UserReportedMessages {
+            user: user.kept(),
+            messages: messages.or_empty().items,
+            count,
+            offset,
+            total,
+        })
     }
 
     pub async fn moderation_user_reports_by_user_id(
@@ -93,7 +103,25 @@ impl RestClient {
         page: &Page,
     ) -> Result<UserReportsByUser> {
         let q = page.apply(Query::new().push("userId", user_id));
-        self.get("moderation.user.reportsByUserId", &q).await
+        let cap = self.element_cap();
+        let p = self
+            .records(
+                self.get_request("moderation.user.reportsByUserId", &q),
+                (
+                    OneSlot::<ReportUser>::new("user", cap),
+                    ListSlot::<ModerationReport>::new("reports", cap),
+                ),
+            )
+            .await?;
+        let (count, offset, total) = numbers(&p.scalars)?;
+        let (user, reports) = p.slots;
+        Ok(UserReportsByUser {
+            user: user.kept(),
+            reports: reports.or_empty().items,
+            count,
+            offset,
+            total,
+        })
     }
 
     /// Reports of one message.
@@ -102,26 +130,27 @@ impl RestClient {
         msg_id: &str,
         page: &Page,
     ) -> Result<Paginated<ModerationReport>> {
-        let v: Value = self
-            .get(
-                "moderation.reports",
-                &page.apply(Query::new().push("msgId", msg_id)),
-            )
-            .await?;
-        paged(v, "reports", page)
+        let q = page.apply(Query::new().push("msgId", msg_id));
+        paged_records(self, "moderation.reports", &q, "reports", page).await
     }
 
     pub async fn moderation_report_info(
         &self,
         report_id: &str,
     ) -> Result<Option<ModerationReport>> {
-        let v: Value = self
-            .get(
-                "moderation.reportInfo",
-                &Query::new().push("reportId", report_id),
+        // Missing, `null`, invalid or refused: no report.
+        let q = Query::new().push("reportId", report_id);
+        let p = self
+            .records(
+                self.get_request("moderation.reportInfo", &q),
+                (OneSlot::<ModerationReport>::new(
+                    "report",
+                    self.element_cap(),
+                ),),
             )
             .await?;
-        Ok(field::<Option<ModerationReport>>(v, "report").unwrap_or(None))
+        let (report,) = p.slots;
+        Ok(report.kept())
     }
 
     /// Deletes a reported message as its author (`chat.delete` with
@@ -206,4 +235,15 @@ impl RestClient {
         )
         .await
     }
+}
+
+/// `count`, `offset` and `total` of a report list read as a whole object (a
+/// missing one is 0); a body that is not an object is an invalid type, as the
+/// typed parse had it.
+fn numbers(scalars: &Scalars) -> Result<(u64, u64, u64)> {
+    if !scalars.object {
+        return Err(record::not_an_object());
+    }
+    let num = |k: &str| scalars.u64(k).unwrap_or(0);
+    Ok((num("count"), num("offset"), num("total")))
 }

@@ -83,3 +83,9 @@ errors.unexpected_answer:
   es: "El servidor dio una respuesta inesperada."
   th: "เซิร์ฟเวอร์ตอบกลับอย่างไม่คาดคิด"
   zh: "服务器返回了意外的响应。"
+errors.response_too_large:
+  en: "The server's response is too large to load."
+  ru: "Ответ сервера слишком большой, чтобы его загрузить."
+  es: "La respuesta del servidor es demasiado grande para cargarla."
+  th: "การตอบกลับของเซิร์ฟเวอร์ใหญ่เกินกว่าจะโหลดได้"
+  zh: "服务器的响应过大，无法加载。"

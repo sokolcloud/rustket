@@ -4,12 +4,14 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use super::{Query, RestClient, field, paginated};
+use reqwest::Method;
+
+use super::record::{self, HistoryFound, HistoryResult, ListSlot, NestedSlot};
+use super::{Query, RestClient};
 use crate::RcDate;
 use crate::error::Result;
 use crate::models::{
-    History, Message, OutgoingMessage, Paginated, ReadReceipt, SearchProvider, SearchResult,
-    SyncMessages, lenient,
+    History, Message, OutgoingMessage, Paginated, ReadReceipt, SearchProvider, SyncMessages,
 };
 
 /// Options of [`RestClient::load_history_with`].
@@ -74,10 +76,19 @@ impl RestClient {
             .push("showThreadMessages", opts.show_thread_messages)
             .opt("previous", end.map(|d| d.timestamp_millis()))
             .opt("lastSeen", opts.last_seen.map(|d| d.to_iso()));
-        match self.get::<History>("rooms.history", &q).await {
+        let url = self.server().api(&q.apply("rooms.history"));
+        let rb = self.request(Method::GET, &url, None);
+        match self
+            .records(rb, record::history_slots(self.element_cap()))
+            .await
+        {
+            // `History` came from an object only (`null` or a string was an
+            // invalid type), never an empty page.
+            Ok(p) if !p.scalars.object => return Err(record::not_an_object()),
+            Ok(p) => return Ok(record::history_from(p.slots, &p.scalars)),
             // A missing route is a plain-text 404; a missing room is a JSON API error.
             Err(crate::Error::Status { status: 404, .. }) => {}
-            r => return r,
+            Err(e) => return Err(e),
         }
         let params = json!([
             rid,
@@ -86,50 +97,55 @@ impl RestClient {
             opts.last_seen.map(|d| d.ddp()),
             opts.show_thread_messages,
         ]);
-        let v: Value = self.method_call("loadHistory", params).await?;
-        match v {
-            Value::Null => Ok(History::default()),
+        let result = HistoryResult::new(self.element_cap());
+        let result = self
+            .method_call_into("loadHistory", params, false, result)
+            .await?;
+        match result.found {
+            HistoryFound::Null => Ok(History::default()),
             // `false`: room not found or no access.
-            Value::Bool(false) => Err(crate::Error::Api {
+            HistoryFound::False => Err(crate::Error::Api {
                 status: 200,
                 error: Some("loadHistory returned false".into()),
                 error_type: Some("error-not-allowed".into()),
                 message: Some("room not found or not allowed".into()),
                 details: None,
             }),
-            v => Ok(serde_json::from_value(v)?),
+            HistoryFound::Object(h) => Ok(h),
+            HistoryFound::Other => Err(record::not_an_object()),
         }
     }
 
     /// Messages updated/deleted since `last_update` (delta sync after reconnect).
     pub async fn chat_sync_messages(&self, rid: &str, last_update: RcDate) -> Result<SyncMessages> {
-        let v: Value = self
-            .get(
-                "chat.syncMessages",
-                &Query::new()
-                    .push("roomId", rid)
-                    .push("lastUpdate", last_update.to_iso()),
-            )
+        let q = Query::new()
+            .push("roomId", rid)
+            .push("lastUpdate", last_update.to_iso());
+        let url = self.server().api(&q.apply("chat.syncMessages"));
+        let rb = self.request(Method::GET, &url, None);
+        let p = self
+            .records(rb, record::sync_slots(self.element_cap()))
             .await?;
-        field(v, "result")
+        record::sync_from(p.slots)
     }
 
     /// `chat.sendMessage`; set `message.id` to match the realtime echo.
     pub async fn send_message(&self, message: &OutgoingMessage) -> Result<Message> {
-        let v: Value = self
-            .post("chat.sendMessage", &json!({ "message": message }))
-            .await?;
-        field(v, "message")
+        self.post_one(
+            "chat.sendMessage",
+            &json!({ "message": message }),
+            "message",
+        )
+        .await
     }
 
     pub async fn update_message(&self, rid: &str, msg_id: &str, text: &str) -> Result<Message> {
-        let v: Value = self
-            .post(
-                "chat.update",
-                &json!({ "roomId": rid, "msgId": msg_id, "text": text }),
-            )
-            .await?;
-        field(v, "message")
+        self.post_one(
+            "chat.update",
+            &json!({ "roomId": rid, "msgId": msg_id, "text": text }),
+            "message",
+        )
+        .await
     }
 
     pub async fn delete_message(&self, rid: &str, msg_id: &str) -> Result<()> {
@@ -148,10 +164,12 @@ impl RestClient {
 
     /// Pin a message; returns the `message_pinned` system message.
     pub async fn pin_message(&self, msg_id: &str) -> Result<Message> {
-        let v: Value = self
-            .post("chat.pinMessage", &json!({ "messageId": msg_id }))
-            .await?;
-        field(v, "message")
+        self.post_one(
+            "chat.pinMessage",
+            &json!({ "messageId": msg_id }),
+            "message",
+        )
+        .await
     }
 
     pub async fn unpin_message(&self, msg_id: &str) -> Result<()> {
@@ -170,10 +188,12 @@ impl RestClient {
     }
 
     pub async fn get_message(&self, msg_id: &str) -> Result<Message> {
-        let v: Value = self
-            .get("chat.getMessage", &Query::new().push("msgId", msg_id))
-            .await?;
-        field(v, "message")
+        self.get_one(
+            "chat.getMessage",
+            &Query::new().push("msgId", msg_id),
+            "message",
+        )
+        .await
     }
 
     /// Replies of a thread (oldest first). Its offsets do not pair with
@@ -185,17 +205,16 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        let v: Value = self
-            .get(
-                "chat.getThreadMessages",
-                &Query::new()
-                    .push("tmid", tmid)
-                    .push("offset", offset)
-                    .push("count", count)
-                    .push("sort", r#"{"ts":1}"#),
-            )
-            .await?;
-        paginated(v, "messages")
+        self.get_list(
+            "chat.getThreadMessages",
+            &Query::new()
+                .push("tmid", tmid)
+                .push("offset", offset)
+                .push("count", count)
+                .push("sort", r#"{"ts":1}"#),
+            "messages",
+        )
+        .await
     }
 
     /// Replies of a thread, newest first (`offset` counts from the newest
@@ -206,17 +225,16 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        let v: Value = self
-            .get(
-                "chat.getThreadMessages",
-                &Query::new()
-                    .push("tmid", tmid)
-                    .push("offset", offset)
-                    .push("count", count)
-                    .push("sort", r#"{"ts":-1}"#),
-            )
-            .await?;
-        paginated(v, "messages")
+        self.get_list(
+            "chat.getThreadMessages",
+            &Query::new()
+                .push("tmid", tmid)
+                .push("offset", offset)
+                .push("count", count)
+                .push("sort", r#"{"ts":-1}"#),
+            "messages",
+        )
+        .await
     }
 
     /// Marks thread `tmid` read for the current user (the subscription's
@@ -235,18 +253,17 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        let v: Value = self
-            .get(
-                "chat.getThreadsList",
-                &Query::new()
-                    .push("rid", rid)
-                    .opt("type", kind)
-                    .opt("text", text)
-                    .push("offset", offset)
-                    .push("count", count),
-            )
-            .await?;
-        paginated(v, "threads")
+        self.get_list(
+            "chat.getThreadsList",
+            &Query::new()
+                .push("rid", rid)
+                .opt("type", kind)
+                .opt("text", text)
+                .push("offset", offset)
+                .push("count", count),
+            "threads",
+        )
+        .await
     }
 
     pub async fn follow_message(&self, msg_id: &str) -> Result<()> {
@@ -259,7 +276,8 @@ impl RestClient {
             .await
     }
 
-    /// Full-text search in a room.
+    /// Full-text search in a room. An invalid or refused message is left
+    /// out; the others are returned.
     pub async fn search_messages(
         &self,
         rid: &str,
@@ -267,17 +285,28 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Vec<Message>> {
-        let v: Value = self
-            .get(
-                "chat.search",
-                &Query::new()
-                    .push("roomId", rid)
-                    .push("searchText", text)
-                    .push("offset", offset)
-                    .push("count", count),
-            )
-            .await?;
-        field(v, "messages")
+        Ok(self
+            .search_messages_page(rid, text, offset, count)
+            .await?
+            .items)
+    }
+
+    /// [`Self::search_messages`] with the page's counts (`raw_len`,
+    /// `refused`, `dropped`), for a caller that pages by offset.
+    /// `chat.search` sends no `total`.
+    pub async fn search_messages_page(
+        &self,
+        rid: &str,
+        text: &str,
+        offset: u64,
+        count: u64,
+    ) -> Result<Paginated<Message>> {
+        let q = Query::new()
+            .push("roomId", rid)
+            .push("searchText", text)
+            .push("offset", offset)
+            .push("count", count);
+        self.get_list("chat.search", &q, "messages").await
     }
 
     /// The active search provider (`rocketchatSearch.getProvider` over
@@ -307,11 +336,28 @@ impl RestClient {
     ) -> Result<Vec<Message>> {
         let context = json!({ "rid": rid.unwrap_or_default() });
         let payload = json!({ "searchAll": rid.is_none(), "limit": limit.max(1) });
-        let v: Value = self
-            .method_call("rocketchatSearch.search", json!([text, context, payload]))
+        // `result` is `{message: {docs: [...]}}` (`SearchResult`); a missing
+        // `message` or one that is not an object has no docs.
+        let docs = NestedSlot::new(
+            "message",
+            (ListSlot::<Message>::new("docs", self.element_cap()),),
+        );
+        let result = NestedSlot::new("result", (docs,));
+        let result = self
+            .method_call_into(
+                "rocketchatSearch.search",
+                json!([text, context, payload]),
+                false,
+                result,
+            )
             .await?;
-        let r: SearchResult = serde_json::from_value(v)?;
-        Ok(r.message.map(|m| m.docs).unwrap_or_default())
+        if result.found != record::Found::Object {
+            // `null`, a missing `result` or any other value: not a `SearchResult`.
+            return Err(record::not_an_object());
+        }
+        let (message,) = result.inner;
+        let (docs,) = message.inner;
+        Ok(docs.or_empty().items)
     }
 
     async fn room_message_list(
@@ -321,16 +367,15 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        let v: Value = self
-            .get(
-                endpoint,
-                &Query::new()
-                    .push("roomId", rid)
-                    .push("offset", offset)
-                    .push("count", count),
-            )
-            .await?;
-        paginated(v, "messages")
+        self.get_list(
+            endpoint,
+            &Query::new()
+                .push("roomId", rid)
+                .push("offset", offset)
+                .push("count", count),
+            "messages",
+        )
+        .await
     }
 
     pub async fn get_pinned(
@@ -367,14 +412,11 @@ impl RestClient {
     /// `message-read-receipt`). Unsorted, not paged; invalid elements are skipped.
     pub async fn message_read_receipts(&self, message_id: &str) -> Result<Vec<ReadReceipt>> {
         // The server's schema rejects any parameter but `messageId`.
-        let v: Value = self
-            .get(
-                "chat.getMessageReadReceipts",
-                &Query::new().push("messageId", message_id),
-            )
-            .await?;
-        let receipts: Value = field(v, "receipts")?;
-        Ok(lenient::counted(receipts).items)
+        let q = Query::new().push("messageId", message_id);
+        Ok(self
+            .get_list("chat.getMessageReadReceipts", &q, "receipts")
+            .await?
+            .items)
     }
 }
 
@@ -384,7 +426,9 @@ impl RestClient {
 /// millisecond need care: the cursor asks inclusively, drops known `_id`s, decides
 /// the end on the raw page length (invalid messages are skipped by the parser), and
 /// if a whole page shares one millisecond it doubles the limit (up to `max_limit`)
-/// before stepping past that millisecond as a last resort.
+/// before stepping past that millisecond as a last resort. The next page starts at
+/// the oldest `ts` the server sent ([`History::raw_oldest_ts`]), so a page of
+/// messages the client refused still moves the cursor.
 #[derive(Debug, Clone)]
 pub struct HistoryCursor {
     rid: String,
@@ -394,6 +438,7 @@ pub struct HistoryCursor {
     seen: HashSet<String>,
     done: bool,
     show_thread_messages: bool,
+    last_raw_newest_updated: Option<RcDate>,
 }
 
 impl HistoryCursor {
@@ -408,6 +453,7 @@ impl HistoryCursor {
             seen: HashSet::new(),
             done: false,
             show_thread_messages: false,
+            last_raw_newest_updated: None,
         }
     }
 
@@ -435,10 +481,20 @@ impl HistoryCursor {
         self.done
     }
 
+    /// The newest `_updatedAt` of every message the last [`Self::next_page`]
+    /// read, refused and dropped ones included.
+    pub fn last_raw_newest_updated(&self) -> Option<RcDate> {
+        self.last_raw_newest_updated
+    }
+
     /// The next batch of older, not yet returned messages (newest first). An empty
     /// result means the start of the room was reached.
     pub async fn next_page(&mut self, rest: &RestClient) -> Result<Vec<Message>> {
         let mut limit = self.limit;
+        // Lowered when a `loadHistory` answer is too large; doubling never
+        // passes it again in this call.
+        let mut ceiling = self.max_limit;
+        self.last_raw_newest_updated = None;
         while !self.done {
             let page = rest
                 .load_history_with(
@@ -450,9 +506,28 @@ impl HistoryCursor {
                         show_thread_messages: self.show_thread_messages,
                     },
                 )
-                .await?;
+                .await;
+            let page = match page {
+                // Only the `loadHistory` fallback has a size bound: a smaller
+                // page fits (at 1 it always does for a real server).
+                Err(crate::Error::BodyTooLarge) if limit > 1 => {
+                    limit /= 2;
+                    ceiling = limit;
+                    continue;
+                }
+                r => r?,
+            };
+            self.last_raw_newest_updated =
+                self.last_raw_newest_updated.max(page.raw_newest_updated);
             let full = page.raw_len >= limit as usize;
-            let oldest = page.messages.iter().filter_map(|m| m.ts).min();
+            // The raw oldest covers every message sent; a kept `ts` it does
+            // not cover (a bare number) still counts.
+            let kept_oldest = page.messages.iter().filter_map(|m| m.ts).min();
+            let oldest = match (page.raw_oldest_ts, kept_oldest) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let moved = oldest.is_some_and(|o| self.before.is_none_or(|b| o < b));
             let new: Vec<Message> = page
                 .messages
                 .into_iter()
@@ -470,8 +545,15 @@ impl HistoryCursor {
             if self.done {
                 break;
             }
-            if limit < self.max_limit {
-                limit = limit.saturating_mul(2).min(self.max_limit);
+            if moved {
+                // Nothing new but older messages were sent (refused or
+                // already known): go on below them.
+                self.before = oldest;
+                limit = self.limit.min(ceiling);
+                continue;
+            }
+            if limit < ceiling {
+                limit = limit.saturating_mul(2).min(ceiling);
                 continue;
             }
             // More than `max_limit` messages in one millisecond: step past it.
@@ -481,7 +563,7 @@ impl HistoryCursor {
             };
             tracing::warn!(rid = %self.rid, at = %b, "history: too many messages in one millisecond, skipping past it");
             self.before = RcDate::from_millis(b.timestamp_millis() - 1);
-            limit = self.limit;
+            limit = self.limit.min(ceiling);
         }
         Ok(Vec::new())
     }

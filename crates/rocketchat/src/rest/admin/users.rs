@@ -3,7 +3,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AdminUpload, Page, paged};
+use reqwest::Method;
+
+use super::{AdminUpload, Page, paged_records};
 use crate::auth::TwoFactorCode;
 use crate::error::Result;
 use crate::models::Paginated;
@@ -45,8 +47,7 @@ impl RestClient {
         for r in &filter.roles {
             q = q.push("roles[]", r);
         }
-        let v: Value = self.get("users.listByStatus", &q).await?;
-        paged(v, "users", page)
+        paged_records(self, "users.listByStatus", &q, "users", page).await
     }
 
     /// `users.info` with the user's rooms (`includeUserRooms`).
@@ -56,14 +57,12 @@ impl RestClient {
             UserLookup::Username(u) => Query::new().push("username", u),
         }
         .push("includeUserRooms", true);
-        let v: Value = self.get("users.info", &q).await?;
-        field(v, "user")
+        self.get_one("users.info", &q, "user").await
     }
 
     /// `users.create` (no 2FA).
     pub async fn admin_user_create(&self, user: &NewUser) -> Result<AdminUser> {
-        let v: Value = self.post("users.create", user).await?;
-        field(v, "user")
+        self.post_one("users.create", user, "user").await
     }
 
     /// `users.update` (2FA, remembered for a while). Send only changed fields.
@@ -78,8 +77,12 @@ impl RestClient {
         if confirm_relinquish {
             body["confirmRelinquish"] = Value::Bool(true);
         }
-        let v: Value = self.post_with("users.update", &body, two_factor).await?;
-        field(v, "user")
+        let url = self.server().api("users.update");
+        self.one(
+            self.request(Method::POST, &url, two_factor).json(&body),
+            "user",
+        )
+        .await
     }
 
     /// Activates or deactivates a user. On `user-last-owner` see

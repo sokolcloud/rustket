@@ -364,6 +364,13 @@ impl From<&rocketchat::Error> for FfiError {
                 reason: log_safe(e),
             },
             E::Status { status: 404, .. } => Self::NotRocketChat,
+            // Fixed texts: neither error carries anything the server sent.
+            E::Refused => Self::Server {
+                reason: "the server sent a record that is too large to load".into(),
+            },
+            E::BodyTooLarge => Self::Server {
+                reason: "the server's response is too large to load".into(),
+            },
             E::Api { message, error, .. } => Self::Server {
                 reason: message
                     .as_deref()
@@ -578,6 +585,24 @@ mod tests {
             }),
             FfiError::Internal { .. }
         ));
+    }
+
+    /// The transport's bounds are the server's doing: fixed texts, nothing
+    /// the server sent.
+    #[test]
+    fn bounds_are_server_errors() {
+        assert_eq!(
+            FfiError::from(E::Refused),
+            FfiError::Server {
+                reason: "the server sent a record that is too large to load".into()
+            }
+        );
+        assert_eq!(
+            FfiError::from(E::BodyTooLarge),
+            FfiError::Server {
+                reason: "the server's response is too large to load".into()
+            }
+        );
     }
 
     /// Too many wrong two-factor codes, in the forms the facade may get it:

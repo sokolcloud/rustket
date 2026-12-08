@@ -94,6 +94,11 @@ pub struct RoomSync {
     pub deleted: Vec<String>,
     /// Entries that failed to parse; when non-zero the timeline should be reloaded.
     pub dropped: usize,
+    /// Entries kept out by the client's bounds: they reset nothing.
+    pub refused: usize,
+    /// The newest `_updatedAt` of every entry the server sent, refused and
+    /// dropped ones included: the catch-up time passes them.
+    pub raw_newest_updated: Option<RcDate>,
 }
 
 fn max_date(a: Option<RcDate>, b: Option<RcDate>) -> Option<RcDate> {
@@ -357,6 +362,8 @@ pub async fn sync_room(
         updated: r.updated,
         deleted: r.deleted.into_iter().map(|d: Removed| d.id).collect(),
         dropped: r.dropped,
+        refused: r.refused,
+        raw_newest_updated: r.raw_newest_updated,
     })
 }
 

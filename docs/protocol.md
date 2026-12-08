@@ -210,6 +210,30 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - Uploads are guarded by a watchdog: they abort after 60 s without sending progress, or 120 s
     without a response once the whole body is sent (`Error::Timeout`).
   - All values are configurable in `RestConfig`.
+- **Size of an answer** (`rest/record.rs`)
+  - An answer that holds records (history, `chat.syncMessages`, message lists, a single message)
+    is never refused for its size and never held as one `Value`: its envelope keeps only the
+    small scalars and reads one element at a time. Up to 8 MiB the body is parsed from the
+    collected bytes; past that the parse runs on a blocking thread fed by the response stream
+    (a dropped caller closes it, and the parse ends). The 60 s total limit still holds.
+  - One element whose weight (string and key bytes plus 256 per JSON value) passes 512 MiB
+    stops being built, the rest of it is skipped, and it is counted as `refused`, never as
+    `dropped`: a refused message resets nothing. A single record past it is `Error::Refused`.
+  - While a streamed answer is parsed, the parser holds at most a few bytes more than 512 MiB
+    of one string or key: the rest is dropped at a character boundary, and the element that
+    holds it is refused as if it were whole. (Text that is not UTF-8 has no such boundary: it
+    is cut at any byte. Where it is read (a kept string, any key) the answer fails as invalid
+    JSON, as it did before; in a value the reader skips it is skipped unchecked, in place as
+    streamed.) A streamed answer nested deeper than 127 containers fails as invalid JSON, as
+    the whole-body parse did.
+  - Every element's `ts` and `_updatedAt` (an ISO string or `{"$date": ms}` of at most 255
+    bytes, wherever it stands) are kept as raw times: `History::raw_oldest_ts`,
+    `raw_newest_updated` of `History`, `SyncMessages` and `UpdatedSince`. `HistoryCursor` takes
+    its next page from the raw oldest `ts`, so a page of refused messages still moves it;
+    it halves its `count` when a `loadHistory` answer is too large.
+  - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB (its DDP frame is
+    parsed once); past it, or when the decoded length is known to be larger, `Error::BodyTooLarge`.
+    Neither error carries anything the server sent.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the
@@ -232,7 +256,7 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 - **Tolerance**: an invalid nested value (attachment, reaction, URL, date, `lastMessage`) is dropped
   and logged at debug level instead of failing the message. Invalid items in `rooms.get`,
   `subscriptions.get`, history and paginated lists are skipped, logged at warn level with the `_id`
-  only, and counted (`dropped`, `raw_len`). Decide pagination on `raw_len`, not on the number of
+  only, and counted (`dropped`, `refused`, `raw_len`). Decide pagination on `raw_len`, not on the number of
   parsed items. `RcDate` also accepts numeric strings
   and bare numbers: values below 10^11 are seconds, larger values are milliseconds.
 

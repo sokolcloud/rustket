@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Query, RestClient, field, paginated};
+use super::{Query, RestClient};
 use crate::RcDate;
 use crate::error::{Error, Result};
 use crate::models::{
@@ -69,45 +69,38 @@ impl RestClient {
         &self,
         updated_since: Option<RcDate>,
     ) -> Result<UpdatedSince<Subscription>> {
-        self.get(
-            "subscriptions.get",
-            &Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso())),
-        )
-        .await
+        let q = Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso()));
+        self.updated_since(self.get_request("subscriptions.get", &q))
+            .await
     }
 
     /// `GET subscriptions.getOne?roomId=`.
     pub async fn subscriptions_get_one(&self, rid: &str) -> Result<Subscription> {
-        let v: Value = self
-            .get("subscriptions.getOne", &Query::new().push("roomId", rid))
-            .await?;
-        field(v, "subscription")
-    }
-
-    /// `GET rooms.get[?updatedSince=]`.
-    pub async fn rooms_get(&self, updated_since: Option<RcDate>) -> Result<UpdatedSince<Room>> {
-        self.get(
-            "rooms.get",
-            &Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso())),
+        self.get_one(
+            "subscriptions.getOne",
+            &Query::new().push("roomId", rid),
+            "subscription",
         )
         .await
     }
 
+    /// `GET rooms.get[?updatedSince=]`.
+    pub async fn rooms_get(&self, updated_since: Option<RcDate>) -> Result<UpdatedSince<Room>> {
+        let q = Query::new().opt("updatedSince", updated_since.map(|d| d.to_iso()));
+        self.updated_since(self.get_request("rooms.get", &q)).await
+    }
+
     /// `GET rooms.info?roomId=`.
     pub async fn rooms_info(&self, rid: &str) -> Result<Room> {
-        let v: Value = self
-            .get("rooms.info", &Query::new().push("roomId", rid))
-            .await?;
-        field(v, "room")
+        self.get_one("rooms.info", &Query::new().push("roomId", rid), "room")
+            .await
     }
 
     /// `GET rooms.info?roomName=` (a room the user may not have joined,
     /// e.g. the public channel of a permalink).
     pub async fn rooms_info_by_name(&self, name: &str) -> Result<Room> {
-        let v: Value = self
-            .get("rooms.info", &Query::new().push("roomName", name))
-            .await?;
-        field(v, "room")
+        self.get_one("rooms.info", &Query::new().push("roomName", name), "room")
+            .await
     }
 
     /// Mark a room (and its threads) as read.
@@ -168,32 +161,29 @@ impl RestClient {
         if let Some(c) = join_code {
             body["joinCode"] = Value::String(c.into());
         }
-        let v: Value = self.post("rooms.join", &body).await?;
-        field(v, "room")
+        self.post_one("rooms.join", &body, "room").await
     }
 
     /// `channels.join`.
     pub async fn channels_join(&self, rid: &str) -> Result<Room> {
-        let v: Value = self
-            .post("channels.join", &json!({ "roomId": rid }))
-            .await?;
-        field(v, "channel")
+        self.post_one("channels.join", &json!({ "roomId": rid }), "channel")
+            .await
     }
 
     /// Open (or create) a DM with one user.
     pub async fn im_create(&self, username: &str) -> Result<Room> {
-        let v: Value = self
-            .post("im.create", &json!({ "username": username }))
-            .await?;
-        field(v, "room")
+        self.post_one("im.create", &json!({ "username": username }), "room")
+            .await
     }
 
     /// Open (or create) a group DM.
     pub async fn im_create_group(&self, usernames: &[&str]) -> Result<Room> {
-        let v: Value = self
-            .post("im.create", &json!({ "usernames": usernames.join(",") }))
-            .await?;
-        field(v, "room")
+        self.post_one(
+            "im.create",
+            &json!({ "usernames": usernames.join(",") }),
+            "room",
+        )
+        .await
     }
 
     /// Blocks (`block`) or unblocks the other member of DM `rid`
@@ -226,25 +216,22 @@ impl RestClient {
     }
 
     pub async fn channels_create(&self, params: &CreateRoom) -> Result<Room> {
-        let v: Value = self.post("channels.create", params).await?;
-        field(v, "channel")
+        self.post_one("channels.create", params, "channel").await
     }
 
     pub async fn groups_create(&self, params: &CreateRoom) -> Result<Room> {
-        let v: Value = self.post("groups.create", params).await?;
-        field(v, "group")
+        self.post_one("groups.create", params, "group").await
     }
 
     /// `groups.setCustomFields`: replaces the group's whole `customFields`
     /// (and every member's subscription copy). Needs `edit-room`.
     pub async fn groups_set_custom_fields(&self, rid: &str, custom_fields: &Value) -> Result<Room> {
-        let v: Value = self
-            .post(
-                "groups.setCustomFields",
-                &json!({ "roomId": rid, "customFields": custom_fields }),
-            )
-            .await?;
-        field(v, "group")
+        self.post_one(
+            "groups.setCustomFields",
+            &json!({ "roomId": rid, "customFields": custom_fields }),
+            "group",
+        )
+        .await
     }
 
     /// Creates a service room (see [`crate::models::ServiceFields`]) named
@@ -289,10 +276,13 @@ impl RestClient {
         &self,
         rid: &str,
     ) -> Result<Option<Option<ServiceFields>>> {
-        let v: Value = self
-            .get("subscriptions.getOne", &Query::new().push("roomId", rid))
+        let sub: Option<Subscription> = self
+            .get_one(
+                "subscriptions.getOne",
+                &Query::new().push("roomId", rid),
+                "subscription",
+            )
             .await?;
-        let sub: Option<Subscription> = field(v, "subscription")?;
         Ok(sub.map(|s| s.service_fields()))
     }
 
@@ -355,8 +345,8 @@ impl RestClient {
         for s in &opts.status {
             q = q.push("status[]", s);
         }
-        let v: Value = self.get("rooms.membersOrderedByRole", &q).await?;
-        paginated(v, "members")
+        self.get_list("rooms.membersOrderedByRole", &q, "members")
+            .await
     }
 
     /// Number of members of `rid` with one of `status` (`rooms.membersOrderedByRole`
@@ -384,16 +374,15 @@ impl RestClient {
             RoomType::Direct => "im",
             _ => "channels",
         };
-        let v: Value = self
-            .get(
-                &format!("{prefix}.members"),
-                &Query::new()
-                    .push("roomId", rid)
-                    .push("offset", offset)
-                    .push("count", count),
-            )
-            .await?;
-        paginated(v, "members")
+        self.get_list(
+            &format!("{prefix}.members"),
+            &Query::new()
+                .push("roomId", rid)
+                .push("offset", offset)
+                .push("count", count),
+            "members",
+        )
+        .await
     }
 
     /// Delete a room (owner/admin).
@@ -424,8 +413,8 @@ impl RestClient {
         users: &[&str],
     ) -> Result<Room> {
         let body = create_discussion_body(prid, pmid, name, reply, users);
-        let v: Value = self.post("rooms.createDiscussion", &body).await?;
-        field(v, "discussion")
+        self.post_one("rooms.createDiscussion", &body, "discussion")
+            .await
     }
 }
 

@@ -404,7 +404,7 @@ impl SearchView {
         if self.parsed().regex_unsupported() {
             parts.push(line(t!("search.regex_slash").into_owned()));
         } else if run.stopped {
-            parts.push(line(t!("search.server_error").into_owned()));
+            parts.push(line(super::stopped_texts(run).0));
         } else if !c.online && !run.is_finished() {
             parts.push(line(t!("search.offline").into_owned()));
         } else if run.backend == Backend::Global && total > 0 {
@@ -466,7 +466,7 @@ impl SearchView {
                             empty_state(
                                 Icon::SearchX,
                                 t!("search.server_error"),
-                                t!("search.server_error_body"),
+                                super::stopped_texts(run).1,
                             ),
                             secondary_button(t!("search.retry"), Some(Msg::Submit)),
                         ]

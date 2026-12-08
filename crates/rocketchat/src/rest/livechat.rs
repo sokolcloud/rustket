@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::record::OneSlot;
 use super::{Query, RestClient, field, paginated};
 use crate::error::{Error, Result};
 use crate::models::{
@@ -229,29 +230,28 @@ impl RestClient {
         count: Option<u64>,
         department: Option<&str>,
     ) -> Result<Paginated<Inquiry>> {
-        let v: Value = self
-            .get(
-                "livechat/inquiries.queuedForUser",
-                &Query::new()
-                    .opt("count", count)
-                    .opt("department", department),
-            )
-            .await?;
-        paginated(v, "inquiries")
+        self.get_list(
+            "livechat/inquiries.queuedForUser",
+            &Query::new()
+                .opt("count", count)
+                .opt("department", department),
+            "inquiries",
+        )
+        .await
     }
 
     /// `GET livechat/inquiries.getOne?roomId=` (`None` when the room has no inquiry).
     pub async fn livechat_inquiry_for_room(&self, rid: &str) -> Result<Option<Inquiry>> {
-        let mut v: Value = self
-            .get(
-                "livechat/inquiries.getOne",
-                &Query::new().push("roomId", rid),
+        // Missing, `null`, invalid or refused: no inquiry.
+        let q = Query::new().push("roomId", rid);
+        let p = self
+            .records(
+                self.get_request("livechat/inquiries.getOne", &q),
+                (OneSlot::<Inquiry>::new("inquiry", self.element_cap()),),
             )
             .await?;
-        Ok(v.get_mut("inquiry")
-            .map(Value::take)
-            .filter(|i| !i.is_null())
-            .and_then(crate::models::lenient::try_convert))
+        let (inquiry,) = p.slots;
+        Ok(inquiry.kept())
     }
 
     /// `POST livechat/inquiries.take` with `clientAction: true` (otherwise routing
@@ -474,17 +474,16 @@ impl RestClient {
         source: Option<&str>,
         page: LivechatPage,
     ) -> Result<Paginated<Room>> {
-        let v: Value = self
-            .get(
-                "omnichannel/contacts.history",
-                &page.apply(
-                    Query::new()
-                        .push("contactId", contact_id)
-                        .opt("source", source),
-                ),
-            )
-            .await?;
-        paginated(v, "history")
+        self.get_list(
+            "omnichannel/contacts.history",
+            &page.apply(
+                Query::new()
+                    .push("contactId", contact_id)
+                    .opt("source", source),
+            ),
+            "history",
+        )
+        .await
     }
 
     /// `GET livechat/visitors.chatHistory/room/{rid}/visitor/{vid}` (open and closed).
@@ -494,17 +493,16 @@ impl RestClient {
         visitor_id: &str,
         page: LivechatPage,
     ) -> Result<Paginated<Room>> {
-        let v: Value = self
-            .get(
-                &format!(
-                    "livechat/visitors.chatHistory/room/{}/visitor/{}",
-                    seg(rid),
-                    seg(visitor_id)
-                ),
-                &page.apply(Query::new()),
-            )
-            .await?;
-        paginated(v, "history")
+        self.get_list(
+            &format!(
+                "livechat/visitors.chatHistory/room/{}/visitor/{}",
+                seg(rid),
+                seg(visitor_id)
+            ),
+            &page.apply(Query::new()),
+            "history",
+        )
+        .await
     }
 
     /// `GET livechat/visitors.searchChats/room/{rid}/visitor/{vid}`.
@@ -517,22 +515,21 @@ impl RestClient {
         served_only: bool,
         page: LivechatPage,
     ) -> Result<Paginated<Room>> {
-        let v: Value = self
-            .get(
-                &format!(
-                    "livechat/visitors.searchChats/room/{}/visitor/{}",
-                    seg(rid),
-                    seg(visitor_id)
-                ),
-                &page.apply(
-                    Query::new()
-                        .opt("searchText", search)
-                        .push("closedChatsOnly", closed_only)
-                        .push("servedChatsOnly", served_only),
-                ),
-            )
-            .await?;
-        paginated(v, "history")
+        self.get_list(
+            &format!(
+                "livechat/visitors.searchChats/room/{}/visitor/{}",
+                seg(rid),
+                seg(visitor_id)
+            ),
+            &page.apply(
+                Query::new()
+                    .opt("searchText", search)
+                    .push("closedChatsOnly", closed_only)
+                    .push("servedChatsOnly", served_only),
+            ),
+            "history",
+        )
+        .await
     }
 
     /// `GET livechat/{rid}/messages`: normal messages and `livechat-close` of a
@@ -544,20 +541,19 @@ impl RestClient {
         page: LivechatPage,
         oldest_first: bool,
     ) -> Result<Paginated<Message>> {
-        let v: Value = self
-            .get(
-                &format!("livechat/{}/messages", seg(rid)),
-                &page.apply(Query::new().opt("searchTerm", search).push(
-                    "sort",
-                    if oldest_first {
-                        r#"{"ts":1}"#
-                    } else {
-                        r#"{"ts":-1}"#
-                    },
-                )),
-            )
-            .await?;
-        paginated(v, "messages")
+        self.get_list(
+            &format!("livechat/{}/messages", seg(rid)),
+            &page.apply(Query::new().opt("searchTerm", search).push(
+                "sort",
+                if oldest_first {
+                    r#"{"ts":1}"#
+                } else {
+                    r#"{"ts":-1}"#
+                },
+            )),
+            "messages",
+        )
+        .await
     }
 
     /// `GET livechat/rooms` (Contact Center chats).
@@ -575,8 +571,8 @@ impl RestClient {
             .opt("open", q.open)
             .opt("onhold", q.on_hold)
             .opt("queued", q.queued);
-        let v: Value = self.get("livechat/rooms", &q.page.apply(query)).await?;
-        paginated(v, "rooms")
+        self.get_list("livechat/rooms", &q.page.apply(query), "rooms")
+            .await
     }
 
     // --- departments, agents, metadata --------------------------------------------
@@ -639,10 +635,8 @@ impl RestClient {
             .opt("excludeId", q.exclude_id.as_deref())
             .push("showIdleAgents", q.show_idle_agents)
             .push("sort", r#"{"name":1}"#);
-        let v: Value = self
-            .get("livechat/users/agent", &q.page.apply(query))
-            .await?;
-        paginated(v, "users")
+        self.get_list("livechat/users/agent", &q.page.apply(query), "users")
+            .await
     }
 
     /// `GET livechat/custom-fields`.

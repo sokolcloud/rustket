@@ -45,6 +45,9 @@ pub struct HistoryPanel {
     chats: Vec<Room>,
     messages: Vec<RcMessage>,
     total: u64,
+    /// Offset of the next page: past every element the server sent,
+    /// refused and unparsable ones included.
+    next: u64,
     loading: bool,
     error: Option<String>,
     query: String,
@@ -58,6 +61,7 @@ impl HistoryPanel {
             chats: Vec::new(),
             messages: Vec::new(),
             total: 0,
+            next: 0,
             loading: false,
             error: None,
             query: String::new(),
@@ -80,9 +84,21 @@ impl HistoryPanel {
         }
     }
 
+    /// A page that started at [`Self::next`] arrived.
+    fn paged(&mut self, total: u64, raw_len: usize) {
+        self.total = total;
+        self.next += raw_len as u64;
+    }
+
+    /// The offset of the next page, when there is one.
+    fn more(&self) -> Option<u64> {
+        (self.next < self.total).then_some(self.next)
+    }
+
     fn load(&mut self, ctx: &UpdateCtx<'_>, offset: u64) -> Task<Msg> {
         self.loading = true;
         self.error = None;
+        self.next = offset;
         self.seq += 1;
         let seq = self.seq;
         let page = LivechatPage::new(offset, PAGE);
@@ -126,7 +142,7 @@ impl HistoryPanel {
                 self.loading = false;
                 match r {
                     Ok(p) => {
-                        self.total = p.total;
+                        self.paged(p.total, p.raw_len);
                         self.chats.extend(p.items);
                     }
                     Err(f) => self.error = Some(crate::omnichannel::error_text(&f)),
@@ -136,16 +152,17 @@ impl HistoryPanel {
                 self.loading = false;
                 match r {
                     Ok(p) => {
-                        self.total = p.total;
+                        self.paged(p.total, p.raw_len);
                         self.messages.extend(p.items);
                     }
                     Err(f) => self.error = Some(crate::omnichannel::error_text(&f)),
                 }
             }
             Msg::Chats(..) | Msg::Messages(..) => {}
-            Msg::More if !self.loading && self.len() < self.total => {
-                let offset = self.len();
-                return Action::task(self.load(ctx, offset));
+            Msg::More if !self.loading => {
+                if let Some(offset) = self.more() {
+                    return Action::task(self.load(ctx, offset));
+                }
             }
             Msg::More => {}
             Msg::Query(q) => {
@@ -297,7 +314,7 @@ impl HistoryPanel {
                 }
             }
         }
-        list = list.push(load_more(self.loading, self.len() < self.total, Msg::More));
+        list = list.push(load_more(self.loading, self.more().is_some(), Msg::More));
         let scroll = scrollable(list)
             .height(Length::Fill)
             .style(style::scrollable);
@@ -373,6 +390,18 @@ mod tests {
             "msgs": 12, "ts": "2026-11-07T21:48:45.593Z"
         }))
         .unwrap()
+    }
+
+    /// The next page starts past every message the server sent, refused
+    /// ones (too large to load) included.
+    #[test]
+    fn pages_pass_refused_messages() {
+        let mut panel = HistoryPanel::chat("R1");
+        panel.messages.push(RcMessage::default());
+        panel.paged(10, 3);
+        assert_eq!(panel.more(), Some(3));
+        panel.paged(10, 7);
+        assert_eq!(panel.more(), None);
     }
 
     // Tags from the server ran over one another and past the panel; short

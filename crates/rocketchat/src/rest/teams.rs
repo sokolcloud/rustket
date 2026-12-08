@@ -8,11 +8,12 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::record::{self, OneSlot};
 use super::{Query, RestClient, field, paginated};
 use crate::error::Result;
 use crate::models::{
-    Message, Paginated, Room, RoomInfoExtended, Team, TeamAutocompleteItem, TeamListItem,
-    TeamMember, TeamRoomOfUser, TeamType, UserTeam,
+    Message, Paginated, Room, RoomInfoExtended, RoomParent, Team, TeamAutocompleteItem,
+    TeamListItem, TeamMember, TeamRoomOfUser, TeamType, UserTeam,
 };
 
 /// How a team is addressed (`teamId` or `teamName`; never both).
@@ -249,8 +250,8 @@ impl RestClient {
             .query()
             .opt("filter", filter.filter(|f| !f.is_empty()))
             .opt("type", auto_join_only.then_some("autoJoin"));
-        let v: Value = self.get("teams.listRooms", &page.apply(q)).await?;
-        paginated(v, "rooms")
+        self.get_list("teams.listRooms", &page.apply(q), "rooms")
+            .await
     }
 
     /// `teams.listChildren`: the main room, visible child rooms and the main
@@ -272,8 +273,9 @@ impl RestClient {
                     ChildKind::Discussions => "discussions",
                 }),
             );
-        let v: Value = self.get("teams.listChildren", &page.apply(q)).await?;
-        let mut p: Paginated<Room> = paginated(v, "data")?;
+        let mut p: Paginated<Room> = self
+            .get_list("teams.listChildren", &page.apply(q), "data")
+            .await?;
         // `count` echoes the request, not the page size.
         p.count = p.raw_len as u64;
         Ok(p)
@@ -291,8 +293,9 @@ impl RestClient {
             .query()
             .push("userId", uid)
             .opt("canUserDelete", can_user_delete.then_some("true"));
-        let v: Value = self.get("teams.listRoomsOfUser", &page.apply(q)).await?;
-        let mut p: Paginated<TeamRoomOfUser> = paginated(v, "rooms")?;
+        let mut p: Paginated<TeamRoomOfUser> = self
+            .get_list("teams.listRoomsOfUser", &page.apply(q), "rooms")
+            .await?;
         p.offset = page.offset;
         Ok(p)
     }
@@ -302,29 +305,25 @@ impl RestClient {
     pub async fn teams_add_rooms(&self, team: TeamRef<'_>, rooms: &[&str]) -> Result<Vec<Room>> {
         let mut body = team.body();
         body["rooms"] = json!(rooms);
-        let v: Value = self.post("teams.addRooms", &body).await?;
-        Ok(crate::models::lenient::vec_from_value(
-            v.get("rooms").cloned().unwrap_or_default(),
-        ))
+        self.items(self.post_request("teams.addRooms", &body), "rooms")
+            .await
     }
 
     /// `teams.removeRoom`: the room survives as a normal room.
     pub async fn teams_remove_room(&self, team: TeamRef<'_>, rid: &str) -> Result<Room> {
         let mut body = team.body();
         body["roomId"] = json!(rid);
-        let v: Value = self.post("teams.removeRoom", &body).await?;
-        field(v, "room")
+        self.post_one("teams.removeRoom", &body, "room").await
     }
 
     /// `teams.updateRoom`: auto-join on/off.
     pub async fn teams_update_room(&self, rid: &str, is_default: bool) -> Result<Room> {
-        let v: Value = self
-            .post(
-                "teams.updateRoom",
-                &json!({ "roomId": rid, "isDefault": is_default }),
-            )
-            .await?;
-        field(v, "room")
+        self.post_one(
+            "teams.updateRoom",
+            &json!({ "roomId": rid, "isDefault": is_default }),
+            "room",
+        )
+        .await
     }
 
     /// `teams.members`.
@@ -344,8 +343,8 @@ impl RestClient {
         for s in &filter.status {
             q = q.push("status[]", s);
         }
-        let v: Value = self.get("teams.members", &page.apply(q)).await?;
-        paginated(v, "members")
+        self.get_list("teams.members", &page.apply(q), "members")
+            .await
     }
 
     /// `teams.addMembers`: `(user id, roles)` pairs.
@@ -397,15 +396,12 @@ impl RestClient {
         &self,
         name: Option<&str>,
     ) -> Result<Vec<Room>> {
-        let v: Value = self
-            .get(
-                "rooms.autocomplete.availableForTeams",
-                &Query::new().opt("name", name.filter(|n| !n.is_empty())),
-            )
-            .await?;
-        Ok(crate::models::lenient::vec_from_value(
-            v.get("items").cloned().unwrap_or_default(),
-        ))
+        let q = Query::new().opt("name", name.filter(|n| !n.is_empty()));
+        self.items(
+            self.get_request("rooms.autocomplete.availableForTeams", &q),
+            "items",
+        )
+        .await
     }
 
     /// `users.listTeams`.
@@ -418,10 +414,30 @@ impl RestClient {
         ))
     }
 
-    /// `rooms.info` with `team` / `parent`.
+    /// `rooms.info` with `team` / `parent`: a refused room is
+    /// [`crate::Error::Refused`]; `team` and `parent` are lenient.
     pub async fn rooms_info_extended(&self, rid: &str) -> Result<RoomInfoExtended> {
-        self.get("rooms.info", &Query::new().push("roomId", rid))
-            .await
+        let cap = self.element_cap();
+        let q = Query::new().push("roomId", rid);
+        let p = self
+            .records(
+                self.get_request("rooms.info", &q),
+                (
+                    OneSlot::<Room>::new("room", cap),
+                    OneSlot::<Team>::new("team", cap),
+                    OneSlot::<RoomParent>::new("parent", cap),
+                ),
+            )
+            .await?;
+        if !p.scalars.object {
+            return Err(record::not_an_object());
+        }
+        let (room, team, parent) = p.slots;
+        Ok(RoomInfoExtended {
+            room: room.into_option()?.unwrap_or_default(),
+            team: team.kept(),
+            parent: parent.kept(),
+        })
     }
 
     /// `chat.getDiscussions`: the `discussion-created` messages of `rid`
@@ -435,19 +451,18 @@ impl RestClient {
         let q = Query::new()
             .push("roomId", rid)
             .opt("text", text.filter(|t| !t.trim().is_empty()));
-        let v: Value = self.get("chat.getDiscussions", &page.apply(q)).await?;
-        paginated(v, "messages")
+        self.get_list("chat.getDiscussions", &page.apply(q), "messages")
+            .await
     }
 
     /// `rooms.getDiscussions`: discussion rooms of `rid`.
     pub async fn rooms_get_discussions(&self, rid: &str, page: Page) -> Result<Paginated<Room>> {
-        let v: Value = self
-            .get(
-                "rooms.getDiscussions",
-                &page.apply(Query::new().push("roomId", rid)),
-            )
-            .await?;
-        paginated(v, "discussions")
+        self.get_list(
+            "rooms.getDiscussions",
+            &page.apply(Query::new().push("roomId", rid)),
+            "discussions",
+        )
+        .await
     }
 }
 

@@ -490,6 +490,26 @@ impl SearchView {
     }
 }
 
+/// Notes on `run` what a failed request of it says to the user.
+pub fn note_failure(run: &mut SearchRun, f: &Failure) {
+    if matches!(f.error(), rocketchat::Error::BodyTooLarge) {
+        run.too_large = true;
+    }
+}
+
+/// What a stopped run says: its status line and the body of its empty
+/// state.
+pub fn stopped_texts(run: &SearchRun) -> (String, String) {
+    if run.too_large {
+        let text = rust_i18n::t!("errors.response_too_large").into_owned();
+        return (text.clone(), text);
+    }
+    (
+        rust_i18n::t!("search.server_error").into_owned(),
+        rust_i18n::t!("search.server_error_body").into_owned(),
+    )
+}
+
 /// The snippet of a result's text (its first [`SNIPPET_WINDOW`] characters)
 /// with its matches. Bidi controls go first, so the ranges index the text
 /// that is shown.

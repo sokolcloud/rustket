@@ -1236,6 +1236,7 @@ mod tests {
                     items,
                     offset: 0,
                     total: n as u64,
+                    refused: 0,
                     dropped: 0,
                 }),
             );
@@ -1555,6 +1556,7 @@ mod tests {
                     items,
                     offset: 0,
                     total: 1,
+                    refused: 0,
                     dropped: 0,
                 }),
             );

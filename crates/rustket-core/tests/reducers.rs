@@ -115,6 +115,8 @@ fn stale_room_sync_overwrites_newer_edit() {
         updated: vec![v1],
         deleted: vec![],
         dropped: 0,
+        refused: 0,
+        raw_newest_updated: None,
     });
     assert_eq!(
         ws.timeline("r1").unwrap().get("x").unwrap().message.msg,
@@ -223,6 +225,8 @@ fn reset_then_load_older_resumes_below_old_synced_message() {
         updated: vec![old],
         deleted: vec![],
         dropped: 1,
+        refused: 0,
+        raw_newest_updated: None,
     });
     let cursor = ws.begin_load_older("r1").unwrap();
     let dbg = format!("{cursor:?}");
@@ -567,6 +571,8 @@ fn room_sync_reset_does_not_hide_newer_messages() {
         updated: vec![edited],
         deleted: vec![],
         dropped: 1,
+        refused: 0,
+        raw_newest_updated: None,
     });
     let c = ws.begin_load_older("r1").unwrap();
     let dbg = format!("{c:?}");
@@ -740,6 +746,7 @@ fn deletions_during_a_page_request() {
         items,
         offset,
         total,
+        refused: 0,
         dropped: 0,
     };
     let mut ws = Workspace::new();
@@ -853,6 +860,8 @@ fn f02_stale_page_after_reset_does_not_create_a_gap() {
         updated: vec![],
         deleted: vec![],
         dropped: 1,
+        refused: 0,
+        raw_newest_updated: None,
     });
     let older: Vec<Message> = (0..10)
         .map(|i| msg(&format!("m{i}"), "r1", i * 1_000, "u"))
@@ -959,6 +968,7 @@ fn f13_invisible_deletion_also_reloads_open_threads() {
             offset: off,
             total: 1,
             raw_len: 1,
+            refused: 0,
             dropped: 0,
         }),
     );
@@ -969,6 +979,8 @@ fn f13_invisible_deletion_also_reloads_open_threads() {
         updated: vec![],
         deleted: vec![],
         dropped: 0,
+        refused: 0,
+        raw_newest_updated: None,
     });
     let t = ws.thread("p").unwrap();
     assert!(
@@ -998,6 +1010,7 @@ fn f02_stale_thread_page_after_reset() {
             offset: off,
             total: 9,
             raw_len: 3,
+            refused: 0,
             dropped: 0,
         }),
     );
@@ -1012,6 +1025,7 @@ fn f02_stale_thread_page_after_reset() {
             offset: off,
             total: 9,
             raw_len: 3,
+            refused: 0,
             dropped: 0,
         }),
     );

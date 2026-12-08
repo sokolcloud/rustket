@@ -353,6 +353,28 @@ fn feeds_page_earlier_and_dedup_the_boundary() {
     assert!(ws.feeds().feed("r").unwrap().messages()[0].id == "o1");
 }
 
+/// A page whose messages were all refused (too large to load) still moves
+/// the feed below them: the next earlier page starts at their oldest `ts`.
+#[test]
+fn feeds_pass_a_page_of_refused_messages() {
+    let mut ws = ws_with(vec![(unread_sub("r", RoomType::Channel, 0), Some(1000))]);
+    let req = ws.begin_feed("r", false).unwrap();
+    let refused = History {
+        raw_len: FEED_PAGE as usize,
+        refused: FEED_PAGE as usize,
+        raw_oldest_ts: Some(ts(500)),
+        raw_newest_updated: Some(ts(900)),
+        unread_not_loaded: Some(5),
+        ..Default::default()
+    };
+    ws.finish_feed(&req, Ok(refused));
+    let f = ws.feeds().feed("r").unwrap();
+    assert!(f.messages().is_empty());
+    assert!(f.has_earlier());
+    let req = ws.begin_feed("r", true).unwrap();
+    assert_eq!(req.before, Some(ts(500)));
+}
+
 #[test]
 fn feed_failures_retry_or_give_up() {
     let mut ws = ws_with(vec![(unread_sub("r", RoomType::Channel, 0), Some(1000))]);

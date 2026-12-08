@@ -145,6 +145,90 @@ pub fn joined(log: &Log) -> String {
     log.lock().unwrap().join("\n---\n").to_ascii_lowercase()
 }
 
+/// The chunks of a generated body.
+pub type Chunks = Box<dyn Iterator<Item = Vec<u8>> + Send>;
+
+/// What a [`serve_stream`] server saw.
+#[derive(Clone, Default)]
+pub struct StreamStats {
+    /// Requests answered.
+    pub requests: Arc<std::sync::atomic::AtomicUsize>,
+    /// Connections on which a write failed: the client closed them.
+    pub closed: Arc<std::sync::atomic::AtomicUsize>,
+    /// Bytes of body written.
+    pub sent: Arc<std::sync::atomic::AtomicUsize>,
+    pub log: Log,
+}
+
+impl StreamStats {
+    pub fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn closed(&self) -> usize {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn sent(&self) -> usize {
+        self.sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Plain HTTP/1.1 server whose bodies are generated while they are sent:
+/// `resp(request)` gives the status (`"200 OK"`), extra header lines and
+/// the body's chunks. Without a `Content-Length` header the body ends when
+/// the connection closes. Nothing of a body is held but the chunk being
+/// written.
+pub async fn serve_stream(
+    resp: impl Fn(&str) -> (String, Vec<(String, String)>, Chunks) + Send + Sync + 'static,
+) -> (u16, StreamStats) {
+    use std::sync::atomic::Ordering;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let stats = StreamStats::default();
+    let st = stats.clone();
+    let resp = Arc::new(resp);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let (st, resp) = (st.clone(), resp.clone());
+            tokio::spawn(async move {
+                let req = read_request(&mut s).await;
+                st.log.lock().unwrap().push(req.clone());
+                st.requests.fetch_add(1, Ordering::SeqCst);
+                let (status, headers, chunks) = resp(&req);
+                let mut head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                );
+                for (k, v) in headers {
+                    head.push_str(&format!("{k}: {v}\r\n"));
+                }
+                head.push_str("\r\n");
+                if s.write_all(head.as_bytes()).await.is_err() {
+                    st.closed.fetch_add(1, Ordering::SeqCst);
+                    return;
+                }
+                for chunk in chunks {
+                    if s.write_all(&chunk).await.is_err() {
+                        st.closed.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    st.sent.fetch_add(chunk.len(), Ordering::SeqCst);
+                }
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (port, stats)
+}
+
+/// One chunk of `text`.
+pub fn chunk(text: impl Into<String>) -> Chunks {
+    Box::new(std::iter::once(text.into().into_bytes()))
+}
+
 /// Accepts connections but never reads or answers (stalls uploads).
 pub async fn serve_noread() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();

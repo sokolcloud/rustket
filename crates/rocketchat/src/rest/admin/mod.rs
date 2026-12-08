@@ -121,6 +121,34 @@ pub(crate) fn paged<T: serde::de::DeserializeOwned>(
     Ok(p)
 }
 
+/// [`paged`] for records, read one at a time (`rest::record`).
+pub(crate) async fn paged_records<T: crate::rest::record::Record>(
+    rest: &crate::rest::RestClient,
+    path: &str,
+    query: &Query,
+    key: &'static str,
+    page: &Page,
+) -> crate::Result<crate::models::Paginated<T>> {
+    use crate::rest::record::ListSlot;
+    let p = rest
+        .records(
+            rest.get_request(path, query),
+            (ListSlot::<T>::new(key, rest.element_cap()),),
+        )
+        .await?;
+    let num = |k: &str| p.scalars.u64(k);
+    let (count, offset, total) = (num("count"), num("offset"), num("total"));
+    let (list,) = p.slots;
+    let c = list.required()?;
+    let raw_len = c.raw_len as u64;
+    Ok(crate::models::Paginated::from_counted(
+        c,
+        count.unwrap_or(raw_len),
+        offset.unwrap_or(page.offset),
+        total.unwrap_or(0),
+    ))
+}
+
 /// A file for an admin multipart upload (emoji, sound, asset, avatar). Emoji take
 /// their extension from `mime`, sounds from the extension of `filename`
 /// (docs/admin.md §2.4).

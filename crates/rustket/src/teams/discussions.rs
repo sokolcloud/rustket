@@ -365,6 +365,7 @@ mod tests {
                 offset: 0,
                 total: 1,
                 raw_len: 1,
+                refused: 0,
                 dropped: 0,
             }),
         );

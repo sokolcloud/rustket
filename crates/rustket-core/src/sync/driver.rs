@@ -936,6 +936,8 @@ mod tests {
                         .map(|(_, id, _)| id.clone())
                         .collect(),
                     dropped: 0,
+                    refused: 0,
+                    raw_newest_updated: None,
                 }
             }
 
@@ -1661,6 +1663,31 @@ mod tests {
             apply(&mut ws, rooms);
             assert_eq!(time(&ws, "r1"), None);
             assert!(!ws.timeline("r1").unwrap().pagination.loaded);
+        }
+
+        /// A room sync with a refused entry (too large to load) resets
+        /// nothing; its time passes the refused entry, so the next resync
+        /// does not ask for it again.
+        #[test]
+        fn room_sync_with_a_refused_entry_passes_it() {
+            let (mut ws, mut srv) = (Workspace::new(), Server::default());
+            open_with_page(&mut ws, &mut srv, "r1");
+            let epoch = ws.timeline("r1").unwrap().epoch();
+            connection_lost(&mut ws);
+            connected(&mut ws);
+            resync(&mut ws, R::Reconnected);
+            let marks = read_marks(&mut ws, &["r1"]);
+            let mut rooms = answer(&srv, &marks);
+            if let Ok(r) = rooms[0].as_mut() {
+                r.updated.push(msg("gap", "r1", 200_000, "bob"));
+                r.refused = 1;
+                r.raw_newest_updated = Some(ts(250_000));
+            }
+            apply(&mut ws, rooms);
+            let t = ws.timeline("r1").unwrap();
+            assert_eq!(t.epoch(), epoch, "not reset");
+            assert!(t.pagination.loaded && has(&ws, "r1", "r1-m5") && has(&ws, "r1", "gap"));
+            assert_eq!(time(&ws, "r1"), Some(250_000));
         }
 
         /// The desktop after a resync: a room whose room sync failed is reset

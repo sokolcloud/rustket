@@ -111,6 +111,7 @@ fn page(items: Vec<RcMessage>, offset: u64, total: u64) -> Paginated<RcMessage> 
         items,
         offset,
         total,
+        refused: 0,
         dropped: 0,
     }
 }

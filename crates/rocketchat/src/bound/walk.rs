@@ -343,20 +343,34 @@ pub(crate) fn weight(v: &Value) -> u64 {
     let mut w = 0u64;
     let mut stack = vec![v];
     while let Some(v) = stack.pop() {
-        w += VALUE_COST as u64;
         match v {
-            Value::String(s) => w += s.len() as u64,
-            Value::Array(a) => stack.extend(a),
+            Value::String(s) => w += node_weight(s.len()),
+            Value::Array(a) => {
+                w += node_weight(0);
+                stack.extend(a);
+            }
             Value::Object(o) => {
+                w += node_weight(0);
                 for (k, c) in o {
-                    w += k.len() as u64;
+                    w += key_weight(k.len());
                     stack.push(c);
                 }
             }
-            _ => {}
+            _ => w += node_weight(0),
         }
     }
     w
+}
+
+/// The part of [`weight`] one value adds apart from its children:
+/// [`VALUE_COST`] plus the bytes of a string (0 for any other value).
+pub(crate) const fn node_weight(string_len: usize) -> u64 {
+    (VALUE_COST as u64).saturating_add(string_len as u64)
+}
+
+/// The part of [`weight`] an object key adds: its bytes.
+pub(crate) const fn key_weight(key_len: usize) -> u64 {
+    key_len as u64
 }
 
 /// Weight of one entry of an identifier list: [`ID_ENTRY_COST`] plus the

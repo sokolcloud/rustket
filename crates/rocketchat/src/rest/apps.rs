@@ -215,7 +215,12 @@ impl RestClient {
             );
             return Err(Error::from_response(status, reset, &body));
         }
-        let body = resp.bytes().await.map_err(map_timeout)?;
+        let body = super::record::read_capped(resp, super::record::JSON_BODY_MAX)
+            .await
+            .map_err(|e| match e {
+                super::record::ReadError::Http(e) => map_timeout(e),
+                super::record::ReadError::TooLarge => Error::BodyTooLarge,
+            })?;
         InteractionResponse::from_body(&body)
     }
 
@@ -321,7 +326,7 @@ impl RestClient {
             let body = super::error_body(resp).await?;
             return Err(Error::from_response(status, reset, &body));
         }
-        let body = resp.bytes().await?;
+        let body = super::record::read_capped(resp, super::record::JSON_BODY_MAX).await?;
         let failed = serde_json::from_slice::<Value>(&body).is_ok_and(|v| {
             v.get("success").and_then(Value::as_bool) == Some(false)
                 || v.get("status").and_then(Value::as_str) == Some("error")

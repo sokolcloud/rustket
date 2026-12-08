@@ -334,17 +334,16 @@ impl RestClient {
         if let Some(t) = tmid {
             body["tmid"] = Value::String(t.into());
         }
-        let v: Value = self
-            .post(
-                &format!(
-                    "rooms.mediaConfirm/{}/{}",
-                    crate::server_url::encode_segment(rid),
-                    crate::server_url::encode_segment(file_id)
-                ),
-                &body,
-            )
-            .await?;
-        field(v, "message")
+        self.post_one(
+            &format!(
+                "rooms.mediaConfirm/{}/{}",
+                crate::server_url::encode_segment(rid),
+                crate::server_url::encode_segment(file_id)
+            ),
+            &body,
+            "message",
+        )
+        .await
     }
 
     /// Downloads an attachment, avatar or any URL. Server-relative paths are resolved

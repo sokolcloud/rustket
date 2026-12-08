@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::SafeJsonError;
+use crate::{RcDate, SafeJsonError};
 
 fn convert<T: DeserializeOwned>(v: Value) -> Option<T> {
     match serde_json::from_value(v) {
@@ -51,10 +51,64 @@ pub fn vec_from_value<T: DeserializeOwned>(v: Value) -> Vec<T> {
 #[derive(Debug)]
 pub struct Counted<T> {
     pub items: Vec<T>,
-    /// Elements in the server response, including dropped ones.
+    /// Elements in the server response, including refused and dropped ones.
     pub raw_len: usize,
+    /// Elements the client's bounds kept out (never a reason to reset
+    /// anything: the element was valid as far as it was read).
+    pub refused: usize,
     /// Elements that failed to parse and were skipped.
     pub dropped: usize,
+    /// The oldest `ts` of every element read, refused and dropped ones
+    /// included ([`raw_time`]).
+    pub raw_oldest_ts: Option<RcDate>,
+    /// The newest `_updatedAt` of every element read, refused and dropped
+    /// ones included ([`raw_time`]).
+    pub raw_newest_updated: Option<RcDate>,
+}
+
+impl<T> Default for Counted<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            raw_len: 0,
+            refused: 0,
+            dropped: 0,
+            raw_oldest_ts: None,
+            raw_newest_updated: None,
+        }
+    }
+}
+
+impl<T> Counted<T> {
+    /// Takes the raw times of one element into account.
+    pub(crate) fn note_times(&mut self, ts: Option<RcDate>, updated: Option<RcDate>) {
+        if let Some(ts) = ts {
+            self.raw_oldest_ts = Some(self.raw_oldest_ts.map_or(ts, |o| o.min(ts)));
+        }
+        if let Some(u) = updated {
+            self.raw_newest_updated = Some(self.raw_newest_updated.map_or(u, |o| o.max(u)));
+        }
+    }
+}
+
+/// Longest raw time taken from an element: a date string of at most this
+/// many bytes, or `{"$date": ms}` of at most this JSON size.
+pub(crate) const RAW_TIME_MAX: usize = 255;
+
+/// A raw time (`ts`, `_updatedAt`) as the transport takes it from any
+/// element: a string of at most [`RAW_TIME_MAX`] bytes or a small object
+/// (`{"$date": ms}`) that [`RcDate`] reads; anything else is `None`.
+pub(crate) fn raw_time(v: &Value) -> Option<RcDate> {
+    let small = match v {
+        Value::String(s) => s.len() <= RAW_TIME_MAX,
+        Value::Object(_) => crate::bound::raw_json_size(v, RAW_TIME_MAX, 2).is_some(),
+        _ => false,
+    };
+    if small {
+        RcDate::deserialize(v).ok()
+    } else {
+        None
+    }
 }
 
 /// Longest element `_id` a drop log line quotes; a longer one is logged by
@@ -63,14 +117,14 @@ const LOGGED_ID_MAX: usize = 64;
 
 /// The `_id` of a list element as its drop is logged, kept on the stack: the
 /// element itself is consumed by the parse.
-enum LoggedId {
+pub(crate) enum LoggedId {
     Missing,
     Short([u8; LOGGED_ID_MAX], usize),
     Long(usize),
 }
 
 impl LoggedId {
-    fn of(item: &Value) -> Self {
+    pub(crate) fn of(item: &Value) -> Self {
         match item.get("_id").and_then(Value::as_str) {
             None => Self::Missing,
             Some(id) if id.len() > LOGGED_ID_MAX => Self::Long(id.len()),
@@ -81,36 +135,17 @@ impl LoggedId {
             }
         }
     }
-}
 
-/// Parses a top-level list (messages, rooms, …), skipping invalid elements.
-/// Drops are logged at warn level with the element `_id` (its length when it
-/// is over 64 bytes) and the error without payload text ([`SafeJsonError`]),
-/// never content.
-pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
-    let items = match v {
-        Value::Array(items) => items,
-        _ => Vec::new(),
-    };
-    let raw_len = items.len();
-    let mut out = Vec::with_capacity(raw_len);
-    for item in items {
-        let id = LoggedId::of(&item);
-        let e = match serde_json::from_value(item) {
-            Ok(t) => {
-                out.push(t);
-                continue;
-            }
-            Err(e) => e,
-        };
+    /// Logs the drop of an element of type `T` that failed with `e`.
+    pub(crate) fn log_skipped<T>(&self, e: &serde_json::Error) {
         let ty = std::any::type_name::<T>();
-        let error = SafeJsonError(&e);
-        match id {
+        let error = SafeJsonError(e);
+        match self {
             LoggedId::Long(id_len) => {
                 tracing::warn!(id_len, ty, %error, "skipping invalid list element");
             }
             LoggedId::Short(buf, len) => {
-                let id = std::str::from_utf8(&buf[..len]).unwrap_or("?");
+                let id = std::str::from_utf8(&buf[..*len]).unwrap_or("?");
                 tracing::warn!(id, ty, %error, "skipping invalid list element");
             }
             LoggedId::Missing => {
@@ -118,11 +153,38 @@ pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
             }
         }
     }
-    Counted {
-        dropped: raw_len - out.len(),
-        items: out,
-        raw_len,
+}
+
+/// Parses a top-level list (messages, rooms, …), skipping invalid elements.
+/// Drops are logged at warn level with the element `_id` (its length when it
+/// is over 64 bytes) and the error without payload text ([`SafeJsonError`]),
+/// never content. Nothing is refused here (that is the transport's,
+/// `rest::record`); the raw times are taken from every element.
+pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
+    let items = match v {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    let mut out = Counted {
+        raw_len: items.len(),
+        items: Vec::with_capacity(items.len()),
+        ..Counted::default()
+    };
+    for item in items {
+        out.note_times(
+            item.get("ts").and_then(raw_time),
+            item.get("_updatedAt").and_then(raw_time),
+        );
+        let id = LoggedId::of(&item);
+        match serde_json::from_value(item) {
+            Ok(t) => out.items.push(t),
+            Err(e) => {
+                out.dropped += 1;
+                id.log_skipped::<T>(&e);
+            }
+        }
     }
+    out
 }
 
 /// `Option<T>`: invalid → `None`.
