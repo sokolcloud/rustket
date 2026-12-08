@@ -105,6 +105,11 @@ impl App {
                 t!("room_composer.too_long_title"),
                 t!("room_composer.too_long", max = max),
             ),
+            Out::Refused(Refusal::TooManyBytes) => self.toast(
+                BannerKind::Error,
+                t!("room_composer.too_long_title"),
+                t!("room_composer.cannot_send_too_long"),
+            ),
             Out::Refused(Refusal::Command) => self.toast(
                 BannerKind::Warning,
                 t!("scheduled.no_commands"),

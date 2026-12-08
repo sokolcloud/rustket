@@ -701,6 +701,48 @@ room_render.reactions_more:
   es: "+%{count}"
   th: "+%{count}"
   zh: "+%{count}"
+room_render.text_cut:
+  en: "This message is too long: only its beginning is shown."
+  ru: "Сообщение слишком длинное: показано только его начало."
+  es: "Este mensaje es demasiado largo: solo se muestra el principio."
+  th: "ข้อความนี้ยาวเกินไป: แสดงเฉพาะส่วนต้นเท่านั้น"
+  zh: "此消息过长：仅显示开头部分。"
+room_render.attachment_text_cut:
+  en: "This attachment's text is too long: only its beginning is shown."
+  ru: "Текст вложения слишком длинный: показано только его начало."
+  es: "El texto de este adjunto es demasiado largo: solo se muestra el principio."
+  th: "ข้อความของไฟล์แนบนี้ยาวเกินไป: แสดงเฉพาะส่วนต้นเท่านั้น"
+  zh: "此附件的文本过长：仅显示开头部分。"
+room_render.encrypted_too_large:
+  en: "This encrypted message is too large to decrypt."
+  ru: "Зашифрованное сообщение слишком большое, чтобы его расшифровать."
+  es: "Este mensaje cifrado es demasiado grande para descifrarlo."
+  th: "ข้อความที่เข้ารหัสนี้ใหญ่เกินกว่าจะถอดรหัสได้"
+  zh: "此加密消息过大，无法解密。"
+room_render.attachments_hidden_one:
+  en: "%{count} more attachment is not shown."
+  ru: "Ещё %{count} вложение не показано."
+  es: "%{count} adjunto más no se muestra."
+  th: "ไม่ได้แสดงไฟล์แนบอีก %{count} รายการ"
+  zh: "还有 %{count} 个附件未显示。"
+room_render.attachments_hidden_few:
+  en: "%{count} more attachments are not shown."
+  ru: "Ещё %{count} вложения не показаны."
+  es: "%{count} adjuntos más no se muestran."
+  th: "ไม่ได้แสดงไฟล์แนบอีก %{count} รายการ"
+  zh: "还有 %{count} 个附件未显示。"
+room_render.attachments_hidden_many:
+  en: "%{count} more attachments are not shown."
+  ru: "Ещё %{count} вложений не показано."
+  es: "%{count} adjuntos más no se muestran."
+  th: "ไม่ได้แสดงไฟล์แนบอีก %{count} รายการ"
+  zh: "还有 %{count} 个附件未显示。"
+room_render.part_hidden:
+  en: "Part of this message is too large to show."
+  ru: "Часть сообщения слишком большая, чтобы её показать."
+  es: "Parte de este mensaje es demasiado grande para mostrarla."
+  th: "บางส่วนของข้อความนี้ใหญ่เกินกว่าจะแสดงได้"
+  zh: "此消息的部分内容过大，无法显示。"
 room_render.show_less:
   en: "Show less"
   ru: "Свернуть"

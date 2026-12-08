@@ -35,13 +35,13 @@ use tokio::sync::mpsc;
 
 use super::{Query, RestClient, error_body, redirect_error};
 use crate::RcDate;
-use crate::bound::{raw_key_weight, raw_node_weight};
+use crate::bound::{self, GateError, raw_key_weight, raw_node_weight};
 use crate::error::{Error, MethodError, Result};
 use crate::models::admin::{
     AdminRoom, AdminUser, ModerationReport, ReportUser, ReportedMessage, ReportedMessagesRow,
     UserInRole, UserReportsRow,
 };
-use crate::models::lenient::{Counted, LoggedId, raw_time};
+use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
     History, Inquiry, LivechatAgent, Message, Paginated, ReadReceipt, Removed, Room, RoomParent,
     RoomSummary, Subscription, SyncMessages, Team, TeamMember, TeamRoomOfUser, UpdatedSince, User,
@@ -149,19 +149,24 @@ pub(crate) trait Record: Sized + Send + 'static {
     fn from_element(v: Value) -> Element<Self>;
 }
 
-/// Today's typed parse: the model or invalid, never refused.
+/// Today's typed parse: the model, or invalid; refused only when a nested
+/// gated record outside a lenient slot was refused ([`bound::is_refusal`]).
 pub(crate) fn typed<T: DeserializeOwned>(v: Value) -> Element<T> {
     match serde_json::from_value(v) {
         Ok(t) => Element::Kept(t),
+        Err(e) if bound::is_refusal(&e) => Element::Refused,
         Err(e) => Element::Invalid(e),
     }
 }
 
+/// The gate under `MESSAGE`, in place on the element's own value.
 impl Record for Message {
-    // Commit 5: `bound::from_value::<Message>(v, &bound::MESSAGE)`, its
-    // `GateError` mapped to `Refused` or `Invalid`.
     fn from_element(v: Value) -> Element<Self> {
-        typed(v)
+        match bound::from_value::<Self>(v, &bound::MESSAGE) {
+            Ok(m) => Element::Kept(m),
+            Err(GateError::Refused(_)) => Element::Refused,
+            Err(GateError::Invalid(e)) => Element::Invalid(e),
+        }
     }
 }
 
@@ -662,6 +667,7 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+        let mut log = DropLog::default();
         loop {
             let mut st = Weigh::new(self.cap);
             let mut times = Times::default();
@@ -670,20 +676,30 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
                 times: &mut times,
             };
             let Some(v) = seq.next_element_seed(seed)? else {
+                log.finish::<T>(self.out.refused, self.out.dropped);
                 return Ok(());
             };
-            take_element(self.out, v, st.over, times);
+            take_element(self.out, &mut log, v, st.over, times);
         }
     }
 }
 
 /// Counts one element read into `out` and keeps its model if it has one.
-fn take_element<T: Record>(out: &mut Counted<T>, v: Value, over: bool, times: Times) {
+/// A refusal by the gate is logged by the gate (debug, lengths only).
+fn take_element<T: Record>(
+    out: &mut Counted<T>,
+    log: &mut DropLog,
+    v: Value,
+    over: bool,
+    times: Times,
+) {
     out.raw_len += 1;
     out.note_times(times.ts, times.updated);
     if over {
         out.refused += 1;
-        log_refused::<T>();
+        if log.take_line() {
+            log_refused::<T>();
+        }
         return;
     }
     let id = LoggedId::of(&v);
@@ -692,7 +708,9 @@ fn take_element<T: Record>(out: &mut Counted<T>, v: Value, over: bool, times: Ti
         Element::Refused => out.refused += 1,
         Element::Invalid(e) => {
             out.dropped += 1;
-            id.log_skipped::<T>(&e);
+            if log.take_line() {
+                id.log_skipped::<T>(&e);
+            }
         }
     }
 }
@@ -1952,9 +1970,10 @@ impl RestClient {
         } else {
             error_body(resp).await?
         };
-        // The DDP frame is stringified into `message`; anything else is an
-        // HTTP error.
-        let frame = parse_slice(
+        // The DDP frame is stringified into `message`; a body without it is
+        // an HTTP error. A 2xx frame that is not a JSON object is an invalid
+        // answer whose error quotes nothing of it.
+        let text = parse_slice(
             &bytes,
             (TextSlot {
                 key: "message",
@@ -1962,19 +1981,20 @@ impl RestClient {
             },),
         )
         .ok()
-        .and_then(|p| p.slots.0.found)
-        .and_then(|text| parse_slice(text.as_bytes(), (ValueSlot::new("error"), result)).ok())
-        .filter(|p| p.scalars.object);
-        let Some(Parsed {
-            slots: (error, result),
-            ..
-        }) = frame
-        else {
+        .and_then(|p| p.slots.0.found);
+        let Some(text) = text else {
             return Err(Error::from_response(
                 if ok_status { 500 } else { status },
                 None,
                 &bytes,
             ));
+        };
+        let (error, result) = match parse_slice(text.as_bytes(), (ValueSlot::new("error"), result))
+        {
+            Ok(p) if p.scalars.object => p.slots,
+            Ok(_) if ok_status => return Err(not_an_object()),
+            Err(e) if ok_status => return Err(invalid_json(&e, text.len(), false)),
+            _ => return Err(Error::from_response(status, None, &bytes)),
         };
         if let Some(err) = error.found {
             let me: MethodError = serde_json::from_value(err).unwrap_or_default();
@@ -2239,5 +2259,32 @@ mod tests {
         assert_eq!(p.scalars.u64("count"), Some(2));
         assert_eq!(p.scalars.u64("total"), Some(3));
         assert!(p.scalars.object && !p.scalars.failed());
+    }
+
+    /// Per list, the first five refused or dropped elements get a warn line
+    /// each and the rest one summary line with the counts.
+    #[test]
+    fn drops_are_logged_five_times_then_summed() {
+        let items: Vec<String> = (0..20)
+            .map(|i| format!(r#"{{"_id":"bad{i}","rid":7}}"#))
+            .chain((0..3).map(|i| format!(r#"{{"_id":"ok{i}"}}"#)))
+            .collect();
+        let body = format!(r#"{{"messages":[{}]}}"#, items.join(","));
+        let mut c = None;
+        let out = crate::json_error::captured_logs(|| {
+            let p = parse_slice(
+                body.as_bytes(),
+                (ListSlot::<Removed>::new("messages", 1 << 20),),
+            )
+            .unwrap();
+            c = p.slots.0.found;
+        });
+        let c = c.unwrap();
+        assert_eq!((c.items.len(), c.dropped), (3, 20));
+        let warn: Vec<&str> = out.lines().filter(|l| l.starts_with("WARN")).collect();
+        assert_eq!(warn.len(), 6, "{warn:?}");
+        assert!(warn[4].contains("bad4"), "{}", warn[4]);
+        assert!(warn[5].contains("dropped=20"), "{}", warn[5]);
+        assert!(!warn[5].contains("bad"), "{}", warn[5]);
     }
 }

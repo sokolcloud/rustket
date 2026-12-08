@@ -48,6 +48,9 @@ pub fn message(m: &Message) -> Option<Message> {
         c.blocks = None;
         c.mentions = None;
         c.channels = None;
+        // Marks of the decrypted parts (merged by `e2e::merge_payload_marks`)
+        // describe plaintext: dropped with it, derived again on decryption.
+        c.bounded = crate::e2e::shown::envelope_marks(&c.bounded);
     }
     Some(c)
 }

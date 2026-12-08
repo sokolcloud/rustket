@@ -237,7 +237,9 @@ fn size_guard_and_caps() {
 
 #[test]
 fn ephemeral_mention_message() {
-    let SessionEvent::EphemeralMessage(m) = decode_event(&data_message("ephemeral_mention")) else {
+    let SessionEvent::EphemeralMessage(m) =
+        decode_event(&data_message("ephemeral_mention")).unwrap()
+    else {
         panic!()
     };
     assert_eq!(m.u.id, "rocket.cat");
@@ -471,14 +473,14 @@ fn interaction_responses() {
 #[test]
 fn session_events() {
     let SessionEvent::UiInteraction(si) =
-        decode_event(&data_message("synthetic_ui_interaction_errors"))
+        decode_event(&data_message("synthetic_ui_interaction_errors")).unwrap()
     else {
         panic!()
     };
     assert!(matches!(*si, ServerInteraction::Errors { ref view_id, .. } if view_id == "view-1"));
     assert_eq!(si.trigger_id(), "tr2");
 
-    let ev = decode_event(&data_message("synthetic_stream_apps_status"));
+    let ev = decode_event(&data_message("synthetic_stream_apps_status")).unwrap();
     assert_eq!(
         AppsStreamEvent::from_session_event(&ev),
         Some(AppsStreamEvent::StatusUpdate {
@@ -486,7 +488,7 @@ fn session_events() {
             status: AppStatus::ManuallyDisabled
         })
     );
-    let ev = decode_event(&data_message("synthetic_stream_apps_actions"));
+    let ev = decode_event(&data_message("synthetic_stream_apps_actions")).unwrap();
     assert_eq!(
         AppsStreamEvent::from_session_event(&ev),
         Some(AppsStreamEvent::ActionsChanged)

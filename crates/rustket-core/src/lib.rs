@@ -39,6 +39,7 @@ pub mod login;
 pub mod mention_groups;
 pub mod notify;
 pub mod omnichannel;
+pub mod own_state;
 pub mod permissions;
 pub mod policy;
 pub mod poll;

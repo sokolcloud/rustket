@@ -666,6 +666,11 @@ pub(crate) mod tests {
         for k in rustket_core::system_text::KEYS {
             assert!(entries.contains_key(*k), "{k} missing");
         }
+        // Plural keys the desktop computes (`render::plural`).
+        for form in ["one", "few", "many"] {
+            let k = format!("room_render.attachments_hidden_{form}");
+            assert!(entries.contains_key(&k), "{k} missing");
+        }
         // Literal keys in the sources.
         fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap() {

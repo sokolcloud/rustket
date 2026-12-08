@@ -307,6 +307,13 @@ pub fn too_long(text: &str, max: usize) -> bool {
     text.encode_utf16().count() > max
 }
 
+/// Whether `text` is over the most UTF-8 bytes a sent text may have: the
+/// gate cuts a message's `msg` past `rocketchat::bound::MAX_TEXT` (1 MiB),
+/// so a longer one would come back cut and could no longer be edited.
+pub fn too_many_bytes(text: &str) -> bool {
+    text.len() > rocketchat::bound::MAX_TEXT
+}
+
 /// The byte range of `selected` in `text` that contains (or touches) `cursor`
 /// — word/line selections (double/triple click) keep the cursor inside the
 /// selected text without an anchor.

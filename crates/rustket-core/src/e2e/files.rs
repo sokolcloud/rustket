@@ -101,6 +101,7 @@ pub fn upload_payload(
         attachments: Some(vec![att]),
         files: Some(vec![file.clone()]),
         file: Some(file),
+        ..Default::default()
     }
 }
 

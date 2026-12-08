@@ -53,6 +53,9 @@ const FIXED: &[&str] = &[
     "overflow deserializing Duration",
     "overflow deserializing SystemTime",
     "overflow deserializing SystemTime epoch offset",
+    // `bound::GateError::fixed_text`.
+    "record refused",
+    "invalid record",
     // `RcDate`, `TextObject`.
     "invalid date",
     "timestamp out of range",

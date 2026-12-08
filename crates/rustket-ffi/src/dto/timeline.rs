@@ -11,7 +11,9 @@ use rocketchat::ServerUrl;
 use rocketchat::models::{Message, MessageAttachment};
 use rustket_core::Workspace;
 use rustket_core::e2e::outgoing::{self, Mode};
+use rustket_core::e2e::shown;
 use rustket_core::emoji::ResolvedEmoji;
+use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, PostBlock};
 use rustket_core::room_list::{self as core_list, Avatar, RoomListOptions};
 use rustket_core::system_text::{self, Arg};
@@ -122,6 +124,12 @@ pub struct MessageRow {
     pub thread_replies: Option<u64>,
     /// Files and other attachments, one stub each, in order.
     pub attachments: Vec<AttachmentStub>,
+    /// Attachments past the client's bounds that the row does not have: say
+    /// "N more attachments are hidden" after the others (0: none).
+    pub more_attachments: u32,
+    /// A part of the message the client would show (files, link previews,
+    /// interactive blocks) was too large and is missing: add a note.
+    pub part_hidden: bool,
     /// Reactions, sorted by shortcode.
     pub reactions: Vec<ReactionStub>,
     pub delivery: Delivery,
@@ -148,12 +156,14 @@ pub struct Author {
 /// What a row shows as its content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum MessageBody {
-    /// Message text.
-    Rich { text: RichText },
+    /// Message text. `text_cut`: the text was longer than the client keeps
+    /// and this is its beginning; add a note under it.
+    Rich { text: RichText, text_cut: bool },
     /// A system message ("alice joined the room"): one line, drawn centred or
     /// dimmed, without the author header.
     System { text: LocalizedText },
-    /// End-to-end encrypted and not decrypted: show a placeholder.
+    /// End-to-end encrypted and not decrypted, or with nothing to decrypt
+    /// (its encrypted part was too large to keep): show a placeholder.
     Encrypted,
     /// The message was deleted: show a placeholder.
     Removed,
@@ -417,6 +427,8 @@ fn message_row(item: &TimelineItem, cx: &RowContext<'_>) -> MessageRow {
         // A system or removed message shows none; an undecrypted one may
         // carry plaintext next to its envelope that must not be shown.
         attachments: if rich { attachments(m) } else { Vec::new() },
+        more_attachments: if rich { m.bounded.more_attachments } else { 0 },
+        part_hidden: rich && m.bounded.part_hidden,
         reactions: if matches!(body, MessageBody::System { .. }) {
             Vec::new()
         } else {
@@ -448,7 +460,7 @@ fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
         MessageBody::System {
             text: system_text(m, cx.real_names),
         }
-    } else if m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m) {
+    } else if m.is_encrypted() && (!shown::is_decrypted(m) || shown::is_stub(m)) {
         MessageBody::Encrypted
     } else {
         let rich = RichContext {
@@ -458,6 +470,7 @@ fn body(m: &Message, cx: &RowContext<'_>) -> MessageBody {
         };
         MessageBody::Rich {
             text: rich_text(m, &rich),
+            text_cut: m.bounded.text_cut.is_some(),
         }
     }
 }
@@ -563,20 +576,21 @@ fn attachments(m: &Message) -> Vec<AttachmentStub> {
 }
 
 /// A custom emoji of the server wins over a Unicode emoji of the same name,
-/// as on the desktop.
+/// as on the desktop. The count of a list the gate cut is its original one;
+/// `mine` is set only when the user is known to be in it.
 fn reactions(m: &Message, ws: &Workspace) -> Vec<ReactionStub> {
     let me = ws.username();
     m.reactions
         .iter()
         .flatten()
         .filter(|(_, r)| !r.usernames.is_empty())
-        .map(|(code, r)| ReactionStub {
+        .map(|(code, _)| ReactionStub {
             emoji: match ws.emoji().resolve(code) {
                 Some(ResolvedEmoji::Unicode(u)) => u.to_owned(),
                 _ => sanitize_bidi(code).into_owned(),
             },
-            count: u32::try_from(r.usernames.len()).unwrap_or(u32::MAX),
-            mine: me.is_some_and(|me| r.usernames.iter().any(|u| u == me)),
+            count: u32::try_from(own_state::reaction_count(m, code)).unwrap_or(u32::MAX),
+            mine: own_state::reaction(m, code, me) == OwnState::Yes,
         })
         .collect()
 }
@@ -911,7 +925,7 @@ mod tests {
             edited.author.avatar_url.as_deref(),
             Some("https://chat.example.com/avatar/bob?size=128")
         );
-        let MessageBody::Rich { text: rich } = &edited.body else {
+        let MessageBody::Rich { text: rich, .. } = &edited.body else {
             panic!("{:?}", edited.body);
         };
         assert_eq!(rich.blocks[0].spans[0].text, "text of edited");
@@ -1070,6 +1084,69 @@ mod tests {
         );
     }
 
+    /// What the gate shortened is said on the row: a cut text, hidden
+    /// attachments and parts, the original count of a cut reaction, and a
+    /// stub (an encrypted message whose envelope was removed) as encrypted.
+    #[test]
+    fn degraded_message_rows() {
+        let mut ws = open();
+        let long = "x".repeat((1 << 20) + 10);
+        ws.apply_message(msg("long", 0, "bob", json!({ "msg": long })));
+        let atts: Vec<Value> = (0..200)
+            .map(|i| json!({"title": format!("a{i}")}))
+            .collect();
+        let big_id = "f".repeat(300);
+        ws.apply_message(msg(
+            "many",
+            100,
+            "bob",
+            json!({"attachments": atts, "file": {"_id": big_id, "name": "n"}}),
+        ));
+        let mut head: Vec<String> = (0..30_000).map(|i| format!("u{i:05}")).collect();
+        let mut tail = head.clone();
+        head.insert(0, "me".into());
+        tail.push("me".into());
+        ws.apply_message(msg(
+            "react",
+            200,
+            "bob",
+            json!({"reactions": {":a:": {"usernames": head}, ":b:": {"usernames": tail}}}),
+        ));
+        let mut stub = msg(
+            "stub",
+            300,
+            "bob",
+            json!({"t": "e2e", "msg": "", "content": {"algorithm": "rc.v2.aes-sha2", "kid": "k",
+                    "iv": "aXY=", "ciphertext": "x".repeat((1 << 20) + 8192)}}),
+        );
+        assert!(stub.content.is_none() && stub.bounded.encrypted_too_large);
+        // Even shown as processed by an app that decrypts in place.
+        shown::set_marker(&mut stub, shown::DECRYPTED);
+        ws.apply_message(stub);
+        let s = snap(&ws);
+
+        let MessageBody::Rich { text_cut, .. } = &row(&s, "long").body else {
+            panic!("not rich");
+        };
+        assert!(*text_cut);
+        assert!(!row(&s, "long").part_hidden);
+        let many = row(&s, "many");
+        assert_eq!(many.attachments.len(), 128);
+        assert_eq!(many.more_attachments, 72);
+        assert!(many.part_hidden);
+        let MessageBody::Rich { text_cut, .. } = &many.body else {
+            panic!("not rich");
+        };
+        assert!(!*text_cut);
+        let reactions = &row(&s, "react").reactions;
+        assert_eq!(reactions[0].count, 30_001);
+        assert!(!reactions[0].mine, "the own entry is in the dropped head");
+        assert_eq!(reactions[1].count, 30_001);
+        assert!(reactions[1].mine);
+        assert_eq!(row(&s, "stub").body, MessageBody::Encrypted);
+        assert!(row(&s, "stub").attachments.is_empty());
+    }
+
     #[test]
     fn forwarded_message_row() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1085,7 +1162,8 @@ mod tests {
         assert_eq!(
             r.body,
             MessageBody::Rich {
-                text: RichText { blocks: Vec::new() }
+                text: RichText { blocks: Vec::new() },
+                text_cut: false,
             }
         );
         assert_eq!(
@@ -1534,7 +1612,7 @@ mod tests {
                 MessageBody::System { text } => args(text, &mut out),
                 // Every span's text (mentions, link-host hints), link and
                 // emoji image.
-                MessageBody::Rich { text } => {
+                MessageBody::Rich { text, .. } => {
                     for s in text.blocks.iter().flat_map(|b| &b.spans) {
                         out.push(s.text.clone());
                         out.extend(s.link.clone());

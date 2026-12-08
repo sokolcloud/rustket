@@ -334,6 +334,7 @@ fn process_e2e(m: &mut Message, env: &Env<'_>, with_quotes: bool) -> bool {
     let marker = match result {
         DecryptResult::Decrypted(d) => {
             let p = &d.message;
+            mark::merge_payload_marks(m, p);
             m.msg = p.text().to_owned();
             let md = markdown::parse(&m.msg);
             m.md = (!md.is_empty()).then_some(md);

@@ -10,6 +10,13 @@ use rustket_core::Workspace;
 /// encrypted).
 pub fn prepare(ws: &Workspace, mut n: Box<DesktopNotification>) -> Box<DesktopNotification> {
     let Some(content) = n.payload.message.content.clone() else {
+        // The gate removed an envelope over its bound: "Encrypted message"
+        // where the server sent only the "<sender>:" prefix (it sends its own
+        // text for the web's confirm-upload edge with an image).
+        let bare = n.text.trim().is_empty() || n.text.trim_end().ends_with(':');
+        if n.payload.message.t.as_deref() == Some("e2e") && bare {
+            set_body(&mut n, t!("e2e.encrypted_message").into_owned());
+        }
         return n;
     };
     let decrypted = ws.e2e().and_then(|m| {
@@ -19,7 +26,13 @@ pub fn prepare(ws: &Workspace, mut n: Box<DesktopNotification>) -> Box<DesktopNo
         Some(text) if !text.trim().is_empty() => cut(text),
         _ => t!("e2e.encrypted_message").into_owned(),
     };
-    // Keep the server's "<sender>: " prefix (group rooms), replace the rest.
+    set_body(&mut n, body);
+    n
+}
+
+/// `body` in place of the text of `n`, after the server's "<sender>: "
+/// prefix (group rooms).
+fn set_body(n: &mut DesktopNotification, body: String) {
     let prefix = n.text.trim_end();
     n.text = if prefix.is_empty() {
         body.clone()
@@ -30,7 +43,6 @@ pub fn prepare(ws: &Workspace, mut n: Box<DesktopNotification>) -> Box<DesktopNo
     };
     n.payload.message.msg = body;
     n.payload.message.content = None;
-    n
 }
 
 /// Longest decrypted body a notification carries, in bytes.
@@ -75,6 +87,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(prepare(&ws, Box::new(p)).text, "hello");
+    }
+
+    /// A message whose envelope the gate removed (a stub) says "Encrypted
+    /// message" where the server sent only the "<sender>:" prefix; a text of
+    /// the server's own and a plain notification stay as sent.
+    #[test]
+    fn a_removed_envelope_says_encrypted() {
+        rust_i18n::set_locale("en");
+        let ws = Workspace::new();
+        let stub = |text: &str, t: Option<&str>| {
+            let mut n = DesktopNotification {
+                text: text.into(),
+                ..Default::default()
+            };
+            n.payload.rid = "r".into();
+            n.payload.message.t = t.map(Into::into);
+            n.payload.message.msg = String::new();
+            prepare(&ws, Box::new(n)).text
+        };
+        let encrypted = t!("e2e.encrypted_message").into_owned();
+        assert_eq!(stub("bob: ", Some("e2e")), format!("bob: {encrypted}"));
+        assert_eq!(stub("", Some("e2e")), encrypted);
+        assert_eq!(
+            stub("bob: User uploaded an image", Some("e2e")),
+            "bob: User uploaded an image"
+        );
+        assert_eq!(stub("bob: ", None), "bob: ");
     }
 
     #[tokio::test]

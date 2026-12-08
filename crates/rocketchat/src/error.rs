@@ -318,6 +318,7 @@ impl Error {
 
     /// Maps a DDP/`method.call` error, recognising 2FA and auth failures.
     pub fn from_method_error(e: MethodError) -> Self {
+        let e = e.bounded();
         match e.code().as_deref() {
             Some("totp-required") => {
                 Error::TwoFactorRequired(TwoFactorChallenge::from_details(e.details.as_ref()))
@@ -368,6 +369,7 @@ impl Error {
                 _ => Error::Status { status, body: text },
             };
         };
+        let b = b.bounded();
         let error = match &b.error {
             Some(Value::String(s)) => Some(s.clone()),
             Some(Value::Number(n)) => Some(n.to_string()),
@@ -418,6 +420,11 @@ impl Error {
     }
 }
 
+/// Characters of an error answer's text fields kept.
+const ERROR_TEXT_MAX: usize = 512;
+/// JSON size up to which an error answer's `details` is kept.
+const ERROR_DETAILS_MAX: usize = 64 << 10;
+
 #[derive(Deserialize)]
 struct ErrorBody {
     #[serde(default)]
@@ -432,10 +439,102 @@ struct ErrorBody {
     details: Option<Value>,
 }
 
+impl ErrorBody {
+    /// The text fields cut to [`ERROR_TEXT_MAX`] characters, `details` only
+    /// up to [`ERROR_DETAILS_MAX`] of JSON: a server's error stays small in
+    /// every error text and log line made from it.
+    fn bounded(mut self) -> Self {
+        if let Some(Value::String(e)) = &mut self.error {
+            cut_error_text(e);
+        }
+        for s in [&mut self.error_type, &mut self.message, &mut self.reason]
+            .into_iter()
+            .flatten()
+        {
+            cut_error_text(s);
+        }
+        if !details_fit(self.details.as_ref()) {
+            self.details = None;
+        }
+        self
+    }
+}
+
+impl MethodError {
+    /// The texts cut to `ERROR_TEXT_MAX` characters and `details` dropped
+    /// past `ERROR_DETAILS_MAX`, as an HTTP error body (`ErrorBody::bounded`):
+    /// a `method.call` or DDP error stays small in every text and log line.
+    pub fn bounded(mut self) -> Self {
+        if let Some(Value::String(e)) = &mut self.error {
+            cut_error_text(e);
+        }
+        for s in [&mut self.reason, &mut self.message, &mut self.error_type]
+            .into_iter()
+            .flatten()
+        {
+            cut_error_text(s);
+        }
+        if !details_fit(self.details.as_ref()) {
+            self.details = None;
+        }
+        self
+    }
+}
+
+/// `s` cut to [`ERROR_TEXT_MAX`] characters.
+fn cut_error_text(s: &mut String) {
+    if let Some(at) = crate::bound::text::char_index(s, ERROR_TEXT_MAX) {
+        crate::bound::text::cut_owned(s, at, None);
+    }
+}
+
+/// Whether an error's `details` is at most [`ERROR_DETAILS_MAX`] of JSON (or absent).
+fn details_fit(d: Option<&Value>) -> bool {
+    d.is_none_or(|d| crate::bound::raw_json_size(d, ERROR_DETAILS_MAX, 128).is_some())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A `method.call` or DDP error is cut like an HTTP error body.
+    #[test]
+    fn method_errors_are_bounded() {
+        let big = || MethodError {
+            error: Some(serde_json::json!("e".repeat(2000))),
+            reason: Some("é".repeat(100_000)),
+            message: Some("m".repeat(100_000)),
+            error_type: Some("t".repeat(2000)),
+            details: Some(serde_json::json!({"k": "v".repeat(100_000)})),
+        };
+        let chars = |s: &Option<String>| s.as_deref().map_or(0, |s| s.chars().count());
+        match Error::from_method_error(big()) {
+            Error::Method(m) => {
+                for (name, s) in [
+                    ("reason", &m.reason),
+                    ("message", &m.message),
+                    ("errorType", &m.error_type),
+                ] {
+                    assert!(chars(s) <= ERROR_TEXT_MAX, "{name}: {}", chars(s));
+                }
+                let code = m.code().unwrap_or_default().chars().count();
+                assert!(code <= ERROR_TEXT_MAX, "error: {code}");
+                assert_eq!(m.details, None);
+            }
+            e => panic!("{:?}", std::mem::discriminant(&e)),
+        }
+        let limited = MethodError {
+            error: Some(serde_json::json!("too-many-requests")),
+            ..big()
+        };
+        match Error::from_method_error(limited) {
+            Error::RateLimited { message, .. } => {
+                assert!(chars(&message) <= ERROR_TEXT_MAX, "{}", chars(&message));
+            }
+            e => panic!("{:?}", std::mem::discriminant(&e)),
+        }
+    }
 
     #[test]
     fn totp_required_email() {

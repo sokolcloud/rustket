@@ -38,7 +38,8 @@ const PREVIEW_BASE: usize = 10_000;
 const SPOILER_BASE: usize = 100_000;
 
 /// The attachments of `msg`, each a part of the row `budget`: what does
-/// not fit is cut with "Show more", or hidden once the budget is spent.
+/// not fit is cut with "Show more", or hidden once the budget is spent. A
+/// card whose text the gate cut is followed by its note.
 pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget) -> Vec<El> {
     let Some(list) = &msg.attachments else {
         return Vec::new();
@@ -61,6 +62,7 @@ pub(super) fn attachments(msg: &Message, rc: &RenderCtx<'_>, budget: &mut Budget
         out.push(super::part_controls(
             el, &msg.id, key, level, false, spent.cut, rc,
         ));
+        out.extend(super::marks::attachment_text_cut(msg, i));
     }
     out
 }

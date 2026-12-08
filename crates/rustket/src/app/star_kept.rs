@@ -310,6 +310,10 @@ impl App {
         rid: &str,
         tmid: &str,
     ) -> Task<Message> {
+        if !rustket_core::service_sync::valid_id(rid) || !rustket_core::service_sync::valid_id(tmid)
+        {
+            return Task::none();
+        }
         let ts = self.servers.get(sid).and_then(|s| {
             s.workspace
                 .thread_index()

@@ -571,12 +571,18 @@ the notice.
 - `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
   disabled: `EncryptionRequired`, `NotJoined`, `Archived`, `Muted`,
   `ReadOnly`, `YouBlocked`, `BlockedByPartner`.
-- `MessageBody`: `Rich { text }` (a flat `RichText`: blocks with a kind and a
-  quote depth, spans with style flags and an optional link, mention, emoji
-  or timestamp; links only `http`, `https`, `mailto`), `System { text }` (a
-  `LocalizedText`), `Encrypted` (not decrypted: a placeholder), `Removed`.
+- `MessageBody`: `Rich { text, text_cut }` (a flat `RichText`: blocks with a
+  kind and a quote depth, spans with style flags and an optional link,
+  mention, emoji or timestamp; links only `http`, `https`, `mailto`;
+  `text_cut`: the core kept only the first MiB of the text, add a note),
+  `System { text }` (a `LocalizedText`), `Encrypted` (not decrypted, or its
+  envelope was too large to keep: a placeholder), `Removed`.
   System types hidden by the server's or the room's settings, and `command`
-  messages, are not in `rows`.
+  messages, are not in `rows`. What the core's bounds dropped is said on the
+  row: `more_attachments` (attachments past the bounds, not in
+  `attachments`), `part_hidden` (files, link previews or blocks dropped);
+  `ReactionStub.count` is the original count of a cut list and `mine` is
+  set only when the user is in its kept part.
 - `load_older()`: `true` once a page is loaded and published (pages that
   show nothing, such as thread replies, are skipped); `false` at the start of
   the room or while a page loads. A failure is returned and shown as

@@ -1,15 +1,26 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::md::Root;
 use super::{UserRef, lenient, null_default};
 use crate::RcDate;
+use crate::bound::{self, Bounded, Marks as _, MessageMarks};
 
 /// IMessage.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+///
+/// Every `Message` built from JSON passes the gate (`bound::MESSAGE`, design
+/// §3.3): `Deserialize` walks the value under the profile, so nested and
+/// generic contexts are bounded too; the transport and the pump call
+/// [`bound::from_value`] / [`bound::from_ref`] directly. The derived code is
+/// kept through `remote = "Self"`: the inherent `Message::deserialize` and
+/// `Message::serialize` are that derived code, without the gate. Never call
+/// `Message::deserialize` on network or cached data; use `serde_json` or
+/// `bound::from_value` / `from_ref` / `from_cache`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Message {
     #[serde(rename = "_id")]
     pub id: String,
@@ -210,6 +221,166 @@ pub struct Message {
     /// `livechat_transcript_history`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_data: Option<Value>,
+    /// What the gate cut (design §3.3.7). Stored under `_rustketBounded` in
+    /// the cache only when not empty, so an ordinary message's JSON does not
+    /// change; never read by the derived code (the gate sets it, and only
+    /// `bound::from_cache` reads stored marks back).
+    #[serde(
+        rename = "_rustketBounded",
+        skip_serializing_if = "MessageMarks::is_empty",
+        skip_deserializing
+    )]
+    pub bounded: MessageMarks,
+    /// Weight of the walked record (design §3.3.3); set by the gate and
+    /// recomputed on every parse, cache read-back included.
+    #[serde(skip)]
+    pub weight: u32,
+}
+
+/// Field by field, without `weight`: it measures the JSON the message was
+/// read from (a DDP `{"$date": …}` weighs more than the ISO string of the
+/// same time), not the message. The destructuring names every field, so a
+/// new one cannot be left out.
+impl PartialEq for Message {
+    fn eq(&self, o: &Self) -> bool {
+        let Self {
+            id,
+            rid,
+            msg,
+            ts,
+            u,
+            t,
+            md,
+            attachments,
+            file,
+            files,
+            reactions,
+            mentions,
+            channels,
+            urls,
+            tmid,
+            tshow,
+            tcount,
+            tlm,
+            replies,
+            drid,
+            dcount,
+            dlm,
+            pinned,
+            pinned_at,
+            pinned_by,
+            starred,
+            edited_at,
+            edited_by,
+            groupable,
+            alias,
+            avatar,
+            emoji,
+            bot,
+            blocks,
+            e2e,
+            content,
+            e2e_mentions,
+            hidden,
+            updated_at,
+            role,
+            custom_fields,
+            unread,
+            temp,
+            token,
+            transfer_data,
+            comment,
+            transcript_requested,
+            priority_data,
+            sla_data,
+            navigation,
+            request_data,
+            bounded,
+            weight: _,
+        } = self;
+        *id == o.id
+            && *rid == o.rid
+            && *msg == o.msg
+            && *ts == o.ts
+            && *u == o.u
+            && *t == o.t
+            && *md == o.md
+            && *attachments == o.attachments
+            && *file == o.file
+            && *files == o.files
+            && *reactions == o.reactions
+            && *mentions == o.mentions
+            && *channels == o.channels
+            && *urls == o.urls
+            && *tmid == o.tmid
+            && *tshow == o.tshow
+            && *tcount == o.tcount
+            && *tlm == o.tlm
+            && *replies == o.replies
+            && *drid == o.drid
+            && *dcount == o.dcount
+            && *dlm == o.dlm
+            && *pinned == o.pinned
+            && *pinned_at == o.pinned_at
+            && *pinned_by == o.pinned_by
+            && *starred == o.starred
+            && *edited_at == o.edited_at
+            && *edited_by == o.edited_by
+            && *groupable == o.groupable
+            && *alias == o.alias
+            && *avatar == o.avatar
+            && *emoji == o.emoji
+            && *bot == o.bot
+            && *blocks == o.blocks
+            && *e2e == o.e2e
+            && *content == o.content
+            && *e2e_mentions == o.e2e_mentions
+            && *hidden == o.hidden
+            && *updated_at == o.updated_at
+            && *role == o.role
+            && *custom_fields == o.custom_fields
+            && *unread == o.unread
+            && *temp == o.temp
+            && *token == o.token
+            && *transfer_data == o.transfer_data
+            && *comment == o.comment
+            && *transcript_requested == o.transcript_requested
+            && *priority_data == o.priority_data
+            && *sla_data == o.sla_data
+            && *navigation == o.navigation
+            && *request_data == o.request_data
+            && *bounded == o.bounded
+    }
+}
+
+impl Bounded for Message {
+    type Marks = MessageMarks;
+
+    /// The derived code on the walked value (`Self::deserialize` here is the
+    /// inherent one of `remote = "Self"`), then the marks and the weight.
+    fn from_walked(value: Value, marks: MessageMarks, weight: u32) -> serde_json::Result<Self> {
+        let mut m = Self::deserialize(value)?;
+        m.bounded = marks;
+        m.weight = weight;
+        Ok(m)
+    }
+}
+
+/// The gate under `MESSAGE`, for nested and generic contexts. Its errors are
+/// the fixed texts of [`bound::GateError::fixed_text`]: a refusal is told
+/// apart by [`bound::is_refusal`].
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        bound::from_value::<Self>(v, &bound::MESSAGE).map_err(|e| D::Error::custom(e.fixed_text()))
+    }
+}
+
+/// The derived serializer (`_rustketBounded` only when there are marks).
+impl Serialize for Message {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, s)
+    }
 }
 
 impl Message {

@@ -21,6 +21,8 @@ pub struct ReactionGroup {
     /// Shortcode as stored (`:thumbsup:`).
     pub emoji: String,
     pub users: Vec<Reactor>,
+    /// Users who reacted: the original count when the gate cut `users` (`own_state::reaction_count`).
+    pub count: usize,
 }
 
 /// Non-empty reactions of `m`, by count (descending), then emoji key. Names
@@ -51,15 +53,11 @@ pub fn groups(m: &Message, presence: &Presence) -> Vec<ReactionGroup> {
             ReactionGroup {
                 emoji: emoji.clone(),
                 users,
+                count: crate::own_state::reaction_count(m, emoji),
             }
         })
         .collect();
-    out.sort_by(|a, b| {
-        b.users
-            .len()
-            .cmp(&a.users.len())
-            .then_with(|| a.emoji.cmp(&b.emoji))
-    });
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.emoji.cmp(&b.emoji)));
     out
 }
 
@@ -92,7 +90,7 @@ pub fn by_user(groups: &[ReactionGroup]) -> Vec<(Reactor, Vec<String>)> {
 
 /// Total number of reactions (one per user and emoji).
 pub fn total(groups: &[ReactionGroup]) -> usize {
-    groups.iter().map(|g| g.users.len()).sum()
+    groups.iter().map(|g| g.count).sum()
 }
 
 /// `shouldReact` of a click on reaction `emoji` (with or without colons) of

@@ -1793,8 +1793,8 @@ fn thread_row(t: &ThreadListItem, ctx: &SidebarCtx<'_>) -> Element<'static, Mess
     let p = thread_row_props(t, ctx);
     let kept_enabled = ctx.workspace.thread_index().kept_enabled();
     let star_enabled = can_star_thread(ctx.workspace, &t.rid);
-    let flags =
-        super::flag_menu::can_flag_thread(ctx.workspace, &t.rid).then(|| ctx.workspace.flags());
+    let flags = super::flag_menu::can_flag_thread(ctx.workspace, &t.rid, &t.tmid)
+        .then(|| ctx.workspace.flags());
     let key = hash_of((
         "thread",
         row_key(&t.tmid, &p),
@@ -3682,7 +3682,7 @@ mod tests {
                     if rid == "r0000" && tmid == "t000"
             ));
             assert!(crate::workspace::flag_menu::can_flag_thread(
-                &fx.ws, "r0000"
+                &fx.ws, "r0000", "t000"
             ));
             set_flags(
                 &mut fx.ws,

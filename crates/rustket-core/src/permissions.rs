@@ -171,6 +171,54 @@ pub fn can_block_in(ws: &Workspace, rid: &str) -> bool {
     })
 }
 
+/// Why the client must not edit a message the gate changed (design §3.5
+/// "Actions"): its text was cut (`TextCut`), its decrypted payload pruned
+/// (`PayloadPruned`), its encrypted envelope removed (`EnvelopeTooLarge`) or
+/// the text of a described first attachment cut (`DescriptionCut`); an edit
+/// would save what the client kept over the original. Apart from
+/// [`can_edit_message`], which follows the server's rules: the UI hides Edit
+/// for it and says why when an edit is started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundEditRefusal {
+    /// `msg` was cut to its first MiB (`text_cut`).
+    TextCut,
+    /// The decrypted payload was pruned (`payload_pruned`).
+    PayloadPruned,
+    /// The encrypted `content` was over its bound and removed
+    /// (`encrypted_too_large`): an edit would replace an envelope the client never had.
+    EnvelopeTooLarge,
+    /// A text of the first attachment was cut while it has a `description`:
+    /// the server writes an edit of such a message into that description.
+    DescriptionCut,
+}
+
+impl BoundEditRefusal {
+    pub fn i18n_key(&self) -> &'static str {
+        "room_composer.cannot_edit_too_long"
+    }
+}
+
+/// [`BoundEditRefusal`] of `m`, if any. A mark read from a tampered cache
+/// can only remove the action, never show something else.
+pub fn bound_edit_refusal(m: &Message) -> Option<BoundEditRefusal> {
+    if m.bounded.text_cut.is_some() {
+        Some(BoundEditRefusal::TextCut)
+    } else if m.bounded.payload_pruned {
+        Some(BoundEditRefusal::PayloadPruned)
+    } else if m.bounded.encrypted_too_large {
+        Some(BoundEditRefusal::EnvelopeTooLarge)
+    } else if m.bounded.cut_attachments.contains(&0)
+        && m.attachments
+            .as_ref()
+            .and_then(|a| a.first())
+            .is_some_and(|a| a.description.is_some())
+    {
+        Some(BoundEditRefusal::DescriptionCut)
+    } else {
+        None
+    }
+}
+
 /// `canEditMessage` as the web client's Edit action and the server's
 /// `updateMessage` apply it: not for pending or system messages, only with a
 /// subscription (web client); `edit-message`, or own message with
@@ -620,6 +668,75 @@ mod tests {
         let mut sys = own.clone();
         sys.t = Some("uj".into());
         assert!(!can_edit_message(&ws, &sys, now()));
+    }
+
+    /// A message whose text or decrypted payload the gate shortened is not
+    /// editable by the client, apart from the server's rules.
+    #[test]
+    fn bound_edit_refusals() {
+        use rocketchat::bound;
+        let ws = base();
+        let gated =
+            |v: serde_json::Value| -> Message { bound::from_value(v, &bound::MESSAGE).unwrap() };
+        let own = |text: String| {
+            json!({"_id": "m", "rid": "r", "msg": text, "u": {"_id": "me", "username": "me"},
+                   "ts": ts(95 * 60_000)})
+        };
+        let ordinary = gated(own("hello".into()));
+        assert_eq!(bound_edit_refusal(&ordinary), None);
+        let cut = gated(own("é".repeat(600_000)));
+        assert!(cut.bounded.text_cut.is_some());
+        assert_eq!(bound_edit_refusal(&cut), Some(BoundEditRefusal::TextCut));
+        // The server's rules alone would allow it: the refusal is apart.
+        assert!(can_edit_message(&ws, &cut, now()));
+        let mut pruned = ordinary.clone();
+        pruned.bounded.payload_pruned = true;
+        assert_eq!(
+            bound_edit_refusal(&pruned),
+            Some(BoundEditRefusal::PayloadPruned)
+        );
+        let mut envelope = ordinary.clone();
+        envelope.bounded.encrypted_too_large = true;
+        assert_eq!(
+            bound_edit_refusal(&envelope),
+            Some(BoundEditRefusal::EnvelopeTooLarge)
+        );
+        let mut described = ordinary.clone();
+        described.attachments = Some(vec![rocketchat::models::MessageAttachment {
+            description: Some("d".into()),
+            ..Default::default()
+        }]);
+        described.bounded.cut_attachments = vec![0];
+        assert_eq!(
+            bound_edit_refusal(&described),
+            Some(BoundEditRefusal::DescriptionCut)
+        );
+        let mut captioned = described.clone();
+        captioned.bounded.cut_attachments.clear();
+        assert_eq!(
+            bound_edit_refusal(&captioned),
+            None,
+            "an uncut captioned file stays editable"
+        );
+        let mut later_cut = described.clone();
+        later_cut
+            .attachments
+            .as_mut()
+            .unwrap()
+            .push(rocketchat::models::MessageAttachment::default());
+        later_cut.bounded.cut_attachments = vec![1];
+        assert_eq!(
+            bound_edit_refusal(&later_cut),
+            None,
+            "only attachment 0's cut counts"
+        );
+        let mut plain = described.clone();
+        plain.attachments = Some(vec![rocketchat::models::MessageAttachment::default()]);
+        assert_eq!(bound_edit_refusal(&plain), None);
+        assert_eq!(
+            BoundEditRefusal::TextCut.i18n_key(),
+            "room_composer.cannot_edit_too_long"
+        );
     }
 
     #[test]

@@ -1036,7 +1036,9 @@ pub fn is_sequential<Tz: TimeZone>(
     if prev.groupable == Some(false) || cur.groupable == Some(false) {
         return false;
     }
-    if prev.u.id != cur.u.id
+    // An author id the gate emptied.
+    if prev.u.id.is_empty()
+        || prev.u.id != cur.u.id
         || prev.alias != cur.alias
         || prev.avatar != cur.avatar
         || prev.emoji != cur.emoji
@@ -1601,6 +1603,20 @@ mod tests {
         let mut ungroup = b.clone();
         ungroup.groupable = Some(false);
         assert!(!is_sequential(&a, &ungroup, 300, &utc, None));
+        // Author ids the gate emptied: two authors, never one group.
+        let mut first = msg("a", "r", 1_000_000, "");
+        first.u.username = Some("x".into());
+        let mut second = msg("b", "r", 1_060_000, "");
+        second.u.username = Some("y".into());
+        assert!(
+            !is_sequential(&first, &second, 300, &utc, None),
+            "emptied author ids"
+        );
+        second.u.username = Some("x".into());
+        assert!(
+            !is_sequential(&first, &second, 300, &utc, None),
+            "emptied author ids of one username"
+        );
     }
 
     #[test]
