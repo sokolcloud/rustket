@@ -75,6 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times out, and a failed download whose error page arrives a byte at a
   time ends within a minute instead of hanging: an error answer is read to
   at most 64 KiB.
+- A very large answer from the server no longer has to fit in memory
+  whole: lists of messages, rooms and users are read one entry at a time
+  (an entry over 512 MiB is left out), and any other answer is read to at
+  most 64 MiB (256 MiB for a method call). A request whose answer passes
+  its limit ends with "The server's response is too large to load."
+  instead of exhausting memory.
+- A room's history continues past a page of messages that cannot be
+  loaded; it stopped there. Lists that load in pages (the inbox feed, a
+  thread's replies, the search in a room's panel, omnichannel history and
+  contacts) no longer repeat entries or end early when an entry had to be
+  left out.
+- The quick switcher, mention and room suggestions, search and the list
+  of who is online no longer come back empty because of one entry Rustket
+  cannot read: that entry is left out.
 - A message too large for the connection (over 16 MiB) no longer makes
   every Rustket in its room reconnect at once, again and again, each time
   someone reacts to it or replies in its thread: the pauses between such

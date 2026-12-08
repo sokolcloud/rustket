@@ -1905,6 +1905,8 @@ pub(crate) fn classify(f: &Failure) -> Class {
             error_type: None,
             ..
         } => Class::NotFound,
+        // Too large to load: as good as missing, and so on every try.
+        Error::Refused => Class::NotFound,
         e if e.is_transient() => Class::Transient,
         e if e.api_error_code() == Some("error-not-allowed") => Class::NotAllowed,
         // E.g. the connection dropped while the body was read.
@@ -2041,6 +2043,7 @@ mod tests {
             items,
             offset: 0,
             total,
+            refused: 0,
             dropped: 0,
         })
     }
@@ -2653,6 +2656,34 @@ mod tests {
         assert!(!fx.ws.thread_index().is_gone("k2"));
         // k3 is in a room the user left: not fetched.
         assert_eq!(fx.plan(60_000), Next::Idle);
+    }
+
+    /// A kept parent the client refuses (too large to load) is unkept like a
+    /// missing one, not fetched again at every start.
+    #[test]
+    fn kept_parents_refused_are_removed() {
+        assert_eq!(classify(&fail(Error::Refused)), Class::NotFound);
+        let mut fx = Fx::new(ThreadsMode::UnreadKept);
+        add(&mut fx.ws, "a", None, &[]);
+        fx.ws
+            .set_thread_config(ThreadsMode::UnreadKept, [("a", "k1")]);
+        assert_eq!(fx.start(0), Next::Fetch(get("a", "k1")));
+        let out = fx.done(
+            100,
+            Done::Parent {
+                rid: "a".into(),
+                tmid: "k1".into(),
+                res: Err(fail(Error::Refused)),
+            },
+        );
+        assert_eq!(
+            out,
+            [Out::Unkeep {
+                rid: "a".into(),
+                tmid: "k1".into()
+            }]
+        );
+        assert!(fx.ws.thread_index().is_gone("k1"));
     }
 
     #[test]
@@ -3786,6 +3817,7 @@ mod tests {
             offset,
             total,
             raw_len,
+            refused: 0,
             dropped: 0,
         })
     }

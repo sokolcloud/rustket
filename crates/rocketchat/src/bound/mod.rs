@@ -669,6 +669,24 @@ pub fn weight_of(v: &Value, p: &Profile) -> u32 {
     walk::weigh_record(v, p.table)
 }
 
+/// The weight of a raw value (§3.3.3 without identifier lists): what the
+/// transport counts against [`ELEMENT_HARD_CAP`] while it reads, through
+/// [`raw_node_weight`] and [`raw_key_weight`].
+#[cfg(test)]
+pub(crate) fn raw_weight(v: &Value) -> u64 {
+    walk::weight(v)
+}
+
+/// [`raw_weight`] counted while a value is read: a value adds
+/// `raw_node_weight(string bytes or 0)`, an object key `raw_key_weight(bytes)`.
+pub(crate) use walk::{key_weight as raw_key_weight, node_weight as raw_node_weight};
+
+/// Approximate JSON size of `v` when it is at most `limit` bytes and at most
+/// `max_depth` deep (the size the tables bound a raw value by).
+pub(crate) fn raw_json_size(v: &Value, limit: usize, max_depth: usize) -> Option<usize> {
+    walk::json_size(v, limit, max_depth)
+}
+
 /// The model of a network record (REST): walked in place, marks derived only.
 pub fn from_value<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
     let w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;

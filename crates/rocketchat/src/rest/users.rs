@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 
-use super::{Query, RestClient, field};
+use super::record::{self, ListSlot, OneSlot};
+use super::{Query, RestClient};
 use crate::RcDate;
 use crate::error::Result;
 use crate::models::{Presence, RoomSummary, SpotlightResult, User, UserStatus, UserSummary};
@@ -56,8 +57,7 @@ impl RestClient {
             UserLookup::Id(id) => Query::new().push("userId", id),
             UserLookup::Username(u) => Query::new().push("username", u),
         };
-        let v: Value = self.get("users.info", &q).await?;
-        field(v, "user")
+        self.get_one("users.info", &q, "user").await
     }
 
     /// Publishes the current user's UTC offset in hours (`users.setPreferences`
@@ -110,24 +110,56 @@ impl RestClient {
         for id in ids {
             q = q.push("ids[]", id);
         }
-        self.get("users.presence", &q).await
+        let cap = self.element_cap();
+        let p = self
+            .records(
+                self.get_request("users.presence", &q),
+                (
+                    ListSlot::<UserSummary>::new("users", cap),
+                    OneSlot::<bool>::new("full", cap),
+                ),
+            )
+            .await?;
+        if !p.scalars.object {
+            return Err(record::not_an_object());
+        }
+        let (users, full) = p.slots;
+        Ok(Presence {
+            users: users.or_empty().items,
+            full: full.into_option()?.unwrap_or_default(),
+        })
     }
 
     /// Quick switcher search over users and rooms (`@user`, `#room` prefixes allowed).
     pub async fn spotlight(&self, query: &str) -> Result<SpotlightResult> {
-        self.get("spotlight", &Query::new().push("query", query))
-            .await
+        let cap = self.element_cap();
+        let q = Query::new().push("query", query);
+        let p = self
+            .records(
+                self.get_request("spotlight", &q),
+                (
+                    ListSlot::<UserSummary>::new("users", cap),
+                    ListSlot::<RoomSummary>::new("rooms", cap),
+                ),
+            )
+            .await?;
+        if !p.scalars.object {
+            return Err(record::not_an_object());
+        }
+        let (users, rooms) = p.slots;
+        Ok(SpotlightResult {
+            users: users.or_empty().items,
+            rooms: rooms.or_empty().items,
+        })
     }
 
     /// `@` autocomplete.
     pub async fn users_autocomplete(&self, term: &str) -> Result<Vec<UserSummary>> {
-        let v: Value = self
-            .get(
-                "users.autocomplete",
-                &Query::new().push("selector", json!({ "term": term })),
-            )
-            .await?;
-        field(v, "items")
+        let q = Query::new().push("selector", json!({ "term": term }));
+        Ok(self
+            .get_list("users.autocomplete", &q, "items")
+            .await?
+            .items)
     }
 
     /// Sets the current user's avatar from an image (`users.setAvatar`,
@@ -176,13 +208,11 @@ impl RestClient {
         &self,
         term: &str,
     ) -> Result<Vec<RoomSummary>> {
-        let v: Value = self
-            .get(
-                "rooms.autocomplete.channelAndPrivate",
-                &Query::new().push("selector", json!({ "name": term })),
-            )
-            .await?;
-        field(v, "items")
+        let q = Query::new().push("selector", json!({ "name": term }));
+        Ok(self
+            .get_list("rooms.autocomplete.channelAndPrivate", &q, "items")
+            .await?
+            .items)
     }
 }
 

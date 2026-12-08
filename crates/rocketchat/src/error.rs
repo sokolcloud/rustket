@@ -187,6 +187,13 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("unexpected response: {0}")]
     Protocol(String),
+    /// The record asked for is past the client's bounds (`rest::record`).
+    /// Carries nothing the server sent.
+    #[error("the server sent a record that is too large to load")]
+    Refused,
+    /// A response body past its size bound. Carries nothing the server sent.
+    #[error("the server's response is too large to load")]
+    BodyTooLarge,
 }
 
 fn api_text(

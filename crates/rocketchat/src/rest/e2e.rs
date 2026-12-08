@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::files::{ProgressFn, UploadSource};
-use super::{Query, RestClient, field};
+use super::{Query, RestClient};
 use crate::auth::TwoFactorCode;
 use crate::e2e::E2eMentions;
 use crate::error::{Error, Result};
@@ -306,10 +306,12 @@ impl RestClient {
         if let Some(m) = mentions {
             message["e2eMentions"] = serde_json::to_value(m)?;
         }
-        let v: Value = self
-            .post("chat.sendMessage", &json!({ "message": message }))
-            .await?;
-        field(v, "message")
+        self.post_one(
+            "chat.sendMessage",
+            &json!({ "message": message }),
+            "message",
+        )
+        .await
     }
 
     /// `POST chat.update {roomId, msgId, content, e2eMentions?}` (never `text`).
@@ -324,8 +326,7 @@ impl RestClient {
         if let Some(m) = mentions {
             body["e2eMentions"] = serde_json::to_value(m)?;
         }
-        let v: Value = self.post("chat.update", &body).await?;
-        field(v, "message")
+        self.post_one("chat.update", &body, "message").await
     }
 
     /// `POST rooms.media/{rid}` of encrypted bytes: file name = hashed name,
@@ -367,17 +368,16 @@ impl RestClient {
         if let Some(t) = &confirm.tmid {
             body["tmid"] = Value::String(t.clone());
         }
-        let v: Value = self
-            .post(
-                &format!(
-                    "rooms.mediaConfirm/{}/{}",
-                    crate::server_url::encode_segment(rid),
-                    crate::server_url::encode_segment(file_id)
-                ),
-                &body,
-            )
-            .await?;
-        field(v, "message")
+        self.post_one(
+            &format!(
+                "rooms.mediaConfirm/{}/{}",
+                crate::server_url::encode_segment(rid),
+                crate::server_url::encode_segment(file_id)
+            ),
+            &body,
+            "message",
+        )
+        .await
     }
 }
 

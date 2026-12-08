@@ -2,11 +2,11 @@
 
 use serde_json::{Value, json};
 
-use super::{Page, paged};
+use super::{Page, paged_records};
 use crate::error::Result;
 use crate::models::Paginated;
 use crate::models::admin::{AdminRoom, AdminRoomType, RoomSettingsUpdate};
-use crate::rest::{Query, RestClient, field};
+use crate::rest::{Query, RestClient};
 
 impl RestClient {
     /// `rooms.adminRooms`. An empty `types` sends all six types (like the web);
@@ -29,8 +29,7 @@ impl RestClient {
         for t in types {
             q = q.push("types[]", t.as_str());
         }
-        let v: Value = self.get("rooms.adminRooms", &q).await?;
-        paged(v, "rooms", page)
+        paged_records(self, "rooms.adminRooms", &q, "rooms", page).await
     }
 
     /// `rooms.adminRooms.getRoom` (room fields at the top level).
@@ -42,13 +41,11 @@ impl RestClient {
     /// `rooms.autocomplete.adminRooms`: any room by name (needs
     /// `view-room-administration`), e.g. for `roomPick` settings.
     pub async fn admin_rooms_autocomplete(&self, name: &str) -> Result<Vec<AdminRoom>> {
-        let v: Value = self
-            .get(
-                "rooms.autocomplete.adminRooms",
-                &Query::new().push("selector", json!({ "name": name })),
-            )
-            .await?;
-        field(v, "items")
+        let q = Query::new().push("selector", json!({ "name": name }));
+        Ok(self
+            .get_list("rooms.autocomplete.adminRooms", &q, "items")
+            .await?
+            .items)
     }
 
     /// `rooms.saveRoomSettings`.

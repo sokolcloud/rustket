@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Page, paged};
+use super::{Page, paged_records};
 use crate::RcDate;
 use crate::error::Result;
 use crate::models::admin::{PermissionDef, RoleParams, UserInRole};
@@ -100,8 +100,7 @@ impl RestClient {
         page: &Page,
     ) -> Result<Paginated<UserInRole>> {
         let q = page.apply(Query::new().push("role", role).opt("roomId", room_id));
-        let v: Value = self.get("roles.getUsersInRole", &q).await?;
-        paged(v, "users", page)
+        paged_records(self, "roles.getUsersInRole", &q, "users", page).await
     }
 
     /// `roles.addUserToRole` (8.9 takes `roleId`).

@@ -173,12 +173,24 @@ pub struct History {
     pub first_unread: Option<Box<super::Message>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread_not_loaded: Option<u64>,
-    /// Messages the server returned, including dropped ones: compare this (not
-    /// `messages.len()`) with the requested limit to detect the end of history.
+    /// Messages the server returned, including refused and dropped ones:
+    /// compare this (not `messages.len()`) with the requested limit to detect
+    /// the end of history.
     #[serde(skip)]
     pub raw_len: usize,
+    /// Messages kept out by the client's bounds (see [`super::lenient::Counted`]).
+    #[serde(skip)]
+    pub refused: usize,
     #[serde(skip)]
     pub dropped: usize,
+    /// The oldest `ts` of every message of the page, refused and dropped
+    /// ones included: where the next older page starts.
+    #[serde(skip)]
+    pub raw_oldest_ts: Option<RcDate>,
+    /// The newest `_updatedAt` of every message of the page, refused and
+    /// dropped ones included.
+    #[serde(skip)]
+    pub raw_newest_updated: Option<RcDate>,
 }
 
 #[derive(Deserialize)]
@@ -196,12 +208,25 @@ pub struct RawHistory {
 impl From<RawHistory> for History {
     fn from(raw: RawHistory) -> Self {
         let c = super::lenient::counted(raw.messages);
+        Self::from_counted(c, raw.first_unread, raw.unread_not_loaded)
+    }
+}
+
+impl History {
+    pub(crate) fn from_counted(
+        c: super::lenient::Counted<super::Message>,
+        first_unread: Option<Box<super::Message>>,
+        unread_not_loaded: Option<u64>,
+    ) -> Self {
         Self {
             messages: c.items,
-            first_unread: raw.first_unread,
-            unread_not_loaded: raw.unread_not_loaded,
+            first_unread,
+            unread_not_loaded,
             raw_len: c.raw_len,
+            refused: c.refused,
             dropped: c.dropped,
+            raw_oldest_ts: c.raw_oldest_ts,
+            raw_newest_updated: c.raw_newest_updated,
         }
     }
 }
@@ -212,9 +237,16 @@ impl From<RawHistory> for History {
 pub struct SyncMessages {
     pub updated: Vec<super::Message>,
     pub deleted: Vec<super::Removed>,
+    /// Entries kept out by the client's bounds (see [`super::lenient::Counted`]).
+    #[serde(skip)]
+    pub refused: usize,
     /// Entries skipped because they failed to parse.
     #[serde(skip)]
     pub dropped: usize,
+    /// The newest `_updatedAt` of every entry read, refused and dropped ones
+    /// included.
+    #[serde(skip)]
+    pub raw_newest_updated: Option<RcDate>,
 }
 
 #[derive(Deserialize)]
@@ -228,10 +260,22 @@ pub struct RawSyncMessages {
 
 impl From<RawSyncMessages> for SyncMessages {
     fn from(raw: RawSyncMessages) -> Self {
-        let u = super::lenient::counted(raw.updated);
-        let d = super::lenient::counted(raw.deleted);
+        Self::from_counted(
+            super::lenient::counted(raw.updated),
+            super::lenient::counted(raw.deleted),
+        )
+    }
+}
+
+impl SyncMessages {
+    pub(crate) fn from_counted(
+        u: super::lenient::Counted<super::Message>,
+        d: super::lenient::Counted<super::Removed>,
+    ) -> Self {
         Self {
+            refused: u.refused + d.refused,
             dropped: u.dropped + d.dropped,
+            raw_newest_updated: u.raw_newest_updated.max(d.raw_newest_updated),
             updated: u.items,
             deleted: d.items,
         }

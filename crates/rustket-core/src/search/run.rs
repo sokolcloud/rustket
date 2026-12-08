@@ -185,6 +185,9 @@ pub struct SearchRun {
     /// The server part stopped on errors: the server-wide request failed,
     /// or the server rejected the query room after room.
     pub stopped: bool,
+    /// A server answer of this run was too large to load
+    /// (`Error::BodyTooLarge`): what a stop says instead of a generic error.
+    pub too_large: bool,
     /// Encrypted rooms left to the local search.
     pub encrypted: usize,
     hits: HashMap<String, Hit>,
@@ -233,6 +236,7 @@ impl SearchRun {
             rejected: 0,
             failed: BTreeSet::new(),
             stopped: false,
+            too_large: false,
             encrypted,
             hits: HashMap::new(),
             revision: 0,

@@ -92,8 +92,8 @@ pub struct Pagination {
     /// `ts` (ms) of the oldest message of the loaded window, `i64::MIN` once
     /// the start of the room (thread) is reached. `None` before the first page.
     window_floor: Option<i64>,
-    /// Thread timelines: entries of loaded pages that could not be parsed
-    /// (they still occupy server positions).
+    /// Thread timelines: entries of loaded pages that could not be parsed or
+    /// were refused (they still occupy server positions).
     dropped_total: u64,
     /// The outstanding page request.
     in_flight: Option<u64>,
@@ -858,7 +858,8 @@ impl Timeline {
                 };
                 self.pagination.window_floor = Some(floor);
                 if first {
-                    self.advance(newest_update(&messages));
+                    // Refused messages of the page count: no sync asks for them again.
+                    self.advance(newest_update(&messages).max(cursor.last_raw_newest_updated()));
                 }
                 messages.retain(|m| !deleted.contains(&m.id));
                 self.pagination.last_page_added = self.extend_counting(messages);
@@ -967,7 +968,7 @@ impl Timeline {
                     i64::MIN
                 };
                 self.pagination.window_floor = Some(floor);
-                self.pagination.dropped_total += page.dropped as u64;
+                self.pagination.dropped_total += (page.dropped + page.refused) as u64;
                 if first {
                     self.advance(newest_update(&page.items));
                 }
@@ -1479,6 +1480,7 @@ mod tests {
             items,
             offset,
             total,
+            refused: 0,
             dropped: 0,
         };
         let mut t = Timeline::new_thread("r", "p");
@@ -1516,6 +1518,30 @@ mod tests {
         assert_eq!(t.begin_load_thread(), None);
     }
 
+    /// Refused replies (too large to load) hold server positions like
+    /// unparsable ones: the next offset passes them.
+    #[test]
+    fn thread_offset_passes_refused_replies() {
+        let reply = |id: &str, ms: i64| {
+            let mut m = msg(id, "r", ms, "u");
+            m.tmid = Some("p".into());
+            m
+        };
+        let mut t = Timeline::new_thread("r", "p");
+        assert_eq!(t.begin_load_thread(), Some(0));
+        t.finish_load_thread(Ok(Paginated {
+            items: vec![reply("r5", 6), reply("r3", 4)],
+            count: 3,
+            offset: 0,
+            total: 6,
+            raw_len: 3,
+            refused: 1,
+            dropped: 0,
+        }));
+        assert!(t.pagination.has_more_before);
+        assert_eq!(t.begin_load_thread(), Some(3));
+    }
+
     #[test]
     fn thread_pagination() {
         let mut t = Timeline::new_thread("r", "p");
@@ -1532,6 +1558,7 @@ mod tests {
             offset: 0,
             total: 3,
             raw_len: 2,
+            refused: 0,
             dropped: 0,
         }));
         assert!(t.pagination.has_more_before);
@@ -1542,6 +1569,7 @@ mod tests {
             offset: 2,
             total: 2,
             raw_len: 0,
+            refused: 0,
             dropped: 0,
         }));
         assert!(!t.pagination.has_more_before);

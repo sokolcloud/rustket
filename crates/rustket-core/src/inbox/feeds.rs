@@ -319,7 +319,10 @@ impl FeedStore {
             f.since = ls;
             f.messages.retain(|m| after(m.ts, ls));
         }
-        let page_oldest = h.messages.iter().filter_map(|m| m.ts).min();
+        // The oldest `ts` the server sent, refused messages included (a page
+        // of them still moves the feed below it), or a kept one it missed.
+        let kept_oldest = h.messages.iter().filter_map(|m| m.ts).min();
+        let page_oldest = [h.raw_oldest_ts, kept_oldest].into_iter().flatten().min();
         let end =
             (h.raw_len as u32) < FEED_PAGE || page_oldest.is_none_or(|t| !after(Some(t), f.since));
         for m in h.messages.into_iter().filter(feed_message) {

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::teams::Page;
-use super::{Query, RestClient, paginated};
+use super::{Query, RestClient};
 use crate::error::{Error, Result};
 use crate::models::{
     JoinResult, JoinableCall, Paginated, ProviderCapabilities, StartInstructions,
@@ -104,8 +104,7 @@ impl RestClient {
             .push("roomId", rid)
             .push("offset", page.offset)
             .opt("count", (page.count > 0).then_some(page.count));
-        let v: Value = self.get("video-conference.list", &q).await?;
-        paginated(v, "data")
+        self.get_list("video-conference.list", &q, "data").await
     }
 
     /// `video-conference.joinable`.

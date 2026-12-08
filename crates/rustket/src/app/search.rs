@@ -148,6 +148,7 @@ impl App {
                 };
                 let res = res.map_err(|f| {
                     tracing::debug!(error = %f, "search request failed");
+                    crate::search::note_failure(r, &f);
                     super::inbox::load_failure(&f)
                 });
                 r.finish(&target, res, Instant::now(), pacing);

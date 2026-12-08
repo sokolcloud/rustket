@@ -1055,6 +1055,14 @@ impl RoomView {
             },
             Message::Focused(r) => match r {
                 Ok(m) => self.show_message(*m, ctx),
+                // Too large to load: what a jump that finds nothing says.
+                Err(e) if matches!(e.error(), rocketchat::Error::Refused) => {
+                    Action::effect(Effect::Toast(
+                        BannerKind::Info,
+                        t!("room_timeline.jump_not_loaded").into_owned(),
+                        String::new(),
+                    ))
+                }
                 Err(e) => Action::effect(Effect::Toast(
                     BannerKind::Warning,
                     e.user_text(),
@@ -2386,6 +2394,32 @@ mod tests {
                 ctx,
             );
             assert_eq!(rv.timeline.selected(), Some("c"));
+        });
+    }
+
+    /// A permalink to a message the client refuses (too large to load)
+    /// says what a jump to a message it cannot find says.
+    #[tokio::test]
+    async fn permalink_to_a_refused_message_is_not_found() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        in_room(&mut ws, &prefs, |ctx| {
+            let (mut rv, _) = RoomView::open(ctx);
+            let a = rv.update(
+                Message::Focused(Err(crate::error::Failure::from(rocketchat::Error::Refused))),
+                ctx,
+            );
+            let toast = a.effects.iter().find_map(|e| match e {
+                Effect::Toast(kind, text, _) => Some((*kind, text.clone())),
+                _ => None,
+            });
+            assert_eq!(
+                toast,
+                Some((
+                    BannerKind::Info,
+                    t!("room_timeline.jump_not_loaded").into_owned()
+                ))
+            );
         });
     }
 

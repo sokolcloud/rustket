@@ -356,6 +356,8 @@ fn room_sync_and_read_receipts() {
         updated: vec![a, b, msg("c", "r1", 3000, "u")],
         deleted: vec!["c".into()],
         dropped: 0,
+        refused: 0,
+        raw_newest_updated: None,
     });
     assert_eq!(ws.timeline("r1").unwrap().len(), 2);
     ws.apply_messages_read("r1", Some(ts(1001)), None);

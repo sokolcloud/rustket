@@ -461,7 +461,9 @@ impl State {
                             None => r.private_settings().await.map(|update| UpdatedSince {
                                 update,
                                 remove: Vec::new(),
+                                refused: 0,
                                 dropped: 0,
+                                raw_newest_updated: None,
                             }),
                         }
                     },

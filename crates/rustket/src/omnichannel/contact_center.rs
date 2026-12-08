@@ -68,6 +68,9 @@ pub struct ContactCenter {
     pub contacts: Vec<Contact>,
     pub chats: Vec<Room>,
     total: u64,
+    /// Offset of the next page: past every element the server sent,
+    /// refused and unparsable ones included.
+    next: u64,
     /// The contact whose chats are listed (id, name).
     pub contact: Option<(String, String)>,
 }
@@ -107,10 +110,22 @@ impl ContactCenter {
         }
     }
 
+    /// A page that started at [`Self::next`] arrived.
+    fn paged(&mut self, total: u64, raw_len: usize) {
+        self.total = total;
+        self.next += raw_len as u64;
+    }
+
+    /// The offset of the next page, when there is one.
+    fn more(&self) -> Option<u64> {
+        (self.next < self.total).then_some(self.next)
+    }
+
     /// Loads the page at `offset` of the current tab.
     pub fn load(&mut self, rest: Option<RestClient>, ws: &Workspace, offset: u64) -> Task<Msg> {
         self.loading = true;
         self.error = None;
+        self.next = offset;
         self.seq += 1;
         let seq = self.seq;
         let page = LivechatPage::new(offset, PAGE);
@@ -187,7 +202,7 @@ impl ContactCenter {
                 self.loading = false;
                 match r {
                     Ok(p) => {
-                        self.total = p.total;
+                        self.paged(p.total, p.raw_len);
                         self.contacts.extend(p.items);
                     }
                     Err(f) => self.error = Some(super::error_text(&f)),
@@ -198,7 +213,7 @@ impl ContactCenter {
                 self.loading = false;
                 match r {
                     Ok(p) => {
-                        self.total = p.total;
+                        self.paged(p.total, p.raw_len);
                         self.chats.extend(p.items);
                     }
                     Err(f) => self.error = Some(super::error_text(&f)),
@@ -206,10 +221,10 @@ impl ContactCenter {
                 Task::none()
             }
             Msg::Contacts(..) | Msg::Chats(..) => Task::none(),
-            Msg::More if !self.loading && self.len() < self.total => {
-                let offset = self.len();
-                self.load(rest, ws, offset)
-            }
+            Msg::More if !self.loading => match self.more() {
+                Some(offset) => self.load(rest, ws, offset),
+                None => Task::none(),
+            },
             Msg::More => Task::none(),
             Msg::Retry => {
                 self.contacts.clear();
@@ -408,7 +423,7 @@ impl ContactCenter {
                     t!("omnichannel.nothing_found").into_owned(),
                 ));
             }
-            list = list.push(load_more(self.loading, self.len() < self.total, Msg::More));
+            list = list.push(load_more(self.loading, self.more().is_some(), Msg::More));
         }
         container(
             column![
@@ -426,5 +441,33 @@ impl ContactCenter {
         .height(Length::Fill)
         .style(style::container_room)
         .into()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The next page starts past every chat the server sent, refused ones
+    /// (too large to load) included.
+    #[test]
+    fn pages_pass_refused_chats() {
+        let ws = Workspace::new();
+        let mut cc = ContactCenter::new();
+        cc.tab = Tab::Chats;
+        let _ = cc.load(None, &ws, 0);
+        let page = Paginated {
+            items: vec![Room::default()],
+            count: 3,
+            offset: 0,
+            total: 10,
+            raw_len: 3,
+            refused: 2,
+            dropped: 0,
+        };
+        let _ = cc.update(Msg::Chats(cc.seq, Ok(page)), None, &ws);
+        assert_eq!(cc.chats.len(), 1);
+        assert_eq!(cc.more(), Some(3));
     }
 }

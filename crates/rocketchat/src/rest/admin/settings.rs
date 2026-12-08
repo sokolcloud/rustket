@@ -214,7 +214,8 @@ impl RestClient {
             let body = crate::rest::error_body(resp).await?;
             return Err(Error::from_response(status, None, &body));
         }
-        let body = resp.bytes().await?;
+        let body =
+            crate::rest::record::read_capped(resp, crate::rest::record::JSON_BODY_MAX).await?;
         server_translations_from_bytes(&body)
     }
 }

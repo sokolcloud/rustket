@@ -128,11 +128,12 @@ impl Workspace {
 
     /// Applies one room sync of a resync, asked from the room's catch-up
     /// time: it brought every change of the room since, so that time moves
-    /// to its newest change; when no sign came since its times were read
-    /// while the streams were whole, the room's catch-up ends.
+    /// to its newest change, a refused one included (else every resync would
+    /// ask for it again); when no sign came since its times were read while
+    /// the streams were whole, the room's catch-up ends.
     pub(crate) fn apply_resync_room(&mut self, s: RoomSync) {
         let rid = s.rid.clone();
-        let newest = newest_update(&s.updated);
+        let newest = newest_update(&s.updated).max(s.raw_newest_updated);
         let epoch = self.timelines.get(&rid).map(|t| t.epoch());
         let ends = self.whole_since(self.catch_up.read);
         self.apply_room_sync(s);

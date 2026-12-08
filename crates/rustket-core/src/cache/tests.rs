@@ -832,6 +832,7 @@ fn seeded_thread_gives_way_to_the_first_page() {
         offset: 0,
         total: 1,
         raw_len: 1,
+        refused: 0,
         dropped: 0,
     };
     ws.finish_load_thread_ticket("P", tk, Ok(page));

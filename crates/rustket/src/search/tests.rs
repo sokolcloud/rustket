@@ -198,6 +198,27 @@ fn closed_view_keeps_its_run_until_the_account_resets() {
     assert!(s.search.stash.is_none());
 }
 
+/// A server-wide answer too large to load says so when the run stops; any
+/// other failure keeps the generic text.
+#[test]
+fn a_search_answer_too_large_is_said_so() {
+    use rustket_core::inbox::load::LoadFailure;
+    use rustket_core::search::{Backend, Next};
+    let t0 = std::time::Instant::now();
+    let mut pacing = Pacing::default();
+    let mut run = SearchRun::new(1, "q".into(), Backend::Global, Vec::new(), 0, false);
+    let generic = stopped_texts(&run);
+    assert_eq!(run.next(t0, &mut pacing), Next::Fetch(Target::All));
+    note_failure(&mut run, &Failure::from(rocketchat::Error::BodyTooLarge));
+    run.finish(&Target::All, Err(LoadFailure::Other), t0, &mut pacing);
+    assert!(run.stopped);
+    let too_large = rust_i18n::t!("errors.response_too_large").into_owned();
+    assert_eq!(stopped_texts(&run), (too_large.clone(), too_large));
+    let mut other = SearchRun::new(2, "q".into(), Backend::Global, Vec::new(), 0, false);
+    note_failure(&mut other, &Failure::from(rocketchat::Error::Refused));
+    assert_eq!(stopped_texts(&other), generic);
+}
+
 #[test]
 fn provider_lookup_is_retried_after_a_failure() {
     let t0 = std::time::Instant::now();

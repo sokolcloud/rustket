@@ -12,6 +12,7 @@ mod files;
 mod livechat;
 mod messages;
 mod misc;
+mod record;
 mod rooms;
 pub mod teams;
 mod users;
@@ -31,6 +32,8 @@ pub use livechat::{
     AgentQuery, CannedResponseQuery, DepartmentQuery, LivechatPage, LivechatRoomsQuery,
 };
 pub use messages::{HistoryCursor, HistoryOptions};
+#[doc(hidden)]
+pub use record::streamed_parses;
 pub use rooms::{
     CreateRoom, IM_BLOCK_USER_SINCE, RoomMembersOptions, block_user_method, im_block_user_body,
 };
@@ -47,7 +50,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::auth::TwoFactorCode;
-use crate::error::{Error, MethodError, Result};
+use crate::error::{Error, Result};
 use crate::server_url::ServerUrl;
 use crate::tls::TlsContext;
 
@@ -115,6 +118,9 @@ pub struct RestConfig {
     pub upload_response_timeout: Duration,
     /// Maximum redirect hops followed for downloads from foreign storage.
     pub max_foreign_redirects: usize,
+    /// Weight past which one element of a record response is refused while
+    /// it is read ([`crate::bound::ELEMENT_HARD_CAP`]; smaller only in tests).
+    pub element_weight_cap: usize,
 }
 
 impl Default for RestConfig {
@@ -125,6 +131,7 @@ impl Default for RestConfig {
             upload_stall_timeout: Duration::from_secs(60),
             upload_response_timeout: Duration::from_secs(120),
             max_foreign_redirects: 5,
+            element_weight_cap: crate::bound::ELEMENT_HARD_CAP,
         }
     }
 }
@@ -358,7 +365,13 @@ impl RestClient {
         Ok(serde_json::from_value(value)?)
     }
 
-    async fn send_value(&self, rb: RequestBuilder) -> Result<Value> {
+    /// Sends `rb`: the 2xx response with its status and `x-ratelimit-reset`,
+    /// or the error of a redirect or of a non-2xx answer (its body read to
+    /// [`ERROR_BODY_MAX`]).
+    pub(crate) async fn respond(
+        &self,
+        rb: RequestBuilder,
+    ) -> Result<(reqwest::Response, u16, Option<i64>)> {
         let resp = rb.send().await?;
         let status = resp.status().as_u16();
         let reset = resp
@@ -374,22 +387,21 @@ impl RestClient {
             let body = error_body(resp).await?;
             return Err(Error::from_response(status, reset, &body));
         }
-        let body = resp.bytes().await?;
+        Ok((resp, status, reset))
+    }
+
+    /// A JSON answer as one `Value`, its body read to
+    /// [`record::JSON_BODY_MAX`] ([`Error::BodyTooLarge`] past it). Answers
+    /// that hold records go through `record` instead.
+    async fn send_value(&self, rb: RequestBuilder) -> Result<Value> {
+        let (resp, status, reset) = self.respond(rb).await?;
+        let body = record::read_capped(resp, record::JSON_BODY_MAX).await?;
         if body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Object(Default::default()));
         }
         // Not the body: it may hold messages, and error texts reach logs.
         let value: Value = serde_json::from_slice(&body).map_err(|e| {
-            Error::Protocol(format!(
-                "invalid JSON: {}; {} bytes{}",
-                crate::SafeJsonError(&e),
-                body.len(),
-                if body.trim_ascii_start().starts_with(b"<") {
-                    ", an HTML page?"
-                } else {
-                    ""
-                }
-            ))
+            record::invalid_json(&e, body.len(), body.trim_ascii_start().starts_with(b"<"))
         })?;
         let failed = value.get("success").and_then(Value::as_bool) == Some(false)
             || value.get("status").and_then(Value::as_str) == Some("error");
@@ -473,69 +485,18 @@ impl RestClient {
     }
 
     /// Calls a Meteor method over REST (`POST /api/v1/method.call/{name}`), the same
-    /// as a DDP `method` frame. Use `anonymous` for `method.callAnon`.
+    /// as a DDP `method` frame. Use `anonymous` for `method.callAnon`. The body
+    /// is read to 256 MiB ([`Error::BodyTooLarge`] past it).
     pub async fn method_call_raw(
         &self,
         name: &str,
         params: Value,
         anonymous: bool,
     ) -> Result<Value> {
-        let frame = serde_json::json!({
-            "msg": "method",
-            "id": crate::ids::random_id_len(8),
-            "method": name,
-            "params": params,
-        });
-        let endpoint = if anonymous {
-            "method.callAnon"
-        } else {
-            "method.call"
-        };
-        let url = self.inner.server.api(&format!(
-            "{endpoint}/{}",
-            crate::server_url::encode_segment(name)
-        ));
-        let body = serde_json::json!({ "message": frame.to_string() });
-        let resp = self
-            .request(Method::POST, &url, None)
-            .json(&body)
-            .send()
+        let result = self
+            .method_call_into(name, params, anonymous, record::ValueSlot::new("result"))
             .await?;
-        if resp.status().is_redirection() {
-            return Err(redirect_error(&resp));
-        }
-        let status = resp.status().as_u16();
-        let ok_status = resp.status().is_success();
-        let bytes = if ok_status {
-            resp.bytes().await?
-        } else {
-            Bytes::from(error_body(resp).await?)
-        };
-        let outer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        // The DDP frame is stringified into `message`; anything else is an HTTP error.
-        let inner: Option<Value> = outer
-            .get("message")
-            .and_then(Value::as_str)
-            .and_then(|m| serde_json::from_str::<Value>(m).ok())
-            .filter(Value::is_object);
-        let Some(mut inner) = inner else {
-            return Err(Error::from_response(
-                if ok_status { 500 } else { status },
-                None,
-                &bytes,
-            ));
-        };
-        if let Some(err) = inner.get_mut("error").map(Value::take) {
-            let me: MethodError = serde_json::from_value(err).unwrap_or_default();
-            return Err(Error::from_method_error(me));
-        }
-        if !ok_status {
-            return Err(Error::from_response(status, None, &bytes));
-        }
-        Ok(inner
-            .get_mut("result")
-            .map(Value::take)
-            .unwrap_or(Value::Null))
+        Ok(result.found.unwrap_or(Value::Null))
     }
 
     /// Typed [`Self::method_call_raw`] (authenticated).
@@ -576,14 +537,9 @@ pub(crate) fn paginated<T: DeserializeOwned>(
         .map(Value::take)
         .ok_or_else(|| Error::Protocol(format!("missing `{key}` in response")))?;
     let c = crate::models::lenient::counted(items);
-    Ok(crate::models::Paginated {
-        items: c.items,
-        count,
-        offset,
-        total,
-        raw_len: c.raw_len,
-        dropped: c.dropped,
-    })
+    Ok(crate::models::Paginated::from_counted(
+        c, count, offset, total,
+    ))
 }
 
 /// Error for a 3xx the client did not follow: cross-origin (refused on purpose), or
