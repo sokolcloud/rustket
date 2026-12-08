@@ -307,6 +307,21 @@ impl Panel {
         }
     }
 
+    /// The shown thread's composer shows a dialog: the room composer then
+    /// draws none of its own (both would get every key).
+    pub fn thread_dialog_shown(&self, ws: &Workspace) -> bool {
+        matches!(&self.body, Some(Body::Thread(t)) if t.shows_dialog(ws))
+    }
+
+    /// Files in the open thread composer's upload dialog.
+    #[cfg(test)]
+    pub(crate) fn thread_upload_files(&self) -> Option<usize> {
+        match &self.body {
+            Some(Body::Thread(t)) => Some(t.upload_files()),
+            _ => None,
+        }
+    }
+
     /// The reply the open thread shows (highlighted), if any.
     pub fn thread_focus(&self) -> Option<&str> {
         match &self.body {

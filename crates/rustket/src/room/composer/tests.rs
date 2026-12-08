@@ -2353,3 +2353,5 @@ fn undo_saves_the_draft_like_an_edit() {
     let _ = c.update(Message::DraftTick(c.draft_stamp), &mut env.ctx());
     assert_eq!(env.ws.draft("R1", None), Some("ab "));
 }
+
+mod upload_keys;

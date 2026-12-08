@@ -583,9 +583,10 @@ impl App {
         })
     }
 
-    /// Hands a dropped file to the shown room (its open thread, else the
-    /// room composer). Nothing happens while no room is shown (another
-    /// page, a view in place of the room area or a dialog is on screen).
+    /// Hands a dropped file to the shown room (the room composer's upload
+    /// dialog on screen, else its open thread, else the room composer). Nothing
+    /// happens while no room is shown (another page, a view in place of the
+    /// room area or a dialog is on screen).
     pub(super) fn route_file_drop(&mut self, path: std::path::PathBuf) -> Task<Message> {
         if !matches!(self.screen, Screen::Server) || !self.modals.is_empty() {
             return Task::none();

@@ -383,8 +383,9 @@ pub enum Message {
     MarkRoomRead,
     /// The unread bar's "Jump to first unread".
     JumpToFirstUnread,
-    /// Files dropped onto the window while this room is shown: to the open
-    /// thread's composer, else the room composer.
+    /// Files dropped onto the window while this room is shown: to the room
+    /// composer's upload dialog when it is on screen (not under a dialog of
+    /// the thread's), else the open thread's composer, else the room composer.
     FilesDropped(Vec<std::path::PathBuf>),
     /// The message of a permalink was fetched.
     Focused(Res<Box<rocketchat::models::Message>>),
@@ -1046,13 +1047,24 @@ impl RoomView {
                 .timeline
                 .jump_to_first_unread(ctx)
                 .map(Message::Timeline),
-            Message::FilesDropped(paths) => match self.panel.thread_files_dropped(&paths, ctx) {
-                Some(a) => a.map(Message::Panel),
-                None => self
-                    .composer
-                    .update(composer::Message::FilesDropped(paths), ctx)
-                    .map(Message::Composer),
-            },
+            Message::FilesDropped(paths) => {
+                // The room composer's upload dialog on screen takes the drop (it
+                // joins the queue the user sees); else the open thread.
+                let to_thread = if self.composer.is_upload_dialog_open()
+                    && !self.panel.thread_dialog_shown(ctx.workspace)
+                {
+                    None
+                } else {
+                    self.panel.thread_files_dropped(&paths, ctx)
+                };
+                match to_thread {
+                    Some(a) => a.map(Message::Panel),
+                    None => self
+                        .composer
+                        .update(composer::Message::FilesDropped(paths), ctx)
+                        .map(Message::Composer),
+                }
+            }
             Message::Focused(r) => match r {
                 Ok(m) => self.show_message(*m, ctx),
                 // Too large to load: what a jump that finds nothing says.
@@ -1277,6 +1289,11 @@ impl RoomView {
             };
             stack![self.timeline.view(ctx).map(Message::Timeline), bar, cover].into()
         };
+        // A dialog of the thread's composer hides the room composer's: one
+        // composer dialog on screen, the only one that gets the keys.
+        let composer_view = self
+            .composer
+            .view_under(ctx, self.panel.thread_dialog_shown(ctx.workspace));
         let main = column![
             self.header.view(ctx).map(Message::Header),
             container(timeline)
@@ -1285,7 +1302,7 @@ impl RoomView {
                 .height(Length::Fill),
             container(
                 self.omni
-                    .wrap_composer(self.composer.view(ctx).map(Message::Composer), ctx)
+                    .wrap_composer(composer_view.map(Message::Composer), ctx)
             )
             .id(crate::focus::COMPOSER),
         ]
@@ -3871,6 +3888,493 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What a task publishes, run to its end.
+    fn outputs<M: Send + 'static>(task: Task<M>) -> Vec<M> {
+        use futures::StreamExt;
+        let Some(stream) = iced_runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(
+            stream
+                .filter_map(|a| async move {
+                    match a {
+                        iced_runtime::Action::Output(m) => Some(m),
+                        _ => None,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Drops `path` on the room view and applies what the drop loads.
+    fn drop_file(rv: &mut RoomView, path: &std::path::Path, ctx: &mut UpdateCtx<'_>) {
+        let a = rv.update(Message::FilesDropped(vec![path.to_path_buf()]), ctx);
+        assert!(a.effects.is_empty(), "{:?}", a.effects);
+        for m in outputs(a.task) {
+            let _ = rv.update(m, ctx);
+        }
+    }
+
+    /// A room view with thread "P" open in its panel, and two small files.
+    fn with_thread(ctx: &mut UpdateCtx<'_>) -> (RoomView, tempfile::TempDir) {
+        let (mut rv, _) = RoomView::open(ctx);
+        rv.panel.open(panel::Kind::Thread("P".into()));
+        let g = rv.panel.generation();
+        let _ = rv.update(Message::Panel(panel::Message::Activate(g)), ctx);
+        assert_eq!(rv.panel.thread_upload_files(), Some(0));
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.path().join(name), b"hello").unwrap();
+        }
+        (rv, dir)
+    }
+
+    /// Review: with the room composer's upload dialog open, a drop opened a
+    /// second dialog in the thread composer, and one Enter uploaded both.
+    #[test]
+    fn a_drop_joins_the_rooms_open_upload_dialog() {
+        let mut ws = workspace();
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, dir) = with_thread(&mut ctx);
+        // The room composer's dialog opens with one file (a paste or the
+        // attach button of the room composer).
+        let a = rv.composer.update(
+            composer::Message::FilesDropped(vec![dir.path().join("a.txt")]),
+            &mut ctx,
+        );
+        for m in outputs(a.task) {
+            let _ = rv.composer.update(m, &mut ctx);
+        }
+        assert_eq!(rv.composer.upload_files(), 1);
+        drop_file(&mut rv, &dir.path().join("b.txt"), &mut ctx);
+        assert_eq!(rv.panel.thread_upload_files(), Some(0), "no thread dialog");
+        assert_eq!(rv.composer.upload_files(), 2, "queued in the room's dialog");
+    }
+
+    /// Guard: with no dialog of the room composer open, a drop goes to the
+    /// open thread, and a second one joins the thread's dialog.
+    #[test]
+    fn a_drop_goes_to_the_open_thread_otherwise() {
+        let mut ws = workspace();
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, dir) = with_thread(&mut ctx);
+        drop_file(&mut rv, &dir.path().join("a.txt"), &mut ctx);
+        assert_eq!(rv.panel.thread_upload_files(), Some(1));
+        assert!(!rv.composer.is_upload_dialog_open());
+        drop_file(&mut rv, &dir.path().join("b.txt"), &mut ctx);
+        assert_eq!(rv.panel.thread_upload_files(), Some(2));
+        assert!(!rv.composer.is_upload_dialog_open());
+    }
+
+    /// A room view with thread "P" open and its parent loaded, so that the
+    /// thread's composer is drawn.
+    fn with_shown_thread(ws: &mut Workspace, prefs: &UiPrefs) -> RoomView {
+        in_room(ws, prefs, |ctx| {
+            let (mut rv, _) = RoomView::open(ctx);
+            rv.panel.open(panel::Kind::Thread("P".into()));
+            let g = rv.panel.generation();
+            let _ = rv.update(Message::Panel(panel::Message::Activate(g)), ctx);
+            let parent = Box::new(from_bob("P", 1_000_000));
+            let _ = rv.update(
+                Message::Panel(panel::Message::Body(
+                    g,
+                    panel::BodyMsg::Thread(panel::thread::Msg::Parent(Ok(parent))),
+                )),
+                ctx,
+            );
+            rv
+        })
+    }
+
+    /// `m` for the shown thread's composer.
+    fn to_thread(rv: &RoomView, m: composer::Message) -> Message {
+        Message::Panel(panel::Message::Body(
+            rv.panel.generation(),
+            panel::BodyMsg::Thread(panel::thread::Msg::Composer(m)),
+        ))
+    }
+
+    /// The `Loaded` a paste ends in, with one image.
+    fn loaded(name: &str) -> composer::Message {
+        composer::Message::Upload(upload::Message::Loaded(vec![upload::PendingFile {
+            name: name.into(),
+            mime: "image/png".into(),
+            size: 10,
+            source: upload::Source::Bytes(std::sync::Arc::new(vec![1; 10])),
+            thumb: None,
+            error: None,
+        }]))
+    }
+
+    fn apply(rv: &mut RoomView, ws: &mut Workspace, prefs: &UiPrefs, ms: Vec<Message>) {
+        in_room(ws, prefs, |ctx| {
+            for m in ms {
+                let _ = rv.update(m, ctx);
+            }
+        });
+    }
+
+    /// A key press as winit sends it.
+    fn press(named: iced::keyboard::key::Named) -> iced::Event {
+        use iced::keyboard::key::{Code, Named, Physical};
+        use iced::keyboard::{self, Key, Location, Modifiers};
+        let key = Key::Named(named);
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Code(match named {
+                Named::Escape => Code::Escape,
+                _ => Code::Enter,
+            }),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: (named == Named::Enter).then(|| "\r".into()),
+            repeat: false,
+        })
+    }
+
+    fn enter() -> iced::Event {
+        press(iced::keyboard::key::Named::Enter)
+    }
+
+    fn escape() -> iced::Event {
+        press(iced::keyboard::key::Named::Escape)
+    }
+
+    /// Published messages: `room …` from the room composer, `thread …` from
+    /// the thread's, uploads as `Upload::<variant>`.
+    fn who(ms: &[Message]) -> Vec<String> {
+        let upload = |u: &upload::Message| {
+            let s = format!("{u:?}");
+            format!("Upload::{}", s.split(['(', ' ']).next().unwrap_or_default())
+        };
+        ms.iter()
+            .map(|m| match m {
+                Message::Composer(composer::Message::Upload(u)) => format!("room {}", upload(u)),
+                Message::Composer(c) => format!("room {c:?}"),
+                Message::Panel(panel::Message::Body(
+                    _,
+                    panel::BodyMsg::Thread(panel::thread::Msg::Composer(c)),
+                )) => match c {
+                    composer::Message::Upload(u) => format!("thread {}", upload(u)),
+                    c => format!("thread {c:?}"),
+                },
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// The room view in a 1000x700 window, rebuilt from its cache for every
+    /// step as the runtime rebuilds the view after each update.
+    struct Screen {
+        cache: Option<iced_runtime::user_interface::Cache>,
+        renderer: iced::Renderer,
+    }
+
+    impl Screen {
+        fn new() -> Self {
+            Self {
+                cache: Some(Default::default()),
+                renderer: crate::tree_probe::renderer(),
+            }
+        }
+
+        fn with_ui<T>(
+            &mut self,
+            rv: &RoomView,
+            ws: &Workspace,
+            prefs: &UiPrefs,
+            f: impl FnOnce(
+                &mut iced_runtime::user_interface::UserInterface<
+                    '_,
+                    Message,
+                    iced::Theme,
+                    iced::Renderer,
+                >,
+                &mut iced::Renderer,
+            ) -> T,
+        ) -> T {
+            let sid = ServerId("s".into());
+            let url = ServerUrl::parse("http://chat.test").unwrap();
+            let images = Images::new(None);
+            let vctx = view_ctx(ws, &sid, &url, &images, prefs);
+            let cache = self.cache.take().unwrap_or_default();
+            let mut ui = iced_runtime::user_interface::UserInterface::build(
+                rv.view(&vctx),
+                iced::Size::new(1000.0, 700.0),
+                cache,
+                &mut self.renderer,
+            );
+            let out = f(&mut ui, &mut self.renderer);
+            self.cache = Some(ui.into_cache());
+            out
+        }
+
+        /// Feeds `events`; what the widgets published.
+        fn send(
+            &mut self,
+            rv: &RoomView,
+            ws: &Workspace,
+            prefs: &UiPrefs,
+            events: &[iced::Event],
+        ) -> Vec<Message> {
+            self.with_ui(rv, ws, prefs, |ui, r| {
+                let mut out = Vec::new();
+                let _ = ui.update(
+                    events,
+                    iced::mouse::Cursor::Unavailable,
+                    r,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut out,
+                );
+                out
+            })
+        }
+
+        fn operate(
+            &mut self,
+            rv: &RoomView,
+            ws: &Workspace,
+            prefs: &UiPrefs,
+            op: &mut dyn iced::advanced::widget::Operation,
+        ) {
+            self.with_ui(rv, ws, prefs, |ui, r| ui.operate(r, op));
+        }
+    }
+
+    /// Review: with an upload dialog open in both composers of a room view
+    /// (a file of one arrived late), the thread's lay over the room's, both
+    /// got every key, and one Enter uploaded from both.
+    #[test]
+    fn one_enter_uploads_only_from_the_thread_dialog_on_top() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        let mut s = Screen::new();
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            vec![Message::Composer(loaded("room.png"))],
+        );
+        let _ = s.send(&rv, &ws, &prefs, &[]);
+        let m = to_thread(&rv, loaded("thread.png"));
+        apply(&mut rv, &mut ws, &prefs, vec![m]);
+        assert_eq!(rv.composer.upload_files(), 1);
+        assert_eq!(rv.panel.thread_upload_files(), Some(1));
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["thread Upload::Send"]);
+        assert_eq!(rv.composer.upload_files(), 1, "the room's file waits");
+        // Escape closes the thread's dialog alone.
+        let ms = s.send(&rv, &ws, &prefs, &[escape()]);
+        assert_eq!(who(&ms), ["thread Upload::Close"]);
+        apply(&mut rv, &mut ws, &prefs, ms);
+        assert_eq!(rv.panel.thread_upload_files(), Some(0));
+        assert_eq!(rv.composer.upload_files(), 1);
+        // The room's dialog is back and takes the next Enter.
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["room Upload::Send"]);
+    }
+
+    /// Review: a drop opened the thread's upload dialog over the room
+    /// composer's poll, and one Enter sent the poll and uploaded.
+    #[test]
+    fn one_enter_does_not_send_the_poll_under_the_thread_dialog() {
+        use composer::poll;
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        let mut s = Screen::new();
+        let draft = [
+            composer::Message::OpenPoll,
+            composer::Message::Poll(poll::Msg::Question("Lunch?".into())),
+            composer::Message::Poll(poll::Msg::Option(0, "Yes".into())),
+            composer::Message::Poll(poll::Msg::Option(1, "No".into())),
+        ];
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            draft.into_iter().map(Message::Composer).collect(),
+        );
+        // The question field has the focus, as the poll opens.
+        s.operate(
+            &rv,
+            &ws,
+            &prefs,
+            &mut iced::advanced::widget::operation::focusable::focus::<()>(iced::widget::Id::new(
+                poll::QUESTION_ID,
+            )),
+        );
+        let m = to_thread(&rv, loaded("thread.png"));
+        apply(&mut rv, &mut ws, &prefs, vec![m]);
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["thread Upload::Send"]);
+        apply(&mut rv, &mut ws, &prefs, ms);
+        assert_eq!(
+            rv.composer.poll_question(),
+            Some("Lunch?"),
+            "the draft waits"
+        );
+        assert!(ws.pending_messages("R1").is_empty(), "no poll sent");
+        let ms = s.send(&rv, &ws, &prefs, &[escape()]);
+        assert_eq!(who(&ms), ["thread Upload::Close"]);
+        apply(&mut rv, &mut ws, &prefs, ms);
+        // The poll is back with nothing focused: Enter does nothing.
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert!(ms.is_empty(), "{:?}", who(&ms));
+        assert_eq!(rv.composer.poll_question(), Some("Lunch?"));
+    }
+
+    /// The mirror: the room's file arrives late while the thread's poll is
+    /// open; one Enter in the poll's question did that and uploaded too.
+    #[test]
+    fn one_enter_in_the_thread_poll_uploads_nothing_under_it() {
+        use composer::poll;
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        let mut s = Screen::new();
+        let draft = [
+            composer::Message::OpenPoll,
+            composer::Message::Poll(poll::Msg::Question("Lunch?".into())),
+        ];
+        let ms = draft.into_iter().map(|m| to_thread(&rv, m)).collect();
+        apply(&mut rv, &mut ws, &prefs, ms);
+        s.operate(
+            &rv,
+            &ws,
+            &prefs,
+            &mut iced::advanced::widget::operation::focusable::focus::<()>(iced::widget::Id::new(
+                poll::QUESTION_ID,
+            )),
+        );
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            vec![Message::Composer(loaded("room.png"))],
+        );
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["thread Poll(Submit)"]);
+        apply(&mut rv, &mut ws, &prefs, ms);
+        assert_eq!(rv.composer.upload_files(), 1, "the room's file waits");
+        // Escape cancels the thread's poll; the room's dialog comes back.
+        let ms = s.send(&rv, &ws, &prefs, &[escape()]);
+        assert_eq!(who(&ms), ["thread Poll(Cancel)"]);
+        apply(&mut rv, &mut ws, &prefs, ms);
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["room Upload::Send"]);
+    }
+
+    /// Guard: a thread whose parent is still loading draws no composer, so
+    /// its open upload dialog is not on screen and hides nothing.
+    #[test]
+    fn a_thread_dialog_not_on_screen_hides_nothing() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = in_room(&mut ws, &prefs, |ctx| with_thread(ctx).0);
+        let mut s = Screen::new();
+        let m = to_thread(&rv, loaded("thread.png"));
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            vec![Message::Composer(loaded("room.png")), m],
+        );
+        assert_eq!(rv.panel.thread_upload_files(), Some(1));
+        let ms = s.send(&rv, &ws, &prefs, &[enter()]);
+        assert_eq!(who(&ms), ["room Upload::Send"]);
+    }
+
+    /// Guard: while the room's dialog is hidden under the thread's and when
+    /// it comes back, both composers' editors keep their widget state (and
+    /// focus): the room composer's body keeps its tree.
+    #[test]
+    fn the_editors_keep_their_tree_under_the_thread_dialog() {
+        use crate::tree_probe::{assert_kept, text_editor_tag};
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            vec![Message::Composer(loaded("room.png"))],
+        );
+        let mut tree = {
+            let vctx = view_ctx(&ws, &sid, &url, &images, &prefs);
+            iced::advanced::widget::Tree::new(rv.view(&vctx).as_widget())
+        };
+        let ed = text_editor_tag();
+        let m = to_thread(&rv, loaded("thread.png"));
+        apply(&mut rv, &mut ws, &prefs, vec![m]);
+        let vctx = view_ctx(&ws, &sid, &url, &images, &prefs);
+        assert_kept(&mut tree, &rv.view(&vctx), ed, "thread dialog opens");
+        let m = to_thread(&rv, composer::Message::Upload(upload::Message::Close));
+        apply(&mut rv, &mut ws, &prefs, vec![m]);
+        let vctx = view_ctx(&ws, &sid, &url, &images, &prefs);
+        assert_kept(&mut tree, &rv.view(&vctx), ed, "thread dialog closes");
+    }
+
+    /// A drop while the room's upload dialog waits under the thread's joins
+    /// the dialog on screen.
+    #[test]
+    fn a_drop_joins_the_upload_dialog_on_screen() {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let mut rv = with_shown_thread(&mut ws, &prefs);
+        apply(
+            &mut rv,
+            &mut ws,
+            &prefs,
+            vec![Message::Composer(loaded("room.png"))],
+        );
+        let m = to_thread(&rv, loaded("thread.png"));
+        apply(&mut rv, &mut ws, &prefs, vec![m]);
+        let dir = tempfile::tempdir().unwrap();
+        let b = dir.path().join("b.txt");
+        std::fs::write(&b, b"hello").unwrap();
+        in_room(&mut ws, &prefs, |ctx| drop_file(&mut rv, &b, ctx));
+        assert_eq!(
+            rv.panel.thread_upload_files(),
+            Some(2),
+            "the dialog on screen"
+        );
+        assert_eq!(rv.composer.upload_files(), 1);
     }
 
     /// `c3-ordinary.png` and `c3-long.png` for the overflow pictures.
