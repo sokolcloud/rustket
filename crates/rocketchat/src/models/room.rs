@@ -3,10 +3,19 @@ use serde_json::Value;
 
 use super::{Message, RoomType, UserRef, lenient};
 use crate::RcDate;
+use crate::bound::{Bounded, Marks as _, RoomMarks};
 
 /// IRoom (channels, groups, DMs, discussions, teams, omnichannel).
+///
+/// Every `Room` built from JSON passes the gate (`bound::ROOM`, design
+/// §3.3): its `Deserialize` walks the value under the profile, so REST
+/// slots, nested and generic contexts and the DDP pump are bounded too.
+/// The derived code is kept through `remote = "Self"`: the inherent
+/// `Room::deserialize` and `Room::serialize` are that derived code,
+/// without the gate. Never call `Room::deserialize` on network or cached
+/// data; use `serde_json` or `bound::from_value` / `from_ref` / `from_cache`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Room {
     #[serde(rename = "_id")]
     pub id: String,
@@ -207,7 +216,41 @@ pub struct Room {
         deserialize_with = "lenient::opt"
     )]
     pub pdf_transcript_file_id: Option<String>,
+    /// What the gate cut (design §3.3.7). Stored under `_rustketBounded` in
+    /// the cache only when not empty, so an ordinary room's JSON does not
+    /// change; the last message's marks are in `last_message.bounded`, never
+    /// here. Never read by the derived code (only `bound::from_cache` reads
+    /// stored marks back).
+    #[serde(
+        rename = "_rustketBounded",
+        skip_serializing_if = "RoomMarks::is_empty",
+        skip_deserializing
+    )]
+    pub bounded: RoomMarks,
 }
+
+impl Bounded for Room {
+    type Marks = RoomMarks;
+
+    /// The derived code on the walked value (`Self::deserialize` here is the
+    /// inherent one of `remote = "Self"`), then the marks. The walk derives
+    /// the last message's marks into `marks.last_message`; they move into
+    /// `last_message.bounded`, where the light message keeps them (its own
+    /// walk inside the derived code saw it cut already and derived none), and
+    /// are dropped with a refused or absent last message. The room's own go
+    /// into `bounded`, which never holds last-message marks.
+    fn from_walked(value: Value, mut marks: RoomMarks, _weight: u32) -> serde_json::Result<Self> {
+        let mut room = Self::deserialize(value)?;
+        let lm = std::mem::take(&mut marks.last_message);
+        if let Some(m) = room.last_message.as_deref_mut() {
+            m.bounded.merge(&lm);
+        }
+        room.bounded = marks;
+        Ok(room)
+    }
+}
+
+gated_serde!(Room, crate::bound::ROOM);
 
 impl Room {
     /// `fname` if set, else `name`.

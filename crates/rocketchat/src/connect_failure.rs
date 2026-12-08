@@ -72,6 +72,7 @@ impl ConnectFailure {
             Error::Certificate { .. } => Self::new(K::Other, "certificate not trusted"),
             Error::Protocol(_) => Self::new(K::Other, "unexpected response"),
             Error::Refused => Self::new(K::Other, "record too large"),
+            Error::ServiceDataUnreadable => Self::new(K::Other, "service data too large"),
             Error::BodyTooLarge => Self::new(K::Other, "response too large"),
         }
     }

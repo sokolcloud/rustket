@@ -1,10 +1,12 @@
 //! Omnichannel realtime events and on-demand stream subscriptions.
 //!
-//! These streams are not decoded into dedicated [`SessionEvent`] variants (the
-//! enum is matched exhaustively by consumers): they arrive as
-//! [`SessionEvent::Unknown`] and [`SessionEvent::omnichannel`] turns them into an
-//! [`OmnichannelEvent`]. Agent availability arrives through
-//! [`SessionEvent::MeChanged`] (see [`SessionEvent::agent_status`]).
+//! The omnichannel streams (the inquiry queue, canned responses,
+//! `stream-room-data`, `{uid}/departmentAgentData`, priority changes) are
+//! decoded once in the pump into [`SessionEvent::Omnichannel`], their rooms
+//! and inquiries through the gate ([`crate::bound::ROOM`],
+//! [`crate::bound::INQUIRY`]), before the cap on [`SessionEvent::Unknown`]
+//! applies. Agent availability arrives through [`SessionEvent::MeChanged`]
+//! (see [`SessionEvent::agent_status`]).
 
 use std::sync::Arc;
 
@@ -12,13 +14,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::events::{NotificationPayload, SessionEvent, streams};
+use super::events::{Gated, NotificationPayload, Over, SessionEvent, gate, id, label, streams};
 use super::supervisor::{Registry, StreamSpec, StreamStatus};
 use super::{Session, stream_error};
+use crate::bound;
 use crate::error::{Error, Result};
 use crate::models::{
     AgentStatus, CannedResponse, DepartmentAgentChange, Inquiry, InquiryEventKind, Room, RoomType,
-    lenient,
 };
 
 /// `{uid}/departmentAgentData` (in [`super::NOTIFY_USER_EVENTS`]).
@@ -71,18 +73,10 @@ impl SessionEvent {
         }
     }
 
-    /// Decodes an omnichannel stream event (they arrive as `Unknown`).
-    pub fn omnichannel(&self) -> Option<OmnichannelEvent> {
+    /// The omnichannel event, decoded in the pump.
+    pub fn omnichannel(&self) -> Option<&OmnichannelEvent> {
         match self {
-            Self::Unknown {
-                collection,
-                event_name,
-                args,
-            } => decode_omnichannel(
-                collection,
-                event_name,
-                args.as_array().map(Vec::as_slice).unwrap_or_default(),
-            ),
+            Self::Omnichannel(e) => Some(e),
             _ => None,
         }
     }
@@ -116,74 +110,116 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
     }
 }
 
-fn opt_str(v: Option<&Value>) -> Option<String> {
-    v.and_then(Value::as_str).map(str::to_owned)
+/// The typed event of an omnichannel stream ([`SessionEvent::Omnichannel`]):
+/// [`Gated::Other`] for another stream or a payload that does not decode
+/// (then `Unknown`, as before), [`Gated::Refused`] for a record the gate
+/// refused or an id over its bound (no event).
+pub(super) fn decode_typed(collection: &str, event_name: &str, args: &[Value]) -> Gated {
+    match decode(collection, event_name, args) {
+        Ok(Some(e)) => Gated::Event(SessionEvent::Omnichannel(e)),
+        Ok(None) => Gated::Other,
+        Err(Over) => Gated::Refused,
+    }
 }
 
-/// Decodes the stream data of an omnichannel event.
+/// Decodes the stream data of an omnichannel event as the pump does;
+/// `None` for a refused record too.
 pub fn decode_omnichannel(
     collection: &str,
     event_name: &str,
     args: &[Value],
 ) -> Option<OmnichannelEvent> {
-    let first = args.first()?;
-    match collection {
+    decode(collection, event_name, args).ok().flatten()
+}
+
+/// A record of an omnichannel stream through its gate.
+fn gated<T: bound::Bounded>(v: &Value, p: &bound::Profile) -> Result<Option<T>, Over> {
+    match gate::<T>(v, p) {
+        Ok(t) => Ok(Some(t)),
+        Err(Gated::Refused) => Err(Over),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `agentsId` of a canned response event, read on the borrowed value: an
+/// entry over [`bound::MAX_ID`] or not a string is dropped.
+fn agent_ids(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| s.len() <= bound::MAX_ID)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn decode(
+    collection: &str,
+    event_name: &str,
+    args: &[Value],
+) -> Result<Option<OmnichannelEvent>, Over> {
+    let Some(first) = args.first() else {
+        return Ok(None);
+    };
+    let ty = first.get("type").and_then(Value::as_str);
+    Ok(match collection {
         streams::INQUIRY_QUEUE => {
-            let kind = InquiryEventKind::parse(first.get("type")?.as_str()?)?;
-            let inquiry: Inquiry = parse(first)?;
-            if inquiry.id.is_empty() {
-                return None;
-            }
-            Some(OmnichannelEvent::InquiryQueue {
-                key: event_name.to_owned(),
-                kind,
-                inquiry: Box::new(inquiry),
-            })
+            let Some(kind) = ty.and_then(InquiryEventKind::parse) else {
+                return Ok(None);
+            };
+            gated::<Inquiry>(first, &bound::INQUIRY)?
+                .filter(|i| !i.id.is_empty())
+                .map(|inquiry| OmnichannelEvent::InquiryQueue {
+                    key: event_name.to_owned(),
+                    kind,
+                    inquiry: Box::new(inquiry),
+                })
         }
         streams::CANNED_RESPONSES => {
-            let agents: Option<Vec<String>> = args
-                .get(1)
-                .and_then(|m| m.get("agentsId"))
-                .map(|a| lenient::vec_from_value(a.clone()));
-            match first.get("type")?.as_str()? {
-                "removed" => Some(OmnichannelEvent::CannedResponseRemoved {
-                    id: opt_str(first.get("_id")).filter(|s| !s.is_empty())?,
-                    agents,
-                }),
-                "changed" | "added" | "inserted" | "updated" => {
-                    let response: CannedResponse = parse(first)?;
-                    (!response.id.is_empty()).then(|| OmnichannelEvent::CannedResponseChanged {
-                        response: Box::new(response),
-                        agents,
-                    })
+            let agents = args.get(1).and_then(|m| m.get("agentsId")).map(agent_ids);
+            match ty {
+                Some("removed") => id(first.get("_id"), bound::MAX_ID)?
+                    .filter(|s| !s.is_empty())
+                    .map(|id| OmnichannelEvent::CannedResponseRemoved { id, agents }),
+                Some("changed" | "added" | "inserted" | "updated") => {
+                    id(first.get("_id"), bound::MAX_ID)?;
+                    parse::<CannedResponse>(first)
+                        .filter(|r| !r.id.is_empty())
+                        .map(|response| OmnichannelEvent::CannedResponseChanged {
+                            response: Box::new(response),
+                            agents,
+                        })
                 }
                 _ => None,
             }
         }
-        streams::ROOM_DATA => {
-            let room: Room = parse(first)?;
-            (!room.id.is_empty()).then(|| OmnichannelEvent::RoomData(Box::new(room)))
-        }
+        streams::ROOM_DATA => gated::<Room>(first, &bound::ROOM)?
+            .filter(|r| !r.id.is_empty())
+            .map(|r| OmnichannelEvent::RoomData(Box::new(r))),
         streams::NOTIFY_USER => {
-            let (_, kind) = event_name.split_once('/')?;
-            if kind != DEPARTMENT_AGENT_DATA {
-                return None;
+            if event_name.split_once('/').map(|(_, k)| k) != Some(DEPARTMENT_AGENT_DATA) {
+                return Ok(None);
             }
-            let change: DepartmentAgentChange = parse(first)?;
-            Some(OmnichannelEvent::DepartmentAgentChanged(Box::new(change)))
+            for k in ["_id", "agentId", "departmentId"] {
+                id(first.get(k), bound::MAX_ID)?;
+            }
+            parse::<DepartmentAgentChange>(first)
+                .map(|c| OmnichannelEvent::DepartmentAgentChanged(Box::new(c)))
         }
         streams::NOTIFY_LOGGED if event_name == PRIORITY_CHANGED => {
-            Some(OmnichannelEvent::PriorityChanged {
-                id: opt_str(first.get("id"))?,
+            id(first.get("id"), bound::MAX_ID)?.map(|id| OmnichannelEvent::PriorityChanged {
+                id,
                 client_action: first
                     .get("clientAction")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                name: opt_str(first.get("name")),
+                name: label(first.get("name")).0,
             })
         }
         _ => None,
-    }
+    })
 }
 
 /// Inquiry queue keys the web client subscribes: `agent/{uid}`, `public` and

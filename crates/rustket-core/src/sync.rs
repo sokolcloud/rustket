@@ -123,7 +123,10 @@ fn newest_server_ts(
     for r in subs.remove.iter().chain(rooms.remove.iter()) {
         m = max_date(m, r.deleted_at);
     }
-    m
+    // Refused and unparsable entries too: they would be fetched again on
+    // every delta otherwise.
+    m = max_date(m, subs.raw_newest_updated);
+    max_date(m, rooms.raw_newest_updated)
 }
 
 /// `d - margin`, or `d` itself where that leaves chrono's range.
@@ -229,6 +232,13 @@ pub async fn initial_load(rest: &RestClient) -> rocketchat::Result<InitialData> 
             subscriptions = subs.dropped,
             rooms = rooms.dropped,
             "initial load: skipped unparsable entries"
+        );
+    }
+    if subs.refused + rooms.refused > 0 {
+        tracing::debug!(
+            subscriptions = subs.refused,
+            rooms = rooms.refused,
+            "initial load: refused entries over the client's bounds"
         );
     }
     let mut warnings = Vec::new();
@@ -437,6 +447,34 @@ mod tests {
         assert_eq!(
             next_since(Some(ts(100)), &subs, &rooms, local),
             ts(8_000_000 - margin)
+        );
+    }
+
+    /// Entries the client refused or could not parse still move the catch-up
+    /// time past them: otherwise every delta would fetch them again.
+    #[test]
+    fn next_since_advances_past_refused_entries() {
+        let margin = SAFETY_MARGIN.num_milliseconds();
+        let local = ts(10_000_000_000);
+        let subs = UpdatedSince::<Subscription> {
+            update: vec![sub_at("a", 1_000_000)],
+            dropped: 1,
+            raw_newest_updated: Some(ts(3_000_000)),
+            ..Default::default()
+        };
+        let rooms = UpdatedSince::<Room> {
+            refused: 1,
+            raw_newest_updated: Some(ts(5_000_000)),
+            ..Default::default()
+        };
+        assert_eq!(
+            next_since(Some(ts(100)), &subs, &rooms, local),
+            ts(5_000_000 - margin)
+        );
+        let none = UpdatedSince::<Room>::default();
+        assert_eq!(
+            next_since(None, &subs, &none, local),
+            ts(3_000_000 - margin)
         );
     }
 

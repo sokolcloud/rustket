@@ -1205,3 +1205,9 @@ omnichannel.duration_s:
   es: "%{s} s"
   th: "%{s} วินาที"
   zh: "%{s} 秒"
+omnichannel.tags_too_long:
+  en: "Too many tags to save from here"
+  ru: "Слишком много тегов, чтобы сохранить их здесь"
+  es: "Demasiadas etiquetas para guardarlas desde aquí"
+  th: "มีแท็กมากเกินกว่าจะบันทึกจากที่นี่ได้"
+  zh: "标签过多，无法在此保存"

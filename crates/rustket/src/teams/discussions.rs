@@ -213,7 +213,7 @@ impl Discussions {
             Msg::Joined(drid, r) => {
                 self.joining = false;
                 self.confirm_join = None;
-                match r {
+                match crate::error::acted(r) {
                     Ok(()) if ctx.workspace.subscription(&drid).is_some() => {
                         Action::effect(Effect::OpenRoom(drid))
                     }

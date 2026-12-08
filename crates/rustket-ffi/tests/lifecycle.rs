@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 
 use rustket_core::ServerId;
 use rustket_ffi::{
-    Account, AccountPhase, AccountSnapshot, Connection, FfiError, LoginOutcome, Room, Rustket,
-    SyncStatus,
+    Account, AccountPhase, AccountSnapshot, Connection, FfiError, LoginOutcome, Rustket, SyncStatus,
 };
 use serde_json::json;
 use support::account::*;
@@ -87,12 +86,15 @@ const START_REFUSED: &str = "no session while the app is suspended";
 const CLOSE_TIMED_OUT: &str = "closing a dropped session timed out";
 
 /// Whether [`stuck_writer`] can block the client's DDP writer here. It
-/// needs loopback socket buffers smaller than its 8 MiB frames: true on
-/// Linux and macOS (both passed in CI); Windows takes them all in, so the
-/// close never hangs there (both Windows jobs failed in CI). The code
-/// under test has nothing specific to a system.
+/// needs loopback socket buffers smaller than its 8 MiB frame. Measured on
+/// Linux only: macOS passed in CI with the earlier way to fill the socket
+/// (`sub` frames of a room whose id was 8 MiB, refused since the protocol
+/// bounds ids at 255 bytes), and is off until CI has shown this one there.
+/// Windows takes such frames in, so the close never hangs there (both
+/// Windows jobs failed in CI). The code under test has nothing specific to
+/// a system.
 fn writer_can_be_stuck() -> bool {
-    cfg!(any(target_os = "linux", target_os = "macos"))
+    cfg!(target_os = "linux")
 }
 
 /// Whether the close behind [`stuck_writer`] is sure to hang until it is
@@ -107,67 +109,31 @@ fn close_surely_hangs() -> bool {
     cfg!(target_os = "linux")
 }
 
-/// The mock with the test rooms plus one whose id (8 MiB) is too large for
-/// the socket buffers, signed in; returns the id, and first a guard that
-/// keeps other tests with such a room waiting (bind it first, so that it is
-/// dropped last): in a debug build each holds the shared runtime's workers
-/// for seconds with its frames. This reduces how much such tests overlap;
+/// The `ping` id the client echoes in [`stuck_writer`]: far more than the
+/// loopback socket buffers of Linux take in from a reader that stopped.
+const STUCK_PING_ID: usize = 8 << 20;
+
+/// The mock with the test rooms, signed in; first a guard that keeps other
+/// tests that block a writer waiting (bind it first, so that it is dropped
+/// last): in a debug build each holds the shared runtime's workers for
+/// seconds with its 8 MiB frames. This reduces how much such tests overlap;
 /// their frames still slow every other test of this binary.
-fn big_room_setup(name: &str) -> (MutexGuard<'static, ()>, Setup, String) {
+fn stuck_setup(name: &str) -> (MutexGuard<'static, ()>, Setup) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let big = format!("r-{}", "x".repeat(8 << 20));
-    let b = big.clone();
-    let s = setup_with(name, move |mock| {
-        let mut sub = subscription(QUIET);
-        sub["rid"] = json!(b);
-        sub["_id"] = json!("s-big");
-        sub["name"] = json!("big");
-        sub["fname"] = json!("big");
-        let subs = vec![subscription(QUIET), subscription(MAIN), sub];
-        mock.route(
-            "GET",
-            "/api/v1/subscriptions.get",
-            Reply::json(200, json!({"update": subs, "remove": [], "success": true})),
-        );
-        let room = |rid: &str, name: &str| {
-            json!({
-                "_id": rid, "name": name, "fname": name, "t": "c", "msgs": 1, "usersCount": 2,
-                "ro": false, "default": false, "sysMes": true,
-                "ts": iso(T0 - 1_000_000), "_updatedAt": iso(T0 - 1_000_000),
-                "u": {"_id": "u-admin", "username": "admin", "name": "Admin"},
-            })
-        };
-        let rooms = [room(QUIET, "quiet"), room(MAIN, "main"), room(&b, "big")];
-        mock.route(
-            "GET",
-            "/api/v1/rooms.get",
-            Reply::json(200, json!({"update": rooms, "remove": [], "success": true})),
-        );
-    });
-    (guard, s, big)
+    (guard, setup(name))
 }
 
-/// Opens the big room of [`big_room_setup`] with its socket's reading
-/// stopped after the room's first stream: the client's DDP writer blocks on
-/// the full socket with the other streams, and a close waits behind it until
-/// it is given up. Returns once the writer is in a later stream's frame
-/// (bytes of it wait unread), so that a close sent then queues behind it.
-fn stuck_writer(s: &Setup, big: &str) -> Arc<Room> {
-    let prefix = format!("{big}/");
-    let is_big_sub = move |f: &serde_json::Value| {
-        f["msg"] == "sub"
-            && f["params"][0]
-                .as_str()
-                .is_some_and(|p| p.starts_with(&prefix))
-    };
-    s.mock.freeze_after(is_big_sub);
-    let obs = RoomRec::new();
-    let room = open(&s.account, big, &obs).unwrap();
+/// The mock sends a `ping` whose id is [`STUCK_PING_ID`] bytes and stops
+/// reading: the client's DDP writer blocks on the full socket in the `pong`
+/// that echoes it, and a close waits behind it until it is given up.
+/// Returns once the writer is in that frame (bytes of it wait unread), so
+/// that a close sent then queues behind it.
+fn stuck_writer(s: &Setup) {
+    s.mock.ping_then_freeze(STUCK_PING_ID);
     wait_slow("the writer in a frame never read", || {
         s.mock.unread_ddp_bytes(0) >= UNREAD_PEEK
     });
-    room
 }
 
 /// A started `Rustket` on the mock, signed in, with an observer.
@@ -185,9 +151,9 @@ fn suspend_closes_within_timeout_when_socket_stuck() {
         return;
     }
     let logs = logs();
-    let (_one_at_a_time, s, big) = big_room_setup("life-stuck");
+    let (_one_at_a_time, s) = stuck_setup("life-stuck");
     let sid = s.account.server_id();
-    let _room = stuck_writer(&s, &big);
+    stuck_writer(&s);
     let started = Instant::now();
     assert_eq!(suspend(&s.rk), Ok(()));
     let took = started.elapsed();
@@ -304,9 +270,9 @@ fn resume_waits_for_the_old_session_to_close() {
         return;
     }
     let logs = logs();
-    let (_one_at_a_time, s, big) = big_room_setup("life-wait-stuck");
+    let (_one_at_a_time, s) = stuck_setup("life-wait-stuck");
     let sid = s.account.server_id();
-    let _room = stuck_writer(&s, &big);
+    stuck_writer(&s);
     let rk = s.rk.clone();
     let suspending = std::thread::spawn(move || suspend(&rk));
     s.rec.wait_state("suspended", suspended);
@@ -329,7 +295,7 @@ fn resume_waits_for_the_old_session_to_close() {
 }
 
 /// Polls `cond` until it holds, at most 30 s: on a slow or loaded machine
-/// the 8 MiB room of [`big_room_setup`] takes longer than [`WAIT`].
+/// the 8 MiB frames of [`stuck_writer`] take longer than [`WAIT`].
 fn wait_slow(what: &str, cond: impl Fn() -> bool) {
     let deadline = Instant::now() + 3 * WAIT;
     while !cond() {

@@ -8,7 +8,8 @@ use super::walk::MAX_REACTION_USERS;
 use super::{
     Class, Elem, Fixed, Flag, Keep, ListRule, MAX_CONTENT_WEIGHT, MAX_CUSTOM_FIELDS_WEIGHT, MAX_ID,
     MAX_KEY, MAX_KEY_ID, MAX_LABEL, MAX_NAME_LIST, MAX_OMNICHANNEL_REF_WEIGHT, MAX_PROSE, MAX_TEXT,
-    MAX_TOKEN, MAX_URL, MAX_USERNAME, Mark, Over, Profile, Rule, Short, Slot, Table, Total,
+    MAX_TOKEN, MAX_URL, MAX_USERNAME, Mark, Over, PREVIEW_CARD_KEYS, PREVIEW_META_KEYS, Profile,
+    Rule, Short, Slot, Table, Total,
 };
 
 const fn r(key: &'static str, field: &'static str, class: Class, bound: usize, slot: Slot) -> Rule {
@@ -481,12 +482,17 @@ static URLS: ListRule = ListRule {
 };
 
 /// A `urls[]` entry the client shows as a card: not `ignoreParse`, with a
-/// string `meta` value or an image `headers.contentType`.
+/// non-blank title, description or image under the preview's keys
+/// ([`PREVIEW_CARD_KEYS`]; the site keys alone make no card) or an image
+/// `headers.contentType`.
 fn url_shown(v: &Value) -> bool {
-    let meta = v
-        .get("meta")
-        .and_then(Value::as_object)
-        .is_some_and(|m| m.values().any(Value::is_string));
+    let meta = v.get("meta").and_then(Value::as_object).is_some_and(|m| {
+        PREVIEW_META_KEYS[..PREVIEW_CARD_KEYS].iter().any(|k| {
+            m.get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+    });
     let image = v
         .get("headers")
         .and_then(|h| h.get("contentType"))
@@ -1682,7 +1688,7 @@ pub static USER_TABLE: Table = Table {
         )
         .mark(Mark::Flag(Flag::UsernameOver)),
         r("name", "name", LABEL, MAX_LABEL, Slot::Opt).mark(Mark::Flag(Flag::NameCut)),
-        r("nickname", "nickname", LABEL, MAX_LABEL, Slot::Opt).mark(Mark::Flag(Flag::NameCut)),
+        r("nickname", "nickname", LABEL, MAX_LABEL, Slot::Opt).mark(Mark::Flag(Flag::NicknameCut)),
         // Over its bound: "", `Unknown` as today (`#[serde(other)]`).
         r("status", "status", TOKEN, MAX_TOKEN, Slot::Opt).over(Over::Empty),
         r(
@@ -1788,6 +1794,85 @@ pub static USER: Profile = Profile {
     name: "USER",
     table: &USER_TABLE,
     budget: 128 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+// ===== INQUIRY =====
+
+/// `defaultAgent` of an inquiry: an over-long agent id drops it.
+pub static SELECTED_AGENT: Table = Table {
+    name: "SELECTED_AGENT",
+    model: "SelectedAgent",
+    rules: &[
+        r("agentId", "agent_id", ID, MAX_ID, Slot::Req).over(Over::DropEntry),
+        r(
+            "username",
+            "username",
+            Class::Username,
+            MAX_USERNAME,
+            Slot::Opt,
+        ),
+    ],
+};
+
+/// `Inquiry` (design §3.3.6, §3.4 "Visitor"): the queue entry of an
+/// omnichannel room; `name`, `message` and `v` are written by anonymous
+/// widget visitors. Refused on `_id` and `rid`; the light last message is
+/// apart from the budget, as a room's.
+pub static INQUIRY_TABLE: Table = Table {
+    name: "INQUIRY",
+    model: "Inquiry",
+    rules: &[
+        // 1: identity, names, state, small fields.
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("rid", "rid", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+        r("status", "status", TOKEN, MAX_TOKEN, Slot::Lenient),
+        r("t", "t", TOKEN, MAX_TOKEN, Slot::Lenient),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r("queuedAt", "queued_at", DATE, 0, Slot::Lenient),
+        r("takenAt", "taken_at", DATE, 0, Slot::Lenient),
+        r("v", "v", Class::Object(&VISITOR_REF), 0, Slot::Lenient),
+        r("department", "department", ID, MAX_ID, Slot::Lenient),
+        r(
+            "defaultAgent",
+            "default_agent",
+            Class::Object(&SELECTED_AGENT),
+            0,
+            Slot::Lenient,
+        ),
+        r("priorityWeight", "priority_weight", INT, 0, Slot::Lenient),
+        r(
+            "estimatedWaitingTimeQueue",
+            "estimated_waiting_time_queue",
+            INT,
+            0,
+            Slot::Lenient,
+        ),
+        r("locked", "locked", BOOL, 0, Slot::Lenient),
+        r("_updatedAt", "updated_at", DATE, 0, Slot::Lenient),
+        // 2: the visitor's first message.
+        r("message", "message", Class::Prose, MAX_PROSE, Slot::Lenient).order(2, Short::Keep),
+        // 10: not displayed as it is.
+        r("source", "source", Class::Value, 16 * KIB, Slot::Lenient).order(10, Short::Drop(None)),
+        // Apart from the budget: the light last message has its own.
+        r(
+            "lastMessage",
+            "last_message",
+            Class::Record(&LAST_MESSAGE),
+            0,
+            Slot::Lenient,
+        )
+        .order(11, Short::Keep),
+    ],
+};
+
+/// An inquiry: 256 KiB of weight without its last message.
+pub static INQUIRY: Profile = Profile {
+    name: "INQUIRY",
+    table: &INQUIRY_TABLE,
+    budget: 256 << 10,
     shares: &[],
     pruned: None,
 };

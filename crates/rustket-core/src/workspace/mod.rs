@@ -174,6 +174,11 @@ pub enum ConnectionState {
 pub struct RoomEntry {
     pub room: Option<Room>,
     pub sub: Option<Subscription>,
+    /// The account's binding names this room as one of its service rooms
+    /// (`rocketchat::models::ServiceBinding`). Kept by the workspace
+    /// ([`Workspace::refresh_service_data`]); only such a room is taken for
+    /// the service room when the gate made its marker unreadable.
+    pub bound_service: bool,
 }
 
 impl RoomEntry {
@@ -239,10 +244,26 @@ impl RoomEntry {
     /// user): never listed, searched or counted. Rooms anyone else marked
     /// are ordinary rooms. Its data is used only when the account bound it
     /// ([`Workspace::service_rooms`]).
+    ///
+    /// One whose marker the gate made unreadable (the shape, `customFields`
+    /// dropped) is hidden only when the account bound it
+    /// ([`Self::bound_service`]): never by its shape alone, which every solo
+    /// private group of the user has.
     pub fn is_service_room(&self) -> bool {
+        use rocketchat::models::ServiceVerdict as V;
+        match self.service_verdict() {
+            V::Service(_) => true,
+            V::NotService => false,
+            V::Unreadable => self.bound_service,
+        }
+    }
+
+    /// The service-room verdict of the subscription and the room together
+    /// (`NotService` while either is missing).
+    pub(crate) fn service_verdict(&self) -> rocketchat::models::ServiceVerdict {
         match (&self.sub, &self.room) {
-            (Some(s), Some(r)) => rocketchat::models::is_own_service_room(s, r, &s.u.id),
-            _ => false,
+            (Some(s), Some(r)) => rocketchat::models::own_service_verdict(s, r, &s.u.id),
+            _ => rocketchat::models::ServiceVerdict::NotService,
         }
     }
 
@@ -354,8 +375,12 @@ pub struct Workspace {
     /// Starred messages are tracked for Later (wanted, and starring allowed
     /// on the server).
     later_tracking: bool,
-    /// The user's own service rooms, primary first.
+    /// The user's own service rooms, primary first (an unreadable one before
+    /// them, see [`Workspace::service_data_unreadable`]).
     service_rooms: Vec<String>,
+    /// A bound service room's marker is unreadable: the blobs are the last
+    /// ones read and stay until it is readable again.
+    service_unreadable: bool,
     /// Unread messages and thread mentions of the All unreads and Activity
     /// views (memory only). Kept while the views are closed, so reopening
     /// one fetches nothing loaded; dropped with the workspace on sign-out.
@@ -478,8 +503,12 @@ impl Workspace {
         if self.feeds.prune(rid, ls) {
             self.mark(Dirty::FEEDS);
         }
+        // Also a room of the shape whose marker is unreadable: the refresh
+        // decides from the binding whether it is one.
         if self.service_rooms.iter().any(|r| r == rid)
-            || self.rooms.get(rid).is_some_and(RoomEntry::is_service_room)
+            || self.rooms.get(rid).is_some_and(|e| {
+                e.service_verdict() != rocketchat::models::ServiceVerdict::NotService
+            })
         {
             self.refresh_service_data();
         }

@@ -3,10 +3,19 @@ use serde_json::Value;
 
 use super::{RoomType, UserRef, lenient};
 use crate::RcDate;
+use crate::bound::{Bounded, Marks as _, SubscriptionMarks};
 
 /// ISubscription: the current user's membership state in a room.
+///
+/// Every `Subscription` built from JSON passes the gate (`bound::SUBSCRIPTION`, design
+/// §3.3): its `Deserialize` walks the value under the profile, so REST
+/// slots, nested and generic contexts and the DDP pump are bounded too.
+/// The derived code is kept through `remote = "Self"`: the inherent
+/// `Subscription::deserialize` and `Subscription::serialize` are that derived code,
+/// without the gate. Never call `Subscription::deserialize` on network or cached
+/// data; use `serde_json` or `bound::from_value` / `from_ref` / `from_cache`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Subscription {
     #[serde(rename = "_id")]
     pub id: String,
@@ -144,7 +153,34 @@ pub struct Subscription {
         deserialize_with = "lenient::opt"
     )]
     pub department: Option<String>,
+    /// What the gate cut (design §3.3.7), under `_rustketBounded` in the
+    /// cache only when not empty; set by the gate, read back only by
+    /// `bound::from_cache`.
+    #[serde(
+        rename = "_rustketBounded",
+        skip_serializing_if = "SubscriptionMarks::is_empty",
+        skip_deserializing
+    )]
+    pub bounded: SubscriptionMarks,
 }
+
+impl Bounded for Subscription {
+    type Marks = SubscriptionMarks;
+
+    /// The derived code on the walked value (`Self::deserialize` here is the
+    /// inherent one of `remote = "Self"`), then the marks.
+    fn from_walked(
+        value: Value,
+        marks: SubscriptionMarks,
+        _weight: u32,
+    ) -> serde_json::Result<Self> {
+        let mut s = Self::deserialize(value)?;
+        s.bounded = marks;
+        Ok(s)
+    }
+}
+
+gated_serde!(Subscription, crate::bound::SUBSCRIPTION);
 
 impl Subscription {
     pub fn display_name(&self) -> &str {

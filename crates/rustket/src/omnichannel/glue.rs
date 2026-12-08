@@ -192,7 +192,7 @@ impl App {
                 if let Some(OmnichannelEvent::RoomData(room)) = ev.omnichannel()
                     && s.workspace.room(&room.id).is_some()
                 {
-                    s.workspace.apply_room(Change::Updated, *room);
+                    s.workspace.apply_room(Change::Updated, (**room).clone());
                 }
             }
         }

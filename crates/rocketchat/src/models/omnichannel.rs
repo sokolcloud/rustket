@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Message, Room, RoomType, Subscription, User, UserRef, UserStatus, lenient};
 use crate::RcDate;
+use crate::bound::{Bounded, InquiryMarks, Marks as _};
 
 /// Agent availability (`statusLivechat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -228,8 +229,16 @@ pub struct OmnichannelSource {
 }
 
 /// `ILivechatInquiryRecord`: the routing/queue object of an omnichannel room.
+///
+/// Every `Inquiry` built from JSON passes the gate (`bound::INQUIRY`, design
+/// §3.3): its `Deserialize` walks the value under the profile, so REST
+/// slots, nested and generic contexts and the DDP pump are bounded too.
+/// The derived code is kept through `remote = "Self"`: the inherent
+/// `Inquiry::deserialize` and `Inquiry::serialize` are that derived code,
+/// without the gate. Never call `Inquiry::deserialize` on network or cached
+/// data; use `serde_json` or `bound::from_value` / `from_ref` / `from_cache`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Inquiry {
     #[serde(rename = "_id")]
     pub id: String,
@@ -307,6 +316,24 @@ pub struct Inquiry {
     )]
     pub updated_at: Option<RcDate>,
 }
+
+impl Bounded for Inquiry {
+    type Marks = InquiryMarks;
+
+    /// The derived code on the walked value (`Self::deserialize` here is the
+    /// inherent one of `remote = "Self"`); the last message's marks move into
+    /// `last_message.bounded` as a room's do (an inquiry has no marks of its
+    /// own).
+    fn from_walked(value: Value, marks: InquiryMarks, _weight: u32) -> serde_json::Result<Self> {
+        let mut inquiry = Self::deserialize(value)?;
+        if let Some(m) = inquiry.last_message.as_deref_mut() {
+            m.bounded.merge(&marks.last_message);
+        }
+        Ok(inquiry)
+    }
+}
+
+gated_serde!(Inquiry, crate::bound::INQUIRY);
 
 /// `type` of an inquiry queue stream event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1174,8 +1201,12 @@ pub struct SaveRoomInfo {
 }
 
 impl SaveRoomInfo {
-    /// Room data initialised from `room` (current topic and full tag list) and
-    /// guest data with only the visitor id, like the web form.
+    /// Room data initialised from `room` (its full tag list, no topic) and
+    /// guest data with only the visitor id, like the web form. The topic is
+    /// left out (the server keeps it): set it only when it changed, or a
+    /// save overwrites what another agent set meanwhile. The tags cannot be
+    /// left out (the server clears them): a room whose tags the gate cut
+    /// (`bounded.tags_cut`) must not be saved from here.
     pub fn from_room(room: &Room) -> Self {
         Self {
             guest: GuestData {
@@ -1184,7 +1215,7 @@ impl SaveRoomInfo {
             },
             room: RoomData {
                 id: room.id.clone(),
-                topic: room.topic.clone(),
+                topic: None,
                 tags: room.tags.clone().unwrap_or_default(),
                 ..Default::default()
             },
@@ -1284,6 +1315,21 @@ impl Message {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// `from_room` leaves the topic out (the server keeps it): an editor
+    /// sends it only when it changed. The tags are always sent in full.
+    #[test]
+    fn save_room_info_sends_no_topic() {
+        let room: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "l", "topic": "old", "tags": ["a", "b"], "v": {"_id": "vis"}
+        }))
+        .unwrap();
+        let info = SaveRoomInfo::from_room(&room);
+        assert_eq!(
+            serde_json::to_value(&info).unwrap(),
+            json!({"guestData": {"_id": "vis"}, "roomData": {"_id": "r", "tags": ["a", "b"]}})
+        );
+    }
 
     #[test]
     fn agent_status_trims_and_tolerates() {

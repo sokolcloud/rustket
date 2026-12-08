@@ -377,12 +377,15 @@ fn header(ws: &Workspace, url: &ServerUrl, rid: &str, real_names: bool) -> RoomH
             .room
             .as_ref()
             .and_then(|r| r.topic.as_deref())
-            .map(one_line)
+            .map(|t| cut_line(t, HEADER_TOPIC_MAX_CHARS))
             .filter(|t| !t.is_empty()),
         send,
         dm_status: item.dm_status.map(Into::into),
     }
 }
+
+/// The longest topic a header carries, in characters (with "…").
+const HEADER_TOPIC_MAX_CHARS: usize = 1_000;
 
 /// `s` on one line, without bidi controls.
 fn one_line(s: &str) -> String {
@@ -394,8 +397,12 @@ fn one_line(s: &str) -> String {
 
 /// [`one_line`], cut to the room list's preview length.
 fn short_line(s: &str) -> String {
+    cut_line(s, core_list::PREVIEW_MAX_CHARS)
+}
+
+/// [`one_line`], cut to `max` characters with "…".
+fn cut_line(s: &str, max: usize) -> String {
     let flat = one_line(s);
-    let max = core_list::PREVIEW_MAX_CHARS;
     if flat.chars().count() <= max {
         flat
     } else {
@@ -1368,6 +1375,20 @@ mod tests {
         assert_eq!(e0, (id << 32) + resets);
         ws.reset_room_timelines("r");
         assert_eq!(snap(&ws).epoch, e0 + 1);
+    }
+
+    /// A topic of 64 KiB on many lines reaches the header as one cut line.
+    #[test]
+    fn facade_header_topic_cut() {
+        let topic = "word\n".repeat(13_000);
+        let mut room = room_json();
+        room["topic"] = json!(topic);
+        let mut ws = workspace(Some(room), Some(sub_json()));
+        ws.open_room("r");
+        let t = snap(&ws).header.topic.unwrap();
+        assert_eq!(t.chars().count(), HEADER_TOPIC_MAX_CHARS);
+        assert!(t.starts_with("word word ") && t.ends_with('…'));
+        assert!(!t.contains('\n'));
     }
 
     #[test]

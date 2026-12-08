@@ -283,8 +283,19 @@ pub fn apply_event_for(
             uid,
             username,
             name,
+            username_over,
+            name_cut: _,
         } => {
-            user_renamed(ws, uid, username.as_deref(), name.as_deref());
+            // A cut name is shown as delivered (with its "…"): messages carry
+            // no mark for it and nothing edits it from here.
+            let username = if *username_over {
+                NewUsername::Clear
+            } else {
+                username
+                    .as_deref()
+                    .map_or(NewUsername::Keep, NewUsername::Set)
+            };
+            user_renamed(ws, uid, username, name.as_deref());
             Followup::None
         }
         E::UserDeleted {
@@ -315,21 +326,43 @@ pub fn apply_event_for(
         | E::E2EKeyRequest { .. }
         | E::Calendar(_)
         | E::Webdav(_)
+        | E::Omnichannel(_)
         | E::Unknown { .. } => Followup::None,
+    }
+}
+
+/// The username a `Users:NameChanged` gives.
+#[derive(Clone, Copy)]
+enum NewUsername<'a> {
+    /// Not in the event: the loaded one stays.
+    Keep,
+    Set(&'a str),
+    /// Over its bound: the old one is cleared, never kept (another account
+    /// may hold it now).
+    Clear,
+}
+
+impl NewUsername<'_> {
+    /// What a field holding `old` becomes.
+    fn apply(self, old: &Option<String>) -> Option<String> {
+        match self {
+            Self::Keep => old.clone(),
+            Self::Set(u) => Some(u.to_owned()),
+            Self::Clear => None,
+        }
     }
 }
 
 /// `Users:NameChanged` (web `useUsersNameChanged`): authors, editors and
 /// mentions of the loaded messages take the new name and username.
-fn user_renamed(ws: &mut Workspace, uid: &str, username: Option<&str>, name: Option<&str>) {
+fn user_renamed(ws: &mut Workspace, uid: &str, username: NewUsername<'_>, name: Option<&str>) {
     for rid in ws.rooms_with_timelines() {
         ws.rewrite_messages(&rid, &mut |m| {
             let mut changed = false;
             if m.u.id == uid {
-                if let Some(u) = username
-                    && m.u.username.as_deref() != Some(u)
-                {
-                    m.u.username = Some(u.to_owned());
+                let new_username = username.apply(&m.u.username);
+                if m.u.username != new_username {
+                    m.u.username = new_username;
                     changed = true;
                 }
                 if m.u.name.as_deref() != name {
@@ -337,15 +370,15 @@ fn user_renamed(ws: &mut Workspace, uid: &str, username: Option<&str>, name: Opt
                     changed = true;
                 }
             }
-            if let Some(e) = m.edited_by.as_mut().filter(|e| e.id == uid)
-                && username.is_some()
-                && e.username.as_deref() != username
-            {
-                e.username = username.map(str::to_owned);
-                changed = true;
+            if let Some(e) = m.edited_by.as_mut().filter(|e| e.id == uid) {
+                let new_username = username.apply(&e.username);
+                if e.username != new_username {
+                    e.username = new_username;
+                    changed = true;
+                }
             }
             for mention in m.mentions.iter_mut().flatten().filter(|x| x.id == uid) {
-                let new_username = username.map(str::to_owned).or(mention.username.clone());
+                let new_username = username.apply(&mention.username);
                 let new_name = name.map(str::to_owned);
                 if mention.username != new_username || mention.name != new_name {
                     mention.username = new_username;
@@ -365,24 +398,24 @@ fn user_deleted(
     ws: &mut Workspace,
     uid: &str,
     erasure: Option<&str>,
-    replace_by: Option<&serde_json::Value>,
+    replace_by: Option<&rocketchat::session::ReplaceBy>,
 ) {
     let rids = ws.rooms_with_timelines();
     if erasure == Some("Unlink")
         && let Some(r) = replace_by
-        && let Some(new_id) = r.get("_id").and_then(|v| v.as_str())
     {
-        let new_username = r.get("username").and_then(|v| v.as_str());
-        let alias = r.get("alias").and_then(|v| v.as_str());
+        let new_id = r.id.as_str();
+        let new_username = r.username.as_deref();
+        let alias = r.alias.as_deref();
         for rid in rids {
             ws.rewrite_messages(&rid, &mut |m| {
                 if m.u.id != uid {
                     return false;
                 }
                 m.u.id = new_id.to_owned();
-                if let Some(u) = new_username {
-                    m.u.username = Some(u.to_owned());
-                }
+                // The old username names the deleted account: never kept
+                // under the new id (`None` when the protocol dropped it).
+                m.u.username = new_username.map(str::to_owned);
                 m.u.name = None;
                 m.alias = alias.map(str::to_owned);
                 true
@@ -502,9 +535,11 @@ mod tests {
             &SessionEvent::UserDeleted {
                 uid: "spam".into(),
                 message_erasure_type: Some("Unlink".into()),
-                replace_by_user: Some(serde_json::json!({
-                    "_id": "rocket.cat", "username": "rocket.cat", "alias": "spam"
-                })),
+                replace_by_user: Some(rocketchat::session::ReplaceBy {
+                    id: "rocket.cat".into(),
+                    username: Some("rocket.cat".into()),
+                    alias: Some("spam".into()),
+                }),
             },
         );
         let m = ws.timeline("r1").unwrap().get("b").unwrap().message.clone();
@@ -512,6 +547,109 @@ mod tests {
         assert_eq!(m.u.username.as_deref(), Some("rocket.cat"));
         assert_eq!(m.alias.as_deref(), Some("spam"));
         assert_eq!(all_ids(&ws).len(), 2);
+    }
+
+    /// A stream event as the protocol decodes it from its JSON.
+    fn decoded(collection: &str, name: &str, args: serde_json::Value) -> SessionEvent {
+        rocketchat::session::decode_stream(collection, name, args).unwrap()
+    }
+
+    /// A new username over its bound clears the old one everywhere (it may be
+    /// taken by someone else now); a cut name is shown cut.
+    #[test]
+    fn user_renamed_over_clears_username() {
+        use rocketchat::session::streams::NOTIFY_LOGGED;
+        let mut ws = ws_with(&[("a", "bob"), ("reply1", "bob")]);
+        let mut m = msg("r1", "c", 2000, "carol");
+        m.mentions = Some(vec![rocketchat::models::Mention {
+            id: "bob".into(),
+            username: Some("bob".into()),
+            ..Default::default()
+        }]);
+        m.edited_by = Some(UserRef {
+            id: "bob".into(),
+            username: Some("bob".into()),
+            name: None,
+        });
+        ws.apply_message(m);
+        let ev = decoded(
+            NOTIFY_LOGGED,
+            "Users:NameChanged",
+            serde_json::json!([{"_id": "bob", "username": "b".repeat(256), "name": "N".repeat(400)}]),
+        );
+        assert_eq!(apply_event(&mut ws, &ev), Followup::None);
+        let cut = format!("{}…", "N".repeat(299));
+        let t = ws.timeline("r1").unwrap();
+        let a = &t.get("a").unwrap().message;
+        assert_eq!(a.u.username, None);
+        assert_eq!(a.u.name.as_deref(), Some(cut.as_str()));
+        let c = &t.get("c").unwrap().message;
+        let mention = &c.mentions.as_ref().unwrap()[0];
+        assert_eq!(mention.username, None);
+        assert_eq!(mention.name.as_deref(), Some(cut.as_str()));
+        assert_eq!(c.edited_by.as_ref().unwrap().username, None);
+        assert_eq!(c.u.username.as_deref(), Some("carol"));
+        let reply = &ws.thread("t").unwrap().get("reply1").unwrap().message;
+        assert_eq!(reply.u.username, None);
+    }
+
+    /// `Unlink` moves the messages to the typed replacement; its username, when
+    /// the protocol dropped it, never leaves the deleted user's in place. An
+    /// over-long replacement id is no event at all, so nothing is deleted.
+    #[test]
+    fn user_deleted_typed_replacement_relinks() {
+        use rocketchat::session::streams::NOTIFY_LOGGED;
+        let mut ws = ws_with(&[("a", "bob"), ("b", "spam"), ("reply1", "spam")]);
+        let ev = decoded(
+            NOTIFY_LOGGED,
+            "Users:Deleted",
+            serde_json::json!([{"userId": "spam", "messageErasureType": "Unlink",
+                "replaceByUser": {"_id": "rocket.cat", "username": "r".repeat(256), "alias": "spam"}}]),
+        );
+        apply_event(&mut ws, &ev);
+        let b = &ws.timeline("r1").unwrap().get("b").unwrap().message;
+        assert_eq!(b.u.id, "rocket.cat");
+        assert_eq!(b.u.username, None);
+        assert_eq!(b.alias.as_deref(), Some("spam"));
+        let reply = &ws.thread("t").unwrap().get("reply1").unwrap().message;
+        assert_eq!(reply.u.id, "rocket.cat");
+        assert_eq!(all_ids(&ws).len(), 3);
+        let ev = decoded(
+            NOTIFY_LOGGED,
+            "Users:Deleted",
+            serde_json::json!([{"userId": "bob", "messageErasureType": "Unlink",
+                "replaceByUser": {"_id": "rocket.cat", "username": "rocket.cat"}}]),
+        );
+        apply_event(&mut ws, &ev);
+        let a = &ws.timeline("r1").unwrap().get("a").unwrap().message;
+        assert_eq!(
+            (a.u.id.as_str(), a.u.username.as_deref()),
+            ("rocket.cat", Some("rocket.cat"))
+        );
+        assert!(
+            rocketchat::session::decode_stream(
+                NOTIFY_LOGGED,
+                "Users:Deleted",
+                serde_json::json!([{"userId": "rocket.cat", "messageErasureType": "Unlink",
+                    "replaceByUser": {"_id": "x".repeat(256), "username": "x"}}]),
+            )
+            .is_none()
+        );
+    }
+
+    /// A bulk deletion over its bounds arrives as `MessagesImported`: the room
+    /// is reset and reloaded, nothing is deleted one by one.
+    #[test]
+    fn bulk_delete_reset_reloads_room() {
+        use rocketchat::session::streams::NOTIFY_ROOM;
+        let mut ws = ws_with(&[("a", "bob"), ("b", "carol")]);
+        let ev = decoded(
+            NOTIFY_ROOM,
+            "r1/deleteMessageBulk",
+            serde_json::json!([{"rid": "r1", "ts": {}, "users": ["bob", "u".repeat(256)]}]),
+        );
+        assert_eq!(apply_event(&mut ws, &ev), Followup::RoomReset("r1".into()));
+        assert_eq!(ws.timeline("r1").map_or(0, |t| t.len()), 0);
     }
 
     #[test]
@@ -535,6 +673,8 @@ mod tests {
                 uid: "bob".into(),
                 username: Some("robert".into()),
                 name: Some("Robert".into()),
+                username_over: false,
+                name_cut: false,
             },
         );
         let t = ws.timeline("r1").unwrap();

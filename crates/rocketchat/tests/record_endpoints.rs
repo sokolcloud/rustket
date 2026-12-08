@@ -892,3 +892,114 @@ async fn a_long_room_delta_reads_as_a_short_one() {
     assert_eq!(long.update[..3], short.update[..]);
     assert_eq!(long.raw_newest_updated, short.raw_newest_updated);
 }
+
+// ===== commit 6: the gates of rooms, subscriptions and users =====
+
+/// A room or subscription whose own or placing id is over 255 bytes is
+/// refused by the gate in a delta: counted in `refused`, never `dropped`,
+/// the others kept.
+#[tokio::test]
+async fn room_id_over_255_refused() {
+    let long = "L".repeat(256);
+    let body = format!(
+        r#"{{"update":[{},{},{},{}],"remove":[],"success":true}}"#,
+        padded("a", r#","t":"c""#, 0),
+        padded(&long, r#","t":"c""#, 0),
+        padded("p", &format!(r#","t":"p","prid":"{long}""#), 0),
+        padded("b", r#","t":"p""#, 0),
+    );
+    let rooms = serve(&body).await.rooms_get(None).await.unwrap();
+    assert_eq!(ids(&rooms.update, |r| &r.id), ["a", "b"]);
+    assert_eq!((rooms.refused, rooms.dropped), (2, 0));
+    let body = format!(
+        r#"{{"update":[{},{}],"remove":[],"success":true}}"#,
+        padded("s1", r#","rid":"r1","t":"c""#, 0),
+        padded("s2", &format!(r#","rid":"{long}","t":"c""#), 0),
+    );
+    let subs = serve(&body).await.subscriptions_get(None).await.unwrap();
+    assert_eq!(ids(&subs.update, |s| &s.id), ["s1"]);
+    assert_eq!((subs.refused, subs.dropped), (1, 0));
+    // A single record: `Refused`, nothing of the id in the text.
+    let body = format!(
+        r#"{{"room":{},"success":true}}"#,
+        padded(&long, r#","t":"c""#, 0)
+    );
+    let e = serve(&body).await.rooms_info("R").await.unwrap_err();
+    assert!(matches!(e, Error::Refused), "{e:?}");
+    assert!(!e.to_string().contains("LLL"));
+}
+
+/// A `remove` entry whose `_id` or `rid` is over 255 bytes or not a string
+/// is refused, never looked up.
+#[tokio::test]
+async fn removed_id_over_255_refused() {
+    let long = "L".repeat(256);
+    let body = format!(
+        r#"{{"update":[],"remove":[{{"_id":"gone"}},{{"_id":"{long}"}},{{"_id":"x","rid":"{long}"}},{{"_id":5}},{{"_id":"ok","rid":null}},{{"_id":"{at}","rid":"{at}"}}],"success":true}}"#,
+        at = "A".repeat(255)
+    );
+    let rooms = serve(&body).await.rooms_get(None).await.unwrap();
+    let at = "A".repeat(255);
+    assert_eq!(ids(&rooms.remove, |r| &r.id), ["gone", "ok", at.as_str()]);
+    assert_eq!((rooms.refused, rooms.dropped), (3, 0));
+    let subs = serve(&body).await.subscriptions_get(None).await.unwrap();
+    assert_eq!(ids(&subs.remove, |r| &r.id), ["gone", "ok", at.as_str()]);
+    assert_eq!(subs.refused, 3);
+}
+
+/// The service room's `customFields` past their bounds: every service read
+/// and write says so, never "the marker is gone".
+#[tokio::test]
+async fn service_room_with_dropped_fields_is_unreadable() {
+    let fields = json!({"rustketService": {"v": 1, "owner": "U1"}, "pad": "x".repeat(300 * 1024)});
+    let room =
+        json!({"_id": "R", "t": "p", "usersCount": 1, "u": {"_id": "U1"}, "customFields": fields});
+    let sub = json!({"_id": "s", "rid": "R", "t": "p", "u": {"_id": "U1"}, "roles": ["owner"],
+        "open": false, "alert": false, "f": false, "customFields": fields});
+    let body =
+        json!({"room": room, "group": room, "subscription": sub, "success": true}).to_string();
+    let c = serve(&body).await;
+    let e = c.read_service_fields("R").await.unwrap_err();
+    assert!(matches!(e, Error::ServiceDataUnreadable), "{e:?}");
+    let e = c.read_service_subscription("R").await.unwrap_err();
+    assert!(matches!(e, Error::ServiceDataUnreadable), "{e:?}");
+    let f = rocketchat::models::ServiceFields::new("U1");
+    let e = c.write_service_fields("R", &f).await.unwrap_err();
+    assert!(matches!(e, Error::ServiceDataUnreadable), "{e:?}");
+    // Within their bounds: read as before.
+    let small = json!({"rustketService": {"v": 1, "owner": "U1"}});
+    let body = json!({"room": {"_id": "R", "t": "p", "customFields": small},
+        "subscription": {"_id": "s", "rid": "R", "customFields": small}, "success": true})
+    .to_string();
+    let c = serve(&body).await;
+    assert!(c.read_service_fields("R").await.unwrap().is_some());
+    assert!(
+        c.read_service_subscription("R")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// `isLastOwner` beside a flattened gated room stays the team's.
+#[tokio::test]
+async fn team_room_of_user_keeps_is_last_owner() {
+    let body = json!({"rooms": [
+        {"_id": "R1", "t": "p", "name": "a", "isLastOwner": true, "topic": "t".repeat(70_000)},
+        {"_id": "R2", "t": "c", "name": "b", "isLastOwner": false},
+    ], "success": true})
+    .to_string();
+    let rooms = serve(&body)
+        .await
+        .teams_list_rooms_of_user(TeamRef::Id("T"), "U", false, Page::default())
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(ids(&rooms, |r| &r.room.id), ["R1", "R2"]);
+    assert_eq!(
+        rooms.iter().map(|r| r.is_last_owner).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(rooms[0].room.bounded.topic_cut);
+}

@@ -486,7 +486,20 @@ pub fn display_name(ws: &Workspace, e: &RoomEntry, use_real_names: bool) -> Stri
         }
         _ => fname.unwrap_or(name),
     };
-    s.to_owned()
+    if !s.is_empty() {
+        return s.to_owned();
+    }
+    // The names were dropped (over their bounds): never a blank row.
+    if let Some(f) = fname {
+        return f.to_owned();
+    }
+    if e.room_type() == RoomType::Direct {
+        let others = other_participants(ws, e);
+        if !others.is_empty() {
+            return others.join(", ");
+        }
+    }
+    e.rid().to_owned()
 }
 
 /// Rocket.Chat's `getSubscriptionUnreadData` for the counter: mentions =
@@ -1705,15 +1718,72 @@ mod tests {
         let e = RoomEntry {
             room: None,
             sub: Some(s.clone()),
+            ..Default::default()
         };
         assert_eq!(badge(&e).count, 2);
         s.hide_mention_status = Some(true);
         let e = RoomEntry {
             room: None,
             sub: Some(s),
+            ..Default::default()
         };
         assert_eq!(badge(&e).count, 0);
         assert_eq!(badge(&e).kind(), None);
+    }
+
+    /// The captured `me`, subscriptions and rooms load as the derived code
+    /// read them before the gate, with no marks.
+    #[test]
+    fn fixture_workspace_loses_nothing() {
+        use rocketchat::bound::Marks;
+        let ws = crate::test_util::fixture_workspace();
+        let derived_me =
+            rocketchat::models::User::deserialize(crate::test_util::fixture("me.json")).unwrap();
+        assert_eq!(ws.me(), Some(&derived_me));
+        let list = |name: &str, key: &str| -> Vec<serde_json::Value> {
+            crate::test_util::fixture(name)[key]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let subs = list("subscriptions_get.json", "update");
+        let rooms = list("rooms_get.json", "update");
+        assert!(!subs.is_empty() && !rooms.is_empty());
+        for v in subs {
+            let derived = Subscription::deserialize(v).unwrap();
+            let entry = ws.room(&derived.rid).unwrap();
+            assert_eq!(entry.sub.as_ref(), Some(&derived));
+            assert!(Marks::is_empty(&entry.sub.as_ref().unwrap().bounded));
+        }
+        for v in rooms {
+            let derived = Room::deserialize(v).unwrap();
+            let entry = ws.room(&derived.id).unwrap();
+            assert_eq!(entry.room.as_ref(), Some(&derived));
+            assert!(Marks::is_empty(&entry.room.as_ref().unwrap().bounded));
+        }
+    }
+
+    /// Names the gate dropped (`name_over`) never leave a blank row: the
+    /// display name falls back to `fname`, then the participants, then the rid.
+    #[test]
+    fn display_name_never_blank() {
+        let mut dm = sub("d", "", RoomType::Direct);
+        dm.bounded.name_over = true;
+        dm.fname = Some("Bob".into());
+        let mut g = sub("g", "", RoomType::Direct);
+        g.bounded.name_over = true;
+        let mut gr = room("g", "", RoomType::Direct);
+        gr.name = None;
+        gr.usernames = Some(vec!["me".into(), "bob".into(), "carol".into()]);
+        let mut ch = sub("c", "", RoomType::Channel);
+        ch.bounded.name_over = true;
+        let mut chr = room("c", "", RoomType::Channel);
+        chr.name = None;
+        let ws = ws_with(vec![(dm, None), (g, Some(gr)), (ch, Some(chr))]);
+        let get = |rid: &str| display_name(&ws, ws.room(rid).unwrap(), false);
+        assert_eq!(get("d"), "Bob");
+        assert_eq!(get("g"), "bob, carol");
+        assert_eq!(get("c"), "c");
     }
 
     #[test]
@@ -2216,6 +2286,7 @@ mod tests {
         RoomEntry {
             room: None,
             sub: Some(s),
+            ..Default::default()
         }
     }
 
@@ -2230,6 +2301,7 @@ mod tests {
         let at = |lm| RoomEntry {
             room: Some(with_lm(room("r", "room", RoomType::Channel), lm)),
             sub: Some(s.clone()),
+            ..Default::default()
         };
         // The newest main message is past `ls`: plain unread.
         assert_eq!(badge(&at(2_000)).kind(), Some(BadgeVariant::Unread));
@@ -3980,6 +4052,57 @@ mod tests {
         let s = compute(&ws, &RoomListOptions::default(), "");
         assert!(s.iter().all(|x| x.id != SectionId::Flag(FlagColor::Red)));
         assert_eq!(ws.room_flag(channel), Some(FlagColor::Red));
+    }
+
+    /// A bound service room whose `customFields` the gate dropped: its
+    /// marker is unreadable, never "not a service room". It stays hidden and
+    /// bound, the last blobs stay, and the workspace says so.
+    #[test]
+    fn unreadable_service_room_keeps_blobs_and_hidden() {
+        let stored = serde_json::json!({ "v": 1, "rooms": { "a": { "c": "orange", "t": 5 } } });
+        let svc = service_sub("svc", stored);
+        let svc_room = crate::test_util::service_room(&svc, "me", 1);
+        let mut ws = ws_with(vec![
+            (sub("a", "alpha", RoomType::Channel), None),
+            (svc.clone(), Some(svc_room.clone())),
+        ]);
+        let mut bound = me("me", "me");
+        bound.settings = serde_json::from_value(serde_json::json!({
+            "preferences": { "dontAskAgainList": [
+                { "action": "rustket-service-room:svc", "label": "Rustket sync" },
+            ] },
+        }))
+        .unwrap();
+        ws.apply_me(bound);
+        assert_eq!(ws.room_flag("a"), Some(FlagColor::Orange));
+        assert!(!ws.service_data_unreadable());
+        // What the gate makes of fields past their bounds.
+        let mut lost_sub = svc.clone();
+        lost_sub.custom_fields = None;
+        lost_sub.bounded.custom_fields_dropped = true;
+        let mut lost_room = svc_room.clone();
+        lost_room.custom_fields = None;
+        lost_room.bounded.custom_fields_dropped = true;
+        ws.apply_subscription(Change::Updated, lost_sub);
+        ws.apply_room(Change::Updated, lost_room.clone());
+        assert_eq!(ws.room_flag("a"), Some(FlagColor::Orange));
+        assert_eq!(ws.service_rooms(), ["svc"]);
+        assert!(ws.service_data_unreadable());
+        assert!(ws.is_service_room("svc"));
+        assert!(
+            compute(&ws, &RoomListOptions::default(), "")
+                .iter()
+                .all(|x| x.items.iter().all(|i| i.rid != "svc"))
+        );
+        // Only the room lost them: the same.
+        ws.apply_subscription(Change::Updated, svc.clone());
+        assert!(ws.service_data_unreadable());
+        assert_eq!(ws.room_flag("a"), Some(FlagColor::Orange));
+        // Readable again: the data is read as before.
+        ws.apply_room(Change::Updated, svc_room);
+        assert!(!ws.service_data_unreadable());
+        assert_eq!(ws.service_rooms(), ["svc"]);
+        assert_eq!(ws.room_flag("a"), Some(FlagColor::Orange));
     }
 
     #[test]

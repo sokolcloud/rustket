@@ -599,16 +599,18 @@ impl CacheDb {
         Ok(out)
     }
 
-    /// The cached documents.
+    /// The cached documents. Rooms, subscriptions and `me` are read through
+    /// the gate with their stored marks (a plain read would drop them); rows
+    /// an older Rustket wrote are walked and marked like network data.
     pub fn load_state(&self) -> Result<CachedState> {
         Ok(CachedState {
-            me: self.docs(KIND_ME)?.into_iter().next(),
+            me: self.gated_docs(KIND_ME, &bound::USER)?.into_iter().next(),
             server_info: self.docs(KIND_INFO)?.into_iter().next(),
             settings: self.docs(KIND_SETTING)?,
             permissions: self.docs(KIND_PERMISSION)?,
             roles: self.docs(KIND_ROLE)?,
-            subscriptions: self.docs(KIND_SUB)?,
-            rooms: self.docs(KIND_ROOM)?,
+            subscriptions: self.gated_docs(KIND_SUB, &bound::SUBSCRIPTION)?,
+            rooms: self.gated_docs(KIND_ROOM, &bound::ROOM)?,
             custom_emoji: self.docs(KIND_EMOJI)?,
             custom_statuses: self.docs(KIND_STATUS)?,
             saved_at: self.meta(META_SAVED_AT)?.and_then(|s| s.parse().ok()),

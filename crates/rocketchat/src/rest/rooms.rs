@@ -262,16 +262,20 @@ impl RestClient {
     }
 
     /// The service room's current fields from the room itself (`rooms.info`),
-    /// for a re-read after a write. `None` when the marker is gone.
+    /// for a re-read after a write. `None` when the marker is gone;
+    /// [`Error::ServiceDataUnreadable`] when the gate dropped the fields.
     pub async fn read_service_fields(&self, rid: &str) -> Result<Option<ServiceFields>> {
-        Ok(self.rooms_info(rid).await?.service_fields())
+        let room = self.rooms_info(rid).await?;
+        readable(room.bounded.custom_fields_dropped)?;
+        Ok(room.service_fields())
     }
 
     /// The service room's fields as the user's subscription holds them
     /// (`subscriptions.getOne`; the server updates subscriptions together with
     /// the room). A rate-limit bucket apart from `rooms.info`. `Ok(None)`: not
     /// subscribed (the room is gone or was left); `Ok(Some(None))`: the
-    /// marker is gone.
+    /// marker is gone; [`Error::ServiceDataUnreadable`]: the gate dropped the
+    /// fields.
     pub async fn read_service_subscription(
         &self,
         rid: &str,
@@ -283,7 +287,13 @@ impl RestClient {
                 "subscription",
             )
             .await?;
-        Ok(sub.map(|s| s.service_fields()))
+        match sub {
+            Some(s) => {
+                readable(s.bounded.custom_fields_dropped)?;
+                Ok(Some(s.service_fields()))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Writes the whole `fields` object and returns what the server stored, as
@@ -296,6 +306,7 @@ impl RestClient {
         let room = self
             .groups_set_custom_fields(rid, &fields.to_custom_fields())
             .await?;
+        readable(room.bounded.custom_fields_dropped)?;
         room.service_fields().ok_or_else(|| {
             Error::Protocol("groups.setCustomFields: no service marker in the response".into())
         })
@@ -416,6 +427,15 @@ impl RestClient {
         self.post_one("rooms.createDiscussion", &body, "discussion")
             .await
     }
+}
+
+/// A service room or subscription whose `customFields` the gate dropped
+/// cannot tell whether its marker is there: an error, never "gone".
+fn readable(custom_fields_dropped: bool) -> Result<()> {
+    if custom_fields_dropped {
+        return Err(Error::ServiceDataUnreadable);
+    }
+    Ok(())
 }
 
 /// Body of `rooms.createDiscussion`.

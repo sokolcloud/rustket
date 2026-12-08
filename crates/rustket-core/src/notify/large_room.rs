@@ -126,7 +126,10 @@ pub fn notification(
     let encrypted = m.is_encrypted();
     let msg = if encrypted { "" } else { m.msg.as_str() };
     Some(DesktopNotification {
-        title: format!("#{}", crate::room_list::display_name(ws, entry, real_names)),
+        title: label(format!(
+            "#{}",
+            crate::room_list::display_name(ws, entry, real_names)
+        )),
         text: format!("{sender}: {msg}"),
         payload: NotificationPayload {
             id: m.id.clone(),
@@ -134,7 +137,7 @@ pub fn notification(
             tmid: m.tmid.clone(),
             sender: Some(m.u.clone()),
             room_type: Some(room.t),
-            name: room.name.clone(),
+            name: room.name.clone().map(label),
             message: NotificationMessage {
                 msg: msg.to_owned(),
                 t: m.t.clone(),
@@ -145,6 +148,16 @@ pub fn notification(
         },
         ..Default::default()
     })
+}
+
+/// `s` cut as the notification event's labels are (`MAX_LABEL` characters
+/// with "…"): this notification is built from the room, not received.
+fn label(mut s: String) -> String {
+    use rocketchat::bound::{MAX_LABEL, text};
+    if let Some(at) = text::label_cut_chars(&s, MAX_LABEL) {
+        text::cut_owned(&mut s, at, Some(text::ELLIPSIS));
+    }
+    s
 }
 
 /// A room waiting for its check.
@@ -485,6 +498,32 @@ mod tests {
             ("bob: ", "")
         );
         assert!(n.payload.message.content.is_some());
+    }
+
+    /// The room's names reach the notification cut as the notification
+    /// event's labels are (the gate lets a room name be 16 KiB).
+    #[test]
+    fn large_room_notification_title_cut() {
+        let long = "n".repeat(16 * 1024);
+        let room = Room {
+            name: Some(long.clone()),
+            ..big_room(500, Some(mentioning("m1", T)))
+        };
+        let s = Subscription {
+            name: long.clone(),
+            fname: Some("f".repeat(16 * 1024)),
+            ..sub_with(1)
+        };
+        let ws = workspace(room, s, json!({}));
+        let n = notification(&ws, "r1", ts(BEFORE), false).unwrap();
+        let max = rocketchat::bound::MAX_LABEL;
+        assert_eq!(n.title.chars().count(), max);
+        assert!(n.title.starts_with("#nnn") && n.title.ends_with('…'));
+        let name = n.payload.name.unwrap();
+        assert_eq!(name.chars().count(), max);
+        assert!(name.ends_with('…'));
+        let real = notification(&ws, "r1", ts(BEFORE), true).unwrap();
+        assert_eq!(real.title.chars().count(), max);
     }
 
     /// A legacy v1 encrypted message keeps its ciphertext in `msg` and has

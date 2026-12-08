@@ -253,6 +253,7 @@ impl<A: E2eApi> E2eManager<A> {
         let writable = self.writable();
 
         if writable
+            && !rc.info.kid_over
             && let Some(suggested) = rc.info.sub_suggested.clone()
             && rc.rejected_suggested.as_ref() != Some(&suggested)
         {
@@ -275,6 +276,9 @@ impl<A: E2eApi> E2eManager<A> {
         let next = if !rc.info.encrypted() {
             // Keys stay loaded for decrypting the history; nothing is encrypted.
             RoomE2eState::Disabled
+        } else if rc.info.kid_over {
+            // `load_own_key` keeps no current key for such a room.
+            RoomE2eState::WaitingKeys
         } else if rc.current.is_some() {
             RoomE2eState::Ready
         } else if writable && rc.info.have_room && rc.info.e2e_key_id.is_none() {
@@ -305,7 +309,8 @@ impl<A: E2eApi> E2eManager<A> {
         }
         let prefix = prefix_kid(&wrapped).unwrap_or_default();
         let room_kid = rc.info.e2e_key_id.clone();
-        let mismatch = !prefix.is_empty() && room_kid.as_ref().is_some_and(|k| *k != prefix);
+        let mismatch = rc.info.kid_over
+            || (!prefix.is_empty() && room_kid.as_ref().is_some_and(|k| *k != prefix));
         if mismatch && rc.deferred_e2e_key.as_ref() == Some(&wrapped) {
             return;
         }

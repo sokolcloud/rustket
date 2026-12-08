@@ -7,6 +7,7 @@ use iced::{Alignment, Element, Length};
 use rocketchat::models::{RoomType, User, UserStatus};
 use rocketchat::rest::UserLookup;
 use rust_i18n::t;
+use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, ids};
 use rustket_core::workspace::{Changes, Workspace};
 use rustket_ui::icon::Icon;
@@ -84,22 +85,31 @@ pub enum RolesState {
     Failed(String),
 }
 
-/// The web client's `getUserIsMuted`.
-pub fn is_muted(ws: &Workspace, rid: &str, username: &str) -> bool {
+/// The web client's `getUserIsMuted`, with a third answer: `Unknown` when
+/// the gate cut a list the user is not in the kept tail of (design D10).
+pub fn mute_state(ws: &Workspace, rid: &str, username: &str) -> OwnState {
     let Some(room) = ws.room(rid).and_then(|e| e.room.as_ref()) else {
-        return false;
+        return OwnState::No;
     };
-    let has = |l: &Option<Vec<String>>| l.as_ref().is_some_and(|l| l.iter().any(|u| u == username));
-    if room.ro == Some(true) {
-        if has(&room.unmuted) {
-            return false;
-        }
-        if permissions::has_permission(ws, ids::POST_READONLY, Some(rid)) {
-            return has(&room.muted);
-        }
-        return true;
+    let muted = own_state::muted(room, Some(username));
+    if room.ro != Some(true) {
+        return muted;
     }
-    has(&room.muted)
+    let unmuted = own_state::unmuted(room, Some(username));
+    if permissions::has_permission(ws, ids::POST_READONLY, Some(rid)) {
+        // Muted when in `muted` and not in `unmuted`.
+        return match (unmuted, muted) {
+            (OwnState::Yes, _) | (_, OwnState::No) => OwnState::No,
+            (OwnState::No, m) => m,
+            (OwnState::Unknown, _) => OwnState::Unknown,
+        };
+    }
+    // Read-only: muted unless in `unmuted`.
+    match unmuted {
+        OwnState::Yes => OwnState::No,
+        OwnState::No => OwnState::Yes,
+        OwnState::Unknown => OwnState::Unknown,
+    }
 }
 
 pub fn is_ignored(ws: &Workspace, rid: &str, uid: &str) -> bool {
@@ -139,7 +149,14 @@ pub fn available_actions(
         }
     }
     if !me && permissions::can_mute_users(ws, rid) {
-        out.push(UserAction::Mute(!is_muted(ws, rid, username)));
+        // Unknown: both (the server refuses what it must).
+        let state = mute_state(ws, rid, username);
+        if state.may_be_out() {
+            out.push(UserAction::Mute(true));
+        }
+        if state.may_be_in() {
+            out.push(UserAction::Mute(false));
+        }
     }
     if !me && permissions::can_remove_users(ws, rid) {
         out.push(UserAction::Remove);
@@ -968,6 +985,42 @@ mod tests {
         let a = available_actions(&ws, "r", "ign", "x", Some(&[]));
         assert!(a.contains(&UserAction::Ignore(false)));
         assert!(a.contains(&UserAction::Mute(true)));
+    }
+
+    /// A `muted` list the gate cut to its tail without the user: the state
+    /// is unknown, so both Mute and Unmute are offered (the server refuses
+    /// what it must). The same for a read-only room's `unmuted` list.
+    #[test]
+    fn member_mute_unknown_offers_both() {
+        let mut ws = ws(&["owner"], "c");
+        let mut room = ws.room("r").unwrap().room.clone().unwrap();
+        room.bounded.muted_total = Some(6000);
+        ws.apply_room(Change::Updated, room.clone());
+        let mutes = |ws: &Workspace, username: &str| -> Vec<UserAction> {
+            available_actions(ws, "r", "u-x", username, Some(&[]))
+                .into_iter()
+                .filter(|a| matches!(a, UserAction::Mute(_)))
+                .collect()
+        };
+        assert_eq!(
+            mutes(&ws, "carol"),
+            [UserAction::Mute(true), UserAction::Mute(false)]
+        );
+        assert_eq!(mutes(&ws, "bob"), [UserAction::Mute(false)], "in the tail");
+        room.ro = Some(true);
+        room.unmuted = Some(vec!["dan".into()]);
+        room.bounded.unmuted_total = Some(6000);
+        ws.apply_room(Change::Updated, room.clone());
+        assert_eq!(
+            mutes(&ws, "carol"),
+            [UserAction::Mute(true), UserAction::Mute(false)]
+        );
+        assert_eq!(mutes(&ws, "dan"), [UserAction::Mute(true)], "unmuted");
+        // Whole lists: today's answers.
+        room.bounded = Default::default();
+        ws.apply_room(Change::Updated, room);
+        assert_eq!(mutes(&ws, "carol"), [UserAction::Mute(false)], "read-only");
+        assert_eq!(mutes(&ws, "dan"), [UserAction::Mute(true)]);
     }
 
     #[test]

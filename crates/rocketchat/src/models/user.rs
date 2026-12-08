@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::RcDate;
+use crate::bound::{Bounded, Marks as _, UserMarks};
 
 /// Presence status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -35,8 +36,16 @@ pub struct Email {
 }
 
 /// IUser as returned by `users.info`, `me`, login (`data.me`), presence lists, ….
+///
+/// Every `User` built from JSON passes the gate (`bound::USER`, design
+/// §3.3): its `Deserialize` walks the value under the profile, so REST
+/// slots, nested and generic contexts and the DDP pump are bounded too (`Me` is this type).
+/// The derived code is kept through `remote = "Self"`: the inherent
+/// `User::deserialize` and `User::serialize` are that derived code,
+/// without the gate. Never call `User::deserialize` on network or cached
+/// data; use `serde_json` or `bound::from_value` / `from_ref` / `from_cache`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct User {
     #[serde(rename = "_id")]
     pub id: String,
@@ -118,7 +127,30 @@ pub struct User {
         deserialize_with = "super::lenient::opt"
     )]
     pub livechat_status_system_modified: Option<bool>,
+    /// What the gate cut (design §3.3.7), under `_rustketBounded` in the
+    /// cache only when not empty; set by the gate, read back only by
+    /// `bound::from_cache`.
+    #[serde(
+        rename = "_rustketBounded",
+        skip_serializing_if = "UserMarks::is_empty",
+        skip_deserializing
+    )]
+    pub bounded: UserMarks,
 }
+
+impl Bounded for User {
+    type Marks = UserMarks;
+
+    /// The derived code on the walked value (`Self::deserialize` here is the
+    /// inherent one of `remote = "Self"`), then the marks.
+    fn from_walked(value: Value, marks: UserMarks, _weight: u32) -> serde_json::Result<Self> {
+        let mut u = Self::deserialize(value)?;
+        u.bounded = marks;
+        Ok(u)
+    }
+}
+
+gated_serde!(User, crate::bound::USER);
 
 /// The logged-in user (`/api/v1/me`).
 pub type Me = User;

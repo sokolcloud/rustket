@@ -802,28 +802,20 @@ pub(crate) struct PreviewData {
     pub site: Option<String>,
 }
 
+/// The card of `u`: its groups are slices of the protocol's preview keys,
+/// so the gate (`url_shown`) counts as shown exactly what makes a card here.
 pub(crate) fn preview_data(u: &MessageUrl) -> Option<PreviewData> {
+    use rocketchat::bound::{PREVIEW_CARD_KEYS, PREVIEW_META_KEYS as KEYS};
     let pick = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| u.meta_str(k).map(str::trim).filter(|s| !s.is_empty()))
             .map(str::to_owned)
     };
     let mut d = PreviewData {
-        title: pick(&["ogTitle", "twitterTitle", "oembedTitle", "pageTitle"]),
-        description: pick(&[
-            "ogDescription",
-            "twitterDescription",
-            "oembedDescription",
-            "description",
-        ]),
-        image: pick(&[
-            "ogImage",
-            "twitterImage",
-            "oembedThumbnailUrl",
-            "ogImageUrl",
-            "twitterImageSrc",
-        ]),
-        site: pick(&["ogSiteName", "oembedProviderName"]),
+        title: pick(&KEYS[..4]),
+        description: pick(&KEYS[4..8]),
+        image: pick(&KEYS[8..PREVIEW_CARD_KEYS]),
+        site: pick(&KEYS[PREVIEW_CARD_KEYS..]),
     };
     let is_image = u
         .headers
@@ -968,5 +960,37 @@ mod tests {
         let empty: MessageUrl =
             serde_json::from_value(serde_json::json!({"url": "https://x.y", "meta": {}})).unwrap();
         assert_eq!(preview_data(&empty), None);
+    }
+
+    /// The card's groups are the protocol's preview keys: every key of the
+    /// first `PREVIEW_CARD_KEYS` alone makes a card (as `url_shown` counts
+    /// it), in its group; a site key alone makes none.
+    #[test]
+    fn preview_groups_follow_bound_keys() {
+        use rocketchat::bound::{PREVIEW_CARD_KEYS, PREVIEW_META_KEYS};
+        for (i, key) in PREVIEW_META_KEYS.iter().enumerate() {
+            let u: MessageUrl = serde_json::from_value(serde_json::json!({
+                "url": "https://example.com/a", "meta": {*key: "v"}
+            }))
+            .unwrap();
+            let d = preview_data(&u);
+            if i >= PREVIEW_CARD_KEYS {
+                assert_eq!(d, None, "{key}");
+                continue;
+            }
+            let d = d.unwrap_or_else(|| panic!("{key} makes no card"));
+            let group = [&d.title, &d.description, &d.image].map(|g| g.as_deref() == Some("v"));
+            let want = match i {
+                0..4 => [true, false, false],
+                4..8 => [false, true, false],
+                _ => [false, false, true],
+            };
+            assert_eq!(group, want, "{key}");
+        }
+        let blank: MessageUrl = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/a", "meta": {"ogTitle": " ", "ogSiteName": "Site"}
+        }))
+        .unwrap();
+        assert_eq!(preview_data(&blank), None);
     }
 }

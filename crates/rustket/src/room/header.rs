@@ -56,7 +56,7 @@ pub enum Message {
     AddBookmark,
     /// The "Add bookmark" dialog.
     Bookmark(super::bookmarks::Msg),
-    BookmarkSaved(Res<()>),
+    BookmarkSaved(Res<super::bookmarks::Saved>),
 }
 
 pub struct Header {
@@ -248,11 +248,13 @@ pub fn menu_entries_counted(
             "room_header.room_settings",
             panel::Kind::RoomSettings,
         ));
-        v.push(
-            MenuItem::new(t!("bookmarks.add").into_owned(), Message::AddBookmark)
-                .icon(Icon::BookmarkPlus)
-                .into(),
-        );
+        if crate::room::bookmarks::can_add(ws, rid) {
+            v.push(
+                MenuItem::new(t!("bookmarks.add").into_owned(), Message::AddBookmark)
+                    .icon(Icon::BookmarkPlus)
+                    .into(),
+            );
+        }
     }
     for (icon, key, kind) in crate::teams::header_menu(ws, rid) {
         v.push(item(icon, key, kind));
@@ -679,9 +681,13 @@ impl Header {
                 };
                 d.saving = false;
                 match r {
-                    Ok(()) => {
+                    Ok(super::bookmarks::Saved::Added) => {
                         self.add_bookmark = None;
                         Action::effect(common::ok_toast(t!("bookmarks.added").into_owned()))
+                    }
+                    Ok(super::bookmarks::Saved::DescriptionTooLong) => {
+                        d.error = Some(t!("room_panel.text_too_long").into_owned());
+                        Action::none()
                     }
                     Err(e) => {
                         d.error = Some(e.user_text());

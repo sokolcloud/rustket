@@ -25,7 +25,9 @@ pub struct RoomE2eKeyRequest {
 }
 
 impl RoomE2eKeyRequest {
-    /// Decodes `stream-notify-room` `{rid}/e2e.keyRequest` with args `[e2eKeyId]`.
+    /// Decodes `stream-notify-room` `{rid}/e2e.keyRequest` with args
+    /// `[e2eKeyId]`; `None` when the args are not an array or the key id is
+    /// over [`crate::bound::MAX_KEY_ID`].
     pub fn decode(collection: &str, event_name: &str, args: &Value) -> Option<Self> {
         if collection != streams::NOTIFY_ROOM {
             return None;
@@ -34,12 +36,12 @@ impl RoomE2eKeyRequest {
         if kind != ROOM_KEY_REQUEST_EVENT || rid.is_empty() {
             return None;
         }
-        let key_id = args
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        // `Null` args are an `Unknown` over its bound: no request.
+        let key_id = args.as_array()?.first().and_then(Value::as_str);
+        if key_id.is_some_and(|k| k.len() > crate::bound::MAX_KEY_ID) {
+            return None;
+        }
+        let key_id = key_id.filter(|s| !s.is_empty()).map(str::to_owned);
         Some(Self {
             rid: rid.to_owned(),
             key_id,
@@ -104,6 +106,26 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    /// An `Unknown` whose args were over 1 MiB carries `Null`: no request
+    /// (it decoded as one without a key id before); a key id over its bound
+    /// is no request either.
+    #[test]
+    fn room_key_request_with_null_args_is_none() {
+        let ev = |args: serde_json::Value| SessionEvent::Unknown {
+            collection: "stream-notify-room".into(),
+            event_name: "rid1/e2e.keyRequest".into(),
+            args,
+        };
+        assert_eq!(
+            RoomE2eKeyRequest::from_event(&ev(serde_json::Value::Null)),
+            None
+        );
+        let over = "k".repeat(crate::bound::MAX_KEY_ID + 1);
+        assert_eq!(RoomE2eKeyRequest::from_event(&ev(json!([over]))), None);
+        let fits = "k".repeat(crate::bound::MAX_KEY_ID);
+        assert!(RoomE2eKeyRequest::from_event(&ev(json!([fits]))).is_some());
     }
 
     #[test]

@@ -53,7 +53,9 @@ enum Lookup {
 async fn lookup_user(rest: &RestClient, username: &str, waits: &mut u32) -> Lookup {
     loop {
         match rest.users_info(UserLookup::Username(username)).await {
-            Ok(_) => return Lookup::Found,
+            // A user the gate refused (an id past its bound) exists all
+            // the same: only existence is asked.
+            Ok(_) | Err(Error::Refused) => return Lookup::Found,
             Err(e) if not_found(&e) => return Lookup::NotFound,
             Err(Error::RateLimited { retry_after, .. }) => {
                 if *waits == 0 {

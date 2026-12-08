@@ -405,6 +405,13 @@ fn permalink(ws: &Workspace, server: &str, rid: &str, mid: &str) -> String {
         .room(rid)
         .map(|e| (e.room_type(), e.name().to_owned()))
         .unwrap_or((RoomType::Channel, String::new()));
+    // No name here (the gate dropped one over its bound): the rid, as the
+    // timeline's permalink does.
+    let name = if name.is_empty() {
+        rid.to_owned()
+    } else {
+        name
+    };
     text::permalink(site, t, &name, rid, mid)
 }
 
@@ -592,4 +599,27 @@ pub(crate) async fn add_reactions(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A channel whose name the gate dropped links by its rid, as the
+    /// timeline's permalink does.
+    #[test]
+    fn quote_permalink_of_a_room_without_name_uses_the_rid() {
+        let mut ws = Workspace::new();
+        let room: rocketchat::models::Room = serde_json::from_value(serde_json::json!({
+            "_id": "r1", "t": "c", "name": "n".repeat(17 * 1024)
+        }))
+        .unwrap();
+        assert!(room.bounded.name_over);
+        ws.apply_room(rustket_core::Change::Inserted, room);
+        assert_eq!(
+            permalink(&ws, "http://x", "r1", "m1"),
+            "http://x/channel/r1?msg=m1"
+        );
+    }
 }

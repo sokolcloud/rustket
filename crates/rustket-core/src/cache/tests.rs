@@ -1914,3 +1914,135 @@ fn payload_marks_never_reach_the_file() {
     raw.bounded = stored_marks();
     assert_eq!(sanitize::message(&raw).unwrap().bounded, stored_marks());
 }
+
+/// The marks of a room (with its last message's), a subscription and `me`
+/// survive a restart: `load_state` reads them back through `from_cache`.
+#[test]
+fn load_state_keeps_room_marks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let room: Room = serde_json::from_value(json!({
+        "_id": "R1", "t": "c", "name": "general",
+        "topic": "t".repeat(70_000),
+        "fname": "f".repeat(400),
+        "lastMessage": {"_id": "L1", "rid": "R1", "ts": {"$date": 1_000},
+            "msg": "y".repeat(5_000), "u": {"_id": "u2", "username": "u2"}},
+    }))
+    .unwrap();
+    assert!(room.bounded.topic_cut && room.bounded.fname_cut);
+    let last_cut = room.last_message.as_ref().unwrap().bounded.text_cut;
+    assert!(last_cut.is_some());
+    let sub: Subscription = serde_json::from_value(json!({
+        "_id": "S1", "rid": "R1", "t": "c", "name": "general",
+        "fname": "f".repeat(400),
+    }))
+    .unwrap();
+    assert!(sub.bounded.fname_cut);
+    let me: User = serde_json::from_value(json!({
+        "_id": "u1", "username": "me", "name": "n".repeat(400),
+        "nickname": "k".repeat(400),
+    }))
+    .unwrap();
+    assert!(me.bounded.name_cut && me.bounded.nickname_cut);
+    db.write(Batch {
+        me: Some(me.clone()),
+        rooms: vec![("R1".into(), Some(sub.clone()), Some(room.clone()))],
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    let db = open(tmp.path(), "u1");
+    let state = db.load_state().unwrap();
+    assert_eq!(state.rooms, vec![room]);
+    assert_eq!(
+        state.rooms[0]
+            .last_message
+            .as_ref()
+            .unwrap()
+            .bounded
+            .text_cut,
+        last_cut
+    );
+    assert_eq!(state.subscriptions, vec![sub]);
+    assert_eq!(state.me, Some(me));
+}
+
+/// A stored row whose marks were forged (a tampered cache file) only locks:
+/// the text stays whole.
+#[test]
+fn forged_room_marks_only_lock_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let mut room = room("R1", "general", RoomType::Channel);
+    room.topic = Some("a short topic".into());
+    room.bounded.topic_cut = true;
+    db.write(Batch {
+        rooms: vec![("R1".into(), None, Some(room))],
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    let state = open(tmp.path(), "u1").load_state().unwrap();
+    assert_eq!(state.rooms[0].topic.as_deref(), Some("a short topic"));
+    assert!(state.rooms[0].bounded.topic_cut);
+}
+
+/// Rows of an ordinary workspace read back as written, with no marks.
+#[test]
+fn ordinary_state_reads_back_without_marks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let state = fixture_state();
+    db.write(Batch {
+        full: Some(Box::new(state.clone())),
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    let back = open(tmp.path(), "u1").load_state().unwrap();
+    let me = back.me.unwrap();
+    assert!(rocketchat::bound::Marks::is_empty(&me.bounded));
+    assert_eq!(me, sanitize::user(state.me.as_ref().unwrap()));
+    assert_eq!(back.rooms.len(), state.rooms.len());
+    assert_eq!(back.subscriptions.len(), state.subscriptions.len());
+    assert!(
+        back.rooms
+            .iter()
+            .all(|r| rocketchat::bound::Marks::is_empty(&r.bounded))
+    );
+    assert!(
+        back.subscriptions
+            .iter()
+            .all(|s| rocketchat::bound::Marks::is_empty(&s.bounded))
+    );
+}
+
+/// Forged `customFieldsDropped` marks on both cache rows of the user's own
+/// solo private group do not hide it at a start from the cache: a mark never
+/// hides a room the account did not bind.
+#[test]
+fn forged_dropped_marks_do_not_hide_a_room() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let mut s = sub("N", "notes", RoomType::Private);
+    s.u.id = "u1".into();
+    s.roles = Some(vec!["owner".into()]);
+    s.bounded.custom_fields_dropped = true;
+    let mut r = crate::test_util::service_room(&s, "u1", 1);
+    r.bounded.custom_fields_dropped = true;
+    db.write(Batch {
+        me: Some(me("u1", "alice")),
+        rooms: vec![("N".into(), Some(s), Some(r))],
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    let state = open(tmp.path(), "u1").load_state().unwrap();
+    assert!(state.rooms[0].bounded.custom_fields_dropped);
+    assert!(state.subscriptions[0].bounded.custom_fields_dropped);
+    let mut ws = Workspace::new();
+    assert!(ws.apply_cached(state));
+    assert!(!ws.is_service_room("N"));
+    assert!(!ws.service_data_unreadable());
+    assert!(ws.service_rooms().is_empty());
+}

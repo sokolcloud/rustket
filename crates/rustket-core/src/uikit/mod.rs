@@ -1104,6 +1104,33 @@ impl UiKitStore {
                 admin: true,
                 ..Default::default()
             },
+            // An event over its bound keeps only its key (`[[key]]`): the
+            // refetch the key asks for still happens. Its app is unknown, so
+            // a removal or a status change refetches the buttons instead of
+            // dropping the app's own.
+            AppsStreamEvent::Unknown { key, .. } => match key.as_str() {
+                "app/added" => AppsFollowup {
+                    languages: true,
+                    admin: true,
+                    ..Default::default()
+                },
+                "app/removed" | "app/statusUpdate" => AppsFollowup {
+                    action_buttons: true,
+                    admin: true,
+                    ..Default::default()
+                },
+                "app/updated" | "app/settingUpdated" => AppsFollowup {
+                    admin: true,
+                    ..Default::default()
+                },
+                "command/added" | "command/disabled" | "command/updated" | "command/removed" => {
+                    AppsFollowup {
+                        commands: true,
+                        ..Default::default()
+                    }
+                }
+                _ => AppsFollowup::default(),
+            },
             _ => AppsFollowup::default(),
         }
     }

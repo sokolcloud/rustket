@@ -238,12 +238,10 @@ pub fn video_call_button(ws: &Workspace, rid: &str) -> CallButton {
     if !enabled_for_type || !has_permission(ws, perms::CALL_MANAGEMENT, Some(rid)) {
         return CallButton::Hidden;
     }
-    let me = ws.username().unwrap_or_default();
-    if !me.is_empty()
-        && room
-            .and_then(|r| r.muted.as_ref())
-            .is_some_and(|m| m.iter().any(|u| u == me))
-    {
+    // Hidden only when muted for sure (a cut list without the user is unknown).
+    if room.is_some_and(|r| {
+        crate::own_state::muted(r, ws.username()) == crate::own_state::OwnState::Yes
+    }) {
         return CallButton::Hidden;
     }
     if e.room_type() == RoomType::Direct
@@ -362,6 +360,11 @@ mod tests {
         ws.apply_room(Change::Updated, r.clone());
         assert_eq!(video_call_button(&ws, "O"), CallButton::Disabled);
         r.archived = None;
+        // A cut `muted` without the user: unknown, the button stays.
+        r.muted = Some(vec!["other".into()]);
+        r.bounded.muted_total = Some(10_000);
+        ws.apply_room(Change::Updated, r.clone());
+        assert_eq!(video_call_button(&ws, "O"), CallButton::Enabled);
         r.muted = Some(vec!["me".into()]);
         ws.apply_room(Change::Updated, r);
         assert_eq!(video_call_button(&ws, "O"), CallButton::Hidden);

@@ -248,6 +248,12 @@ fn my_text(ws: &Workspace) -> String {
         .unwrap_or_default()
 }
 
+/// The own status text was cut by the gate: shown, never sent back.
+fn text_cut(ws: &Workspace) -> bool {
+    ws.me()
+        .is_some_and(|m| rustket_core::permissions::own_profile_locks(m).status_text)
+}
+
 /// `users.setStatus` arguments (status, text; `None`: kept) that set the
 /// current status again, which drops its server expiry: the chosen status
 /// alone, so the text stays without the text permission
@@ -461,8 +467,10 @@ impl StatusMenu {
                     self.clear_picked = false;
                     self.clear_error = false;
                     self.text = my_text(ctx.workspace);
-                    let current = self.text.clone();
-                    remember(&mut self.recent, &current);
+                    if !text_cut(ctx.workspace) {
+                        let current = self.text.clone();
+                        remember(&mut self.recent, &current);
+                    }
                     if text_allowed(ctx.workspace) {
                         return Action::task(Self::focus());
                     }
@@ -490,6 +498,10 @@ impl StatusMenu {
             }
             Message::SubmitText => {
                 let text = self.text.trim().to_owned();
+                if text_cut(ctx.workspace) && text == my_text(ctx.workspace).trim() {
+                    // The cut text unchanged: nothing to send.
+                    return Action::none();
+                }
                 remember(&mut self.recent, &text);
                 self.set_text(text, ctx)
             }
@@ -652,6 +664,11 @@ impl StatusMenu {
                 // The server's: the chosen status again, without
                 // `expiresAt` (the text stays).
                 let (status, text) = keep_status_args(ctx.workspace);
+                if status.is_none() && text_cut(ctx.workspace) {
+                    // Only the text would keep the status, and it was cut:
+                    // the server's expiry stays.
+                    return Action::none();
+                }
                 self.pending_expiry = Some(None);
                 self.pending_server_expiry = Some(None);
                 self.busy = true;
@@ -1872,5 +1889,44 @@ mod tests {
             set_status_body(st, text.as_deref(), None),
             json!({"message": "Vacation"})
         );
+    }
+
+    /// A status text the gate cut is shown, never remembered or sent back
+    /// unchanged; cancelling a server expiry while the chosen status is
+    /// unknown does not send it either.
+    #[test]
+    fn a_cut_status_text_is_never_sent_back() {
+        let mut fx = Fx::new();
+        fx.ws.apply_me(
+            serde_json::from_value(json!({
+                "_id": "me", "username": "me", "status": "online",
+                "statusDefault": "online", "statusText": "s".repeat(600)
+            }))
+            .unwrap(),
+        );
+        assert!(fx.ws.me().unwrap().bounded.status_text_cut);
+        let mut m = StatusMenu::new();
+        let a = m.update(Message::Toggle(true), &mut fx.ctx());
+        assert!(m.recent.is_empty(), "never remembered");
+        assert!(
+            !a.effects
+                .iter()
+                .any(|e| matches!(e, Effect::RecentStatusTexts(_)))
+        );
+        m.update(Message::SubmitText, &mut fx.ctx());
+        assert!(!m.busy, "the unchanged cut text is not sent");
+        let at = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        fx.ws.apply_me(
+            serde_json::from_value(json!({
+                "_id": "me", "username": "me", "status": "offline",
+                "statusText": "s".repeat(600),
+                "statusExpiresAt": rocketchat::RcDate::from_millis(at).unwrap().to_iso()
+            }))
+            .unwrap(),
+        );
+        assert_eq!(fx.ws.my_chosen_status(), None);
+        let mut m = StatusMenu::new();
+        m.update(Message::CancelExpiry, &mut fx.ctx());
+        assert!(!m.busy, "the cut text is not sent to keep the status");
     }
 }

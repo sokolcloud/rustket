@@ -159,41 +159,63 @@ pub(crate) fn typed<T: DeserializeOwned>(v: Value) -> Element<T> {
     }
 }
 
-/// The gate under `MESSAGE`, in place on the element's own value.
-impl Record for Message {
-    fn from_element(v: Value) -> Element<Self> {
-        match bound::from_value::<Self>(v, &bound::MESSAGE) {
-            Ok(m) => Element::Kept(m),
-            Err(GateError::Refused(_)) => Element::Refused,
-            Err(GateError::Invalid(e)) => Element::Invalid(e),
-        }
+/// The gate under `p`, in place on the element's own value.
+fn gated<T: bound::Bounded>(v: Value, p: &bound::Profile) -> Element<T> {
+    match bound::from_value::<T>(v, p) {
+        Ok(t) => Element::Kept(t),
+        Err(GateError::Refused(_)) => Element::Refused,
+        Err(GateError::Invalid(e)) => Element::Invalid(e),
     }
 }
 
+impl Record for Message {
+    fn from_element(v: Value) -> Element<Self> {
+        gated(v, &bound::MESSAGE)
+    }
+}
+
+/// An entry of a `remove` list whose `_id` or `rid` is over
+/// [`bound::MAX_ID`] bytes or not a string is refused (design §3.3.6), as
+/// the record it removes would be; absent, and a `null` `rid`, pass.
 impl Record for Removed {
     fn from_element(v: Value) -> Element<Self> {
+        let over = |key: &str, null_ok: bool| match v.get(key) {
+            None => false,
+            Some(Value::Null) => !null_ok,
+            Some(Value::String(s)) => s.len() > bound::MAX_ID,
+            Some(_) => true,
+        };
+        if over("_id", false) || over("rid", true) {
+            let len = |key: &str| v.get(key).and_then(Value::as_str).map(str::len);
+            let (id_len, rid_len) = (len("_id"), len("rid"));
+            tracing::debug!(id_len, rid_len, "remove entry refused");
+            return Element::Refused;
+        }
         typed(v)
     }
 }
 
 impl Record for Room {
-    // Commit 6: the record gate of `Room`.
     fn from_element(v: Value) -> Element<Self> {
-        typed(v)
+        gated(v, &bound::ROOM)
     }
 }
 
 impl Record for Subscription {
-    // Commit 6: the record gate of `Subscription`.
     fn from_element(v: Value) -> Element<Self> {
-        typed(v)
+        gated(v, &bound::SUBSCRIPTION)
     }
 }
 
 impl Record for User {
-    // Commit 6: the record gate of `User`.
     fn from_element(v: Value) -> Element<Self> {
-        typed(v)
+        gated(v, &bound::USER)
+    }
+}
+
+impl Record for Inquiry {
+    fn from_element(v: Value) -> Element<Self> {
+        gated(v, &bound::INQUIRY)
     }
 }
 
@@ -234,7 +256,6 @@ typed_records!(
     Team,
     RoomParent,
     ReadReceipt,
-    Inquiry,
     LivechatAgent,
     VideoConference,
     AdminUser,
@@ -2265,8 +2286,10 @@ mod tests {
     /// each and the rest one summary line with the counts.
     #[test]
     fn drops_are_logged_five_times_then_summed() {
+        // A message whose `msg` is not a string fails its model (a
+        // `Removed` with a non-string `rid` is refused, and takes no line).
         let items: Vec<String> = (0..20)
-            .map(|i| format!(r#"{{"_id":"bad{i}","rid":7}}"#))
+            .map(|i| format!(r#"{{"_id":"bad{i}","rid":"r","msg":7}}"#))
             .chain((0..3).map(|i| format!(r#"{{"_id":"ok{i}"}}"#)))
             .collect();
         let body = format!(r#"{{"messages":[{}]}}"#, items.join(","));
@@ -2274,7 +2297,7 @@ mod tests {
         let out = crate::json_error::captured_logs(|| {
             let p = parse_slice(
                 body.as_bytes(),
-                (ListSlot::<Removed>::new("messages", 1 << 20),),
+                (ListSlot::<Message>::new("messages", 1 << 20),),
             )
             .unwrap();
             c = p.slots.0.found;

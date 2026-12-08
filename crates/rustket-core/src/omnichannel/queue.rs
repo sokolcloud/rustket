@@ -597,10 +597,13 @@ mod tests {
                 scope: Some("GENERAL".into()),
             }
         ))));
-        assert!(needs_reinit(&SessionEvent::Unknown {
-            collection: "stream-notify-user".into(),
-            event_name: "u/departmentAgentData".into(),
-            args: json!([{"action":"removed","_id":"x","agentId":"u","departmentId":"d"}]),
-        }));
+        assert!(needs_reinit(
+            &rocketchat::session::decode_stream(
+                "stream-notify-user",
+                "u/departmentAgentData",
+                json!([{"action":"removed","_id":"x","agentId":"u","departmentId":"d"}]),
+            )
+            .unwrap()
+        ));
     }
 }

@@ -358,10 +358,8 @@ async fn invalid_json_errors_quote_no_body() {
     assert!(matches!(e, Error::Json(_)), "{e:?}");
     let text = e.to_string();
     assert!(!text.contains("SECRET"), "{text}");
-    assert!(
-        text.starts_with("invalid JSON: invalid type: string, expected a boolean"),
-        "{text}"
-    );
+    // `me` passes the gate of `User`: its fixed text, not serde's.
+    assert!(text.starts_with("invalid JSON: invalid record"), "{text}");
 }
 
 #[tokio::test]

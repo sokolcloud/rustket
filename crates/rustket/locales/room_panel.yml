@@ -1289,3 +1289,9 @@ room_panel.create_discussion:
   es: "Crear discusión"
   th: "สร้างการสนทนา"
   zh: "创建讨论"
+room_panel.text_too_long:
+  en: "Too long to edit here"
+  ru: "Слишком длинный текст, чтобы изменить его здесь"
+  es: "Demasiado largo para editarlo aquí"
+  th: "ยาวเกินกว่าจะแก้ไขที่นี่ได้"
+  zh: "内容过长，无法在此编辑"

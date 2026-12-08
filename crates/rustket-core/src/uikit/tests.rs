@@ -1194,3 +1194,67 @@ fn banner_block_actions_go_to_the_banner_app() {
         .unwrap();
     assert_eq!(app, "app1");
 }
+
+/// A `stream-apps` event over 1 MiB keeps only its key (`[[key]]`); the
+/// refetch that key asks for still happens.
+#[test]
+fn apps_event_over_its_bound_still_refetches() {
+    let big = "x".repeat(2 << 20);
+    let admin = AppsFollowup {
+        admin: true,
+        ..Default::default()
+    };
+    for (key, payload, want) in [
+        (
+            "app/settingUpdated",
+            json!([{"appId": "A", "setting": {"id": "s", "value": big}}]),
+            admin,
+        ),
+        (
+            "app/added",
+            json!([big]),
+            AppsFollowup {
+                admin: true,
+                languages: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "app/statusUpdate",
+            json!([{"appId": "A", "status": big}]),
+            AppsFollowup {
+                action_buttons: true,
+                admin: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "app/removed",
+            json!([big]),
+            AppsFollowup {
+                action_buttons: true,
+                admin: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "command/updated",
+            json!([big]),
+            AppsFollowup {
+                commands: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let ev = rocketchat::session::decode_stream("stream-apps", "apps", json!([[key, payload]]))
+            .unwrap();
+        let Some(SessionHook::Apps(e)) = apps_event(&ev) else {
+            panic!("{key}: no apps event");
+        };
+        assert!(
+            matches!(*e, AppsStreamEvent::Unknown { .. }),
+            "{key}: key only"
+        );
+        assert_eq!(UiKitStore::new().apply_apps_event(&e), want, "{key}");
+    }
+}

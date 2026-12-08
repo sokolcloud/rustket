@@ -92,22 +92,20 @@ fn is_pending(m: &Message) -> bool {
     m.temp == Some(true)
 }
 
+/// Muted for sure: a cut list without the user (unknown) never blocks.
 fn is_muted(ws: &Workspace, entry: &RoomEntry) -> bool {
-    let username = ws.username().unwrap_or_default();
-    entry
-        .room
-        .as_ref()
-        .and_then(|r| r.muted.as_ref())
-        .is_some_and(|m| m.iter().any(|u| u == username))
+    entry.room.as_ref().is_some_and(|r| {
+        crate::own_state::muted(r, ws.username()) == crate::own_state::OwnState::Yes
+    })
 }
 
+/// Possibly unmuted: a cut list without the user (unknown) counts as
+/// unmuted, so it never blocks a read-only room; the server decides.
 fn is_unmuted(ws: &Workspace, entry: &RoomEntry) -> bool {
-    let username = ws.username().unwrap_or_default();
     entry
         .room
         .as_ref()
-        .and_then(|r| r.unmuted.as_ref())
-        .is_some_and(|m| m.iter().any(|u| u == username))
+        .is_some_and(|r| crate::own_state::unmuted(r, ws.username()).may_be_in())
 }
 
 /// The server's read-only rule (`canSendMessage`, `canDeleteMessage`,
@@ -216,6 +214,78 @@ pub fn bound_edit_refusal(m: &Message) -> Option<BoundEditRefusal> {
         Some(BoundEditRefusal::DescriptionCut)
     } else {
         None
+    }
+}
+
+/// The fields of a room's editors (room settings, the omnichannel room
+/// editor, bookmarks) that the client must not send back: the gate cut or
+/// dropped them, so what the client holds is not the server's value (design
+/// §3.5 "Editors"). A lock only disables a field and its save; the kept text
+/// is still shown. Desktop and mobile editors both ask here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoomEditLocks {
+    /// `name` over its bound: the room has none here (`name_over`).
+    pub name: bool,
+    pub fname: bool,
+    pub topic: bool,
+    pub announcement: bool,
+    pub description: bool,
+    /// Omnichannel `tags` cut: a save would delete the dropped ones.
+    pub tags: bool,
+    /// Omnichannel `livechatData` dropped: the custom fields are unknown.
+    pub livechat_data: bool,
+}
+
+impl RoomEditLocks {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// [`RoomEditLocks`] of `room` from its marks. A mark read from a tampered
+/// cache can only lock a field, never change what is shown.
+pub fn room_edit_locks(room: &rocketchat::models::Room) -> RoomEditLocks {
+    let b = &room.bounded;
+    RoomEditLocks {
+        name: b.name_over,
+        fname: b.fname_cut,
+        topic: b.topic_cut,
+        announcement: b.announcement_cut,
+        description: b.description_cut,
+        tags: b.tags_cut,
+        livechat_data: b.livechat_data_dropped,
+    }
+}
+
+/// The fields of the user's own profile the client must not send back (as
+/// [`RoomEditLocks`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProfileEditLocks {
+    pub name: bool,
+    pub nickname: bool,
+    /// `username` over its bound: the user has none here.
+    pub username: bool,
+    pub status_text: bool,
+    pub bio: bool,
+    pub custom_fields: bool,
+}
+
+impl ProfileEditLocks {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+}
+
+/// [`ProfileEditLocks`] of the user's own record `me`.
+pub fn own_profile_locks(me: &rocketchat::models::User) -> ProfileEditLocks {
+    let b = &me.bounded;
+    ProfileEditLocks {
+        name: b.name_cut,
+        nickname: b.nickname_cut,
+        username: b.username_over,
+        status_text: b.status_text_cut,
+        bio: b.bio_cut,
+        custom_fields: b.custom_fields_dropped,
     }
 }
 
@@ -783,6 +853,173 @@ mod tests {
         set_room(&mut ws, |r| r.unmuted = None);
         set_sub(&mut ws, "r", |s| s.roles = Some(vec!["owner".into()]));
         assert!(can_edit_message(&ws, &own, now()), "post-readonly");
+    }
+
+    #[test]
+    fn room_edit_locks_follow_the_marks() {
+        use rocketchat::models::{Room, User};
+        assert!(!room_edit_locks(&Room::default()).any());
+        let one = |f: fn(&mut rocketchat::bound::RoomMarks)| {
+            let mut r = Room::default();
+            f(&mut r.bounded);
+            room_edit_locks(&r)
+        };
+        let lock = RoomEditLocks::default;
+        assert_eq!(
+            one(|b| b.name_over = true),
+            RoomEditLocks {
+                name: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.fname_cut = true),
+            RoomEditLocks {
+                fname: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.topic_cut = true),
+            RoomEditLocks {
+                topic: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.announcement_cut = true),
+            RoomEditLocks {
+                announcement: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.description_cut = true),
+            RoomEditLocks {
+                description: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.tags_cut = true),
+            RoomEditLocks {
+                tags: true,
+                ..lock()
+            }
+        );
+        assert_eq!(
+            one(|b| b.livechat_data_dropped = true),
+            RoomEditLocks {
+                livechat_data: true,
+                ..lock()
+            }
+        );
+        // Marks that are not editor fields lock nothing.
+        assert!(!one(|b| b.e2e_key_id_over = true).any());
+        assert!(!one(|b| b.muted_total = Some(9)).any());
+        // Through the gate: a 70,000-byte topic.
+        let r: Room = serde_json::from_value(
+            json!({"_id": "r", "t": "c", "name": "room", "topic": "t".repeat(70_000)}),
+        )
+        .unwrap();
+        assert_eq!(
+            room_edit_locks(&r),
+            RoomEditLocks {
+                topic: true,
+                ..lock()
+            }
+        );
+
+        assert!(!own_profile_locks(&User::default()).any());
+        let me: User = serde_json::from_value(
+            json!({"_id": "me", "username": "me", "nickname": "n".repeat(400)}),
+        )
+        .unwrap();
+        assert_eq!(
+            own_profile_locks(&me),
+            ProfileEditLocks {
+                nickname: true,
+                ..Default::default()
+            }
+        );
+        let mut me = User::default();
+        me.bounded.name_cut = true;
+        me.bounded.bio_cut = true;
+        assert_eq!(
+            own_profile_locks(&me),
+            ProfileEditLocks {
+                name: true,
+                bio: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    /// Room `r` as the gate reads it with 10,000 usernames of 50 bytes in
+    /// `list` (`muted` or `unmuted`) after `me_at`: the gate keeps the
+    /// tail within 256 KiB and records the total.
+    fn room_with_cut(list: &str, ro: bool, me_at: &[usize]) -> rocketchat::models::Room {
+        let names: Vec<String> = (0..10_000)
+            .map(|i| {
+                if me_at.contains(&i) {
+                    "me".to_owned()
+                } else {
+                    format!("user-{i:05}-{}", "x".repeat(39))
+                }
+            })
+            .collect();
+        let r: rocketchat::models::Room = serde_json::from_value(
+            json!({"_id": "r", "t": "c", "name": "room", "ro": ro, list: names}),
+        )
+        .unwrap();
+        let (kept, total) = match list {
+            "muted" => (r.muted.as_ref(), r.bounded.muted_total),
+            _ => (r.unmuted.as_ref(), r.bounded.unmuted_total),
+        };
+        assert!(kept.unwrap().len() < 10_000 && total == Some(10_000));
+        r
+    }
+
+    /// The user in the dropped head of a cut `muted`: unknown, so the
+    /// composer stays enabled and the server decides.
+    #[test]
+    fn muted_tail_without_me_is_unknown_not_blocking() {
+        let mut ws = base();
+        let r = room_with_cut("muted", false, &[0]);
+        assert_eq!(
+            crate::own_state::muted(&r, Some("me")),
+            crate::own_state::OwnState::Unknown
+        );
+        ws.apply_room(Change::Updated, r);
+        assert_eq!(room_state_block(&ws, "r"), None);
+        assert!(can_react(&ws, "r"));
+        // In the kept tail: muted.
+        let r = room_with_cut("muted", false, &[9_999]);
+        assert_eq!(
+            crate::own_state::muted(&r, Some("me")),
+            crate::own_state::OwnState::Yes
+        );
+        ws.apply_room(Change::Updated, r);
+        assert_eq!(room_state_block(&ws, "r"), Some(PostBlock::Muted));
+    }
+
+    /// The user in the dropped head of a cut `unmuted` of a read-only room is
+    /// not blocked; a whole list without the user still blocks.
+    #[test]
+    fn unmuted_tail_in_read_only_room_does_not_block() {
+        let mut ws = base();
+        let r = room_with_cut("unmuted", true, &[0]);
+        assert_eq!(
+            crate::own_state::unmuted(&r, Some("me")),
+            crate::own_state::OwnState::Unknown
+        );
+        ws.apply_room(Change::Updated, r);
+        assert_eq!(room_state_block(&ws, "r"), None);
+        set_room(&mut ws, |r| {
+            r.unmuted = Some(vec!["someone".into()]);
+            r.bounded.unmuted_total = None;
+        });
+        assert_eq!(room_state_block(&ws, "r"), Some(PostBlock::ReadOnly));
     }
 
     #[test]
