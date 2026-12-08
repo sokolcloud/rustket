@@ -344,6 +344,18 @@ impl Composer {
         self.uploads.is_dialog_open()
     }
 
+    /// Files in the open upload dialog's queue (0 when closed).
+    #[cfg(test)]
+    pub(crate) fn upload_files(&self) -> usize {
+        self.uploads.dialog.as_ref().map_or(0, |d| d.queue.len())
+    }
+
+    /// The open poll dialog's question.
+    #[cfg(test)]
+    pub(crate) fn poll_question(&self) -> Option<&str> {
+        self.poll.as_ref().map(|p| p.question.as_str())
+    }
+
     /// A confirmation dialog of the composer is open (delete an emptied
     /// edit, `@all`/`@here`).
     pub fn is_confirm_open(&self) -> bool {

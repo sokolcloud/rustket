@@ -280,6 +280,20 @@ impl Thread {
         self.composer.focus().map(Msg::Composer)
     }
 
+    /// The composer is drawn (`view` draws it once the parent and the
+    /// thread's timeline are there) with a dialog of its own: its upload
+    /// dialog, its poll, its schedule dialog or one of its questions.
+    pub fn shows_dialog(&self, ws: &Workspace) -> bool {
+        self.parent.is_some()
+            && ws.thread(&self.tmid).is_some()
+            && (self.composer.is_upload_dialog_open() || self.composer.is_confirm_open())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upload_files(&self) -> usize {
+        self.composer.upload_files()
+    }
+
     fn fetch_parent(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
         self.parent_loading = true;
         self.parent_error = None;

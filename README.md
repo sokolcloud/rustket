@@ -303,6 +303,9 @@ ICED_BACKEND=tiny-skia rustket
   settings/account/directory/administration page. With nothing left to close
   it marks the open room as read, threads included, like Slack (**Settings →
   General → Keyboard** turns that off).
+- In the upload dialog Enter uploads the file shown, from any of its fields
+  or with none focused; a held Enter uploads one file only. With a button
+  focused, Enter activates that button.
 - Shift+Escape marks every room of the current server as read, threads
   included, after a confirmation.
 - Alt+Up / Alt+Down open the previous / next room; Alt+Shift+Up /

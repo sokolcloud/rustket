@@ -121,6 +121,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the report out.
 - In a large room the notification of an older-format encrypted message
   no longer shows its ciphertext.
+- Enter in the "Upload file" dialog uploads the file shown, also right
+  after a paste and from the File name and Description fields, where it
+  did nothing. A held Enter uploads one file only (in the Message field
+  it uploaded every queued file), and Shift, Ctrl, Alt or Cmd with Enter
+  in the Message field no longer upload. In the "Notify everyone?" and
+  "Notify everyone online?" questions Enter still does nothing until Tab
+  or Shift+Tab reaches a button; a focused Upload button on the last or
+  only file no longer passes its focus to that question's Send (a second
+  Enter used to notify the room).
+- With a thread open, only one message box shows a dialog at a time: a
+  dialog of the room's message box waits until the thread's closes. A
+  file dropped while the room's upload dialog is on screen joins its
+  queue instead of opening a second dialog in the thread.
 
 ## [0.4.1] - 2026-12-03
 

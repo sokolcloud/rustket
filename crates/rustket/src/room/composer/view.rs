@@ -28,6 +28,13 @@ impl Composer {
     // --- view ---------------------------------------------------------------------
 
     pub fn view<'a>(&'a self, ctx: &ViewCtx<'a>) -> Element<'a, Message> {
+        self.view_under(ctx, false)
+    }
+
+    /// [`Self::view`]; `covered`: another composer of the room view shows a
+    /// dialog, so this one draws none of its own (both would get every key).
+    /// Its dialogs stay open and are built afresh once it is uncovered.
+    pub fn view_under<'a>(&'a self, ctx: &ViewCtx<'a>, covered: bool) -> Element<'a, Message> {
         if let Some(block) = permissions::post_block(ctx.workspace, &self.rid) {
             return self.notice_view(block, ctx);
         }
@@ -117,6 +124,11 @@ impl Composer {
         let body = container(col)
             .padding([SPACE_2, SPACE_4])
             .width(Length::Fill);
+        // A modal with no dialog rather than the bare body: the body keeps
+        // its tree (the editor its text, cursor and focus).
+        if covered {
+            return modal(body, None, None);
+        }
         // A poll's `@all` confirmation shows over the poll dialog.
         if let Some(c) = &self.confirm_broad {
             return modal(

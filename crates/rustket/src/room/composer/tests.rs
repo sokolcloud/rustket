@@ -2544,3 +2544,5 @@ fn an_upload_caption_past_the_byte_limit_stays_in_the_dialog() {
     );
     assert_eq!(c.uploads.dialog.as_ref().unwrap().message, big);
 }
+
+mod upload_keys;

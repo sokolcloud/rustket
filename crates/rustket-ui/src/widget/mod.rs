@@ -7,6 +7,7 @@ mod badge;
 mod button;
 mod clamp;
 mod ellipsis;
+mod enter_key;
 mod feedback;
 mod flag;
 mod focus_ring;
@@ -47,6 +48,7 @@ pub use button::{
 };
 pub use clamp::{Clamp, clamp};
 pub use ellipsis::{Ellipsis, ellipsis, sanitize_bidi};
+pub use enter_key::enter_key;
 pub use feedback::{BannerKind, banner, status_strip};
 pub use flag::{FlagMark, flag_glyph, flag_mark, flag_swatch};
 pub use focus_ring::{

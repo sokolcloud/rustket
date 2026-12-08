@@ -559,6 +559,7 @@ impl Uploads {
             ));
         }
         let file = d.current()?;
+        let send = file.error.is_none().then_some(Message::Send);
         let preview: Element<'a, Message> = match &file.thumb {
             Some(h) => container(image(h.clone()).height(Length::Fixed(180.0)))
                 .center_x(Length::Fill)
@@ -593,7 +594,6 @@ impl Uploads {
                 t!("room_composer.upload.message").into_owned(),
                 text_input(&t!("room_composer.upload.message_hint"), &d.message)
                     .on_input(Message::Text)
-                    .on_submit(Message::Send)
                     .style(style::text_input)
                     .padding([8, 10])
                     .into()
@@ -628,18 +628,10 @@ impl Uploads {
         }
         actions
             .push(secondary_button(t!("room_composer.upload.cancel"), Some(Message::Close)).into());
-        actions.push(
-            primary_button(
-                t!("room_composer.upload.send"),
-                file.error.is_none().then_some(Message::Send),
-            )
-            .into(),
-        );
-        Some(rustket_ui::widget::dialog(
-            title,
-            body,
-            actions,
-            Some(Message::Close),
+        actions.push(primary_button(t!("room_composer.upload.send"), send.clone()).into());
+        Some(rustket_ui::widget::enter_key(
+            rustket_ui::widget::dialog(title, body, actions, Some(Message::Close)),
+            send,
         ))
     }
 }
