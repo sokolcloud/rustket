@@ -1600,3 +1600,121 @@ async fn forced_logout_keeps_an_unsaved_passphrase_that_unlocks_again() {
             .is_none()
     );
 }
+
+/// A room as the gate reads it when its `e2eKeyId` is over its bound: no key
+/// id, `e2e_key_id_over` set.
+fn room_with_unreadable_kid() -> Room {
+    let r: Room = serde_json::from_value(json!({
+        "_id": RID,
+        "t": "p",
+        "encrypted": true,
+        "e2eKeyId": "k".repeat(rocketchat::bound::MAX_KEY_ID + 1),
+    }))
+    .unwrap();
+    assert!(r.bounded.e2e_key_id_over && r.e2e_key_id.is_none());
+    r
+}
+
+#[tokio::test]
+async fn e2e_key_id_over_never_creates_room_key() {
+    let (m, api, _) = ready_manager().await;
+    api.st().without_key.insert(
+        RID.into(),
+        vec![UserPublicKeyEntry {
+            user_id: ME.into(),
+            public_key: keys().my_public.clone(),
+        }],
+    );
+    m.update_room(&room_with_unreadable_kid()).await;
+    assert!(!api.called("set_room_key_id"));
+    assert!(api.st().group_keys.is_empty());
+    assert_eq!(m.room_state(RID), RoomE2eState::WaitingKeys);
+    // An own key that arrives meanwhile reads messages but never encrypts:
+    // its kid cannot be compared with the room's.
+    let key = RoomKey::generate();
+    m.update_subscription(&sub(Some(key.wrap_for(&my_public()).unwrap()), None))
+        .await;
+    m.update_room(&room_with_unreadable_kid()).await;
+    assert!(!api.called("set_room_key_id"));
+    assert_eq!(m.room_state(RID), RoomE2eState::WaitingKeys);
+    assert!(!m.can_encrypt(RID));
+    assert_eq!(
+        text(&m.decrypt_message(&e2e_msg("a", enc(&key, "read"), 1))),
+        "read"
+    );
+    // The user's reset stays refused as for a room without a key id.
+    assert!(matches!(
+        m.reset_room_key(RID).await,
+        Err(E2eManagerError::NoRoomKeyId)
+    ));
+}
+
+#[tokio::test]
+async fn e2e_key_id_over_neither_accepts_nor_rejects() {
+    let (m, api, _) = ready_manager().await;
+    m.update_room(&room_with_unreadable_kid()).await;
+    let key = RoomKey::generate();
+    m.update_subscription(&sub(None, Some(key.wrap_for(&my_public()).unwrap())))
+        .await;
+    assert!(!api.called("accept") && !api.called("reject"));
+    assert_eq!(m.room_state(RID), RoomE2eState::WaitingKeys);
+    assert!(!m.can_encrypt(RID));
+}
+
+#[tokio::test]
+async fn e2e_key_id_over_replacing_a_known_kid_is_a_reset() {
+    let (m, api, _) = ready_manager().await;
+    let me = my_public();
+    let k1 = RoomKey::generate();
+    let w1 = k1.wrap_for(&me).unwrap();
+    m.update_room(&room(Some(&k1.kid))).await;
+    m.update_subscription(&sub(Some(w1.clone()), None)).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+
+    m.update_room(&room_with_unreadable_kid()).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::WaitingKeys);
+    assert!(!m.can_encrypt(RID));
+    // The stale subscription must not revive k1; its messages stay readable.
+    m.update_subscription(&sub(Some(w1), None)).await;
+    assert!(!m.can_encrypt(RID));
+    assert_eq!(
+        text(&m.decrypt_message(&e2e_msg("a", enc(&k1, "before"), 1))),
+        "before"
+    );
+    assert!(!api.called("set_room_key_id"));
+
+    // A readable kid again: the suggested key for it is taken as usual.
+    let k2 = RoomKey::generate();
+    m.update_room(&room(Some(&k2.kid))).await;
+    m.update_subscription(&sub(None, Some(k2.wrap_for(&me).unwrap())))
+        .await;
+    assert!(api.called("accept"));
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    assert_eq!(
+        m.encrypt_outgoing(RID, "x").unwrap().content["kid"],
+        k2.kid.as_str()
+    );
+}
+
+/// An unreadable kid that replaced k1, then k1 readable again: the own key
+/// of k1 is current again (HEAD recovered through the reset to k1), the
+/// room encrypts with k1.
+#[tokio::test]
+async fn e2e_key_id_over_then_the_same_kid_reloads_the_key() {
+    let (m, api, _) = ready_manager().await;
+    let k1 = RoomKey::generate();
+    let w1 = k1.wrap_for(&my_public()).unwrap();
+    m.update_room(&room(Some(&k1.kid))).await;
+    m.update_subscription(&sub(Some(w1), None)).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    m.update_room(&room_with_unreadable_kid()).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::WaitingKeys);
+    m.update_room(&room(Some(&k1.kid))).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    assert!(m.can_encrypt(RID));
+    assert_eq!(
+        m.encrypt_outgoing(RID, "x").unwrap().content["kid"],
+        k1.kid.as_str()
+    );
+    assert!(!api.called("set_room_key_id"));
+}

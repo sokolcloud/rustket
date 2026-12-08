@@ -238,6 +238,37 @@ fn marker_value(marker: &ServiceMarker) -> Value {
     serde_json::to_value(marker).unwrap_or_else(|_| Value::Object(Map::new()))
 }
 
+/// What a room or a subscription is for `uid`'s service room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServiceVerdict {
+    /// The shape and a marker that names `uid`: the fields.
+    Service(ServiceFields),
+    NotService,
+    /// The shape, but the gate removed `customFields` (past their bounds,
+    /// `custom_fields_dropped`): the marker cannot be read. Never to be taken
+    /// for [`ServiceVerdict::NotService`]: that would create a second service
+    /// room and empty the synced data.
+    Unreadable,
+}
+
+impl ServiceVerdict {
+    pub fn is_service(&self) -> bool {
+        matches!(self, Self::Service(_))
+    }
+
+    /// The verdict of a record with `uid`'s shape: the marker, unless the
+    /// gate dropped the fields that hold it.
+    fn of_shape(custom_fields: Option<&Value>, dropped: bool, uid: &str) -> Self {
+        if dropped && custom_fields.is_none() {
+            return Self::Unreadable;
+        }
+        match ServiceFields::parse(custom_fields) {
+            Some(f) if f.is_owned_by(uid) => Self::Service(f),
+            _ => Self::NotService,
+        }
+    }
+}
+
 impl Room {
     /// The service-room fields, whoever owns the room.
     pub fn service_fields(&self) -> Option<ServiceFields> {
@@ -255,14 +286,27 @@ impl Room {
     /// team insert fails after the room was made. Only a room the account
     /// bound is trusted ([`ServiceBinding::trusts`]).
     pub fn is_service_room_of(&self, uid: &str) -> bool {
-        !uid.is_empty()
+        self.service_verdict(uid).is_service()
+    }
+
+    /// [`Room::is_service_room_of`] with its third answer: the shape with
+    /// `customFields` the gate dropped is [`ServiceVerdict::Unreadable`].
+    pub fn service_verdict(&self, uid: &str) -> ServiceVerdict {
+        let shape = !uid.is_empty()
             && self.t == RoomType::Private
             && self.prid.is_none()
             && self.team_id.is_none()
             && self.team_main != Some(true)
             && self.u.as_ref().is_some_and(|u| u.id == uid)
-            && self.users_count.is_some_and(|n| n <= 1)
-            && self.service_fields().is_some_and(|f| f.is_owned_by(uid))
+            && self.users_count.is_some_and(|n| n <= 1);
+        if !shape {
+            return ServiceVerdict::NotService;
+        }
+        ServiceVerdict::of_shape(
+            self.custom_fields.as_ref(),
+            self.bounded.custom_fields_dropped,
+            uid,
+        )
     }
 }
 
@@ -278,7 +322,13 @@ impl Subscription {
     /// `uid` an owner and write such a marker. [`is_own_service_room`] also
     /// checks the room.
     pub fn is_service_room_of(&self, uid: &str) -> bool {
-        !uid.is_empty()
+        self.service_verdict(uid).is_service()
+    }
+
+    /// [`Subscription::is_service_room_of`] with its third answer: the shape
+    /// with `customFields` the gate dropped is [`ServiceVerdict::Unreadable`].
+    pub fn service_verdict(&self, uid: &str) -> ServiceVerdict {
+        let shape = !uid.is_empty()
             && self.t == RoomType::Private
             && self.prid.is_none()
             && self.team_id.is_none()
@@ -287,8 +337,15 @@ impl Subscription {
             && self
                 .roles
                 .as_ref()
-                .is_some_and(|r| r.iter().any(|r| r == "owner"))
-            && self.service_fields().is_some_and(|f| f.is_owned_by(uid))
+                .is_some_and(|r| r.iter().any(|r| r == "owner"));
+        if !shape {
+            return ServiceVerdict::NotService;
+        }
+        ServiceVerdict::of_shape(
+            self.custom_fields.as_ref(),
+            self.bounded.custom_fields_dropped,
+            uid,
+        )
     }
 }
 
@@ -296,7 +353,22 @@ impl Subscription {
 /// pass their checks. Enough to keep the room out of lists; its data is only
 /// used when the account bound it ([`trusted_service_subscriptions`]).
 pub fn is_own_service_room(sub: &Subscription, room: &Room, uid: &str) -> bool {
-    sub.rid == room.id && sub.is_service_room_of(uid) && room.is_service_room_of(uid)
+    own_service_verdict(sub, room, uid).is_service()
+}
+
+/// [`is_own_service_room`] with its third answer: both have the shape and
+/// one of them lost its `customFields` to the gate. `Service` carries the
+/// subscription's fields (the data is read from subscriptions).
+pub fn own_service_verdict(sub: &Subscription, room: &Room, uid: &str) -> ServiceVerdict {
+    use ServiceVerdict::{NotService, Service, Unreadable};
+    if sub.rid != room.id {
+        return NotService;
+    }
+    match (sub.service_verdict(uid), room.service_verdict(uid)) {
+        (NotService, _) | (_, NotService) => NotService,
+        (Unreadable, _) | (_, Unreadable) => Unreadable,
+        (Service(f), Service(_)) => Service(f),
+    }
 }
 
 /// The subscriptions with their rooms that have the shape of `uid`'s service

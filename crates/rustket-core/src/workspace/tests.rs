@@ -1371,3 +1371,108 @@ fn applied_thread_parents_are_listed_in_changes() {
     assert_eq!(c.parents["p"], p);
     assert!(ws.take_changes().parents.is_empty());
 }
+
+/// A room whose marker the gate made unreadable (its `customFields` dropped
+/// on both records) is the service room only when the account's binding
+/// names it, never by its shape alone: unbound it stays listed, and the
+/// synced data is neither frozen nor written to it. Also when the binding
+/// arrives after the rooms, is removed again, or the room stops having the
+/// shape.
+#[test]
+fn unreadable_room_is_a_service_room_only_when_bound() {
+    use crate::flags::FlagColor;
+    use rocketchat::models::{FLAGS_KEY, ServiceFields};
+    use serde_json::json;
+
+    let bound = |rids: &[&str]| {
+        let mut u = me("u1", "alice");
+        let list: Vec<_> = rids
+            .iter()
+            .map(|r| json!({ "action": format!("rustket-service-room:{r}"), "label": "Rustket sync" }))
+            .collect();
+        u.settings =
+            serde_json::from_value(json!({ "preferences": { "dontAskAgainList": list } })).unwrap();
+        u
+    };
+    // The account's real service room, bound, with a flag.
+    let mut fields = ServiceFields::new("u1");
+    fields.set(
+        FLAGS_KEY,
+        json!({ "rooms": { "A": { "c": "red", "t": 5 } } }),
+    );
+    let mut svc = sub("SVC", "rustket-sync-u1", RoomType::Private);
+    svc.u.id = "u1".into();
+    svc.open = false;
+    svc.roles = Some(vec!["owner".into()]);
+    svc.custom_fields = Some(fields.to_custom_fields());
+    let svc_room = crate::test_util::service_room(&svc, "u1", 1);
+    // A solo private group the user made long ago (before the unbound
+    // cutoff), its custom fields past their bounds on both records.
+    let mut notes = sub("N", "notes", RoomType::Private);
+    notes.u.id = "u1".into();
+    notes.roles = Some(vec!["owner".into()]);
+    notes.bounded.custom_fields_dropped = true;
+    let mut notes_room = crate::test_util::service_room(&notes, "u1", 1);
+    notes_room.bounded.custom_fields_dropped = true;
+
+    // No binding at all: listed, nothing frozen.
+    let mut ws = Workspace::new();
+    ws.apply_me(me("u1", "alice"));
+    ws.apply_subscription(Change::Inserted, sub("A", "a", RoomType::Channel));
+    ws.apply_subscription(Change::Inserted, notes.clone());
+    ws.apply_room(Change::Inserted, notes_room.clone());
+    assert!(!ws.is_service_room("N"));
+    assert!(!ws.service_data_unreadable());
+    assert!(ws.service_rooms().is_empty());
+
+    // The binding arrives after the rooms and names the real service room.
+    ws.apply_subscription(Change::Inserted, svc.clone());
+    ws.apply_room(Change::Inserted, svc_room.clone());
+    ws.apply_me(bound(&["SVC"]));
+    assert!(!ws.is_service_room("N"));
+    assert!(ws.is_service_room("SVC"));
+    assert!(!ws.service_data_unreadable());
+    assert_eq!(ws.service_rooms(), ["SVC"]);
+    assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
+
+    // Bound as well: hidden, first in the service rooms, the blobs kept.
+    ws.apply_me(bound(&["SVC", "N"]));
+    assert!(ws.is_service_room("N"));
+    assert!(ws.service_data_unreadable());
+    assert_eq!(ws.service_rooms(), ["N", "SVC"]);
+    assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
+
+    // A member joins: no longer the shape, listed again.
+    ws.apply_room(
+        Change::Updated,
+        Room {
+            users_count: Some(2),
+            ..notes_room.clone()
+        },
+    );
+    assert!(!ws.is_service_room("N"));
+    assert!(!ws.service_data_unreadable());
+    assert_eq!(ws.service_rooms(), ["SVC"]);
+    // Alone again, then the binding drops it: listed, not frozen.
+    ws.apply_room(Change::Updated, notes_room.clone());
+    assert!(ws.is_service_room("N"));
+    ws.apply_me(bound(&["SVC"]));
+    assert!(!ws.is_service_room("N"));
+    assert!(!ws.service_data_unreadable());
+    assert_eq!(ws.service_rooms(), ["SVC"]);
+    assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
+
+    // A bound room that arrives after the binding, already unreadable.
+    ws.apply_me(bound(&["SVC", "M"]));
+    let mut m = notes.clone();
+    m.rid = "M".into();
+    m.id = "M-sub".into();
+    let mut m_room = notes_room.clone();
+    m_room.id = "M".into();
+    ws.apply_subscription(Change::Inserted, m);
+    ws.apply_room(Change::Inserted, m_room);
+    assert!(ws.is_service_room("M"));
+    assert!(ws.service_data_unreadable());
+    assert_eq!(ws.service_rooms(), ["M", "SVC"]);
+    assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
+}

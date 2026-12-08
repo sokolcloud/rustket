@@ -2546,3 +2546,24 @@ fn an_upload_caption_past_the_byte_limit_stays_in_the_dialog() {
 }
 
 mod upload_keys;
+
+/// `rooms.join` succeeded but the room it answers with was refused by the
+/// gate: joined all the same (the subscription is fetched, no error toast).
+/// Any other failure is still one.
+#[test]
+fn refused_join_reads_as_joined() {
+    let mut env = Env::new("t-join-refused");
+    let mut c = Composer::new("R1");
+    c.joining = true;
+    let refused = Failure::from(rocketchat::Error::Refused);
+    let a = c.update(Message::Joined(Err(refused)), &mut env.ctx());
+    assert!(!c.joining);
+    assert!(a.effects.is_empty(), "no error toast");
+    assert!(a.task.units() > 0, "the subscription is fetched");
+    let failed = Failure::from(rocketchat::Error::Protocol("boom".into()));
+    let a = c.update(Message::Joined(Err(failed)), &mut env.ctx());
+    assert!(matches!(
+        a.effects.as_slice(),
+        [Effect::Toast(BannerKind::Error, _, _)]
+    ));
+}

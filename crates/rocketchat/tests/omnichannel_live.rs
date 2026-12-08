@@ -136,7 +136,7 @@ async fn expect(
 
 fn is_inquiry(e: &SessionEvent, rid: &str, kind: InquiryEventKind, status: InquiryStatus) -> bool {
     matches!(e.omnichannel(), Some(OmnichannelEvent::InquiryQueue { kind: k, inquiry, .. })
-        if k == kind && inquiry.rid == rid && (kind == InquiryEventKind::Removed || inquiry.status == status))
+        if *k == kind && inquiry.rid == rid && (kind == InquiryEventKind::Removed || inquiry.status == status))
 }
 
 async fn wait_until<F, Fut>(mut f: F) -> bool

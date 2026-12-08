@@ -41,9 +41,10 @@ use tokio::sync::{mpsc, watch};
 
 pub use crate::models::md::MAX_MD_DEPTH;
 pub use events::{
-    BulkDelete, ChangeKind, ConnectionState, CustomSound, DesktopNotification, NotificationAction,
-    NotificationMessage, NotificationPayload, ResyncReason, RoleAssignment, SessionEvent,
-    TimeRange, decode_event, status_from_code, streams,
+    BulkDelete, ChangeKind, ConnectionState, CustomSound, DesktopNotification, MAX_BULK_ENTRIES,
+    NotificationAction, NotificationMessage, NotificationPayload, ReplaceBy, ResyncReason,
+    RoleAssignment, SessionEvent, TimeRange, decode_event, decode_stream, status_from_code,
+    streams,
 };
 pub use meteor_ddp::{BackoffConfig, DataKind, DataMessage, HeartbeatConfig, log_safe};
 pub use omnichannel::{
@@ -555,13 +556,16 @@ impl Core {
                 uid: changed,
                 username,
                 name,
+                username_over,
+                name_cut,
             } if changed == uid => self.update_me(|me| {
-                if username.is_some() {
-                    me.username.clone_from(username);
-                }
-                if name.is_some() {
-                    me.name.clone_from(name);
-                }
+                apply_rename(
+                    me,
+                    username.as_deref(),
+                    *username_over,
+                    name.as_deref(),
+                    *name_cut,
+                );
             }),
             SessionEvent::SettingChanged { setting, .. } if setting.id == "UI_Use_Real_Name" => {
                 if let Some(v) = setting.as_bool() {
@@ -994,12 +998,17 @@ impl Session {
         activities: &[&str],
     ) -> Result<()> {
         let me = self.me();
-        let identity = if self.core.use_real_name.load(Ordering::Acquire) {
-            me.and_then(|me| me.name.or(me.username))
-        } else {
-            me.and_then(|me| me.username)
-        }
-        .ok_or_else(|| Error::Protocol("user has no username".into()))?;
+        let real_name = self.core.use_real_name.load(Ordering::Acquire);
+        let identity = match me.as_ref().map(|me| activity_identity(me, real_name)) {
+            Some(Identity::Send(identity)) => identity,
+            Some(Identity::Cut) => {
+                tracing::debug!("user activity not sent: the own identity was cut");
+                return Ok(());
+            }
+            Some(Identity::Missing) | None => {
+                return Err(Error::Protocol("user has no username".into()));
+            }
+        };
         let extras = match tmid {
             Some(tmid) => json!({ "tmid": tmid }),
             None => json!({}),
@@ -1180,6 +1189,112 @@ fn map_call_error(e: CallError) -> Error {
         )),
         CallError::Timeout => Error::Timeout("DDP method call"),
         CallError::Closed => Error::Protocol("session closed".into()),
+    }
+}
+
+/// `Users:NameChanged` of the own user, applied to the cached `me` as the
+/// gate would on a `/me` reload: an over-long username clears the username
+/// (never keeps the old one, which another user may take), a cut name sets
+/// `name_cut`, and a value that fits clears its mark again.
+fn apply_rename(
+    me: &mut User,
+    username: Option<&str>,
+    username_over: bool,
+    name: Option<&str>,
+    name_cut: bool,
+) {
+    if username_over {
+        me.username = None;
+        me.bounded.username_over = true;
+    } else if let Some(u) = username {
+        me.username = Some(u.to_owned());
+        me.bounded.username_over = false;
+    }
+    if let Some(n) = name {
+        me.name = Some(n.to_owned());
+        me.bounded.name_cut = name_cut;
+    }
+}
+
+/// What [`Session::set_user_activity`] sends as the own identity.
+#[derive(Debug, PartialEq, Eq)]
+enum Identity {
+    Send(String),
+    /// The identity the server compares with was cut: nothing is sent (the
+    /// server would drop it).
+    Cut,
+    Missing,
+}
+
+/// The real name when `UI_Use_Real_Name` is on (the username when there is
+/// none), else the username; [`Identity::Cut`] when the one it would send
+/// was cut by the gate (`name_cut` with real names, a username over its
+/// bound, which reads as none).
+fn activity_identity(me: &User, real_name: bool) -> Identity {
+    if real_name && me.bounded.name_cut {
+        return Identity::Cut;
+    }
+    let name = me.name.as_ref().filter(|_| real_name);
+    match name.or(me.username.as_ref()) {
+        Some(identity) => Identity::Send(identity.clone()),
+        None if me.bounded.username_over => Identity::Cut,
+        None => Identity::Missing,
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use crate::bound::Marks as _;
+
+    fn me() -> User {
+        User {
+            id: "u1".into(),
+            username: Some("alice".into()),
+            name: Some("Alice".into()),
+            ..Default::default()
+        }
+    }
+
+    /// A rename applies what the gate would make of it on a `/me` reload: an
+    /// over-long username clears the username, a cut name sets its mark,
+    /// and a rename that fits clears the marks again.
+    #[test]
+    fn observe_applies_cut_rename() {
+        let mut m = me();
+        apply_rename(&mut m, None, true, Some("Al…"), true);
+        assert_eq!(m.username, None);
+        assert!(m.bounded.username_over);
+        assert_eq!(m.name.as_deref(), Some("Al…"));
+        assert!(m.bounded.name_cut);
+        apply_rename(&mut m, Some("bob"), false, Some("Bob"), false);
+        assert_eq!(m.username.as_deref(), Some("bob"));
+        assert_eq!(m.name.as_deref(), Some("Bob"));
+        assert!(m.bounded.is_empty());
+        // Absent fields keep what was there.
+        apply_rename(&mut m, None, false, None, false);
+        assert_eq!(
+            (m.username.as_deref(), m.name.as_deref()),
+            (Some("bob"), Some("Bob"))
+        );
+    }
+
+    #[test]
+    fn set_user_activity_cut_identity_sends_nothing() {
+        let mut m = me();
+        assert_eq!(activity_identity(&m, true), Identity::Send("Alice".into()));
+        assert_eq!(activity_identity(&m, false), Identity::Send("alice".into()));
+        m.bounded.name_cut = true;
+        assert_eq!(activity_identity(&m, true), Identity::Cut);
+        assert_eq!(activity_identity(&m, false), Identity::Send("alice".into()));
+        let mut m = me();
+        m.username = None;
+        m.bounded.username_over = true;
+        assert_eq!(activity_identity(&m, false), Identity::Cut);
+        m.name = None;
+        assert_eq!(activity_identity(&m, true), Identity::Cut);
+        m.bounded.username_over = false;
+        assert_eq!(activity_identity(&m, false), Identity::Missing);
     }
 }
 

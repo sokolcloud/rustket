@@ -40,6 +40,21 @@ impl fmt::Display for Failure {
 
 pub type Res<T> = Result<T, Failure>;
 
+/// The result of an action whose answer carries a record, where only its
+/// success is read (a join, a team room change): a record the gate refused
+/// (`Error::Refused`) came with a success answer, so the server acted and
+/// it reads as done. Any other error stays. Not for calls whose record is
+/// used (`im.create`, room creation).
+pub fn acted(r: Res<()>) -> Res<()> {
+    match r {
+        Err(f) if matches!(f.error(), rocketchat::Error::Refused) => {
+            tracing::debug!("action done; its answer's record was refused");
+            Ok(())
+        }
+        r => r,
+    }
+}
+
 /// Maps a protocol error to a short localised sentence.
 pub fn user_text(e: &rocketchat::Error) -> String {
     use rocketchat::Error as E;
@@ -62,7 +77,7 @@ pub fn user_text(e: &rocketchat::Error) -> String {
         E::Http(_) if e.is_transient() => t!("errors.network").into_owned(),
         E::Status { status: 404, .. } => t!("errors.not_rocketchat").into_owned(),
         E::BodyTooLarge => t!("errors.response_too_large").into_owned(),
-        E::Refused => t!("errors.response_too_large").into_owned(),
+        E::Refused | E::ServiceDataUnreadable => t!("errors.response_too_large").into_owned(),
         E::Api { message, error, .. } => message
             .clone()
             .or_else(|| error.clone())

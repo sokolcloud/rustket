@@ -269,7 +269,7 @@ impl OmnichannelState {
             u.refetch_routing = true;
         }
         match ev.omnichannel() {
-            Some(ref oe @ OmnichannelEvent::InquiryQueue { .. }) => {
+            Some(oe @ OmnichannelEvent::InquiryQueue { .. }) => {
                 if self.manual_queue {
                     let shown = self.queue.shown_len();
                     if self.queue.apply_event(oe) != QueueUpdate::Unchanged {
@@ -284,7 +284,7 @@ impl OmnichannelState {
                 u.refetch_canned = true;
             }
             Some(
-                ref oe @ (OmnichannelEvent::CannedResponseChanged { .. }
+                oe @ (OmnichannelEvent::CannedResponseChanged { .. }
                 | OmnichannelEvent::CannedResponseRemoved { .. }),
             ) => {
                 u.changed |= self.canned.apply_event(oe);
@@ -459,19 +459,23 @@ mod tests {
         let mut o = OmnichannelState::new();
         o.set_routing(Some(manual()));
         o.recompute(&ws);
-        let ev = SessionEvent::Unknown {
-            collection: rocketchat::session::streams::INQUIRY_QUEUE.into(),
-            event_name: "public".into(),
-            args: json!([{"type":"added","_id":"i1","rid":"r1","status":"queued","name":"V"}]),
-        };
+        let ev = rocketchat::session::decode_stream(
+            rocketchat::session::streams::INQUIRY_QUEUE,
+            "public",
+            json!([{"type":"added","_id":"i1","rid":"r1","status":"queued","name":"V"}]),
+        )
+        .unwrap();
         let u = o.apply_event(&ev);
         assert!(u.changed && u.queue_grew && !u.reinit_queue);
         assert_eq!(o.queue.items()[0].id, "i1");
-        let u = o.apply_event(&SessionEvent::Unknown {
-            collection: "stream-notify-user".into(),
-            event_name: "me/departmentAgentData".into(),
-            args: json!([{"action":"inserted","_id":"x","agentId":"me","departmentId":"d"}]),
-        });
+        let u = o.apply_event(
+            &rocketchat::session::decode_stream(
+                "stream-notify-user",
+                "me/departmentAgentData",
+                json!([{"action":"inserted","_id":"x","agentId":"me","departmentId":"d"}]),
+            )
+            .unwrap(),
+        );
         assert!(u.reinit_queue);
         let u = o.apply_event(&SessionEvent::Resync {
             reason: ResyncReason::Reconnected,
@@ -488,11 +492,14 @@ mod tests {
             public: true,
         });
         assert!(u.refetch_routing && u.reinit_queue);
-        let u = o.apply_event(&SessionEvent::Unknown {
-            collection: "stream-notify-logged".into(),
-            event_name: "omnichannel.priority-changed".into(),
-            args: json!([{"id":"p","clientAction":true}]),
-        });
+        let u = o.apply_event(
+            &rocketchat::session::decode_stream(
+                "stream-notify-logged",
+                "omnichannel.priority-changed",
+                json!([{"id":"p","clientAction":true}]),
+            )
+            .unwrap(),
+        );
         assert!(u.refetch_priorities);
 
         // Departments feed the queue filter.
@@ -633,11 +640,14 @@ mod tests {
         o.canned.replace(vec![r]);
         o.recompute(&ws);
         assert_eq!(o.canned.len(), 1);
-        let u = o.apply_event(&SessionEvent::Unknown {
-            collection: "stream-notify-user".into(),
-            event_name: "me/departmentAgentData".into(),
-            args: json!([{"action":"inserted","_id":"x","agentId":"me","departmentId":"d2"}]),
-        });
+        let u = o.apply_event(
+            &rocketchat::session::decode_stream(
+                "stream-notify-user",
+                "me/departmentAgentData",
+                json!([{"action":"inserted","_id":"x","agentId":"me","departmentId":"d2"}]),
+            )
+            .unwrap(),
+        );
         assert!(u.refetch_canned && !u.reinit_queue);
         // Disabled departments still count for canned responses.
         o.set_departments(vec![AgentDepartment {
@@ -664,11 +674,14 @@ mod tests {
         let mut o = OmnichannelState::new();
         o.set_routing(Some(manual()));
         o.recompute(&ws);
-        let added = |id: &str, ts: i64| SessionEvent::Unknown {
-            collection: rocketchat::session::streams::INQUIRY_QUEUE.into(),
-            event_name: "public".into(),
-            args: json!([{"type":"added","_id":id,"rid":format!("r{id}"),"status":"queued",
+        let added = |id: &str, ts: i64| {
+            rocketchat::session::decode_stream(
+                rocketchat::session::streams::INQUIRY_QUEUE,
+                "public",
+                json!([{"type":"added","_id":id,"rid":format!("r{id}"),"status":"queued",
                 "ts":{"$date":ts}}]),
+            )
+            .unwrap()
         };
         assert!(o.apply_event(&added("a", 1)).queue_grew);
         let u = o.apply_event(&added("b", 2));

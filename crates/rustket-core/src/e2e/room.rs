@@ -32,6 +32,10 @@ pub(crate) struct RoomInfo {
     pub room_encrypted: bool,
     pub sub_encrypted: bool,
     pub e2e_key_id: Option<String>,
+    /// The room's `e2eKeyId` was over its bound (`e2e_key_id: None`): no key can
+    /// be compared with it, so the room waits; nothing is created, accepted,
+    /// rejected or encrypted for it.
+    pub kid_over: bool,
     pub waiting: Option<Vec<String>>,
     pub sub_e2e_key: Option<String>,
     pub sub_suggested: Option<String>,
@@ -117,10 +121,32 @@ impl RoomCrypto {
         {
             fx.reset = true;
         }
+        let kid_over = room.bounded.e2e_key_id_over;
+        // An unreadable kid that replaces a known key counts as a reset.
+        if kid_over && (prev_kid.is_some() || self.current.is_some()) {
+            fx.reset = true;
+        }
+        // Back from an unreadable kid to a readable one: an own key of that
+        // kid is not stale (the reset could not name the kid when it ran).
+        if self.info.kid_over
+            && !kid_over
+            && let Some(new) = &new_kid
+            && self
+                .stale_e2e_key
+                .as_deref()
+                .and_then(prefix_kid)
+                .as_deref()
+                == Some(new.as_str())
+        {
+            self.stale_e2e_key = None;
+        }
         self.info.have_room = true;
         self.info.t = Some(room.t);
         self.info.room_encrypted = room.encrypted == Some(true);
-        if new_kid.is_some() || !fx.reset {
+        self.info.kid_over = kid_over;
+        if kid_over {
+            self.info.e2e_key_id = None;
+        } else if new_kid.is_some() || !fx.reset {
             self.info.e2e_key_id = new_kid.clone().or(prev_kid);
         }
         self.info.waiting = room

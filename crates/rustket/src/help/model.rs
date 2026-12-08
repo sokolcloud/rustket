@@ -1099,6 +1099,7 @@ fn scene(sub: Subscription, lm: i64, acc: &AccountEnv, starred_threads: bool) ->
         entry: RoomEntry {
             room: Some(room),
             sub: Some(sub),
+            ..Default::default()
         },
         ws,
     }

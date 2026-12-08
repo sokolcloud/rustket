@@ -265,6 +265,8 @@ enum Ctl {
     Frame(Value),
     Kill,
     Freeze,
+    /// Send a `ping` with this id, then stop reading (as `Freeze`).
+    PingThenFreeze(String),
     Mute,
 }
 
@@ -518,6 +520,17 @@ impl MockRc {
     pub fn freeze(&self) {
         for c in &self.shared.lock().conns {
             let _ = c.send(Ctl::Freeze);
+        }
+    }
+
+    /// Every live DDP socket sends a `ping` whose id is `id_len` bytes, then
+    /// stops reading (as [`Self::freeze`]). The client echoes the id in its
+    /// `pong`: with more bytes than the socket buffers take in, its writer
+    /// blocks in that frame and its close waits behind it.
+    pub fn ping_then_freeze(&self, id_len: usize) {
+        let id = "p".repeat(id_len);
+        for c in &self.shared.lock().conns {
+            let _ = c.send(Ctl::PingThenFreeze(id.clone()));
         }
     }
 
@@ -895,6 +908,12 @@ async fn serve_ddp_socket(
                     }
                 }
                 Some(Ctl::Freeze) => return frozen(server, idx, ws.get_ref(), &mut rx).await,
+                Some(Ctl::PingThenFreeze(id)) => {
+                    if ws.send(text(json!({"msg": "ping", "id": id}))).await.is_err() {
+                        break;
+                    }
+                    return frozen(server, idx, ws.get_ref(), &mut rx).await;
+                }
                 Some(Ctl::Mute) => return muted(ws.get_mut(), &mut rx).await,
                 // Killed: drop the socket without a close frame.
                 Some(Ctl::Kill) | None => return,

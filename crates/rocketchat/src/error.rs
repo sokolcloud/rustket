@@ -191,6 +191,11 @@ pub enum Error {
     /// Carries nothing the server sent.
     #[error("the server sent a record that is too large to load")]
     Refused,
+    /// The service room's `customFields` are past the client's bounds (the
+    /// gate dropped them): its marker and data cannot be read. Not "the
+    /// marker is gone". Carries nothing the server sent.
+    #[error("the service room's data is too large to load")]
+    ServiceDataUnreadable,
     /// A response body past its size bound. Carries nothing the server sent.
     #[error("the server's response is too large to load")]
     BodyTooLarge,

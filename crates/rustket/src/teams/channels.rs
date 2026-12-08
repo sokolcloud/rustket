@@ -302,7 +302,7 @@ impl Channels {
                     move |r| Msg::AutoJoined(rid, on, r),
                 ))
             }
-            Msg::AutoJoined(rid, on, r) => match r {
+            Msg::AutoJoined(rid, on, r) => match crate::error::acted(r) {
                 Ok(_) => {
                     if let Some(room) = self.list.items.iter_mut().find(|x| x.id == rid) {
                         room.team_default = Some(on);
@@ -372,7 +372,7 @@ impl Channels {
             Msg::Done(op, r) => {
                 self.busy = false;
                 self.dialog = None;
-                match r {
+                match crate::error::acted(r) {
                     Ok(()) => {
                         let key = match op {
                             Op::Remove => "teams.room_removed",
@@ -408,7 +408,7 @@ impl Channels {
             Msg::Joined(rid, r) => {
                 self.busy = false;
                 self.dialog = None;
-                match r {
+                match crate::error::acted(r) {
                     Ok(()) if ctx.workspace.subscription(&rid).is_some() => {
                         Action::effect(Effect::OpenRoom(rid))
                     }
@@ -563,12 +563,19 @@ impl Channels {
                             extra_data: Some(serde_json::json!({ "teamId": team })),
                             ..CreateRoom::new(name)
                         };
-                        let room = if private {
-                            rest.groups_create(&params).await?
+                        let shown = params.name.clone();
+                        let created = if private {
+                            rest.groups_create(&params).await
                         } else {
-                            rest.channels_create(&params).await?
+                            rest.channels_create(&params).await
                         };
-                        Ok(room.display_name().to_owned())
+                        match created {
+                            Ok(room) => Ok(room.display_name().to_owned()),
+                            // Created, but its record was refused by the
+                            // gate: named as typed.
+                            Err(rocketchat::Error::Refused) => Ok(shown),
+                            Err(e) => Err(e),
+                        }
                     },
                     Msg::Created,
                 ))

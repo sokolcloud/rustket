@@ -1045,7 +1045,7 @@ impl Composer {
             }
             Message::Joined(r) => {
                 self.joining = false;
-                match r {
+                match crate::error::acted(r) {
                     Ok(_) => {
                         self.join_code.clear();
                         // The sidebar entry and the normal composer need the

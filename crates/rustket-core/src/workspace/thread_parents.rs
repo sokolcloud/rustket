@@ -56,6 +56,13 @@ impl Workspace {
         &self.service_rooms
     }
 
+    /// Whether a bound service room's marker is unreadable (the gate dropped
+    /// its `customFields`): its rid comes first in [`Self::service_rooms`],
+    /// the blobs are the last ones read, and nothing may be written.
+    pub fn service_data_unreadable(&self) -> bool {
+        self.service_unreadable
+    }
+
     /// Whether `rid` is the user's own service room (see
     /// [`RoomEntry::is_service_room`]).
     pub fn is_service_room(&self, rid: &str) -> bool {
@@ -65,21 +72,68 @@ impl Workspace {
     /// Reads the synced blobs from the user's service rooms: those the
     /// account bound in its preferences (`rocketchat::models::ServiceBinding`).
     /// One pass over the trusted subscriptions fills every blob.
+    ///
+    /// A bound room whose marker is unreadable (the gate dropped its
+    /// `customFields`) is never read as "no data": its rid stays first in
+    /// [`Self::service_rooms`], so that whoever reads or writes the primary
+    /// meets the error, and the blobs stay as they were. Only a room the
+    /// binding names: an unreadable marker shows nothing, so the unbound
+    /// account's trust of older rooms ([`ServiceBinding::trusts`]) does not
+    /// apply to it.
+    ///
+    /// [`ServiceBinding::trusts`]: rocketchat::models::ServiceBinding::trusts
     pub(super) fn refresh_service_data(&mut self) {
-        let (rids, copies) = match self.me.as_ref() {
+        let binding = self
+            .me
+            .as_ref()
+            .map(rocketchat::models::ServiceBinding::of)
+            .unwrap_or_default();
+        let mut moved = Vec::new();
+        for (rid, e) in &mut self.rooms {
+            let bound = binding.contains(rid);
+            if e.bound_service != bound {
+                e.bound_service = bound;
+                moved.push(rid.clone());
+            }
+        }
+        if !moved.is_empty() {
+            // Whether an unreadable room is listed may have changed.
+            self.mark(Dirty::ROOMS);
+            self.changes.rooms.extend(moved);
+        }
+        let (rids, copies, unreadable) = match self.me.as_ref() {
             Some(me) => {
-                let subs = rocketchat::models::trusted_service_subscriptions(
+                let entries = || {
                     self.rooms
                         .values()
-                        .filter_map(|e| e.sub.as_ref().zip(e.room.as_ref())),
-                    &me.id,
-                    &rocketchat::models::ServiceBinding::of(me),
-                );
+                        .filter_map(|e| e.sub.as_ref().zip(e.room.as_ref()))
+                };
+                let mut unreadable: Vec<String> = entries()
+                    .filter(|(s, r)| {
+                        binding.contains(&s.rid)
+                            && rocketchat::models::own_service_verdict(s, r, &me.id)
+                                == rocketchat::models::ServiceVerdict::Unreadable
+                    })
+                    .map(|(s, _)| s.rid.clone())
+                    .collect();
+                unreadable.sort();
+                let subs =
+                    rocketchat::models::trusted_service_subscriptions(entries(), &me.id, &binding);
                 let copies: Vec<_> = subs.iter().filter_map(|s| s.service_fields()).collect();
-                (subs.into_iter().map(|s| s.rid.clone()).collect(), copies)
+                (
+                    subs.into_iter().map(|s| s.rid.clone()).collect(),
+                    copies,
+                    unreadable,
+                )
             }
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         };
+        self.service_unreadable = !unreadable.is_empty();
+        if self.service_unreadable {
+            tracing::debug!(rooms = unreadable.len(), "service room marker unreadable");
+            self.service_rooms = unreadable.into_iter().chain(rids).collect();
+            return;
+        }
         self.service_rooms = rids;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let flags: FlagBlob = crate::service_sync::stored(&copies, now_ms);

@@ -343,7 +343,9 @@ fn notify_logged_events() {
         SessionEvent::UserNameChanged {
             uid: "F3QsssYnr8Ardq4Js".into(),
             username: Some("bob".into()),
-            name: Some("Bob Renamed".into())
+            name: Some("Bob Renamed".into()),
+            username_over: false,
+            name_cut: false,
         }
     );
     let SessionEvent::EmojiCustomUpdated(e) = decode("synthetic_update_emoji_custom") else {
@@ -444,8 +446,17 @@ fn notify_user_misc() {
 
 #[test]
 fn unknown_and_malformed_events() {
+    // The EE priority change was the example of an event without a variant;
+    // it is the typed omnichannel event now.
+    assert!(matches!(
+        decode("synthetic_unknown_event"),
+        SessionEvent::Omnichannel(rocketchat::session::OmnichannelEvent::PriorityChanged { .. })
+    ));
+    assert!(matches!(
+        rocketchat::session::decode_stream("stream-notify-logged", "x-unknown", json!([{}])),
+        Some(SessionEvent::Unknown { args, .. }) if args == json!([{}])
+    ));
     for name in [
-        "synthetic_unknown_event",
         "synthetic_malformed_user_status",
         "synthetic_malformed_message",
     ] {
@@ -489,7 +500,7 @@ fn every_fixture_decodes_without_panicking() {
         let unknown = matches!(ev, SessionEvent::Unknown { .. });
         assert_eq!(
             unknown,
-            name.starts_with("synthetic_unknown") || name.starts_with("synthetic_malformed"),
+            name.starts_with("synthetic_malformed"),
             "{name}: {ev:?}"
         );
         n += 1;

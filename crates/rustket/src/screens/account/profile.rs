@@ -10,6 +10,7 @@ use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::User;
 use rust_i18n::t;
 use rustket_core::Workspace;
+use rustket_core::permissions::{ProfileEditLocks, own_profile_locks};
 use rustket_core::room_list::Avatar;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -141,6 +142,9 @@ pub struct Profile {
     pub username_state: Availability,
     pub avatar_busy: bool,
     pub notice: Option<String>,
+    /// The fields of the own record the gate cut: shown, never edited or
+    /// sent back (design §3.5 "Editors").
+    pub locks: ProfileEditLocks,
 }
 
 /// Which profile changes the server allows.
@@ -193,6 +197,7 @@ impl Profile {
             return;
         }
         self.loaded_for = Some(me.id.clone());
+        self.locks = own_profile_locks(me);
         self.original = Fields::from_user(me);
         self.form = self.original.clone();
     }
@@ -200,21 +205,26 @@ impl Profile {
     /// The changed, allowed fields as `updateOwnBasicInfo` `data`.
     pub fn changes(&self, allowed: Allowed) -> Map<String, Value> {
         let mut m = Map::new();
-        let (f, o) = (&self.form, &self.original);
+        let (f, o, l) = (&self.form, &self.original, &self.locks);
         let mut put = |k: &str, new: &str, old: &str, ok: bool| {
             if ok && new.trim() != old.trim() {
                 m.insert(k.to_owned(), Value::String(new.trim().to_owned()));
             }
         };
-        put("name", &f.name, &o.name, allowed.name);
+        put("name", &f.name, &o.name, allowed.name && !l.name);
         put("username", &f.username, &o.username, allowed.username);
-        put("nickname", &f.nickname, &o.nickname, allowed.profile);
-        put("bio", &f.bio, &o.bio, allowed.profile);
+        put(
+            "nickname",
+            &f.nickname,
+            &o.nickname,
+            allowed.profile && !l.nickname,
+        );
+        put("bio", &f.bio, &o.bio, allowed.profile && !l.bio);
         put(
             "statusText",
             &f.status_text,
             &o.status_text,
-            allowed.status_text,
+            allowed.status_text && !l.status_text,
         );
         put("email", &f.email, &o.email, allowed.email);
         if allowed.password && !self.new_password.is_empty() {
@@ -228,8 +238,8 @@ impl Profile {
 
     pub fn validate(&self, ws: &Workspace, policy: &PasswordPolicy) -> Errors {
         let mut e = Errors::default();
-        let (f, o) = (&self.form, &self.original);
-        if f.name.trim() != o.name.trim() {
+        let (f, o, l) = (&self.form, &self.original, &self.locks);
+        if !l.name && f.name.trim() != o.name.trim() {
             // The server keeps the old name when it gets an empty one.
             if f.name.trim().is_empty() {
                 e.name = Some(t!("account.err_required").into_owned());
@@ -250,12 +260,14 @@ impl Profile {
         if f.email.trim() != o.email.trim() && !valid_email(f.email.trim()) {
             e.email = Some(t!("account.err_email").into_owned());
         }
-        let too_long = |s: &str, max: usize| {
-            (s.chars().count() > max).then(|| t!("account.err_too_long", max = max).into_owned())
+        // A locked (cut) text is not sent: its length is not the user's.
+        let too_long = |s: &str, max: usize, locked: bool| {
+            (!locked && s.chars().count() > max)
+                .then(|| t!("account.err_too_long", max = max).into_owned())
         };
-        e.nickname = too_long(&f.nickname, MAX_NICKNAME);
-        e.bio = too_long(&f.bio, MAX_BIO);
-        e.status_text = too_long(&f.status_text, MAX_STATUS_TEXT);
+        e.nickname = too_long(&f.nickname, MAX_NICKNAME, l.nickname);
+        e.bio = too_long(&f.bio, MAX_BIO, l.bio);
+        e.status_text = too_long(&f.status_text, MAX_STATUS_TEXT, l.status_text);
         if !self.new_password.is_empty() {
             if !policy.unmet(&self.new_password).is_empty() {
                 e.password = Some(t!("account.err_password_policy").into_owned());
@@ -475,6 +487,7 @@ impl Profile {
 
     /// `updateOwnBasicInfo` succeeded: keep the workspace user current (the
     /// realtime `userData` diff may lag or miss fields) and reset the form.
+    /// Each field copied from the answer takes the answer's mark with it.
     pub fn saved(&mut self, user: &User, ws: &mut Workspace) {
         self.saving = false;
         self.saved = true;
@@ -483,17 +496,35 @@ impl Profile {
         self.confirm_password.clear();
         self.current_password.clear();
         if let Some(mut me) = ws.me().cloned() {
-            me.name = user.name.clone().or(me.name);
-            me.username = user.username.clone().or(me.username);
+            let (b, from) = (&mut me.bounded, &user.bounded);
+            if user.name.is_some() {
+                me.name = user.name.clone();
+                b.name_cut = from.name_cut;
+            }
+            if from.username_over {
+                // Never the old one: another user may take it.
+                me.username = None;
+                b.username_over = true;
+            } else if user.username.is_some() {
+                me.username = user.username.clone();
+                b.username_over = false;
+            }
             me.nickname = user.nickname.clone();
+            b.nickname_cut = from.nickname_cut;
             me.bio = user.bio.clone();
-            me.status_text = user.status_text.clone().or(me.status_text);
+            b.bio_cut = from.bio_cut;
+            if user.status_text.is_some() {
+                me.status_text = user.status_text.clone();
+                b.status_text_cut = from.status_text_cut;
+            }
             if user.emails.is_some() {
                 me.emails = user.emails.clone();
             }
+            self.locks = own_profile_locks(&me);
             self.original = Fields::from_user(&me);
             ws.apply_me(me);
         } else {
+            self.locks = own_profile_locks(user);
             self.original = Fields::from_user(user);
         }
         self.form = self.original.clone();
@@ -566,16 +597,20 @@ impl Profile {
                 Some(t!("account.locked").into_owned())
             }
         };
+        // `cut`: the gate cut the text (`ProfileEditLocks`), shown read-only.
         let field = |label: String,
                      value: &'a str,
                      ok: bool,
+                     cut: bool,
                      err: Option<String>,
                      on: fn(String) -> Msg| {
             let mut f = text_field(label, value, move |s| p(on(s)))
-                .disabled(!ok || self.saving)
+                .disabled(!ok || cut || self.saving)
                 .error(err)
                 .on_submit(p(Msg::Save));
-            if let Some(h) = locked(ok) {
+            if cut {
+                f = f.help(t!("room_panel.text_too_long"));
+            } else if let Some(h) = locked(ok) {
                 f = f.help(h);
             }
             Element::from(f)
@@ -602,6 +637,7 @@ impl Profile {
                 t!("account.name").into_owned(),
                 &self.form.name,
                 allowed.name,
+                self.locks.name,
                 errors.name.clone(),
                 Msg::Name
             ),
@@ -610,6 +646,7 @@ impl Profile {
                 t!("account.nickname").into_owned(),
                 &self.form.nickname,
                 allowed.profile,
+                self.locks.nickname,
                 errors.nickname.clone(),
                 Msg::Nickname
             ),
@@ -617,6 +654,7 @@ impl Profile {
                 t!("account.bio").into_owned(),
                 &self.form.bio,
                 allowed.profile,
+                self.locks.bio,
                 errors.bio.clone(),
                 Msg::Bio
             ),
@@ -624,6 +662,7 @@ impl Profile {
                 t!("account.status_text").into_owned(),
                 &self.form.status_text,
                 allowed.status_text,
+                self.locks.status_text,
                 errors.status_text.clone(),
                 Msg::StatusText
             ),
@@ -631,6 +670,7 @@ impl Profile {
                 t!("account.email").into_owned(),
                 &self.form.email,
                 allowed.email,
+                false,
                 errors.email.clone(),
                 Msg::Email
             ),
@@ -1018,10 +1058,117 @@ mod tests {
         assert!(code.is_none());
     }
 
+    /// The own record with `name` 400 characters, `nickname` and `bio`
+    /// 70 KiB: cut and marked by the gate.
+    fn cut_me() -> User {
+        let long = "x".repeat(70 * 1024);
+        let me: User = serde_json::from_value(json!({
+            "_id": "u1", "username": "alice", "name": "n".repeat(400),
+            "nickname": long, "bio": long, "statusText": "away",
+            "emails": [{"address": "alice@x.io", "verified": true}]
+        }))
+        .unwrap();
+        assert!(me.bounded.name_cut && me.bounded.nickname_cut && me.bounded.bio_cut);
+        me
+    }
+
+    /// A cut name, nickname or bio is never sent back, and its length
+    /// does not block saving the other fields.
+    #[test]
+    fn profile_cut_name_never_sent() {
+        let mut ws = Workspace::new();
+        ws.apply_me(cut_me());
+        let mut p = Profile::default();
+        p.sync(&ws);
+        p.form.name = "Alice".into();
+        p.form.nickname = "nick".into();
+        p.form.bio.push('!');
+        p.form.status_text = "busy".into();
+        let c = p.changes(all());
+        assert_eq!(Value::Object(c), json!({"statusText": "busy"}));
+        assert!(!p.validate(&ws, &PasswordPolicy::default()).any());
+        assert!(p.can_save(&ws, &PasswordPolicy::default()));
+    }
+
+    /// A save takes the marks of the fields it copies from the answer: a
+    /// name the answer carries whole is editable again.
+    #[test]
+    fn profile_saved_takes_answer_marks() {
+        let mut ws = Workspace::new();
+        ws.apply_me(cut_me());
+        let mut p = Profile::default();
+        p.sync(&ws);
+        p.form.status_text = "busy".into();
+        let mut answer = me();
+        answer.name = Some("Alice".into());
+        answer.nickname = Some("nick".into());
+        answer.bio = Some("bio".into());
+        p.saved(&answer, &mut ws);
+        let m = ws.me().unwrap();
+        assert_eq!(m.name.as_deref(), Some("Alice"));
+        assert!(!m.bounded.name_cut && !m.bounded.nickname_cut && !m.bounded.bio_cut);
+        p.form.name = "Alice B".into();
+        assert_eq!(p.changes(all()).get("name"), Some(&json!("Alice B")));
+        // An answer whose username is over its bound clears it, never keeps the old one.
+        let mut over: User = serde_json::from_value(
+            json!({"_id": "u1", "username": "u".repeat(300), "name": "Alice"}),
+        )
+        .unwrap();
+        assert!(over.bounded.username_over);
+        over.bio = None;
+        p.saved(&over, &mut ws);
+        let m = ws.me().unwrap();
+        assert_eq!(m.username, None);
+        assert!(m.bounded.username_over);
+    }
+
+    /// An ordinary save sends exactly today's `data`.
+    #[test]
+    fn profile_ordinary_save_sends_todays_body() {
+        let ws = ws();
+        let mut p = Profile::default();
+        p.sync(&ws);
+        p.form.name = " Alice B ".into();
+        p.form.username = "alice2".into();
+        p.form.nickname = "nick".into();
+        p.form.bio = "bio".into();
+        p.form.status_text = "busy".into();
+        assert_eq!(
+            Value::Object(p.changes(all())),
+            json!({
+                "name": "Alice B", "username": "alice2", "nickname": "nick",
+                "bio": "bio", "statusText": "busy"
+            })
+        );
+    }
+
     #[test]
     fn mime_from_extension() {
         assert_eq!(image_mime("a.JPG"), "image/jpeg");
         assert_eq!(image_mime("a.webp"), "image/webp");
         assert_eq!(image_mime("noext"), "image/png");
+    }
+
+    /// A cut status text is never sent back and its length does not block a
+    /// save; an untouched cut nickname (longer than the form's limit) does
+    /// not block the save of another field either.
+    #[test]
+    fn profile_cut_status_text_and_nickname() {
+        let me: User = serde_json::from_value(json!({
+            "_id": "u1", "username": "alice", "name": "Alice",
+            "nickname": "n".repeat(400), "statusText": "s".repeat(600),
+            "emails": [{"address": "alice@x.io", "verified": true}]
+        }))
+        .unwrap();
+        assert!(me.bounded.status_text_cut && me.bounded.nickname_cut);
+        let mut ws = Workspace::new();
+        ws.apply_me(me);
+        let mut p = Profile::default();
+        p.sync(&ws);
+        assert!(p.form.nickname.chars().count() > MAX_NICKNAME);
+        p.form.status_text.push('!');
+        p.form.bio = "bio".into();
+        assert_eq!(Value::Object(p.changes(all())), json!({"bio": "bio"}));
+        assert!(!p.validate(&ws, &PasswordPolicy::default()).any());
     }
 }

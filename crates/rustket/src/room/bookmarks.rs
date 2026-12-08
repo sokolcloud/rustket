@@ -8,9 +8,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
+use rocketchat::models::Room;
 use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::bookmarks::{self, Bookmark};
+use rustket_core::permissions::room_edit_locks;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL};
@@ -72,9 +74,14 @@ pub fn of_room(ws: &Workspace, rid: &str) -> Vec<Bookmark> {
     })
 }
 
-/// Who may add bookmarks: the users who may edit the room info.
+/// Who may add bookmarks: the users who may edit the room info, while the
+/// description is whole (a cut one cannot be saved back).
 pub fn can_add(ws: &Workspace, rid: &str) -> bool {
     super::panel::settings::offered(ws, rid)
+        && !ws
+            .room(rid)
+            .and_then(|e| e.room.as_ref())
+            .is_some_and(|r| room_edit_locks(r).description)
 }
 
 /// The URL as typed, with `https://` when it has no scheme, normalized
@@ -89,6 +96,15 @@ pub fn normalize_url(input: &str) -> Option<String> {
     bookmarks::web_url(&s)
 }
 
+/// How a save ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Added,
+    /// The description as the server has it now is too long to be saved
+    /// back here: nothing was sent.
+    DescriptionTooLong,
+}
+
 /// Appends the link of `d` to the room's description as the server has it
 /// now (not the local copy, which may lag behind another editor's change
 /// or not be loaded at all) and saves it.
@@ -97,18 +113,30 @@ pub async fn save(
     rid: String,
     title: String,
     url: String,
-) -> rocketchat::Result<()> {
+) -> rocketchat::Result<Saved> {
     let room = rest.rooms_info(&rid).await?;
-    let description = bookmarks::append(
-        room.description.as_deref().unwrap_or_default(),
-        &title,
-        &url,
-    );
+    let Some(description) = with_link(&room, &title, &url) else {
+        return Ok(Saved::DescriptionTooLong);
+    };
     let body = serde_json::json!({
         "rid": rid,
         "roomDescription": description,
     });
-    super::panel::api::save_room_settings(rest, body).await
+    super::panel::api::save_room_settings(rest, body).await?;
+    Ok(Saved::Added)
+}
+
+/// `room`'s description with the link appended; `None` when the gate cut
+/// the description (saving it would destroy its tail).
+fn with_link(room: &Room, title: &str, url: &str) -> Option<String> {
+    if room_edit_locks(room).description {
+        return None;
+    }
+    Some(bookmarks::append(
+        room.description.as_deref().unwrap_or_default(),
+        title,
+        url,
+    ))
 }
 
 /// The chip row; `None` when the room has no links.
@@ -212,6 +240,7 @@ impl AddBookmark {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -230,5 +259,47 @@ mod tests {
         );
         assert_eq!(normalize_url("ftp://a.example.com"), None);
         assert_eq!(normalize_url("not a url"), None);
+    }
+
+    /// A description the gate cut is never saved back with a link: its
+    /// tail past the bound would be lost. "Add bookmark" is not offered
+    /// for such a room either.
+    #[test]
+    fn bookmark_save_refused_on_cut_description() {
+        let room: Room = serde_json::from_value(serde_json::json!({
+            "_id": "r", "t": "c", "name": "dev", "description": "x".repeat(70 * 1024)
+        }))
+        .unwrap();
+        assert!(room.bounded.description_cut);
+        assert_eq!(with_link(&room, "Docs", "https://docs.example.com/"), None);
+        let mut ws = Workspace::new();
+        ws.apply_me(
+            serde_json::from_value(
+                serde_json::json!({"_id": "me", "username": "me", "roles": ["admin"]}),
+            )
+            .unwrap(),
+        );
+        ws.apply_permission(
+            rustket_core::Change::Updated,
+            rocketchat::models::Permission {
+                id: "edit-room".into(),
+                roles: vec!["admin".into()],
+                updated_at: None,
+            },
+        );
+        ws.apply_room(rustket_core::Change::Inserted, room.clone());
+        let mut whole = room;
+        whole.description = Some("Read the docs".into());
+        whole.bounded = Default::default();
+        assert_eq!(
+            with_link(&whole, "Docs", "https://docs.example.com/").as_deref(),
+            Some(bookmarks::append("Read the docs", "Docs", "https://docs.example.com/").as_str())
+        );
+        assert!(!can_add(&ws, "r"));
+        ws.apply_room(rustket_core::Change::Updated, whole);
+        assert!(
+            can_add(&ws, "r"),
+            "offered again once the description is whole"
+        );
     }
 }

@@ -1,5 +1,31 @@
 //! Tolerant serde models of Rocket.Chat payloads.
 
+/// The gate under `$profile` as `$t`'s `Deserialize` (nested and generic
+/// contexts pass it too) and the derived serializer as its `Serialize`, for
+/// a model whose derived code is kept by `#[serde(remote = "Self")]`. The
+/// inherent `$t::deserialize` is then that derived code without the gate:
+/// only `Bounded::from_walked` and tests may call it. Errors are the fixed
+/// texts of [`crate::bound::GateError::fixed_text`]; a refusal is told
+/// apart by [`crate::bound::is_refusal`].
+macro_rules! gated_serde {
+    ($t:ty, $profile:expr) => {
+        impl<'de> serde::Deserialize<'de> for $t {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+                crate::bound::from_value::<Self>(v, &$profile)
+                    .map_err(|e| <D::Error as serde::de::Error>::custom(e.fixed_text()))
+            }
+        }
+
+        /// The derived serializer (`_rustketBounded` only when there are marks).
+        impl serde::Serialize for $t {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, s)
+            }
+        }
+    };
+}
+
 pub mod admin;
 mod apps;
 pub mod lenient;

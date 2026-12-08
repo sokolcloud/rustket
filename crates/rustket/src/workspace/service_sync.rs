@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use rocketchat::models::{
     FLAGS_KEY, LATER_KEY, MENTION_GROUPS_KEY, REMINDERS_KEY, Room, ServiceBinding, ServiceFields,
-    service_room_name,
+    ServiceVerdict, service_room_name,
 };
 use rocketchat::{Error, RestClient};
 use rustket_core::flags::{FlagBlob, FlagStore};
@@ -226,9 +226,12 @@ impl ServiceStore {
                     return Ok(());
                 }
                 Err(e) if e.is_duplicate_room_name() => {
-                    // Not a member (someone else's room): not found.
-                    match self.rest.rooms_info_by_name(&name).await {
-                        Ok(room) if room.is_service_room_of(&self.uid) => {
+                    let found = self.rest.rooms_info_by_name(&name).await;
+                    match name_holder(&found, &self.uid) {
+                        NameHolder::Service => {
+                            let Ok(room) = found else {
+                                return Err(lost_marker());
+                            };
                             // A room with this name and shape may have been
                             // created in the user's name by someone else.
                             let fresh = self.rest.read_service_binding().await?;
@@ -246,9 +249,14 @@ impl ServiceStore {
                             }
                             tracing::warn!(rid = %room.id, "service sync: unbound room holds the name");
                         }
-                        Ok(_) => {}
-                        Err(e) if e.is_transient() => return Err(e),
-                        Err(_) => {}
+                        NameHolder::Other => {}
+                        NameHolder::Stop => {
+                            tracing::warn!("service sync: the room holding the name is unreadable");
+                            return Err(lost_marker());
+                        }
+                        NameHolder::Failed => {
+                            return Err(found.err().unwrap_or_else(lost_marker));
+                        }
                     }
                 }
                 Err(e) => return Err(e),
@@ -279,9 +287,7 @@ impl FieldsStore for ServiceStore {
                     copies.push(f.clone());
                     self.fields = Some(f);
                 }
-                Some(None) => {
-                    return Err(Error::Protocol("the service room lost its marker".into()));
-                }
+                Some(None) => return Err(lost_marker()),
                 // Deleted (e.g. from another client): a write makes a new one.
                 None => {
                     tracing::debug!(%rid, "service sync: service room gone");
@@ -335,6 +341,43 @@ impl FieldsStore for ServiceStore {
                 Err(e)
             }
         }
+    }
+}
+
+/// The error that stops the service sync when a service room cannot be
+/// read as one.
+fn lost_marker() -> Error {
+    Error::Protocol("the service room lost its marker".into())
+}
+
+/// What the room that holds a service room's name is, for `create`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameHolder {
+    /// `uid`'s service room by its shape and marker: adopted if bound.
+    Service,
+    /// Not a service room of `uid`, or not visible (not a member): the next
+    /// name is tried.
+    Other,
+    /// It may be `uid`'s service room but cannot be read: never try the
+    /// next name for it (that would make a second service room).
+    Stop,
+    /// The lookup failed for a while (network, server): the push retries.
+    Failed,
+}
+
+fn name_holder(found: &Result<Room, Error>, uid: &str) -> NameHolder {
+    match found {
+        Ok(room) => match room.service_verdict(uid) {
+            ServiceVerdict::Service(_) => NameHolder::Service,
+            ServiceVerdict::NotService => NameHolder::Other,
+            ServiceVerdict::Unreadable => NameHolder::Stop,
+        },
+        // A room the gate refused (an id past its bound) is not known not
+        // to be the service room.
+        Err(Error::Refused) => NameHolder::Stop,
+        Err(e) if e.is_transient() => NameHolder::Failed,
+        // Not a member (someone else's room): not found.
+        Err(_) => NameHolder::Other,
     }
 }
 
@@ -1171,6 +1214,42 @@ mod tests {
         });
         ws.apply_connection(ConnectionState::Connected);
         ws
+    }
+
+    /// The room that holds a service room's name in `create`: a service
+    /// room whose marker the gate dropped, or a room the gate refused, stops
+    /// the sync (never the next name: a second service room); only a room
+    /// that is not one, or not visible, lets it try the next name.
+    #[test]
+    fn service_sync_stops_on_unreadable_or_refused() {
+        let room = |pad: usize, t: &str| -> Result<Room, Error> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "_id": "S", "t": t, "name": "rustket-sync", "usersCount": 1,
+                "u": {"_id": "me", "username": "me"},
+                "customFields": {"rustketService": {"v": 1, "owner": "me"}, "pad": "x".repeat(pad)}
+            }))
+            .unwrap())
+        };
+        assert_eq!(name_holder(&room(10, "p"), "me"), NameHolder::Service);
+        let unreadable = room(300 * 1024, "p");
+        assert!(unreadable.as_ref().unwrap().bounded.custom_fields_dropped);
+        assert_eq!(name_holder(&unreadable, "me"), NameHolder::Stop);
+        assert_eq!(name_holder(&Err(Error::Refused), "me"), NameHolder::Stop);
+        assert_eq!(name_holder(&room(300 * 1024, "c"), "me"), NameHolder::Other);
+        assert_eq!(name_holder(&room(10, "p"), "other"), NameHolder::Other);
+        let not_member = Error::Api {
+            status: 400,
+            error: Some("error-room-not-found".into()),
+            error_type: None,
+            message: None,
+            details: None,
+        };
+        assert_eq!(name_holder(&Err(not_member), "me"), NameHolder::Other);
+        let down = Error::Status {
+            status: 503,
+            body: String::new(),
+        };
+        assert_eq!(name_holder(&Err(down), "me"), NameHolder::Failed);
     }
 
     fn synced() -> FlagSync {

@@ -113,6 +113,17 @@ pub fn offered(ws: &Workspace, rid: &str) -> bool {
         && permissions::can_edit_room(ws, rid)
 }
 
+/// Whether `field` of the form holds a text the gate cut ([`api::Locked`]).
+fn is_locked(form: &RoomSettings, field: Field) -> bool {
+    let l = form.locked;
+    match field {
+        Field::Name => l.name,
+        Field::Topic => l.topic,
+        Field::Announcement => l.announcement,
+        Field::Description => l.description,
+    }
+}
+
 /// The text input look for multi-line fields.
 fn editor_style(theme: &iced::Theme, status: text_editor::Status) -> text_editor::Style {
     use iced::widget::text_input::Status as S;
@@ -179,7 +190,7 @@ impl Settings {
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
             Msg::Text(field, v) => {
-                if let Some(f) = &mut self.form {
+                if let Some(f) = self.form.as_mut().filter(|f| !is_locked(f, field)) {
                     match field {
                         Field::Name => {
                             f.name = v;
@@ -193,7 +204,8 @@ impl Settings {
                 Action::none()
             }
             Msg::Editor(field, action) => {
-                let (content, value) = match (field, self.form.as_mut()) {
+                let form = self.form.as_mut().filter(|f| !is_locked(f, field));
+                let (content, value) = match (field, form) {
                     (Field::Announcement, Some(f)) => (&mut self.announcement, &mut f.announcement),
                     (Field::Description, Some(f)) => (&mut self.description, &mut f.description),
                     _ => return Action::none(),
@@ -295,29 +307,43 @@ impl Settings {
         if !allowed.edit {
             return common::empty(Icon::Lock, t!("room_panel.err_not_allowed").into_owned());
         }
+        // A text the gate cut is shown, not edited (`Locked`).
+        let too_long = || t!("room_panel.text_too_long").into_owned();
         let input = |label: String,
                      value: &'a str,
                      field: Field,
                      err: Option<String>|
          -> Element<'a, Msg> {
-            text_field(label, value, move |v| Msg::Text(field, v))
-                .error(err)
-                .into()
+            let locked = is_locked(f, field);
+            let mut input = text_field(label, value, move |v| Msg::Text(field, v))
+                .disabled(locked)
+                .error(err);
+            if locked {
+                input = input.help(too_long());
+            }
+            input.into()
         };
         let multiline =
             |label: String, content: &'a text_editor::Content, field: Field| -> Element<'a, Msg> {
-                column![
+                let locked = is_locked(f, field);
+                let mut editor = text_editor(content)
+                    .size(TEXT_BODY)
+                    .padding([8, 12])
+                    .min_height(72.0)
+                    .max_height(200.0)
+                    .style(editor_style);
+                if !locked {
+                    editor = editor.on_action(move |a| Msg::Editor(field, a));
+                }
+                let mut c = column![
                     text(label).size(TEXT_BODY - 1.0).font(font_medium()),
-                    text_editor(content)
-                        .on_action(move |a| Msg::Editor(field, a))
-                        .size(TEXT_BODY)
-                        .padding([8, 12])
-                        .min_height(72.0)
-                        .max_height(200.0)
-                        .style(editor_style),
+                    editor
                 ]
-                .spacing(SPACE_1 + 2.0)
-                .into()
+                .spacing(SPACE_1 + 2.0);
+                if locked {
+                    c = c.push(text(too_long()).size(TEXT_CAPTION).style(style::text_hint));
+                }
+                c.into()
             };
         let toggle = |label: String,
                       hint: Option<String>,

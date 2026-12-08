@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::service_sync::{
     EditBlob, Entry, SyncBlob, covers_map, entries, merge_entry, merge_map, stamp_of, str_of,
-    uncovered_map,
+    uncovered_map, written,
 };
 pub use crate::service_sync::{MAX_FUTURE_MS, MAX_ID_CHARS, PushError, Stamp, valid_id};
 
@@ -32,6 +32,11 @@ pub const MAX_FLAG_NAME_CHARS: usize = 40;
 pub const MAX_FLAGGED_ITEMS: usize = 1000;
 /// Format written into the blob's `v`. Readers accept any version.
 pub const FLAGS_FORMAT: u64 = 1;
+/// Removed flags (tombstones) older than this are dropped when the flags are
+/// written, as Later's are: kept for ever they would grow the service room's
+/// fields past the gate's bound (256 KiB of JSON), and the room could no
+/// longer be read.
+pub const TOMBSTONE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// The flag palette, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -326,9 +331,9 @@ impl FlagBlob {
         b
     }
 
-    /// Every entry of `other` is here, at least as new.
+    /// Every entry of `other` is here, at least as new (no tombstone counts
+    /// as expired; the sync uses [`SyncBlob::covers_at`]).
     pub fn covers(&self, other: &FlagBlob) -> bool {
-        // Flag tombstones never expire: the clock does not matter.
         self.covers_at(other, 0)
     }
 
@@ -484,16 +489,37 @@ fn live_of<M: Entry>(map: &BTreeMap<String, M>) -> BTreeMap<String, M> {
 
 impl SyncBlob for FlagBlob {
     const KEY: &'static str = rocketchat::models::FLAGS_KEY;
+    const TOMBSTONE_TTL_MS: Option<i64> = Some(TOMBSTONE_TTL_MS);
 
     fn from_value_at(v: Option<&Value>, now_ms: i64) -> Self {
         FlagBlob::from_value_at(v, now_ms)
     }
 
-    fn to_value_over_at(&self, _copies: &[Self], _now_ms: i64) -> Value {
-        // Flag tombstones never expire.
-        self.to_value()
+    fn to_value_over_at(&self, copies: &[Self], now_ms: i64) -> Value {
+        fn kept<M: Entry>(
+            map: &BTreeMap<String, M>,
+            copies: &[&BTreeMap<String, M>],
+            now_ms: i64,
+        ) -> BTreeMap<String, M> {
+            written(map, copies, Some(TOMBSTONE_TTL_MS), now_ms)
+                .map(|(k, m)| (k.clone(), m.clone()))
+                .collect()
+        }
+        let rooms: Vec<_> = copies.iter().map(|c| &c.rooms).collect();
+        let threads: Vec<_> = copies.iter().map(|c| &c.threads).collect();
+        let names: Vec<_> = copies.iter().map(|c| &c.names).collect();
+        FlagBlob {
+            rooms: kept(&self.rooms, &rooms, now_ms),
+            threads: kept(&self.threads, &threads, now_ms),
+            names: kept(&self.names, &names, now_ms),
+            v: self.v,
+            extra: self.extra.clone(),
+        }
+        .to_value()
     }
 
+    /// Flags are not budgeted (they keep [`MAX_FLAGGED_ITEMS`]): only their
+    /// live entries count against the other keys.
     fn budget_bytes(&self, _now_ms: i64) -> usize {
         let live = FlagBlob {
             rooms: live_of(&self.rooms),
@@ -525,8 +551,13 @@ impl SyncBlob for FlagBlob {
         }
     }
 
-    fn prune_covered_at(&mut self, stored: &Self, _now_ms: i64) -> bool {
-        self.prune_covered(stored)
+    fn prune_covered_at(&mut self, stored: &Self, now_ms: i64) -> bool {
+        let before = self.len();
+        let left = self.uncovered_by_at(stored, now_ms);
+        self.rooms = left.rooms;
+        self.threads = left.threads;
+        self.names = left.names;
+        self.len() != before
     }
 
     fn is_empty(&self) -> bool {
@@ -1036,5 +1067,90 @@ mod tests {
             push(&mut Broken, &mine, 2).await,
             Err(PushError::Store(Down))
         ));
+    }
+
+    /// Removed flags expire as Later's removals do: a write drops a
+    /// tombstone older than 30 days unless a stored copy still holds the
+    /// flag it removes, and an expired pending removal counts as stored once
+    /// nothing holds that flag (else the overlay would wait for ever).
+    #[test]
+    fn flag_tombstones_expire_when_written() {
+        const TTL: i64 = 30 * 24 * 3600 * 1000;
+        assert_eq!(<FlagBlob as SyncBlob>::TOMBSTONE_TTL_MS, Some(TTL));
+        let now = 1_800_000_000_000;
+        let (old, fresh) = (now - TTL - 1, now - 10);
+        let blob = |v: serde_json::Value| FlagBlob::from_value_at(Some(&v), now);
+        let b = blob(json!({
+            "rooms": {
+                "R1": { "c": null, "t": old, "d": "a" },
+                "R2": { "c": "red", "t": old, "d": "a" },
+            },
+            "threads": {
+                "T1": { "c": null, "rid": "R", "t": old, "d": "a" },
+                "T2": { "c": null, "rid": "R", "t": fresh, "d": "a" },
+            },
+            "names": { "red": { "n": null, "t": old, "d": "a" } },
+        }));
+        let out = b.to_value_at(now);
+        assert_eq!(
+            out["rooms"],
+            json!({ "R2": { "c": "red", "t": old, "d": "a" } })
+        );
+        assert_eq!(
+            out["threads"],
+            json!({ "T2": { "c": null, "rid": "R", "t": fresh, "d": "a" } })
+        );
+        assert_eq!(out["names"], json!({}));
+        // The real write (`Part::next`) goes over the stored copies, which
+        // hold these same expired tombstones: they are dropped there too.
+        assert_eq!(b.to_value_over_at(std::slice::from_ref(&b), now), out);
+        // Kept while another stored copy still flags the thread.
+        let copy = blob(
+            json!({ "threads": { "T1": { "c": "red", "rid": "R", "t": old - 5, "d": "b" } } }),
+        );
+        assert!(
+            b.to_value_over_at(std::slice::from_ref(&copy), now)["threads"]
+                .get("T1")
+                .is_some()
+        );
+        // An expired pending removal: stored once nothing holds the flag.
+        let pending =
+            blob(json!({ "threads": { "T1": { "c": null, "rid": "R", "t": old, "d": "a" } } }));
+        let mut overlay = pending.clone();
+        assert!(FlagBlob::default().covers_at(&pending, now));
+        assert!(overlay.prune_covered_at(&FlagBlob::default(), now));
+        assert!(overlay.is_empty());
+        // Not while the store still flags it: the removal goes out.
+        let mut overlay = pending.clone();
+        assert!(!copy.covers_at(&pending, now));
+        assert!(!overlay.prune_covered_at(&copy, now));
+        assert_eq!(overlay, pending);
+    }
+
+    /// Four months of removed flags (one every 30 minutes) leave the
+    /// service room's fields within the gate's bounds after a write: only the
+    /// last 30 days' removals are written.
+    #[test]
+    fn months_of_removed_flags_stay_readable() {
+        let now: i64 = 1_800_000_000_000;
+        let mut threads = Map::new();
+        for n in 0..(4 * 30 * 48) {
+            let t = now - n * 30 * 60 * 1000;
+            threads.insert(
+                format!("T{n:0>16}"),
+                json!({ "c": null, "rid": "GENERAL0000000001", "t": t, "d": "Zx9Yw8Vu7Ts6Rq5Po" }),
+            );
+        }
+        let b = FlagBlob::from_value_at(Some(&json!({ "v": 1, "threads": threads })), now);
+        let mut fields = rocketchat::models::ServiceFields::new("u1");
+        fields.set(rocketchat::models::FLAGS_KEY, b.to_value_at(now));
+        let sub: rocketchat::models::Subscription = serde_json::from_value(json!({
+            "_id": "S", "rid": "SVC", "t": "p", "name": "rustket-sync-u1",
+            "u": { "_id": "u1", "username": "me" }, "roles": ["owner"],
+            "customFields": fields.to_custom_fields(),
+        }))
+        .unwrap();
+        assert!(!sub.bounded.custom_fields_dropped);
+        assert!(sub.service_verdict("u1").is_service());
     }
 }

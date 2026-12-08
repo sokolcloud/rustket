@@ -10,6 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::omnichannel::OmnichannelEvent;
+use crate::bound::Bounded;
 use crate::models::{
     CustomEmoji, CustomUserStatus, Message, Permission, Role, Room, RoomType, Setting,
     Subscription, User, UserRef, UserStatus, lenient,
@@ -241,6 +243,14 @@ impl TimeRange {
     }
 }
 
+/// `replaceByUser` of `Users:Deleted`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReplaceBy {
+    pub id: String,
+    pub username: Option<String>,
+    pub alias: Option<String>,
+}
+
 /// `ICustomSound`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -336,7 +346,10 @@ pub enum SessionEvent {
         call_id: String,
     },
     /// `{rid}/messagesImported`: an import added messages anywhere in the room's
-    /// history; reload it.
+    /// history; reload it. Also what a `deleteMessageBulk` over its bounds
+    /// becomes (an entry of `users` or `ids` over its bound or not a string, or
+    /// more than [`MAX_BULK_ENTRIES`] entries): it is not applied, the room's
+    /// timelines reset and reload.
     MessagesImported {
         rid: String,
     },
@@ -364,14 +377,21 @@ pub enum SessionEvent {
     },
     UserNameChanged {
         uid: String,
+        /// `None` when absent or when `username_over`.
         username: Option<String>,
         name: Option<String>,
+        /// The new username was over its bound: the user's username is
+        /// cleared (never the old one kept: another user may take it).
+        username_over: bool,
+        /// `name` was cut at its bound.
+        name_cut: bool,
     },
     UserDeleted {
         uid: String,
         /// `Delete` or `Unlink`.
         message_erasure_type: Option<String>,
-        replace_by_user: Option<Value>,
+        /// With `Unlink`: the user the messages now belong to.
+        replace_by_user: Option<ReplaceBy>,
     },
     /// A user (`username`) or room (`rid`) avatar changed.
     AvatarUpdated {
@@ -442,6 +462,11 @@ pub enum SessionEvent {
     /// `{uid}/webdav`.
     Webdav(Value),
 
+    /// An omnichannel stream event (the inquiry queue, canned responses,
+    /// `stream-room-data`, `{uid}/departmentAgentData`, priority changes),
+    /// its records through their gates.
+    Omnichannel(OmnichannelEvent),
+
     /// An event this crate does not model, or one that failed to decode.
     Unknown {
         collection: String,
@@ -451,10 +476,14 @@ pub enum SessionEvent {
 }
 
 /// Decodes one stream data message into an event. `None` when the gate
-/// refused the record the payload carries (a message with an own or placing
-/// id over 255 bytes, a notification about one): nothing is delivered for
-/// it. Unknown or malformed payloads become [`SessionEvent::Unknown`]
-/// (logged at debug level).
+/// refused the record the payload carries (a message, room or subscription
+/// with an own or placing id over 255 bytes, a notification about one) or an
+/// identifier of the event is over its bound: nothing is delivered for it.
+/// Unknown or malformed payloads become [`SessionEvent::Unknown`] (logged at
+/// debug level), their arguments `Null` past [`UNKNOWN_ARGS_LIMIT`].
+///
+/// Every value is weighed on the borrowed frame before anything of it is
+/// copied (design §3.2.6).
 pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
     let event_name = msg.event_name().unwrap_or_default();
     let args = msg.args().unwrap_or_default();
@@ -464,45 +493,212 @@ pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
         return Some(SessionEvent::Unknown {
             collection: msg.collection.clone(),
             event_name: event_name.to_owned(),
-            args: Value::Array(args.to_vec()),
+            args: apps_args(args),
         });
     }
-    match decode_gated(&msg.collection, event_name, args) {
+    // The typed omnichannel decode comes before `Unknown` and its cap: a
+    // livechat room whose raw last message is megabytes is light once gated.
+    let gated = match decode_gated(&msg.collection, event_name, args) {
+        Gated::Other => super::omnichannel::decode_typed(&msg.collection, event_name, args),
+        g => g,
+    };
+    match gated {
         Gated::Event(ev) => return Some(ev),
         Gated::Refused => return None,
         Gated::Other => {}
     }
-    Some(match decode_known(&msg.collection, event_name, args) {
-        Some(ev) => ev,
-        None => {
+    match decode_known(&msg.collection, event_name, args) {
+        Ok(Some(ev)) => Some(ev),
+        Err(Over) => {
             tracing::debug!(
                 collection = %msg.collection,
-                event = %event_name,
+                event_len = event_name.len(),
+                "stream event dropped: a value is over its bound"
+            );
+            None
+        }
+        Ok(None) => {
+            // The name may carry an id (`{rid}/…`): quoted only up to 64
+            // bytes (decision 20), its length always.
+            let shown = if event_name.len() <= 64 {
+                event_name
+            } else {
+                ""
+            };
+            tracing::debug!(
+                collection = %msg.collection,
+                event = %shown,
+                event_len = event_name.len(),
                 "undecoded stream event"
             );
-            SessionEvent::Unknown {
+            Some(SessionEvent::Unknown {
                 collection: msg.collection.clone(),
                 event_name: event_name.to_owned(),
-                args: Value::Array(args.to_vec()),
-            }
+                args: unknown_args(args),
+            })
         }
+    }
+}
+
+/// [`decode_event`] of one stream data message given by its parts (tests and
+/// probes of the consumers).
+pub fn decode_stream(collection: &str, event_name: &str, args: Value) -> Option<SessionEvent> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("eventName".into(), Value::String(event_name.to_owned()));
+    fields.insert("args".into(), args);
+    decode_event(&DataMessage {
+        kind: meteor_ddp::DataKind::Changed,
+        collection: collection.to_owned(),
+        id: "id".into(),
+        fields: Some(fields),
+        cleared: Vec::new(),
+        before: None,
     })
 }
 
-/// What a payload that carries a gated message became.
-enum Gated {
+/// JSON bytes up to which the arguments of an [`SessionEvent::Unknown`]
+/// are kept (`Null` past it).
+pub const UNKNOWN_ARGS_LIMIT: usize = 1 << 20;
+/// JSON bytes of a `stream-apps` event's arguments past which only its key
+/// is kept (`[[key]]`: the refetch it triggers still happens).
+const APPS_ARGS_LIMIT: usize = 1 << 20;
+/// JSON bytes of `userData`, `banners`, `calendar` and `webdav` payloads
+/// (`Null` past it: their content is not read).
+const EVENT_VALUE_LIMIT: usize = 64 << 10;
+/// JSON bytes of an app's `uiInteraction` (ignored past it).
+const UI_INTERACTION_LIMIT: usize = 4 << 20;
+/// JSON bytes of a bulk deletion's `replaceFileAttachmentsWith`.
+const REPLACE_FILE_LIMIT: usize = 16 << 10;
+/// Entries of `users` or `ids` of a bulk deletion past which it resets the room.
+pub const MAX_BULK_ENTRIES: usize = 10_000;
+/// Activities of one `user-activity` event read, and the bytes of each.
+const MAX_ACTIVITIES: usize = 8;
+const MAX_ACTIVITY_BYTES: usize = 64;
+/// Characters of a typing identity: a username, or the real name under
+/// `UI_Use_Real_Name` (kept exact; a longer one is ignored, never cut, since
+/// a cut name would never match a user).
+const MAX_ACTIVITY_NAME: usize = bound::MAX_LABEL;
+/// Bytes of a presence status text (USER's `statusText` rule).
+const STATUS_TEXT_BYTES: usize = 512;
+
+/// Whether `v` is at most `limit` bytes of JSON and [`bound::MAX_VALUE_DEPTH`]
+/// deep, weighed without a copy.
+fn fits(v: &Value, limit: usize) -> bool {
+    bound::raw_json_size(v, limit, bound::MAX_VALUE_DEPTH).is_some()
+}
+
+/// [`fits`] for the argument list of a data message.
+fn args_fit(args: &[Value], limit: usize) -> bool {
+    let mut left = limit.saturating_sub(2);
+    for a in args {
+        match bound::raw_json_size(a, left, bound::MAX_VALUE_DEPTH - 1) {
+            Some(n) => left = left.saturating_sub(n + 1),
+            None => return false,
+        }
+    }
+    true
+}
+
+/// A copy of `v`, or `Null` when it is over `limit` (a debug line with the
+/// limit only).
+fn capped(v: &Value, limit: usize) -> Value {
+    if fits(v, limit) {
+        v.clone()
+    } else {
+        tracing::debug!(limit, "event value over its bound: Null");
+        Value::Null
+    }
+}
+
+/// The arguments of an `Unknown` event, `Null` past [`UNKNOWN_ARGS_LIMIT`].
+fn unknown_args(args: &[Value]) -> Value {
+    if args_fit(args, UNKNOWN_ARGS_LIMIT) {
+        Value::Array(args.to_vec())
+    } else {
+        tracing::debug!(
+            limit = UNKNOWN_ARGS_LIMIT,
+            "unknown event arguments over their bound: Null"
+        );
+        Value::Null
+    }
+}
+
+/// The arguments of a `stream-apps` event (`[[key, [args]]]`): past
+/// [`APPS_ARGS_LIMIT`] only `[[key]]`, `Null` when the key itself is not a
+/// string of at most [`bound::MAX_TOKEN`] bytes.
+fn apps_args(args: &[Value]) -> Value {
+    if args_fit(args, APPS_ARGS_LIMIT) {
+        return Value::Array(args.to_vec());
+    }
+    tracing::debug!(
+        limit = APPS_ARGS_LIMIT,
+        "apps event over its bound: key only"
+    );
+    match args
+        .first()
+        .and_then(|p| p.get(0))
+        .and_then(Value::as_str)
+        .filter(|k| k.len() <= bound::MAX_TOKEN)
+    {
+        Some(key) => Value::Array(vec![Value::Array(vec![Value::String(key.to_owned())])]),
+        None => Value::Null,
+    }
+}
+
+/// An identifier of an event over its bound: the event is dropped (no
+/// event, never [`SessionEvent::Unknown`] with a copy of the frame).
+#[derive(Debug)]
+pub(super) struct Over;
+
+/// What an arm made of its payload: `Ok(None)` is malformed (`Unknown`).
+type Decoded = Result<Option<SessionEvent>, Over>;
+
+/// A string identifier of at most `max` bytes, `Ok(None)` when absent or not
+/// a string, [`Over`] past `max`.
+pub(super) fn id(v: Option<&Value>, max: usize) -> Result<Option<String>, Over> {
+    match v.and_then(Value::as_str) {
+        Some(s) if s.len() > max => Err(Over),
+        s => Ok(s.map(str::to_owned)),
+    }
+}
+
+/// A string field of at most `max` bytes, `None` past it (its event stays).
+fn short(v: Option<&Value>, max: usize) -> Option<String> {
+    v.and_then(Value::as_str)
+        .filter(|s| s.len() <= max)
+        .map(str::to_owned)
+}
+
+/// A LABEL (a name) cut at [`bound::MAX_LABEL`] characters with "…", and
+/// whether it was cut. Copies at most the bound.
+pub(super) fn label(v: Option<&Value>) -> (Option<String>, bool) {
+    match v.and_then(Value::as_str) {
+        Some(s) => match bound::text::label_cut_chars(s, bound::MAX_LABEL) {
+            Some(at) => (
+                Some(bound::text::cut_copy(s, at, Some(bound::text::ELLIPSIS))),
+                true,
+            ),
+            None => (Some(s.to_owned()), false),
+        },
+        None => (None, false),
+    }
+}
+
+/// What a payload that carries a gated record became.
+pub(super) enum Gated {
     Event(SessionEvent),
-    /// Refused by the gate: no event.
+    /// Refused by the gate, or an identifier over its bound: no event.
     Refused,
     /// Not such a payload, or malformed: decoded as before (an invalid one
     /// becomes `Unknown`).
     Other,
 }
 
-/// The payloads that carry a message: `stream-room-messages`, the ephemeral
-/// `{uid}/message` and the `{uid}/notification` event. A message goes
-/// through the gate on the borrowed frame ([`bound::from_ref`], which copies
-/// only what it keeps).
+/// The payloads that carry a gated record: `stream-room-messages`, the
+/// ephemeral `{uid}/message`, the `{uid}/notification` event and the rooms
+/// and subscriptions of `{uid}/rooms-changed` and `{uid}/subscriptions-changed`.
+/// A record goes through the gate on the borrowed frame ([`bound::from_ref`],
+/// which copies only what it keeps).
 fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
     let kind = event.split_once('/').map(|(_, k)| k);
     match (collection, kind) {
@@ -515,7 +711,7 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
                 .and_then(|meta| meta.get("roomParticipant"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            match gate_message(first) {
+            match gate::<Message>(first, &bound::MESSAGE) {
                 Ok(m) => Gated::Event(SessionEvent::Message {
                     message: Box::new(m),
                     room_participant,
@@ -523,26 +719,66 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
                 Err(g) => g,
             }
         }
-        (streams::NOTIFY_USER, Some("message")) => match args.first().map(gate_message) {
-            Some(Ok(m)) => Gated::Event(SessionEvent::EphemeralMessage(Box::new(m))),
-            Some(Err(g)) => g,
-            None => Gated::Other,
-        },
+        (streams::NOTIFY_USER, Some("message")) => {
+            match args.first().map(|v| gate::<Message>(v, &bound::MESSAGE)) {
+                Some(Ok(m)) => Gated::Event(SessionEvent::EphemeralMessage(Box::new(m))),
+                Some(Err(g)) => g,
+                None => Gated::Other,
+            }
+        }
         (streams::NOTIFY_USER, Some("notification")) => match args.first() {
             Some(first) => notification(first),
             None => Gated::Other,
         },
+        (streams::NOTIFY_USER, Some("rooms-changed")) => {
+            changed::<Room>(args, &bound::ROOM, |kind, room| SessionEvent::RoomChanged {
+                kind,
+                room: Box::new(room),
+            })
+        }
+        (streams::NOTIFY_USER, Some("subscriptions-changed")) => {
+            changed::<Subscription>(args, &bound::SUBSCRIPTION, |kind, sub| {
+                SessionEvent::SubscriptionChanged {
+                    kind,
+                    sub: Box::new(sub),
+                }
+            })
+        }
         _ => Gated::Other,
     }
 }
 
-/// A streamed message through the gate; `Err` is what its event becomes
+/// `[clientAction, record]` of a `*-changed` event, the record through its
+/// gate (the change kind is read first).
+fn changed<T: Bounded>(
+    args: &[Value],
+    p: &bound::Profile,
+    event: impl FnOnce(ChangeKind, T) -> SessionEvent,
+) -> Gated {
+    let kind = args
+        .first()
+        .and_then(Value::as_str)
+        .and_then(ChangeKind::parse);
+    let (Some(kind), Some(v)) = (kind, args.get(1)) else {
+        return Gated::Other;
+    };
+    match gate::<T>(v, p) {
+        Ok(t) => Gated::Event(event(kind, t)),
+        Err(g) => g,
+    }
+}
+
+/// A streamed record through the gate; `Err` is what its event becomes
 /// when it is not kept ([`Gated::Refused`] or [`Gated::Other`]).
-fn gate_message(v: &Value) -> Result<Message, Gated> {
-    bound::from_ref::<Message>(v, &bound::MESSAGE).map_err(|e| match e {
+pub(super) fn gate<T: Bounded>(v: &Value, p: &bound::Profile) -> Result<T, Gated> {
+    bound::from_ref::<T>(v, p).map_err(|e| match e {
         bound::GateError::Refused(_) => Gated::Refused,
         bound::GateError::Invalid(e) => {
-            tracing::debug!(error = %crate::SafeJsonError(&e), "invalid message payload");
+            tracing::debug!(
+                error = %crate::SafeJsonError(&e),
+                ty = std::any::type_name::<T>(),
+                "invalid record payload"
+            );
             Gated::Other
         }
     })
@@ -558,7 +794,10 @@ const NOTIFICATION_CONTENT: usize = 64 << 10;
 /// `{uid}/notification` under its bounds (design §3.4): a payload id over
 /// [`bound::MAX_ID`] drops the notification; the title and the room name
 /// are cut as labels, the text and the message's `msg` to 4 KiB, an
-/// encrypted `content` over 64 KiB is `None`.
+/// encrypted `content` over 64 KiB is `None`; the sender follows the user
+/// reference rules (an id over its bound: no sender; a username over its
+/// bound: none; the name cut), a conference id or a sound over its bound is
+/// `None`.
 fn notification(v: &Value) -> Gated {
     let payload = v.get("payload");
     let over = ["_id", "rid", "tmid"].iter().any(|k| {
@@ -595,6 +834,31 @@ fn notification(v: &Value) -> Gated {
     }) {
         n.payload.message.content = None;
     }
+    if n.payload
+        .sender
+        .as_ref()
+        .is_some_and(|s| s.id.len() > bound::MAX_ID)
+    {
+        n.payload.sender = None;
+    }
+    if let Some(s) = &mut n.payload.sender {
+        if s.username
+            .as_ref()
+            .is_some_and(|u| u.len() > bound::MAX_USERNAME)
+        {
+            s.username = None;
+        }
+        if let Some(name) = &mut s.name {
+            label(name);
+        }
+    }
+    let over = |s: &Option<String>, max: usize| s.as_ref().is_some_and(|s| s.len() > max);
+    if over(&n.payload.conference_id, bound::MAX_ID) {
+        n.payload.conference_id = None;
+    }
+    if over(&n.payload.audio_notification_value, bound::MAX_TOKEN) {
+        n.payload.audio_notification_value = None;
+    }
     Gated::Event(SessionEvent::Notification(Box::new(n)))
 }
 
@@ -622,37 +886,37 @@ fn strip_services(mut v: Value) -> Value {
     v
 }
 
-fn str_at(args: &[Value], i: usize) -> Option<String> {
-    args.get(i).and_then(Value::as_str).map(str::to_owned)
-}
-
 fn opt_str(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str).map(str::to_owned)
 }
 
-fn decode_known(collection: &str, event: &str, args: &[Value]) -> Option<SessionEvent> {
+fn decode_known(collection: &str, event: &str, args: &[Value]) -> Decoded {
     match collection {
-        streams::NOTIFY_USER => {
-            let (_, kind) = event.split_once('/')?;
-            decode_notify_user(kind, args)
-        }
-        streams::NOTIFY_ROOM => {
-            let (rid, kind) = event.split_once('/')?;
-            decode_notify_room(rid, kind, args)
-        }
+        streams::NOTIFY_USER => match event.split_once('/') {
+            Some((_, kind)) => decode_notify_user(kind, args),
+            None => Ok(None),
+        },
+        streams::NOTIFY_ROOM => match event.split_once('/') {
+            // The room id of the event name places every event of the room.
+            Some((rid, _)) if rid.len() > bound::MAX_ID => Err(Over),
+            Some((rid, kind)) => decode_notify_room(rid, kind, args),
+            None => Ok(None),
+        },
         streams::NOTIFY_LOGGED => decode_notify_logged(event, args),
-        streams::NOTIFY_ALL => decode_notify_all(event, args),
-        streams::ROLES => {
-            let v = args.first()?;
-            let kind = ChangeKind::parse(v.get("type")?.as_str()?)?;
-            let role: Role = parse(v)?;
-            Some(SessionEvent::RoleChanged {
-                kind,
-                role: Box::new(role),
-            })
-        }
-        _ => None,
+        streams::NOTIFY_ALL => Ok(decode_notify_all(event, args)),
+        streams::ROLES => Ok(decode_role(args)),
+        _ => Ok(None),
     }
+}
+
+fn decode_role(args: &[Value]) -> Option<SessionEvent> {
+    let v = args.first()?;
+    let kind = ChangeKind::parse(v.get("type")?.as_str()?)?;
+    let role: Role = parse(v)?;
+    Some(SessionEvent::RoleChanged {
+        kind,
+        role: Box::new(role),
+    })
 }
 
 fn change<T: DeserializeOwned>(args: &[Value]) -> Option<(ChangeKind, T)> {
@@ -660,98 +924,206 @@ fn change<T: DeserializeOwned>(args: &[Value]) -> Option<(ChangeKind, T)> {
     Some((kind, parse(args.get(1)?)?))
 }
 
-fn decode_notify_user(kind: &str, args: &[Value]) -> Option<SessionEvent> {
+fn decode_notify_user(kind: &str, args: &[Value]) -> Decoded {
     let first = args.first();
-    Some(match kind {
-        "rooms-changed" => {
-            let kind = ChangeKind::parse(args.first()?.as_str()?)?;
-            // Its last message passes the gate (`bound::last_message`).
-            let room: Room = parse(args.get(1)?)?;
-            SessionEvent::RoomChanged {
-                kind,
-                room: Box::new(room),
+    Ok(Some(match (kind, first) {
+        ("uiInteraction", Some(v)) => {
+            let si = if fits(v, UI_INTERACTION_LIMIT) {
+                ServerInteraction::from_value(v.clone())
+            } else {
+                // Ignored by the UIKit glue: an open view stays.
+                tracing::debug!(limit = UI_INTERACTION_LIMIT, "uiInteraction over its bound");
+                ServerInteraction::Unknown(Value::Null)
+            };
+            SessionEvent::UiInteraction(Box::new(si))
+        }
+        ("video-conference", Some(v)) => match crate::models::VideoConfSignal::parse(v) {
+            Some(s) => SessionEvent::VideoConference(s),
+            None => return Ok(None),
+        },
+        ("e2ekeyRequest", _) => {
+            let Some(rid) = id(first, bound::MAX_ID)? else {
+                return Ok(None);
+            };
+            SessionEvent::E2EKeyRequest {
+                rid,
+                key_id: id(args.get(1), bound::MAX_KEY_ID)?.unwrap_or_default(),
             }
         }
-        "subscriptions-changed" => {
-            let (kind, sub) = change::<Subscription>(args)?;
-            SessionEvent::SubscriptionChanged {
-                kind,
-                sub: Box::new(sub),
-            }
+        ("userData", Some(v)) => {
+            SessionEvent::UserData(strip_services(capped(v, EVENT_VALUE_LIMIT)))
         }
-        "uiInteraction" => {
-            SessionEvent::UiInteraction(Box::new(ServerInteraction::from_value(first?.clone())))
-        }
-        "video-conference" => {
-            SessionEvent::VideoConference(crate::models::VideoConfSignal::parse(first?)?)
-        }
-        "e2ekeyRequest" => SessionEvent::E2EKeyRequest {
-            rid: str_at(args, 0)?,
-            key_id: str_at(args, 1).unwrap_or_default(),
+        // No session id means every session: an id over its bound is no
+        // event, never `None`.
+        ("force_logout", _) => SessionEvent::ForceLogout {
+            session_id: id(first, bound::MAX_ID)?,
         },
-        "userData" => SessionEvent::UserData(strip_services(first?.clone())),
-        "force_logout" => SessionEvent::ForceLogout {
-            session_id: str_at(args, 0),
-        },
-        "banners" => SessionEvent::Banner(first?.clone()),
-        "calendar" => SessionEvent::Calendar(first?.clone()),
-        "webdav" => SessionEvent::Webdav(first?.clone()),
-        _ => return None,
-    })
+        ("banners", Some(v)) => SessionEvent::Banner(capped(v, EVENT_VALUE_LIMIT)),
+        ("calendar", Some(v)) => SessionEvent::Calendar(capped(v, EVENT_VALUE_LIMIT)),
+        ("webdav", Some(v)) => SessionEvent::Webdav(capped(v, EVENT_VALUE_LIMIT)),
+        _ => return Ok(None),
+    }))
 }
 
-fn decode_notify_room(rid: &str, kind: &str, args: &[Value]) -> Option<SessionEvent> {
+fn decode_notify_room(rid: &str, kind: &str, args: &[Value]) -> Decoded {
     let rid = rid.to_owned();
-    Some(match kind {
-        "deleteMessage" => SessionEvent::MessageDeleted {
-            rid,
-            id: opt_str(args.first()?.get("_id"))?,
-        },
-        "deleteMessageBulk" => {
-            let mut bulk: BulkDelete = parse(args.first()?)?;
-            if bulk.rid.is_empty() {
-                bulk.rid = rid;
-            }
-            SessionEvent::MessagesDeletedBulk(Box::new(bulk))
+    let first = args.first();
+    Ok(Some(match kind {
+        "deleteMessage" => {
+            let Some(id) = id(first.and_then(|v| v.get("_id")), bound::MAX_ID)? else {
+                return Ok(None);
+            };
+            SessionEvent::MessageDeleted { rid, id }
         }
-        "user-activity" => SessionEvent::UserActivity {
-            rid,
-            username: str_at(args, 0)?,
-            activities: match args.get(1) {
-                // Legacy clients publish `[username, typing: bool]` here too.
-                Some(Value::Bool(true)) => vec!["user-typing".to_owned()],
-                Some(v) => lenient::vec_from_value(v.clone()),
-                None => Vec::new(),
-            },
-            tmid: opt_str(args.get(2).and_then(|e| e.get("tmid"))),
+        "deleteMessageBulk" => match first {
+            Some(v) => return bulk_delete(rid, v),
+            None => return Ok(None),
         },
-        "typing" => SessionEvent::UserActivity {
-            rid,
-            username: str_at(args, 0)?,
-            activities: if args.get(1).and_then(Value::as_bool)? {
-                vec!["user-typing".to_owned()]
-            } else {
-                Vec::new()
-            },
-            tmid: None,
-        },
-        "messagesRead" => {
-            let v = args.first();
-            SessionEvent::MessagesRead {
+        "user-activity" => {
+            let Some(username) = activity_name(first)? else {
+                return Ok(None);
+            };
+            SessionEvent::UserActivity {
                 rid,
-                until: v
-                    .and_then(|v| v.get("until"))
-                    .and_then(|u| RcDate::deserialize(u).ok()),
-                tmid: opt_str(v.and_then(|v| v.get("tmid"))),
+                username,
+                activities: match args.get(1) {
+                    // Legacy clients publish `[username, typing: bool]` here too.
+                    Some(Value::Bool(true)) => vec!["user-typing".to_owned()],
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .take(MAX_ACTIVITIES)
+                        .filter_map(|v| short(Some(v), MAX_ACTIVITY_BYTES))
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                tmid: id(args.get(2).and_then(|e| e.get("tmid")), bound::MAX_ID)?,
             }
         }
-        "videoconf" => SessionEvent::RoomVideoConference {
+        "typing" => {
+            let Some(username) = activity_name(first)? else {
+                return Ok(None);
+            };
+            let Some(typing) = args.get(1).and_then(Value::as_bool) else {
+                return Ok(None);
+            };
+            SessionEvent::UserActivity {
+                rid,
+                username,
+                activities: if typing {
+                    vec!["user-typing".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                tmid: None,
+            }
+        }
+        "messagesRead" => SessionEvent::MessagesRead {
             rid,
-            call_id: str_at(args, 0)?,
+            until: first
+                .and_then(|v| v.get("until"))
+                .and_then(|u| RcDate::deserialize(u).ok()),
+            tmid: id(first.and_then(|v| v.get("tmid")), bound::MAX_ID)?,
         },
+        "videoconf" => {
+            let Some(call_id) = id(first, bound::MAX_ID)? else {
+                return Ok(None);
+            };
+            SessionEvent::RoomVideoConference { rid, call_id }
+        }
         "messagesImported" => SessionEvent::MessagesImported { rid },
-        _ => return None,
-    })
+        _ => return Ok(None),
+    }))
+}
+
+/// The typing identity: exact up to [`MAX_ACTIVITY_NAME`] characters (a
+/// real name may be long in bytes), [`Over`] past it.
+fn activity_name(v: Option<&Value>) -> Result<Option<String>, Over> {
+    match v.and_then(Value::as_str) {
+        Some(s) if bound::text::char_index(s, MAX_ACTIVITY_NAME).is_some() => Err(Over),
+        s => Ok(s.map(str::to_owned)),
+    }
+}
+
+/// What a bulk deletion reads apart from its lists, `rid` and replacement
+/// (an unknown key is skipped without a copy).
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct BulkHead {
+    exclude_pinned: bool,
+    ignore_discussion: bool,
+    ts: TimeRange,
+    show_deleted_status: Option<bool>,
+    files_only: Option<bool>,
+}
+
+/// `{rid}/deleteMessageBulk`, read on the borrowed payload. Its lists are
+/// exact: an entry over its bound or not a string, or more than
+/// [`MAX_BULK_ENTRIES`] entries, makes it the room's reset
+/// ([`SessionEvent::MessagesImported`]): it is never applied with a
+/// shortened list (an empty `users` means every user).
+fn bulk_delete(rid: String, v: &Value) -> Decoded {
+    let reset = |rid: String| {
+        tracing::debug!("bulk deletion over its bounds: the room resets");
+        Ok(Some(SessionEvent::MessagesImported { rid }))
+    };
+    let users = match v.get("users") {
+        None => Vec::new(),
+        Some(u) => match exact_list(u) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(None),
+            Err(Over) => return reset(rid),
+        },
+    };
+    let ids = match v.get("ids") {
+        None | Some(Value::Null) => None,
+        Some(l) => match exact_list(l) {
+            Ok(Some(l)) => Some(l),
+            Ok(None) => return Ok(None),
+            Err(Over) => return reset(rid),
+        },
+    };
+    let Some(head) = parse::<BulkHead>(v) else {
+        return Ok(None);
+    };
+    let rid = match v.get("rid").and_then(Value::as_str) {
+        Some(r) if !r.is_empty() && r.len() <= bound::MAX_ID => r.to_owned(),
+        _ => rid,
+    };
+    Ok(Some(SessionEvent::MessagesDeletedBulk(Box::new(
+        BulkDelete {
+            rid,
+            exclude_pinned: head.exclude_pinned,
+            ignore_discussion: head.ignore_discussion,
+            ts: head.ts,
+            users,
+            ids,
+            show_deleted_status: head.show_deleted_status,
+            files_only: head.files_only,
+            replace_file_attachments_with: v
+                .get("replaceFileAttachmentsWith")
+                .filter(|r| !r.is_null() && fits(r, REPLACE_FILE_LIMIT))
+                .cloned(),
+        },
+    ))))
+}
+
+/// The entries of an exact list of ids or usernames: `Ok(None)` when it is
+/// not an array (malformed), [`Over`] when an entry is over
+/// [`bound::MAX_ID`] or not a string, or past [`MAX_BULK_ENTRIES`].
+fn exact_list(v: &Value) -> Result<Option<Vec<String>>, Over> {
+    let Some(a) = v.as_array() else {
+        return Ok(None);
+    };
+    if a.len() > MAX_BULK_ENTRIES {
+        return Err(Over);
+    }
+    a.iter()
+        .map(|e| match e.as_str() {
+            Some(s) if s.len() <= bound::MAX_ID => Ok(s.to_owned()),
+            _ => Err(Over),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 #[derive(Deserialize)]
@@ -783,49 +1155,125 @@ pub fn status_from_code(code: i64) -> UserStatus {
     }
 }
 
-fn decode_notify_logged(event: &str, args: &[Value]) -> Option<SessionEvent> {
-    let first = args.first();
-    Some(match event {
-        "user-status" => {
-            // [[uid, username, statusCode, statusText, name, roles, statusSource, statusExpiresAt]]
-            let t = first?.as_array()?;
-            SessionEvent::UserStatus {
-                uid: str_at(t, 0)?,
-                username: str_at(t, 1).unwrap_or_default(),
-                status: status_from_code(t.get(2)?.as_i64()?),
-                status_text: str_at(t, 3),
-                status_expires_at: t.get(7).and_then(|v| RcDate::deserialize(v).ok()),
-            }
-        }
+fn decode_notify_logged(event: &str, args: &[Value]) -> Decoded {
+    let Some(v) = args.first() else {
+        return Ok(None);
+    };
+    Ok(match event {
+        "user-status" => user_status(v)?,
         "Users:NameChanged" => {
-            let v = first?;
-            SessionEvent::UserNameChanged {
-                uid: opt_str(v.get("_id"))?,
-                username: opt_str(v.get("username")),
-                name: opt_str(v.get("name")),
-            }
+            let Some(uid) = id(v.get("_id"), bound::MAX_ID)? else {
+                return Ok(None);
+            };
+            // An over-long username clears the username (`username_over`).
+            let username = v.get("username").and_then(Value::as_str);
+            let username_over = username.is_some_and(|u| u.len() > bound::MAX_USERNAME);
+            let (name, name_cut) = label(v.get("name"));
+            Some(SessionEvent::UserNameChanged {
+                uid,
+                username: username.filter(|_| !username_over).map(str::to_owned),
+                name,
+                username_over,
+                name_cut,
+            })
         }
         "Users:Deleted" => {
-            let v = first?;
-            SessionEvent::UserDeleted {
-                uid: opt_str(v.get("userId"))?,
-                message_erasure_type: opt_str(v.get("messageErasureType")),
-                replace_by_user: v.get("replaceByUser").filter(|r| !r.is_null()).cloned(),
-            }
+            let Some(uid) = id(v.get("userId"), bound::MAX_ID)? else {
+                return Ok(None);
+            };
+            let replace_by_user = match v.get("replaceByUser") {
+                Some(r) => id(r.get("_id"), bound::MAX_ID)?.map(|id| ReplaceBy {
+                    id,
+                    username: short(r.get("username"), bound::MAX_USERNAME),
+                    alias: label(r.get("alias")).0,
+                }),
+                None => None,
+            };
+            Some(SessionEvent::UserDeleted {
+                uid,
+                message_erasure_type: short(v.get("messageErasureType"), bound::MAX_TOKEN),
+                replace_by_user,
+            })
         }
         "updateAvatar" => {
-            let v = first?;
-            let username = opt_str(v.get("username"));
-            let rid = opt_str(v.get("rid"));
+            let username = id(v.get("username"), bound::MAX_USERNAME)?;
+            let rid = id(v.get("rid"), bound::MAX_ID)?;
             if username.is_none() && rid.is_none() {
-                return None;
+                return Ok(None);
             }
-            SessionEvent::AvatarUpdated {
+            Some(SessionEvent::AvatarUpdated {
                 username,
                 rid,
-                etag: opt_str(v.get("etag")),
-            }
+                etag: short(v.get("etag"), bound::MAX_TOKEN),
+            })
         }
+        "roles-change" => role_change(v)?,
+        _ => decode_notify_logged_admin(event, args),
+    })
+}
+
+/// `user-status`: `[[uid, username, statusCode, statusText, name, roles,
+/// statusSource, statusExpiresAt]]`.
+fn user_status(v: &Value) -> Result<Option<SessionEvent>, Over> {
+    let Some(t) = v.as_array() else {
+        return Ok(None);
+    };
+    let Some(uid) = id(t.first(), bound::MAX_ID)? else {
+        return Ok(None);
+    };
+    let Some(code) = t.get(2).and_then(Value::as_i64) else {
+        return Ok(None);
+    };
+    let status_text =
+        t.get(3).and_then(Value::as_str).map(|s| {
+            match bound::text::label_cut_bytes(s, STATUS_TEXT_BYTES) {
+                Some(at) => bound::text::cut_copy(s, at, Some(bound::text::ELLIPSIS)),
+                None => s.to_owned(),
+            }
+        });
+    Ok(Some(SessionEvent::UserStatus {
+        uid,
+        username: short(t.get(1), bound::MAX_USERNAME).unwrap_or_default(),
+        status: status_from_code(code),
+        status_text,
+        status_expires_at: t.get(7).and_then(|v| RcDate::deserialize(v).ok()),
+    }))
+}
+
+/// `roles-change`; `user.name` is cleared (the server puts the acting user's
+/// name there), so only the id and the username are read.
+fn role_change(v: &Value) -> Result<Option<SessionEvent>, Over> {
+    let (Some(kind), Some(role)) = (
+        id(v.get("type"), bound::MAX_TOKEN)?,
+        id(v.get("_id"), bound::MAX_TOKEN)?,
+    ) else {
+        return Ok(None);
+    };
+    let user = match v.get("u") {
+        Some(u) if u.is_object() => match u.get("_id") {
+            None => Some(String::new()),
+            Some(_) => id(u.get("_id"), bound::MAX_ID)?,
+        }
+        .map(|id| UserRef {
+            id,
+            username: short(u.get("username"), bound::MAX_USERNAME),
+            name: None,
+        }),
+        _ => None,
+    };
+    Ok(Some(SessionEvent::RolesChanged(Box::new(RoleAssignment {
+        kind,
+        role,
+        user,
+        scope: id(v.get("scope"), bound::MAX_ID)?,
+    }))))
+}
+
+/// The admin- and server-set events of `stream-notify-logged` (EXEMPT from
+/// the bounds: design §3.4, "the rest of `fields.tsv`").
+fn decode_notify_logged_admin(event: &str, args: &[Value]) -> Option<SessionEvent> {
+    let first = args.first();
+    Some(match event {
         "updateEmojiCustom" => {
             SessionEvent::EmojiCustomUpdated(Box::new(parse::<EmojiData>(first?)?.emoji_data))
         }
@@ -838,18 +1286,6 @@ fn decode_notify_logged(event: &str, args: &[Value]) -> Option<SessionEvent> {
         "deleteCustomUserStatus" => SessionEvent::CustomUserStatusDeleted(Box::new(
             parse::<UserStatusData>(first?)?.user_status_data,
         )),
-        "roles-change" => {
-            let v = first?;
-            SessionEvent::RolesChanged(Box::new(RoleAssignment {
-                kind: opt_str(v.get("type"))?,
-                role: opt_str(v.get("_id"))?,
-                user: v
-                    .get("u")
-                    .and_then(parse::<UserRef>)
-                    .map(|u| UserRef { name: None, ..u }),
-                scope: opt_str(v.get("scope")),
-            }))
-        }
         "permissions-changed" => {
             let (kind, permission) = change::<Permission>(args)?;
             SessionEvent::PermissionChanged {

@@ -467,6 +467,27 @@ pub const SYSTEM_MESSAGE_TYPES: &[&str] = &[
     "room_changed_description",
 ];
 
+/// The texts of the room settings form the gate cut or dropped: shown,
+/// never edited or sent back (design §3.5 "Editors").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Locked {
+    pub name: bool,
+    pub topic: bool,
+    pub announcement: bool,
+    pub description: bool,
+}
+
+impl Locked {
+    fn or(self, o: Self) -> Self {
+        Self {
+            name: self.name || o.name,
+            topic: self.topic || o.topic,
+            announcement: self.announcement || o.announcement,
+            description: self.description || o.description,
+        }
+    }
+}
+
 /// The room settings form.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoomSettings {
@@ -479,6 +500,7 @@ pub struct RoomSettings {
     pub react_when_read_only: bool,
     pub archived: bool,
     pub hide_system_messages: bool,
+    pub locked: Locked,
 }
 
 impl RoomSettings {
@@ -491,9 +513,12 @@ impl RoomSettings {
             Some(Value::Bool(b)) => !*b,
             _ => false,
         };
+        let by_fname = (r.prid.is_some() || special_chars)
+            && r.fname.as_deref().is_some_and(|n| !n.is_empty());
+        let locks = rustket_core::permissions::room_edit_locks(r);
         Self {
-            name: if r.prid.is_some() || special_chars {
-                r.fname.clone().filter(|n| !n.is_empty()).or(r.name.clone())
+            name: if by_fname {
+                r.fname.clone()
             } else {
                 r.name.clone()
             }
@@ -506,27 +531,34 @@ impl RoomSettings {
             react_when_read_only: r.react_when_read_only == Some(true),
             archived: r.archived == Some(true),
             hide_system_messages: hide,
+            locked: Locked {
+                name: if by_fname { locks.fname } else { locks.name },
+                topic: locks.topic,
+                announcement: locks.announcement,
+                description: locks.description,
+            },
         }
     }
 
     /// Body of `rooms.saveRoomSettings` with only the fields that changed
-    /// (archiving goes through `rooms.changeArchivationState`). `None` when
-    /// nothing but the archive state changed.
+    /// (archiving goes through `rooms.changeArchivationState`), never a
+    /// locked one. `None` when nothing but the archive state changed.
     pub fn payload(&self, rid: &str, before: &Self) -> Option<Value> {
         let mut body = serde_json::Map::new();
         let mut set = |k: &str, v: Value| {
             body.insert(k.into(), v);
         };
-        if self.name.trim() != before.name {
+        let locked = self.locked.or(before.locked);
+        if !locked.name && self.name.trim() != before.name {
             set("roomName", self.name.trim().into());
         }
-        if self.topic != before.topic {
+        if !locked.topic && self.topic != before.topic {
             set("roomTopic", self.topic.clone().into());
         }
-        if self.announcement != before.announcement {
+        if !locked.announcement && self.announcement != before.announcement {
             set("roomAnnouncement", self.announcement.clone().into());
         }
-        if self.description != before.description {
+        if !locked.description && self.description != before.description {
             set("roomDescription", self.description.clone().into());
         }
         if self.private != before.private {
@@ -556,6 +588,10 @@ impl RoomSettings {
     /// Client-side validation; returns an i18n key. `free_form`: discussions
     /// and servers allowing special characters accept any non-empty name.
     pub fn validate(&self, free_form: bool) -> Option<&'static str> {
+        if self.locked.name {
+            // Not sent: whatever the field holds.
+            return None;
+        }
         let name = self.name.trim();
         if name.is_empty() {
             return Some("room_panel.err_name_required");
@@ -904,6 +940,105 @@ mod tests {
         assert_eq!(RoomSettings::from_room(&room, true).name, "Dev team");
     }
 
+    /// A text the gate cut is shown but never sent back, edited or not;
+    /// the other settings still save.
+    #[test]
+    fn room_settings_locked_field_never_sent() {
+        let long = "x".repeat(70 * 1024);
+        let room: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "c", "name": "dev", "topic": long, "announcement": "a",
+            "description": long, "ro": false
+        }))
+        .unwrap();
+        assert!(room.bounded.topic_cut && room.bounded.description_cut);
+        let before = RoomSettings::from_room(&room, false);
+        let mut after = before.clone();
+        after.topic = "short".into();
+        after.description.push('!');
+        after.announcement = "b".into();
+        after.read_only = true;
+        assert_eq!(
+            after.payload("r", &before),
+            Some(json!({"rid": "r", "roomAnnouncement": "b", "readOnly": true}))
+        );
+        after.read_only = false;
+        after.announcement = "a".into();
+        assert_eq!(
+            after.payload("r", &before),
+            None,
+            "only locked fields changed"
+        );
+    }
+
+    /// A room whose name was dropped (`name_over`), or a discussion whose
+    /// `fname` was cut: the name is locked, never validated or sent, and
+    /// every other setting saves.
+    #[test]
+    fn room_settings_locked_name_skips_validate() {
+        let room: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "c", "name": "n".repeat(17 * 1024), "topic": "t"
+        }))
+        .unwrap();
+        assert!(room.bounded.name_over && room.name.is_none());
+        let before = RoomSettings::from_room(&room, false);
+        let mut after = before.clone();
+        after.topic = "new".into();
+        assert_eq!(after.validate(false), None);
+        after.name = "renamed".into();
+        assert_eq!(
+            after.payload("r", &before),
+            Some(json!({"rid": "r", "roomTopic": "new"}))
+        );
+        let disc: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "p", "name": "T8uMNfR6", "fname": "f".repeat(400), "prid": "x"
+        }))
+        .unwrap();
+        assert!(disc.bounded.fname_cut);
+        let before = RoomSettings::from_room(&disc, false);
+        let mut after = before.clone();
+        after.name = " ".into();
+        assert_eq!(after.validate(true), None);
+        assert_eq!(after.payload("r", &before), None);
+        // The name of a room not edited by its `fname` is not locked by it.
+        let room: Room = serde_json::from_value(
+            json!({"_id": "r", "t": "c", "name": "dev", "fname": "f".repeat(400)}),
+        )
+        .unwrap();
+        let before = RoomSettings::from_room(&room, false);
+        let mut after = before.clone();
+        after.name = "ops".into();
+        assert_eq!(
+            after.payload("r", &before),
+            Some(json!({"rid": "r", "roomName": "ops"}))
+        );
+    }
+
+    /// An ordinary room sends exactly the body it sent before the gate.
+    #[test]
+    fn room_settings_ordinary_save_sends_todays_body() {
+        let room: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "c", "name": "dev", "topic": "t", "announcement": "a",
+            "description": "d", "ro": false
+        }))
+        .unwrap();
+        let before = RoomSettings::from_room(&room, false);
+        assert_eq!(before.locked, Locked::default());
+        let mut after = before.clone();
+        after.name = " ops ".into();
+        after.topic = "t2".into();
+        after.announcement = "a2".into();
+        after.description = "d2".into();
+        after.read_only = true;
+        assert_eq!(after.validate(false), None);
+        assert_eq!(
+            after.payload("r", &before),
+            Some(json!({
+                "rid": "r", "roomName": "ops", "roomTopic": "t2", "roomAnnouncement": "a2",
+                "roomDescription": "d2", "readOnly": true
+            }))
+        );
+    }
+
     #[test]
     fn system_message_types_match_web() {
         assert_eq!(SYSTEM_MESSAGE_TYPES.len(), 37);
@@ -1030,5 +1165,24 @@ mod tests {
             Alert::All
         );
         assert_eq!(Alert::from_sub(None, Some("all")), Alert::Default);
+    }
+
+    /// A cut announcement is never sent back, edited or not, while another
+    /// setting saves.
+    #[test]
+    fn room_settings_cut_announcement_never_sent() {
+        let room: Room = serde_json::from_value(json!({
+            "_id": "r", "t": "c", "name": "dev", "announcement": "x".repeat(70 * 1024)
+        }))
+        .unwrap();
+        assert!(room.bounded.announcement_cut);
+        let before = RoomSettings::from_room(&room, false);
+        let mut after = before.clone();
+        after.announcement = "b".into();
+        after.read_only = true;
+        assert_eq!(
+            after.payload("r", &before),
+            Some(json!({"rid": "r", "readOnly": true}))
+        );
     }
 }

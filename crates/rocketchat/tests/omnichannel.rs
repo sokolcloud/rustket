@@ -53,6 +53,7 @@ fn decode(name: &str) -> SessionEvent {
 fn omni(name: &str) -> OmnichannelEvent {
     decode(name)
         .omnichannel()
+        .cloned()
         .unwrap_or_else(|| panic!("{name}: not an omnichannel event"))
 }
 

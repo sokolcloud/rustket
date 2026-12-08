@@ -24,6 +24,7 @@ fn entry(s: Subscription) -> RoomEntry {
     RoomEntry {
         room: None,
         sub: Some(s),
+        ..Default::default()
     }
 }
 
@@ -269,6 +270,7 @@ fn no_subscription_no_badge() {
     let e = RoomEntry {
         room: Some(room("r", "room", RoomType::Channel)),
         sub: None,
+        ..Default::default()
     };
     assert_eq!(rc_badge(&e), RcBadge::default());
 }
@@ -729,6 +731,7 @@ fn workspace_number_skips_hidden_closed_archived_and_service_rooms() {
     let e = RoomEntry {
         room: Some(svc_room),
         sub: Some(svc),
+        ..Default::default()
     };
     assert!(e.is_service_room());
     assert_eq!(rc_entry_signal(&e, true), RcSignal::default());

@@ -25,6 +25,8 @@ mod walk;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_gates;
+#[cfg(test)]
 mod tests_records;
 
 use std::collections::BTreeMap;
@@ -36,11 +38,12 @@ use serde_json::Value;
 
 pub use rules::{
     ATTACHMENT, ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS,
-    EMAIL, ENABLED, FILE_INFO, ID_REF, LAST_MESSAGE, LAST_MESSAGE_TABLE, LIGHT_ATTACHMENT,
-    LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MENTION, MESSAGE, MESSAGE_TABLE, MESSAGE_URL,
-    OLD_ROOM_KEY, OUTBOX, OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION, RESPONSE_BY, ROOM,
-    ROOM_TABLE, SUBSCRIPTION, SUBSCRIPTION_TABLE, TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER,
-    USER_REF, USER_SERVICES, USER_SETTINGS, USER_TABLE, VISITOR_REF, WAITING_USER,
+    EMAIL, ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, LAST_MESSAGE, LAST_MESSAGE_TABLE,
+    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MENTION, MESSAGE, MESSAGE_TABLE,
+    MESSAGE_URL, OLD_ROOM_KEY, OUTBOX, OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION,
+    RESPONSE_BY, ROOM, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION, SUBSCRIPTION_TABLE,
+    TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_REF, USER_SERVICES, USER_SETTINGS,
+    USER_TABLE, VISITOR_REF, WAITING_USER,
 };
 
 /// Bytes; exact, otherwise the record is refused or the field absent (per table).
@@ -91,6 +94,8 @@ pub const MAX_FIXED: usize = 256;
 
 /// The `urls[].meta` keys a link preview reads (the desktop's
 /// `preview_data`); kept before the others, and only their loss is marked.
+/// In groups: titles `[0..4]`, descriptions `[4..8]`, images
+/// `[8..PREVIEW_CARD_KEYS]`, the site name `[PREVIEW_CARD_KEYS..]`.
 pub const PREVIEW_META_KEYS: [&str; 15] = [
     "ogTitle",
     "twitterTitle",
@@ -108,6 +113,10 @@ pub const PREVIEW_META_KEYS: [&str; 15] = [
     "ogSiteName",
     "oembedProviderName",
 ];
+
+/// The first this many of [`PREVIEW_META_KEYS`] make a card (a title, a
+/// description or an image); the site name alone does not.
+pub const PREVIEW_CARD_KEYS: usize = 13;
 
 /// The field marks of a record, kept under this key in cached JSON.
 pub const MARKS_KEY: &str = "_rustketBounded";
@@ -250,6 +259,7 @@ pub enum Flag {
     TunreadCut,
     OldKeysCut,
     NameCut,
+    NicknameCut,
     UsernameOver,
     StatusTextCut,
     BioCut,
@@ -607,8 +617,9 @@ pub trait Marks:
     }
 
     /// Drops what refers to parts the walked record does not have (a stored
-    /// mark naming a reaction or an attachment index it lacks) and a total
-    /// not above the length of the list it counts.
+    /// mark naming a reaction or an attachment index it lacks), a total not
+    /// above the length of the list it counts, or whose list is absent, and a
+    /// mark of a dropped key whose key is there.
     fn fit_to(&mut self, _walked: &Value) {}
 
     /// Writes the marks into a record for the cache (see [`store_marks`]).
@@ -979,10 +990,7 @@ impl Marks for RoomMarks {
 
     /// The room's own marks and those of `lastMessage`.
     fn take_stored(v: &mut Value) -> Self {
-        let last_message = v
-            .get_mut("lastMessage")
-            .map(MessageMarks::take_stored)
-            .unwrap_or_default();
+        let last_message = take_last_message_marks(v);
         let mut m: Self = v
             .as_object_mut()
             .and_then(|o| o.remove(MARKS_KEY))
@@ -992,11 +1000,17 @@ impl Marks for RoomMarks {
         m
     }
 
+    /// Also drops what the walked room contradicts: a key the mark says was
+    /// dropped is there, a total has no list or is not above its length.
     fn fit_to(&mut self, walked: &Value) {
-        match walked.get("lastMessage") {
-            Some(lm) if lm.is_object() => self.last_message.fit_to(lm),
-            _ => self.last_message = MessageMarks::default(),
-        }
+        fit_last_message_marks(&mut self.last_message, walked);
+        self.muted_total = fit_total(self.muted_total, walked, "muted");
+        self.unmuted_total = fit_total(self.unmuted_total, walked, "unmuted");
+        let has = |k: &str| walked.get(k).is_some();
+        self.name_over &= !has("name");
+        self.e2e_key_id_over &= !has("e2eKeyId");
+        self.custom_fields_dropped &= !has("customFields");
+        self.livechat_data_dropped &= !has("livechatData");
     }
 
     /// The room's own marks at its root, those of `lastMessage` in it.
@@ -1006,9 +1020,35 @@ impl Marks for RoomMarks {
             ..self.clone()
         };
         write_marks(v, &own);
-        if let Some(lm) = v.get_mut("lastMessage") {
-            write_marks(lm, &self.last_message);
-        }
+        store_last_message_marks(v, &self.last_message);
+    }
+}
+
+/// The stored marks of a record's `lastMessage`, taken out of it.
+fn take_last_message_marks(v: &mut Value) -> MessageMarks {
+    v.get_mut("lastMessage")
+        .map(MessageMarks::take_stored)
+        .unwrap_or_default()
+}
+
+/// A stored total of the list `key`: kept only above the length of the
+/// walked list (a cut keeps the list, maybe empty).
+fn fit_total(total: Option<u32>, walked: &Value, key: &str) -> Option<u32> {
+    let len = walked.get(key).and_then(Value::as_array).map(Vec::len)?;
+    total.filter(|n| *n as usize > len)
+}
+
+/// `m` fitted to the walked record's `lastMessage` (none without one).
+fn fit_last_message_marks(m: &mut MessageMarks, walked: &Value) {
+    match walked.get("lastMessage") {
+        Some(lm) if lm.is_object() => m.fit_to(lm),
+        _ => *m = MessageMarks::default(),
+    }
+}
+
+fn store_last_message_marks(v: &mut Value, m: &MessageMarks) {
+    if let Some(lm) = v.get_mut("lastMessage") {
+        write_marks(lm, m);
     }
 }
 
@@ -1051,6 +1091,12 @@ impl Marks for SubscriptionMarks {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// A name over its bound reads as `""`; dropped custom fields are gone.
+    fn fit_to(&mut self, walked: &Value) {
+        self.name_over &= walked.get("name").and_then(Value::as_str) == Some("");
+        self.custom_fields_dropped &= walked.get("customFields").is_none();
+    }
 }
 
 /// Marks of a [`crate::models::User`].
@@ -1059,6 +1105,10 @@ impl Marks for SubscriptionMarks {
 pub struct UserMarks {
     #[serde(skip_serializing_if = "is_false")]
     pub name_cut: bool,
+    /// The nickname was cut: only the nickname is read-only (it is not the
+    /// name the typing identity or the name lock read).
+    #[serde(skip_serializing_if = "is_false")]
+    pub nickname_cut: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub username_over: bool,
     #[serde(skip_serializing_if = "is_false")]
@@ -1073,6 +1123,7 @@ impl Marks for UserMarks {
     fn note(&mut self, note: &Note) {
         match note {
             Note::Flag(Flag::NameCut) => self.name_cut = true,
+            Note::Flag(Flag::NicknameCut) => self.nickname_cut = true,
             Note::Flag(Flag::UsernameOver) => self.username_over = true,
             Note::Flag(Flag::StatusTextCut) => self.status_text_cut = true,
             Note::Flag(Flag::BioCut) => self.bio_cut = true,
@@ -1083,6 +1134,7 @@ impl Marks for UserMarks {
 
     fn merge(&mut self, o: &Self) {
         self.name_cut |= o.name_cut;
+        self.nickname_cut |= o.nickname_cut;
         self.username_over |= o.username_over;
         self.status_text_cut |= o.status_text_cut;
         self.bio_cut |= o.bio_cut;
@@ -1091,5 +1143,56 @@ impl Marks for UserMarks {
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// A username over its bound and dropped custom fields are gone.
+    fn fit_to(&mut self, walked: &Value) {
+        self.username_over &= walked.get("username").is_none();
+        self.custom_fields_dropped &= walked.get("customFields").is_none();
+    }
+}
+
+/// Marks of a [`crate::models::Inquiry`]: only those of its light last
+/// message, which `Inquiry`'s [`Bounded::from_walked`] moves into
+/// `last_message.bounded` (an inquiry has no marks of its own).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InquiryMarks {
+    /// The marks of `lastMessage` (stored under its own key, not here).
+    #[serde(skip)]
+    pub last_message: MessageMarks,
+}
+
+impl Marks for InquiryMarks {
+    fn note(&mut self, note: &Note) {
+        if let Note::LastMessage(notes) = note {
+            for n in notes {
+                self.last_message.note(n);
+            }
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.last_message.merge(&o.last_message);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.last_message.is_empty()
+    }
+
+    fn take_stored(v: &mut Value) -> Self {
+        if let Some(o) = v.as_object_mut() {
+            o.remove(MARKS_KEY);
+        }
+        Self {
+            last_message: take_last_message_marks(v),
+        }
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        fit_last_message_marks(&mut self.last_message, walked);
+    }
+
+    fn store(&self, v: &mut Value) {
+        store_last_message_marks(v, &self.last_message);
     }
 }

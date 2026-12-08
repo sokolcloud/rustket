@@ -253,7 +253,61 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   anything was cut). Ordinary messages come out as before, with empty marks. The
   `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title and room
   name are cut to 300 characters, its text and message to 4 KiB, a `content` over 64 KiB is
-  `None`.
+  `None`; its sender's id over 255 bytes drops the sender, a username over 255 bytes is
+  `None`, the name is cut to 300 characters.
+- **Record gates** (`bound`, `ROOM`, `SUBSCRIPTION`, `USER`, `INQUIRY`): every `Room`,
+  `Subscription`, `User` and `Inquiry` built from JSON (REST, the DDP streams, login, the cache
+  through `bound::from_cache`) is walked like a message. A record whose `_id` (or a
+  subscription's `rid`) is over 255 bytes or not a string is refused (`refused` in a list,
+  `Error::Refused` for a single record, no event on a stream, a skipped cache row); so is a
+  `remove` entry of a sync answer. Texts are cut (names and labels to 300 characters, a topic,
+  announcement or description to 64 KiB, a bio to 4 KiB, a status text to 512 bytes), a room's
+  `name`, `e2eKeyId` or `livechatData` and a user's `username` over its bound are dropped (a
+  subscription's `name` becomes `""`), `muted` and `unmuted` keep their tails with the total, a
+  livechat room keeps at most 256 tags of at most 1 KiB, `customFields` past 256 KiB (a user's:
+  64 KiB), depth 16 or the 4 MiB weight is removed (`custom_fields_dropped`), and each record
+  keeps within its budget
+  (room 1 MiB, subscription 512 KiB, user 128 KiB, inquiry 256 KiB). What was cut is noted in
+  the record's `bounded` (stored in the cache under `_rustketBounded` only when not empty; never
+  read from the network; a stored mark that the walked record contradicts is dropped). A mark
+  makes an editor field read-only and keeps the cut text from being sent back. A service room
+  whose marker was dropped reads `Unreadable`; only a room the account bound is then taken for
+  its service room (hidden, its reads fail with `Error::ServiceDataUnreadable` instead of
+  creating a second room), never a room by its shape alone.
+- **Event values** (`session/events.rs`, design §3.2.6): every stream event is decoded from the
+  borrowed DDP frame, and each value is weighed before it is copied, except the
+  `{uid}/notification` payload, whose strings and `content` are copied once (within the 16 MiB
+  frame limit) and then cut, and the event name, which is copied whole into `Unknown` and
+  `InquiryQueue`.
+  - Rooms and subscriptions of `{uid}/rooms-changed` and `{uid}/subscriptions-changed` go
+    through their gates (`ROOM`, `SUBSCRIPTION`): a refused one (an id over 255 bytes) gives no
+    event, a cut one carries its marks.
+  - The omnichannel streams (inquiry queue, canned responses, `stream-room-data`,
+    `{uid}/departmentAgentData`, `omnichannel.priority-changed`) are decoded once into
+    `SessionEvent::Omnichannel`, rooms and inquiries through `ROOM` and `INQUIRY`, before the
+    `Unknown` cap: a livechat room whose raw last message is megabytes still arrives.
+    `SessionEvent::omnichannel()` returns that event.
+  - An identifier over its bound gives no event (never `Unknown` with a copy of the frame):
+    ids and room ids over 255 bytes in `deleteMessage`, `messagesRead`, `videoconf`,
+    `user-activity`, `e2ekeyRequest` (its key id over 16 KiB), `user-status`, `Users:NameChanged`,
+    `Users:Deleted` (also `replaceByUser._id`), `updateAvatar`, `roles-change`, the omnichannel
+    ids; a `force_logout` session id over 255 bytes (no session id would mean every session).
+  - The typing identity of `user-activity` and `typing` is kept exact up to 300 characters (a
+    real name under `UI_Use_Real_Name` may be long in bytes) and the event is ignored past it;
+    at most the first 8 activities of at most 64 bytes are read.
+  - A `deleteMessageBulk` whose `users` or `ids` hold an entry over 255 bytes or not a string,
+    or more than 10,000 entries, is not applied: it becomes `MessagesImported { rid }` (the
+    room's timelines reset and reload). A list is never shortened (an empty `users` means every
+    user). `replaceFileAttachmentsWith` over 16 KiB is `None`.
+  - `Users:NameChanged`: a username over 255 bytes clears the username (`username_over`, never
+    the old one kept), a name is cut to 300 characters (`name_cut`); the session applies both
+    to its own `me`, and `set_user_activity` sends nothing while the identity it would send was
+    cut. A presence status text is cut to 512 bytes, a username over 255 bytes is `""`.
+  - `userData`, `banners`, `calendar`, `webdav` over 64 KiB carry `Null` (the event stays:
+    `userData` is the hint to re-read `/me`); `Unknown` arguments over 1 MiB are `Null`;
+    `stream-apps` arguments over 1 MiB keep only `[[key]]` (the refetch still happens); a
+    `uiInteraction` over 4 MiB is `ServerInteraction::Unknown(Null)` (ignored, an open view
+    stays). Each drop or `Null` writes a debug line with sizes only.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the

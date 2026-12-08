@@ -8,9 +8,10 @@
 //! one. When a list was cut and the user is not in the kept tail, whether
 //! the user is in the whole list is unknown: the UI then offers both
 //! actions (Follow and Unfollow, Star and Unstar). The desktop and the
-//! mobile facade both ask here.
+//! mobile facade both ask here. A room's `muted` and `unmuted` lists are
+//! read the same way: an unknown own state never blocks the composer.
 
-use rocketchat::models::Message;
+use rocketchat::models::{Message, Room};
 
 /// The user's own membership in a list of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,25 @@ pub fn reaction(m: &Message, key: &str, me: Option<&str>) -> OwnState {
     let r = m.reactions.as_ref().and_then(|map| map.get(key));
     let found = me.is_some_and(|me| r.is_some_and(|r| crate::reactions::reacted_by(r, me)));
     OwnState::of(found, m.bounded.reaction_totals.contains_key(key))
+}
+
+/// Whether user `me` (a username) is in the room's `muted` list. The server
+/// appends to it, so the gate keeps its tail (`muted_total` when cut).
+pub fn muted(room: &Room, me: Option<&str>) -> OwnState {
+    let found = in_list(room.muted.as_deref(), me);
+    OwnState::of(found, room.bounded.muted_total.is_some())
+}
+
+/// Whether user `me` (a username) is in the room's `unmuted` list (as
+/// [`muted`]).
+pub fn unmuted(room: &Room, me: Option<&str>) -> OwnState {
+    let found = in_list(room.unmuted.as_deref(), me);
+    OwnState::of(found, room.bounded.unmuted_total.is_some())
+}
+
+fn in_list(list: Option<&[String]>, me: Option<&str>) -> bool {
+    me.filter(|m| !m.is_empty())
+        .is_some_and(|me| list.is_some_and(|l| l.iter().any(|u| u == me)))
 }
 
 /// How many users reacted to `m` with reaction `key`: the original count

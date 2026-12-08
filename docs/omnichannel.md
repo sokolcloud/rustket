@@ -734,6 +734,9 @@ permission gets 403, so Rustket should use the server rule.
   unless a non-empty array is sent, `RC:packages/models/src/models/LivechatRooms.ts:1747-1751`):
   saving `{_id, topic}` after `{_id, tags:["alpha","beta"]}` left `tags` absent **[live]**. Always
   send the full current `tags`. `topic` omitted/`null` → unchanged, `""` → removed.
+  Rustket sends `topic` only when the editor changed it (a save keeps a topic another agent set
+  meanwhile), and refuses the save while the room's tags were cut by the client's bound
+  (`tags_cut`: neither the kept head nor no tags would keep them).
 - Blank `guestData.name`/`email`/`phone` are ignored (they cannot be cleared here); in SMS rooms
   `guestData.phone` is dropped (`room.ts:458-460`, `LivechatVisitors.saveGuestById`) **[code]**.
 - Error strings are odd **[code]**: the room custom-field regexp failure is a `Meteor.Error` whose
@@ -1361,9 +1364,9 @@ Deviations from §22.1/§22.2, forced by keeping `crates/rustket` source-compati
   `Room::visitor()`, `Room::served_by_agent()`, `Room::omnichannel_source()`. The other §22.1
   fields were added as typed fields (`response_by` is `ResponseBy`, `metrics`/`livechat_data`/
   `transcript_request` stay `Value`; also `estimated_waiting_time_queue`, `pdf_transcript_file_id`).
-- No new `SessionEvent` variants (the UI matches the enum exhaustively). Omnichannel stream
-  data arrives as `SessionEvent::Unknown` and `SessionEvent::omnichannel()` decodes it into
-  `session::OmnichannelEvent { InquiryQueue, DepartmentAgentChanged, CannedResponseChanged,
+- Omnichannel stream data is decoded once in the session pump into
+  `SessionEvent::Omnichannel` (rooms and inquiries through their gates; `SessionEvent::omnichannel()`
+  returns it), a `session::OmnichannelEvent { InquiryQueue, DepartmentAgentChanged, CannedResponseChanged,
   CannedResponseRemoved, PriorityChanged, RoomData }`; `SessionEvent::agent_status()` reads
   `statusLivechat` from `UserData`. `departmentAgentData` and `omnichannel.priority-changed`
   were added to the global subscriptions (the latter is accepted on CE **[live]**).

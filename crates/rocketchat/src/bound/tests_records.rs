@@ -12,9 +12,10 @@ use super::*;
 use crate::e2e::DecryptedMessage;
 use crate::models::admin::{AdminRoom, AdminUser, UserInRole};
 use crate::models::{
-    Email, Enabled, FileInfo, Mention, Message, MessageAttachment, OldRoomKey, ResponseBy, Room,
-    RoomParent, RoomSummary, Subscription, TeamAutocompleteItem, TeamMemberUser, User, UserRef,
-    UserServices, UserSettings, UserSummary, VideoConfUser, VisitorRef, WaitingUser,
+    Email, Enabled, FileInfo, Inquiry, Mention, Message, MessageAttachment, OldRoomKey, ResponseBy,
+    Room, RoomParent, RoomSummary, SelectedAgent, Subscription, TeamAutocompleteItem,
+    TeamMemberUser, User, UserRef, UserServices, UserSettings, UserSummary, VideoConfUser,
+    VisitorRef, WaitingUser,
 };
 
 /// A model as the gate will hand it its walked value.
@@ -31,7 +32,20 @@ macro_rules! serde_models {
         }
     )*};
 }
-serde_models!(Message, Room, Subscription, User);
+serde_models!(Message);
+
+/// Today's model: the derived code (`remote = "Self"` keeps it inherent),
+/// without the gate its `Deserialize` is.
+macro_rules! derived_models {
+    ($($t:ty),*) => {$(
+        impl Model for $t {
+            fn parse(v: &Value) -> Option<Self> {
+                <$t>::deserialize(v.clone()).ok()
+            }
+        }
+    )*};
+}
+derived_models!(Room, Subscription, User, Inquiry);
 
 /// `DecryptedMessage` reads its plaintext by hand.
 #[derive(Debug, PartialEq)]
@@ -668,7 +682,12 @@ fn names_and_texts() {
     for key in ["name", "nickname"] {
         let (out, marks, _) = user(&with(base_user(), key, json!("é".repeat(MAX_LABEL + 1))));
         assert_eq!(out[key].as_str().unwrap().chars().count(), MAX_LABEL);
-        assert!(marks.name_cut, "{key}");
+        let mark = if key == "name" {
+            marks.name_cut
+        } else {
+            marks.nickname_cut
+        };
+        assert!(mark, "{key}");
     }
     let (out, marks, _) = user(&with(base_user(), "statusText", json!("s".repeat(512))));
     assert!(out["statusText"].as_str().unwrap().len() == 512 && marks.is_empty());
@@ -975,7 +994,7 @@ fn unread_threads_fit_their_share() {
     assert!(marks.is_empty(), "{marks:?}");
 }
 
-fn profiles() -> [&'static Profile; 7] {
+fn profiles() -> [&'static Profile; 8] {
     [
         &MESSAGE,
         &OUTBOX,
@@ -984,6 +1003,7 @@ fn profiles() -> [&'static Profile; 7] {
         &ROOM,
         &SUBSCRIPTION,
         &USER,
+        &INQUIRY,
     ]
 }
 
@@ -1198,14 +1218,47 @@ fn wrong_types_are_handled_as_the_models_handle_them() {
     assert!(cases > 1000, "{cases}");
 }
 
-/// Ordinary data: every room, subscription and user of the captured
-/// fixtures passes with empty marks and reads the same (a room's last
-/// message is light by design: compared by its preview fields).
+/// Ordinary data through the gate of `T`: on every path (the generic
+/// `Deserialize`, in place, copying) today's derived model with empty
+/// marks, the same back from the cache, and the same with forged marks.
+fn ordinary<T>(x: &Value, p: &Profile, at: &str)
+where
+    T: Model + Bounded + DeserializeOwned + serde::Serialize,
+{
+    let today = T::parse(x);
+    let gate = serde_json::from_value::<T>(x.clone()).ok();
+    assert!(gate == today, "{at}: the gate differs from today's model");
+    let Some(gate) = gate else {
+        return;
+    };
+    assert!(
+        from_value::<T>(x.clone(), p).ok().as_ref() == Some(&gate),
+        "{at}"
+    );
+    assert!(from_ref::<T>(x, p).ok().as_ref() == Some(&gate), "{at}");
+    let back = from_cache::<T>(serde_json::to_value(&gate).unwrap(), p).unwrap();
+    assert!(back == gate, "{at}: the cache read-back differs");
+    let mut forged = x.clone();
+    forged[MARKS_KEY] = json!({"nameOver": true, "nameCut": true, "tunreadCut": true});
+    if forged.get("lastMessage").is_some_and(Value::is_object) {
+        forged["lastMessage"][MARKS_KEY] = json!({"partHidden": true});
+    }
+    let forged = serde_json::from_value::<T>(forged).ok();
+    assert!(
+        forged.as_ref() == Some(&gate),
+        "{at}: a forged mark was read"
+    );
+}
+
+/// Ordinary data: every room, subscription, user and inquiry of the
+/// captured fixtures passes with empty marks and reads as today's model
+/// ([`ordinary`]); the walked value reads the same (a room's last message
+/// is light by design: compared by its preview fields).
 #[test]
 fn fixtures_pass_unchanged() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut dirs = vec![dir];
-    let (mut rooms, mut subs, mut users) = (0, 0, 0);
+    let (mut rooms, mut subs, mut users, mut inquiries) = (0, 0, 0, 0);
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(d).unwrap() {
             let p = e.unwrap().path();
@@ -1234,6 +1287,7 @@ fn fixtures_pass_unchanged() {
                         if s("_id") && room_type && !o.contains_key("rid") && !o.contains_key("msg")
                         {
                             rooms += 1;
+                            ordinary::<Room>(x, &ROOM, &at.to_string());
                             let (out, marks, _) = room(x);
                             assert!(marks.is_empty(), "{at}: {marks:?}");
                             let (a, b) = (Room::parse(&out), Room::parse(x));
@@ -1265,6 +1319,7 @@ fn fixtures_pass_unchanged() {
                             && (o.contains_key("open") || o.contains_key("alert"))
                         {
                             subs += 1;
+                            ordinary::<Subscription>(x, &SUBSCRIPTION, &at.to_string());
                             let (out, marks, _) = sub(x);
                             assert!(marks.is_empty(), "{at}: {marks:?}");
                             assert!(Subscription::parse(&out) == Subscription::parse(x), "{at}");
@@ -1276,9 +1331,25 @@ fn fixtures_pass_unchanged() {
                             && !o.contains_key("msg")
                         {
                             users += 1;
+                            ordinary::<User>(x, &USER, &at.to_string());
                             let (out, marks, _) = user(x);
                             assert!(marks.is_empty(), "{at}: {marks:?}");
                             assert!(User::parse(&out) == User::parse(x), "{at}");
+                        } else if s("_id")
+                            && s("rid")
+                            && o.get("t").and_then(Value::as_str) == Some("l")
+                            && o.get("status").is_some_and(Value::is_string)
+                            && o.get("v").is_some_and(Value::is_object)
+                            && !o.contains_key("msg")
+                            && !o.contains_key("open")
+                            && !o.contains_key("alert")
+                        {
+                            inquiries += 1;
+                            ordinary::<Inquiry>(x, &INQUIRY, &at.to_string());
+                            let (out, marks, _) = check::<Inquiry, InquiryMarks>(x, &INQUIRY);
+                            assert!(marks.is_empty(), "{at}: {marks:?}");
+                            assert!(Inquiry::parse(&out) == Inquiry::parse(x), "{at}");
+                            assert!(Inquiry::parse(x).is_some(), "{at}");
                         }
                     }
                     _ => {}
@@ -1287,8 +1358,8 @@ fn fixtures_pass_unchanged() {
         }
     }
     assert!(
-        rooms > 20 && subs > 20 && users > 20,
-        "{rooms} {subs} {users}"
+        rooms > 20 && subs > 20 && users > 20 && inquiries >= 5,
+        "{rooms} {subs} {users} {inquiries}"
     );
 }
 
@@ -1344,21 +1415,37 @@ fn fields<T: DeserializeOwned>() -> &'static [&'static str] {
 /// rule names a field; the display variants lack only the listed fields.
 #[test]
 fn every_field_has_a_rule() {
-    // The derived field list of the real `Message` (its `Deserialize` is the
-    // gate; `remote = "Self"` keeps the derived code inherent).
+    // The derived field lists of the gated models (their `Deserialize` is
+    // the gate; `remote = "Self"` keeps the derived code inherent).
     let message_fields = fields_by(|r| {
         let _ = Message::deserialize(r);
     });
+    let room_fields = fields_by(|r| {
+        let _ = Room::deserialize(r);
+    });
+    let sub_fields = fields_by(|r| {
+        let _ = Subscription::deserialize(r);
+    });
+    let user_fields = fields_by(|r| {
+        let _ = User::deserialize(r);
+    });
+    let inquiry_fields = fields_by(|r| {
+        let _ = Inquiry::deserialize(r);
+    });
+    // Through the trait the gate reads a `Value`: no field list.
+    assert!(fields::<Room>().is_empty() && fields::<Inquiry>().is_empty());
     let pairs: &[(&'static [&'static str], &Table)] = &[
-        (fields::<Room>(), &ROOM_TABLE),
+        (room_fields, &ROOM_TABLE),
         (fields::<WaitingUser>(), &WAITING_USER),
         (fields::<ResponseBy>(), &RESPONSE_BY),
         (fields::<UserRef>(), &USER_REF),
-        (fields::<Subscription>(), &SUBSCRIPTION_TABLE),
+        (sub_fields, &SUBSCRIPTION_TABLE),
         (fields::<UserRef>(), &AUTHOR),
         (fields::<OldRoomKey>(), &OLD_ROOM_KEY),
         (fields::<VisitorRef>(), &VISITOR_REF),
-        (fields::<User>(), &USER_TABLE),
+        (user_fields, &USER_TABLE),
+        (inquiry_fields, &INQUIRY_TABLE),
+        (fields::<SelectedAgent>(), &SELECTED_AGENT),
         (fields::<Email>(), &EMAIL),
         (fields::<UserSettings>(), &USER_SETTINGS),
         (fields::<UserServices>(), &USER_SERVICES),
@@ -1391,6 +1478,9 @@ fn every_field_has_a_rule() {
         (&SUBSCRIPTION, &OLD_ROOM_KEY),
         (&SUBSCRIPTION, &VISITOR_REF),
         (&USER, &ENABLED),
+        (&INQUIRY, &VISITOR_REF),
+        (&INQUIRY, &SELECTED_AGENT),
+        (&INQUIRY, &LAST_MESSAGE_TABLE),
         (&PLAINTEXT, &ATTACHMENT),
     ] {
         assert!(

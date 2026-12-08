@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A text longer than 1 MiB is not sent: the editor says so and keeps the
   text (messages, edits, polls, captions, scheduled messages, a
   discussion's first message).
+- A removed flag is remembered for 30 days; it was remembered for ever,
+  and after a few thousand removed flags the flags, Later items,
+  reminders and mention groups would have stopped syncing for good. A
+  device that changed a flag while offline and comes back more than 30
+  days after another device removed it can bring that flag back.
+- Saving an omnichannel room's information sends its topic only when you
+  changed it, so a topic another agent changed meanwhile is kept.
 
 ### Fixed
 
@@ -134,6 +141,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dialog of the room's message box waits until the thread's closes. A
   file dropped while the room's upload dialog is on screen joins its
   queue instead of opening a second dialog in the thread.
+- A room, a subscription, a user, an omnichannel inquiry or a live event
+  of any size or shape no longer makes Rustket slow or short of memory:
+  each is brought to a bounded size when it arrives, from the server or
+  from the local cache. A topic, announcement or description over 64 KiB,
+  a name over 300 characters and a status text or bio past its limit are
+  shown by their beginning. In the room's settings, your profile and an
+  omnichannel room's information such a field is read-only and says "Too
+  long to edit here" (saving it would replace the original with the
+  beginning); every other field still saves. An omnichannel room with
+  more than 256 tags cannot be saved from its form.
+- When the flags, Later items, reminders and mention groups kept on the
+  server are too large to load, Rustket leaves them as they are and stops
+  syncing them instead of writing over them or creating a second hidden
+  room for them.
+- In a room whose list of muted members is too large to load whole, the
+  message box stays enabled and the member list offers both Mute and
+  Unmute: the server decides.
+- An encrypted room whose key cannot be identified waits for its keys
+  instead of creating a new key.
+- A deletion of more than 10,000 messages at once reloads the room's
+  history instead of removing the messages one by one.
 
 ## [0.4.1] - 2026-12-03
 
