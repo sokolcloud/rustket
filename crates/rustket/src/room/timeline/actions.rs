@@ -6,7 +6,9 @@ use rocketchat::ServerUrl;
 use rocketchat::models::{Message, RoomType};
 use rust_i18n::t;
 use rustket_core::Workspace;
+use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions as perm;
+use rustket_core::service_sync::valid_id;
 use rustket_ui::icon::Icon;
 use rustket_ui::widget::{MenuEntry, MenuItem};
 
@@ -182,7 +184,9 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
     if rustket_core::receipts::offers_list(ws, m) {
         v.push(Act::ReadReceipts);
     }
-    if perm::can_edit_message(ws, m, now) {
+    // Never for a message the gate shortened: the edit would save the kept
+    // beginning over the original.
+    if perm::can_edit_message(ws, m, now) && !crate::e2e::room::too_long_to_edit(m) {
         v.push(Act::Edit);
     }
     if perm::can_pin(ws, rid) {
@@ -199,13 +203,19 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
             Act::StarThread
         });
     } else if perm::can_star(ws, rid) {
-        let starred = me.is_some_and(|id| m.is_starred_by(id));
-        v.push(if starred { Act::Unstar } else { Act::Star });
+        // Both when a cut `starred` leaves the user's own state unknown.
+        let starred = own_state::star(m, me);
+        if starred.may_be_out() {
+            v.push(Act::Star);
+        }
+        if starred.may_be_in() {
+            v.push(Act::Unstar);
+        }
     }
     let omni = ws
         .room(rid)
         .is_some_and(|e| matches!(e.room_type(), RoomType::Livechat | RoomType::Voip));
-    if ws.later_tracking() && !omni && me.is_some_and(|id| m.is_starred_by(id)) {
+    if ws.later_tracking() && !omni && later_ids(m) && me.is_some_and(|id| m.is_starred_by(id)) {
         let status = ws.later().status_of(&m.id, rustket_core::later::ts_ms(m));
         v.push(if status == rustket_core::later::LaterStatus::InProgress {
             Act::LaterDone
@@ -213,7 +223,7 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
             Act::LaterReopen
         });
     }
-    if me.is_some() && subscribed && !omni {
+    if me.is_some() && subscribed && !omni && reminder_ids(m) {
         v.push(if ws.reminders().get(&m.id).is_some() {
             Act::EditReminder
         } else {
@@ -230,24 +240,22 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
     }
     if ws.settings().threads_enabled() && !omnichannel {
         // Like the web: any message; a reply follows its parent thread.
-        let replies = match m.tmid.as_deref() {
-            Some(tmid) => ws
-                .thread(tmid)
-                .and_then(|t| t.parent())
-                .or_else(|| {
-                    ws.timeline(rid)
-                        .and_then(|t| t.get(tmid))
-                        .map(|p| &p.message)
-                })
-                .and_then(|p| p.replies.as_ref()),
-            None => m.replies.as_ref(),
+        let parent = match m.tmid.as_deref() {
+            Some(tmid) => ws.thread(tmid).and_then(|t| t.parent()).or_else(|| {
+                ws.timeline(rid)
+                    .and_then(|t| t.get(tmid))
+                    .map(|p| &p.message)
+            }),
+            None => Some(m),
         };
-        let following = me.is_some_and(|id| replies.is_some_and(|r| r.iter().any(|u| u == id)));
-        v.push(if following {
-            Act::Unfollow
-        } else {
-            Act::Follow
-        });
+        // Both when a cut `replies` leaves the user's own state unknown.
+        let following = parent.map_or(OwnState::No, |p| own_state::follow(p, me));
+        if following.may_be_out() {
+            v.push(Act::Follow);
+        }
+        if following.may_be_in() {
+            v.push(Act::Unfollow);
+        }
     }
     if let Some(kept) = kept_thread_of(m).and_then(|tmid| keep_offer(ws, rid, tmid)) {
         v.push(if kept {
@@ -258,12 +266,39 @@ pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
     }
     if subscribed && !own && me.is_some() && !omnichannel {
         v.push(Act::Report);
-        v.push(Act::ReportUser);
+        // The gate empties an author id over its bound.
+        if !m.u.id.is_empty() {
+            v.push(Act::ReportUser);
+        }
     }
     if perm::can_delete_message(ws, m, now) {
         v.push(Act::Delete);
     }
     v
+}
+
+/// Whether Later can record a status for `m`: its room and message ids can
+/// key a synced entry (`service_sync::valid_id`; otherwise the edit fails
+/// with `InvalidId`).
+pub fn later_ids(m: &Message) -> bool {
+    valid_id(&m.rid) && valid_id(&m.id)
+}
+
+/// Whether a reminder can be set on `m`: as [`later_ids`], and its thread id
+/// when it is a reply.
+pub fn reminder_ids(m: &Message) -> bool {
+    later_ids(m) && m.tmid.as_deref().is_none_or(valid_id)
+}
+
+/// The toast after "Copy text" of `m`: the copy holds only the beginning
+/// when the text it reads was cut (the body, or the first attachment's
+/// text when the body is empty, as [`super::super::render::plain_text`]).
+pub fn copied_toast(m: &Message) -> String {
+    if super::super::render::plain_text_cut(m) {
+        t!("room_timeline.copied_beginning").into_owned()
+    } else {
+        t!("room_timeline.copied").into_owned()
+    }
 }
 
 /// Whether threads of room `rid` can be kept in the sidebar: threads on,
@@ -919,5 +954,203 @@ mod tests {
         assert!(!acts.contains(&Act::Forward));
         let thread = interact::available(&w, &Source::Thread("p".into()), &m, now());
         assert!(thread.contains(&Act::ReadReceipts));
+    }
+
+    fn full_ws() -> Workspace {
+        use serde_json::json;
+        ws(
+            &[
+                ("delete-own-message", &["user"]),
+                ("pin-message", &["user"]),
+                ("start-discussion", &["user"]),
+            ],
+            &[
+                ("Message_AllowEditing", json!(true)),
+                ("Message_AllowDeleting", json!(true)),
+                ("Message_AllowPinning", json!(true)),
+                ("Message_AllowStarring", json!(true)),
+                ("Threads_enabled", json!(true)),
+                ("Discussion_enabled", json!(true)),
+            ],
+            RoomType::Channel,
+        )
+    }
+
+    /// A message the gate shortened offers no Edit (the edit would save
+    /// the kept part over the original); every action by id stays.
+    #[test]
+    fn a_shortened_message_keeps_its_id_actions_but_not_edit() {
+        let w = full_ws();
+        let ordinary = available(&w, &msg("a", "me"), now());
+        assert!(ordinary.contains(&Act::Edit));
+        let mut cut = msg("a", "me");
+        cut.bounded.text_cut = Some(3 << 20);
+        let mut pruned = msg("a", "me");
+        pruned.bounded.payload_pruned = true;
+        let mut described = msg("a", "me");
+        described.attachments = Some(vec![rocketchat::models::MessageAttachment {
+            description: Some("the kept beginning".into()),
+            ..Default::default()
+        }]);
+        described.bounded.cut_attachments = vec![0];
+        for m in [&cut, &pruned, &described] {
+            let acts = available(&w, m, now());
+            assert!(!acts.contains(&Act::Edit), "{:?}", m.bounded);
+            let mut expected = ordinary.clone();
+            expected.retain(|a| *a != Act::Edit);
+            assert_eq!(acts, expected, "{:?}", m.bounded);
+        }
+        for a in [
+            Act::React,
+            Act::ReplyInThread,
+            Act::Quote,
+            Act::CopyText,
+            Act::CopyLink,
+            Act::Forward,
+            Act::Select,
+            Act::Pin,
+            Act::Star,
+            Act::Remind,
+            Act::StartDiscussion,
+            Act::Follow,
+            Act::Delete,
+        ] {
+            assert!(available(&w, &cut, now()).contains(&a), "{a:?}");
+        }
+        let other = available(&w, &msg("b", "bob"), now());
+        assert!(other.contains(&Act::Report) && other.contains(&Act::MarkUnread));
+    }
+
+    /// Remind, Later and thread flags key synced entries by id: hidden for
+    /// an id `service_sync::valid_id` refuses (the edit would fail); the
+    /// star itself stays.
+    #[test]
+    fn synced_entries_are_hidden_for_ids_they_cannot_key() {
+        let mut w = full_ws();
+        w.set_later_tracking(true);
+        let starred = |id: &str| {
+            let mut m = msg(id, "bob");
+            m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+            m
+        };
+        let ok = available(&w, &starred("a"), now());
+        assert!(ok.contains(&Act::Remind) && ok.contains(&Act::LaterDone));
+        for bad in ["a.b", "a$b", "a\u{7}b"] {
+            let acts = available(&w, &starred(bad), now());
+            assert!(!acts.contains(&Act::Remind), "{bad:?}");
+            assert!(!acts.contains(&Act::LaterDone), "{bad:?}");
+            assert!(acts.contains(&Act::Unstar), "{bad:?}");
+        }
+        let long = "x".repeat(rustket_core::service_sync::MAX_ID_CHARS + 1);
+        let acts = available(&w, &starred(&long), now());
+        assert!(!acts.contains(&Act::Remind) && !acts.contains(&Act::LaterDone));
+        // A reply whose thread id cannot key a reminder.
+        let mut reply = msg("a", "bob");
+        reply.tmid = Some(long.clone());
+        assert!(!available(&w, &reply, now()).contains(&Act::Remind));
+        assert!(!reminder_ids(&reply) && later_ids(&reply));
+        // Thread flags: the thread id too.
+        assert!(crate::workspace::flag_menu::can_flag_thread(&w, "r1", "p"));
+        assert!(!crate::workspace::flag_menu::can_flag_thread(
+            &w, "r1", &long
+        ));
+        assert!(!crate::workspace::flag_menu::can_flag_thread(
+            &w, "r1", "p.q"
+        ));
+    }
+
+    /// A cut `replies` or `starred` without the user leaves the own state
+    /// unknown: both actions are offered.
+    #[test]
+    fn an_unknown_own_state_offers_both_actions() {
+        let w = full_ws();
+        let mut m = msg("a", "bob");
+        m.replies = Some(vec!["bob".into()]);
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "bob".into() }]);
+        let plain = available(&w, &m, now());
+        assert!(plain.contains(&Act::Follow) && !plain.contains(&Act::Unfollow));
+        assert!(plain.contains(&Act::Star) && !plain.contains(&Act::Unstar));
+        m.bounded.replies_total = Some(30_000);
+        m.bounded.starred_total = Some(30_000);
+        let acts = available(&w, &m, now());
+        assert!(acts.contains(&Act::Follow) && acts.contains(&Act::Unfollow));
+        assert!(acts.contains(&Act::Star) && acts.contains(&Act::Unstar));
+        // The user in the kept tail: known.
+        m.replies = Some(vec!["me".into()]);
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+        let acts = available(&w, &m, now());
+        assert!(!acts.contains(&Act::Follow) && acts.contains(&Act::Unfollow));
+        assert!(!acts.contains(&Act::Star) && acts.contains(&Act::Unstar));
+        // A reply follows its parent's state.
+        let mut parent = msg("p", "bob");
+        parent.tcount = Some(1);
+        parent.replies = Some(vec!["bob".into()]);
+        parent.bounded.replies_total = Some(30_000);
+        let mut w = w;
+        w.open_room("r1");
+        w.apply_message(parent);
+        let mut reply = msg("c", "bob");
+        reply.tmid = Some("p".into());
+        let acts = available(&w, &reply, now());
+        assert!(acts.contains(&Act::Follow) && acts.contains(&Act::Unfollow));
+    }
+
+    /// A message whose author id the gate emptied (over its bound) can be
+    /// reported, but there is no user to report.
+    #[test]
+    fn no_report_user_without_a_user() {
+        let w = full_ws();
+        let mut m = msg("a", "bob");
+        m.u.id = String::new();
+        let acts = available(&w, &m, now());
+        assert!(acts.contains(&Act::Report));
+        assert!(!acts.contains(&Act::ReportUser));
+    }
+
+    /// A stub whose envelope the gate removed (`encrypted_too_large`) is
+    /// treated as an undecrypted message even when processed as decrypted:
+    /// no Edit, Copy text, Quote or Forward. The web's confirm-upload edge (a
+    /// stub without the mark) keeps its actions as before.
+    #[test]
+    fn only_a_stub_the_gate_made_loses_its_actions() {
+        use crate::room::timeline::interact::{self, Source};
+        use rustket_core::e2e::shown as mark;
+        let w = full_ws();
+        let mut stub = msg("a", "me");
+        stub.t = Some("e2e".into());
+        stub.msg.clear();
+        stub.attachments = Some(vec![rocketchat::models::MessageAttachment {
+            title: Some("server-file.bin".into()),
+            ..Default::default()
+        }]);
+        mark::set_marker(&mut stub, mark::DECRYPTED);
+        let mut decrypted = stub.clone();
+        decrypted.content = Some(serde_json::json!({"algorithm": "rc.v2.aes-sha2"}));
+        decrypted.msg = "plain".into();
+        let shown = interact::available(&w, &Source::Room, &decrypted, now());
+        assert!(shown.contains(&Act::CopyText) && shown.contains(&Act::Quote));
+
+        let mut marked = stub.clone();
+        marked.bounded.encrypted_too_large = true;
+        let acts = interact::available(&w, &Source::Room, &marked, now());
+        for a in [Act::Edit, Act::CopyText, Act::Quote, Act::Forward] {
+            assert!(!acts.contains(&a), "marked: {a:?}");
+        }
+        assert!(acts.contains(&Act::React) && acts.contains(&Act::Delete));
+        assert_eq!(
+            crate::e2e::room::check_edit(&w, &marked).unwrap_err(),
+            t!("room_composer.cannot_edit_too_long")
+        );
+
+        let acts = interact::available(&w, &Source::Room, &stub, now());
+        assert!(acts.contains(&Act::Quote), "unmarked: no Quote");
+        assert!(acts.contains(&Act::CopyText), "unmarked: no CopyText");
+        assert_eq!(crate::room::render::plain_text(&stub), "server-file.bin");
+        // No room key in `full_ws`: no Edit; encrypted, so no Forward.
+        assert!(!acts.contains(&Act::Forward) && !acts.contains(&Act::Edit));
+        assert_eq!(
+            crate::e2e::room::check_edit(&w, &stub).unwrap_err(),
+            t!("e2e.edit_unavailable")
+        );
     }
 }

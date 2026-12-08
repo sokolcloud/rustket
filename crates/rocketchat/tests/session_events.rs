@@ -25,7 +25,7 @@ fn load(name: &str) -> DataMessage {
 }
 
 fn decode(name: &str) -> SessionEvent {
-    decode_event(&load(name))
+    decode_event(&load(name)).unwrap()
 }
 
 const RID: &str = "6aef60d5ff2338a3f2a2c250";
@@ -450,7 +450,7 @@ fn unknown_and_malformed_events() {
         "synthetic_malformed_message",
     ] {
         let msg = load(name);
-        match decode_event(&msg) {
+        match decode_event(&msg).unwrap() {
             SessionEvent::Unknown {
                 collection,
                 event_name,
@@ -472,7 +472,10 @@ fn unknown_and_malformed_events() {
         cleared: Vec::new(),
         before: None,
     };
-    assert!(matches!(decode_event(&msg), SessionEvent::Unknown { .. }));
+    assert!(matches!(
+        decode_event(&msg).unwrap(),
+        SessionEvent::Unknown { .. }
+    ));
 }
 
 #[test]
@@ -625,7 +628,7 @@ fn messages_read_room_variant() {
     let mut m = load("synthetic_messages_read_room");
     let fields = m.fields.as_mut().unwrap();
     fields["args"][0]["tmid"] = Value::Null;
-    let SessionEvent::MessagesRead { until, tmid, .. } = decode_event(&m) else {
+    let SessionEvent::MessagesRead { until, tmid, .. } = decode_event(&m).unwrap() else {
         panic!()
     };
     assert_eq!(until.unwrap().timestamp_millis(), 1_764_753_342_123);

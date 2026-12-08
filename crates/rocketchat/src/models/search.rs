@@ -51,5 +51,7 @@ pub struct SearchResult {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SearchDocs {
+    /// A refused or invalid doc leaves the list.
+    #[serde(deserialize_with = "super::lenient::vec")]
     pub docs: Vec<Message>,
 }

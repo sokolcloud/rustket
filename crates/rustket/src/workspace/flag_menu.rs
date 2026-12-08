@@ -45,10 +45,11 @@ pub fn can_flag_room(ws: &Workspace, rid: &str) -> bool {
         && !matches!(e.room_type(), RoomType::Livechat | RoomType::Voip)
 }
 
-/// Whether threads of room `rid` can carry a flag (flagged threads are
-/// listed only while threads are enabled on the server).
-pub fn can_flag_thread(ws: &Workspace, rid: &str) -> bool {
-    ws.settings().threads_enabled() && can_flag_room(ws, rid)
+/// Whether thread `tmid` of room `rid` can carry a flag (flagged threads are
+/// listed only while threads are enabled on the server; the thread id keys
+/// the synced entry).
+pub fn can_flag_thread(ws: &Workspace, rid: &str, tmid: &str) -> bool {
+    ws.settings().threads_enabled() && valid_id(tmid) && can_flag_room(ws, rid)
 }
 
 /// The flag block: "Flag", the six colors (`current` checked) and "Remove

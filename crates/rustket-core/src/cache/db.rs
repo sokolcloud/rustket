@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rocketchat::bound::{self, Bounded, GateError, Profile};
 use rocketchat::models::Message;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -151,6 +152,67 @@ fn now_ms() -> i64 {
 
 fn to_json<T: Serialize>(v: &T) -> Result<String> {
     Ok(serde_json::to_string(v)?)
+}
+
+/// Rows of a gated kind skipped while reading (see [`gated`]).
+#[derive(Debug, Default)]
+struct Skipped {
+    refused: usize,
+    unreadable: usize,
+}
+
+impl Skipped {
+    /// One debug line with the counts, when anything was skipped.
+    fn log(&self, kind: &str) {
+        if self.refused + self.unreadable > 0 {
+            tracing::debug!(
+                kind,
+                refused = self.refused,
+                unreadable = self.unreadable,
+                "skipped cache rows"
+            );
+        }
+    }
+}
+
+/// Reads a stored row of a gated kind (design §3.3.7): the one way a gated
+/// record comes back from the cache. The row is walked under `profile` like
+/// network data, and the marks it was stored with are merged in (they can
+/// only add notes or remove actions). A gated kind is written by its own
+/// serializer, which must write its marks under `_rustketBounded` when it
+/// has any (as [`Message`]'s does), or through [`rocketchat::bound::store_marks`];
+/// a record without marks is stored exactly as before the gate. A row the
+/// gate refuses (an over-long id) or that does not parse is skipped and
+/// counted in `skipped`.
+fn gated<T: Bounded>(json: &str, profile: &Profile, skipped: &mut Skipped) -> Option<T> {
+    let v = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(error = %rocketchat::SafeJsonError(&e), "unreadable cache row");
+            skipped.unreadable += 1;
+            return None;
+        }
+    };
+    match bound::from_cache::<T>(v, profile) {
+        Ok(m) => Some(m),
+        Err(GateError::Refused(_)) => {
+            skipped.refused += 1;
+            None
+        }
+        Err(e) => {
+            tracing::debug!(error = ?e, "unreadable cache row");
+            skipped.unreadable += 1;
+            None
+        }
+    }
+}
+
+/// [`gated`] for one row, logging what it skipped.
+fn gated_one<T: Bounded>(kind: &str, json: &str, profile: &Profile) -> Option<T> {
+    let mut skipped = Skipped::default();
+    let out = gated(json, profile, &mut skipped);
+    skipped.log(kind);
+    out
 }
 
 /// Parses a stored document; one that no longer parses is skipped.
@@ -520,6 +582,23 @@ impl CacheDb {
         Ok(out)
     }
 
+    /// The documents of a gated kind, read through [`gated`] under `profile`.
+    fn gated_docs<T: Bounded>(&self, kind: &str, profile: &Profile) -> Result<Vec<T>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT json FROM docs WHERE kind = ?1")?;
+        let rows = st.query_map([kind], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        let mut skipped = Skipped::default();
+        for json in rows {
+            if let Some(v) = gated(&json?, profile, &mut skipped) {
+                out.push(v);
+            }
+        }
+        skipped.log(kind);
+        Ok(out)
+    }
+
     /// The cached documents.
     pub fn load_state(&self) -> Result<CachedState> {
         Ok(CachedState {
@@ -535,12 +614,12 @@ impl CacheDb {
             saved_at: self.meta(META_SAVED_AT)?.and_then(|s| s.parse().ok()),
             threads: CachedThreads {
                 followed: self.docs(KIND_THREAD_ROOM)?,
-                parents: self.docs(KIND_THREAD_PARENT)?,
+                parents: self.gated_docs(KIND_THREAD_PARENT, &bound::MESSAGE)?,
                 parents_synced: self.docs(KIND_THREAD_SYNCED)?,
                 starred: self.docs(KIND_THREAD_STARRED)?,
             },
             later: CachedLater {
-                messages: self.docs(KIND_LATER_MSG)?,
+                messages: self.gated_docs(KIND_LATER_MSG, &bound::MESSAGE)?,
                 scans: self.docs(KIND_LATER_SCAN)?,
                 ..Default::default()
             },
@@ -565,11 +644,13 @@ impl CacheDb {
                 .conn
                 .prepare_cached("SELECT json FROM messages WHERE tl = ?1 ORDER BY ts, id")?;
             let rows = st.query_map([&k], |r| r.get::<_, String>(0))?;
+            let mut skipped = Skipped::default();
             for json in rows {
-                if let Some(m) = from_json::<Message>("message", &json?) {
+                if let Some(m) = gated::<Message>(&json?, &bound::MESSAGE, &mut skipped) {
                     messages.push(m);
                 }
             }
+            skipped.log("message");
         }
         let stamp = self.tick();
         self.conn.execute(
@@ -578,7 +659,7 @@ impl CacheDb {
         )?;
         Ok(Some(CachedTimeline {
             key: key.clone(),
-            parent: parent.and_then(|p| from_json("parent", &p)),
+            parent: parent.and_then(|p| gated_one("parent", &p, &bound::MESSAGE)),
             messages,
         }))
     }
@@ -625,9 +706,11 @@ impl CacheDb {
             ))
         })?;
         let mut out = Vec::new();
+        // What the user typed is never cut (`OUTBOX` keeps `msg` up to 16 MiB).
+        let mut skipped = Skipped::default();
         for row in rows {
             let (json, queued, error) = row?;
-            if let Some(message) = from_json::<Message>("outbox", &json) {
+            if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
                 let state = queued & !QUEUED_SCHEDULED;
                 out.push(OutboxEntry {
                     reactions: reactions.remove(&message.id).unwrap_or_default(),
@@ -640,15 +723,17 @@ impl CacheDb {
                 });
             }
         }
+        skipped.log("outbox");
         let mut st = self
             .conn
             .prepare("SELECT json, send_at FROM scheduled WHERE uid = ?1 ORDER BY send_at, id")?;
         let rows = st.query_map([&self.user_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?;
+        let mut skipped = Skipped::default();
         for row in rows {
             let (json, send_at) = row?;
-            if let Some(message) = from_json::<Message>("scheduled", &json) {
+            if let Some(message) = gated::<Message>(&json, &bound::OUTBOX, &mut skipped) {
                 out.push(OutboxEntry {
                     reactions: reactions.remove(&message.id).unwrap_or_default(),
                     message,
@@ -660,6 +745,7 @@ impl CacheDb {
                 });
             }
         }
+        skipped.log("scheduled");
         Ok(out)
     }
 
@@ -724,6 +810,7 @@ impl CacheDb {
         let mut rows = st.query(args.as_slice())?;
         let mut found: HashMap<String, Message> = HashMap::new();
         let mut scanned = 0usize;
+        let mut skipped = Skipped::default();
         while let Some(row) = rows.next()? {
             scanned += 1;
             if scanned.is_multiple_of(256) && cancelled() {
@@ -734,7 +821,7 @@ impl CacheDb {
                 continue;
             }
             let json: String = row.get(1)?;
-            let Some(m) = from_json::<Message>("message", &json) else {
+            let Some(m) = gated::<Message>(&json, &bound::MESSAGE, &mut skipped) else {
                 continue;
             };
             if m.is_encrypted() || m.e2e.is_some() || !matcher.matches(&m) {
@@ -745,6 +832,7 @@ impl CacheDb {
                 break;
             }
         }
+        skipped.log("message");
         let mut list: Vec<Message> = found.into_values().collect();
         list.sort_by(|a, b| ts_ms(b).cmp(&ts_ms(a)).then(a.id.cmp(&b.id)));
         list.truncate(limit);

@@ -459,12 +459,25 @@ pub fn is_encrypted_message(m: &rocketchat::models::Message) -> bool {
     m.t.as_deref() == Some("e2e") || m.content.is_some()
 }
 
-/// Whether `m` can be edited as far as encryption goes: an encrypted message
-/// only when it is shown decrypted and the room key is ready; a plaintext
-/// message in an encrypted room only where unencrypted messages are allowed
-/// (it cannot be turned into an encrypted one). The error is the text for a
-/// toast.
+/// Whether an edit of `m` would save over what the client never received
+/// whole (design §3.5 "Actions"; the rule is the core's
+/// `permissions::bound_edit_refusal`).
+pub fn too_long_to_edit(m: &rocketchat::models::Message) -> bool {
+    rustket_core::permissions::bound_edit_refusal(m).is_some()
+}
+
+/// Whether `m` can be edited: never when the gate shortened it
+/// ([`too_long_to_edit`]); an encrypted message only when it is shown
+/// decrypted and the room key is ready; a plaintext message in an encrypted
+/// room only where unencrypted messages are allowed (it cannot be turned
+/// into an encrypted one). A stub whose `content` the gate removed counts as
+/// not decrypted (refused by [`too_long_to_edit`]); the web's confirm-upload
+/// edge (a stub without the mark) keeps its actions as before. The error is
+/// the text for a toast.
 pub fn check_edit(ws: &Workspace, m: &rocketchat::models::Message) -> Result<(), String> {
+    if too_long_to_edit(m) {
+        return Err(t!("room_composer.cannot_edit_too_long").into_owned());
+    }
     if m.t.as_deref() != Some("e2e") {
         return match outgoing::plain_edit_refusal(ws, &m.rid) {
             Some(e) => Err(e),
@@ -483,7 +496,9 @@ pub fn check_edit(ws: &Workspace, m: &rocketchat::models::Message) -> Result<(),
 /// Message actions not offered for encrypted messages (§10: copy link and,
 /// like the web, forward and selecting for forward; the web also disables
 /// reply-in-DM, which Rustket does not have), and edits/quotes of messages
-/// that are not shown decrypted.
+/// that are not shown decrypted. A stub whose `content` the gate removed
+/// counts as not decrypted, whatever its marker says; the web's
+/// confirm-upload edge (a stub without the mark) keeps its actions as before.
 pub fn filter_actions(
     ws: &Workspace,
     m: &rocketchat::models::Message,
@@ -496,7 +511,8 @@ pub fn filter_actions(
         }
         return;
     }
-    let decrypted = super::shown::is_decrypted(m);
+    let decrypted = super::shown::is_decrypted(m)
+        && !(rustket_core::e2e::shown::is_stub(m) && m.bounded.encrypted_too_large);
     let editable = check_edit(ws, m).is_ok();
     acts.retain(|a| match a {
         Act::CopyLink | Act::Forward | Act::Select => false,

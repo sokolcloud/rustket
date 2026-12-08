@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (unless "Mark rooms as read on open" is on). A room opened on such a
   server loads its first page once its live updates are subscribed, at
   most 3 seconds later. Without read receipts nothing changes.
+- A message longer than 1 MiB is shown by its beginning with a note under
+  it. Its "Edit" is not offered (an edit would replace the whole message
+  with the beginning), and "Copy text" copies the beginning and says so.
+  Very large or very numerous attachments, link previews, files and
+  blocks of one message are shown up to a limit, with a note for what is
+  not shown. Reactions show their true counts and "+N" when a message has
+  more than 256 different ones.
+- A text longer than 1 MiB is not sent: the editor says so and keeps the
+  text (messages, edits, polls, captions, scheduled messages, a
+  discussion's first message).
 
 ### Fixed
 
@@ -100,6 +110,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most 4 KiB of its text.
 - A log line about a server record that could not be read no longer
   carries an identifier longer than 64 bytes.
+- A message, a thread reply or a room preview of any size or shape no
+  longer makes Rustket slow or short of memory: every message is brought
+  to a bounded size when it arrives, from the server or from the local
+  cache. A very long error text from the server is cut.
+- An encrypted message too large to decrypt says so, in the room, in the
+  room list and in its notification.
+- The moderation console shows a reported message that cannot be loaded
+  as a placeholder, with the actions on its author, instead of leaving
+  the report out.
+- In a large room the notification of an older-format encrypted message
+  no longer shows its ciphertext.
 
 ## [0.4.1] - 2026-12-03
 

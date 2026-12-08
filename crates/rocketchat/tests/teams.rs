@@ -153,7 +153,8 @@ fn notify_user(args: Value) -> DataMessage {
 fn video_conference_signals_are_validated() {
     let ok = decode_event(&notify_user(
         json!([{"action": "accepted", "params": {"callId": "c", "uid": "u", "rid": "r"}}]),
-    ));
+    ))
+    .unwrap();
     assert!(matches!(
         ok,
         SessionEvent::VideoConference(ref s) if s.action == VideoConfAction::Accepted && s.rid == "r"
@@ -166,7 +167,7 @@ fn video_conference_signals_are_validated() {
     ] {
         assert!(
             matches!(
-                decode_event(&notify_user(spoof.clone())),
+                decode_event(&notify_user(spoof.clone())).unwrap(),
                 SessionEvent::Unknown { .. }
             ),
             "{spoof}"

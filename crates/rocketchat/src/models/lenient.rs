@@ -155,11 +155,49 @@ impl LoggedId {
     }
 }
 
+/// Warn lines one list writes for its skipped elements before it sums the
+/// rest up in one line ([`DropLog`]).
+pub(crate) const LOGGED_DROPS: usize = 5;
+
+/// The warn lines of one list's skipped elements: the first
+/// [`LOGGED_DROPS`] get their own line, the others one summary line with the
+/// list's counts ([`DropLog::finish`]). A refusal by the gate is logged by
+/// the gate at debug level and takes no line here.
+#[derive(Default)]
+pub(crate) struct DropLog {
+    lines: usize,
+    unlogged: usize,
+}
+
+impl DropLog {
+    /// Whether the next skipped element gets its own warn line.
+    pub(crate) fn take_line(&mut self) -> bool {
+        if self.lines < LOGGED_DROPS {
+            self.lines += 1;
+            true
+        } else {
+            self.unlogged += 1;
+            false
+        }
+    }
+
+    /// The summary line of a list of `T`, when lines were left out.
+    pub(crate) fn finish<T>(&self, refused: usize, dropped: usize) {
+        if self.unlogged > 0 {
+            let ty = std::any::type_name::<T>();
+            let unlogged = self.unlogged;
+            tracing::warn!(ty, refused, dropped, unlogged, "skipped more list elements");
+        }
+    }
+}
+
 /// Parses a top-level list (messages, rooms, …), skipping invalid elements.
 /// Drops are logged at warn level with the element `_id` (its length when it
 /// is over 64 bytes) and the error without payload text ([`SafeJsonError`]),
-/// never content. Nothing is refused here (that is the transport's,
-/// `rest::record`); the raw times are taken from every element.
+/// never content; the first [`LOGGED_DROPS`] of the list, then one summary
+/// line. An element the gate refuses (a nested `Message`'s
+/// [`crate::bound::is_refusal`]) counts as `refused`; the raw times are taken
+/// from every element.
 pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
     let items = match v {
         Value::Array(items) => items,
@@ -170,6 +208,7 @@ pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
         items: Vec::with_capacity(items.len()),
         ..Counted::default()
     };
+    let mut log = DropLog::default();
     for item in items {
         out.note_times(
             item.get("ts").and_then(raw_time),
@@ -178,12 +217,16 @@ pub fn counted<T: DeserializeOwned>(v: Value) -> Counted<T> {
         let id = LoggedId::of(&item);
         match serde_json::from_value(item) {
             Ok(t) => out.items.push(t),
+            Err(e) if crate::bound::is_refusal(&e) => out.refused += 1,
             Err(e) => {
                 out.dropped += 1;
-                id.log_skipped::<T>(&e);
+                if log.take_line() {
+                    id.log_skipped::<T>(&e);
+                }
             }
         }
     }
+    log.finish::<T>(out.refused, out.dropped);
     out
 }
 
@@ -287,5 +330,18 @@ mod tests {
             "{}",
             lines[1]
         );
+    }
+
+    /// The first five drops of a list get a warn line each, the rest one
+    /// summary line with the counts.
+    #[test]
+    fn counted_logs_five_drops_then_a_summary() {
+        let items: Vec<Value> = (0..12)
+            .map(|i| json!({"_id": format!("bad{i}"), "_n": "x"}))
+            .collect();
+        let (c, lines) = logged(Value::Array(items));
+        assert_eq!(c.dropped, 12);
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[5].contains("dropped=12"), "{}", lines[5]);
     }
 }

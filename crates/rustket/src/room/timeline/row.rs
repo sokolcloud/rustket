@@ -10,6 +10,7 @@ use rocketchat::{RcDate, ServerUrl};
 use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::config::UiPrefs;
+use rustket_core::own_state::{self, OwnState};
 use rustket_core::room_list::Avatar;
 use rustket_core::timeline::{DeliveryState, TimelineItem};
 use rustket_core::{ServerId, Workspace};
@@ -335,11 +336,14 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
             continue;
         }
         let piece = emoji_piece(key, &rc);
-        let mine = me.is_some_and(|u| rustket_core::reactions::reacted_by(r, u));
-        let who = reactors_tip(r, rc.use_real_names);
+        // An unknown own state (a cut list without the user) is drawn as not
+        // reacted; a click still sends an explicit add or remove.
+        let mine = own_state::reaction(m, key, me) == OwnState::Yes;
+        let count = own_state::reaction_count(m, key);
+        let who = reactors_tip(r, count, rc.use_real_names);
         let pill = reaction_pill(
             emoji_element::<Message>(piece, 16.0),
-            render_count(r.usernames.len()),
+            render_count(count),
             mine,
             can_react.then(|| Message::React(m.id.clone(), key.clone())),
         );
@@ -356,6 +360,17 @@ fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
     }
     if pills.is_empty() {
         return None;
+    }
+    // Reaction keys the gate dropped past its cap.
+    if m.bounded.more_reactions > 0 {
+        pills.push(chip(
+            t!(
+                "room_render.reactions_more",
+                count = m.bounded.more_reactions
+            )
+            .into_owned(),
+            ChipKind::Neutral,
+        ));
     }
     pills.push(icon_button_with(
         Icon::Users,
@@ -387,23 +402,24 @@ const TIP_USERS: usize = 20;
 
 /// The users a reaction's tooltip names: the first [`TIP_USERS`] (real
 /// names when they are known for all), then "+K" for the rest.
-pub(crate) fn reactors_tip(r: &rocketchat::models::Reaction, real: bool) -> String {
+/// `total`: how many users gave the reaction (`own_state::reaction_count`),
+/// so "+K" also counts those a cut list no longer holds.
+pub(crate) fn reactors_tip(r: &rocketchat::models::Reaction, total: usize, real: bool) -> String {
     let names = match (&r.names, real) {
         (Some(names), true) if names.len() == r.usernames.len() => names,
         _ => &r.usernames,
     };
+    let named = names.len().min(TIP_USERS);
     let mut who = names
         .iter()
-        .take(TIP_USERS)
+        .take(named)
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
-    if names.len() > TIP_USERS {
+    let rest = total.max(names.len()) - named;
+    if rest > 0 {
         who.push(' ');
-        who.push_str(&t!(
-            "room_render.reactions_more",
-            count = names.len() - TIP_USERS
-        ));
+        who.push_str(&t!("room_render.reactions_more", count = rest));
     }
     who
 }
@@ -1023,17 +1039,20 @@ mod tests {
             usernames: (0..n).map(|i| format!("u{i}")).collect(),
             names: names.then(|| (0..n).map(|i| format!("N{i}")).collect()),
         };
-        assert_eq!(reactors_tip(&r(3, false), true), "u0, u1, u2");
-        assert_eq!(reactors_tip(&r(3, true), true), "N0, N1, N2");
-        assert_eq!(reactors_tip(&r(3, true), false), "u0, u1, u2");
+        assert_eq!(reactors_tip(&r(3, false), 3, true), "u0, u1, u2");
+        assert_eq!(reactors_tip(&r(3, true), 3, true), "N0, N1, N2");
+        assert_eq!(reactors_tip(&r(3, true), 3, false), "u0, u1, u2");
         let more = rust_i18n::t!("room_render.reactions_more", count = 4980).into_owned();
-        let tip = reactors_tip(&r(5000, false), false);
+        let tip = reactors_tip(&r(5000, false), 5000, false);
         assert_eq!(tip.matches(", ").count(), 19, "{tip}");
         assert!(
             tip.starts_with("u0, u1,") && tip.ends_with(&format!("u19 {more}")),
             "{tip}"
         );
-        assert_eq!(reactors_tip(&r(20, false), false).matches(", ").count(), 19);
+        assert_eq!(
+            reactors_tip(&r(20, false), 20, false).matches(", ").count(),
+            19
+        );
     }
 
     // The `@login` badge of an aliased message was a plain text: a long
@@ -1180,6 +1199,47 @@ mod tests {
             sequential,
             ..RowFlags::default()
         }
+    }
+
+    /// A cut reaction shows its true count (`reaction_totals`), reaction keys
+    /// the gate dropped a final "+N" chip; neither without its mark.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn reactions_show_totals_and_dropped_keys() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let mut item = own("m1", "ok", DeliveryState::Sent);
+        item.message.reactions = Some(
+            [(
+                ":tada:".to_owned(),
+                rocketchat::models::Reaction {
+                    usernames: vec!["bob".into(), "carol".into()],
+                    names: None,
+                },
+            )]
+            .into(),
+        );
+        let texts = |item: &TimelineItem| {
+            rust_i18n::set_locale("en");
+            crate::tree_probe::texts(build(&env, item, RowFlags::default(), None, Utc::now()))
+        };
+        let plain = texts(&item);
+        assert!(plain.contains(&"2".to_owned()), "{plain:?}");
+        assert!(
+            !plain.iter().any(|t| t == "30000" || t == "+5"),
+            "{plain:?}"
+        );
+        item.message
+            .bounded
+            .reaction_totals
+            .insert(":tada:".into(), 30_000);
+        item.message.bounded.more_reactions = 5;
+        let cut = texts(&item);
+        assert!(cut.contains(&"30000".to_owned()), "{cut:?}");
+        assert!(cut.contains(&"+5".to_owned()), "{cut:?}");
+        // The tooltip's "+K" counts the users the cut list no longer holds.
+        let r = &item.message.reactions.as_ref().unwrap()[":tada:"];
+        assert_eq!(reactors_tip(r, 30_000, false), "bob, carol +29998");
     }
 
     #[test]

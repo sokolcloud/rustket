@@ -10,12 +10,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::RcDate;
 use crate::models::{
     CustomEmoji, CustomUserStatus, Message, Permission, Role, Room, RoomType, Setting,
     Subscription, User, UserRef, UserStatus, lenient,
 };
 use crate::uikit::ServerInteraction;
+use crate::{RcDate, bound};
 
 /// Stream (publication) names.
 pub mod streams {
@@ -450,21 +450,29 @@ pub enum SessionEvent {
     },
 }
 
-/// Decodes one stream data message into an event. Never fails: unknown or
-/// malformed payloads become [`SessionEvent::Unknown`] (logged at debug level).
-pub fn decode_event(msg: &DataMessage) -> SessionEvent {
+/// Decodes one stream data message into an event. `None` when the gate
+/// refused the record the payload carries (a message with an own or placing
+/// id over 255 bytes, a notification about one): nothing is delivered for
+/// it. Unknown or malformed payloads become [`SessionEvent::Unknown`]
+/// (logged at debug level).
+pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
     let event_name = msg.event_name().unwrap_or_default();
     let args = msg.args().unwrap_or_default();
     // `stream-apps` events stay `Unknown` (no dedicated variant yet) without
     // the "undecoded" log line.
     if msg.collection == streams::APPS {
-        return SessionEvent::Unknown {
+        return Some(SessionEvent::Unknown {
             collection: msg.collection.clone(),
             event_name: event_name.to_owned(),
             args: Value::Array(args.to_vec()),
-        };
+        });
     }
-    match decode_known(&msg.collection, event_name, args) {
+    match decode_gated(&msg.collection, event_name, args) {
+        Gated::Event(ev) => return Some(ev),
+        Gated::Refused => return None,
+        Gated::Other => {}
+    }
+    Some(match decode_known(&msg.collection, event_name, args) {
         Some(ev) => ev,
         None => {
             tracing::debug!(
@@ -478,7 +486,116 @@ pub fn decode_event(msg: &DataMessage) -> SessionEvent {
                 args: Value::Array(args.to_vec()),
             }
         }
+    })
+}
+
+/// What a payload that carries a gated message became.
+enum Gated {
+    Event(SessionEvent),
+    /// Refused by the gate: no event.
+    Refused,
+    /// Not such a payload, or malformed: decoded as before (an invalid one
+    /// becomes `Unknown`).
+    Other,
+}
+
+/// The payloads that carry a message: `stream-room-messages`, the ephemeral
+/// `{uid}/message` and the `{uid}/notification` event. A message goes
+/// through the gate on the borrowed frame ([`bound::from_ref`], which copies
+/// only what it keeps).
+fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
+    let kind = event.split_once('/').map(|(_, k)| k);
+    match (collection, kind) {
+        (streams::ROOM_MESSAGES, _) => {
+            let Some(first) = args.first() else {
+                return Gated::Other;
+            };
+            let room_participant = args
+                .get(1)
+                .and_then(|meta| meta.get("roomParticipant"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match gate_message(first) {
+                Ok(m) => Gated::Event(SessionEvent::Message {
+                    message: Box::new(m),
+                    room_participant,
+                }),
+                Err(g) => g,
+            }
+        }
+        (streams::NOTIFY_USER, Some("message")) => match args.first().map(gate_message) {
+            Some(Ok(m)) => Gated::Event(SessionEvent::EphemeralMessage(Box::new(m))),
+            Some(Err(g)) => g,
+            None => Gated::Other,
+        },
+        (streams::NOTIFY_USER, Some("notification")) => match args.first() {
+            Some(first) => notification(first),
+            None => Gated::Other,
+        },
+        _ => Gated::Other,
     }
+}
+
+/// A streamed message through the gate; `Err` is what its event becomes
+/// when it is not kept ([`Gated::Refused`] or [`Gated::Other`]).
+fn gate_message(v: &Value) -> Result<Message, Gated> {
+    bound::from_ref::<Message>(v, &bound::MESSAGE).map_err(|e| match e {
+        bound::GateError::Refused(_) => Gated::Refused,
+        bound::GateError::Invalid(e) => {
+            tracing::debug!(error = %crate::SafeJsonError(&e), "invalid message payload");
+            Gated::Other
+        }
+    })
+}
+
+/// Characters of a notification's `title` and its room `name`.
+const NOTIFICATION_LABEL: usize = bound::MAX_LABEL;
+/// Bytes of a notification's `text` and of its message's `msg`.
+const NOTIFICATION_TEXT: usize = 4 * 1024;
+/// JSON size up to which a notification's encrypted `content` is kept.
+const NOTIFICATION_CONTENT: usize = 64 << 10;
+
+/// `{uid}/notification` under its bounds (design §3.4): a payload id over
+/// [`bound::MAX_ID`] drops the notification; the title and the room name
+/// are cut as labels, the text and the message's `msg` to 4 KiB, an
+/// encrypted `content` over 64 KiB is `None`.
+fn notification(v: &Value) -> Gated {
+    let payload = v.get("payload");
+    let over = ["_id", "rid", "tmid"].iter().any(|k| {
+        payload
+            .and_then(|p| p.get(*k))
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() > bound::MAX_ID)
+    });
+    if over {
+        tracing::debug!("notification refused: an id is over its bound");
+        return Gated::Refused;
+    }
+    let Some(mut n) = parse::<DesktopNotification>(v) else {
+        return Gated::Other;
+    };
+    let label = |s: &mut String| {
+        if let Some(at) = bound::text::label_cut_chars(s, NOTIFICATION_LABEL) {
+            bound::text::cut_owned(s, at, Some(bound::text::ELLIPSIS));
+        }
+    };
+    let text = |s: &mut String| {
+        if let Some(at) = bound::text::text_cut(s, NOTIFICATION_TEXT) {
+            bound::text::cut_owned(s, at, None);
+        }
+    };
+    label(&mut n.title);
+    text(&mut n.text);
+    if let Some(name) = &mut n.payload.name {
+        label(name);
+    }
+    text(&mut n.payload.message.msg);
+    if n.payload.message.content.as_ref().is_some_and(|c| {
+        bound::raw_json_size(c, NOTIFICATION_CONTENT, bound::MAX_VALUE_DEPTH).is_none()
+    }) {
+        n.payload.message.content = None;
+    }
+    Gated::Event(SessionEvent::Notification(Box::new(n)))
 }
 
 fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
@@ -493,12 +610,6 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
             None
         }
     }
-}
-
-/// Parses a message-bearing payload. Oversized `md` trees are dropped by the
-/// model (see [`crate::models::md::normalize`]).
-fn parse_message<T: DeserializeOwned>(v: &Value) -> Option<T> {
-    parse(v)
 }
 
 /// Removes `services` (hashed login tokens, 2FA data) from a `userData` payload.
@@ -521,18 +632,6 @@ fn opt_str(v: Option<&Value>) -> Option<String> {
 
 fn decode_known(collection: &str, event: &str, args: &[Value]) -> Option<SessionEvent> {
     match collection {
-        streams::ROOM_MESSAGES => {
-            let m: Message = parse_message(args.first()?)?;
-            let room_participant = args
-                .get(1)
-                .and_then(|meta| meta.get("roomParticipant"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            Some(SessionEvent::Message {
-                message: Box::new(m),
-                room_participant,
-            })
-        }
         streams::NOTIFY_USER => {
             let (_, kind) = event.split_once('/')?;
             decode_notify_user(kind, args)
@@ -564,11 +663,10 @@ fn change<T: DeserializeOwned>(args: &[Value]) -> Option<(ChangeKind, T)> {
 fn decode_notify_user(kind: &str, args: &[Value]) -> Option<SessionEvent> {
     let first = args.first();
     Some(match kind {
-        "message" => SessionEvent::EphemeralMessage(Box::new(parse_message(first?)?)),
-        "notification" => SessionEvent::Notification(Box::new(parse(first?)?)),
         "rooms-changed" => {
             let kind = ChangeKind::parse(args.first()?.as_str()?)?;
-            let room: Room = parse_message(args.get(1)?)?;
+            // Its last message passes the gate (`bound::last_message`).
+            let room: Room = parse(args.get(1)?)?;
             SessionEvent::RoomChanged {
                 kind,
                 room: Box::new(room),

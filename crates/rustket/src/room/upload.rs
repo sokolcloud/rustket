@@ -407,6 +407,12 @@ impl Uploads {
                 // Mention groups expand first, as in the composer: the
                 // `@all` check and the upload see the same text.
                 let text = caption(ctx.workspace, ctx.server_id, ctx.rid, &d.message);
+                // Both texts stay in the dialog.
+                if super::composer::text::too_many_bytes(&text)
+                    || super::composer::text::too_many_bytes(d.description.trim())
+                {
+                    return Action::effect(super::composer::too_many_bytes());
+                }
                 if !d.broad_ok
                     && ctx.prefs.confirm_broad_mentions
                     && let Some(mut c) =

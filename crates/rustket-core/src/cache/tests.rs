@@ -1593,3 +1593,324 @@ fn json_error_text_holds_no_stored_content() {
         "{text}"
     );
 }
+
+/// Marks every field of `MessageMarks` can hold that a plain row keeps
+/// after `fit_to` (no attachment index, no reaction).
+fn stored_marks() -> rocketchat::bound::MessageMarks {
+    rocketchat::bound::MessageMarks {
+        text_cut: Some(5_000_000),
+        more_attachments: 3,
+        more_reactions: 2,
+        replies_total: Some(30_000),
+        starred_total: Some(40_000),
+        part_hidden: true,
+        payload_pruned: true,
+        encrypted_too_large: true,
+        ..Default::default()
+    }
+}
+
+/// The rows of `sql` (one text column).
+fn rows(db: &CacheDb, sql: &str) -> Vec<String> {
+    let mut st = db.conn_ref().prepare(sql).unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// What the gate marked survives a restart: timeline rows, the thread
+/// parent, sidebar thread parents and the Later view's messages are read
+/// back through `from_cache`, which merges the stored marks.
+#[test]
+fn marks_survive_the_cache() {
+    use rocketchat::bound;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let mut marked = msg("R1-a", "R1", 1_000, "u2");
+    marked.bounded = stored_marks();
+    // A text the gate cut (its marks derived, not stored by hand).
+    let long = serde_json::json!({"_id": "R1-b", "rid": "R1", "ts": {"$date": 2_000},
+        "msg": "y".repeat((1 << 20) + 5), "u": {"_id": "u2", "username": "u2"}});
+    let cut: Message = bound::from_value(long, &bound::MESSAGE).unwrap();
+    assert_eq!(cut.bounded.text_cut, Some((1 << 20) + 5));
+    let mut parent = msg("P", "R1", 500, "u2");
+    parent.bounded = stored_marks();
+    db.write(Batch {
+        timelines: vec![
+            timeline("R1", vec![marked.clone(), cut.clone()]),
+            CachedTimeline {
+                key: TimelineKey::thread("R1", "P"),
+                parent: Some(parent.clone()),
+                messages: vec![msg("R1-r", "R1", 600, "u2")],
+            },
+        ],
+        threads: Some(CachedThreads {
+            parents: vec![parent.clone()],
+            ..Default::default()
+        }),
+        later: Some(CachedLater {
+            messages: vec![marked.clone()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    // Written under `_rustketBounded`, only where there are marks.
+    let json = rows(&db, "SELECT json FROM messages WHERE id = 'R1-a'");
+    assert!(json[0].contains("\"_rustketBounded\":{"), "{}", json[0]);
+    let plain = rows(&db, "SELECT json FROM messages WHERE id = 'R1-r'");
+    assert!(!plain[0].contains("_rustketBounded"), "{}", plain[0]);
+    drop(db);
+    let mut db = open(tmp.path(), "u1");
+    let t = db.load_timeline(&TimelineKey::room("R1")).unwrap().unwrap();
+    assert_eq!(t.messages, vec![marked.clone(), cut]);
+    assert_eq!(t.messages[0].bounded, stored_marks());
+    let th = db
+        .load_timeline(&TimelineKey::thread("R1", "P"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(th.parent.unwrap().bounded, stored_marks());
+    let state = db.load_state().unwrap();
+    assert_eq!(state.threads.parents, vec![parent]);
+    assert_eq!(state.later.messages, vec![marked]);
+}
+
+/// A message row is stored as it was before the gate, byte for byte, when
+/// it carries no marks: the gated model of every captured message
+/// serializes as the model the derived code builds.
+#[test]
+fn ordinary_rows_are_stored_as_before() {
+    fn values(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.contains_key("_id") && o.contains_key("rid") && o.contains_key("u") {
+                    out.push(v.clone());
+                }
+                o.values().for_each(|c| values(c, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|c| values(c, out)),
+            _ => {}
+        }
+    }
+    let mut list = Vec::new();
+    for name in [
+        "channels_history.json",
+        "load_history.json",
+        "load_history_system.json",
+        "chat_get_message.json",
+        "chat_get_pinned.json",
+        "chat_get_starred.json",
+        "chat_get_mentioned.json",
+        "chat_get_thread_messages.json",
+        "chat_get_threads_list.json",
+        "chat_search.json",
+        "chat_sync_messages.json",
+        "chat_send_message.json",
+        "chat_update.json",
+        "message_forwarded.json",
+        "rooms_media_confirm.json",
+        "e2e/chat_get_message_e2e.json",
+        "e2e/chat_get_message_e2e_upload.json",
+    ] {
+        values(&fixture(name), &mut list);
+    }
+    assert!(list.len() > 30, "{}", list.len());
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    for (i, v) in list.into_iter().enumerate() {
+        // The derived parse, without the gate (what the cache stored before).
+        let before = Message::deserialize(v.clone()).unwrap();
+        let gated: Message = serde_json::from_value(v).unwrap();
+        assert!(
+            rocketchat::bound::Marks::is_empty(&gated.bounded),
+            "{}",
+            gated.id
+        );
+        let expected = serde_json::to_string(&before).unwrap();
+        assert_eq!(
+            serde_json::to_string(&gated).unwrap(),
+            expected,
+            "{}",
+            gated.id
+        );
+        if gated.is_encrypted() {
+            continue;
+        }
+        let rid = format!("T{i}");
+        let mut m = gated;
+        m.rid.clone_from(&rid);
+        let expected = serde_json::to_string(&m).unwrap();
+        db.write(Batch {
+            timelines: vec![timeline(&rid, vec![m.clone()])],
+            ..Default::default()
+        })
+        .unwrap();
+        let stored = rows(
+            &db,
+            &format!(
+                "SELECT m.json FROM messages m JOIN timelines t ON t.key = m.tl WHERE t.rid = '{rid}'"
+            ),
+        );
+        assert_eq!(stored, vec![expected], "{}", m.id);
+        let back = db.load_timeline(&TimelineKey::room(&rid)).unwrap().unwrap();
+        assert_eq!(back.messages, vec![m]);
+    }
+}
+
+/// A forged row with every mark set (a tampered cache file) still shows
+/// its text and attachments: a mark only adds notes or removes actions. An
+/// envelope is never hidden by `encrypted_too_large`.
+#[test]
+fn forged_marks_still_show_the_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let mut m = msg("R1-f", "R1", 1_000, "u2");
+    m.attachments = Some(vec![MessageAttachment {
+        title: Some("kept card".into()),
+        text: Some("kept text".into()),
+        ..Default::default()
+    }]);
+    m.reactions = Some(
+        [(
+            ":x:".to_owned(),
+            rocketchat::models::Reaction {
+                usernames: vec!["a".into(), "b".into(), "c".into()],
+                names: None,
+            },
+        )]
+        .into(),
+    );
+    let mut e2e = msg("R1-e", "R1", 2_000, "u2");
+    e2e.t = Some("e2e".into());
+    e2e.msg.clear();
+    e2e.content = Some(
+        json!({"algorithm": "rc.v2.aes-sha2", "kid": "k", "iv": "aXY=", "ciphertext": "Y2lwaGVy"}),
+    );
+    db.write(Batch {
+        timelines: vec![timeline("R1", vec![m.clone(), e2e.clone()])],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut forged = serde_json::to_value(stored_marks()).unwrap();
+    forged["cutAttachments"] = json!([0, 7]);
+    // Below the three listed reactors: it would lower the shown count.
+    forged["reactionTotals"] = json!({":x:": 1});
+    let set = |id: &str| {
+        db.conn_ref()
+            .execute(
+                "UPDATE messages SET json = json_set(json, '$._rustketBounded', json(?1)) WHERE id = ?2",
+                rusqlite::params![forged.to_string(), id],
+            )
+            .unwrap();
+    };
+    set("R1-f");
+    set("R1-e");
+    let t = db.load_timeline(&TimelineKey::room("R1")).unwrap().unwrap();
+    let (f, e) = (&t.messages[0], &t.messages[1]);
+    assert_eq!(f.msg, m.msg);
+    assert_eq!(f.attachments, m.attachments);
+    // Read, fitted to the row: the index past its attachments and the
+    // total below its listed reactors are dropped.
+    assert_eq!(f.bounded.text_cut, Some(5_000_000));
+    assert_eq!(f.bounded.cut_attachments, vec![0]);
+    assert!(f.bounded.reaction_totals.is_empty());
+    assert_eq!(crate::own_state::reaction_count(f, ":x:"), 3);
+    assert_eq!(e.content, e2e.content);
+    assert!(e.bounded.encrypted_too_large);
+    assert!(!crate::e2e::shown::is_stub(e));
+}
+
+/// What the user typed is never cut on its way through the cache
+/// (`OUTBOX` keeps `msg` up to 16 MiB), unsent or scheduled.
+#[test]
+fn the_outbox_keeps_a_long_unsent_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let text = "ж".repeat(1 << 20); // 2 MiB of UTF-8
+    let mut unsent = msg("o1", "R1", 5, "u1");
+    unsent.msg.clone_from(&text);
+    let mut later = msg("o2", "R1", 6, "u1");
+    later.msg.clone_from(&text);
+    let entries = vec![
+        OutboxEntry {
+            message: unsent,
+            queued: true,
+            maybe_sent: false,
+            error: None,
+            send_at: None,
+            scheduled: false,
+            reactions: Vec::new(),
+        },
+        OutboxEntry {
+            message: later,
+            queued: false,
+            maybe_sent: false,
+            error: None,
+            send_at: Some(10_000),
+            scheduled: false,
+            reactions: Vec::new(),
+        },
+    ];
+    db.write(Batch {
+        outbox: Some(entries.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    let db = open(tmp.path(), "u1");
+    let back = db.load_outbox().unwrap();
+    assert_eq!(back.len(), 2);
+    for e in &back {
+        assert_eq!(e.message.msg.len(), text.len());
+        assert_eq!(e.message.bounded.text_cut, None);
+    }
+    assert_eq!(back, entries);
+}
+
+/// A stored row the gate refuses (an id over 255 bytes) is skipped; the
+/// others are read.
+#[test]
+fn refused_rows_are_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    db.write(Batch {
+        timelines: vec![timeline("R1", messages("R1", 3))],
+        ..Default::default()
+    })
+    .unwrap();
+    db.conn_ref()
+        .execute(
+            "UPDATE messages SET json = json_set(json, '$.tmid', ?1) WHERE id = 'R1-m001'",
+            ["t".repeat(300)],
+        )
+        .unwrap();
+    let t = db.load_timeline(&TimelineKey::room("R1")).unwrap().unwrap();
+    let ids: Vec<&str> = t.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["R1-m000", "R1-m002"]);
+}
+
+/// The marks a decrypted payload brought describe plaintext: the stored
+/// form of a processed message keeps only those of the server's own lists.
+#[test]
+fn payload_marks_never_reach_the_file() {
+    let mut m = decrypted("e1", "R1", "secret");
+    m.bounded = stored_marks();
+    m.bounded.reaction_totals.insert(":a:".into(), 12_000);
+    let stored = sanitize::message(&m).unwrap();
+    assert_eq!(
+        stored.bounded,
+        rocketchat::bound::MessageMarks {
+            more_reactions: 2,
+            reaction_totals: [(":a:".to_owned(), 12_000)].into(),
+            replies_total: Some(30_000),
+            starred_total: Some(40_000),
+            encrypted_too_large: true,
+            ..Default::default()
+        }
+    );
+    // An unprocessed message keeps its marks as they are.
+    let mut raw = msg("p", "R1", 1, "u1");
+    raw.bounded = stored_marks();
+    assert_eq!(sanitize::message(&raw).unwrap().bounded, stored_marks());
+}

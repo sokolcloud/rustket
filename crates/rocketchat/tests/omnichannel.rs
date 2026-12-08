@@ -47,6 +47,7 @@ fn decode(name: &str) -> SessionEvent {
         cleared: Vec::new(),
         before: None,
     })
+    .unwrap()
 }
 
 fn omni(name: &str) -> OmnichannelEvent {
@@ -91,7 +92,11 @@ fn inquiries() {
     assert_eq!(i.source.as_ref().unwrap().kind, SourceType::Api);
     let lm = i.last_message.as_deref().unwrap();
     assert_eq!(lm.t.as_deref(), Some("livechat_transfer_history"));
-    let td = lm.transfer_data.as_ref().unwrap();
+    // The last message is light (`bound::LAST_MESSAGE`): no `transferData`;
+    // the full message keeps it.
+    assert!(lm.transfer_data.is_none());
+    let full: Message = serde_json::from_value(v["inquiries"][0]["lastMessage"].clone()).unwrap();
+    let td = full.transfer_data.as_ref().unwrap();
     assert_eq!(td.scope, TransferScope::Department);
     assert_eq!(td.next_department.as_ref().unwrap().id, DEPT);
     assert_eq!(td.transferred_by.as_ref().unwrap().display_name(), "Admin");
@@ -139,10 +144,13 @@ fn rooms() {
         Some(8.47)
     );
     assert_eq!(c.visitor().unwrap().activity, ["2026-11"]);
-    assert_eq!(
-        c.last_message.as_ref().unwrap().transcript_requested,
-        Some(false)
-    );
+    // The last message is light (`bound::LAST_MESSAGE`): no
+    // `transcriptRequested`; the full message keeps it.
+    assert_eq!(c.last_message.as_ref().unwrap().transcript_requested, None);
+    let full: Message =
+        serde_json::from_value(fixture("rooms_info_closed")["room"]["lastMessage"].clone())
+            .unwrap();
+    assert_eq!(full.transcript_requested, Some(false));
 
     let hist: Vec<Room> = list("contacts_history", "history");
     assert_eq!(hist.len(), 1);

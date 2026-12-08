@@ -548,9 +548,12 @@ impl State {
                 None => body = body.push(muted(t!("admin.loading"))),
                 Some(data) => {
                     for rm in &data.messages {
-                        let Some(msg) = &rm.message else { continue };
-                        body =
-                            body.push(message_card(rm, msg, d.msg_reports.get(&msg.id), can_act));
+                        body = body.push(match &rm.message {
+                            Some(msg) => message_card(rm, msg, d.msg_reports.get(&msg.id), can_act),
+                            // Refused by the gate: the report stays visible,
+                            // the user-level actions below still apply.
+                            None => unavailable_card(rm),
+                        });
                     }
                     if data.messages.is_empty() {
                         body = body.push(muted(t!("admin.mod.no_messages")));
@@ -625,6 +628,34 @@ impl State {
     }
 }
 
+/// The room and date line of a reported message's card.
+fn card_head<'a>(rm: &'a rocketchat::models::admin::ReportedMessage) -> Element<'a, Message> {
+    let room = rm
+        .room
+        .as_ref()
+        .and_then(|r| r.fname.clone().or(r.name.clone()))
+        .unwrap_or_default();
+    row![
+        muted(format!("#{room}")),
+        container(muted(date(rm.ts)))
+            .width(Length::Fill)
+            .align_right(Length::Fill),
+    ]
+    .into()
+}
+
+/// A report whose message the gate refused (an id over its bound): no
+/// message, so no message actions; the dialog's user-level actions stay.
+fn unavailable_card<'a>(
+    rm: &'a rocketchat::models::admin::ReportedMessage,
+) -> Element<'a, Message> {
+    container(column![card_head(rm), muted(t!("admin.mod.message_unavailable"))].spacing(SPACE_1))
+        .padding(SPACE_3)
+        .width(Length::Fill)
+        .style(style::container_card)
+        .into()
+}
+
 /// One reported message with its actions and (when opened) its reports.
 fn message_card<'a>(
     rm: &'a rocketchat::models::admin::ReportedMessage,
@@ -633,19 +664,15 @@ fn message_card<'a>(
     can_act: bool,
 ) -> Element<'a, Message> {
     let m = Message::Moderation;
-    let room = rm
-        .room
-        .as_ref()
-        .and_then(|r| r.fname.clone().or(r.name.clone()))
-        .unwrap_or_default();
     let mut c = column![
-        row![
-            muted(format!("#{room}")),
-            container(muted(date(rm.ts)))
-                .width(Length::Fill)
-                .align_right(Length::Fill),
-        ],
+        card_head(rm),
         text(crate::room::render::plain_text(msg)).size(TEXT_SMALL),
+    ]
+    .spacing(SPACE_1);
+    if crate::room::render::plain_text_cut(msg) {
+        c = c.push(muted(t!("room_render.text_cut")));
+    }
+    c = c.push(
         row![
             ghost_button(
                 if reports.is_some() {
@@ -668,8 +695,7 @@ fn message_card<'a>(
             ),
         ]
         .spacing(SPACE_1),
-    ]
-    .spacing(SPACE_1);
+    );
     match reports {
         None => {}
         Some(None) => c = c.push(muted(t!("admin.loading"))),
@@ -715,4 +741,129 @@ fn report_entry<'a>(r: &'a ModerationReport) -> Element<'a, Message> {
     ]
     .spacing(SPACE_1)
     .into()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::component::ViewCtx;
+
+    /// A report whose message the gate refused (its id is over 255 bytes)
+    /// is listed as the placeholder card, without message actions, beside
+    /// an ordinary one; the user-level actions stay.
+    #[test]
+    fn a_refused_message_is_a_placeholder_card() {
+        let data: UserReportedMessages = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"_id": "rep1", "ts": "2026-12-01T10:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "x".repeat(300), "rid": "r1", "msg": "hidden text"}},
+                {"_id": "rep2", "ts": "2026-12-01T11:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "m2", "rid": "r1", "msg": "ordinary text"}},
+            ],
+            "count": 2, "offset": 0, "total": 2
+        }))
+        .unwrap();
+        assert!(data.messages[0].message.is_none());
+        let mut details = Details::new(DetailKind::Messages, "u1".into(), "bob".into());
+        details.data = Some(data);
+        let state = State {
+            details: Some(details),
+            ..State::new()
+        };
+        let (sid, url) = (
+            rustket_core::ServerId("s".into()),
+            rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+        );
+        let ws = rustket_core::Workspace::new();
+        let images = crate::images::Images::new(None);
+        let config = rustket_core::config::AppConfig::default();
+        let i18n = rustket_core::admin::server_i18n::ServerI18n::default();
+        let v = V {
+            ctx: ViewCtx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                config: &config,
+                connected: true,
+                now: std::time::Instant::now(),
+            },
+            i18n: &i18n,
+            license: None,
+        };
+        rust_i18n::set_locale("en");
+        let texts = crate::tree_probe::texts(state.overlay(&v).unwrap());
+        let count = |s: &str| texts.iter().filter(|t| t.as_str() == s).count();
+        let unavailable = t!("admin.mod.message_unavailable").into_owned();
+        assert_eq!(count(&unavailable), 1, "{texts:?}");
+        assert_eq!(count("#general"), 2, "{texts:?}");
+        assert!(texts.iter().any(|t| t == "ordinary text"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("hidden text")));
+        // Message actions only on the ordinary card; the user's stay.
+        assert_eq!(count(&t!("admin.mod.delete_message")), 1, "{texts:?}");
+        assert_eq!(count(&t!("admin.mod.dismiss")), 1, "{texts:?}");
+        assert_eq!(count(&t!("admin.mod.dismiss_all")), 1, "{texts:?}");
+        assert_eq!(count(&t!("admin.mod.deactivate")), 1, "{texts:?}");
+    }
+
+    /// A reported message whose text the gate cut says so under its text;
+    /// an ordinary one does not.
+    #[test]
+    fn a_cut_reported_message_says_so() {
+        let data: UserReportedMessages = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"_id": "rep1", "ts": "2026-12-01T10:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "m1", "rid": "r1",
+                             "msg": "a".repeat(rocketchat::bound::MAX_TEXT + 1)}},
+                {"_id": "rep2", "ts": "2026-12-01T11:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "m2", "rid": "r1", "msg": "ordinary text"}},
+            ],
+            "count": 2, "offset": 0, "total": 2
+        }))
+        .unwrap();
+        assert!(
+            data.messages[0]
+                .message
+                .as_ref()
+                .is_some_and(|m| m.bounded.text_cut.is_some())
+        );
+        let mut details = Details::new(DetailKind::Messages, "u1".into(), "bob".into());
+        details.data = Some(data);
+        let state = State {
+            details: Some(details),
+            ..State::new()
+        };
+        let (sid, url) = (
+            rustket_core::ServerId("s".into()),
+            rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+        );
+        let ws = rustket_core::Workspace::new();
+        let images = crate::images::Images::new(None);
+        let config = rustket_core::config::AppConfig::default();
+        let i18n = rustket_core::admin::server_i18n::ServerI18n::default();
+        let v = V {
+            ctx: ViewCtx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                config: &config,
+                connected: true,
+                now: std::time::Instant::now(),
+            },
+            i18n: &i18n,
+            license: None,
+        };
+        rust_i18n::set_locale("en");
+        let texts = crate::tree_probe::texts(state.overlay(&v).unwrap());
+        let note = t!("room_render.text_cut").into_owned();
+        let notes = texts.iter().filter(|t| **t == note).count();
+        assert_eq!(notes, 1);
+        assert!(texts.iter().any(|t| t == "ordinary text"));
+    }
 }

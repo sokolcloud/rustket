@@ -53,9 +53,10 @@ pub struct Room {
     pub usernames: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uids: Option<Vec<String>>,
+    /// The light last message (`bound::LAST_MESSAGE`); a refused one is `None`.
     #[serde(
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient::opt"
+        deserialize_with = "crate::bound::last_message"
     )]
     pub last_message: Option<Box<Message>>,
     #[serde(

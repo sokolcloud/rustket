@@ -985,6 +985,44 @@ fn stored_marks_are_fitted_before_the_merge() {
     assert!(MERGED.with(std::cell::Cell::get) <= 2);
 }
 
+/// A stored total is kept only above the length of the list it counts: a
+/// forged or stale row never lowers a shown count.
+#[test]
+fn stored_totals_never_lower_a_listed_count() {
+    let row = |totals: Value| {
+        json!({
+            "_id": "M", "rid": "R", "msg": "hi", "u": {"_id": "a", "username": "a"},
+            "reactions": {":x:": {"usernames": ["a", "b", "c"]}},
+            "replies": ["a", "b"], "starred": [{"_id": "a"}],
+            MARKS_KEY: totals,
+        })
+    };
+    let low = from_cache::<Gated>(
+        row(json!({"reactionTotals": {":x:": 1}, "repliesTotal": 1, "starredTotal": 0})),
+        &MESSAGE,
+    )
+    .unwrap();
+    assert!(low.marks.reaction_totals.is_empty(), "{:?}", low.marks);
+    assert_eq!(low.marks.replies_total, None);
+    assert_eq!(low.marks.starred_total, None);
+    let equal = from_cache::<Gated>(
+        row(json!({"reactionTotals": {":x:": 3}, "repliesTotal": 2, "starredTotal": 1})),
+        &MESSAGE,
+    )
+    .unwrap();
+    assert!(equal.marks.reaction_totals.is_empty(), "{:?}", equal.marks);
+    assert_eq!(equal.marks.replies_total, None);
+    assert_eq!(equal.marks.starred_total, None);
+    let high = from_cache::<Gated>(
+        row(json!({"reactionTotals": {":x:": 5}, "repliesTotal": 30_000, "starredTotal": 2})),
+        &MESSAGE,
+    )
+    .unwrap();
+    assert_eq!(high.marks.reaction_totals.get(":x:"), Some(&5));
+    assert_eq!(high.marks.replies_total, Some(30_000));
+    assert_eq!(high.marks.starred_total, Some(2));
+}
+
 /// `json_size` checks its limit before it holds a wide value's entries.
 #[test]
 fn json_size_holds_no_wide_value() {
@@ -1246,8 +1284,18 @@ fn every_field_has_a_rule() {
         let _ = T::deserialize(Rec(&mut f));
         f
     }
+    // The real `Message`: its `Deserialize` is the gate, the derived field
+    // list is that of the inherent `Message::deserialize` (`remote = "Self"`),
+    // which reads neither `bounded` nor `weight`.
+    let message_fields = {
+        let mut f: &'static [&'static str] = &[];
+        let _ = Message::deserialize(Rec(&mut f));
+        f
+    };
+    assert!(!message_fields.contains(&MARKS_KEY) && !message_fields.contains(&"weight"));
+    assert!(fields::<Message>().is_empty());
     let pairs: &[(&'static [&'static str], &Table)] = &[
-        (fields::<Message>(), &MESSAGE_TABLE),
+        (message_fields, &MESSAGE_TABLE),
         (fields::<MessageAttachment>(), &ATTACHMENT),
         (fields::<FileInfo>(), &FILE_INFO),
         (fields::<UserRef>(), &AUTHOR),

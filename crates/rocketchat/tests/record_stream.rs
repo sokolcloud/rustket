@@ -256,26 +256,29 @@ async fn a_body_nested_past_the_limit_says_where() {
 }
 
 /// The guard's limit is at least the envelope's own cap for a scalar, also
-/// under a smaller element cap: an `error` text between the two is whole in
-/// a streamed answer, as it is in place.
+/// under a smaller element cap: a `details` text between the two is whole in
+/// a streamed answer, as it is in place (`Error::from_response` keeps
+/// `details` under 64 KiB of JSON; `error` and the other texts it cuts to
+/// 512 characters).
 #[tokio::test]
 async fn an_envelope_scalar_past_a_small_element_cap_is_whole() {
-    // The largest scalar the envelope keeps: 64 KiB of weight, 256 of it
-    // the value's.
-    let text = "e".repeat((64 << 10) - 256);
+    // Near the largest scalar the envelope keeps (64 KiB of weight: the
+    // object, its key and its string value weigh 256 each besides their
+    // bytes), and under 64 KiB of JSON.
+    let text = "e".repeat((64 << 10) - 1024);
     let mut seen = Vec::new();
     for streamed in [false, true] {
         let answer = format!(
-            r#"{{{}"success":false,"error":"{text}"}}"#,
+            r#"{{{}"success":false,"error":"x","details":{{"k":"{text}"}}}}"#,
             if streamed { pad() } else { String::new() }
         );
         let (port, _) = serve_stream(move |_| body(vec![answer.clone().into_bytes()])).await;
         let c = small_cap_client(port);
         match c.load_history("R", None, 50, None).await.unwrap_err() {
-            Error::Api { error, .. } => seen.push(error),
+            Error::Api { details, .. } => seen.push(details),
             e => panic!("{streamed}: {e:?}"),
         }
     }
-    assert_eq!(seen[0].as_deref(), Some(text.as_str()));
+    assert_eq!(seen[0], Some(serde_json::json!({ "k": text })));
     assert_eq!(seen[0], seen[1]);
 }

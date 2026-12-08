@@ -1252,6 +1252,48 @@ fn star_toggle_stars_the_parent() {
     assert!(a.effects.is_empty());
 }
 
+/// With a followers list the gate cut and the user not in its tail, the
+/// bell follows the request last sent from the panel: a click follows, the
+/// next unfollows, a failed request leaves the bell off.
+#[test]
+fn the_bell_unfollows_a_cut_followers_list() {
+    let mut env = Env::new(None);
+    let mut p = parent(1);
+    p.replies = Some(vec!["u1".into(), "u2".into()]);
+    p.bounded.replies_total = Some(30_000);
+    env.ws.apply_message(p);
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    assert!(t.parent.is_some());
+    assert!(!t.following(&env.ws));
+    let _ = t.update(Msg::ToggleFollow, &mut env.ctx());
+    assert!(t.following(&env.ws), "a click follows");
+    let _ = t.update(Msg::Followed(Ok(())), &mut env.ctx());
+    assert!(t.following(&env.ws));
+    let _ = t.update(Msg::ToggleFollow, &mut env.ctx());
+    assert!(!t.following(&env.ws), "the next click unfollows");
+    let failed = Err(crate::error::Failure::from(crate::room::no_session()));
+    let _ = t.update(Msg::Followed(failed), &mut env.ctx());
+    assert!(!t.following(&env.ws));
+}
+
+/// A failed follow of a cut followers list leaves the bell off.
+#[test]
+fn a_failed_follow_leaves_the_bell_off() {
+    let mut env = Env::new(None);
+    let mut p = parent(1);
+    p.replies = Some(vec!["u1".into(), "u2".into()]);
+    p.bounded.replies_total = Some(30_000);
+    env.ws.apply_message(p);
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let _ = t.update(Msg::ToggleFollow, &mut env.ctx());
+    assert!(t.following(&env.ws));
+    let failed = Err(crate::error::Failure::from(crate::room::no_session()));
+    let _ = t.update(Msg::Followed(failed), &mut env.ctx());
+    assert!(!t.following(&env.ws), "a failed follow leaves the bell off");
+}
+
 /// The flag button opens the flag block; a choice sets the thread's flag
 /// (the menu closes), and only while the parent is known.
 #[test]
@@ -1692,4 +1734,21 @@ fn message_menu_stays_open_under_the_pointer() {
         matches!(clicked.as_slice(), [Msg::Item(ItemMsg::Act(m, _))] if m == "P"),
         "a click on the downward menu: {clicked:?}"
     );
+}
+
+/// The header title reads a bounded prefix of the parent and shows the
+/// same excerpt as before: 80 characters, whitespace runs as one space.
+#[test]
+fn the_title_is_an_excerpt_of_a_bounded_prefix() {
+    let mut env = Env::new(None);
+    let mut p = parent(1);
+    p.msg = "word\n  ".repeat(50_000);
+    env.ws.apply_message(p);
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    let expected = format!(
+        "{}…",
+        "word ".repeat(16).chars().take(80).collect::<String>()
+    );
+    assert_eq!(t.title(), expected);
 }

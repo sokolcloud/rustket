@@ -145,10 +145,29 @@ async fn history_cursor_passes_pages_of_refused_messages() {
     }
 }
 
+/// The same with messages the gate refuses (300-byte ids) at the default
+/// element cap: 60 within 3 requests.
+#[tokio::test]
+async fn history_cursor_passes_pages_of_messages_with_long_ids() {
+    let mut msgs: Vec<(String, i64, usize)> = (0..60)
+        .map(|i| (format!("{i:03}{}", "l".repeat(297)), 100_000 + i * 10, 0))
+        .collect();
+    msgs.extend((0..30).map(|i| (format!("old{i:02}"), 1_000 + i * 10, 0)));
+    cursor_reaches_the_old_ones_with(msgs, 3, client).await;
+}
+
 async fn cursor_reaches_the_old_ones(msgs: Vec<(String, i64, usize)>, max_requests: usize) {
+    cursor_reaches_the_old_ones_with(msgs, max_requests, small_cap_client).await;
+}
+
+async fn cursor_reaches_the_old_ones_with(
+    msgs: Vec<(String, i64, usize)>,
+    max_requests: usize,
+    make: fn(u16) -> RestClient,
+) {
     for legacy in [false, true] {
         let (port, stats) = serve_stream(history_server(msgs.clone(), legacy)).await;
-        let c = small_cap_client(port);
+        let c = make(port);
         let mut cursor = HistoryCursor::new("R", 50);
         let first = cursor.next_page(&c).await.unwrap();
         // One request per page, plus the 404 of the legacy route.
@@ -244,6 +263,105 @@ async fn sync_reports_the_raw_time_of_a_refused_newest_element() {
         s.raw_newest_updated,
         RcDate::parse_iso("2026-12-08T10:00:00.000Z")
     );
+}
+
+/// A sync whose newest element has a 300-byte `_id`: refused by the gate,
+/// its `_updatedAt` still counts, `refused` 1 and `dropped` 0.
+#[tokio::test]
+async fn sync_counts_a_message_with_a_long_id_as_refused() {
+    let (port, _) = serve_stream(|_| {
+        let long = message(&"l".repeat(300), 9_000, 0);
+        ok_json(format!(
+            r#"{{"result":{{"updated":[{},{long}],"deleted":[]}},"success":true}}"#,
+            message("a", 2_000, 0)
+        ))
+    })
+    .await;
+    let s = client(port)
+        .chat_sync_messages("R", RcDate::from_millis(1).unwrap())
+        .await
+        .unwrap();
+    let ids: Vec<&str> = s.updated.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!((s.refused, s.dropped), (1, 0));
+    assert_eq!(s.raw_newest_updated, RcDate::from_millis(9_000));
+}
+
+/// `chat.search` with one refused element returns the others; a single
+/// record with a long `tmid` is `Refused`.
+#[tokio::test]
+async fn lists_and_single_records_refuse_long_ids() {
+    let (port, _) = serve_bodies(vec![
+        format!(
+            r#"{{"messages":[{},{},{}],"success":true}}"#,
+            message("a", 3, 0),
+            message(&"l".repeat(256), 2, 0),
+            message("b", 1, 0)
+        ),
+        format!(
+            r#"{{"message":{},"success":true}}"#,
+            message("m", 1, 0).replace(
+                r#""rid":"R""#,
+                &format!(r#""rid":"R","tmid":"{}""#, "t".repeat(256))
+            )
+        ),
+    ])
+    .await;
+    let c = client(port);
+    let page = c.search_messages_page("R", "x", 0, 10).await.unwrap();
+    let ids: Vec<&str> = page.items.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+    let e = c.get_message("m").await.unwrap_err();
+    assert!(matches!(e, Error::Refused), "{e:?}");
+}
+
+/// An error answer keeps `error`, `errorType` and `message` to 512
+/// characters and `details` only under 64 KiB.
+#[test]
+fn error_fields_are_bounded() {
+    let body = json!({
+        "success": false,
+        "error": "e".repeat(1000), "errorType": "t".repeat(1000), "message": "m".repeat(1000),
+        "details": {"x": "d".repeat(70_000)},
+    })
+    .to_string();
+    let Error::Api {
+        error,
+        error_type,
+        message,
+        details,
+        ..
+    } = Error::from_response(400, None, body.as_bytes())
+    else {
+        panic!("not an API error");
+    };
+    for f in [error, error_type, message] {
+        assert_eq!(f.unwrap().chars().count(), 512);
+    }
+    assert!(details.is_none());
+    let small = json!({"success": false, "error": "x", "details": {"method": "email"}}).to_string();
+    let Error::Api { details, .. } = Error::from_response(400, None, small.as_bytes()) else {
+        panic!("not an API error");
+    };
+    assert_eq!(details, Some(json!({"method": "email"})));
+}
+
+/// A `method.call` answer whose frame is not JSON is an invalid-JSON error
+/// that quotes nothing of the body.
+#[tokio::test]
+async fn an_unparsable_method_frame_quotes_nothing() {
+    let (port, _) = serve_bodies(vec![
+        r#"{"success":true,"message":"SECRET-FRAME not json"}"#.to_owned(),
+    ])
+    .await;
+    let e = client(port)
+        .provider_search("x", None, 10)
+        .await
+        .unwrap_err();
+    let text = format!("{e} {e:?}");
+    assert!(!text.contains("SECRET"), "{text}");
+    assert!(text.contains("invalid JSON"), "{text}");
 }
 
 /// An element past the real `ELEMENT_HARD_CAP` (512 MiB of weight), made by

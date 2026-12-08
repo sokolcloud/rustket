@@ -135,6 +135,7 @@ impl<A: E2eApi> E2eManager<A> {
             return DecryptResult::Decrypted(hit);
         }
         let content = match msg.encrypted_content() {
+            // Nothing to decrypt (`shown::is_stub`), whatever the marks say.
             None => {
                 return DecryptResult::Decrypted(Arc::new(DecryptedContent {
                     message: DecryptedMessage::default(),
@@ -256,7 +257,7 @@ impl<A: E2eApi> E2eManager<A> {
         let parsed = key
             .decrypt_json(content)
             .ok()
-            .and_then(|v| DecryptedMessage::from_value(&v).ok());
+            .and_then(|v| DecryptedMessage::from_owned(v).ok());
         match parsed {
             Some(mut message) => {
                 if let Some(server) = &self.inner.config.server_url {

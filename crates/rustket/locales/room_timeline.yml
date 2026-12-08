@@ -371,6 +371,12 @@ room_timeline.copied:
   es: "Copiado al portapapeles"
   th: "คัดลอกไปยังคลิปบอร์ดแล้ว"
   zh: "已复制到剪贴板"
+room_timeline.copied_beginning:
+  en: "Copied the beginning of the message"
+  ru: "Скопировано начало сообщения"
+  es: "Se copió el principio del mensaje"
+  th: "คัดลอกส่วนต้นของข้อความแล้ว"
+  zh: "已复制消息的开头部分"
 room_timeline.link_copied:
   en: "Link copied"
   ru: "Ссылка скопирована"

@@ -2354,4 +2354,195 @@ fn undo_saves_the_draft_like_an_edit() {
     assert_eq!(env.ws.draft("R1", None), Some("ab "));
 }
 
+/// The toast body of an action's single error toast.
+#[track_caller]
+fn error_body(a: &Action<Message>) -> String {
+    match a.effects.as_slice() {
+        [Effect::Toast(BannerKind::Error, _, body)] => body.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Up in an empty composer stops at a newer own message the gate shortened,
+/// with the toast: it neither opens it nor an older one.
+#[test]
+fn up_stops_at_a_shortened_own_message_with_the_toast() {
+    for mark in ["text_cut", "payload_pruned"] {
+        let mut env = Env::new("t-up-cut");
+        let mut old = msg("OLD", "me", "older message");
+        old.ts = RcDate::from_millis(RcDate::now().timestamp_millis() - 1000);
+        env.ws.apply_message(old);
+        let mut cut = msg("CUT", "me", "the kept beginning");
+        match mark {
+            "text_cut" => cut.bounded.text_cut = Some(3 << 20),
+            _ => cut.bounded.payload_pruned = true,
+        }
+        env.ws.apply_message(cut);
+        let mut c = Composer::new("R1");
+        let a = c.update(Message::EditLast, &mut env.ctx());
+        assert_eq!(c.editing_mid(), None, "{mark}");
+        assert_eq!(c.text(), "", "{mark}");
+        assert_eq!(
+            error_body(&a),
+            t!("room_composer.cannot_edit_too_long"),
+            "{mark}"
+        );
+    }
+}
+
+/// Every way into an edit refuses a shortened message: the Edit intent
+/// (menu, keyboard), and the send of an edit opened before the message
+/// came back shortened (the edit stays open with its text).
+#[test]
+fn a_shortened_message_is_never_edited() {
+    let mut env = Env::new("t-edit-cut");
+    let mut cut = msg("CUT", "me", "the kept beginning");
+    cut.bounded.text_cut = Some(3 << 20);
+    env.ws.apply_message(cut.clone());
+    let mut c = Composer::new("R1");
+    let a = c.intent(ComposeIntent::Edit("CUT".into()), &mut env.ctx());
+    assert!(!c.is_editing());
+    assert_eq!(error_body(&a), t!("room_composer.cannot_edit_too_long"));
+
+    // Opened while whole; an edit of it arrives cut before the save.
+    env.ws.apply_message(msg("M1", "me", "whole"));
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    type_text(&mut c, &mut env, "!");
+    let mut later = msg("M1", "me", "whole, then cut");
+    later.bounded.text_cut = Some(3 << 20);
+    env.ws.apply_message(later);
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), t!("room_composer.cannot_edit_too_long"));
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), "whole!");
+}
+
+/// A text past the bytes the gate keeps (1 MiB of UTF-8).
+fn over_the_byte_limit() -> String {
+    // Two bytes a character: under the character limit set below.
+    "é".repeat(rocketchat::bound::MAX_TEXT / 2 + 1)
+}
+
+fn big_limit_env(name: &str) -> Env {
+    let mut env = Env::new(name);
+    env.ws.apply_setting(
+        rustket_core::Change::Updated,
+        rocketchat::models::Setting {
+            id: "Message_MaxAllowedSize".into(),
+            value: serde_json::json!(4_000_000),
+            ..Default::default()
+        },
+    );
+    env
+}
+
+fn set_text(c: &mut Composer, text: &str) {
+    c.reset_text(text, text.len()..text.len());
+}
+
+/// Past 1 MiB of UTF-8 a send is refused with its own toast and nothing is
+/// lost: a new message, one with a quote, a scheduled one, an edit, a poll,
+/// a retry of an older outbox row and an upload caption. Exactly 1 MiB
+/// goes out.
+#[test]
+fn the_byte_limit_refuses_every_send_and_keeps_the_text() {
+    let refused = t!("room_composer.cannot_send_too_long").into_owned();
+    let big = over_the_byte_limit();
+    assert!(text::too_many_bytes(&big) && !text::too_long(&big, 4_000_000));
+    let mut env = big_limit_env("t-bytes");
+    env.ws.apply_message(msg("M1", "me", "short"));
+    env.ws.apply_message(msg("M9", "other", "quoted"));
+    let mut c = Composer::new("R1");
+
+    // A new message.
+    set_text(&mut c, &big);
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert_eq!(c.text(), big);
+    assert!(env.ws.pending_messages("R1").is_empty());
+
+    // With a quote: kept too.
+    let _ = c.intent(ComposeIntent::Quote("M9".into()), &mut env.ctx());
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert_eq!(c.quoted(), ["M9"]);
+    let _ = c.update(Message::RemoveQuote("M9".into()), &mut env.ctx());
+
+    // Scheduled.
+    let _ = c.update(Message::Schedule, &mut env.ctx());
+    assert!(c.is_confirm_open());
+    let a = c.update(
+        Message::SchedulePicker(crate::later::when::Msg::Preset(
+            rustket_core::reminders::Preset::In1Hour,
+        )),
+        &mut env.ctx(),
+    );
+    assert_eq!(error_body(&a), refused);
+    assert_eq!(c.text(), big);
+    assert!(env.ws.scheduled().sorted().is_empty());
+
+    // An edit: stays open with the text.
+    set_text(&mut c, "");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    set_text(&mut c, &big);
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), big);
+    let _ = c.update(Message::CancelEdit, &mut env.ctx());
+
+    // A poll.
+    let a = c.send_poll(big.clone(), Vec::new(), &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert!(env.ws.pending_messages("R1").is_empty());
+
+    // A failed outbox row from before the limit stays failed and whole.
+    let old = env.ws.new_local_message("R1", &big, None, false);
+    let id = old.id.clone();
+    env.ws.add_pending(old);
+    env.ws.mark_pending_failed("R1", None, &id, "boom");
+    let a = c.intent(ComposeIntent::Retry(id.clone()), &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    let row = &env.ws.pending_messages("R1")[0];
+    assert!(matches!(row.state, DeliveryState::Failed { .. }));
+    assert_eq!(row.message.msg, big);
+    env.ws.discard_pending("R1", None, &id);
+
+    // Exactly the limit goes out.
+    let fits = "é".repeat(rocketchat::bound::MAX_TEXT / 2);
+    set_text(&mut c, &fits);
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(a.effects.is_empty(), "{:?}", a.effects);
+    assert_eq!(env.ws.pending_messages("R1")[0].message.msg, fits);
+}
+
+/// An upload's caption past the byte limit: refused before the connection
+/// check, the dialog keeps it.
+#[test]
+fn an_upload_caption_past_the_byte_limit_stays_in_the_dialog() {
+    let mut env = big_limit_env("t-bytes-upload");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, b"hello").unwrap();
+    let mut c = Composer::new("R1");
+    let a = c.update(Message::FilesDropped(vec![path]), &mut env.ctx());
+    for m in outputs(a.task) {
+        let _ = c.update(m, &mut env.ctx());
+    }
+    let big = over_the_byte_limit();
+    let _ = c.update(
+        Message::Upload(upload::Message::Text(big.clone())),
+        &mut env.ctx(),
+    );
+    let a = c.update(Message::Upload(upload::Message::Send), &mut env.ctx());
+    assert_eq!(
+        error_body(&a),
+        t!("room_composer.cannot_send_too_long"),
+        "not the not-connected toast"
+    );
+    assert_eq!(c.uploads.dialog.as_ref().unwrap().message, big);
+}
+
 mod upload_keys;

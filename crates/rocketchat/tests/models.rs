@@ -293,7 +293,8 @@ fn subscriptions_and_rooms() {
         fixture.announcement.as_deref(),
         Some("fixture announcement")
     );
-    assert!(fixture.last_message.as_ref().unwrap().urls.is_some());
+    // The last message is light (`bound::LAST_MESSAGE`): no `urls`.
+    assert!(fixture.last_message.as_ref().unwrap().urls.is_none());
     assert!(rooms.update.iter().any(Room::is_discussion));
     let _: UpdatedSince<Room> = get("rooms_get_updated_since", "");
     let info: Room = get("rooms_info", "room");

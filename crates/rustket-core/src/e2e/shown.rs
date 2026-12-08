@@ -11,6 +11,8 @@
 
 use std::sync::OnceLock;
 
+use rocketchat::bound::{Marks, MessageMarks};
+use rocketchat::e2e::DecryptedMessage;
 use rocketchat::models::Message;
 
 /// Common prefix of every marker.
@@ -79,12 +81,55 @@ pub fn marker(m: &Message) -> Option<&'static str> {
         .find(|k| k.strip_prefix(PREFIX) == Some(rest))
 }
 
+/// An end-to-end encrypted message with nothing to decrypt (design §3.3.7):
+/// `t: "e2e"`, no `content` and no legacy ciphertext in `msg` (the app moves
+/// a legacy one into `content` when it processes the message). The gate
+/// removes a `content` over its bound (`encrypted_too_large`); the web's
+/// confirm-upload edge (`docs/e2e.md` §11, item 13) has none either. Shown
+/// as the encrypted placeholder, never decrypted. Decided by the content
+/// alone, whatever the marks say: `encrypted_too_large` only picks the
+/// wording.
+pub fn is_stub(m: &Message) -> bool {
+    m.t.as_deref() == Some("e2e") && m.content.is_none() && m.msg.is_empty()
+}
+
+/// The marks of `b` that stay true of an encrypted message once its
+/// decrypted payload replaced its text and attachments: the envelope's and
+/// the membership lists'. What `cache::sanitize` keeps of a processed row.
+pub fn envelope_marks(b: &MessageMarks) -> MessageMarks {
+    MessageMarks {
+        more_reactions: b.more_reactions,
+        reaction_totals: b.reaction_totals.clone(),
+        replies_total: b.replies_total,
+        starred_total: b.starred_total,
+        encrypted_too_large: b.encrypted_too_large,
+        ..MessageMarks::default()
+    }
+}
+
+/// Merges the marks of a decrypted payload (the `PLAINTEXT` walk:
+/// `payload_pruned`, and the cut text or attachments it describes) into the
+/// message its parts replace. From an envelope the server's marks of the
+/// replaced text and attachments are dropped first ([`envelope_marks`]); a
+/// stub keeps them. Merging is idempotent, so a message decrypted again
+/// keeps the same marks.
+pub fn merge_payload_marks(m: &mut Message, payload: &DecryptedMessage) {
+    // From an envelope the payload replaces the server's text and
+    // attachments, and their marks go with them; a stub keeps the server's
+    // attachments and their marks.
+    if m.content.is_some() {
+        m.bounded = envelope_marks(&m.bounded);
+    }
+    m.bounded.merge(&payload.bounded);
+}
+
 /// Whether `m` carries anything that looks like a marker (ours or forged).
 pub fn has_marker_prefix(m: &Message) -> bool {
     m.e2e.as_deref().is_some_and(|s| s.starts_with(PREFIX))
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -105,5 +150,101 @@ mod tests {
         set_marker(&mut m, WAITING);
         assert!(!is_decrypted(&m));
         assert_eq!(marker(&m), Some(WAITING));
+    }
+
+    /// The stub is decided by the content alone: a mark neither makes one
+    /// nor unmakes one.
+    #[test]
+    fn stubs_are_decided_by_content() {
+        use rocketchat::bound;
+        let gated =
+            |v: serde_json::Value| -> Message { bound::from_value(v, &bound::MESSAGE).unwrap() };
+        let envelope = |ct: String| serde_json::json!({"algorithm": "rc.v2.aes-sha2", "kid": "k", "iv": "aXY=", "ciphertext": ct});
+        let big = gated(
+            serde_json::json!({"_id": "m", "rid": "r", "t": "e2e", "msg": "",
+            "content": envelope("x".repeat((1 << 20) + 8192))}),
+        );
+        assert!(big.bounded.encrypted_too_large);
+        assert!(is_stub(&big));
+        let mut ok = gated(
+            serde_json::json!({"_id": "m", "rid": "r", "t": "e2e", "msg": "",
+            "content": envelope("Y2lwaGVy".into())}),
+        );
+        assert!(!is_stub(&ok));
+        ok.bounded.encrypted_too_large = true;
+        assert!(!is_stub(&ok), "a mark does not hide an envelope");
+        let mut bare = big.clone();
+        bare.bounded = Default::default();
+        assert!(is_stub(&bare), "nor does its absence make one decryptable");
+        // A legacy v1 ciphertext in `msg` is something to decrypt.
+        let v1 =
+            gated(serde_json::json!({"_id": "m", "rid": "r", "t": "e2e", "msg": "a2lkY2lwaGVy"}));
+        assert!(!is_stub(&v1));
+        let plain = gated(serde_json::json!({"_id": "m", "rid": "r", "msg": ""}));
+        assert!(!is_stub(&plain));
+    }
+
+    #[test]
+    fn payload_marks_reach_the_message() {
+        let attachments: Vec<serde_json::Value> = (0..200)
+            .map(|i| serde_json::json!({"text": format!("a{i}")}))
+            .collect();
+        let payload = DecryptedMessage::from_owned(
+            serde_json::json!({"msg": "hi", "attachments": attachments}),
+        )
+        .unwrap();
+        assert!(payload.bounded.payload_pruned);
+        let mut m = Message::default();
+        merge_payload_marks(&mut m, &payload);
+        assert!(m.bounded.payload_pruned);
+        assert_eq!(m.bounded.more_attachments, payload.bounded.more_attachments);
+        let once = m.bounded.clone();
+        merge_payload_marks(&mut m, &payload);
+        assert_eq!(m.bounded, once, "idempotent");
+        assert!(crate::permissions::bound_edit_refusal(&m).is_some());
+    }
+
+    /// The server's marks of the text and attachments a decrypted payload
+    /// replaces go with them; the envelope's and the membership lists' stay.
+    #[test]
+    fn server_marks_of_replaced_parts_give_way() {
+        let server = MessageMarks {
+            text_cut: Some(9),
+            cut_attachments: vec![0],
+            more_attachments: 3,
+            part_hidden: true,
+            more_reactions: 2,
+            reaction_totals: [(":a:".to_owned(), 12_000)].into(),
+            replies_total: Some(30_000),
+            starred_total: Some(40_000),
+            ..MessageMarks::default()
+        };
+        let kept = MessageMarks {
+            more_reactions: 2,
+            reaction_totals: [(":a:".to_owned(), 12_000)].into(),
+            replies_total: Some(30_000),
+            starred_total: Some(40_000),
+            ..MessageMarks::default()
+        };
+        let payload = DecryptedMessage::from_owned(serde_json::json!({"msg": "hi"})).unwrap();
+        assert!(payload.bounded.is_empty());
+        let mut m = Message {
+            t: Some("e2e".into()),
+            content: Some(serde_json::json!({"algorithm": "rc.v2.aes-sha2", "ciphertext": "x"})),
+            bounded: server.clone(),
+            ..Message::default()
+        };
+        merge_payload_marks(&mut m, &payload);
+        assert_eq!(m.bounded, kept);
+        assert_eq!(m.bounded, envelope_marks(&server));
+        merge_payload_marks(&mut m, &payload);
+        assert_eq!(m.bounded, kept, "a second merge changes nothing");
+        let mut stub = Message {
+            t: Some("e2e".into()),
+            bounded: server.clone(),
+            ..Message::default()
+        };
+        merge_payload_marks(&mut stub, &payload);
+        assert_eq!(stub.bounded, server, "a stub keeps the server's marks");
     }
 }

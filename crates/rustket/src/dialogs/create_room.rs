@@ -535,6 +535,15 @@ impl CreateRoom {
                 self.busy = true;
                 self.error = None;
                 let req = self.submit_request(kind, ctx.workspace);
+                // A discussion's first message is a sent text: refused past
+                // the byte limit, the form keeps it.
+                if let Request::Discussion { reply: Some(r), .. } = &req
+                    && crate::room::composer::text::too_many_bytes(r)
+                {
+                    self.busy = false;
+                    self.error = Some(t!("room_composer.cannot_send_too_long").into_owned());
+                    return Action::none();
+                }
                 Action::task(ctx.rest_task(
                     move |rest| create(rest, req),
                     |r| Message::Created(Box::new(r)),
@@ -1352,5 +1361,39 @@ mod tests {
             }
             r => panic!("{r:?}"),
         }
+    }
+
+    /// A discussion's first message past the byte limit of a sent text: the
+    /// form stays with its text and says why.
+    #[test]
+    fn a_first_message_past_the_byte_limit_is_refused() {
+        let mut w = ws(&["start-discussion"]);
+        w.apply_room(
+            Change::Inserted,
+            rocketchat::models::Room {
+                id: "P".into(),
+                t: RoomType::Channel,
+                ..Default::default()
+            },
+        );
+        let big = "é".repeat(rocketchat::bound::MAX_TEXT / 2 + 1);
+        let mut c = CreateRoom::discussion_in("P", "parent");
+        c.name = "disc".into();
+        c.first_message = big.clone();
+        with_ctx(&mut w, |ctx| {
+            assert!(c.ready(ctx.workspace));
+            let _ = c.update(Message::Submit, ctx);
+        });
+        assert!(!c.busy);
+        assert_eq!(
+            c.error.as_deref(),
+            Some(t!("room_composer.cannot_send_too_long").as_ref())
+        );
+        assert_eq!(c.first_message, big);
+        c.first_message = "hello".into();
+        with_ctx(&mut w, |ctx| {
+            let _ = c.update(Message::Submit, ctx);
+        });
+        assert!(c.busy && c.error.is_none());
     }
 }

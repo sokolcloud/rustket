@@ -1292,50 +1292,63 @@ fn fixtures_pass_unchanged() {
     );
 }
 
-fn fields<T: DeserializeOwned>() -> &'static [&'static str] {
-    #[derive(Debug)]
-    struct Stop;
-    impl fmt::Display for Stop {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("stop")
-        }
+#[derive(Debug)]
+struct Stop;
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("stop")
     }
-    impl std::error::Error for Stop {}
-    impl de::Error for Stop {
-        fn custom<T: fmt::Display>(_: T) -> Self {
-            Stop
-        }
+}
+impl std::error::Error for Stop {}
+impl de::Error for Stop {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Stop
     }
-    struct Rec<'a>(&'a mut &'static [&'static str]);
-    impl<'de> de::Deserializer<'de> for Rec<'_> {
-        type Error = Stop;
-        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Stop> {
-            Err(Stop)
-        }
-        fn deserialize_struct<V: Visitor<'de>>(
-            self,
-            _: &'static str,
-            fields: &'static [&'static str],
-            _: V,
-        ) -> Result<V::Value, Stop> {
-            *self.0 = fields;
-            Err(Stop)
-        }
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
-            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
-            identifier ignored_any
-        }
+}
+struct Rec<'a>(&'a mut &'static [&'static str]);
+impl<'de> de::Deserializer<'de> for Rec<'_> {
+    type Error = Stop;
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Stop> {
+        Err(Stop)
     }
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Stop> {
+        *self.0 = fields;
+        Err(Stop)
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+        byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+        identifier ignored_any
+    }
+}
+
+/// The field list a derived `deserialize` gives `Rec`.
+fn fields_by(read: impl FnOnce(Rec<'_>)) -> &'static [&'static str] {
     let mut f: &'static [&'static str] = &[];
-    let _ = T::deserialize(Rec(&mut f));
+    read(Rec(&mut f));
     f
+}
+
+fn fields<T: DeserializeOwned>() -> &'static [&'static str] {
+    fields_by(|r| {
+        let _ = T::deserialize(r);
+    })
 }
 
 /// Every serde field of the models of these profiles has a rule, and every
 /// rule names a field; the display variants lack only the listed fields.
 #[test]
 fn every_field_has_a_rule() {
+    // The derived field list of the real `Message` (its `Deserialize` is the
+    // gate; `remote = "Self"` keeps the derived code inherent).
+    let message_fields = fields_by(|r| {
+        let _ = Message::deserialize(r);
+    });
     let pairs: &[(&'static [&'static str], &Table)] = &[
         (fields::<Room>(), &ROOM_TABLE),
         (fields::<WaitingUser>(), &WAITING_USER),
@@ -1350,8 +1363,8 @@ fn every_field_has_a_rule() {
         (fields::<UserSettings>(), &USER_SETTINGS),
         (fields::<UserServices>(), &USER_SERVICES),
         (fields::<Enabled>(), &ENABLED),
-        (fields::<Message>(), &LAST_MESSAGE_TABLE),
-        (fields::<Message>(), &OUTBOX_TABLE),
+        (message_fields, &LAST_MESSAGE_TABLE),
+        (message_fields, &OUTBOX_TABLE),
         (fields::<Mention>(), &LIGHT_MENTION),
         (fields::<FileInfo>(), &LIGHT_FILE),
         (fields::<MessageAttachment>(), &LIGHT_ATTACHMENT),
