@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 ### Added
 
 - Read receipts, on servers that keep them: a check at the right end of a
@@ -904,7 +906,8 @@ First public release.
 - Auth tokens and end-to-end encryption keys are kept in the desktop keyring,
   with a warned-about private file fallback when no keyring is available.
 
-[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/sokolcloud/rustket/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/sokolcloud/rustket/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/sokolcloud/rustket/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/sokolcloud/rustket/compare/v0.3.1...v0.3.2
