@@ -177,7 +177,7 @@ fn live_alice_to_bob_message() {
 
     let msg = unique("hello");
     let (r, t) = (alice_room.clone(), msg.clone());
-    let id = call("send_text", async move { r.send_text(t).await }).unwrap();
+    let id = call("send", async move { r.send(t, Default::default()).await }).unwrap();
     wait_timeline(&alice_obs, "alice's message sent", |t| {
         t.rows
             .iter()
@@ -1542,4 +1542,464 @@ fn outcome_kind(o: &LinkOutcome) -> &'static str {
         LinkOutcome::Unsupported => "Unsupported",
         LinkOutcome::Ignored => "Ignored",
     }
+}
+
+/// A room named `f1-` and a random suffix (the F1 slice's rooms).
+fn f1_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f1-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Proves the quote reply against the real server: the facade's permalink
+/// is one the server turns into a quote attachment of the quoted message,
+/// whose id the row gives back, and the link line is not in the row's text.
+#[test]
+fn live_quote_reply() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f1_room(&alice_rest, &["bob"]);
+    let quoted = bob_rest.post(&room.rid, "the plan is *ready*");
+    let device = Device::new(&server, "live-quote");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the quoted message", |t| {
+        t.first_page_loaded && t.rows.iter().any(|r| r.id == quoted)
+    });
+    let (r, q) = (alice_room.clone(), quoted.clone());
+    let id = call("send", async move {
+        r.send(
+            "agreed".into(),
+            rustket_ffi::SendOptions {
+                quoting: vec![q],
+                ..Default::default()
+            },
+        )
+        .await
+    })
+    .unwrap();
+    let t =
+        wait_timeline(&obs, "the quote reply with its quote", |t| {
+            t.rows.iter().any(|r| {
+                r.id == id && r.delivery == Delivery::Sent && r.attachments.iter().any(|a| {
+                    matches!(&a.content, rustket_ffi::AttachmentContent::Quote { message_id, .. }
+                        if message_id.as_deref() == Some(quoted.as_str()))
+                })
+            })
+        });
+    let row = t.rows.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(text(row).as_deref(), Some("agreed"));
+    let rustket_ffi::AttachmentContent::Quote { author, .. } = &row.attachments[0].content else {
+        panic!("{:?}", row.attachments)
+    };
+    assert_eq!(author, "bob");
+    // What the server stored: the link line, then the text.
+    let stored = block("chat.getMessage", alice_rest.0.get_message(&id)).unwrap();
+    assert!(
+        stored.msg.starts_with("[ ](") && stored.msg.ends_with(&format!("?msg={quoted})\nagreed")),
+        "{}",
+        stored.msg
+    );
+    // A command is refused there too, and nothing is posted.
+    let r = alice_room.clone();
+    assert_eq!(
+        call("send", async move {
+            r.send("/leave".into(), Default::default()).await
+        }),
+        Err(FfiError::Refused {
+            refusal: rustket_ffi::Refusal::CommandNotSent
+        })
+    );
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// A 40×30 red PNG.
+const PNG: [u8; 100] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x1e, 0x08, 0x02, 0x00, 0x00, 0x00, 0xd1, 0xbf, 0xcb,
+    0x8a, 0x00, 0x00, 0x00, 0x2b, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xcd, 0x31, 0x0d, 0x00,
+    0x00, 0x08, 0x03, 0xb0, 0x29, 0x99, 0x7f, 0x29, 0xc8, 0x42, 0x06, 0x1c, 0x4d, 0xfa, 0x37, 0xd3,
+    0x9e, 0x88, 0x58, 0x2c, 0x16, 0x8b, 0xc5, 0x62, 0xb1, 0x58, 0x2c, 0x16, 0x8b, 0xff, 0xc6, 0x0b,
+    0xe4, 0xd9, 0xc2, 0xfd, 0xbb, 0xfd, 0x12, 0x80, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
+/// Proves the image record against the real server: an upload (made over
+/// REST, the facade cannot upload yet) reads back as an `Image` with the
+/// server's thumbnail size, type, name and caption, and its addresses load
+/// with `fetch_asset`.
+#[test]
+fn live_image_message_read_back() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let room = f1_room(&alice_rest, &[]);
+    let upload = rocketchat::rest::UploadRequest {
+        description: Some("a red box".into()),
+        ..rocketchat::rest::UploadRequest::new("red box.png", "image/png", PNG.to_vec())
+    };
+    let sent = block("upload", alice_rest.0.upload_file(&room.rid, upload)).unwrap();
+    let device = Device::new(&server, "live-image");
+    let (alice, _rec) = device.signed_in("alice");
+    let (_room, obs) = open(&alice, &room.rid);
+    let t = wait_timeline(&obs, "the picture", |t| {
+        t.rows
+            .iter()
+            .any(|r| r.id == sent.id && !r.attachments.is_empty())
+    });
+    let row = t.rows.iter().find(|r| r.id == sent.id).unwrap();
+    let rustket_ffi::AttachmentContent::Image {
+        url,
+        full_url,
+        width,
+        height,
+        mime,
+        size,
+        name,
+        caption,
+    } = &row.attachments[0].content
+    else {
+        panic!("{:?}", row.attachments)
+    };
+    assert_eq!((*width, *height), (Some(40), Some(30)));
+    assert_eq!(mime.as_deref(), Some("image/png"));
+    assert!(size.is_some());
+    assert_eq!(name.as_deref(), Some("red box.png"));
+    let caption: String = caption
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .flat_map(|b| &b.spans)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(caption, "a red box");
+    for u in [url, full_url] {
+        assert!(u.starts_with(&server), "{u}");
+        let (a, u) = (alice.clone(), u.clone());
+        let asset = call("fetch_asset", async move { a.fetch_asset(u).await }).unwrap();
+        assert!(asset.bytes.starts_with(b"\x89PNG"), "{:?}", asset);
+        assert_eq!(asset.content_type.as_deref(), Some("image/png"));
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// A room named `f2-` and a random suffix (the F2 slice's rooms).
+fn f2_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f2-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Proves reactions against the real server: a reaction set from the facade
+/// is the server's (`chat.getMessage` reads it back under the picker's key),
+/// setting it again changes nothing, and removing it (twice) leaves none;
+/// the row shows each state when the call answers, and who reacted lists the
+/// user.
+#[test]
+fn live_reaction_set_and_removed() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f2_room(&alice_rest, &["bob"]);
+    let id = bob_rest.post(&room.rid, "react to this");
+    let device = Device::new(&server, "live-react");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "bob's message", |t| t.rows.iter().any(|r| r.id == id));
+    let react = |on: bool| {
+        let (r, id) = (alice_room.clone(), id.clone());
+        call("react", async move { r.react(id, "👍".into(), on).await })
+    };
+    let stored = || {
+        block("chat.getMessage", alice_rest.0.get_message(&id))
+            .unwrap()
+            .reactions
+            .unwrap_or_default()
+    };
+    let mine = |r: &rustket_ffi::TimelineSnapshot| {
+        r.rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| {
+                row.reactions
+                    .iter()
+                    .map(|x| (x.key.clone(), x.count, x.mine))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(react(true), Ok(()));
+        assert_eq!(
+            mine(&alice_room.snapshot()),
+            [(":thumbsup:".to_owned(), 1, true)]
+        );
+        let s = stored();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[":thumbsup:"].usernames, ["alice"]);
+    }
+    let (r, i) = (alice_room.clone(), id.clone());
+    let who = call("who_reacted", async move { r.who_reacted(i).await }).unwrap();
+    assert_eq!(who.reactions.len(), 1);
+    assert_eq!(who.reactions[0].users[0].username, "alice");
+    for _ in 0..2 {
+        assert_eq!(react(false), Ok(()));
+        assert!(mine(&alice_room.snapshot()).is_empty());
+        assert!(stored().is_empty());
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves edit and delete against the real server: the edited text is what
+/// the server stores and the row shows it, edited, when the call answers; a
+/// command is not posted by way of an edit; a deleted message is gone from
+/// the server and from the timeline when the call answers; the link is the
+/// room's group link of the message.
+#[test]
+fn live_message_edited_and_deleted() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let room = f2_room(&alice_rest, &[]);
+    let id = alice_rest.post(&room.rid, "first words");
+    let device = Device::new(&server, "live-edit");
+    let (alice, _rec) = device.signed_in("alice");
+    let (alice_room, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "alice's message", |t| {
+        t.rows.iter().any(|r| r.id == id)
+    });
+    let (r, i) = (alice_room.clone(), id.clone());
+    let actions = call("message_actions", async move { r.message_actions(i).await }).unwrap();
+    assert!(
+        actions.contains(&rustket_ffi::MessageAction::Edit),
+        "{actions:?}"
+    );
+    assert!(
+        actions.contains(&rustket_ffi::MessageAction::Delete),
+        "{actions:?}"
+    );
+    let (r, i) = (alice_room.clone(), id.clone());
+    let source = call("edit_source", async move { r.edit_source(i).await }).unwrap();
+    assert_eq!(source, "first words");
+    let edit = |text: &str| {
+        let (r, i, t) = (alice_room.clone(), id.clone(), text.to_owned());
+        call("edit", async move { r.edit(i, t).await })
+    };
+    assert_eq!(
+        edit("/leave"),
+        Err(FfiError::Refused {
+            refusal: rustket_ffi::Refusal::CommandNotSent
+        })
+    );
+    assert_eq!(edit("second words"), Ok(()));
+    let t = alice_room.snapshot();
+    let row = t.rows.iter().find(|r| r.id == id).unwrap();
+    assert!(row.edited);
+    assert_eq!(text(row).as_deref(), Some("second words"));
+    let stored = block("chat.getMessage", alice_rest.0.get_message(&id)).unwrap();
+    assert_eq!(stored.msg, "second words");
+    assert!(stored.edited_at.is_some());
+    let (r, i) = (alice_room.clone(), id.clone());
+    let link = call("message_link", async move { r.message_link(i).await }).unwrap();
+    assert!(
+        link.ends_with(&format!("/group/{}?msg={id}", room.name)),
+        "{link}"
+    );
+    let (r, i) = (alice_room.clone(), id.clone());
+    assert_eq!(
+        call("delete_message", async move { r.delete_message(i).await }),
+        Ok(())
+    );
+    let t = alice_room.snapshot();
+    assert!(
+        t.rows
+            .iter()
+            .find(|r| r.id == id)
+            .is_none_or(|r| matches!(r.body, rustket_ffi::MessageBody::Removed)),
+        "the deleted row"
+    );
+    match block("chat.getMessage", alice_rest.0.get_message(&id)) {
+        Err(_) => {}
+        Ok(m) => assert!(
+            m.t.as_deref() == Some("rm") || m.hidden == Some(true),
+            "{:?}",
+            m.t
+        ),
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+// --- threads (F4) ----------------------------------------------------------------
+
+fn f4_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("f4-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// Posts `text` as a reply to thread `tmid` of `rid`; returns its id.
+fn post_reply(rest: &Rest, rid: &str, tmid: &str, text: &str) -> String {
+    let m = rocketchat::models::OutgoingMessage {
+        tmid: Some(tmid.to_owned()),
+        ..rocketchat::models::OutgoingMessage::new(rid, text)
+    };
+    block("chat.sendMessage", rest.0.send_message(&m))
+        .unwrap_or_else(|e| panic!("chat.sendMessage: {e}"))
+        .id
+}
+
+fn open_thread_live(
+    account: &std::sync::Arc<rustket_ffi::Account>,
+    rid: &str,
+    id: &str,
+) -> (
+    std::sync::Arc<rustket_ffi::Room>,
+    std::sync::Arc<support::rooms::RoomRec>,
+) {
+    let obs = support::rooms::RoomRec::new();
+    let (a, rid, id, o) = (account.clone(), rid.to_owned(), id.to_owned(), obs.clone());
+    let room = call(
+        "open_thread",
+        async move { a.open_thread(rid, id, o).await },
+    )
+    .unwrap();
+    (room, obs)
+}
+
+/// Proves opening, paging and replying in a thread against the real
+/// server: 60 replies come in pages of 50 and the rest, oldest first; a
+/// reply with `also_to_room` reaches the thread, the room (with `tmid`) and
+/// the server's thread.
+#[test]
+fn live_thread_open_page_reply() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = bob_rest.post(&room.rid, "f4 parent");
+    let replies: Vec<String> = (0..60)
+        .map(|i| post_reply(&bob_rest, &room.rid, &parent, &format!("f4 reply {i:02}")))
+        .collect();
+    let device = Device::new(&server, "live-thread");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    assert_eq!(th.tmid().as_deref(), Some(parent.as_str()));
+    let t = wait_timeline(&obs, "the first page", |t| {
+        t.first_page_loaded && !t.loading_before
+    });
+    assert_eq!(t.rows.len(), 50);
+    assert!(t.has_more_before);
+    assert_eq!(
+        t.thread.as_ref().unwrap().parent.as_ref().unwrap().id,
+        parent
+    );
+    while older(&th).unwrap() {}
+    let t = th.snapshot();
+    let ids: Vec<&str> = t.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, replies.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(t.thread.as_ref().unwrap().replies, 60);
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    let t2 = th.clone();
+    let mine = call("send", async move {
+        t2.send(
+            "f4 alice also to the room".into(),
+            rustket_ffi::SendOptions {
+                also_to_room: true,
+                ..Default::default()
+            },
+        )
+        .await
+    })
+    .unwrap();
+    wait_timeline(&obs, "the reply sent", |t| {
+        t.rows
+            .iter()
+            .any(|r| r.id == mine && r.delivery == Delivery::Sent)
+    });
+    let rt = wait_timeline(&room_obs, "the reply in the room", |t| {
+        t.rows.iter().any(|r| r.id == mine)
+    });
+    let row = rt.rows.iter().find(|r| r.id == mine).unwrap();
+    assert_eq!(row.tmid.as_deref(), Some(parent.as_str()));
+    assert_eq!(row.in_thread.as_deref(), Some("f4 parent"));
+    let page = block(
+        "chat.getThreadMessages",
+        bob_rest.0.thread_messages_latest(&parent, 0, 5),
+    )
+    .unwrap();
+    assert!(page.items.iter().any(|m| m.id == mine));
+    drop(r);
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves opening a thread by a reply's id: the handle is the parent's
+/// thread and the reply is among its rows after paging.
+#[test]
+fn live_thread_by_reply_id() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = bob_rest.post(&room.rid, "f4 parent by reply");
+    let replies: Vec<String> = (0..55)
+        .map(|i| post_reply(&bob_rest, &room.rid, &parent, &format!("f4 r{i:02}")))
+        .collect();
+    let device = Device::new(&server, "live-thread-reply");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &replies[2]);
+    assert_eq!(th.tmid().as_deref(), Some(parent.as_str()));
+    wait_timeline(&obs, "the parent and the first page", |t| {
+        t.first_page_loaded
+            && t.thread
+                .as_ref()
+                .is_some_and(|i| i.parent.as_ref().is_some_and(|p| p.id == parent))
+    });
+    while !th.snapshot().rows.iter().any(|r| r.id == replies[2]) {
+        assert!(older(&th).unwrap(), "the reply was never paged in");
+    }
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves the mark by call: bob's reply lists alice's thread as unread in
+/// her room header; `mark_read` on the thread handle unlists it.
+#[test]
+fn live_thread_mark_by_call() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = f4_room(&alice_rest, &["bob"]);
+    let parent = alice_rest.post(&room.rid, "f4 alice's parent");
+    let device = Device::new(&server, "live-thread-mark");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    post_reply(&bob_rest, &room.rid, &parent, "f4 bob's reply");
+    wait_timeline(&room_obs, "the thread listed unread", |t| {
+        t.header.unread_threads.contains(&parent)
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    wait_timeline(&obs, "the thread's page", |t| t.first_page_loaded);
+    let t2 = th.clone();
+    assert_eq!(
+        call("mark_read", async move { t2.mark_read(false).await }),
+        Ok(())
+    );
+    wait_timeline(&room_obs, "the thread unlisted", |t| {
+        !t.header.unread_threads.contains(&parent)
+    });
+    drop((r, th));
+    assert_eq!(logout(&alice), Ok(()));
 }

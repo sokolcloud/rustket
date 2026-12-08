@@ -1,11 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Placeholder launcher icon: a speech bubble inside the 72dp adaptive-icon safe zone. -->
+<!-- Launcher icon foreground: the white chat bubble with the sparks cut out, so that they show
+     the background's gradient (the picture of the macOS tile). The path is the desktop
+     generator's (crates/rustket/examples/gen_icons.rs: bubble_path(16, 22, 240, 198, 56),
+     spark(128, 110, 62), spark(186, 66, 18)) in its 256-unit space. The group scales it by
+     s = 48/224 (a bubble 48dp wide) and translates it by (54 - 128 s, 54 - 134 s): the centre
+     (128, 134) of the bubble's 224-unit box, tail included, sits in the middle of the layer,
+     which balances the top corners and the tail under a round mask. Every point is within
+     29.8dp of the centre, inside the adaptive icon's 66dp safe zone. All three outlines run
+     the same way, so the sparks are holes only under the even-odd rule. Also the monochrome
+     layer of the themed icon. Change it together with gen_icons.rs. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M36,38h36a6,6 0,0 1,6 6v18a6,6 0,0 1,-6 6H50l-10,8v-8h-4a6,6 0,0 1,-6 -6V44a6,6 0,0 1,6 -6z" />
+    <group
+        android:scaleX="0.214286"
+        android:scaleY="0.214286"
+        android:translateX="26.5714"
+        android:translateY="25.2857">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M72,22 L184,22 Q240,22 240,78 L240,142 Q240,198 184,198 L120,198 L46,246 L60,198 L60.8,198 Q16,198 16,142 L16,78 Q16,22 72,22 Z M128,48 Q137.92,100.08 190,110 Q137.92,119.92 128,172 Q118.08,119.92 66,110 Q118.08,100.08 128,48 Z M186,48 Q188.88,63.12 204,66 Q188.88,68.88 186,84 Q183.12,68.88 168,66 Q183.12,63.12 186,48 Z" />
+    </group>
 </vector>

@@ -1,0 +1,69 @@
+name: Android toolchain
+description: >-
+  Rust with the Android targets, JDK 17, the Gradle wrapper check, the Android NDK and
+  cargo-ndk, for mobile/android/build-rust.sh and Gradle. Shared by mobile.yml and
+  android-release.yml; needs the repository checked out. Sets ANDROID_NDK_HOME.
+
+inputs:
+  ndk-version:
+    description: The NDK mobile/android/build-rust.sh and app/build.gradle.kts (ndkVersion) expect.
+    required: true
+  cargo-ndk-version:
+    description: The cargo-ndk version to install.
+    required: true
+  rust-components:
+    description: Extra rustup components (comma-separated), for example clippy.
+    required: false
+    default: ''
+  rust-cache:
+    description: >-
+      'true' restores and saves the Rust build cache (Swatinem/rust-cache). Release builds pass
+      'false': they start from nothing, as release.yml does.
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.rust-components }}
+      run: |
+        set -euo pipefail
+        args=(--profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android)
+        [ -z "$COMPONENTS" ] || args+=(--component "$COMPONENTS")
+        rustup toolchain install stable "${args[@]}"
+        rustup default stable
+    - if: inputs.rust-cache == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+    # Runner image (not verifiable from this repository): ANDROID_HOME points at an SDK
+    # with accepted licenses and cmdline-tools/latest/bin/sdkmanager. AGP installs the
+    # missing SDK platform and build-tools itself (mobile/android/README.md).
+    # Writes to test.log, which mobile.yml's last step annotates on failure.
+    - name: Install the Android NDK
+      shell: bash
+      env:
+        NDK_VERSION: ${{ inputs.ndk-version }}
+      run: |
+        set -euo pipefail
+        [ -n "${ANDROID_HOME:-}" ] || { echo "::error::ANDROID_HOME is not set on this runner"; exit 1; }
+        ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+        if [ ! -f "$ndk/source.properties" ]; then
+          # yes stays out of the pipeline: it dies of SIGPIPE when sdkmanager exits.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" \
+            < <(yes) 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+        fi
+        grep -F "Pkg.Revision = $NDK_VERSION" "$ndk/source.properties"
+        echo "ANDROID_NDK_HOME=$ndk" >>"$GITHUB_ENV"
+    # Already installed when rust-cache restored ~/.cargo/bin; cargo then does nothing.
+    - name: Install cargo-ndk
+      shell: bash
+      env:
+        CARGO_NDK_VERSION: ${{ inputs.cargo-ndk-version }}
+      run: cargo install --locked cargo-ndk --version "$CARGO_NDK_VERSION"

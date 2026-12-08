@@ -3,12 +3,12 @@
 
 use chrono::{DateTime, Utc};
 use rocketchat::ServerUrl;
-use rocketchat::models::{Message, RoomType};
+use rocketchat::models::Message;
+#[cfg(test)]
+use rocketchat::models::RoomType;
 use rust_i18n::t;
 use rustket_core::Workspace;
-use rustket_core::own_state::{self, OwnState};
-use rustket_core::permissions as perm;
-use rustket_core::service_sync::valid_id;
+use rustket_core::actions as core;
 use rustket_ui::icon::Icon;
 use rustket_ui::widget::{MenuEntry, MenuItem};
 
@@ -144,151 +144,92 @@ impl Act {
 }
 
 /// Actions the current user may take on `m` (sent messages only; pending and
-/// failed messages have retry/discard instead). Every entry is gated with
-/// the `rustket_core::permissions` helpers, in menu order.
+/// failed messages have retry/discard instead), in menu order: the core's
+/// [`rustket_core::actions::available`].
 pub fn available(ws: &Workspace, m: &Message, now: DateTime<Utc>) -> Vec<Act> {
-    let mut v = Vec::new();
-    if m.is_system() {
-        return v;
-    }
-    let rid = m.rid.as_str();
-    let me = ws.user_id();
-    let own = me.is_some_and(|id| id == m.u.id);
-    let subscribed = ws.subscription(rid).is_some();
-    if perm::can_react(ws, rid) {
-        v.push(Act::React);
-    }
-    if m.tmid.is_none() && perm::can_reply_in_thread(ws, m) {
-        v.push(Act::ReplyInThread);
-    }
-    if perm::can_post(ws, rid) {
-        v.push(Act::Quote);
-    }
-    if m.reactions
-        .as_ref()
-        .is_some_and(|r| r.values().any(|x| !x.usernames.is_empty()))
-    {
-        v.push(Act::Reactions);
-    }
-    if !super::super::render::plain_text(m).trim().is_empty() {
-        v.push(Act::CopyText);
-    }
-    v.push(Act::CopyLink);
-    let omnichannel = ws
-        .room(rid)
-        .is_some_and(|e| e.room_type() == RoomType::Livechat);
-    if !omnichannel {
-        v.push(Act::Forward);
-        v.push(Act::Select);
-    }
-    if rustket_core::receipts::offers_list(ws, m) {
-        v.push(Act::ReadReceipts);
-    }
-    // Never for a message the gate shortened: the edit would save the kept
-    // beginning over the original.
-    if perm::can_edit_message(ws, m, now) && !crate::e2e::room::too_long_to_edit(m) {
-        v.push(Act::Edit);
-    }
-    if perm::can_pin(ws, rid) {
-        v.push(if m.pinned == Some(true) {
-            Act::Unpin
-        } else {
-            Act::Pin
-        });
-    }
-    if let Some(starred) = star_thread_offer(ws, m) {
-        v.push(if starred {
-            Act::UnstarThread
-        } else {
-            Act::StarThread
-        });
-    } else if perm::can_star(ws, rid) {
-        // Both when a cut `starred` leaves the user's own state unknown.
-        let starred = own_state::star(m, me);
-        if starred.may_be_out() {
-            v.push(Act::Star);
-        }
-        if starred.may_be_in() {
-            v.push(Act::Unstar);
-        }
-    }
-    let omni = ws
-        .room(rid)
-        .is_some_and(|e| matches!(e.room_type(), RoomType::Livechat | RoomType::Voip));
-    if ws.later_tracking() && !omni && later_ids(m) && me.is_some_and(|id| m.is_starred_by(id)) {
-        let status = ws.later().status_of(&m.id, rustket_core::later::ts_ms(m));
-        v.push(if status == rustket_core::later::LaterStatus::InProgress {
-            Act::LaterDone
-        } else {
-            Act::LaterReopen
-        });
-    }
-    if me.is_some() && subscribed && !omni && reminder_ids(m) {
-        v.push(if ws.reminders().get(&m.id).is_some() {
-            Act::EditReminder
-        } else {
-            Act::Remind
-        });
-    }
-    if subscribed && !own && !omnichannel {
-        v.push(Act::MarkUnread);
-    }
-    // The web client's "Start a discussion" (prefills the parent room and
-    // the message); not offered on thread replies, as in the web.
-    if m.tmid.is_none() && perm::can_start_discussion_from(ws, m) {
-        v.push(Act::StartDiscussion);
-    }
-    if ws.settings().threads_enabled() && !omnichannel {
-        // Like the web: any message; a reply follows its parent thread.
-        let parent = match m.tmid.as_deref() {
-            Some(tmid) => ws.thread(tmid).and_then(|t| t.parent()).or_else(|| {
-                ws.timeline(rid)
-                    .and_then(|t| t.get(tmid))
-                    .map(|p| &p.message)
-            }),
-            None => Some(m),
-        };
-        // Both when a cut `replies` leaves the user's own state unknown.
-        let following = parent.map_or(OwnState::No, |p| own_state::follow(p, me));
-        if following.may_be_out() {
-            v.push(Act::Follow);
-        }
-        if following.may_be_in() {
-            v.push(Act::Unfollow);
-        }
-    }
-    if let Some(kept) = kept_thread_of(m).and_then(|tmid| keep_offer(ws, rid, tmid)) {
-        v.push(if kept {
-            Act::RemoveFromSidebar
-        } else {
-            Act::KeepInSidebar
-        });
-    }
-    if subscribed && !own && me.is_some() && !omnichannel {
-        v.push(Act::Report);
-        // The gate empties an author id over its bound.
-        if !m.u.id.is_empty() {
-            v.push(Act::ReportUser);
-        }
-    }
-    if perm::can_delete_message(ws, m, now) {
-        v.push(Act::Delete);
-    }
-    v
+    core::available(ws, m, now, || {
+        !super::super::render::plain_text(m).trim().is_empty()
+    })
+    .into_iter()
+    .map(Act::from)
+    .collect()
 }
 
-/// Whether Later can record a status for `m`: its room and message ids can
-/// key a synced entry (`service_sync::valid_id`; otherwise the edit fails
-/// with `InvalidId`).
-pub fn later_ids(m: &Message) -> bool {
-    valid_id(&m.rid) && valid_id(&m.id)
+impl From<core::Act> for Act {
+    fn from(a: core::Act) -> Self {
+        match a {
+            core::Act::React => Act::React,
+            core::Act::ReplyInThread => Act::ReplyInThread,
+            core::Act::Quote => Act::Quote,
+            core::Act::Reactions => Act::Reactions,
+            core::Act::CopyText => Act::CopyText,
+            core::Act::CopyLink => Act::CopyLink,
+            core::Act::Forward => Act::Forward,
+            core::Act::Select => Act::Select,
+            core::Act::ReadReceipts => Act::ReadReceipts,
+            core::Act::Edit => Act::Edit,
+            core::Act::Pin => Act::Pin,
+            core::Act::Unpin => Act::Unpin,
+            core::Act::Star => Act::Star,
+            core::Act::Unstar => Act::Unstar,
+            core::Act::StarThread => Act::StarThread,
+            core::Act::UnstarThread => Act::UnstarThread,
+            core::Act::Remind => Act::Remind,
+            core::Act::EditReminder => Act::EditReminder,
+            core::Act::LaterDone => Act::LaterDone,
+            core::Act::LaterReopen => Act::LaterReopen,
+            core::Act::MarkUnread => Act::MarkUnread,
+            core::Act::StartDiscussion => Act::StartDiscussion,
+            core::Act::Follow => Act::Follow,
+            core::Act::Unfollow => Act::Unfollow,
+            core::Act::KeepInSidebar => Act::KeepInSidebar,
+            core::Act::RemoveFromSidebar => Act::RemoveFromSidebar,
+            core::Act::Report => Act::Report,
+            core::Act::ReportUser => Act::ReportUser,
+            core::Act::Delete => Act::Delete,
+        }
+    }
 }
 
-/// Whether a reminder can be set on `m`: as [`later_ids`], and its thread id
-/// when it is a reply.
-pub fn reminder_ids(m: &Message) -> bool {
-    later_ids(m) && m.tmid.as_deref().is_none_or(valid_id)
+impl From<Act> for core::Act {
+    fn from(a: Act) -> Self {
+        match a {
+            Act::React => core::Act::React,
+            Act::ReplyInThread => core::Act::ReplyInThread,
+            Act::Quote => core::Act::Quote,
+            Act::Reactions => core::Act::Reactions,
+            Act::CopyText => core::Act::CopyText,
+            Act::CopyLink => core::Act::CopyLink,
+            Act::Forward => core::Act::Forward,
+            Act::Select => core::Act::Select,
+            Act::ReadReceipts => core::Act::ReadReceipts,
+            Act::Edit => core::Act::Edit,
+            Act::Pin => core::Act::Pin,
+            Act::Unpin => core::Act::Unpin,
+            Act::Star => core::Act::Star,
+            Act::Unstar => core::Act::Unstar,
+            Act::StarThread => core::Act::StarThread,
+            Act::UnstarThread => core::Act::UnstarThread,
+            Act::Remind => core::Act::Remind,
+            Act::EditReminder => core::Act::EditReminder,
+            Act::LaterDone => core::Act::LaterDone,
+            Act::LaterReopen => core::Act::LaterReopen,
+            Act::MarkUnread => core::Act::MarkUnread,
+            Act::StartDiscussion => core::Act::StartDiscussion,
+            Act::Follow => core::Act::Follow,
+            Act::Unfollow => core::Act::Unfollow,
+            Act::KeepInSidebar => core::Act::KeepInSidebar,
+            Act::RemoveFromSidebar => core::Act::RemoveFromSidebar,
+            Act::Report => core::Act::Report,
+            Act::ReportUser => core::Act::ReportUser,
+            Act::Delete => core::Act::Delete,
+        }
+    }
 }
+
+pub use rustket_core::actions::later_ids;
+#[cfg(test)]
+use rustket_core::actions::reminder_ids;
 
 /// The toast after "Copy text" of `m`: the copy holds only the beginning
 /// when the text it reads was cut (the body, or the first attachment's
@@ -301,50 +242,23 @@ pub fn copied_toast(m: &Message) -> String {
     }
 }
 
-/// Whether threads of room `rid` can be kept in the sidebar: threads on,
-/// a sidebar Threads mode that lists kept threads, a signed-in user and no
-/// omnichannel room.
-pub fn can_keep_threads(ws: &Workspace, rid: &str) -> bool {
-    ws.settings().threads_enabled()
-        && ws.thread_index().kept_enabled()
-        && ws.user_id().is_some()
-        && !ws
-            .room(rid)
-            .is_some_and(|e| e.room_type() == RoomType::Livechat)
-}
-
 /// Whether thread `tmid` of room `rid` gets a keep/remove toggle, and if
-/// so whether it is kept now. Keeping needs a subscription (kept threads
-/// are listed only for subscribed rooms); an already kept thread can always
-/// be removed.
+/// so whether it is kept now ([`rustket_core::actions::keep_offer`]).
 pub fn keep_offer(ws: &Workspace, rid: &str, tmid: &str) -> Option<bool> {
-    if !can_keep_threads(ws, rid) {
-        return None;
-    }
-    let kept = ws.thread_index().is_kept(tmid);
-    (kept || ws.subscription(rid).is_some()).then_some(kept)
+    core::keep_offer(ws, rid, tmid)
 }
 
 /// Whether `m` is a thread parent whose star puts the thread into the
-/// sidebar's Favorites, and if so whether it is starred now (as the sidebar
-/// shows it).
+/// sidebar's Favorites, and if so whether it is starred now
+/// ([`rustket_core::actions::star_thread_offer`]).
 pub fn star_thread_offer(ws: &Workspace, m: &Message) -> Option<bool> {
-    let idx = ws.thread_index();
-    let parent = m.tmid.is_none() && m.tcount.is_some_and(|c| c > 0);
-    let omnichannel = ws
-        .room(&m.rid)
-        .is_some_and(|e| matches!(e.room_type(), RoomType::Livechat | RoomType::Voip));
-    (parent && idx.pins_enabled() && !omnichannel && perm::can_star(ws, &m.rid))
-        .then(|| idx.is_starred(&m.id))
+    core::star_thread_offer(ws, m)
 }
 
-/// The thread "Keep in sidebar" acts on for `m`: its thread for a reply,
-/// itself for a parent with replies.
+/// The thread "Keep in sidebar" acts on for `m`
+/// ([`rustket_core::actions::kept_thread_of`]).
 pub fn kept_thread_of(m: &Message) -> Option<&str> {
-    match m.tmid.as_deref() {
-        Some(tmid) => Some(tmid),
-        None => m.tcount.is_some_and(|c| c > 0).then_some(m.id.as_str()),
-    }
+    core::kept_thread_of(m)
 }
 
 /// Menu entries for `acts`, with a separator between groups ([`Act::group`]).
@@ -368,14 +282,7 @@ pub fn menu_entries<M: Clone>(acts: &[Act], msg: impl Fn(Act) -> M) -> Vec<MenuE
 /// Base of links shared with others: the `Site_Url` setting (the server
 /// turns only links containing it into quotes), else the connection URL.
 fn site_base(server: &ServerUrl, ws: &Workspace) -> String {
-    ws.settings()
-        .str("Site_Url")
-        .map(str::trim)
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        .filter(|s| url::Url::parse(s).is_ok())
-        .map_or_else(|| server.join(""), str::to_owned)
-        .trim_end_matches('/')
-        .to_owned()
+    rustket_core::compose::site_base(server, ws)
 }
 
 /// Percent-encodes one path segment (spaces as `%20`).
@@ -394,23 +301,7 @@ pub fn channel_url(server: &ServerUrl, ws: &Workspace, name: &str) -> Option<Str
 /// `{Site_Url}/{channel|group|direct|live}/{name or rid}?msg={id}` like the
 /// web client's `getPermaLink`.
 pub fn permalink(server: &ServerUrl, ws: &Workspace, m: &Message) -> String {
-    let entry = ws.room(&m.rid);
-    let kind = entry.map(|e| e.room_type()).unwrap_or_default();
-    let (route, target) = match kind {
-        RoomType::Channel => ("channel", entry.map(|e| e.name().to_owned())),
-        RoomType::Private => ("group", entry.map(|e| e.name().to_owned())),
-        RoomType::Livechat => ("live", None),
-        _ => ("direct", None),
-    };
-    let target = target
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| m.rid.clone());
-    format!(
-        "{}/{route}/{}?msg={}",
-        site_base(server, ws),
-        segment(&target),
-        segment(&m.id)
-    )
+    rustket_core::compose::message_link(ws, server, &m.rid, &m.id)
 }
 
 #[cfg(test)]

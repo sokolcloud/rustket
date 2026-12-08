@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Rustket</string>
-    <!-- Diagnostics of the native core; the real UI strings come from the desktop locales later. -->
-    <string name="diag_version">Version %1$s</string>
-    <string name="diag_hello">hello(): %1$s</string>
-    <string name="diag_ffi_version">ffiVersion(): %1$s</string>
-    <string name="diag_secrets_backend">Secrets backend: %1$s</string>
-    <string name="diag_pending">…</string>
-    <string name="diag_ping">Ping</string>
-    <string name="diag_connection_states">Connection states: %1$s</string>
-    <string name="diag_ping_result">Result: %1$s</string>
+    <!-- Diagnostics of the native core, English only. The UI strings are generated (l10n.xml). -->
+    <string name="diag_title" translatable="false">Diagnostics</string>
+    <string name="diag_version" translatable="false">Version %1$s</string>
+    <string name="diag_hello" translatable="false">hello(): %1$s</string>
+    <string name="diag_ffi_version" translatable="false">ffiVersion(): %1$s</string>
+    <string name="diag_secrets_backend" translatable="false">Secrets backend: %1$s</string>
+    <string name="diag_pending" translatable="false">…</string>
+    <string name="diag_ping" translatable="false">Ping</string>
+    <string name="diag_connection_states" translatable="false">Connection states: %1$s</string>
+    <string name="diag_ping_result" translatable="false">Result: %1$s</string>
 </resources>

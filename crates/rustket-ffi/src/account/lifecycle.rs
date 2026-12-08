@@ -534,29 +534,30 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
             let (reply, ack) = oneshot::channel();
             a.shared
                 .send_life(LifeCmd::Suspend { reply })
-                .then_some(ack)
+                .then(|| (a.server_id.clone(), ack))
         })
         .collect();
     let deadline = tokio::time::Instant::now() + SUSPEND_LIMIT;
     let config = app.clone();
     let flush = tokio::task::spawn_blocking(move || config.config.flush(FLUSH_LIMIT));
     // Whether each account took the command and its close ended in time.
-    let closed = futures::future::join_all(acks.into_iter().map(|ack| async move {
-        match tokio::time::timeout_at(deadline, ack).await {
+    let closed = futures::future::join_all(acks.into_iter().map(|(sid, ack)| async move {
+        let closed = match tokio::time::timeout_at(deadline, ack).await {
             Ok(Ok(Some(closing))) => tokio::time::timeout_at(deadline, closing.wait())
                 .await
                 .is_ok(),
             // Nothing to close, or the actor ended.
             Ok(_) => true,
             Err(_) => false,
-        }
+        };
+        (sid, closed)
     }));
     let (flushed, closed) = tokio::join!(flush, closed);
     if !matches!(flushed, Ok(true)) {
         tracing::warn!("the config may not be saved before the app is suspended");
     }
-    if closed.contains(&false) {
-        tracing::debug!("a session was still closing when the app was suspended");
+    for (sid, _) in closed.iter().filter(|(_, closed)| !closed) {
+        tracing::debug!(server = %sid, "a session was still closing when the app was suspended");
     }
     Ok(())
 }
@@ -1022,7 +1023,9 @@ mod tests {
 
     /// An account busy for longer than it used to be given to answer still
     /// has its close awaited: the acknowledgement and the close share one
-    /// deadline.
+    /// deadline. On a paused clock, which only the runtime's waits move: the
+    /// test's waits and that deadline are on one clock whatever the
+    /// machine's speed.
     #[test]
     fn suspend_awaits_the_close_of_an_account_that_answers_late() {
         let (_rk, app, _listener, mut actor) = signed_in_actor();
@@ -1038,7 +1041,11 @@ mod tests {
             shared: actor.shared.clone(),
         });
         app.accounts_lock().insert(actor.sid.clone(), account);
-        let rt = runtime::runtime().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
         let _rt = rt.enter();
         let suspending = rt.spawn({
             let app = app.clone();
@@ -1052,9 +1059,9 @@ mod tests {
             panic!("not a lifecycle command");
         };
         // Longer than the 500 ms an acknowledgement was once waited for.
-        std::thread::sleep(Duration::from_millis(700));
+        rt.block_on(tokio::time::sleep(Duration::from_millis(700)));
         assert!(handle(&mut actor, cmd).is_continue());
-        std::thread::sleep(Duration::from_millis(200));
+        rt.block_on(tokio::time::sleep(Duration::from_millis(200)));
         closed.send_replace(true);
         let (result, was_closed) = rt
             .block_on(tokio::time::timeout(WAIT, suspending))

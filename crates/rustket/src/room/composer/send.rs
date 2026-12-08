@@ -161,16 +161,12 @@ impl Composer {
         let permalinks: Vec<String> = self
             .quotes
             .iter()
-            .map(|q| permalink(ctx.workspace, ctx.server.as_str(), &q.rid, &q.mid))
+            .map(|q| permalink(ctx.workspace, ctx.server, &q.rid, &q.mid))
             .collect();
-        let full = if permalinks.is_empty() {
-            text.clone()
-        } else {
-            text::with_quotes(&text, &permalinks)
+        let full = match rustket_core::compose::outgoing(&text, &permalinks, max) {
+            Ok(full) => full,
+            Err(max) => return Action::effect(too_long(max)),
         };
-        if text::too_long(&full, max) {
-            return Action::effect(too_long(max));
-        }
         // Refused before anything is cleared: the text stays in the editor.
         if text::too_many_bytes(&full) {
             return Action::effect(too_many_bytes());
@@ -395,24 +391,8 @@ pub(crate) fn expand_groups(
 }
 
 /// Permalink of message `mid` of room `rid` (quote links).
-fn permalink(ws: &Workspace, server: &str, rid: &str, mid: &str) -> String {
-    let site = ws
-        .settings()
-        .str("Site_Url")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(server);
-    let (t, name) = ws
-        .room(rid)
-        .map(|e| (e.room_type(), e.name().to_owned()))
-        .unwrap_or((RoomType::Channel, String::new()));
-    // No name here (the gate dropped one over its bound): the rid, as the
-    // timeline's permalink does.
-    let name = if name.is_empty() {
-        rid.to_owned()
-    } else {
-        name
-    };
-    text::permalink(site, t, &name, rid, mid)
+fn permalink(ws: &Workspace, server: &rocketchat::ServerUrl, rid: &str, mid: &str) -> String {
+    rustket_core::compose::message_link(ws, server, rid, mid)
 }
 
 pub(super) fn error_toast(body: String) -> Effect {
@@ -427,7 +407,10 @@ fn too_long(max: usize) -> Effect {
     Effect::Toast(
         BannerKind::Error,
         t!("room_composer.too_long_title").into_owned(),
-        t!("room_composer.too_long", max = max).into_owned(),
+        crate::teams::count_text(
+            "room_composer.too_long",
+            u64::try_from(max).unwrap_or(u64::MAX),
+        ),
     )
 }
 
@@ -606,8 +589,8 @@ pub(crate) async fn add_reactions(
 mod tests {
     use super::*;
 
-    /// A channel whose name the gate dropped links by its rid, as the
-    /// timeline's permalink does.
+    /// A channel whose name the gate dropped links by its rid (the core's
+    /// one permalink builder, which "Copy link" uses too).
     #[test]
     fn quote_permalink_of_a_room_without_name_uses_the_rid() {
         let mut ws = Workspace::new();
@@ -617,8 +600,9 @@ mod tests {
         .unwrap();
         assert!(room.bounded.name_over);
         ws.apply_room(rustket_core::Change::Inserted, room);
+        let server = rocketchat::ServerUrl::parse("http://x").unwrap();
         assert_eq!(
-            permalink(&ws, "http://x", "r1", "m1"),
+            permalink(&ws, &server, "r1", "m1"),
             "http://x/channel/r1?msg=m1"
         );
     }

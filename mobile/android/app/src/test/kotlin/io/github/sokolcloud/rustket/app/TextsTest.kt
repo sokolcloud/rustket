@@ -1,0 +1,302 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.ffi.AccountInfo
+import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.AuthRejection
+import io.github.sokolcloud.rustket.ffi.BrowserCompletion
+import io.github.sokolcloud.rustket.ffi.Connection
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
+import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.Me
+import io.github.sokolcloud.rustket.ffi.PresenceStatus
+import io.github.sokolcloud.rustket.ffi.SignedOutReason
+import io.github.sokolcloud.rustket.ffi.SyncStatus
+import io.github.sokolcloud.rustket.ffi.TextValue
+import io.github.sokolcloud.rustket.ffi.TwoFactorMethod
+import io.github.sokolcloud.rustket.ffi.TwoFactorPrompt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Every error, connection, sync and login state to its sentence. */
+class TextsTest {
+    /** One of each kind (ErrorText.of itself is an exhaustive when). */
+    private val kinds: List<ErrorKind> = listOf(
+        ErrorKind.Internal, ErrorKind.InvalidArgument, ErrorKind.Unsupported, ErrorKind.NotInitialized,
+        ErrorKind.InvalidUrl, ErrorKind.Network, ErrorKind.Timeout, ErrorKind.Certificate("chat.example.com"),
+        ErrorKind.Certificate(null), ErrorKind.Tls, ErrorKind.NotRocketChat, ErrorKind.RateLimited(5_000u),
+        ErrorKind.RateLimited(null), ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS),
+        ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED),
+        ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED),
+        ErrorKind.Unauthorized(AuthRejection.OTHER), ErrorKind.TwoFactorInvalid, ErrorKind.Server,
+        ErrorKind.NoLoginInProgress, ErrorKind.NotSignedIn, ErrorKind.NotConnected, ErrorKind.UnknownServer,
+        ErrorKind.UnknownRoom, ErrorKind.ServerExists("s1"), ErrorKind.EncryptionRequired,
+        ErrorKind.MessageTooLong(5000u), ErrorKind.Cancelled, ErrorKind.AccountStopped,
+        ErrorKind.CleartextNotAllowed,
+    )
+
+    @Test
+    fun everyErrorKindHasAGeneratedSentence() {
+        for (kind in kinds) {
+            assertResolvable(ErrorText.of(ErrorInfo(kind, "why")))
+            assertResolvable(ErrorText.of(ErrorInfo(kind, null)))
+        }
+    }
+
+    @Test
+    fun theErrorsOfAProbeAndALoginEachHaveTheirOwnSentence() {
+        val own = listOf(
+            ErrorKind.InvalidUrl, ErrorKind.Network, ErrorKind.Timeout, ErrorKind.Certificate("h"), ErrorKind.Tls,
+            ErrorKind.NotRocketChat, ErrorKind.ServerExists("s"), ErrorKind.RateLimited(null),
+            ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS), ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED),
+            ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED), ErrorKind.Unauthorized(AuthRejection.OTHER),
+            ErrorKind.TwoFactorInvalid, ErrorKind.Server, ErrorKind.NoLoginInProgress, ErrorKind.NotConnected,
+            ErrorKind.NotInitialized, ErrorKind.CleartextNotAllowed,
+        ).map { ErrorText.of(ErrorInfo(it, "why")).key }
+        assertEquals(own.toString(), own.size, own.toSet().size)
+        assertFalse("app.error" in own)
+    }
+
+    @Test
+    fun specificSentences() {
+        assertEquals("errors.unauthorized", key(ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS)))
+        assertEquals("errors.login_blocked", key(ErrorKind.Unauthorized(AuthRejection.LOGIN_BLOCKED)))
+        assertEquals("mobile.error.two_factor_attempts", key(ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED)))
+        assertEquals("errors.two_factor_invalid", key(ErrorKind.TwoFactorInvalid))
+        assertEquals("errors.not_rocketchat", key(ErrorKind.NotRocketChat))
+        assertEquals("mobile.add_server.https_only", key(ErrorKind.CleartextNotAllowed))
+        assertEquals("add_server.duplicate", key(ErrorKind.ServerExists("x")))
+        assertEquals("errors.certificate", key(ErrorKind.Certificate("chat.example.com")))
+        assertEquals(arg(ErrorText.of(ErrorInfo(ErrorKind.Certificate("chat.example.com"), null)), "host"), "chat.example.com")
+        assertEquals("mobile.error.certificate", key(ErrorKind.Certificate(null)))
+        assertEquals("add_server.invalid_url", ErrorText.of(ErrorInfo(ErrorKind.InvalidUrl, "empty host")).key)
+        assertEquals("mobile.error.invalid_url", ErrorText.of(ErrorInfo(ErrorKind.InvalidUrl, null)).key)
+        // Internal reasons are never shown.
+        assertEquals(LocalizedText("app.error", emptyList()), ErrorText.of(ErrorInfo(ErrorKind.Internal, "panic at x")))
+    }
+
+    @Test
+    fun rateLimitedSaysHowLongToWait() {
+        assertEquals("errors.rate_limited", ErrorText.rateLimited(null).key)
+        val s = ErrorText.rateLimited(1_500u)
+        assertEquals("mobile.error.rate_limited_seconds", s.key)
+        assertEquals(TextValue.Count(2), s.args.single().value)
+        assertEquals(TextValue.Count(1), ErrorText.rateLimited(1u).args.single().value)
+        assertEquals(TextValue.Count(119), ErrorText.rateLimited(119_000u).args.single().value)
+        val m = ErrorText.rateLimited(120_000u)
+        assertEquals("mobile.error.rate_limited_minutes", m.key)
+        assertEquals(TextValue.Count(2), m.args.single().value)
+        assertEquals(TextValue.Count(3), ErrorText.rateLimited(121_000u).args.single().value)
+        assertResolvable(s)
+        assertResolvable(m)
+    }
+
+    @Test
+    fun everyThrownErrorKeepsItsKind() {
+        val thrown = listOf(
+            FfiException.Internal("r"), FfiException.InvalidArgument("r"), FfiException.Unsupported("r"),
+            FfiException.NotInitialized("r"), FfiException.InvalidUrl("r"), FfiException.Network("r"),
+            FfiException.Timeout(), FfiException.Certificate("h"), FfiException.Tls("r"), FfiException.NotRocketChat(),
+            FfiException.RateLimited(3_000u), FfiException.Unauthorized(AuthRejection.LOGIN_BLOCKED),
+            FfiException.TwoFactorInvalid(), FfiException.Server("r"), FfiException.NoLoginInProgress(),
+            FfiException.NotSignedIn(), FfiException.NotConnected(), FfiException.UnknownServer(),
+            FfiException.UnknownRoom(), FfiException.ServerExists("s"), FfiException.EncryptionRequired(),
+            FfiException.MessageTooLong(10u), FfiException.Cancelled(), FfiException.AccountStopped(),
+        )
+        val kinds = thrown.map { ErrorText.info(it).kind }
+        assertEquals(thrown.size, kinds.map { it.javaClass }.toSet().size)
+        assertEquals(ErrorKind.Certificate("h"), ErrorText.info(FfiException.Certificate("h")).kind)
+        assertEquals(ErrorKind.RateLimited(3_000u), ErrorText.info(FfiException.RateLimited(3_000u)).kind)
+        assertEquals("r", ErrorText.info(FfiException.Server("r")).reason)
+        for (e in thrown) assertResolvable(ErrorText.of(e))
+        assertFalse(ErrorText.worthTelling(ErrorText.info(FfiException.Cancelled())))
+        assertTrue(ErrorText.worthTelling(ErrorText.info(FfiException.Network("r"))))
+    }
+
+    @Test
+    fun aThrownRejectionKeepsWhatWasRejected() {
+        for (rejection in AuthRejection.entries) {
+            assertEquals(ErrorKind.Unauthorized(rejection), ErrorText.info(FfiException.Unauthorized(rejection)).kind)
+        }
+        assertEquals("errors.login_blocked", ErrorText.of(FfiException.Unauthorized(AuthRejection.LOGIN_BLOCKED)).key)
+        assertEquals("errors.unauthorized", ErrorText.of(FfiException.Unauthorized(AuthRejection.INVALID_CREDENTIALS)).key)
+        assertEquals(ErrorKind.ServerExists("s"), ErrorText.info(FfiException.ServerExists("s")).kind)
+        assertEquals(ErrorKind.MessageTooLong(10u), ErrorText.info(FfiException.MessageTooLong(10u)).kind)
+        assertEquals(ErrorKind.Certificate(null), ErrorText.info(FfiException.Certificate(null)).kind)
+        assertEquals(ErrorKind.RateLimited(null), ErrorText.info(FfiException.RateLimited(null)).kind)
+    }
+
+    @Test
+    fun aLogoutErrorIsToldOnlyWhenTheSignOutHappenedHere() {
+        // Refused before the local sign-out: nothing to tell (a second tap, a stopped account).
+        assertNull(ErrorText.afterLogout(ErrorInfo(ErrorKind.NotSignedIn, null)))
+        assertNull(ErrorText.afterLogout(ErrorInfo(ErrorKind.AccountStopped, null)))
+        assertNull(ErrorText.afterLogout(ErrorInfo(ErrorKind.Cancelled, null)))
+        // Signed out here; the server did not confirm the revoke.
+        for (kind in listOf(ErrorKind.Network, ErrorKind.Timeout, ErrorKind.Server, ErrorKind.Tls, ErrorKind.RateLimited(null))) {
+            assertEquals(kind.toString(), "app.revoke_failed", ErrorText.afterLogout(ErrorInfo(kind, null))?.key)
+        }
+    }
+
+    @Test
+    fun aBrowserLoginThatTimedOutWasNotFinished() {
+        val timeout = ErrorInfo(ErrorKind.Timeout, null)
+        val browser = ErrorText.loginFailed("Chat", timeout, inBrowser = true)!!
+        assertEquals("mobile.notice.browser_login_timeout", browser.key)
+        assertEquals("Chat", arg(browser, "server"))
+        val other = ErrorText.loginFailed("Chat", timeout, inBrowser = false)!!
+        assertEquals("mobile.notice.login_failed", other.key)
+        assertEquals("mobile.notice.login_failed", ErrorText.loginFailed("Chat", ErrorInfo(ErrorKind.Network, null), true)?.key)
+        assertNull(ErrorText.loginFailed("Chat", ErrorInfo(ErrorKind.Cancelled, null), true))
+        assertResolvable(browser)
+        assertResolvable(other)
+    }
+
+    @Test
+    fun workspacesWithTheSameNameShowTheirAddress() {
+        val names = listOf("Rocket.Chat", "Rocket.Chat", "Team")
+        assertEquals("https://a.example.com", Labels.workspace("Rocket.Chat", "https://a.example.com", names))
+        assertEquals("Team", Labels.workspace("Team", "https://t.example.com", names))
+        assertEquals("https://n.example.com", Labels.workspace("", "https://n.example.com", names + ""))
+        assertEquals("Rocket.Chat", Labels.workspace("Rocket.Chat", "https://a.example.com", listOf("Rocket.Chat")))
+    }
+
+    @Test
+    fun homeShowsTheSavedUserUntilTheSessionKnowsIt() {
+        val info = AccountInfo("s1", "https://chat.example.com", "Chat", "alice", true, null)
+        assertEquals("alice", HomeText.who(null, info))
+        assertNull(HomeText.who(null, info.copy(username = null)))
+        val me = Me("U1", "alice2", "Alice", PresenceStatus.ONLINE, null)
+        assertEquals("Alice", HomeText.who(me, info))
+        assertEquals("alice2", HomeText.who(me.copy(name = " "), info))
+        assertEquals("alice", HomeText.who(me.copy(name = null, username = null), info))
+        assertEquals("U1", HomeText.who(me.copy(name = null, username = null), info.copy(username = null)))
+    }
+
+    @Test
+    fun connectionLines() {
+        val signedIn = AccountPhase.SignedIn
+        assertEquals("mobile.connection.suspended", StatusText.connection(AccountPhase.Suspended, Connection.Offline, 0).text.key)
+        assertEquals("connection.offline", StatusText.connection(signedIn, Connection.Offline, 0).text.key)
+        assertEquals("connection.connecting", StatusText.connection(signedIn, Connection.Connecting, 0).text.key)
+        assertEquals("mobile.connection.online", StatusText.connection(signedIn, Connection.Online, 0).text.key)
+
+        val plain = StatusText.connection(signedIn, Connection.Reconnecting(2u, 10_000u, null), 2_500)
+        assertEquals("connection.reconnecting", plain.text.key)
+        assertEquals(TextValue.Text("2"), plain.text.args.single { it.name == "attempt" }.value)
+        assertEquals("mobile.connection.next_attempt", plain.detail?.key)
+        assertEquals(TextValue.Count(8), plain.detail?.args?.single()?.value)
+        assertTrue(plain.retry)
+
+        val why = ErrorInfo(ErrorKind.Server, "WebSocket handshake answered with HTTP 404")
+        val reason = StatusText.connection(signedIn, Connection.Reconnecting(2u, null, why), 0)
+        assertEquals("connection.reconnecting_reason", reason.text.key)
+        // The first attempt's reason is not shown (the desktop's rule): a one-off failure.
+        assertEquals("connection.reconnecting", StatusText.connection(signedIn, Connection.Reconnecting(1u, null, why), 0).text.key)
+        assertNull("no countdown without retry_in_ms", reason.detail)
+        // The countdown is gone once the time has passed.
+        assertNull(StatusText.connection(signedIn, Connection.Reconnecting(3u, 1_000u, null), 1_000).detail)
+
+        val failed = StatusText.connection(signedIn, Connection.Failed(ErrorInfo(ErrorKind.Network, null)), 0)
+        assertEquals("connection.failed", failed.text.key)
+        assertTrue(failed.retry)
+        assertFalse(StatusText.connection(signedIn, Connection.Online, 0).retry)
+
+        for (line in listOf(plain, reason, failed)) {
+            assertResolvable(line.text)
+            line.detail?.let(::assertResolvable)
+        }
+    }
+
+    @Test
+    fun syncLines() {
+        assertNull(StatusText.sync(SyncStatus.Idle, Connection.Connecting, 0))
+        assertEquals("mobile.sync.idle", StatusText.sync(SyncStatus.Idle, Connection.Online, 0)?.text?.key)
+        assertEquals("app.loading_rooms", StatusText.sync(SyncStatus.Loading, Connection.Online, 0)?.text?.key)
+        val retrying = StatusText.sync(SyncStatus.Retrying(2u, 4_000u, ErrorInfo(ErrorKind.Timeout, null)), Connection.Online, 0)
+        assertEquals("connection.sync_failed", retrying?.text?.key)
+        assertEquals(TextValue.Count(4), retrying?.detail?.args?.single()?.value)
+        retrying?.let {
+            assertResolvable(it.text)
+            assertResolvable(it.detail!!)
+        }
+    }
+
+    @Test
+    fun countdownRoundsUpAndStopsAtZero() {
+        assertEquals(10, Countdown.secondsLeft(10_000u, 0))
+        assertEquals(10, Countdown.secondsLeft(10_000u, 1))
+        assertEquals(1, Countdown.secondsLeft(10_000u, 9_999))
+        assertEquals(0, Countdown.secondsLeft(10_000u, 10_000))
+        assertEquals(0, Countdown.secondsLeft(10_000u, 60_000))
+        assertEquals(10, Countdown.secondsLeft(10_000u, -5))
+    }
+
+    @Test
+    fun signedOutReasons() {
+        assertNull(StatusText.signedOut(null))
+        val keys = SignedOutReason.entries.map { StatusText.signedOut(it)!!.key }
+        assertEquals(keys.size, keys.toSet().size)
+        SignedOutReason.entries.forEach { assertResolvable(StatusText.signedOut(it)!!) }
+    }
+
+    private fun prompt(method: TwoFactorMethod, sent: Boolean = true, who: String? = "carol@example.com", expires: Long? = null) =
+        TwoFactorPrompt(method, listOf(method), who, sent, expires)
+
+    @Test
+    fun twoFactorHelp() {
+        assertEquals("login.tfa_totp_help", LoginText.twoFactorHelp(prompt(TwoFactorMethod.TOTP)).key)
+        assertEquals("login.tfa_password_help", LoginText.twoFactorHelp(prompt(TwoFactorMethod.PASSWORD)).key)
+        val email = LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL))
+        assertEquals("login.tfa_email_help", email.key)
+        assertEquals("carol@example.com", arg(email, "who"))
+        assertEquals("mobile.login.tfa_email_help_unknown", LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL, who = null)).key)
+        assertEquals("mobile.login.tfa_email_not_sent", LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL, sent = false)).key)
+        for (m in TwoFactorMethod.entries) assertResolvable(LoginText.twoFactorHelp(prompt(m)))
+    }
+
+    @Test
+    fun codeExpiry() {
+        val time = { ms: Long -> "T$ms" }
+        assertNull(LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL), 0, time))
+        assertNull(LoginText.codeExpiry(prompt(TwoFactorMethod.TOTP, expires = 1_000), 0, time))
+        val valid = LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 999, time)!!
+        assertEquals("mobile.login.tfa_expires", valid.key)
+        assertEquals("T1000", arg(valid, "time"))
+        assertEquals("mobile.login.tfa_expired", LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 1_000, time)!!.key)
+        assertResolvable(valid)
+    }
+
+    @Test
+    fun browserPanel() {
+        assertEquals("mobile.login.pending_link", LoginText.pending(BrowserCompletion.DEEP_LINK).key)
+        // A poll pauses while the browser is in front: the user is asked to come back.
+        assertEquals("mobile.login.pending_polling", LoginText.pending(BrowserCompletion.POLLING).key)
+        // SAML on 8.9.1 finishes by its link only: no promise of a poll.
+        assertEquals("mobile.login.pending_link", LoginText.pending(BrowserCompletion.DEEP_LINK_OR_POLLING).key)
+        BrowserCompletion.entries.forEach { assertResolvable(LoginText.pending(it)) }
+        assertTrue(LoginText.offerContinue(BrowserCompletion.DEEP_LINK_OR_POLLING, true))
+        assertFalse(LoginText.offerContinue(BrowserCompletion.DEEP_LINK_OR_POLLING, false))
+        assertFalse(LoginText.offerContinue(BrowserCompletion.DEEP_LINK, true))
+        assertFalse(LoginText.offerContinue(null, true))
+    }
+
+    @Test
+    fun textBuildsArguments() {
+        val t = text("k", "a" to "x", "n" to 3, "l" to 4L, "nested" to text("m"))
+        assertEquals(TextValue.Text("x"), t.args[0].value)
+        assertEquals(TextValue.Count(3), t.args[1].value)
+        assertEquals(TextValue.Count(4), t.args[2].value)
+        assertNotEquals(TextValue.Text("m"), t.args[3].value)
+    }
+
+    private fun key(kind: ErrorKind) = ErrorText.of(ErrorInfo(kind, null)).key
+
+    private fun arg(text: LocalizedText, name: String): String? =
+        (text.args.firstOrNull { it.name == name }?.value as? TextValue.Text)?.value
+}

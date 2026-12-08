@@ -20,10 +20,24 @@ pub struct AccountInfo {
     /// a saved account is still `Restoring` or `WaitingForSecrets`: choose
     /// the screen from the account's `state().phase`, not from this.
     pub signed_in: bool,
+    /// The server's version once the account knows it: signed in, the
+    /// version `/api/info` reports with the session once the first load
+    /// brought it (the full version, `8.9.1`, where the server tells it to
+    /// the user, otherwise `major.minor`, `8.9`), the login options' until
+    /// then; signed out, the one of the login options' last fetch (usually
+    /// `major.minor`). `None` before either is known (a restored account
+    /// before its first load, a login screen whose options are not loaded).
+    /// It is set before the account state of the same change is published:
+    /// read `info()` again when a state arrives. A version that changes
+    /// without a state (the options fetched again from an upgraded server
+    /// whose login screen is the same) is not signalled; it shows with the
+    /// next state.
+    pub server_version: Option<String>,
 }
 
 impl AccountInfo {
-    /// From the config entry; `signed_in` comes from the account's state.
+    /// From the config entry; `signed_in` and `server_version` come from
+    /// the account.
     pub(crate) fn from_entry(entry: &ServerEntry, signed_in: bool) -> Self {
         Self {
             server_id: entry.id.as_str().to_owned(),
@@ -31,6 +45,7 @@ impl AccountInfo {
             name: sanitize_bidi(&entry.display_name).into_owned(),
             username: entry.username.clone(),
             signed_in,
+            server_version: None,
         }
     }
 }
@@ -257,9 +272,11 @@ pub struct AccountConfirmation {
     /// Pass it to `Account.confirm_account`.
     pub id: u64,
     pub server_id: String,
-    /// The account's user name, as the server reports it (single line).
+    /// The account's user name, as the server reports it: on one line, at
+    /// most 300 characters (a longer one ends with `…`).
     pub username: Option<String>,
-    /// The account's display name (single line).
+    /// The account's display name: on one line, at most 300 characters (a
+    /// longer one ends with `…`).
     pub name: Option<String>,
     /// Same-origin avatar URL; needs the account's credentials, which the
     /// account does not have yet, so it may not load before the sign-in.
@@ -456,6 +473,8 @@ pub enum SyncStatus {
 pub struct Me {
     pub user_id: String,
     pub username: Option<String>,
+    /// The user's real name: on one line, at most 300 characters (a longer
+    /// one ends with `…`).
     pub name: Option<String>,
     pub status: PresenceStatus,
     /// The user's avatar: a same-origin URL that needs the account's
@@ -536,11 +555,17 @@ pub enum AccountNotice {
     /// replaced by a sign-in): close the authentication sheet. Not raised
     /// when a new `begin_browser_login` replaces it.
     BrowserLoginEnded,
-    /// Reload avatars of this user or room.
+    /// Reload avatars of this user or room. A room's picture is also the
+    /// picture of its discussions (the server serves a discussion's avatar
+    /// from its parent room, while its URL stays the same): `discussions`
+    /// names the account's rooms that show `rid`'s picture, to reload too.
+    /// An identifier longer than 255 bytes is `None` (no address carries
+    /// one).
     AvatarChanged {
         username: Option<String>,
         user_id: Option<String>,
         rid: Option<String>,
+        discussions: Vec<String>,
     },
     /// Signed in, but the token could not be stored: the next start asks to
     /// sign in again.

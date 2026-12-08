@@ -103,11 +103,18 @@ pub fn prepare_edit(
 /// Why a plaintext message of `rid` cannot be edited (with plaintext), if it
 /// cannot: the room must stay encrypted, or its state is unknown.
 pub fn plain_edit_refusal(ws: &Workspace, rid: &str) -> Option<String> {
-    match mode(ws, rid) {
-        Mode::Plain | Mode::Unencrypted => None,
-        Mode::Blocked => Some(blocked_text(ws, rid)),
-        Mode::Encrypt(_) if settings(ws).allow_unencrypted => None,
-        Mode::Encrypt(_) => Some(t!("e2e.edit_plaintext_refused").into_owned()),
+    rustket_core::actions::plain_edit_block(ws, rid).map(|b| edit_block_text(ws, rid, b))
+}
+
+/// The toast text of the core's refusal of a plaintext edit in `rid`.
+pub fn edit_block_text(ws: &Workspace, rid: &str, b: rustket_core::actions::EditBlock) -> String {
+    use rustket_core::actions::EditBlock;
+    match b {
+        EditBlock::Bound(r) => t!(r.i18n_key()).into_owned(),
+        EditBlock::Blocked => blocked_text(ws, rid),
+        EditBlock::PlaintextRefused => t!("e2e.edit_plaintext_refused").into_owned(),
+        EditBlock::Unreadable => t!("e2e.edit_unreadable").into_owned(),
+        EditBlock::Unavailable => t!("e2e.edit_unavailable").into_owned(),
     }
 }
 

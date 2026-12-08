@@ -14,6 +14,7 @@ use iced::widget::{button, checkbox, column, container, row, scrollable, sensor,
 use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::models::{Message as RcMessage, Paginated};
 use rust_i18n::t;
+use rustket_core::compose::{also_send_default, also_send_preference};
 use rustket_core::timeline::{DeliveryState, PAGE_SIZE, PageTicket, TimelineItem};
 use rustket_core::workspace::Changes;
 use rustket_core::{Workspace, reads};
@@ -111,31 +112,6 @@ pub struct Thread {
     /// The follow request last sent from this panel, for a parent whose
     /// followers list was cut without the user in its tail (`OwnState::Unknown`).
     follow_sent: Option<bool>,
-}
-
-/// The user's `alsoSendThreadToChannel` preference (`default`, `always`,
-/// `never`; the server default when unset).
-pub fn also_send_preference(ws: &Workspace) -> String {
-    ws.me()
-        .and_then(|u| u.preferences())
-        .and_then(|p| p.get("alsoSendThreadToChannel"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            ws.settings()
-                .str("Accounts_Default_User_Preferences_alsoSendThreadToChannel")
-        })
-        .unwrap_or("default")
-        .to_owned()
-}
-
-/// Initial "Also send to channel" state like the web's `ThreadChat`:
-/// `always`/`never` as set, otherwise on for the first reply of a thread.
-pub fn also_send_default(ws: &Workspace, tcount: Option<u64>) -> bool {
-    match also_send_preference(ws).as_str() {
-        "always" => true,
-        "never" => false,
-        _ => tcount.unwrap_or(0) == 0,
-    }
 }
 
 impl Thread {

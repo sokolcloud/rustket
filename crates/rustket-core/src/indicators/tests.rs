@@ -609,6 +609,28 @@ fn thread_kind_follows_the_lists_only() {
 }
 
 #[test]
+fn thread_marks_match_rc_thread_kind_and_skip_long_ids() {
+    let long = "x".repeat(1 << 20);
+    let mut s = sub("r", "r", RoomType::Channel);
+    s.tunread = Some(vec!["a".into(), "b".into(), "c".into(), long.clone()]);
+    s.tunread_user = Some(vec!["a".into(), "u".into()]);
+    s.tunread_group = Some(vec!["b".into(), long.clone()]);
+    let marks = ThreadMarks::of(&s);
+    for id in ["a", "b", "c", "u", "x"] {
+        assert_eq!(
+            marks.dot(id, IndicatorScheme::RocketChat),
+            rc_thread_kind(&s, id),
+            "{id}"
+        );
+        let rk = rc_thread_kind(&s, id).map(|_| Thread);
+        assert_eq!(marks.dot(id, IndicatorScheme::Rustket), rk, "{id}");
+    }
+    assert!(marks.listed("u") && marks.listed("c") && !marks.listed("x"));
+    assert!(!marks.listed(&long));
+    assert_eq!(marks.dot(&long, IndicatorScheme::Rustket), None);
+}
+
+#[test]
 fn threads_button_counts_and_orders() {
     let none = s_with(RoomType::Channel, |_| {});
     assert_eq!(rc_threads_button(&none), None);

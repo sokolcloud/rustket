@@ -825,12 +825,10 @@ pub(crate) fn parent_thread_kind(
     if !parent_thread_unread(sub, mid) {
         return None;
     }
-    Some(match scheme {
-        IndicatorScheme::Rustket => BadgeKind::Thread,
-        IndicatorScheme::RocketChat => sub
-            .and_then(|s| rustket_core::indicators::rc_thread_kind(s, mid))
-            .map_or(BadgeKind::Thread, crate::workspace::sidebar::widget_kind),
-    })
+    let marks = rustket_core::indicators::ThreadMarks::of(sub?);
+    marks
+        .dot(mid, scheme)
+        .map(crate::workspace::sidebar::widget_kind)
 }
 
 /// Rocket.Chat's tooltip on an unread thread's dot ("Mentions you",

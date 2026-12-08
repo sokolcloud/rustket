@@ -5380,6 +5380,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
+ "unicode-properties",
  "url",
 ]
 
@@ -5387,12 +5388,14 @@ dependencies = [
 name = "rustket-ffi"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "futures",
  "jni",
  "rcgen",
  "reqwest",
  "rocketchat",
  "rustket-core",
+ "rustket-l10n",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -5403,6 +5406,15 @@ dependencies = [
  "tracing-subscriber",
  "uniffi",
  "url",
+]
+
+[[package]]
+name = "rustket-l10n"
+version = "0.5.0"
+dependencies = [
+ "serde-saphyr",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

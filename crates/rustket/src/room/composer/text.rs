@@ -4,7 +4,9 @@
 
 use std::ops::Range;
 
-use rocketchat::models::RoomType;
+pub use rustket_core::compose::{
+    close_code_block, parse_slash, permalink, too_long, too_many_bytes, with_quotes,
+};
 
 /// Formatting toolbar actions (Rocket.Chat markdown, as the web client's
 /// formatting buttons insert it).
@@ -280,40 +282,6 @@ pub fn complete(text: &str, trigger: &Trigger, replacement: &str) -> Edited {
     }
 }
 
-/// `/name params` → `(name, params)` (params trimmed), as the web client's
-/// `^/([^\s]+)(.*)` parse.
-pub fn parse_slash(text: &str) -> Option<(String, String)> {
-    let rest = text.strip_prefix('/')?;
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let name = &rest[..end];
-    if name.is_empty() || name.contains('/') {
-        return None;
-    }
-    Some((name.to_owned(), rest[end..].trim().to_owned()))
-}
-
-/// Closes an unclosed ```` ``` ```` block (`closeUnclosedCodeBlock`).
-pub fn close_code_block(text: &str) -> String {
-    if text.matches("```").count() % 2 == 1 {
-        format!("{text}\n```")
-    } else {
-        text.to_owned()
-    }
-}
-
-/// Whether the final message text exceeds `Message_MaxAllowedSize`; the
-/// server counts UTF-16 code units (`msg.length`).
-pub fn too_long(text: &str, max: usize) -> bool {
-    text.encode_utf16().count() > max
-}
-
-/// Whether `text` is over the most UTF-8 bytes a sent text may have: the
-/// gate cuts a message's `msg` past `rocketchat::bound::MAX_TEXT` (1 MiB),
-/// so a longer one would come back cut and could no longer be edited.
-pub fn too_many_bytes(text: &str) -> bool {
-    text.len() > rocketchat::bound::MAX_TEXT
-}
-
 /// The byte range of `selected` in `text` that contains (or touches) `cursor`
 /// — word/line selections (double/triple click) keep the cursor inside the
 /// selected text without an anchor.
@@ -387,51 +355,10 @@ fn scan_broad(line: &[u8], b: &mut Broad) {
     }
 }
 
-/// The message text with quote links before it (`prependReplies`): one
-/// `[ ](permalink)` line per quoted message, then the text.
-pub fn with_quotes(text: &str, permalinks: &[String]) -> String {
-    let mut parts: Vec<String> = permalinks.iter().map(|l| format!("[ ]({l})")).collect();
-    if !text.is_empty() {
-        parts.push(text.to_owned());
-    }
-    parts.join("\n")
-}
-
-/// Permalink of a message as the web client builds it (`getPermaLink`):
-/// `{site}/channel/{name}?msg={mid}`, `/group/{name}`, `/direct/{rid}`,
-/// `/live/{rid}`.
-pub fn permalink(site: &str, t: RoomType, name: &str, rid: &str, mid: &str) -> String {
-    let site = site.trim_end_matches('/');
-    let path = match t {
-        RoomType::Channel => format!("channel/{}", encode(name)),
-        RoomType::Private => format!("group/{}", encode(name)),
-        RoomType::Livechat => format!("live/{}", encode(rid)),
-        _ => format!("direct/{}", encode(rid)),
-    };
-    format!("{site}/{path}?msg={}", encode(mid))
-}
-
-fn encode(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes())
-        .collect::<String>()
-        .replace('+', "%20")
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn code_blocks_are_closed_and_length_counts_utf16() {
-        assert_eq!(close_code_block("```\nfn x()"), "```\nfn x()\n```");
-        assert_eq!(close_code_block("```a```"), "```a```");
-        assert!(!too_long("abc", 3));
-        assert!(
-            too_long("\u{1F600}\u{1F600}", 3),
-            "emoji are two UTF-16 units"
-        );
-    }
 
     #[test]
     fn word_selection_is_found_around_the_cursor() {
@@ -545,52 +472,6 @@ mod tests {
         assert_eq!(e.selection, 10..10);
         let t = trigger_at(":thu", 4).unwrap();
         assert_eq!(complete(":thu", &t, ":thumbsup:").text, ":thumbsup: ");
-    }
-
-    #[test]
-    fn slash_parsing() {
-        assert_eq!(
-            parse_slash("/giphy  cats "),
-            Some(("giphy".into(), "cats".into()))
-        );
-        assert_eq!(parse_slash("/leave"), Some(("leave".into(), String::new())));
-        assert_eq!(parse_slash("/ x"), None);
-        assert_eq!(parse_slash("hello /x"), None);
-        assert_eq!(parse_slash("/usr/bin/ls"), None);
-        assert_eq!(
-            parse_slash("/msg @bob hi\nthere"),
-            Some(("msg".into(), "@bob hi\nthere".into()))
-        );
-    }
-
-    #[test]
-    fn quotes_and_permalinks() {
-        let l = permalink(
-            "https://chat.example/",
-            RoomType::Channel,
-            "dev team",
-            "R1",
-            "M1",
-        );
-        assert_eq!(l, "https://chat.example/channel/dev%20team?msg=M1");
-        assert_eq!(
-            permalink("http://h", RoomType::Direct, "bob", "R2", "M2"),
-            "http://h/direct/R2?msg=M2"
-        );
-        assert_eq!(
-            permalink("http://h", RoomType::Private, "ops", "R3", "M3"),
-            "http://h/group/ops?msg=M3"
-        );
-        assert_eq!(
-            with_quotes("hello", &["L1".into(), "L2".into()]),
-            "[ ](L1)\n[ ](L2)\nhello"
-        );
-        assert_eq!(with_quotes("hello", &[]), "hello");
-        // Forwarded quotes without a comment: no trailing line break.
-        assert_eq!(
-            with_quotes("", &["L1".into(), "L2".into()]),
-            "[ ](L1)\n[ ](L2)"
-        );
     }
 
     #[test]

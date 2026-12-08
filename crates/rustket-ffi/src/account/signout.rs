@@ -688,7 +688,8 @@ mod tests {
             .spawn_account(
                 sid.clone(),
                 StartMode::SignedOut {
-                    meta: Some(LoginMeta::default()),
+                    meta: LoginMeta::default(),
+                    version: None,
                 },
             )
             .unwrap();
@@ -761,7 +762,8 @@ mod tests {
             .edit(|c| c.add_server(ServerEntry::new("http://127.0.0.1:1", "Chat")))
             .unwrap();
         let mode = || StartMode::SignedOut {
-            meta: Some(LoginMeta::default()),
+            meta: LoginMeta::default(),
+            version: None,
         };
         let account = app.spawn_account(sid.clone(), mode()).unwrap();
         account.send(Cmd::Panic).unwrap();

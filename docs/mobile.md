@@ -13,9 +13,11 @@ through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
 | `crates/rustket-core` | UI-agnostic state, secrets, cache; builds for Android and iOS |
 | `crates/rustket-ffi` | UniFFI 0.33.0 facade (proc-macros only), library `librustket_ffi` (cdylib for Android, staticlib for iOS) |
 | `crates/rustket-uniffi-bindgen` | Host tool that generates the Kotlin and Swift bindings from the built library |
+| `crates/rustket-l10n` | Host tool that generates the apps' strings from the desktop's locale files (Localisation) |
 | `mobile/android` | Gradle project, app `io.github.sokolcloud.rustket` ([README](../mobile/android/README.md)) |
 | `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket` ([README](../mobile/ios/README.md)) |
 | `.github/workflows/mobile.yml` | CI for both apps |
+| `.github/workflows/android-release.yml` | Signed Android releases for GitHub and Google Play (Releasing for Android) |
 
 Bindings: Kotlin package `io.github.sokolcloud.rustket.ffi` (file
 `rustket_ffi.kt`), Swift module `RustketCore` (`RustketCore.swift`, plus the C
@@ -24,12 +26,12 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 
 ## State
 
-| Milestone | Content | State on this branch |
+| Milestone | Content | State |
 |---|---|---|
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
-| M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core` on this branch (not on `main` yet). |
-| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. The apps call none of it yet; Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`), so far used only by tests. |
-| M3 | Minimal UI | Diagnostic screens only (version, secrets backend, ping). |
+| M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core`. |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app calls none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer ([README](../mobile/android/README.md), App structure). iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -46,7 +48,7 @@ each error; this section is how the pieces fit.
 | `Rustket` | One per process: the config, the secret store, the accounts, the callback thread | its constructors |
 | `ServerCandidate` | An opaque probe result (`info()`): the host cannot forge the login metadata an account starts with | `Rustket.probe_server` |
 | `Account` | One configured server: its state, login, room list | `Rustket.account(id)` (the ids from `start` or `accounts()`), `add_server` |
-| `Room` | One open handle of a room: its timeline, sending, reading | `Account.open_room` |
+| `Room` | One open handle of a room: its timeline, sending, reading, acting on a message | `Account.open_room` |
 
 Foreign traits, implemented by the host: `AccountObserver` (`on_state`,
 `on_room_list`, `on_notice`), `RoomObserver` (`on_timeline`, `on_closed`),
@@ -68,10 +70,12 @@ section titles through `TextLabel`) is `LocalizedText { key, args }`: a key of t
 locale files (`crates/rustket/locales`) with named arguments as there
 (`%{text}`, `%{author}`, …), an argument possibly itself a `LocalizedText`. A
 plural group crosses as its base key plus a `Count` argument. Two keys are
-mobile-only (`mobile.text`, `mobile.preview.named`). Until the generator
-(Localisation) exists, a debug UI can show the key. Names, previews and other
+mobile-only (`mobile.text`, `mobile.preview.named`). The apps resolve them
+with the generated strings (Localisation). Names, previews and other
 server-controlled single-line labels arrive without bidi controls; message
-text keeps them.
+text keeps them, except a link's label and an image's alternative text,
+which lose them (an override could make a label read as another address
+than the one it opens) and are judged for the host hint without them.
 
 Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `NotInitialized`, `InvalidUrl`, `Network`, `Timeout`, `Certificate { host }`,
@@ -81,14 +85,15 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Server`, `NoLoginInProgress`, `NotSignedIn`, `NotConnected`,
 `UnknownServer`, `UnknownRoom`, `ServerExists { server_id }`,
 `EncryptionRequired`, `MessageTooLong { max }`, `Cancelled`,
-`AccountStopped`, `CleartextNotAllowed`) and `HostSecretStoreError`
+`AccountStopped`, `CleartextNotAllowed`, `Refused { refusal }`) and `HostSecretStoreError`
 (`Unavailable`, `Failure`). Inside records the same error travels as
 `ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
 text. Text fields are always named `reason`. `rocketchat::Error` maps to
 `FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
-pass (Kotlin passes the whole stack trace). `InvalidUrl` never echoes the
+pass (Kotlin passes the whole stack trace). Refusals of an action (Refusals,
+below) carry no text at all. `InvalidUrl` never echoes the
 input: an address with `user:password@` gets a fixed reason, other parse
 errors only the parser's text.
 
@@ -248,6 +253,19 @@ connection banner from `connection`.
 when the snapshot was published. `me` is the signed-in user with presence
 and avatar.
 
+`Account.info()` (`AccountInfo`) is the configured server, its saved user and
+`server_version`: once the account knows it, signed in the version
+`/api/info` reports with the session once the first load brought it (the
+full version, `8.9.1`, where the server tells it to the user, otherwise
+`major.minor`, `8.9`) and the login options' until then, signed out the one
+of the login options' last fetch or of the add-server probe (usually
+`major.minor`); `None` before either (a restored account before its first
+load). The actor sets it before it publishes the state of the same change,
+so a host reads `info()` again when a state arrives. A version that changes
+without a state (the options fetched again from an upgraded server whose
+login screen stays the same) is not signalled; it shows with the next
+state.
+
 `reconnect()`, signed in: the live session reconnects now and catches up with
 a delta sync, or a new session starts when there is none. Signed out or
 waiting: the login options are fetched again when missing or failed.
@@ -256,7 +274,10 @@ waiting: the login options are fetched again when missing or failed.
 server ended the session), `LoginProgress { outcome }` and
 `LoginFailed { error }` (a login with no waiting caller moved on: a poll, a
 link, a call whose caller stopped waiting), `BrowserLoginEnded` (close the
-authentication sheet), `AvatarChanged` (reload those avatars),
+authentication sheet), `AvatarChanged { username, user_id, rid, discussions }`
+(reload those avatars: a user's, a room's, and the rows of `discussions`,
+the account's discussions of that room and theirs, whose pictures the server
+serves from the parent room while their URLs stay the same),
 `TokenNotSaved` (signed in, but the next start asks to sign in again),
 `SecretsNotDeleted` (signed out, the token's delete is retried later). A
 notice goes to the observer that is set when the callback thread delivers
@@ -521,12 +542,58 @@ the notice.
 
 - Computed only while an `AccountObserver` is set; `room_list()` returns the
   latest, or without an observer the list as it was when the observer went.
-  `RoomListSnapshot { revision, filter, sections }`; sections without rooms
-  are left out.
+  `RoomListSnapshot { revision, filter, loaded, sections }`; sections without
+  rooms are left out.
+- `loaded`: the list was computed after the account's first load of this
+  sign-in was applied (after a login, and after a restore from a saved
+  account, whose start always loads in full). Until then an empty list means
+  "not loaded yet", not "no rooms"; choose between a progress indicator and
+  "no rooms" by it alone. It stays true through reconnects, catch-ups and
+  suspensions of the same sign-in, and is false when signed out and for a new
+  sign-in until its load. A list shown from saved data before the first sync
+  (an offline cache, M4) will not be `loaded`.
+- Order at the end of a batch of the actor: the open rooms' timelines are
+  published first, then the account state, then the room list, then the
+  replies of the calls the batch answers. A few commands publish the state
+  themselves before that (suspend, which also replies before the batch's
+  timelines, a sign-in, a sign-out, a removal): their state comes before the
+  timelines of the same batch. So a state can arrive before the list of the
+  same change (the state that ends a load before the loaded list): never
+  derive the list's state from the account state.
 - `RoomSection.id` is stable (`unread`, `favorites`, `channels`, …,
-  `group:<id>`), `kind` is `None` for a user-defined group, `title` a
-  `TextLabel` (a key, or the group's own name). `RoomRow.rid` is the row's
+  `group:<id>`, `flag:<color>`), `kind` is `None` for a user-defined group
+  and a flag section, `title` a `TextLabel` (a key, such as
+  `sidebar.flag.red` for a flag the user has not named, or the group's or
+  flag's own name). `RoomRow.rid` is the row's
   stable key. No thread rows; favorites are shown.
+- `RoomSection.folded` (`FoldedMark { count, variant, dot, rooms }`): what the
+  section's header shows while the host folds it, computed by the core for
+  the scheme in force; `None` when no room of it counts. Rocket.Chat scheme
+  (`indicators::rc_collapsed`, Rocket.Chat's `useRoomList`): rooms that hide
+  their unread state (`hideUnreadStatus`, which a row's `Indicator` does not
+  tell) are skipped, the others' numbers summed, a room unread without a
+  number adds one, the colour Rocket.Chat's for that sum; `dot` false.
+  Rustket scheme (`room_list::collapsed_unread`): a dot (`dot` true, `count`
+  0) of the strongest counted room's kind, muted rooms not counted. `rooms`
+  is the number of rooms that count (under the Rustket scheme the desktop's
+  "Unread: N" beside the dot; under the Rocket.Chat scheme a number of the
+  facade's own, the desktop's tooltip there lists the counts instead).
+- `RoomRow.name` is the display name, `RoomRow.room_name` the room's own name
+  as the server has it: what a link's path names (`channel/<name>`,
+  `group/<name>`; for a direct message the other user's user name,
+  `direct/<username>`; a group direct message carries the server's `name`,
+  its members' user names joined, which no path names: Rocket.Chat links it
+  as `direct/<rid>`). Not for display. `LinkOutcome.OpenRoom { rid, path }`
+  is matched as the desktop matches it, as far as a row tells: the row of
+  `rid` when the list has it; otherwise the path's second segment,
+  percent-decoded (`?msg=…` and further segments cut), against a row's `rid`
+  (Rocket.Chat's own address of a direct message is `direct/<rid>`), then
+  against `room_name` of any row, then against `name`. The desktop compares
+  the room's full name (`fname`) last; a row's `name` is the full name only
+  where the list shows full names (special characters allowed in room names,
+  real names for direct messages), so a link naming a full name the list
+  does not show is not found on the phone. Decide only once `loaded` is
+  true (before, wait); no row then: the room is not in the account's list.
 - `set_room_filter(filter)`: a case-insensitive name filter, kept across a
   restart of the actor.
 - `Rustket.room_list_prefs()` and `set_room_list_prefs(prefs)`:
@@ -566,37 +633,418 @@ the notice.
   oldest first; `MessageRow.id` is the row key and stays the same from
   pending to sent; `MessageRow.revision` is a hash of the row's other
   fields: re-render a row when it changes (comparable only within one run of
-  the app). Besides: `has_more_before`, `loading_before`, `history_error`,
-  `unread_divider_id` (draw the divider above that row), `typing`.
+  the app). Besides: `has_more_before`, `loading_before`,
+  `first_page_loaded` (the room's first page of history is in; rows that
+  arrived meanwhile, a live message or the user's own send, do not make the
+  room loaded), `history_error`,
+  `unread_divider_id` (draw the divider above that row; it stays where the
+  user began to read while the room stays visible), `typing`, and the
+  reading state (Marking read, below): `reading` and `first_unread_id`.
+- `Room.draft()` and `Room.set_draft(text)`: the room's draft as the core
+  keeps it (the desktop's drafts), whose `RoomRow.has_draft` the room list
+  shows. `set_draft` only queues the change, in call order; every change of
+  the text recomputes the room list, so call it when the user pauses typing
+  (the desktop waits for a pause too), when the room is left and when the app
+  goes to the background, and at once when the field is emptied (a send),
+  not at every keystroke. White space only clears it; the draft stays when
+  the room is closed. The core keeps drafts in memory only: they go with
+  the process, a sign-out and a sign-in; a host that must keep them across
+  a process death saves its own copy and sets it again.
 - `RoomHeader.send` (`SendAvailability`): `Allowed`, or why the composer is
   disabled: `EncryptionRequired`, `NotJoined`, `Archived`, `Muted`,
-  `ReadOnly`, `YouBlocked`, `BlockedByPartner`.
+  `ReadOnly`, `YouBlocked`, `BlockedByPartner`. `RoomHeader.can_react`:
+  whether reaction chips may be tapped (a member, not muted, and in a
+  read-only room only where reacting is allowed: the core's `can_react`).
 - `MessageBody`: `Rich { text, text_cut }` (a flat `RichText`: blocks with a
   kind and a quote depth, spans with style flags and an optional link,
   mention, emoji or timestamp; links only `http`, `https`, `mailto`;
-  `text_cut`: the core kept only the first MiB of the text, add a note),
-  `System { text }` (a `LocalizedText`), `Encrypted` (not decrypted, or its
-  envelope was too large to keep: a placeholder), `Removed`.
-  System types hidden by the server's or the room's settings, and `command`
-  messages, are not in `rows`. What the core's bounds dropped is said on the
-  row: `more_attachments` (attachments past the bounds, not in
-  `attachments`), `part_hidden` (files, link previews or blocks dropped);
-  `ReactionStub.count` is the original count of a cut list and `mine` is
-  set only when the user is in its kept part.
+  `text_cut`: the text is only the beginning of the message's text (the
+  core keeps at most 1 MiB of it, a row less: Sizes of a row): add a note
+  under the body, and a copy of it holds only the beginning),
+  `System { text }` (a `LocalizedText`), `Encrypted` (not decrypted, or an
+  encrypted message whose envelope was too large to keep, however it is
+  marked: a placeholder; such a row has no attachments), `Removed`.
+  A text too large for the row is cut (Sizes of a row, below). System types
+  hidden by the server's or the room's settings, `command` messages, and
+  messages whose id is longer than 255 bytes are not in `rows`; a sender
+  whose id is longer than that is shown by name with an empty
+  `Author.user_id` (no profile, not the user's own). What the core's bounds
+  dropped is said on the row: `more_attachments` counts the message's own
+  attachments not in `attachments`, past the core's bounds (128 on a level,
+  512 in all) or the row's own (32 rows, half its weight); a quote's nested
+  attachments and link previews the row leaves out are not counted.
+  `part_hidden` says a file, link preview or block was too large and is
+  missing. Both are 0/false on a row that shows no text.
+  `MessageRow.ephemeral`: the message exists
+  only on this device (an ephemeral message of the server, such as its
+  refusal of a send or a command's answer, from `rocket.cat`): offer no
+  actions for it. `MessageRow.reactions` (`ReactionStub`): `key` is the
+  server's own key (`:+1:`; aliases are keys of their own, so `:+1:` and
+  `:thumbsup:` can both be there), to be passed back unchanged and never
+  shown; `emoji` is what to show, `image_url` a custom emoji's picture
+  (same-origin, `fetch_asset`). At most 50 are listed, the user's own
+  first; `MessageRow.more_reactions` counts the others: show "+N" after
+  the chips when it is not 0. `ReactionStub.count` is the server's count
+  also when the core kept only the last users the server lists for a
+  reaction (the newest), and `mine`
+  is set only when the user is among those kept; `more_reactions` also
+  counts reaction keys past the 256 the core keeps.
+- `MessageRow.attachments` (`Attachment { depth, content }`), in the order
+  the desktop shows them; nested ones (a quote's own quote or picture)
+  follow their parent with `depth` 1 or 2, as the desktop nests at most
+  three levels; at most 32 per message. Every address is absolute and
+  carries no credentials and no user info; those of `Image`, `File` and a
+  quote's avatar are this server's, the links of `Card` and `LinkPreview`
+  may lead anywhere. `content` (`AttachmentContent`), and what a host
+  shows:
+  - `Image { url, full_url, width, height, mime, size, name, caption }`: an
+    uploaded picture. `url` is the server's thumbnail (`image_url`, at most
+    480×360 by default), `full_url` the original (`title_link` of an upload),
+    both this server's file routes, loaded with `fetch_asset` (the original
+    may exceed its 8 MiB). `width`/`height` are the size of `url`
+    (`image_dimensions`) when the server gives it, sides 1 to 10000: draw a
+    placeholder of that shape until the picture is loaded (the server's tiny
+    inline preview is not in the snapshot: every publish copies every row).
+    `mime` is the type of `url` (with a thumbnail, the original may be of
+    another type: an SVG behind a PNG thumbnail). Decode by
+    `Asset.content_type`, not by `mime`: never hand `image/svg+xml` to a
+    decoder that renders it (the desktop never parses SVG), and bound the
+    decode (the desktop caps at 10000 px a side). `size` is the original's
+    bytes, `name` the file name, `caption` the uploader's description as rich
+    text, only for an upload as on the desktop (`descriptionMd`, else
+    `description`, else `image_alt`, where Rocket.Chat 8 keeps it, when the
+    attachment has no description at all and it is not the file name).
+  - `File { url, name, mime, size, media, caption }`: any other upload;
+    `media` `Audio` (`audio_url`), `Video` (`video_url`) or `Other`
+    (`title_link`). Show a file card (name, size, type) and `caption`, as
+    for an image; opening, saving and playing need the download of a later
+    slice. A file inside a quote has no `mime` unless the attachment gives
+    one (`audio_type`, `video_type`): its record is the quoted message's,
+    which the payload does not carry, and it never takes the type of the
+    quoting message's own upload.
+  - `Quote { author, avatar_url, ts_ms, text, message_id }`: a quoted
+    message (a quote reply, a forward); `author` is empty when the server
+    named nobody (draw no name). `message_id` is the quoted message's
+    id when its link is a permalink of this server (its address or
+    `Site_Url`). It names a message of this server in any room (a forward,
+    or whatever a member put into a quote), possibly one the user cannot see
+    or none: until a later call finds a message's room, a host scrolls to it
+    only when it is a row of the open timeline. Its own attachments follow
+    it one level deeper; its text leaves out its own quote links as a
+    message's does.
+  - `Card { title, link, author, text }`: an integration's card, or a
+    picture or file of another server: what of it is plain (`link` only
+    `http`, `https`, `mailto`, user info removed; `text` is `pretext` above
+    `md` or `text`, as plain lines). Every field may be `None`: a card with
+    nothing in it draws nothing itself (its nested attachments still show).
+    Its pictures, colour and fields are not given (Open items).
+  - `LinkPreview { url, title, description, site }`: the server's preview of
+    a link in the text (`urls[].meta`), description at most 300 characters;
+    a preview with only a picture is left out, and so is one whose link is
+    not `http`, `https` or `mailto` (the desktop shows it, not clickable).
+  - `Removed`: a removed file; show a placeholder (the desktop's
+    `room_render.file_removed`).
+
+  File names (`name`) are cleaned as the desktop names a saved file
+  (`rustket_core::files::safe_file_name`: no separators, controls, leading
+  dots or invisible formatting characters such as bidi overrides; at most
+  200 characters), so they are safe to show and to name a downloaded file.
+  Labels are on one line, without bidi controls, at most 300 characters,
+  and never empty (`None` instead) except `Quote.author`.
+  A caption's or a quote's text without an `md` tree (Rocket.Chat 8 keeps an
+  image's caption in `image_alt`) is parsed as Rocket.Chat markdown
+  (`rustket_core::markdown`, the desktop's parser), so its `**bold**` and
+  spoilers show as on the desktop; a card's text is not.
+
+  Sizes of a row. Every publish copies every row, and a text can be small on
+  the wire and large as spans (a link's target goes into every span of its
+  label, a timestamp shows its fallback, an inline picture without a label
+  shows its address), so the facade bounds what it renders, in the bytes
+  UniFFI writes for it (`rich::weight`, `attachment::attachment_weight`,
+  checked against the real encoding in the tests):
+  - one text (a message's body, or one attachment's text): at most 256 KiB.
+    A message at the server's default limit (5000 characters) weighs about
+    5 KiB as plain prose and 10 KiB with the usual markup; dense markup
+    weighs more (single-unit emoji one after another: `⚡` × 4900 is 156 813
+    bytes of text), and with real names on, mentions of users with long
+    names (each shows up to 300 characters) can take it to the 256 KiB
+    bound, so 256 KiB is the figure to plan for;
+  - one row's body and attachments together: at most 512 KiB, charged in
+    this order: the attachments without their texts (the message's own,
+    nested ones, then link previews), together within half of the row's
+    limit; then the body, from what is left (at least the other half); then
+    the attachments' texts, in order;
+  - one snapshot: every row may take 32 KiB, whatever the others hold, and
+    the rows above that share 4 MiB, the newest rows first; so the rows'
+    texts and attachments weigh at most `rows × 32 KiB + 4 MiB` in every
+    publish. An ordinary message (a long text, a long quote, a few
+    pictures) stays within its 32 KiB and is never cut.
+
+  A text past its bound is cut at a character and ends with a span `…` (in
+  the block where it was cut, or in a paragraph of its own); nothing of it
+  follows, and a message's body then has `text_cut`. A text that gets no
+  room at all is `None`. An attachment that does not fit in the half of the
+  row's limit even without its text is left out with the ones after it, as
+  past the 32nd (the message's own ones left out are counted in
+  `more_attachments`): the body and
+  the first attachments stay, so a message behind heavy rows keeps its
+  picture and loses only text. A link target or an address longer than 8
+  KiB, as the message gives it, is not taken: a link's label shows without a
+  link, a link or an inline picture without a label shows the start of its
+  target, unlinked, an attachment whose address is that long is shown as for
+  an address of another server (a card, or no avatar), a card's link is
+  `None`, a link preview with such an address is left out, and such a link
+  is never taken for a quote's permalink. A link that is taken is handed out
+  in its canonical form (`TextSpan.link`, `Card.link`), which
+  percent-encoding can make longer than 8 KiB; it is charged to the row like
+  any text. A user or channel mention whose name is longer than 255 bytes,
+  and an emoji node with a value (Unicode, shortcode or text) longer than
+  255 bytes, are plain text (`@name`, `#name`, the Unicode value or
+  `:shortcode:`, whose closing colon is left out when it was cut), cut as
+  any text, without a `MentionRef` or an `EmojiRef`. A timestamp's range
+  fallback (offsets into the text in UTF-16 units) is read only when its
+  text can pay for the whole node: what the text can still keep, less the
+  node's own bytes (21 for a date without a link, plus a link inside a
+  label) and 4 more, is what the range may encode; its end is first cut to
+  its start plus that, the text is encoded up to that end once per text, and
+  what that encodes beyond the text bytes the text already paid for as shown
+  spans, or the slice when it is longer, is charged to the text and so to
+  its row, shown or not. A range that needs more units encoded than that,
+  one that splits a character, and one whose cut end lies past the end of
+  the message's text, show the date (the value, cut, when it is not a date),
+  and the text goes on. A range that starts no further than the text is
+  already encoded and ends past what the text can keep (such as `[0,
+  u64::MAX]`) is read up to its cut end; when the message's text reaches
+  that end and the slice gives text that is not blank, the text is cut in
+  its slice and ends with `…`. A message of the server's default size keeps
+  its fallbacks at the 16 KiB a body always gets, also a text of three-byte
+  characters with several timestamps.
+
+  The other fields of a row, the header, the typing line and the room list
+  are bounded where their records are built, besides the 32 KiB:
+  - names (a row's author `name` and `username`, the header's and a room
+    row's `name`, each name of the typing line, a preview's author, an
+    attachment's title or author): one line, without bidi controls, at most
+    300 characters, the last of them `…` when cut; a row's `username` is
+    `None` when the server's is longer than 255 bytes (the core drops it);
+  - a room's topic and each server text in a system message (the new topic,
+    a room's new name): one line, at most 1000 characters;
+  - ids: a message whose id is longer than 255 bytes is not in `rows` (an
+    id cannot be cut, and a row carries it in every publish; the core
+    refuses such a record), as a system message the settings hide, also for
+    the reading rule (Marking read); a sender's id longer than that is
+    dropped by the core, and the row shows the sender by name with an empty
+    `Author.user_id`; an id longer than that passed to `message_shown`,
+    `SendOptions.quoting`, `retry_send`, `discard` or a message action is
+    an unknown id (`MessageGone` for the actions); an
+    attachment's `fileId` longer than that names no file record;
+  - reactions: at most 50 per row. Which ones are listed: the user's own
+    first, then the others by key; the list handed out is sorted by key, so
+    the user's own are not first in it. `more_reactions` counts the rest,
+    and a reaction whose key is longer than 255 bytes is never listed (it
+    counts there);
+  - a mention's shown name (with real names on, the user's real name): one
+    line of at most 300 characters, as other names;
+  - addresses: an integration's own avatar longer than 8 KiB is ignored
+    (the user's picture instead); a user name longer than 255 bytes is
+    never put into an avatar address: a row's author gets the user id's
+    picture, a room-list row and a direct message's header the room's, and
+    the account's own records (`Me.avatar_url`, the confirmation's
+    `avatar_url`) none (`None`); `RoomRow.room_name` is empty when the
+    server's name is longer than 255 bytes (no link can name such a room).
+
+  Work. Building a record does no work of (nodes) × (length of a string): a
+  string a member can make long is length-tested or cut before it is
+  copied, parsed or hashed, a node reads no more than its text can still
+  keep (a timestamp's range fallback: as many UTF-16 units, up to three
+  bytes each), a timestamp's range fallback is charged to its text and row
+  for what it encodes beyond what the text already paid for, shown or not,
+  and what a link's or a picture's label reads is charged to the text and
+  row also when it is not shown (a blank label dropped for its target, the
+  bidi controls taken out). What is still read whole, or read without its
+  row being charged for it, once per publish (each linear in the message's
+  own size):
+  - the server's parsed tree itself (the protocol crate parses every
+    message in full, and the facade checks the tree for unknown nodes);
+  - tests whether a value is blank, and the trims around a value, which
+    read at most its first 256 KiB at each end (a value whose first
+    256 KiB are white space is blank): an uploader's description, a card's
+    `pretext`, an image's alt text (`image_alt`, also compared with the
+    title), a link's label and target, a timestamp's value, the plain text
+    after a left-out quote link;
+  - an inline picture's alt text (built whole, then cut);
+  - a timestamp's value, parsed as a number of seconds (the protocol
+    crate's `TimestampValue::date` reads the white space around a value
+    and its leading zeros to their end);
+  - a table row's cell node that passes what the text can keep (the
+    protocol crate's `plain_text` appends it whole, at most the tree's
+    1 MiB, once per text, then it is cut);
+  - a direct message's partner for the header: when the room lists no user
+    names, the subscription's name is split at its commas, and the
+    partner's presence is looked up by the whole name (as the room list
+    does);
+  - a room's stored name (the core's `display_name` copies it before the
+    label is cut);
+  - a link preview's page data (the core's `link_preview::preview_data`
+    copies the title, description, picture and site it picks before the
+    label is cut; the server's own previews keep what they read of a page,
+    which stops after the chunk that passes 250 000 bytes, for at most five
+    links whose address does not contain the server's `Site_Url`, and a
+    member can store their own `urls` through REST `chat.sendMessage` with
+    `parseUrls: false`, bounded only by what the server stores for a
+    message). Only the first 32 entries of `urls` are looked at, and only
+    those whose page data has a title or a description that is not blank
+    have their address parsed;
+  - the user's own message on its way: its quote lines are looked for in its
+    whole text;
+  - the room list's previews (the core's `room_list::preview`, Open items).
 - `load_older()`: `true` once a page is loaded and published (pages that
-  show nothing, such as thread replies, are skipped); `false` at the start of
-  the room or while a page loads. A failure is returned and shown as
+  show nothing, such as thread replies, are skipped); `false` at the start
+  of the room or while a page loads. A failure is returned and shown as
   `history_error`; calling again retries.
-- `send_text(text)` returns the message id at once; the row is `Sending` in
-  the timeline published before it returns, then `Sent` or
-  `Failed { error }` under the same id. Refused: `InvalidArgument` (empty, or
-  the room does not accept the user's messages: the header says why),
-  `EncryptionRequired`, `MessageTooLong { max }` (UTF-16 units, the server's
-  limit). Sends use the account's REST client, not the session: they go out
-  while the session reconnects or the app is suspended, and settle after the
-  room is closed. `retry_send(id)` sends a `Failed` message again under the
-  same id (the room checks apply first); `discard(id)` removes a `Failed` or
-  `Sending` row (one on its way may still arrive).
+- `send(text, options)` sends as the desktop's composer does
+  (`rustket_core::compose`, which the desktop's composer uses too) and
+  returns the message id at once; the row is `Sending` in the timeline
+  published before it returns, then `Sent` or `Failed { error }` under the
+  same id. The text is trimmed and an unclosed code block closed. A text
+  the desktop takes for a slash command (`/name …` after trimming) is never
+  posted: `Refused { CommandNotSent }`, keep the text in the field (this
+  version runs no commands; `//text`, `\/text` and a `/` after another line
+  are plain text and go out as typed). `SendOptions.quoting` (ids of sent
+  messages this room shows; duplicates count once) makes a quote reply: one
+  `[ ](permalink)` line per quoted message goes before the text, the
+  permalink built as the desktop builds it (`Site_Url` when it is an
+  `http(s)` address, else the account's address; `channel/<name>`,
+  `group/<name>`, `direct/<rid>`, `live/<rid>`), and the server turns it
+  into a `Quote` attachment. The pending row shows the text without the link
+  lines. The limit is checked on the whole text that goes out. Refused:
+  `InvalidArgument` (empty, or a quoted id that is not a sent message shown
+  in this room), `Refused { CommandNotSent }` (also with quotes),
+  `Refused { RoomNotWritable }` (the room does not accept the user's
+  messages: the header says why), `EncryptionRequired`,
+  `MessageTooLong { max }` (UTF-16 units, the server's limit). Not done
+  here, unlike the desktop: running commands, mention groups, the
+  confirmation before `@all`/`@here`. Sends use the account's REST client,
+  not the session: they go out while the session reconnects or the app is
+  suspended, and settle after the room is closed. `retry_send(id)` sends a
+  `Failed` message again under the same id with the same whole text (the
+  room checks apply first); `discard(id)` removes a `Failed` or `Sending`
+  row (one on its way may still arrive).
+- Acting on a message: `message_actions(id)` lists what the user may do
+  with row `id` now, as `MessageAction` in menu order: `React`, `Quote`,
+  `Reactions` (who reacted), `CopyLink`, `Edit`, `Delete`. A screen shows
+  the list in the message's menu (long press) and nothing else; it asks
+  again each time the menu opens, since the answer follows permissions,
+  settings, the time limits and the room's state at the time of the call
+  (the desktop's rules, `rustket_core::actions`, which the desktop's menu
+  uses too; the facade drops the desktop's other entries). The list is
+  empty for a row that takes no action (`Sending`, `Failed`, `ephemeral`, a
+  system message, a removed one); `Refused { MessageGone }` when no row of
+  the timeline has that id. `Edit` is not listed for a message the core
+  kept only part of (its text over 1 MiB, a cut caption or a pruned
+  payload): saving the kept part would replace the original. `text_cut`
+  alone does not hide Edit: a text only the row cut is edited from its
+  whole source where the checks below allow it. Each call below checks the
+  message again when it is made, with the same check the list makes, so a
+  menu left open can still be refused (with the kind that says why).
+  Stricter than the
+  desktop: `Quote` and `Edit` only where `send` would send (not in an
+  encrypted room: the desktop edits there where unencrypted messages are
+  allowed; `Quote` and `CopyLink` only where a link can be made), `Edit`
+  only of a source the server's limit allows (the list reads no text: it
+  counts the UTF-16 units of a source only when its length in bytes lies
+  between the limit and three times the limit). An
+  end-to-end encrypted message (`MessageBody::Encrypted`) lists at most
+  `React`, `Reactions` and `Delete`; its link is not offered, as on the
+  desktop.
+  - `react(id, reaction, on)` sets (`on = true`) or removes the user's
+    reaction. `reaction` is a key of the message's reactions
+    (`ReactionStub.key`, `ReactionUsers.key`, passed back unchanged, also
+    one behind "+N", reached through `who_reacted`), a Unicode emoji from
+    the host's picker (`👍`, sent as the server's picker sends it:
+    `:thumbsup:`) or the name of one of the server's emoji (`thumbsup`,
+    `:party_parrot:`). The server refuses a key it does not know as an
+    emoji, also to remove it (a deleted custom emoji, or a key a member
+    stored with their message through REST, which can also show `mine` for
+    a user who never reacted): `Refused { NotAllowed }`. It is idempotent:
+    the server is asked with `shouldReact`, and setting a reaction the user
+    has, or removing one they have not, changes nothing. The call answers
+    once the server took it, with the timeline already published that
+    shows the server's record read back after it (`chat.getMessage`; when
+    that read fails, the facade applies the change to its copy and the
+    stream's record replaces it). Why: the server answers only "done", and
+    waiting for the stream would make the answer depend on the session (a
+    hidden room, a lost stream, a reconnect); the read-back also holds when
+    another device changed the reactions meanwhile. Meanwhile the chip
+    keeps its state; a host may show it busy until the call answers.
+    Refused, with nothing sent: `UnknownEmoji` (anything else),
+    `NotAllowed` (a system message), `RoomNotWritable` (the room takes no
+    reactions from the user: muted, read-only without "react when read
+    only"), and `NotSent`/`MessageGone`.
+  - `edit_source(id)` gives the text for the edit field: the text an edit
+    replaces, as the server and the web take it: a file's caption (the
+    first attachment's `description`) when the message has one, otherwise
+    its `msg`, a quote reply's `[ ](link)` lines included (the desktop's
+    edit field shows them too; the user may keep or remove them), after
+    the check `Edit` is listed by: `Encrypted` for an
+    encrypted message, `NotAllowed` without the permission (moderators may
+    edit other people's messages where `edit-message` allows it),
+    `MessageLocked` past the time limit, `RoomNotWritable`,
+    `EncryptionRequired` in an encrypted room, `MessageTooLong { max }`
+    for a source longer than the server's limit (or 256 KiB: then `max` is
+    the smaller of the two), `NotAllowed` for a message the core kept only
+    part of (as `edit` too), and `NotSent`/`MessageGone`. A message whose
+    source is empty (a file without a caption, a message with only a
+    client-made `md`) gives an empty field: an editor shows it empty; any
+    text saved replaces what the row shows (the server parses it again, a
+    client-made `md` is replaced); an empty one is `InvalidArgument`
+    (offer delete).
+  - `edit(id, text)` saves the text with the rules of `send`: trimmed, an
+    unclosed code block closed, the limit checked. An empty text is
+    `InvalidArgument` (offer to delete the message instead); an unchanged
+    one (equal to the trimmed source) answers `Ok` at once with nothing
+    sent; a slash command, also as the first line after a quote reply's
+    links (blank lines between them included), is
+    `Refused { CommandNotSent }` and never posted (the desktop posts it as
+    the new text). Otherwise the call answers once the server
+    saved it, with the edited row (`edited`) already in the timeline. A
+    newer edit made elsewhere meanwhile is overwritten, as on the desktop.
+  - `delete_message(id)` deletes the message (ask the user first): the
+    call answers once the server deleted it, with the timeline already
+    published that shows the row gone, or showing `MessageBody::Removed`
+    where the server keeps a mark (its "show deleted" setting, and always
+    for a thread parent), as the facade reads back from the server (a
+    record read back without the server's `rm` mark is a read that raced
+    the delete: the row goes).
+    Refused: `NotAllowed` (no permission; a delete past the time limit is
+    also `NotAllowed` when the server refuses it, `MessageLocked` when the
+    facade knows it first), `RoomNotWritable` (read-only room),
+    `NotSent`/`MessageGone`.
+  - `message_link(id)` gives the message's link as the desktop copies it
+    (the quote reply's permalink: `{Site_Url}/channel|group|direct|live/
+    {name or id}?msg={id}`); the host puts it on the clipboard. A room
+    name longer than 255 bytes is replaced by the room's id (the server
+    resolves either); `NotAllowed` when no link can be made (a room id
+    longer than 255 bytes, a link longer than 8 KiB), `Encrypted` for an
+    encrypted message, `NotSent`/`MessageGone`.
+  - `who_reacted(id)` gives `WhoReacted`: the reactions, the most given
+    first (then by key), each with its `key`, `emoji`/`image_url` (as
+    `ReactionStub`), `count`, `mine` and its first users (`Reactor`:
+    `username`, `name` as the room shows names, `avatar_url`), for a
+    dialog. Bounded: at most 50 reactions (`more_reactions` counts the
+    rest, and reactions whose key is longer than 255 bytes), at most 50
+    users each (`more_users` counts the rest, and user names longer than
+    255 bytes); at most 200 user names of a reaction are looked at, and
+    what the keys and names read is charged to 256 KiB, past which the
+    rest is counted. The reactions behind a row's "+N" are included, as
+    far as the bounds go. Empty for a message without reactions; a system
+    message, whose row shows no reactions and whose list has no
+    `Reactions`, still answers with any the server stored for it;
+    `NotSent`/`MessageGone` as above.
+  `Quote` is `send` with `SendOptions.quoting` (above). Copying the text is
+  the host's (the row's text is in the snapshot). Reply in thread, forward,
+  pin, star, follow, reminders, report and the other entries of the
+  desktop's menu come in later slices.
 - `set_visible(visible)`: the room is on screen with the app in the
   foreground; handles start hidden. Becoming visible moves the unread
   divider to what arrived while the room was hidden. A hidden room is never
@@ -615,22 +1063,21 @@ the notice.
     first unread message is the oldest shown message from someone else
     after the last seen time (or after what a read mark sent from here
     covered, until the server's new last seen time arrives; a "mark
-    unread" elsewhere moves it back to that message): the row
-    `unread_divider_id` names while the divider is current. The host
-    reports each row as it becomes visible with `message_shown(message_id)`
-    through a visible handle; the facade keeps the oldest and the newest
-    row reported in the current viewing, and the first unread counts as
-    seen when it lies between them, its own row included. So a list that
-    opens at the bottom (Compose `reverseLayout`, a SwiftUI list scrolled
-    to its end) and shows the newest rows leaves a room with more unread
-    messages than one screen unread until the user scrolls up to the first
-    one; a fast scroll that skips its row but reports rows on both sides
-    of it counts. This is the desktop's rule: it keeps such a room unread
-    until the first unread row has been in view. Unlike the desktop, which
-    marks only while the view is at the bottom, the facade has no viewport:
-    a list that opens at the divider, or jumps to it, is marked as soon as
-    the first unread row is reported, the rows below the first screen
-    included.
+    unread" elsewhere moves it back to that message): the timeline's
+    `first_unread_id` names it once it is loaded. The host reports each row
+    as it becomes visible with `message_shown(message_id)` through a visible
+    handle; the facade keeps the oldest and the newest row reported in the
+    current viewing, and the first unread counts as seen when it lies
+    between them, its own row included. So a list that opens at the bottom
+    (Compose `reverseLayout`, a SwiftUI list scrolled to its end) and shows
+    the newest rows leaves a room with more unread messages than one screen
+    unread until the user scrolls up to the first one; a fast scroll that
+    skips its row but reports rows on both sides of it counts. This is the
+    desktop's rule: it keeps such a room unread until the first unread row
+    has been in view. Unlike the desktop, which marks only while the view is
+    at the bottom, the facade has no viewport: a list that opens at the
+    divider, or jumps to it, is marked as soon as the first unread row is
+    reported, the rows below the first screen included.
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden
@@ -682,11 +1129,9 @@ the notice.
     timeline again, and waits under (b) until that page arrived.
 
     (b) As on the desktop, the host pages back with `load_older` as the
-    user scrolls up, while `has_more_before` holds and no row from someone
-    else precedes the divider (or there is no divider while the room is
-    unread; a page too many is harmless), and the range is judged once the
-    first unread is loaded (rows reported before count with those reported
-    after).
+    user scrolls up while `reading` is `OlderMessages` (a page too many is
+    harmless), and the range is judged once the first unread is loaded
+    (rows reported before count with those reported after).
 
     (c) and (d): rows the timeline does not show (thread replies, hidden
     system messages, a deleted message) are never the first unread: the
@@ -736,21 +1181,55 @@ the notice.
     under rule A. Switching to rule A marks a visible room that waited;
     switching to rule B makes new messages wait.
 
-    An unread bar (the desktop shows one exactly while the room waits)
-    shows while the room is visible and its entry in the room list is
-    unread (`Indicator.marked`, the count from `Indicator.count`), unless
-    the snapshot's `unread_divider_id` row has been reported since the room
-    became visible. It always offers "mark read" (`mark_read`, below, which
-    never waits): a room can wait with no divider, under (a), (b) or (e),
-    and the user must have a way to mark it. With an `unread_divider_id`,
-    or while `has_more_before` holds and no row from someone else precedes
-    the divider (the first unread may be older still), it can also offer
-    "jump to first unread" (scroll to `unread_divider_id`, paging back with
-    `load_older` as above while it is not loaded). A room unread only by
-    its threads looks the same (it waits for nothing; `Indicator.variant`
-    cannot tell it apart, as `Thread` also shows next to unread messages
-    under the Rocket.Chat scheme): its bar goes once its threads are read,
-    or with `mark_read(true)`.
+    The timeline snapshot says what the room waits for, as this table sees
+    it now (`TimelineSnapshot.reading`, `RoomReading`): `FirstUnread` (c),
+    `OlderMessages` (b), `CatchingUp` (a), `AskingServer` (e, while the room
+    waits for the message or the server's answer; also when the unread state
+    changed after a mark sent from here before that mark's last seen time
+    arrived, such as a "mark unread" elsewhere: nothing is asked then, the
+    room waits for the next change or `mark_read`), or `NotWaiting` (read,
+    or marked as soon as it is visible and a mark can go out; also under
+    rule A, after `mark_read` until the last seen time changes, while a mark
+    sent from here is on its way and the unread state is the one it was sent
+    at, for a room unread only by its threads and for a room without a last
+    seen time). `first_unread_id` is the row the
+    table takes for the first unread when it is loaded and shown (and no
+    unread message may be older than the page): it follows marks and new
+    messages at once, unlike `unread_divider_id`. Both are part of the
+    timeline and published with it, also for a hidden handle.
+
+    The desktop shows its unread bar under (b), and under (c) while the
+    first unread is above the view; it shows none under (e), none while the
+    room's first page loads, and none while the first unread is below the
+    view (its "jump to latest" counts it); it has no catch-up state: during
+    (a) its bar stays as (b) and (c) say. A host's bar shows while the room
+    is visible and `reading` is `OlderMessages`, or `FirstUnread` while the
+    row of `first_unread_id` is neither on screen (the facade's `NotWaiting`
+    follows its report one round trip later) nor below the rows on screen (a
+    list scrolled up when new messages arrive: the host's way to the newest
+    rows counts them instead); and never while the first page loads,
+    `loading_before` and not `first_page_loaded` (the desktop's
+    `loading_before && !loaded`: the facade says `OlderMessages` until that
+    page is in, also for a room whose unread rows will all be on screen, and
+    a live message or the user's own send during the load gives the room
+    rows before it is loaded). After a failed first page (`history_error`,
+    not loading) the bar shows, as on the desktop.
+    Under `CatchingUp` and `AskingServer`, short waits as a rule (a catch-up
+    ends once the reconnect's resync is in; a message's subscription change
+    comes before the message), a bar that is not on screen yet shows only
+    after a moment, so that a message that arrives does not flash it (the
+    Android app waits a second under `CatchingUp` and four under
+    `AskingServer`, past the three seconds before the facade asks, so that a
+    message deleted before it arrived shows no bar); a bar already on screen
+    stays (every lost connection and reconnect makes a room catch up). The
+    bar always offers "mark read" (`mark_read`, below, which never waits).
+    With a `first_unread_id`, or under `OlderMessages`, it can also offer
+    "jump to first unread" (scroll to `first_unread_id`, paging back with
+    `load_older` while the state is `OlderMessages`). The bar's count can
+    come from the room list's `Indicator.count` (in channels and groups the
+    server's default counts only mentions). A room unread only by its
+    threads shows no bar (it waits for nothing): `mark_read(true)` clears
+    its threads.
 
   `message_shown` is cheap, idempotent and safe for any id (one no longer
   in the timeline, a pending row or a hidden handle's report changes
@@ -759,16 +1238,88 @@ the notice.
   `LazyListState.layoutInfo`; SwiftUI: `onAppear`), and again for the rows
   on screen right after `set_visible(true)`.
   `mark_read(include_threads)` marks now under either rule (under rule B
-  the room then waits for nothing until its last seen time changes); one
-  request runs per room at a time, a call meanwhile waits for the next
-  one.
+  the room then waits for nothing until its last seen time changes, also
+  when the call fails: the bar goes, the room stays unread on the server
+  and is marked by itself, while visible, at the next change or reconnect,
+  as the desktop does); one request runs per room at a time, a call
+  meanwhile waits for the next one.
 - Avatar and custom-emoji URLs in snapshots are same-origin and
   carry no credentials. Load them with `Account.fetch_asset(url)`: this
   server's file and image routes only (`InvalidArgument` otherwise), the
   `rc_uid`, `rc_token`, `rc_rid` and `rc_room_type` parameters removed, at
   most 8 MiB (`Unsupported` above), 120 s in all (`Timeout`), `NotSignedIn`
   when signed out. The credentials are added in Rust and never reach the
-  host.
+  host. `Asset.content_type` comes without parameters and in lower case, so
+  compare it exactly (`image/svg+xml`); it is absent when the server's value
+  is invalid or longer than 127 bytes, and absent means unknown: decode only
+  with a raster decoder that cannot render SVG, or show the file card. An
+  empty avatar address (a room id longer than 255 bytes) is no picture: show
+  the placeholder.
+- Threads: `Account.open_thread(rid, message_id, observer)` returns a
+  `Room` handle on the thread of `message_id` (the parent's id or a reply's:
+  a reply opens its parent's thread). `Room.tmid()` is the thread's id
+  (`None` on a room handle); `rid()` is the room's. The same list code shows
+  it, with these differences: `rows` are the replies, oldest first, without
+  the parent; `TimelineSnapshot.thread` (`ThreadInfo`, `None` on a room
+  handle) carries the parent (draw it above the oldest reply, with the
+  paging row between them while `has_more_before`), `parent_error`, the
+  title, the reply count, the bell's state (`following`, shown only from
+  part 2 on; `Unknown` when the core cut the thread's followers and the
+  user is not in what it kept: draw the bell in neither state) and
+  `also_send_default`; `unread_divider_id` and
+  `first_unread_id` are `None` and `reading` is `NotWaiting` (no unread
+  divider, no unread bar); `header` is the room's (its `unread_threads`
+  tells whether this thread is unread: `contains(tmid)`); `typing` is the
+  thread's typing line; `draft()` / `set_draft` are the thread's own draft.
+  The thread's first snapshot is published before the call returns, and the
+  first page (50 replies) follows; `load_older` pages back (and retries a
+  failed parent). An id the facade holds (a row of an open room or thread)
+  answers at once; another costs one `chat.getMessage` first (rate-limited
+  by the server: 10 per 60 s), and a reply whose parent is not held a second
+  one after the answer (the snapshot shows `parent: None` meanwhile; a
+  parent of a system type the room hides stays `None` with no
+  `parent_error`: show no spinner for it).
+  Kotlin's cancellation leaves nothing open; Swift ignores
+  `Task.cancel()`: a host that gave up calls `detach()` on the result. The
+  room is watched while a thread of it is open, also with no room handle.
+  `send` on a thread handle posts a reply; `SendOptions.also_to_room` also
+  shows it in the room. `retry_send` and `discard` of a failed reply work
+  from either handle. The message actions work on replies and on the
+  parent (`ReplyInThread` is not offered on the parent inside its own
+  thread). Refusals of the open: `NotSignedIn`, `UnknownRoom`,
+  `Refused { ThreadsOff }`, `Refused { NotAllowed }` (omnichannel rooms or
+  the server), `Refused { MessageGone }` (no such message here, an id or a
+  `tmid` longer than 255 bytes), `Refused { NotSent }`, `Refused { Other }`,
+  and the transport errors of the fetch (`RateLimited`, `Network`,
+  `Timeout`, `Server`). `send`, `retry_send` and `load_older` on a thread
+  handle with threads off are `Refused { ThreadsOff }`. A send is
+  `Refused { MessageGone }` while the parent was deleted without replies
+  (it left the room's rows) and nothing has shown since that it exists; the
+  server's answer then either brings it back or ends the thread with
+  `ThreadGone`. A parent removed with its replies kept (`Removed`, "Thread
+  removed") still takes replies: keep the composer.
+  The account ends a thread handle with `on_closed(ThreadGone)` when the
+  server says the parent no longer exists (a parent of another room
+  counts); a deleted parent alone does not end it (the parent row reads
+  `Removed`, the title "Thread removed"). A failed parent fetch (a proxy's
+  page, a 401, a rate limit) is `parent_error` and keeps the thread; the
+  room's end ends its threads with `Gone`, a sign-out with `SignedOut`.
+- A thread is not marked read by the facade yet. `mark_read(_)` on a thread
+  handle sends `chat.readThread` for the thread (the flag is ignored; a
+  second call while one runs waits for it and sends its own afterwards) and
+  answers when the server did; `set_visible` on a thread handle changes only
+  that handle (the room's reading does not start, nothing is marked) and
+  `message_shown` on it does nothing. `mark_read` on a thread is `Ok`
+  without a request when the room has no subscription, and `NotConnected`
+  while the account has no connection. While a thread screen covers the
+  room's screen, the room handle is not on screen: call `set_visible(false)`
+  on it (and `true` again when the room's screen is back). A visible room
+  handle keeps the room's reading rule running, and its new messages are
+  marked read. Until the facade's read rule is built,
+  a host calls `mark_read` on the thread handle when the thread's newest
+  reply is on screen. What that costs: a reply the server announced but has
+  not sent yet (one with links is sent after its preview is fetched) can be
+  marked read unseen.
 - Ending a handle: `detach()` (idempotent). No callback starts afterwards
   (one already running may finish), and the last handle of a room releases
   its server-side subscriptions;
@@ -780,6 +1331,348 @@ the notice.
   deleted or the user left) or `on_closed(SignedOut)` (signed out, the
   server ended the session, or signed in again), its last call, at most
   once; not when the `Rustket` goes or the account fails.
+
+#### Refusals
+
+`FfiError::Refused { refusal }` (inside records `ErrorKind::Refused`): the
+server or one of the facade's rules refused an action and nothing was done.
+It carries no text: the server's sentence can repeat what the user typed (a
+room name, a command's parameters), so the facade passes none, and a screen
+puts its own sentence to the kind. Later versions add kinds; the bindings
+come with the library, so a new kind breaks an exhaustive `when`/`switch`
+when the host updates: give each its own sentence, with no `else` branch
+that would hide one. `Refusal`, with the sentence each wants:
+
+| Kind | When | Sentence |
+|---|---|---|
+| `NotAllowed` | a permission is missing or a server rule forbids it: `error-not-allowed`, `error-action-not-allowed`, `error-not-authorized`, `[error-unauthorized]`, an HTTP 403, an HTTP 401 that is not about the session | "You are not allowed to do this here." |
+| `MessageLocked` | the edit time limit passed (`error-message-editing-blocked`); a delete past it is answered as `NotAllowed` (the server does not tell them apart) | "This message can no longer be changed." |
+| `RoomNotWritable` | the room does not take the user's messages: refused by the facade from the room's state (also when the user is not a member), or by the server (read-only, archived, muted, blocked; the server answers a send of a non-member with `error-not-allowed`, which is `NotAllowed`) | the header's `send` reason, else "You cannot write in this room." |
+| `CommandNotSent` | the text is a slash command (`send`, `retry_send`, `edit`) | "Commands cannot be sent from this app yet." (keep the text) |
+| `MessageGone` | the message is not a row of this room (deleted meanwhile, never loaded, an id of another room), or the server no longer has it (`error-message-not-found`, `error-invalid-message`, "No message found") | "This message no longer exists." (refresh the menu) |
+| `NotSent` | the message is not on the server yet: `Sending`, `Failed`, or `ephemeral` | "This message has not been sent." (offer retry or discard for a failed one) |
+| `Encrypted` | the message is end-to-end encrypted and this version does not edit it or give its link | "Not available for encrypted messages." |
+| `ThreadsOff` | threads are turned off on the server (`Threads_enabled`): `open_thread`, a reply, a thread page | "Threads are turned off on this server." |
+| `UnknownEmoji` | `react` with a reaction that is neither a key of the message nor an emoji of the server | "This emoji is not available on this server." |
+| `Other` | any other refusal of the server (a code without a kind of its own) | "The server refused this." |
+
+Where it applies: the errors of a send (`Delivery::Failed`), of a history
+page (`history_error`, `load_older`), of `mark_read` and of the message
+actions (`FfiError::of_action` in `error.rs`). An answer of the server with an error
+body and a 4xx status there is `Refused`, never `Server` with its text, and
+so is a 4xx answer that is not Rocket.Chat's (a proxy's or a firewall's
+page, which may quote the request: `Refused { Other }`); a 5xx is `Server`
+with a fixed reason naming the status. A DDP method error is `Refused` by
+its code too (none of these actions uses DDP today). The log lines of
+these failures name only the error's kind. A 401 is told apart
+where its body tells it: "You must be logged in" (the session is gone) stays
+`Unauthorized { Other }`; a 401 with another JSON error (`API.v1.unauthorized()`,
+which Rocket.Chat answers for a missing permission, e.g. `rooms.hide` of a
+room the user cannot see) is `Refused { NotAllowed }`. It cannot be told for
+a 401 whose body is not JSON (a proxy's: stays as before) and for every
+login call (a 401 there is always about the credentials; the login path
+keeps its mapping). Errors that already say what they mean
+(`EncryptionRequired`, `MessageTooLong`, `RateLimited`, the transport
+errors) stay as they are.
+
+#### Changes for hosts in the message slice (F1)
+
+What a host adapts to after the slice that changed the message records and
+the send call (the Android app on its branch is adapted in a slice of its
+own):
+
+1. `Room.send_text(text)` is gone: `Room.send(text, options)` with
+   `SendOptions { quoting }` (`quoting` defaults to empty: Kotlin
+   `send(text, SendOptions())`, Swift `send(text:options: SendOptions())`).
+2. `FfiError` and `ErrorKind` have a new variant `Refused { refusal }`, with
+   the new enum `Refusal` (`NotAllowed`, `MessageLocked`, `RoomNotWritable`,
+   `CommandNotSent`, `Other`): exhaustive `when`/`switch` need a branch.
+3. `send` and `retry_send` in a room that does not accept the user's
+   messages: `Refused { RoomNotWritable }`, was `InvalidArgument` with a
+   reason.
+4. A slash command (`/leave`, also after leading white space or with quotes)
+   is `Refused { CommandNotSent }` and not sent; it was posted as a message.
+   `send` with a quoted id that is not a sent message shown in the room is
+   `InvalidArgument`.
+5. The text that goes out has an unclosed code block closed (it went out as
+   typed), and the length limit counts that and the quote links.
+6. A server's refusal of a send (`Delivery::Failed.error`), of a history
+   page (`history_error` and the `load_older` error) and of `mark_read`: an
+   error answer with a 4xx status is `Refused { refusal }` without a
+   `reason` (was `Server` with the server's text), and so is a DDP method
+   error (by its code); a 4xx answer whose body is not Rocket.Chat's is
+   `Refused { Other }` (was `Internal` with the body's start, or
+   `NotRocketChat` for a 404); a 5xx is `Server` with the reason "the
+   server failed (HTTP <status>)" (was the server's text, or `Internal` with
+   the body's start); a 401 with a JSON error that is not "You must be
+   logged in" is `Refused { NotAllowed }` (was `Unauthorized {
+   InvalidCredentials }` or `{ Other }`). A failed send without a record of
+   its own shows `Internal` with the reason "sending failed", a failed
+   history page without one "loading the page failed" (both were the
+   server's text). The login calls are unchanged.
+7. `MessageRow.attachments` is `Vec<Attachment>` (`depth`, `content:
+   AttachmentContent`, with `FileMedia`); `AttachmentStub` is gone. A
+   message with only a `file`/`files` record and no attachments has none
+   (it had one stub per file). A caption or a quote's text without an `md`
+   tree is parsed markdown, not raw text (`**bold**` arrives bold). A
+   message's text and attachments are bounded in size (Rooms, Sizes of a
+   row): a text past the bound ends with a `…` span, which the host draws
+   as text (it may tell the user that the message was cut). Labels are
+   never empty strings (`None`); `Quote.author` may be empty. In the
+   Android app the attachment chips go: `MessageRow.kt` (`AttachmentChip(a.kind,
+   a.title)` and its definition), `Timeline.kt` (`RowTexts.attachment`,
+   `RowTexts.kindName`) and `RoomTimelineTest.kt` (their asserts).
+8. `ReactionStub` has `key` (the server's key, pass it back unchanged) and
+   `image_url` (a custom emoji's picture).
+9. `MessageRow.ephemeral`, `RoomHeader.can_react` and
+   `TimelineSnapshot.first_page_loaded` are new; the unread bar's "first page
+   loads" rule reads `loading_before && !first_page_loaded` instead of
+   `rows` empty and `loading_before`. Every other guess at the first page
+   goes too (in the Android app: `RoomSession.kt` waiting for
+   `!loadingBefore`, `RoomScreen.kt` checking `messages == 0 &&
+   loadingBefore`, `Reading.kt`'s bar rule). The records that gained fields
+   (`MessageRow`, `ReactionStub`, `RoomHeader`, `TimelineSnapshot`) break
+   code that builds them positionally: previews, fakes and test doubles (in
+   the Android app `RoomFixtures.kt`: `MessageRow`, `RoomHeader`,
+   `TimelineSnapshot`). `LiveFlowTest.kt` takes `!loadingBefore &&
+   !hasMoreBefore` for "the first page": it waits for `first_page_loaded`.
+10. The pending row of a quote reply shows its text without the
+    `[ ](permalink)` lines.
+11. `Quote.message_id` may name a message of another room or one the user
+    cannot see: scroll to it only when it is a row of the open timeline.
+12. `MessageRow.more_reactions: u32` is new (positional constructions such
+    as `RoomFixtures.kt` need it): when it is not 0, show "+N" after the
+    reaction chips.
+13. `reactions` holds at most 50, already sorted by key: do not sort or
+    de-duplicate them again. The user's own are picked first, up to 50
+    (the first by key when there are more), then the others by key;
+    `more_reactions` counts the rest. Keys are at most 255 bytes.
+14. A message whose id or sender's id is longer than 255 bytes is never a
+    row: a quote whose `message_id` names one is not a row of the open
+    timeline (its tap does nothing), and such a message does not keep a room
+    unread.
+15. Names (`Author.name`, `Author.username`, the header's and a room row's
+    `name`, the typing line's names, `Me.name`, the confirmation's names,
+    attachment titles and authors, a code block's language, a mention's
+    shown name) are one line of at most 300 characters and may end in `…`;
+    a topic and a system message's server text at most 1000 characters.
+    `Author.username` is for display only: never build a mention, an
+    address or a lookup from it (use `Author.user_id`).
+16. `RoomRow.room_name` may be empty (a server name longer than 255 bytes):
+    treat it as no name (no link, no `#name` built from it).
+17. A message's attachments may be fewer than the server's: those past the
+    32nd row or half of the row's limit are left out. The message's own
+    ones left out are counted in `more_attachments` (since the bounded-input
+    merge, below); a quote's nested ones and link previews are not. Show
+    that count, not one taken from the server.
+18. A link target longer than 8 KiB is not a link (its label shows as
+    plain text, or the start of the target when the label is blank); an
+    image or file whose address is that long is shown as for another
+    server's address (a card or nothing); a card's `link` is `None`, and a
+    link preview with such an address is absent.
+19. A user or channel mention whose name is longer than 255 bytes, and an
+    emoji node with a value longer than 255 bytes, arrive as plain text
+    without `mention` or `emoji` (an emoji as its Unicode value or as
+    `:shortcode:`, without the closing colon when it was cut). Every emoji
+    the server registers is shorter (the longest name has 76 bytes).
+20. Avatar addresses may fall back to the user id's or the room's picture;
+    `Me.avatar_url` and the confirmation's `avatar_url` may be `None` for an
+    overlong user name: the existing placeholder applies.
+21. `AccountNotice::AvatarChanged` may carry `None` for any id that was too
+    long (never for all of them: then there is no notice). Refresh only what
+    it names.
+22. `RoomRow.preview` is still always built by the core (Open items); the
+    facade adds no new case where it is absent.
+23. `Asset.content_type` has no parameters, is in lower case and is `None`
+    when the server's value is invalid or longer than 127 bytes: compare it
+    exactly (`image/svg+xml`), and treat `None` as unknown (decode only
+    with a raster decoder that cannot render SVG, or show the file card).
+24. `RoomRow.avatar_url` and `RoomHeader.avatar_url` are empty for a room
+    id longer than 255 bytes: show the placeholder. A timestamp span's
+    `text` may be the ISO date where the message names a range of its text
+    further than the row can pay for: always format `timestamp_ms`.
+
+#### Changes for hosts in the actions slice (F2)
+
+What a host adapts to after the slice that added the message actions:
+
+1. New `Room` calls: `message_actions`, `react`, `edit_source`, `edit`,
+   `delete_message`, `message_link`, `who_reacted` (Rooms, Acting on a
+   message). The message menu shows only what `message_actions` lists;
+   `RoomHeader.can_react` stays the room-wide hint for showing reaction
+   chips as tappable.
+2. New records and enums: `MessageAction`, `WhoReacted`, `ReactionUsers`,
+   `Reactor`.
+3. `Refusal` has four new kinds: `MessageGone`, `NotSent`, `Encrypted`,
+   `UnknownEmoji`; exhaustive `when`/`switch` need a branch each (Refusals).
+   A server's "message not found" answer to any action is now
+   `Refused { MessageGone }` (was `Refused { Other }`).
+4. A reaction chip's tap calls `react(id, chip.key, !chip.mine)`; the
+   picker passes the Unicode emoji (or a custom emoji's name) with `on =
+   true`. The call answers after the chip changed in the timeline: no
+   optimistic change in the host (the chip may show busy meanwhile). A
+   reaction whose emoji the server no longer knows (a deleted custom
+   emoji), also to remove it, is `Refused { NotAllowed }`, and so is a
+   reaction on a system message.
+5. The edit field starts with `edit_source`: a captioned file's caption,
+   otherwise the message's text. An emptied edit field is
+   `InvalidArgument`: offer delete. An edit that is a command is
+   `Refused { CommandNotSent }`: keep the text in the field.
+6. After `edit` and `delete_message` answer, the row already shows the new
+   text or is gone (or `Removed`): no reload.
+7. The quote reply's permalink (`SendOptions.quoting`) of a room whose name
+   is longer than 255 bytes uses the room's id; a quoted id or a room id
+   longer than 255 bytes is `InvalidArgument` as before.
+8. A message whose id or sender's id is longer than 255 bytes stays out of
+   `rows` and takes no action from the phone (Open items).
+
+#### Changes for hosts in the threads slice (F4)
+
+What a host adapts to after the slice that added threads (part 1: no
+thread list, no follow call, no read rule yet):
+
+1. `MessageRow.thread_replies` is gone: `MessageRow.thread`
+   (`ThreadSummary`: `replies`, `last_reply_ms`, `participants`,
+   `following`, `unread`), `None` on rows that are no parent and inside a
+   thread. Show "%{count} reply" (`room_timeline.replies`), "Last reply
+   %{time}" (`room_timeline.last_reply`), up to three faces
+   (`Participant.avatar_url` through `fetch_asset`) and the unread mark
+   (`unread`: a `ThreadMark`; when `filled`, a filled mark in the colour of
+   `variant` labelled `room_timeline.rc_thread_dot_mention` for `Mention`,
+   `room_timeline.rc_thread_dot_all` for `GroupMention`,
+   `room_timeline.rc_thread_dot_unread` otherwise; else a dot in that
+   colour, no label). A tap opens `Account.open_thread(rid, row.id)`.
+2. `MessageRow.tmid` and `MessageRow.in_thread`: a reply also sent to the
+   room shows "Replied in a thread: %{text}" (`room_timeline.in_thread_of`)
+   or "Replied in a thread" (`room_timeline.in_thread`, when `in_thread` is
+   empty) above it; a tap opens `open_thread(rid, row.id)` and focuses the
+   row (item 5). A row with `tmid` but no `in_thread` has no thread to open.
+3. `RoomHeader.threads` (threads are on and the room is not omnichannel),
+   `threads_unread` (an `Indicator`, drawn as in the room list) and
+   `unread_threads` (the ids of the room's unread threads, the server's
+   order, at most `MAX_UNREAD_THREADS` = 50, ids over 255 bytes skipped,
+   empty when `threads` is false), for a control "open the next unread
+   thread" until the list exists. There is no thread list yet: do not show
+   a Threads button.
+4. New call `Account.open_thread(rid, message_id, observer) -> Room` and
+   `Room.tmid()` (Rooms, Threads). Show `thread.parent` above the oldest
+   reply, the title `thread.title` (a `LocalizedText`: `mobile.text`,
+   `preview.encrypted`, `sidebar.thread_removed` or `room_panel.thread`),
+   "%{count} reply" (`room_panel.thread_replies`) from `thread.replies`, no
+   unread divider and no unread bar. An open whose id the facade does not
+   hold waits for one `chat.getMessage`, up to the REST client's 60 s: show
+   a progress the user can leave. Kotlin: cancelling the call leaves
+   nothing open. Swift: `detach()` the result of a call the host gave up on.
+5. Which id to pass, and focusing a reply: pass the thread's own id when
+   you have it (`row.id` of a row with `thread`, a notification's `tmid`);
+   for the "Replied in a thread" line pass `row.id` (held: nothing is
+   fetched before the answer). When `room.tmid()` differs from the id
+   passed, focus that reply: wait for `first_page_loaded`, call `load_older`
+   while the row is not in `rows` and `has_more_before` is true, stop on an
+   error (`RateLimited` included) and show the thread at its newest reply,
+   as when the row is never found.
+6. Opening refusals: `Refused { MessageGone }` ("This message no longer
+   exists."), `Refused { ThreadsOff }` ("Threads are turned off on this
+   server."), `Refused { NotAllowed }`, `Refused { NotSent }`,
+   `Refused { Other }`, `UnknownRoom`, `NotSignedIn`, and the transport
+   errors of the one `chat.getMessage` (`RateLimited` with its wait,
+   `Network`, `Timeout`, `Server`).
+7. `Refusal::ThreadsOff`, `RoomClosedReason::ThreadGone` ("This thread no
+   longer exists.", close the screen) and `MessageAction::ReplyInThread`
+   are new: exhaustive `when`/`switch` need a branch each. `FollowState`
+   (`Following`, `NotFollowing`, `Unknown`; `Unknown` is not produced yet),
+   `ThreadMark`, `ThreadSummary`, `Participant` and `ThreadInfo` are new.
+8. `SendOptions.also_to_room` (default `false`): the checkbox "Also send to
+   channel" (`room_panel.thread_also_send`) on a thread handle, offered
+   when `header.send` allows sending. Leave it unchecked while
+   `thread.also_send_default` is `None`; set it from the value the first
+   time it is `Some` (unless the user changed the box meanwhile), and again
+   after each `send` returns. On a room handle the flag is ignored.
+9. On a thread handle `mark_read(_)` marks the thread (the flag is
+   ignored) and answers after the server; nothing marks a thread by itself
+   yet: call `mark_read` when the thread's newest reply is on screen (a
+   reply announced but not yet sent can be marked unseen). `set_visible` and
+   `message_shown` on a thread handle never mark the room or the thread.
+   While a thread screen covers the room's screen, the room handle is not
+   on screen: call `set_visible(false)` on it (and `true` again when the
+   room's screen is back). A visible room handle keeps the room's reading
+   rule running, and its new messages are marked read. Marking a room's last unread thread clears the room's alert on the
+   server (as on the desktop and the web).
+10. `MessageAction::ReplyInThread`: `open_thread(rid, id)` and focus the
+    composer.
+11. Thread screen strings (desktop keys the app slice adds to the
+    allowlist): "Thread" (`room_panel.thread`), "Loading older replies…"
+    (`room_panel.thread_loading`), "Couldn't load replies." with "Retry"
+    (`room_panel.thread_failed`, `room_panel.retry`), "Show older replies"
+    (`room_panel.thread_older`), "Jump to latest"
+    (`room_timeline.jump_to_latest`). A failed page is `history_error` as
+    in a room; a failed parent (`thread.parent_error`): show it with
+    "Retry", which calls `load_older`.
+12. Where the phone differs from the desktop, on purpose: the thread's
+    title is the parent's first line (Rocket.Chat's `makeThreadName`; the
+    desktop's panel collapses the whole text to 80 characters); the "Replied
+    in a thread" line opens the thread at that reply (the desktop opens it
+    at the parent); a spoiler's text shows in `in_thread` and the title, as
+    in the room list's preview, until the core has a masking helper.
+
+The facade exports `room_panel.thread` and `sidebar.thread_removed`
+(`mobile/locales/allowlist.txt`), the keys `ThreadInfo.title` emits.
+
+#### Changes for hosts in the bounded-input merge
+
+The core now passes every message, room, subscription, user and inquiry
+record it reads through a size gate (`rocketchat::bound`): what is too large
+is cut or dropped, and the record says so. What a host adapts to:
+
+1. `MessageBody::Rich` carries `text_cut`: the row's text is only the
+   beginning of the message's text (the core kept only its first MiB, or
+   the row cut it: Sizes of a row); add a note under the body, and a copy
+   of it holds only the beginning (desktop keys `room_render.text_cut` and,
+   for the copy's confirmation, `room_timeline.copied_beginning`; the Android app
+   posts that line also from Android 13 on, where the system's own
+   confirmation does not say it).
+2. `MessageRow.more_attachments` counts the message's own attachments not
+   in `attachments`, past the core's bounds (128 on a level, 512 in all) or
+   the row's own (32 rows, half its weight); a quote's nested attachments
+   and link previews the row leaves out are not counted. `part_hidden`
+   says a file, link preview or block was too large and is missing. Both
+   are 0/false on a row that shows no text. Show a note
+   after the attachments for each (`room_render.attachments_hidden`, a
+   plural group with `count`, then `room_render.part_hidden`). Code that
+   builds `MessageRow` or `MessageBody::Rich` positionally breaks (in the
+   Android app `RoomFixtures.kt`, now with named arguments).
+3. `MessageBody::Encrypted` also stands for an encrypted message whose
+   envelope was too large to keep (a stub), however it is marked; such a
+   row has no attachments.
+4. `ReactionStub.count` and `ReactionUsers.count` are the server's counts
+   also when the core kept only the newest users of a reaction; `mine` is
+   set only when the user is among those kept (a tap on such a chip asks to
+   add the reaction, which changes nothing).
+   `MessageRow.more_reactions` and `WhoReacted.more_reactions` also count
+   reaction keys past the 256 the core keeps.
+5. `FollowState::Unknown` is produced when the core cut a thread's
+   followers and the user is not in what it kept: draw the bell in neither
+   state and offer both Follow and Unfollow.
+6. `Author.user_id` is empty for a sender whose id is over 255 bytes (the
+   row shows by name and opens no profile; `is_me` is false); such a
+   message is now a row (it was left out). `Author.username` is `None` for
+   a user name over 255 bytes (it was a cut label). A message whose own id
+   is over 255 bytes is still never a row.
+7. A message the core kept only part of (its text over 1 MiB, a cut
+   caption or a pruned payload) lists no Edit, and `Room.edit_source` and `Room.edit` refuse it with
+   `Refused { NotAllowed }`: saving the kept part would replace the
+   original. There is no new `Refusal` kind and no new `FfiError` variant.
+8. `Room.send` does not check the 1 MiB bound: a longer text is sent
+   (where the server allows it) and comes back cut, and then cannot be
+   edited on the phone.
+9. `Room.open_thread` (and `Account.open_thread`) of a message whose
+   record the core refuses (a reply whose `tmid` is over 255 bytes,
+   fetched by id) answers `Server` with the fixed reason "the server sent a
+   record that is too large to load"; an answer past the core's size bound
+   is `Server` with "the server's response is too large to load". Both are
+   English: show them as any `Server` reason.
+10. `RoomHeader.threads_unread` and `unread_threads` count no `tunread` id
+    over 255 bytes (the core drops them).
 
 #### Signing out and removing a server
 
@@ -837,8 +1730,10 @@ the notice.
 - App version: `[workspace.package] version` of the root `Cargo.toml`. Gradle
   reads it for `versionName`; on iOS `MARKETING_VERSION` in `project.yml`
   holds the same value by hand (CI fails when they differ) and can be
-  overridden on the xcodebuild command line. Build numbers: `rustket.versionCode` (Gradle property) and
-  `CURRENT_PROJECT_VERSION`, both 1 for now.
+  overridden on the xcodebuild command line. Build numbers: on Android the
+  Gradle property `rustket.buildNumber` of a release (Releasing for Android:
+  `versionName` `<version>+<build>`, `versionCode` from both; version code 1
+  without it), on iOS `CURRENT_PROJECT_VERSION`, 1 for now.
 
 ### TLS crypto: aws-lc-rs only
 
@@ -942,6 +1837,9 @@ encrypted with a key that never leaves the device.
   rocketchat's Android-only re-export `rocketchat::rustls_platform_verifier`
   and has no dependency of its own on the crate: the init always reaches the
   copy rocketchat verifies with.
+- Each certificate check attaches the runtime worker it runs on to the JVM
+  for that check only (`attach_current_thread_for_scope`); no host callback
+  may run on that thread in between (Facade rules).
 - The verifier's Kotlin part is the AAR `org.rustls:rustls-platform-verifier`,
   served from a GitHub raw Maven URL. Gradle takes its version from the crate
   `rustls-platform-verifier-android` in `Cargo.lock` (`strictly`; the build
@@ -1009,20 +1907,32 @@ encrypted with a key that never leaves the device.
   one Rust thread per `Rustket`, `rustket-cb`, one call at a time, never on
   the UI thread: hop to the main thread (Swift) or set a `StateFlow`
   (Kotlin). Such a callback may call into the facade, also to replace or
-  remove an observer, but should return quickly: every other observer
+  remove an observer (on Android not yet known to be safe: Open items,
+  nested callbacks), but should return quickly: every other observer
   waits behind it. An error it returns is logged at debug level and
   ignored; a panic is caught. The other foreign traits are called on other
   Rust threads, also never the UI thread: `ConnectionListener` on a
-  runtime worker inside `ping`; `LogSink` on whichever thread logs (it
-  should only hand the line on; an event it causes itself on that thread
-  is dropped); `HostSecretStore` on a blocking thread, where it may block
-  (calling `secrets_status` from inside it waits for the probe timeout, see
-  Open items). In the Kotlin JVM tests (a desktop JVM, through JNA) every
-  callback reaches Kotlin on a Java thread JNA attaches for that one call,
-  under a generated name that changes from call to call; JNA is the same
-  library on Android, where this is not yet checked on a device. So
-  thread-local state does not survive between callbacks, and the Java
-  thread's name is not `rustket-cb` (the native thread's is).
+  runtime worker inside `ping`; `LogSink` on one Rust thread, `rustket-log`
+  (see Logging); `HostSecretStore` on the core's keyring thread
+  `rustket-keyring`, where it may block (a blocking thread of the runtime
+  waits for it with a timeout; calling `secrets_status` from inside it
+  waits for the probe timeout, see Open items). On Android (and in the
+  Kotlin JVM tests) every callback reaches Kotlin through JNA, which
+  attaches a native thread that is not attached for that one call, under a
+  generated name that changes from call to call, and detaches it after
+  the call. So thread-local state does not survive between callbacks, and
+  the Java thread's name is not `rustket-cb` (the native thread's is).
+- **No host callback inside a `jni` attachment.** JNA remembers per native
+  thread that it once attached it, and from then on detaches that thread
+  after every callback on it, even when someone else attached it since
+  (read from JNA 5.19.1's `libjnidispatch`). The platform verifier attaches
+  the runtime worker it runs on through the `jni` crate for each
+  certificate check and the `jni` crate logs inside that attachment: a
+  sink called there detached the worker under it, and its next JNI call
+  aborted the app ("JNI calls without being attached", reproduced on the
+  emulator at debug level). So the log sink runs on `rustket-log`, and no
+  other foreign callback may run on a thread while a `jni` attachment is
+  live (today none does: the verifier's checks call no host code).
 - **Callbacks return `Result`.** Every method of a foreign-implemented trait
   (`AccountObserver`, `RoomObserver`, `ConnectionListener`, `LogSink`,
   `HostSecretStore`) returns a `Result`; with a unit return a throwing host
@@ -1031,7 +1941,8 @@ encrypted with a key that never leaves the device.
   of their mutex before they are called, and a replaced one is dropped after
   the lock is released (its deinit or finalizer may call back in).
   Synchronous locks guard only short sections: no `.await`, no logging (the
-  log sink is host code) and no host call inside them. The one async lock
+  sink itself runs on `rustket-log`; the rule keeps the sections short) and
+  no host call inside them. The one async lock
   serialises a token write and the purge around their secret-store calls.
   The core's `retry_keyring` follows the same rule (Secrets, Fallback).
 - **A login that succeeds is used or revoked.** A login superseded or
@@ -1059,17 +1970,33 @@ encrypted with a key that never leaves the device.
 
 `set_log_sink(sink, max_level)` installs the process-global tracing subscriber
 once; the apps forward to logcat (`AndroidLogSink`) and os_log
-(`LogForwarder`, debug and trace marked private). Debug builds pass `Debug`,
+(`LogForwarder`, debug and trace marked private). The sink is called on one
+Rust thread, `rustket-log`, one line at a time, in the order the lines were
+logged (Facade rules, No host callback inside a `jni` attachment): the code
+that logs filters and formats the line and only queues it, never waiting for
+the host. At most 1024 lines wait in the queue; while it is full newer lines
+are dropped, and a later `Warn` line of target `rustket_ffi::logging` says how
+many. A sink may block or be slow (that only delays and, past the queue,
+drops other lines) and may fail. Lines still queued
+when the process dies are lost, so the last lines before a native crash may
+be missing (the platform's crash report keeps the abort message); logcat and
+os_log show the time of delivery and `rustket-log`'s thread, not the thread
+that logged. Debug builds pass `Debug`,
 release builds `Info`, because decode errors of malformed server payloads may
 quote payload values (message text, personal data), mostly at debug. The sink
 never gets the DDP driver's (`meteor_ddp::driver`) lines below `Info`, which
 quote whole protocol frames; the transport targets of
 `rocketchat::LOG_FILTER_PINS` (HTTP, TLS, WebSocket) are capped at their
 pinned level and never exceed `max_level`: they log credentials at trace. An
-event the sink itself causes on the same thread is dropped. Records of the `log` crate (rustls, the platform
-verifier's certificate failures, reqwest, tungstenite, keyring-core) reach the
-sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
-own target and the same filter.
+event the sink itself causes on `rustket-log` is dropped. Records of the `log`
+crate (rustls, the platform verifier's certificate failures, the `jni` crate,
+reqwest, tungstenite, keyring-core) reach the sink through `tracing_log::LogTracer`, installed by `set_log_sink`, with their
+own target and the same filter. Every line has its addresses (`scheme://…`)
+replaced by `<url>` before it is queued, whatever logged it (reqwest's errors
+quote the request's URL, and the core logs server addresses); host names
+without a scheme remain where a line names one (a certificate pin warning).
+The reasons of network and internal errors (`ErrorInfo.reason`) are cleaned
+the same way.
 
 ### Unsafe code
 
@@ -1118,7 +2045,9 @@ themselves, unless `rustket.requireHostLib` is true (the default when
 `buildRust` runs; CI passes it), which fails the test task instead.
 Instrumented tests cover the Keystore store, `initTls`, a TLS handshake with
 a self-signed server on 127.0.0.1 that the platform verifier must reject
-(offline), and, with
+(offline; `TlsHandshakeLoopTest` repeats it many times, also from several
+threads at once, in the app's process with its debug-level log sink), the
+main activity's handling of a link and of a recreation, and, with
 `-Pandroid.testInstrumentationRunnerArguments.rustket.liveServer=<url>`,
 `serverInfo` against a server.
 
@@ -1181,8 +2110,13 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
+| `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
+| `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
+| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time) and no mark from visibility or reports, the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs or errors |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
-| `lifecycle.rs` | Suspend with a stuck socket, resume with a delta, re-watching, late results, network changes |
+| `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes |
+| `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
+| `stuck_writer.rs` | Suspend and resume with a close that hangs behind a DDP writer blocked on a full socket (8 MiB frames: a binary of its own, so that they do not slow the others) |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
 | `mock_rc_session.rs` | The mock against a real `rocketchat` session |
 | `log_sink.rs` | `set_log_sink` under the real global dispatcher |
@@ -1199,6 +2133,12 @@ as a server that is not Rocket.Chat), a message between two users,
 paging 60 messages, a suspension with a delta on resume, logout revoking the
 token and `remove_server`, a restore at start, a wrong password, a visible
 room marked read (rule A, and rule B after its first unread was reported),
+a quote reply (the server's quote attachment names the quoted id; a command
+refused) and an uploaded picture read back as an `Image` (made over REST)
+in rooms named `f1-…`, a thread opened, paged (60 replies) and replied in
+(also to the room), a thread opened by a reply's id, and a thread marked
+read by call (the room header's `unread_threads` unlists it) in rooms named
+`f4-…`,
 the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
@@ -1220,17 +2160,25 @@ RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
 ```
 
 **CI** (`.github/workflows/mobile.yml`, on pushes and pull requests that touch
-the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock` or the workflow):
+the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock`, the workflow or the
+Android release's scripts and workflow):
 
 - `android` (ubuntu-24.04): installs NDK 27.0.12077973 if absent and
-  cargo-ndk 4.1.2, validates the Gradle wrapper, runs clippy for
+  cargo-ndk 4.1.2, validates the Gradle wrapper, runs the tests of the
+  release scripts (`test_play_upload.py`, `android-signing-init-test.sh`
+  with shellcheck), runs clippy for
   `aarch64-linux-android` with `-D warnings` (the Android-only code is
   compiled out of `ci.yml`), `build-rust.sh` with `--locked`, then Gradle
   with `skipRustBuild` and `requireHostLib`: `assembleDebug
   assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest`.
   Checks 16 KB alignment of `librustket_ffi.so` in the debug APK
   (`zipalign -c -P 16`) and of the LOAD segments of the 64-bit libraries
-  (`llvm-readelf`, 0x4000), and uploads the debug APK (14 days).
+  (`llvm-readelf`, 0x4000); proves the release signing path with a key made
+  in the job (`bundleRelease`, `release-artifacts.sh check`, `sign` and
+  `verify`, then the same through Gradle's signing configuration); uploads
+  the debug APK (14 days). The toolchain steps (Rust, rust-cache, JDK, the
+  wrapper check, the NDK, cargo-ndk) are the composite action
+  `.github/actions/android-toolchain`, shared with `android-release.yml`.
 - `ios` (macos-26, Xcode 26.6 pinned as in `release.yml` and
   `app-store.yml`): checks that `MARKETING_VERSION` in `project.yml` equals
   the Cargo version; XcodeGen 2.49.0 from its release zip, verified by
@@ -1245,6 +2193,343 @@ the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock` or the workflow):
 - Instrumented Android tests do not run in CI (no emulator).
 - The workspace jobs of `ci.yml` build and test `rustket-ffi` on the desktop
   hosts like any other member.
+
+## Releasing for Android
+
+One build, two places: every Android release is one workflow run
+(`.github/workflows/android-release.yml`) that builds, from one commit, a
+signed universal APK for a GitHub release and a signed app bundle (AAB) for
+Google Play, with one version and one certificate. A tester may install
+either; since both carry the package `io.github.sokolcloud.rustket`, the same
+signing certificate and comparable version codes, an installed copy takes an
+update from either place when the update has a higher version code (that Play
+offers its update to a copy installed from GitHub is still to be confirmed on
+a device, with a tester on the internal testing list). Android releases are
+independent of the desktop's `v*` releases, but both are made from one
+branch: Android tags are made on `main`. Since `<version>` must equal the
+workspace version, Android X.Y.Z can be tagged only between the desktop's
+"Release X.Y.Z" commit and the next version bump.
+
+### Versions and tags
+
+- Tag `android-v<version>-<build>`, for example `android-v0.4.0-1`:
+  `<version>` must be the `[workspace.package] version` of `Cargo.toml`
+  (plain `MAJOR.MINOR.PATCH`), `<build>` a number from 1 to 99 without
+  leading zeros. The next build of the same version is `-2`; a new version
+  starts again at `-1`.
+- `versionName` is `<version>+<build>` (`0.4.0+1`); `versionCode` is
+  `major * 1_000_000 + minor * 10_000 + patch * 100 + build` (`40001`). Minor
+  and patch must stay at or below 99 and the code at or below Play's limit
+  2 100 000 000, so a later version or build always has a larger code. The
+  Gradle property `rustket.buildNumber` carries the build number; the
+  computation is `AppVersion` in `mobile/android/buildSrc` (unit tests run
+  whenever buildSrc is rebuilt). Without the property a build is an ordinary
+  one: the workspace version and version code 1.
+- A version code is used once. Never delete and recreate a release or a tag
+  to replace a build: tag the next build number.
+
+### The key
+
+- One RSA 4096 key (alias `rustket`, PKCS12 keystore, valid about 33 years)
+  signs the GitHub APK and the bundle uploaded to Play, and is given to Play
+  App Signing as the app signing key before the first roll-out, so the APKs
+  Play delivers carry the same certificate as the GitHub APK. Play then also
+  accepts uploads signed with it (no separate upload key).
+- The owner creates it in his own terminal, outside any repository:
+  `dev/android-signing-init.sh <new directory>` (for example
+  `~/keys/rustket-android`). `keytool` asks for the password itself (twice,
+  then once more to export the certificate); the script never sees it. The
+  directory gets mode 700, the keystore `rustket-release.p12` and the
+  certificate `rustket-release-cert.pem` mode 600. It refuses an existing key,
+  a non-empty directory and a directory inside a git repository, and prints
+  the certificate's SHA-256 fingerprint and the next steps.
+  `dev/android-signing-init.sh --secret <directory>` writes the keystore as
+  one line of base64 to `<directory>/keystore.b64` (mode 600) for the GitHub
+  secret, without printing it. `dev/android-signing-init-test.sh` tests both
+  with a throwaway key.
+- Keep an encrypted copy of the directory away from the machine (the script
+  prints a `gpg --symmetric` command) and the password in a password
+  manager. A lost key cannot be replaced for GitHub installs: an APK signed
+  with another key cannot update them (Play could rotate its key, GitHub
+  users would have to uninstall).
+- The key is never committed, never in a file of the repository, never on a
+  command line or in a log. Locally, Gradle signs a release build when the
+  environment has `RUSTKET_ANDROID_KEYSTORE` (path),
+  `RUSTKET_ANDROID_KEYSTORE_PASSWORD`, `RUSTKET_ANDROID_KEY_ALIAS` and
+  optionally `RUSTKET_ANDROID_KEY_PASSWORD` (default: the keystore's);
+  some but not all of the first three fail the build; none leaves it
+  unsigned (mobile/android/README.md).
+
+### GitHub settings
+
+In this order: the rulesets first, then the environments, the secrets last.
+The `gh` commands name the repository (`-R sokolcloud/rustket`), since they
+may be run from the key directory, which lies outside any repository.
+
+A job with the signing key runs for every `android-v*` tag and every push to
+`android-release-dry-run`, and the workflow file it runs comes from that
+commit: whoever can push such a tag or that branch can change the workflow
+and use the key (print the secret, or sign any code under a release's
+version code). Hence:
+
+- Settings → Rules → Rulesets → New ruleset → New tag ruleset, target
+  "Include by pattern" `android-v*`, rules "Restrict creations", "Restrict
+  updates", "Restrict deletions", bypass list: the owner only (Repository
+  admin).
+- New ruleset → New branch ruleset, target `android-release-dry-run`, the same
+  three restrictions, bypass list: the owner only.
+
+The environment rules keep every other branch, pull request and manual run on
+another ref away from the key. Settings → Environments (an environment that a
+run named before it was set up exists already, created by GitHub without any
+rule: open it and check its rules rather than assume them):
+
+- **`android-signing`**: Deployment branches and tags → Selected branches and
+  tags → the tag rule `android-v*` and the branch rule
+  `android-release-dry-run`. "Required reviewers": the owner, so that every
+  job with the key (dry runs included) waits for his click (leave "Prevent
+  self-review" off, or the owner's own tag would wait for somebody else;
+  the unsigned build is kept seven days for that wait). Secrets:
+  - `ANDROID_KEYSTORE_B64`: the content of `keystore.b64`
+    (`gh secret set ANDROID_KEYSTORE_B64 -R sokolcloud/rustket --env android-signing < <dir>/keystore.b64`,
+    then delete the file);
+  - `ANDROID_KEYSTORE_PASSWORD`: the keystore password
+    (`gh secret set ANDROID_KEYSTORE_PASSWORD -R sokolcloud/rustket --env android-signing`
+    asks for it).
+- **`google-play`**: Deployment branches and tags → the tag rule `android-v*`
+  only (the dry-run branch never publishes, so it never reaches the Play
+  key). Secret `PLAY_SERVICE_ACCOUNT_JSON`: the service account's JSON key
+  (`gh secret set PLAY_SERVICE_ACCOUNT_JSON -R sokolcloud/rustket --env google-play < key.json`,
+  then delete the file). Optionally a required reviewer, so that each upload
+  to Play waits for a click.
+
+Settings → Secrets and variables → Actions → Variables (repository):
+
+- `ANDROID_SIGNING_CERT_SHA256`: the fingerprint the key script printed
+  (colons optional;
+  `gh variable set ANDROID_SIGNING_CERT_SHA256 -R sokolcloud/rustket --body "<fingerprint>"`).
+  The sign job fails when the build's certificate is another one, so a wrong
+  keystore in the secret cannot produce a release.
+- `ANDROID_PLAY_RELEASE_STATUS` (optional): `draft` (default) or
+  `completed`, the status of the release the workflow puts on Play's internal
+  track. Set it to `completed` once the app is no longer a draft in Play
+  (below).
+
+### Google Play
+
+The service account (once):
+
+1. Google Cloud console, a project of the owner's: APIs & Services → Library →
+   "Google Play Android Developer API" → Enable.
+2. IAM & Admin → Service accounts → Create service account (no roles in the
+   project), then its Keys → Add key → JSON. The downloaded file is the
+   secret `PLAY_SERVICE_ACCOUNT_JSON`. (An organisation policy
+   `iam.disableServiceAccountKeyCreation` blocks this step: lift it for
+   this project, create the key and enforce it again; the policy stops
+   only the creation of keys, a key that exists keeps working.)
+3. Play Console → Users and permissions → Invite new users → the service
+   account's e-mail → App permissions → add Rustket → "Release apps to testing
+   tracks" and one app access permission, which the form requires: "View
+   app information (read-only)", its default (the form then also ticks
+   "View app quality information"). Account permissions: none. Granted
+   permissions can take a while (hours) to reach the API.
+
+The first release. A new app starts with a Google-generated app signing key,
+and Play's API takes the first bundle of an app that was created in Play
+Console. So the key is given to Play by hand **before the first tag**: a
+bundle uploaded while the key was Google's cannot be rolled out afterwards
+("An active app bundle was uploaded before you chose your app signing key"
+on the release's preview page), and its build number is lost. That happened
+to `android-v0.4.0-1` on 2026-12-03; the testers' first build is
+`android-v0.4.0-2`, tagged after the key change.
+
+1. Play Console → Rustket → Test and release → App integrity → App signing →
+   "Change key" → "Export and upload a key from Java keystore". Download
+   `pepk.jar` and the encryption public key offered there, bring both to the
+   machine that holds the key directory, then run the PEPK command the key
+   script printed (it asks for the keystore and the key password, both the
+   same):
+
+   ```sh
+   java -jar pepk.jar --keystore=<dir>/rustket-release.p12 --alias=rustket \
+     --output=<dir>/rustket-play-key.zip --include-cert \
+     --rsa-aes-encryption --encryption-key-path=<encryption_public_key.pem>
+   ```
+
+   Upload `rustket-play-key.zip` in the same dialog (it is encrypted for
+   Google, so it may be copied to the browser's machine) and press "Save".
+   Do not keep "Let Google manage and protect your app signing key": Play
+   would then sign with a key the GitHub APK does not have, and neither
+   could update the other. While nothing is rolled out the dialog offers
+   the full choice, and saving it replaces Google's key (also after the API
+   has uploaded a draft, whose bundle is then refused as said above); what
+   Play offers once a release is rolled out was not tried (its help speaks
+   of a key upgrade only). If pepk refuses the PKCS12 file (it took it on
+   2026-12-03), make a JKS copy inside the key directory, export from it
+   and delete it:
+
+   ```sh
+   keytool -importkeystore -srckeystore <dir>/rustket-release.p12 -srcstoretype PKCS12 \
+     -destkeystore <dir>/rustket-release.jks -deststoretype JKS
+   java -jar pepk.jar --keystore=<dir>/rustket-release.jks --alias=rustket ...  # as above
+   rm <dir>/rustket-release.jks
+   ```
+
+2. The same page afterwards: the app signing key certificate's SHA-256 (also
+   the fingerprint in the Digital Asset Links JSON at its foot) is the key
+   script's fingerprint, the repository variable
+   `ANDROID_SIGNING_CERT_SHA256` (and the upload key certificate, if shown,
+   the same). Only then go on.
+3. Test and release → Testing → Internal testing → Testers: create an e-mail
+   list with the testers.
+4. Tag the first build (`git tag android-v0.4.0-1 && git push origin
+   android-v0.4.0-1`). The workflow builds, signs, publishes the GitHub
+   prerelease and uploads the bundle: the release appears under Internal
+   testing → Releases as a draft named `0.4.0+1`. (Where Play does not know
+   the package through the API, or the service account's permission is not
+   in force yet, the play job ends with a warning that names the artifact
+   `Rustket-0.4.0-1-android.aab`: download it from the run's summary page,
+   Artifacts, and add it to a new release by hand; never the artifact of a
+   dry run, those are named `…-dry-run`.)
+5. Internal testing → "Preview and confirm the release": review it and roll
+   it out to internal testing.
+6. Internal testing → Testers → "Copy link" and send it to the testers: a
+   tester has to open it and accept before Play offers the app, or an update
+   of a copy installed from GitHub.
+
+Later builds: tag `android-v<version>-<build>`; the play job uploads the
+bundle to the internal track. Play accepts only releases with status `draft`
+from the API while the app itself is a draft (never published on any track
+after review, including the store listing and the app content forms); with
+the default `draft` the release appears under Internal testing → Releases as
+a draft, and the owner opens it, reviews it and presses "Roll out to
+internal testing". Once the app has left draft state, set
+`ANDROID_PLAY_RELEASE_STATUS` to `completed` and the workflow rolls each build
+out to internal testers itself; a run with the status `completed` on a draft
+app fails with Play's message ("Only releases with status draft may be
+created on draft app") and the edit is discarded.
+
+Automatic protection (Play Console → App integrity → Automatic protection,
+a Play Integrity feature offered for apps that use Play App Signing) adds an
+installer check to the APKs Play builds from the bundle: a copy of Play's
+APK installed from elsewhere asks the user to get the app from Play. It does
+not touch the GitHub APK, which the owner signs himself, and Play's own
+installs keep working; it changes Play's APKs, though, so they are no longer
+the same code as the GitHub build. Whether it stays on is the owner's
+decision; Play may turn it on by default for new apps.
+
+### The workflow
+
+| Run | What happens |
+| --- | --- |
+| tag `android-v<version>-<build>` | build, sign, GitHub prerelease, Play internal track |
+| push to `android-release-dry-run` | build and sign (with a warning and unsigned when the environment has no secrets); nothing is published |
+| manual run from an `android-v*` tag | the same as the tag push when `publish` is ticked, else build and sign only; `play_status` overrides the variable |
+| manual run on another ref | build only (input `build`, default 1); signing needs one of the refs above |
+
+Jobs (ubuntu-24.04):
+
+- `build` (no environment, no secret): the tag against the workspace version
+  and the build number; the toolchain (composite action, no caches: a
+  release starts from nothing, as `release.yml` does); the tests of the
+  release scripts (`.github/scripts/test_play_upload.py`,
+  `dev/android-signing-init-test.sh`); `build-rust.sh --locked`; Gradle
+  `testDebugUnitTest lintDebug` (without the build number: the app's tests
+  expect the ordinary version name), then `assembleRelease bundleRelease`
+  with `rustket.buildNumber`; `mobile/android/release-artifacts.sh check` (the
+  APK and the bundle carry the package, the version name and the version
+  code expected (the workflow computes the code from the tag on its own, so a
+  change to `AppVersion` that disagrees fails here), the same libraries,
+  16 KB alignment and the bundle's 16 KB page-alignment setting). Artifact
+  `android-unsigned` (7 days, longer than a wait for the signing
+  environment's reviewer).
+- `sign` (environment `android-signing`, tags and the dry-run branch only):
+  runs no cargo, no Gradle and none of the app's code. Checks the secrets and
+  the variable (a tag fails without them, the dry-run branch warns); checks
+  the artifact's files and checksums; decodes the keystore into the runner's
+  temporary directory (mode 600), signs the APK with `apksigner` (v2 and v3,
+  after `zipalign -P 16`) and the bundle with `jarsigner` (SHA256withRSA),
+  passwords only through the environment, then deletes the keystore (again
+  in an `always()` step). `release-artifacts.sh verify`: valid signatures,
+  one signer, v2 and v3, 16 KB alignment kept, the same certificate in both,
+  equal to `ANDROID_SIGNING_CERT_SHA256`; then `check` again on the signed
+  files. Artifacts (unarchived): `Rustket-<version>-<build>-android.apk`,
+  `.aab` and `.sha256`, kept 30 days; a run that publishes nothing (a dry
+  run) names them `Rustket-<version>-<build>-android-dry-run.*` and keeps
+  them 3 days, so that they are not taken for a release. Signing
+  here with the SDK tools rather than with Gradle keeps the key off the
+  machine that ran the build scripts of the dependencies and the app's tests,
+  as the desktop's signing jobs do.
+- `github-release` (no environment; `contents: write`): refuses a tag that
+  already has a release (a rerun of the whole workflow builds again and must
+  not replace a published version code), creates the release "Rustket for
+  Android `<version>+<build>`" with the APK and its checksum as a
+  **prerelease** with `--latest=false`, then checks that it is a prerelease
+  and that `releases/latest` does not name it.
+- `play` (environment `google-play`, after the GitHub release):
+  `.github/scripts/play_upload.py` (Python standard library; the token's RS256
+  signature with `openssl`, the key on its stdin): a token for the service
+  account, an edit, the bundle upload (Play must report the expected version
+  code and the file's SHA-256), the internal track set to that version code
+  with the status, commit; any failure after the edit was opened deletes it.
+  Exit 3 (Play does not know the package: the first upload, or no access)
+  ends the job with a warning naming the artifact to upload by hand while no
+  other `android-v*` release exists, and fails it otherwise; exit 4 (the
+  version code was used) and other failures fail the job; the GitHub release
+  stays. At the very first tag the job may also fail with Play's 403 instead
+  (the API not enabled for the project yet, or the service account's
+  permission not yet in force, which can take hours): the next step is the
+  same upload by hand, and the job is run again later to see the access work.
+- `github-release` and `play` each run one at a time across all tags
+  (concurrency groups), so two tags pushed together do not race in Play.
+  GitHub keeps at most one run waiting per group: of three tags pushed at
+  once, the middle one's job is cancelled and has to be re-run.
+
+To try it: push any commit to `android-release-dry-run`
+(`git push origin HEAD:android-release-dry-run`; a force push, `--force`, is
+fine for this branch): the run builds and, after the owner approves the sign
+job, signs and verifies; the signed files are the run's artifacts. The play
+job and the upload script are not exercised there; the script's tests pin
+their requests against a fake server.
+
+### When a release run fails
+
+- `build` or `sign` failed: nothing was published. If the cause was outside
+  the commit (a secret, the variable, the runner), fix it and use "Re-run
+  all jobs"; if the commit needs a change, tag the fixed commit with the next
+  build number.
+- `github-release` or `play` failed: use **"Re-run failed jobs"** only. It
+  reuses the run's signed artifacts, so the GitHub APK and the Play bundle
+  stay one build. Never "Re-run all jobs" once the release exists: it builds
+  again and stops at `github-release`, which refuses a tag that has a
+  release, and `play` is skipped.
+- For a manual upload to Play, take the `.aab` artifact of the run attempt
+  that created the GitHub release.
+- If `gh release create` failed while uploading the files it may leave a
+  **draft** release for the tag; `github-release` then refuses every re-run.
+  Delete that draft (Releases → the draft → Delete) and re-run the failed
+  jobs.
+
+### The desktop updater and Android releases
+
+The desktop app's self-updater (`crates/rustket/src/updater/github.rs`)
+reads `releases/latest` (stable channel) or the 20 newest releases
+(pre-releases on). An Android release must never be the repository's latest
+release:
+
+- As a prerelease (what the workflow creates) GitHub never returns it from
+  `releases/latest`; in the list the updater skips its tag
+  (`android-v…` is not a semantic version).
+- If it were an ordinary release and became "latest" (for example after a
+  hand edit that unticks "Set as a pre-release" and ticks "Set as the latest
+  release"), every desktop app's update check would fail with "bad release"
+  (its tag does not parse) until a desktop release is latest again. Do not
+  edit Android releases that way; if it happened, mark the newest desktop
+  release as latest.
+- Pre-release users see only the 20 newest releases: 20 or more Android
+  releases after the newest desktop release would hide it from them (the
+  check then finds no update). A guard in the updater (only tags `v` +
+  digit, or a longer list) is a separate decision.
 
 ## Push notifications (M5, designed)
 
@@ -1313,27 +2598,124 @@ notification content's title and body (`aps.alert`), on Android
 has to carry them as data keys). Memory use in the
 iOS extension has to be measured on a device.
 
-## Localisation (planned)
+## Localisation
 
-Nothing is generated yet; the apps have a few English diagnostic strings.
-The plan:
+The facade hands text over as keys with named arguments; the apps' strings
+are generated from the desktop's locale files by the workspace crate
+`crates/rustket-l10n`, a host tool that nothing shipped links (`rustket-ffi`
+uses it only in a test).
 
-- A future workspace crate (e.g. `crates/rustket-l10n`) generates
-  `Localizable.xcstrings` and Android `strings.xml` from
-  `crates/rustket/locales/*.yml` (en, ru, es, th, zh), plus mobile-only files
-  outside that directory (the desktop loader reads it recursively), with
-  keys prefixed `mobile.`.
-- Only an allowlist of keys is exported (exact keys, plural bases,
-  `prefix.*`); desktop wording (windows, keyboard shortcuts, "click") and the
-  `_fmt` date formats stay out.
-- Plural groups (`_one`/`_few`/`_many`) map to CLDR categories per language
-  (en, es: one and other; ru: one, few, many and other; th, zh: other);
-  placeholders `%{name}` become numbered positional arguments, the count
-  argument numeric.
-- `zh` becomes `zh-Hans` on Apple and `values-zh` on Android.
-- A test checks that the checked-in output equals the generator's, as
-  `crates/rustket-core/tests/policy_templates.rs` does for the policy
-  templates.
+**Inputs.**
+
+- `crates/rustket/locales/*.yml`: the desktop's keys, each with en, ru, es,
+  th and zh, read with the YAML parser rust-i18n uses (serde-saphyr). Another
+  language the desktop may bundle in part is left out (the tool prints a
+  note); a subdirectory or a `.yaml`, `.json` or `.toml` file, which rust-i18n
+  would read too, fails the generator.
+- `mobile/locales/*.yml`: mobile-only strings, same format, every key
+  prefixed `mobile.` (and only those). They live outside the desktop's
+  directory because its loader reads that one recursively. A desktop key is
+  reused when its wording fits a phone (the SAML "Continue from browser" pair
+  is `login.saml_browser_hint` and `login.saml_browser_continue`).
+- `mobile/locales/allowlist.txt`: what is exported. One entry per line, `#`
+  comments: an exact key, a plural base (`typing.and_others` for its
+  `_one`/`_few`/`_many` keys), or `component.*` for every key under
+  `component.` (plural groups as groups, `_fmt` date formats only when listed
+  exactly). A base counts as a plural group when its `_one` or `_few` key
+  exists; a lone `_many` key (`typing.typing_many`) is an ordinary key, and a
+  form of a group (`typing.and_others_one`) cannot be listed by itself. The
+  list holds every key the facade can emit: the rustket-ffi test
+  `emitted_keys_exist_in_desktop_locales` (which takes the room-list sections,
+  flags included, from the core's own order) fails for a key that is not
+  exported or whose exported text uses a placeholder the facade does not
+  pass. Desktop wording that makes no sense on a phone (windows, keyboard
+  shortcuts, "click") stays out.
+
+**Android output** (checked in, generated):
+`mobile/android/app/src/main/res/values{,-ru,-es,-th,-zh}/l10n.xml` (English
+is the default `values/`) and the table
+`mobile/android/app/src/main/kotlin/io/github/sokolcloud/rustket/l10n/L10nTable.kt`.
+
+- The resource name is the key with every character other than an ASCII
+  letter, digit or `_` replaced by `_` (`preview.system.discussion-created`
+  is `preview_system_discussion_created`); two keys with one name fail the
+  generator, as does a name the app defines by hand (`res/values*/*.xml`
+  other than `l10n.xml`) or `l10n_language`, the string through which each
+  file names its language.
+- `%{name}` becomes a positional argument. The order is the placeholder names
+  sorted, the same in every language whatever a translation's word order:
+  `preview.author` (`%{author}: %{text}`) is `%1$s: %2$s`. In a plural group
+  the argument `count` is `%N$d`, the others `%N$s`; outside plural groups
+  every argument is `%N$s`. A plural group whose form no `%{count}` selects
+  (the desktop's relative times use `%{n}`) fails the generator.
+- Plural groups become `<plurals>` with the CLDR categories Android selects
+  for integers. Android selects them with the rules of the configuration's
+  locale, so the resolver reads the strings through resources configured for
+  the language of the file it resolves to (`l10n_language`): on a device whose
+  language is not generated the English default is selected and formatted
+  with English rules, as on the desktop. With that, the desktop's variants
+  map so that every count gives the desktop's sentence:
+
+  | Language | Desktop rule | Android items |
+  |---|---|---|
+  | en | `_one` for 1, `_many` otherwise | one ← `_one`, other ← `_many` |
+  | es | as en | one ← `_one`, many ← `_many` (CLDR: whole millions), other ← `_many` |
+  | ru | `_one` (1, 21, …), `_few` (2–4, 22–24, …), `_many` (the rest, 11–14) | one, few, many as named; other ← `_many` (fractions only) |
+  | th, zh | always `_many` | other ← `_many` |
+
+- A text comes out of `Resources` exactly as the desktop shows it: `\`,
+  `'` and `"` are escaped, a leading `@` or `?` too, `&`, `<` and `>` are
+  entities, line breaks and tabs `\n` and `\t`, other white space and
+  control characters `\uXXXX`, and a space that aapt2 would trim or collapse
+  (at either end or after another white-space character) `\u0020`. A literal
+  `%` is `%%`; the app therefore always formats, also a text without
+  arguments.
+- The generator fails, naming the key, file or allowlist line, when an
+  exported key lacks a language (or its text is empty or holds U+0000), its
+  placeholders differ between languages, a plural group lacks a variant a
+  language needs or `%{count}`, two keys share a resource name (or take a
+  reserved one), a key is both a key and a plural base, or the allowlist
+  names something that does not exist or a form of a plural group.
+
+**Regenerate** after changing a locale file, a mobile-only file or the
+allowlist, from the repository root, and commit the result:
+
+```sh
+cargo run -p rustket-l10n            # writes the files
+cargo run -p rustket-l10n -- --check # fails if they are not up to date
+```
+
+The test `crates/rustket-l10n/tests/generated.rs` fails with that command
+when the checked-in files differ from the generator's output (line ends
+normalised, so a CRLF checkout passes).
+
+**Resolving a text on Android** (`io.github.sokolcloud.rustket.l10n`):
+`textResolver(context)` gives a `TextResolver` over `ResourcesStringSource`,
+in the language of the generated file the context resolves to (see the plural
+forms above); a screen keeps one per configuration.
+`resolve(LocalizedText)` looks the key up in `L10nTable`, takes the arguments
+by name in the table's order, resolves a nested `LocalizedText` first,
+passes a `Count` as a number (it chooses the plural form; outside `Int` it
+keeps its category), and inserts text as an argument only, so a `%` in a room
+name or a preview comes out literally. `resolve(TextLabel)` returns a
+`Verbatim` label as it is. An unknown key comes out as the key itself and a
+missing argument as empty text (a missing count as 0), each logged once at
+debug level by key and argument name, never with argument values. The
+resolver's logic depends only on the `StringSource` interface; the JVM tests
+run it with fakes and against the generated files (`TextResolverTest`,
+`GeneratedStringsTest`).
+
+The lookup through Android's resources (`ResourcesStringSource`, and the
+language `textResolver(context)` picks) is checked by the instrumented test
+`L10nResourcesTest`, which passed on an API 34 emulator. A device whose language list starts with a language the
+app has no strings for gets English even when a later language of the list
+is one of the five (for example Ukrainian, then Russian): the app declares
+no locale filter, and the libraries it links carry translations that make
+the first language count as supported. Traditional Chinese devices get
+English: only `values-zh` (Simplified) is generated.
+
+**Still planned:** the Apple output (`Localizable.xcstrings`, `zh` as
+`zh-Hans`, the same allowlist and argument order) and a Swift resolver.
 
 ## Lifecycle
 
@@ -1406,8 +2788,54 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
+- Threads (F4) part 1 is built without the read rule: the facade does not
+  mark a thread by itself; a host calls `mark_read` on the thread handle
+  when the newest reply is on screen, and so can mark a reply read that the
+  server announced but has not sent yet. The read rule, the thread list
+  (`Room.thread_list`), the follow call and the Threads button come with
+  part 2.
+
+- Sizes of a row (above), two points left open and one decided:
+  - A message whose id is longer than 255 bytes is not shown, so a member
+    can post a message that the web shows and the phone does not (to
+    moderators too); the core refuses such a record, so the desktop does not
+    show it either. Decided with the message actions (F2): such a message
+    stays out of `rows` and takes no action from the phone; a moderator
+    removes it from the web. A row that takes no actions would carry an id
+    the facade refuses everywhere else. A message whose sender's id is that
+    long is a row since the bounded-input merge (the core drops the id: the
+    row shows the sender by name, with an empty `Author.user_id`).
+  - The room list's preview is made by the core (`room_list::preview`, the
+    desktop's too), which flattens the room's whole last message before it
+    keeps 120 characters of it: a message of up to the 1 MiB of text the
+    core keeps costs that pass for
+    its room at every computation of the room list. The facade cannot skip
+    it without a core change (`room_list::compute` builds every row's
+    preview; there is no option to leave it out or to bound it). The
+    timeline header no longer builds it. Bounding it is a desktop-first
+    change in the core.
+  - Every publish rebuilds every row, so heavy messages below the bounds
+    still cost a pass each time. The remedy is planned where the data
+    enters (the protocol crate and the core, desktop first), not in the
+    facade.
+
+  Values only a server's administrator sets (the site name, login service
+  labels and colours, custom emoji names) are not bounded.
+- Nested callbacks on Android: a callback that runs on a Rust thread JNA
+  attached for it (`rustket-cb`, `rustket-keyring`, a runtime worker) and
+  makes Rust call another foreign callback on the same thread before it
+  returns (replacing an observer from inside a callback drops the old one
+  there, so its `uniffiFree` runs nested) lets the inner call detach the
+  thread under the outer Kotlin frames (the JNA behaviour of Facade rules).
+  What ART does then is not checked on a device; the app does none of this
+  today.
+
 - Not run on a device yet: the R8-minified release build (checked
-  statically in the dex) and the facade's M2 API (no app calls it). The
+  statically in the dex) and the facade's M2 API. The Android app calls its
+  server, login, link and lifecycle parts, the room list (with
+  `fetch_asset` for avatars) and open rooms, run so far on an API 34
+  emulator against the dev server only (no HTTPS server, no SAML or CAS
+  login). The
   legacy PKCS12 of the Android TLS test (3DES, SHA-1 MAC) was chosen for
   Android's PKCS12 loader; that it loads on API 26 is not verified (the
   device runs Android 17).
@@ -1425,8 +2853,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   still does not apply to the core's sockets (the manifest has no
   `usesCleartextTraffic`; the platform verifier AAR's network security
   config is the one that applies to Java code), so the switch is the only
-  guard; no app calls it yet (the instrumented live test does, for
-  `http://10.0.2.2:3000`).
+  guard; the Android app turns it on only in its debug build
+  (`setAllowCleartext(BuildConfig.DEBUG)` at start), so a release build
+  refuses `http://10.0.2.2:3000` with `mobile.add_server.https_only`.
 - Certificates: an untrusted certificate is `Certificate { host }`; mobile
   offers no way to trust one (the presented chain is dropped), so a server
   with a private CA works only when the device trusts that CA. Whether the
@@ -1445,8 +2874,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   `ASWebAuthenticationSession` and the Auth Tab keep the return inside the
   session is not verified on a device.
 - Marking read: both rules are implemented (Rooms, above); rule B is
-  checked against the mock server and live, not yet with a real Compose or
-  SwiftUI list reporting its rows. The desktop's rule is implemented again
+  checked against the mock server and live, and on an API 34 emulator with
+  the Android app's Compose list reporting its rows (not on a device, not
+  with SwiftUI yet). The desktop's rule is implemented again
   in `rustket-ffi` (`account/reading.rs`), not shared with
   `crates/rustket`. Open points of rule B:
   - The core's catch-up time (`Timeline::last_updated_at`, `docs/protocol.md`,
@@ -1510,10 +2940,19 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     preview) followed within the wait by a faster one from someone else;
     reporting the faster one at the bottom marks the room and with it the
     slow message, which was never on screen.
-  - The host cannot see that a room waits, or for what: a flag in the
-    timeline snapshot would let an unread bar show exactly while it waits,
-    as the desktop's does (an API change). Until then the bar follows the
-    room list's unread state (Rooms, above).
+  - Every automatic mark logs a debug line (target
+    `rustket_ffi::account::rooms`, "automatic mark") with what asked for it
+    (`cause`: open, shown, report, change, sync, reconnect, answer, again,
+    rule switched), the rule, the table's row that let it through and the
+    positions it judged by (the first unread's id and time, the oldest and
+    newest row reported in this viewing with their ids, the first unread
+    noted as seen, `ls`, what a mark sent from here covers); an explicit
+    mark ("explicit mark"), each change of a handle's visibility ("handle
+    visibility") and, at trace level, every reported row ("row reported")
+    have theirs. Ids and times only. A walk on the emulator (S12, its
+    report) saw only marks the table allows; a room read on the server by
+    the same user elsewhere (a message posted from another client marks
+    the room read there) changes `ls` with no such line.
   - Row (e) costs one `chat.syncMessages` per unread state that stays
     unexplained for three seconds while the room is visible: a deleted
     message, an alert with another cause, a message slower than that.
@@ -1601,13 +3040,26 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- Not in the records yet: the URLs of attachments (`AttachmentStub` has
-  only `kind` and `title`, so images and files of messages cannot be shown
-  or opened yet), the display format of a message timestamp (only
-  the point in time, `TextSpan.timestamp_ms`), images of custom emoji in
-  reactions (`ReactionStub.emoji` is the `:shortcode:`), and the desktop's
-  own texts of omnichannel system messages (the facade shows the core's
-  texts for them).
+- Not in the records yet: the server's `Message_GroupingPeriod` (the
+  Android app groups messages with Rocket.Chat's default, 300 s), whether
+  the server counts every message of a room in `unread` (the app's unread bar
+  gives a number only for direct conversations), the display format of a
+  message timestamp (only the point in time, `TextSpan.timestamp_ms`), and
+  the desktop's own texts of omnichannel system messages (the facade shows
+  the core's texts for them).
+- Attachments, what the desktop shows and the records do not (yet):
+  pictures of other hosts (an integration card's `image_url` or
+  `thumb_url`, a link preview's image; the desktop fetches them anonymously
+  through its download guard, which would tell those hosts the device's
+  address), a card's colour bar and fields, a collapsed attachment
+  (`collapsed`), the markup of a card's `text` and `pretext` without a tree
+  (the desktop's mrkdwn subset with `<url|label>` links; the facade shows
+  plain lines; captions are parsed with the core's markdown parser, which
+  the desktop uses for quotes, not with its mrkdwn), and a file
+  of a message without attachments (`file`/`files` only: the desktop shows
+  none either). The desktop bounds no text that comes as an `md` tree
+  (`blocks_for(md)`); the facade does (Sizes of a row). Downloading,
+  opening and sending files are later slices.
 - Open questions, with the default the code implements: a way to trust a
   certificate (none); one account per server (yes: `ServerExists`); the
   browser-login return (the shared scheme, with the confirmation above); a

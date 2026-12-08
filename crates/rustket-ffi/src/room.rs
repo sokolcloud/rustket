@@ -4,15 +4,19 @@
 //! The work lives in the account's actor (`account/rooms.rs`): a handle only
 //! sends commands and reads its last published timeline from its slot.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::oneshot;
 
+use crate::account::actions::ActCmd;
 use crate::account::rooms::RoomCmd;
 use crate::account::{AccountShared, Cmd, Reply};
+use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::room_list::RoomKind;
-use crate::dto::timeline::{RoomClosedReason, RoomHeader, SendAvailability, TimelineSnapshot};
+use crate::dto::timeline::{
+    RoomClosedReason, RoomHeader, SendAvailability, SendOptions, TimelineSnapshot,
+};
 use crate::notify::{NotifyHandle, ObserverCell, Slot};
 use crate::{FfiError, runtime};
 
@@ -48,6 +52,9 @@ pub(crate) struct RoomShared {
     notify: NotifyHandle,
     /// Closed by the host, or ended by the actor (`on_closed`).
     closed: AtomicBool,
+    /// A thread handle's thread, set by the actor before `open_thread`
+    /// answers; never set on a room handle.
+    pub(crate) tmid: OnceLock<String>,
 }
 
 impl RoomShared {
@@ -61,6 +68,7 @@ impl RoomShared {
             observer: cell,
             notify,
             closed: AtomicBool::new(false),
+            tmid: OnceLock::new(),
         })
     }
 
@@ -115,7 +123,7 @@ impl Room {
         self.handle
     }
 
-    fn send(&self, cmd: RoomCmd) {
+    fn post(&self, cmd: RoomCmd) {
         if !self.shared.is_closed() {
             let _ = self.account.send(Cmd::Room(cmd));
         }
@@ -135,6 +143,19 @@ impl Room {
         runtime::run(async move { rx.await.map_err(|_| FfiError::AccountStopped)? }).await
     }
 
+    /// Sends an action on a message ([`ActCmd`]) and waits for its reply.
+    async fn act<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> ActCmd,
+    ) -> Result<T, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::Act {
+            handle,
+            cmd: make(reply),
+        })
+        .await
+    }
+
     /// The timeline before the actor published one.
     fn placeholder(&self) -> TimelineSnapshot {
         TimelineSnapshot {
@@ -147,23 +168,38 @@ impl Room {
                 avatar_url: String::new(),
                 topic: None,
                 send: SendAvailability::Allowed,
+                can_react: false,
                 dm_status: None,
+                threads: false,
+                threads_unread: None,
+                unread_threads: Vec::new(),
             },
             rows: Vec::new(),
             has_more_before: false,
             loading_before: false,
+            first_page_loaded: false,
             history_error: None,
             unread_divider_id: None,
             typing: None,
+            reading: crate::dto::timeline::RoomReading::NotWaiting,
+            first_unread_id: None,
+            thread: None,
         }
     }
 }
 
 #[uniffi::export]
 impl Room {
-    /// The room id.
+    /// The room id (on a thread handle too).
     pub fn rid(&self) -> String {
         self.rid.clone()
+    }
+
+    /// The thread of a handle `Account.open_thread` returned (the parent's
+    /// id, also when it was opened by a reply's id); `None` for a room
+    /// handle. Fixed for the handle's life; never waits.
+    pub fn tmid(&self) -> Option<String> {
+        self.shared.tmid.get().cloned()
     }
 
     /// The latest timeline, as last published to the observer (the first one
@@ -201,7 +237,7 @@ impl Room {
     /// messages are loaded but none is shown (hidden system messages).
     /// `Room.mark_read` never waits.
     pub fn set_visible(&self, visible: bool) {
-        self.send(RoomCmd::Visible {
+        self.post(RoomCmd::Visible {
             handle: self.handle,
             visible,
         });
@@ -218,34 +254,41 @@ impl Room {
     /// read). Cheap and idempotent; an id no longer in the timeline, a pending
     /// row or another room's id is ignored. It only matters under the rule
     /// `Rustket.mark_read_on_open() == false`: an unread visible room is marked
-    /// read once its first unread message (`TimelineSnapshot.unread_divider_id`
-    /// names it while the divider is current) lies between the oldest and the
-    /// newest row reported since the room became visible, its own row included,
-    /// and nothing else is waited for (a catch-up, unread messages older than
-    /// the loaded history, the server's answer about an unread state no loaded
-    /// row explains: see `set_visible`): a list that opens at the bottom and
-    /// shows the newest rows leaves the room unread until the user scrolls up
-    /// to it, and a fast scroll that skips its row but reports rows on both
-    /// sides counts. The view need not be at the bottom (the desktop's
-    /// condition): a list opened at the divider is marked once its row is
-    /// reported. While unread messages may be older than the loaded history,
-    /// page back with `load_older` as the user scrolls up, while
-    /// `has_more_before` holds and no row from someone else precedes the
-    /// divider (or there is no divider while the room is unread); a page too
-    /// many is harmless. Then, as long as the room stays visible, each new
-    /// message is marked read once it is reported in turn. An unread bar
-    /// shows while the room is visible and its entry in the room list is
-    /// unread (`Indicator.marked`, its count from `Indicator.count`), unless
-    /// the divider's row has been reported since the room became visible. It
-    /// always offers "mark read" (`mark_read`, which never waits): a room can
-    /// wait with no divider (a catch-up, unread messages older than the
-    /// loaded rows, the server's answer on its way, or unread only by its
-    /// threads, which `mark_read(true)` clears). With an `unread_divider_id`,
-    /// or while `has_more_before` holds, it can also offer "jump to first
-    /// unread" (scroll to the divider, paging back as above while it is not
-    /// loaded).
+    /// read once its first unread message (`TimelineSnapshot.first_unread_id`)
+    /// lies between the oldest and the newest row reported since the room
+    /// became visible, its own row included, and nothing else is waited for (a
+    /// catch-up, unread messages older than the loaded history, the server's
+    /// answer about an unread state no loaded row explains: see `set_visible`):
+    /// a list that opens at the bottom and shows the newest rows leaves the
+    /// room unread until the user scrolls up to it, and a fast scroll that
+    /// skips its row but reports rows on both sides counts. The view need not
+    /// be at the bottom (the desktop's condition): a list opened at the divider
+    /// is marked once its row is reported. While unread messages may be older
+    /// than the loaded history (the timeline's `reading` is `OlderMessages`),
+    /// page back with `load_older` as the user scrolls up; a page too many is
+    /// harmless. Then, as long as the room stays visible, each new message is
+    /// marked read once it is reported in turn. What the room waits for is the
+    /// timeline's `reading` (`RoomReading`), the row it takes for the first
+    /// unread `first_unread_id`. A visible room shows an unread bar under
+    /// `OlderMessages`, and under `FirstUnread` while the row of
+    /// `first_unread_id` is neither on screen (its report makes the state
+    /// `NotWaiting` a round trip later) nor below the rows on screen (the way
+    /// to the newest rows counts it then), as the desktop's bar shows; none
+    /// while the first page loads, the timeline's `loading_before` and not
+    /// its `first_page_loaded` (the state is `OlderMessages` until the page
+    /// is in, also for a room whose unread rows will all be on screen, and
+    /// also when a live message or the user's own send already gave it
+    /// rows). Under `CatchingUp` and `AskingServer`, short waits as a rule, a
+    /// bar that is not on screen yet shows only after a moment (the Android
+    /// app waits a second, and under `AskingServer` past the three seconds
+    /// before the facade asks), so that each incoming message does not flash
+    /// it, and a bar already on screen stays. The bar always
+    /// offers "mark read" (`mark_read`, which never waits); with a
+    /// `first_unread_id`, or under `OlderMessages`, also "jump to first unread"
+    /// (scroll to that row, paging back with `load_older` while the state is
+    /// `OlderMessages`). The guide (Rooms, Marking read) has the whole rule.
     pub fn message_shown(&self, message_id: String) {
-        self.send(RoomCmd::Shown {
+        self.post(RoomCmd::Shown {
             handle: self.handle,
             id: message_id,
         });
@@ -264,19 +307,31 @@ impl Room {
         self.ask(|reply| RoomCmd::Older { handle, reply }).await
     }
 
-    /// Sends `text` (whitespace around it is trimmed) and returns the
+    /// Sends `text` as the desktop's composer sends it and returns the
     /// message id at once: the message is `Sending` in the timeline published
     /// before this returns, and keeps its id when it becomes `Sent` or
-    /// `Failed`. Refused with `InvalidArgument` for an empty text or when the
-    /// room does not accept messages from the user (the header's `send` says
-    /// why), `EncryptionRequired` in an encrypted room, `MessageTooLong`
-    /// above the server's limit. The message still goes out, and settles,
-    /// when the room is closed meanwhile.
-    pub async fn send_text(&self, text: String) -> Result<String, FfiError> {
+    /// `Failed`. The text is trimmed and an unclosed code block closed; with
+    /// `options.quoting` the permalinks of the quoted messages go before it,
+    /// one line each (the server turns them into quote attachments). The
+    /// limit counts the whole text that goes out.
+    ///
+    /// Refused, with nothing sent: `InvalidArgument` for an empty text or a
+    /// quoted id that is not a sent message shown in this room (not pending,
+    /// system, removed, undecrypted or ephemeral); `Refused { CommandNotSent }` for a
+    /// slash command (`/leave`, also with quotes: this version runs no
+    /// commands and never posts one as a message; `//text` and `\/text`
+    /// are plain text); `Refused { RoomNotWritable }` when the room does not
+    /// accept messages from the user (the header's `send` says why);
+    /// `EncryptionRequired` in an encrypted room; `MessageTooLong` above the
+    /// server's limit. The message still goes out, and settles, when the room
+    /// is closed meanwhile.
+    pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Send {
             handle,
             text,
+            quoting: options.quoting,
+            also_to_room: options.also_to_room,
             reply,
         })
         .await
@@ -284,9 +339,11 @@ impl Room {
 
     /// Sends a `Failed` message of this room again (nothing for one that is
     /// still `Sending`); `InvalidArgument` for any other id. The room checks
-    /// of `send_text` apply first: `InvalidArgument` when the room no longer
-    /// accepts messages from the user, `EncryptionRequired` when it became
-    /// encrypted; the message then stays `Failed`.
+    /// of `send` apply first: `Refused { RoomNotWritable }` when the room no
+    /// longer accepts messages from the user, `EncryptionRequired` when it
+    /// became encrypted, `Refused { CommandNotSent }` for a command text;
+    /// the message then stays `Failed`. The same whole text goes out again
+    /// (a quote reply with its links).
     pub async fn retry_send(&self, message_id: String) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Retry {
@@ -301,7 +358,7 @@ impl Room {
     /// timeline (one on its way may still arrive later); nothing for any
     /// other id.
     pub fn discard(&self, message_id: String) {
-        self.send(RoomCmd::Discard {
+        self.post(RoomCmd::Discard {
             handle: self.handle,
             id: message_id,
         });
@@ -313,7 +370,11 @@ impl Room {
     /// rooms are marked automatically (see `set_visible` and
     /// `message_shown`); this call marks under either rule, and under the
     /// rule that waits for the first unread message the room waits for
-    /// nothing more until its last seen time changes.
+    /// nothing more until its last seen time changes: `reading` says
+    /// `NotWaiting` and the bar goes, also when the call fails (offline, for
+    /// one). The room then stays unread on the server and is marked by
+    /// itself at the next change of its subscription or the next reconnect
+    /// while it is visible.
     pub async fn mark_read(&self, include_threads: bool) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Read {
@@ -322,6 +383,138 @@ impl Room {
             reply,
         })
         .await
+    }
+
+    /// The room's draft: the text the core keeps for it (`set_draft`), empty
+    /// when there is none. Drafts live in the account's memory only: they go
+    /// with the process, with a sign-out and with a sign-in (a new
+    /// workspace); a host that must keep them across a process death saves
+    /// its own copy. `UnknownRoom` after `detach` or once the room ended.
+    pub async fn draft(&self) -> Result<String, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| RoomCmd::Draft { handle, reply }).await
+    }
+
+    /// Sets the room's draft to `text` (as typed; a text of white space
+    /// only, or an empty one, clears it). The room list's `has_draft`
+    /// follows. Only queues the change, in call order. Every change of the
+    /// text recomputes the room list (and the open room's timeline), so call
+    /// it when the user pauses typing, when the room is left and when the app
+    /// goes to the background, and at once when the field is emptied (a
+    /// send); not at every keystroke. Nothing after `detach` or once the
+    /// room ended; the draft itself stays when the room is closed.
+    pub fn set_draft(&self, text: String) {
+        self.post(RoomCmd::SetDraft {
+            handle: self.handle,
+            text,
+        });
+    }
+
+    /// What the user may do with message `message_id` now, in menu order
+    /// (see `MessageAction`): the desktop's rules for this message, this
+    /// room and this user at the time of the call. Each call the list names
+    /// checks again when it is made, so a menu kept open a while can still
+    /// be refused. Empty for a message that takes no action: `Sending`,
+    /// `Failed`, a message only this client sees, a system message, a
+    /// removed one. An encrypted message lists at most react, who reacted
+    /// and delete. `Refused { MessageGone }` when the timeline shows no
+    /// such message.
+    pub async fn message_actions(
+        &self,
+        message_id: String,
+    ) -> Result<Vec<MessageAction>, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Actions { id, reply }).await
+    }
+
+    /// Sets (`on`) or removes the user's reaction `reaction` on message
+    /// `message_id`: a key of the message's reactions (`ReactionStub.key`,
+    /// `ReactionUsers.key`) as given, a Unicode emoji (`👍`) or the name of
+    /// one of the server's emoji (`thumbsup`, `:party_parrot:`). Idempotent:
+    /// setting a reaction the user has, or removing one they do not have,
+    /// changes nothing. Answers once the server took it, with the timeline
+    /// published that shows the server's record read back after it
+    /// (`MessageRow.reactions`). Refused, with nothing sent: `UnknownEmoji`
+    /// for anything else, `NotAllowed` for a system message, the kinds of
+    /// `message_actions` (`NotSent`, `MessageGone`), and `RoomNotWritable`
+    /// where the room takes no reactions from the user. The server refuses
+    /// a key it does not know as an emoji, also to remove it (a deleted
+    /// custom emoji): `NotAllowed`.
+    pub async fn react(
+        &self,
+        message_id: String,
+        reaction: String,
+        on: bool,
+    ) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::React {
+            id,
+            reaction,
+            on,
+            reply,
+        })
+        .await
+    }
+
+    /// The text to put into the edit field of message `message_id`: the text an
+    /// edit replaces, as the server takes it: a file's caption (the first
+    /// attachment's `description`) when it has one, otherwise the message's
+    /// text (a quote reply's link lines included); empty when both are. After
+    /// the check `Edit` is listed by. Refused: `Encrypted` for an encrypted
+    /// message, `NotAllowed` without the permission or for a message the
+    /// core kept only part of (its text over 1 MiB, its decrypted payload,
+    /// or a caption: saving the kept part would replace the original),
+    /// `MessageLocked` past the edit time limit, `RoomNotWritable` where the
+    /// room takes no messages from the user, `EncryptionRequired` in an
+    /// encrypted room, `MessageTooLong` for a source longer than the server's
+    /// limit, and the kinds of `message_actions`.
+    pub async fn edit_source(&self, message_id: String) -> Result<String, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::EditSource { id, reply }).await
+    }
+
+    /// Saves `text` as the new text of message `message_id`, with the rules
+    /// of `send`: trimmed, an unclosed code block closed, the limit checked.
+    /// Answers once the server saved it, with the timeline that shows the
+    /// edited message published. An unchanged text answers at once, with
+    /// nothing sent. Refused, with nothing sent: `InvalidArgument` for an
+    /// empty text (offer to delete the message instead), `Refused {
+    /// CommandNotSent }` for a slash command (also after a quote reply's
+    /// links: an edit never posts a command), `MessageTooLong`, and the
+    /// refusals of `edit_source`, checked again now.
+    pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Edit { id, text, reply }).await
+    }
+
+    /// Deletes message `message_id`. Answers once the server deleted it,
+    /// with the timeline published that shows it gone, or shows a "message
+    /// removed" row where the server keeps one (its show-deleted setting,
+    /// or a thread parent). Refused, with nothing sent: `NotAllowed`
+    /// without the permission, `MessageLocked` past the delete time limit,
+    /// `RoomNotWritable` in a read-only room, and the kinds of
+    /// `message_actions`. Ask the user before calling it.
+    pub async fn delete_message(&self, message_id: String) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Delete { id, reply }).await
+    }
+
+    /// The link of message `message_id` (what "copy link" copies; the
+    /// desktop's): `{Site_Url}/channel|group|direct|live/{name or id}?msg=…`.
+    /// Refused: `Encrypted` for an encrypted message, `NotAllowed` for a
+    /// system message or when no link can be made, and the kinds of
+    /// `message_actions`.
+    pub async fn message_link(&self, message_id: String) -> Result<String, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Link { id, reply }).await
+    }
+
+    /// Who reacted to message `message_id`, by reaction, bounded (see
+    /// `WhoReacted`). Empty for a message without reactions. Refused with the
+    /// kinds of `message_actions` (`NotSent`, `MessageGone`).
+    pub async fn who_reacted(&self, message_id: String) -> Result<WhoReacted, FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::WhoReacted { id, reply }).await
     }
 
     /// Ends this handle; idempotent. No callback starts afterwards, also

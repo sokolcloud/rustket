@@ -1091,8 +1091,13 @@ pub fn starred_thread_rows(ws: &Workspace, opts: &RoomListOptions, q: &str) -> V
     out
 }
 
+/// Characters of an attachment field [`thread_title`] reads (16 lines of
+/// a title).
+const TITLE_FIELD_CHARS: usize = 16 * PREVIEW_MAX_CHARS;
+
 /// Rocket.Chat's `makeThreadName`, with E2E and deleted parents named.
-fn thread_title(m: &Message) -> ThreadTitle {
+/// Reads a bounded prefix of the text and of each attachment field.
+pub fn thread_title(m: &Message) -> ThreadTitle {
     if crate::thread_index::is_removed(m) {
         return ThreadTitle::Removed;
     }
@@ -1113,9 +1118,16 @@ fn thread_title(m: &Message) -> ThreadTitle {
                 [&a.title, &a.text, &a.description]
                     .into_iter()
                     .flatten()
+                    .map(|t| {
+                        let end = t
+                            .char_indices()
+                            .nth(TITLE_FIELD_CHARS)
+                            .map_or(t.len(), |(i, _)| i);
+                        &t[..end]
+                    })
                     .find(|t| !t.trim().is_empty())
             })
-            .map(|t| truncate(t))
+            .map(truncate)
     };
     let file = || {
         m.file
@@ -1156,13 +1168,37 @@ pub fn thread_unread(s: &rocketchat::models::Subscription, tmid: &str) -> Option
 /// the dot of the room header's Threads button, shown whatever the Threads
 /// section mode (`None`: nothing unread, or all of it hidden).
 pub fn threads_unread(s: &rocketchat::models::Subscription) -> Option<BadgeVariant> {
-    let tmids: std::collections::BTreeSet<&String> =
-        [&s.tunread, &s.tunread_user, &s.tunread_group]
-            .into_iter()
+    use std::collections::HashSet;
+    fn set(v: &Option<Vec<String>>) -> HashSet<&str> {
+        v.iter()
             .flatten()
-            .flatten()
-            .collect();
-    strongest(tmids.into_iter().filter_map(|t| thread_unread(s, t)))
+            .filter(|t| t.len() <= crate::indicators::THREAD_MARK_ID_MAX)
+            .map(String::as_str)
+            .collect()
+    }
+    let (tunread, user, group) = (set(&s.tunread), set(&s.tunread_user), set(&s.tunread_group));
+    let hide_unread = s.hide_unread_status == Some(true);
+    let hide_mention = s.hide_mention_status == Some(true);
+    let muted = s.disable_notifications == Some(true);
+    let mute_group = s.mute_group_mentions == Some(true);
+    // `thread_unread` for each distinct id, judged with the sets.
+    let judge = |t: &str| {
+        let mention = user.contains(t) && !hide_mention;
+        let group_mention = group.contains(t) && !hide_mention && !mute_group;
+        if mention {
+            Some(BadgeVariant::Mention)
+        } else if hide_unread {
+            None
+        } else if muted {
+            Some(BadgeVariant::Muted)
+        } else if group_mention {
+            Some(BadgeVariant::GroupMention)
+        } else {
+            Some(BadgeVariant::Thread)
+        }
+    };
+    let union: HashSet<&str> = tunread.iter().chain(&user).chain(&group).copied().collect();
+    strongest(union.into_iter().filter_map(judge))
 }
 
 /// Rows of the Threads section (empty while it is off or threads are
@@ -3531,6 +3567,57 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(thread_title(&m), ThreadTitle::Text("cat.png".into()));
+    }
+
+    #[test]
+    fn threads_unread_is_the_strongest_thread_unread() {
+        let lists = [vec![], vec!["a"], vec!["a", "b"], vec!["b", "c"]];
+        let flags = [None, Some(true), Some(false)];
+        let own = |v: &Vec<&str>| Some(v.iter().map(|s| (*s).to_owned()).collect());
+        let mut cases = 0;
+        for i in 0..lists.len().pow(3) * flags.len().pow(4) {
+            let pick = |n: usize, base: usize| (i / base.pow(n as u32)) % base;
+            let (t, u, g) = (&lists[pick(0, 4)], &lists[pick(1, 4)], &lists[pick(2, 4)]);
+            let flag = |n: usize| flags[(i / 64 / 3usize.pow(n as u32)) % 3];
+            let mut s = sub("r", "r", RoomType::Channel);
+            s.tunread = own(t);
+            s.tunread_user = own(u);
+            s.tunread_group = own(g);
+            s.hide_unread_status = flag(0);
+            s.hide_mention_status = flag(1);
+            s.disable_notifications = flag(2);
+            s.mute_group_mentions = flag(3);
+            let each = strongest(["a", "b", "c"].iter().filter_map(|x| thread_unread(&s, x)));
+            assert_eq!(threads_unread(&s), each, "{i}");
+            cases += 1;
+        }
+        assert_eq!(cases, 64 * 81);
+        // An entry over 255 bytes is skipped, as `ThreadMarks` skips it
+        // (review F4m finding 7).
+        let mut s = sub("r", "r", RoomType::Channel);
+        s.tunread_user = Some(vec!["m".repeat(crate::indicators::THREAD_MARK_ID_MAX + 1)]);
+        s.tunread = Some(vec!["a".into()]);
+        assert_eq!(threads_unread(&s), Some(BadgeVariant::Thread));
+        s.tunread = Some(vec!["t".repeat(1 << 20)]);
+        assert_eq!(threads_unread(&s), None);
+    }
+
+    #[test]
+    fn thread_title_reads_a_bounded_prefix_of_an_attachment_field() {
+        use rocketchat::models::MessageAttachment;
+        let mut m = msg("p", "r", 1, "bob");
+        m.msg = String::new();
+        m.attachments = Some(vec![MessageAttachment {
+            title: Some(format!("{}x", " ".repeat(1 << 20))),
+            text: Some(format!("  {}", "w".repeat(1 << 20))),
+            ..Default::default()
+        }]);
+        // The title is blank in what is read: the text is taken, cut.
+        let ThreadTitle::Text(t) = thread_title(&m) else {
+            panic!("a text title");
+        };
+        assert_eq!(t.chars().count(), PREVIEW_MAX_CHARS);
+        assert!(t.starts_with('w') && t.ends_with('…'));
     }
 
     #[test]

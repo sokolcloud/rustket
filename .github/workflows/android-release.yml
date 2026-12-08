@@ -1,0 +1,485 @@
+name: Android release
+
+# One build of the Android app, signed with the release key, for a GitHub release and for
+# Google Play (docs/mobile.md, Releasing for Android).
+#
+# - Tag android-v<version>-<build> (build 1 to 99, version = the Cargo.toml workspace
+#   version): build, sign, a GitHub prerelease with the APK (never the "latest" release: the
+#   desktop updater reads releases/latest), then the bundle to Play's internal track.
+# - Push to android-release-dry-run: build and sign (when the environment has the secrets);
+#   nothing is published.
+# - Manual run: builds; signs on an android-v tag or the dry-run branch; publishes only from
+#   an android-v tag with publish: true (for example after the secrets were added).
+#
+# Trust boundary: the build job runs cargo, Gradle and the tests without any secret. The sign
+# job (environment android-signing) runs no cargo, no Gradle and none of the app's code: SDK
+# tools sign the build job's output. The play job (environment google-play, tags only) only
+# uploads the signed bundle. Nothing here runs for a pull request.
+on:
+  push:
+    tags: ['android-v*']
+    branches: ['android-release-dry-run']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to GitHub and Play (only from an android-v* tag)'
+        type: boolean
+        default: false
+      play_status:
+        description: 'Play release status; default: the variable ANDROID_PLAY_RELEASE_STATUS, else draft'
+        type: choice
+        options: [default, draft, completed]
+        default: default
+      build:
+        description: 'Build number of a run that is not on a tag (1 to 99)'
+        type: string
+        default: '1'
+
+permissions: {}
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  APP_PACKAGE: io.github.sokolcloud.rustket
+  # The NDK mobile/android/build-rust.sh and app/build.gradle.kts (ndkVersion) expect.
+  NDK_VERSION: 27.0.12077973
+  CARGO_NDK_VERSION: 4.1.2
+
+jobs:
+  build:
+    name: Build (unsigned)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      publish: ${{ steps.version.outputs.publish }}
+      sign: ${{ steps.version.outputs.sign }}
+      version_name: ${{ steps.check.outputs.version_name }}
+      version_code: ${{ steps.check.outputs.version_code }}
+      file_base: ${{ steps.version.outputs.file_base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tag names the version and the build number; the version must be the workspace's.
+      - name: Version and build number
+        id: version
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          EVENT: ${{ github.event_name }}
+          INPUT_BUILD: ${{ inputs.build }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error file=Cargo.toml::the workspace version '$version' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = tag ]; then
+            if ! [[ "$REF_NAME" =~ ^android-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]?)$ ]]; then
+              echo "::error::tag $REF_NAME is not android-v<version>-<build> with a build number from 1 to 99"
+              exit 1
+            fi
+            if [ "${BASH_REMATCH[1]}" != "$version" ]; then
+              echo "::error::tag $REF_NAME does not match the Cargo.toml version $version"
+              exit 1
+            fi
+            build="${BASH_REMATCH[2]}"
+          else
+            build="${INPUT_BUILD:-1}"
+            if ! [[ "$build" =~ ^[1-9][0-9]?$ ]]; then
+              echo "::error::the build number must be from 1 to 99"
+              exit 1
+            fi
+          fi
+          publish=false
+          if [ "$REF_TYPE" = tag ] && { [ "$EVENT" = push ] || [ "$INPUT_PUBLISH" = true ]; }; then
+            publish=true
+          elif [ "$INPUT_PUBLISH" = true ]; then
+            echo "::warning::publish is ignored: only a run from an android-v* tag publishes"
+          fi
+          sign=false
+          if [ "$REF_TYPE" = tag ] || [ "$REF" = refs/heads/android-release-dry-run ]; then
+            sign=true
+          fi
+          # The formula of buildSrc AppVersion, computed again here: the check step compares.
+          IFS=. read -r major minor patch <<<"$version"
+          if [ "$minor" -gt 99 ] || [ "$patch" -gt 99 ]; then
+            echo "::error file=Cargo.toml::minor and patch of $version must be at most 99 for the version code"
+            exit 1
+          fi
+          code=$((major * 1000000 + minor * 10000 + patch * 100 + build))
+          # Builds that are not published carry -dry-run in their file names.
+          file_base="Rustket-$version-$build-android"
+          [ "$publish" = true ] || file_base="$file_base-dry-run"
+          echo "version $version, build $build, version code $code, sign $sign, publish $publish"
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "code=$code"
+            echo "publish=$publish"
+            echo "sign=$sign"
+            echo "file_base=$file_base"
+          } >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/android-toolchain
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          cargo-ndk-version: ${{ env.CARGO_NDK_VERSION }}
+          rust-cache: 'false'
+      - name: Test the release scripts
+        run: |
+          set -euo pipefail
+          python3 -I -B -m unittest discover -s .github/scripts -p 'test_play_upload.py'
+          bash dev/android-signing-init-test.sh
+      - name: Build the Rust library and the Kotlin bindings
+        env:
+          RUSTKET_CARGO_FLAGS: --locked
+        run: mobile/android/build-rust.sh
+      # The tests and lint as in mobile.yml, without the build number: the app's tests expect
+      # the ordinary versionName (the workspace version, which the Rust library reports too).
+      - name: Test and lint
+        working-directory: mobile/android
+        run: |
+          ./gradlew --no-daemon -Prustket.skipRustBuild=true -Prustket.requireHostLib=true \
+            testDebugUnitTest lintDebug
+      # No signing variables in this job: the outputs are unsigned.
+      - name: Build the release APK and bundle
+        working-directory: mobile/android
+        env:
+          BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          ./gradlew --no-daemon -Prustket.skipRustBuild=true -Prustket.requireHostLib=true \
+            -Prustket.buildNumber="$BUILD" assembleRelease bundleRelease
+      - name: Check the APK and the bundle
+        id: check
+        working-directory: mobile/android
+        env:
+          EXPECT_PACKAGE: ${{ env.APP_PACKAGE }}
+          EXPECT_VERSION_NAME: ${{ steps.version.outputs.version }}+${{ steps.version.outputs.build }}
+          EXPECT_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          CHECK_RESULT="$GITHUB_OUTPUT" ./release-artifacts.sh check \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            app/build/outputs/bundle/release/app-release.aab
+      - name: Collect
+        env:
+          BASE: ${{ steps.version.outputs.file_base }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/$BASE-unsigned.apk"
+          cp mobile/android/app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/unsigned/$BASE-unsigned.aab"
+          cd "$RUNNER_TEMP/unsigned"
+          sha256sum -- * | tee SHA256SUMS
+      - name: Upload the unsigned build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned/
+          # Longer than a wait for the signing environment's reviewer.
+          retention-days: 7
+          if-no-files-found: error
+
+  # Signs the build job's APK and bundle with the release key. Runs only on android-v tags
+  # and the dry-run branch, which are the refs the environment allows.
+  sign:
+    name: Sign
+    needs: [build]
+    if: needs.build.outputs.sign == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: android-signing
+    permissions:
+      contents: read
+    env:
+      BASE: ${{ needs.build.outputs.file_base }}
+      PUBLISH: ${{ needs.build.outputs.publish }}
+      IS_TAG: ${{ github.ref_type == 'tag' }}
+      EXPECT_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+      EXPECT_VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      EXPECT_VERSION_CODE: ${{ needs.build.outputs.version_code }}
+    outputs:
+      signed: ${{ steps.policy.outputs.sign }}
+    steps:
+      # The runner context is not available in job-level env.
+      - name: Paths
+        run: echo "KEYSTORE=$RUNNER_TEMP/rustket-release.p12" >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A tag is never published unsigned: missing secrets fail it. The dry-run branch
+      # without them only warns.
+      - name: Signing policy
+        id: policy
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$ANDROID_KEYSTORE_B64" ] || missing="$missing ANDROID_KEYSTORE_B64"
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$EXPECT_CERT_SHA256" ] || missing="$missing ANDROID_SIGNING_CERT_SHA256(variable)"
+          if [ -z "$missing" ]; then
+            echo "sign=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "sign=false" >>"$GITHUB_OUTPUT"
+          msg="Android signing is not configured (missing:$missing; see docs/mobile.md, Releasing for Android)"
+          if [ "$IS_TAG" = true ] || [ "$PUBLISH" = true ]; then
+            echo "::error::$msg. A release must be signed."
+            exit 1
+          fi
+          echo "::warning::$msg: the build stays unsigned."
+      - name: Install JDK 17
+        if: steps.policy.outputs.sign == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download the unsigned build
+        if: steps.policy.outputs.sign == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: ${{ runner.temp }}/unsigned
+      - name: Check the download
+        if: steps.policy.outputs.sign == 'true'
+        working-directory: ${{ runner.temp }}/unsigned
+        run: |
+          set -euo pipefail
+          listing="$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
+          want="./$BASE-unsigned.aab ./$BASE-unsigned.apk ./SHA256SUMS "
+          [ "$listing" = "$want" ] || { echo "::error::unexpected artifact contents: $listing"; exit 1; }
+          sha256sum --check --strict SHA256SUMS
+      # The keystore file exists only during this step (the next one removes it if this one
+      # fails); the passwords reach apksigner and jarsigner through the environment only.
+      - name: Sign
+        if: steps.policy.outputs.sign == 'true'
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          RUSTKET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RUSTKET_ANDROID_KEY_ALIAS: rustket
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode >"$KEYSTORE"
+          unset ANDROID_KEYSTORE_B64
+          mkdir -p "$RUNNER_TEMP/signed"
+          in="$RUNNER_TEMP/unsigned"
+          RUSTKET_ANDROID_KEYSTORE="$KEYSTORE" mobile/android/release-artifacts.sh sign \
+            "$in/$BASE-unsigned.apk" "$in/$BASE-unsigned.aab" \
+            "$RUNNER_TEMP/signed/$BASE.apk" "$RUNNER_TEMP/signed/$BASE.aab"
+          rm -f -- "$KEYSTORE"
+      - name: Remove the keystore
+        if: always()
+        run: rm -f -- "$KEYSTORE"
+      # Both files carry exactly one certificate, ANDROID_SIGNING_CERT_SHA256, and still the
+      # package and version the build job checked.
+      - name: Verify
+        if: steps.policy.outputs.sign == 'true'
+        env:
+          # The env context is not available in job-level env.
+          EXPECT_PACKAGE: ${{ env.APP_PACKAGE }}
+        run: |
+          set -euo pipefail
+          mobile/android/release-artifacts.sh verify "$RUNNER_TEMP/signed/$BASE.apk" "$RUNNER_TEMP/signed/$BASE.aab"
+          mobile/android/release-artifacts.sh check "$RUNNER_TEMP/signed/$BASE.apk" "$RUNNER_TEMP/signed/$BASE.aab"
+          cd "$RUNNER_TEMP/signed"
+          sha256sum -- "$BASE.apk" "$BASE.aab" | tee "$BASE.sha256"
+      - name: Upload the signed APK
+        if: steps.policy.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/signed/${{ env.BASE }}.apk
+          archive: false
+          # Dry runs: a few days, so that no validly signed unreleased build stays around.
+          retention-days: ${{ needs.build.outputs.publish == 'true' && 30 || 3 }}
+          if-no-files-found: error
+      # The file to upload by hand in Play Console for the app's first release.
+      - name: Upload the signed bundle
+        if: steps.policy.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/signed/${{ env.BASE }}.aab
+          archive: false
+          # Dry runs: a few days, so that no validly signed unreleased build stays around.
+          retention-days: ${{ needs.build.outputs.publish == 'true' && 30 || 3 }}
+          if-no-files-found: error
+      - name: Upload the checksums
+        if: steps.policy.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/signed/${{ env.BASE }}.sha256
+          archive: false
+          # Dry runs: a few days, so that no validly signed unreleased build stays around.
+          retention-days: ${{ needs.build.outputs.publish == 'true' && 30 || 3 }}
+          if-no-files-found: error
+
+  # A prerelease that is never "latest": the desktop app's updater asks GitHub for
+  # releases/latest (crates/rustket/src/updater/github.rs) and would fail on an Android tag.
+  github-release:
+    name: GitHub prerelease
+    needs: [build, sign]
+    if: needs.build.outputs.publish == 'true' && needs.sign.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Two tags pushed together publish one after the other.
+    concurrency:
+      group: android-publish-github
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      BASE: ${{ needs.build.outputs.file_base }}
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+      CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.build.outputs.file_base }}.*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      - name: Collect and check
+        run: |
+          set -euo pipefail
+          mkdir release
+          find dist -type f -exec mv -t release {} +
+          cd release
+          ls -l
+          sha256sum --check --strict "$BASE.sha256"
+          # The release carries the APK and its checksum; the bundle is for Play only.
+          grep -F " $BASE.apk" "$BASE.sha256" >"$BASE.apk.sha256"
+          rm -f -- "$BASE.aab" "$BASE.sha256"
+      # One build per tag: a rerun of the whole workflow builds again, and must not replace
+      # what testers may already have under this version code.
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::a release for $TAG exists already; tag a new build number (android-v<version>-<build+1>) instead of replacing it (a draft left by a failed run may be deleted: docs/mobile.md, When a release run fails)"
+            exit 1
+          fi
+          {
+            echo "Test build of Rustket for Android: version $VERSION_NAME (version code $VERSION_CODE)."
+            echo
+            echo "Install the APK on Android 8.0 or newer. Builds from Google Play and from here are"
+            echo "the same app with the same signature: an installed copy takes an update from either"
+            echo "place when the update has a higher version code."
+            echo
+            echo "Signing certificate SHA-256: \`$CERT_SHA256\`"
+            echo
+            echo "Desktop releases are the ones tagged \`v<version>\`."
+          } >"$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --prerelease --latest=false \
+            --title "Rustket for Android $VERSION_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
+            "release/$BASE.apk" "release/$BASE.apk.sha256"
+      - name: Check that the release is not the latest
+        run: |
+          set -euo pipefail
+          pre="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .prerelease)"
+          [ "$pre" = true ] || { echo "::error::the release $TAG is not a prerelease"; exit 1; }
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          echo "latest release: ${latest:-none}"
+          if [ "$latest" = "$TAG" ]; then
+            echo "::error::$TAG became the latest release, which breaks the desktop update check; mark a desktop release as latest"
+            exit 1
+          fi
+
+  # Uploads the signed bundle to Play's internal track (.github/scripts/play_upload.py). Play
+  # accepts the app's very first bundle only by hand: on the first Android release this job
+  # then ends with a warning that names the artifact to upload, and succeeds; on a later one
+  # the same answer fails it.
+  play:
+    name: Google Play (internal)
+    needs: [build, sign, github-release]
+    if: needs.build.outputs.publish == 'true' && needs.sign.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: google-play
+    # One Play edit at a time: concurrent edits of one app fail at commit.
+    concurrency:
+      group: android-publish-play
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      BASE: ${{ needs.build.outputs.file_base }}
+      VERSION_NAME: ${{ needs.build.outputs.version_name }}
+      VERSION_CODE: ${{ needs.build.outputs.version_code }}
+      INPUT_STATUS: ${{ inputs.play_status }}
+      VAR_STATUS: ${{ vars.ANDROID_PLAY_RELEASE_STATUS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.build.outputs.file_base }}.*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+          skip-decompress: true
+      - name: Collect and check
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir play
+          find dist -type f -exec mv -t play {} +
+          cd play
+          sha256sum --check --strict "$BASE.sha256"
+      - name: Upload to Play
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          status="$INPUT_STATUS"
+          if [ -z "$status" ] || [ "$status" = default ]; then status="${VAR_STATUS:-draft}"; fi
+          case "$status" in
+            draft | completed) ;;
+            *) echo "::error::Play release status '$status' is not draft or completed"; exit 1 ;;
+          esac
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::the secret PLAY_SERVICE_ACCOUNT_JSON of the environment google-play is not set (docs/mobile.md, Releasing for Android)"
+            exit 1
+          fi
+          rc=0
+          python3 -I .github/scripts/play_upload.py --package "$APP_PACKAGE" \
+            --version-code "$VERSION_CODE" --release-name "$VERSION_NAME" --track internal \
+            --status "$status" "$RUNNER_TEMP/play/$BASE.aab" || rc=$?
+          case "$rc" in
+            0)
+              echo "Play: version code $VERSION_CODE is on the internal track ($status)." >>"$GITHUB_STEP_SUMMARY"
+              ;;
+            3)
+              msg="Play does not know $APP_PACKAGE through the API: if no bundle was ever uploaded, upload the artifact $BASE.aab of this run ($RUN_URL) by hand in Play Console (Test and release, Testing, Internal testing, Create new release); otherwise check the service account's access to the app. See docs/mobile.md, Releasing for Android"
+              echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+              # Expected only for the first Android release; later, the bundle is missing in Play.
+              tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
+              earlier="$(grep -E '^android-v' <<<"$tags" | grep -vxF -- "$TAG" || true)"
+              if [ -n "$earlier" ]; then
+                echo "::error::$msg"
+                exit 3
+              fi
+              echo "::warning::$msg"
+              ;;
+            *) exit "$rc" ;;
+          esac

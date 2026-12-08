@@ -890,7 +890,7 @@ fn code_never_reaches_snapshots_errors_or_logs() {
     outputs.extend(seen.lists.iter().map(|s| format!("{s:?}")));
     outputs.extend(seen.notices.iter().map(|s| format!("{s:?}")));
     drop(seen);
-    let logged = logs.0.lock().unwrap().clone();
+    let logged = logs.flushed();
     assert!(!logged.is_empty(), "nothing was logged");
     outputs.extend(logged);
     let digest = rocketchat::auth::sha256_hex(PASSWORD_CODE);

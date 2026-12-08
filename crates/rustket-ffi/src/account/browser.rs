@@ -30,7 +30,7 @@ use crate::dto::account::{
     AccountConfirmation, AccountNotice, BrowserCompletion, BrowserLoginRequest, LoginOutcome,
 };
 use crate::dto::room_list::AVATAR_PX;
-use crate::dto::text::sanitize_bidi;
+use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
 use crate::error::AuthRejection;
 use crate::{AppShared, FfiError, runtime};
 
@@ -961,15 +961,17 @@ fn confirmation(
     let id = actor
         .with_app(|app| app.links.next_id())
         .unwrap_or_default();
-    let label = |s: &Option<String>| s.as_deref().map(|s| sanitize_bidi(s).into_owned());
+    let shown = |s: &Option<String>| s.as_deref().map(|s| label(s, MAX_LABEL));
     let dto = AccountConfirmation {
         id,
         server_id: actor.sid.as_str().to_owned(),
-        username: label(&user.username),
-        name: label(&user.name),
+        username: shown(&user.username),
+        name: shown(&user.name),
+        // A user name too long for an address is not used in one.
         avatar_url: user
             .username
             .as_deref()
+            .filter(|u| u.len() <= MAX_ID_LEN)
             .map(|u| actor.url.avatar_user(u, Some(AVATAR_PX))),
     };
     if let Some(b) = actor.login.browser.as_mut() {
@@ -1255,7 +1257,13 @@ mod tests {
             ..LoginMeta::default()
         };
         let account = app
-            .spawn_account(sid, StartMode::SignedOut { meta: Some(meta) })
+            .spawn_account(
+                sid,
+                StartMode::SignedOut {
+                    meta,
+                    version: None,
+                },
+            )
             .unwrap();
         let (tx, notices) = channel();
         account.set_observer(Some(Arc::new(Notices(Mutex::new(tx)))));

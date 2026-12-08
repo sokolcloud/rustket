@@ -115,17 +115,24 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   exceptions cannot have a field named `message`); never a secret in an error text or a log line,
   and no user input echoed into one (a server address may carry a password). UniFFI is pinned to
   the same exact version (`=0.33.0`) in `crates/rustket-ffi` and `crates/rustket-uniffi-bindgen`.
+- Host callbacks and JNI on Android: JNA detaches a native thread after a callback on it once it
+  has attached that thread before, even when the `jni` crate attached it since (the platform
+  verifier does, per certificate check, and the `jni` crate logs inside). So no foreign callback
+  runs on a thread while a `jni` attachment is live: the log sink is called only on its own
+  thread `rustket-log` (`logging.rs`: the logging thread only queues the line, bounded, never
+  waiting), and tests that read the sink flush it first (a marker line, then wait for it).
 - Account actor (`rustket-ffi/src/account/`): one per account, one input at a time; its handlers
   never `.await` (requests run in spawned tasks that post a `Done` back), so no call waits
-  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (the sink is
-  host code), no host or secret-store call, no drop of a foreign object (its finalizer may call
-  back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
+  behind a slow server. Under a synchronous facade lock: no `.await`, no logging (these
+  sections stay short; the sink itself runs on `rustket-log`), no host or secret-store call, no
+  drop of a foreign object (its finalizer may call back in). The one async lock, `AppShared::secret_writes`, exists to be held across the
   secret-store calls (on blocking threads) of a token write (`login::store_token`) and a purge
   (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
   it is taken with no other lock held, and the config and the secret store are taken inside it,
   never the other way round. Lock order: `secret_writes`, then the app's `accounts`, then an
-  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links` and
-  the network debounce are leaves.
+  account's actor link, then the config and the snapshot slots; `removing`, `purge`, `links`,
+  the network debounce and the value mutexes of `AccountShared` (`filter`, `server_version`) are
+  leaves.
 - A caller gets its answer only after the state that shows it is published (`publish_state`
   before the reply; room replies wait in `RoomsState::answers` until `rooms::flush`): hosts
   rely on `state()` matching a returned call.
@@ -146,19 +153,38 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Links, login URLs, credential tokens, auth tokens, passwords and two-factor codes never reach
   a snapshot, an error text, a `Debug` output or a log line (no `Debug` derive on types that
   carry them); the `no_*_in_*` and `*_never_reaches_*` tests check it.
+- Every string of a snapshot (timeline, room list, account state) that a member of a server can
+  make arbitrarily long is bounded where its record is built: names and one-line texts with
+  `dto::text::label` (`MAX_LABEL`, `MAX_LINE`); ids against `MAX_ID_LEN`, never cut (a longer
+  one is not shown, not used in an address, or an unknown id); addresses against
+  `rich::MAX_URL_LEN`; rendered text and attachments charged to the row's meter (`rich::weight`,
+  `attachment::attachment_weight`, the guide's "Sizes of a row"). No work of (nodes) × (length
+  of a string): a string a member can make long is length-tested or cut before it is copied,
+  parsed or hashed, a value shared by many nodes is shared, not copied per node, a node reads no
+  more than its text can still keep (a timestamp's range: as many UTF-16 units), a timestamp's
+  range fallback is charged to its text and row for what it encodes beyond what the text paid
+  for, and what a label reads is charged also when it is not shown. What is still read whole, or
+  read without its row being charged for it, once per publish is listed under "Sizes of a row"
+  (the parsed tree, blank tests and trims of a value's first 256 KiB, an image's alt text, a
+  timestamp's white space and leading zeros, a table cell's node that passes what can be kept, a
+  DM header's partner from the subscription's name, a room's name, the core's link-preview data
+  and room-list preview, the own pending message's quote lines); do not add to it. Values only an
+  administrator sets are out of scope.
 - Facade tests: wait for a condition with a timeout, never a fixed sleep that decides an
   assertion (machines differ in speed); a fixed wait only bounds a window in which something
   must not happen, so correct code passes at any speed. A test that depends on socket buffer
   sizes runs only on the systems it was measured on (`writer_can_be_stuck` in
-  `tests/lifecycle.rs`). Live tests:
+  `tests/stuck_writer.rs`). Live tests:
   `RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live` (the dev
   stack above); they sign out with `logout(false)`, never everywhere, since the dev users are
   shared.
 - `rustket-ffi` is a workspace member: its tests run in `ci.yml` on Windows, macOS and Linux
   (build paths from `std::env::temp_dir()`, never a literal `/tmp`).
-- Mobile UI strings: until the generator (`docs/mobile.md`, Localisation) exists, only English
-  diagnostic strings in `strings.xml` or SwiftUI. Mobile-only keys never go under
-  `crates/rustket/locales` (the desktop loader reads it recursively).
+- Mobile UI strings: generated by `crates/rustket-l10n` from the desktop's locale files, the
+  mobile-only `mobile/locales/*.yml` (keys prefixed `mobile.`) and `mobile/locales/allowlist.txt`;
+  regenerate with `cargo run -p rustket-l10n` and never edit the outputs (`docs/mobile.md`,
+  Localisation). Android only so far; other app text is English diagnostics. Mobile-only keys
+  never go under `crates/rustket/locales` (the desktop loader reads it recursively).
 - Type-check the mobile targets on Linux with the fake C tools of `dev/cross`, plus an
   existing absolute `SDKROOT` for iOS (otherwise cc runs `xcrun`):
   `t=aarch64-apple-ios; tu=$(echo $t | tr - _); env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc
@@ -168,6 +194,17 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Android builds for real on Linux: `mobile/android/build-rust.sh` (cargo-ndk 4.1.2, NDK
   27.0.12077973), then Gradle in `mobile/android`. `mobile/ios` builds only on macOS with
   Xcode (`mobile/ios/build-rust.sh`, XcodeGen) and in CI (`.github/workflows/mobile.yml`).
+- Android releases (`docs/mobile.md`, Releasing for Android): one workflow run
+  (`android-release.yml`, tags `android-v<version>-<build>`) signs one build for a GitHub
+  release and for Play with the owner's one key. An Android GitHub release is always a
+  prerelease and never "latest" (`--latest=false`): the desktop updater reads
+  `releases/latest` and fails on an Android tag. The key and its passwords never enter the
+  repository, a command line or a log (Gradle and `release-artifacts.sh` read them from the
+  environment); the signing jobs run no cargo, no Gradle and none of the app's code.
+  `versionCode` is `major * 1_000_000 + minor * 10_000 + patch * 100 + build` (minor, patch and
+  build at most 99; `buildSrc` `AppVersion`, checked against the same formula in
+  `android-release.yml`): changing the formula can make Play and Android
+  refuse every later update, and a used version code is never reused.
 - Android emulator (see the GPU note below): only
   `emulator -avd <name> -no-window -gpu swiftshader_indirect -no-snapshot`, short-lived and
   killed afterwards. The live instrumented test only against the dev server
@@ -196,6 +233,7 @@ spectacle -b -n -a -o <scratchpad>/shot.png
 - `crates/rustket` — iced binary (screens, widgets, theme, i18n, desktop integration).
 - `crates/rustket-ffi` — UniFFI facade of the core for the mobile apps (`librustket_ffi`).
 - `crates/rustket-uniffi-bindgen` — host tool that generates the Swift and Kotlin bindings.
+- `crates/rustket-l10n` — host tool that generates the mobile apps' strings from the locale files.
 - `mobile/android` — Jetpack Compose app (Gradle), `mobile/android/README.md`.
 - `mobile/ios` — SwiftUI app (XcodeGen spec), `mobile/ios/README.md`.
 

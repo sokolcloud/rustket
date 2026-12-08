@@ -22,20 +22,25 @@
 //! types.
 
 pub mod accounts;
+pub mod actions;
 pub mod admin;
 pub mod bookmarks;
 pub mod cache;
 pub mod clock;
+pub mod compose;
 pub mod config;
 pub mod deeplink;
 pub mod e2e;
 pub mod emoji;
+pub mod files;
 pub mod flags;
 pub mod highlight;
 pub mod inbox;
 pub mod indicators;
 pub mod later;
+pub mod link_preview;
 pub mod login;
+pub mod markdown;
 pub mod mention_groups;
 pub mod notify;
 pub mod omnichannel;

@@ -49,8 +49,9 @@ impl From<HostSecretStoreError> for HostSecretError {
 }
 
 /// Byte secrets keyed by service and account, kept by the host in its secure
-/// storage (the Android Keystore). Called from a Rust worker thread, never from
-/// the UI thread; a call may block. Errors must not contain the value.
+/// storage (the Android Keystore). Called on the facade's `rustket-keyring`
+/// thread, never from the UI thread; a call may block. Errors must not
+/// contain the value.
 #[uniffi::export(foreign)]
 pub trait HostSecretStore: Send + Sync {
     /// The stored value, or `None` when there is no entry.
@@ -402,9 +403,20 @@ pub(crate) mod tests {
         });
         let lines = Arc::new(Lines::default());
         let sink: Arc<dyn LogSink> = lines.clone();
-        let subscriber = tracing_subscriber::registry().with(SinkLayer::new(sink, LogLevel::Trace));
+        let (layer, log_thread) = SinkLayer::start(sink, LogLevel::Trace).unwrap();
+        let subscriber = tracing_subscriber::registry().with(layer);
         let opened =
             tracing::subscriber::with_default(subscriber, || Source::host(store.clone()).open());
+        // The sink thread ends once the subscriber is gone and its lines are in.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !log_thread.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the sink thread did not end"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        log_thread.join().unwrap();
         assert_eq!(opened.backend(), SecretBackend::MemoryForced);
         let written = store.written.lock().unwrap().clone();
         assert_eq!(written.len(), 1, "the probe wrote once");

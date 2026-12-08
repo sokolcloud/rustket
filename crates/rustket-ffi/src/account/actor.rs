@@ -32,6 +32,7 @@ use super::signout::{self, SignOutCmd, SignOutDone};
 use super::view::{self, ViewCmd, ViewState};
 use crate::dto::account::{AccountNotice, AccountPhase, AccountSnapshot, Me};
 use crate::dto::room_list::AVATAR_PX;
+use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
 use crate::{AppShared, FfiError, runtime};
 
 /// Inputs drained without awaiting before the changes are published.
@@ -317,11 +318,13 @@ impl Actor {
         Some(Me {
             user_id: me.id.clone(),
             username: me.username.clone(),
-            name: me.name.clone(),
+            name: me.name.as_deref().map(|n| label(n, MAX_LABEL)),
             status: self.ws.my_status().into(),
+            // A user name too long for an address is not used in one.
             avatar_url: me
                 .username
                 .as_deref()
+                .filter(|u| u.len() <= MAX_ID_LEN)
                 .map(|u| self.url.avatar_user(u, Some(AVATAR_PX))),
         })
     }
@@ -338,8 +341,20 @@ impl Actor {
         }
     }
 
-    /// Publishes the state when it differs from the last one published.
+    /// Publishes the state when it differs from the last one published;
+    /// the server version of `AccountInfo` goes first.
     pub(super) fn publish_state(&mut self) {
+        // Signed in, the session's version once the load brought it, the
+        // login options' until then.
+        let session = if self.is_signed_in() {
+            self.ws
+                .server_info()
+                .and_then(rocketchat::models::ServerInfo::best_version)
+        } else {
+            None
+        };
+        let version = session.or(self.login.server_version.as_deref());
+        self.shared.set_server_version(version);
         let snapshot = self.snapshot();
         if self.last_state.as_ref() != Some(&snapshot) {
             self.last_state = Some(snapshot.clone());
@@ -474,7 +489,8 @@ pub(super) mod tests {
 
     fn signed_out() -> StartMode {
         StartMode::SignedOut {
-            meta: Some(LoginMeta::default()),
+            meta: LoginMeta::default(),
+            version: None,
         }
     }
 
@@ -881,9 +897,11 @@ pub(super) mod tests {
         }
     }
 
-    /// An invalid stored pin is logged without the config lock held.
+    /// An invalid stored pin is logged once, and a sink that calls back into
+    /// the facade (reads the config) gets it: the sink runs on its own thread,
+    /// so it cannot meet a lock the logging code holds.
     #[test]
-    fn invalid_pin_is_logged_without_the_config_lock() {
+    fn invalid_pin_is_logged_to_a_sink_that_reads_the_config() {
         use rustket_core::config::PinnedCertificate;
         use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -911,13 +929,15 @@ pub(super) mod tests {
         let (actor, _cmd_tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
         let layer_sink: Arc<dyn crate::logging::LogSink> = sink.clone();
         let (tx, rx) = channel();
-        // On its own thread: holding the lock would deadlock (or panic) it.
+        // On its own thread: a deadlock fails the test instead of hanging it.
         std::thread::spawn(move || {
-            let subscriber = tracing_subscriber::registry().with(crate::logging::SinkLayer::new(
-                layer_sink,
-                crate::logging::LogLevel::Warn,
-            ));
+            let (layer, log_thread) =
+                crate::logging::SinkLayer::start(layer_sink, crate::logging::LogLevel::Warn)
+                    .unwrap();
+            let subscriber = tracing_subscriber::registry().with(layer);
             let pins = tracing::subscriber::with_default(subscriber, || session::pins(&actor));
+            // Ends once the subscriber is gone and the line is delivered.
+            let _ = log_thread.join();
             let _ = tx.send(pins.into_iter().map(|(h, _)| h).collect::<Vec<_>>());
         });
         let hosts = rx.recv_timeout(WAIT).expect("pins() did not return");

@@ -22,6 +22,7 @@ use tokio::task::AbortHandle;
 use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, rooms, signout};
 use crate::dto::account::{AccountNotice, Connection, SyncStatus};
+use crate::dto::text::MAX_ID_LEN;
 use crate::error::{ErrorInfo, ErrorKind};
 use crate::{Account, FfiError};
 
@@ -47,6 +48,10 @@ pub(super) struct SessionState {
     retry: Option<(u32, u64, ErrorInfo)>,
     /// The timer of `retry`.
     retry_timer: Option<AbortHandle>,
+    /// Grows with every retry armed: the timer's message names its retry,
+    /// so that one which comes after its retry ran or was replaced (a
+    /// network change runs it at once) does nothing.
+    retry_seq: u64,
     /// Replaces the retry delay of a failed sync (the facade's tests).
     retry_delay: Option<Duration>,
 }
@@ -139,6 +144,8 @@ pub(crate) enum SessionDone {
     },
     RetrySync {
         generation: u64,
+        /// `SessionState::retry_seq` when the timer was armed.
+        seq: u64,
     },
 }
 
@@ -342,16 +349,52 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         Followup::RoomReset(rid) => rooms::room_reset(actor, &rid),
         Followup::LoggedOut(reason) => signout::logged_out(actor, &reason),
         Followup::AvatarChanged { username, uid, rid } => {
+            let id = |s: Option<String>| s.filter(|s| s.len() <= MAX_ID_LEN);
+            let (username, uid, rid) = (id(username), id(uid), id(rid));
+            if username.is_none() && uid.is_none() && rid.is_none() {
+                // Nothing left to name: every id was too long.
+                return;
+            }
+            let discussions = rid
+                .as_deref()
+                .map(|rid| discussions_of(&actor.ws, rid))
+                .unwrap_or_default();
             actor.shared.notice(AccountNotice::AvatarChanged {
                 username,
                 user_id: uid,
                 rid,
+                discussions,
             });
         }
         // Push notifications and UIKit are not handled by the facade yet
         // (they would hook in here).
         Followup::Notification(_) | Followup::UiKit(_) => {}
     }
+}
+
+/// The rooms of the workspace that show `rid`'s picture: its discussions
+/// (the server serves a discussion's avatar from its parent room), and
+/// theirs in turn.
+fn discussions_of(ws: &rustket_core::Workspace, rid: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut parents = vec![rid.to_owned()];
+    while let Some(parent) = parents.pop() {
+        for e in ws.rooms().values() {
+            // The room's `prid`, or the subscription's (as `is_discussion`).
+            let prid = e
+                .room
+                .as_ref()
+                .and_then(|r| r.prid.as_deref())
+                .or_else(|| e.sub.as_ref().and_then(|s| s.prid.as_deref()));
+            let child = e.rid();
+            if prid == Some(parent.as_str()) && child != rid && !found.iter().any(|f| f == child) {
+                found.push(child.to_owned());
+                parents.push(child.to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn session_rest(actor: &Actor) -> Option<RestClient> {
@@ -432,6 +475,7 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
                 Ok(data) => {
                     let before = rooms::before_sync(actor, &[], &[], started);
                     driver::apply_initial_load(&mut actor.ws, data);
+                    super::view::first_load_applied(actor);
                     rooms::sync_filled(actor, before);
                     remember_username(actor);
                     sync_done(actor, None);
@@ -456,8 +500,11 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
             sync_done(actor, error.as_ref());
             rooms::on_reconnect(actor, false);
         }
-        SessionDone::RetrySync { generation } => {
-            if generation == actor.session.generation && actor.is_signed_in() {
+        SessionDone::RetrySync { generation, seq } => {
+            // Its retry still waits: it was not run (`retry_now`), cleared
+            // or replaced since.
+            let waiting = actor.session.retry.is_some() && seq == actor.session.retry_seq;
+            if generation == actor.session.generation && waiting && actor.is_signed_in() {
                 actor.session.retry_timer = None;
                 resync(actor);
             }
@@ -514,10 +561,15 @@ fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
             let delay = actor.session.retry_delay.unwrap_or(delay);
             actor.session.clear_retry();
             actor.session.retry = Some((attempt, millis(delay), info));
-            let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
+            actor.session.retry_seq += 1;
+            let (tx, generation, seq) = (
+                actor.done_tx.clone(),
+                actor.session.generation,
+                actor.session.retry_seq,
+            );
             let timer = actor.timers.spawn(async move {
                 tokio::time::sleep(delay).await;
-                let _ = tx.send(Done::Session(SessionDone::RetrySync { generation }));
+                let _ = tx.send(Done::Session(SessionDone::RetrySync { generation, seq }));
             });
             actor.session.retry_timer = Some(timer);
         }
@@ -575,9 +627,85 @@ pub(super) fn sync_status(actor: &Actor) -> SyncStatus {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::account::actor::tests::{app, bare_actor, next_done};
     use crate::runtime;
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    /// A signed-in actor that is not running; the server never answers.
+    fn signed_in_actor() -> (std::sync::Arc<crate::Rustket>, std::net::TcpListener, Actor) {
+        let (rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), &url);
+        actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
+        actor.phase = crate::dto::account::AccountPhase::SignedIn;
+        (rk, listener, actor)
+    }
+
+    fn retrying(actor: &Actor) -> bool {
+        matches!(sync_status(actor), SyncStatus::Retrying { .. })
+    }
+
+    /// A sync of the session failed, as its `Resynced` result reports it.
+    fn sync_failed(actor: &mut Actor) {
+        actor.session.driver.syncing = true;
+        let generation = actor.session.generation;
+        done(
+            actor,
+            SessionDone::Resynced {
+                generation,
+                started: rooms::SyncStart::default(),
+                delta: Box::new(Err(rocketchat::Error::Timeout("sync"))),
+                synced: Vec::new(),
+                rooms: Vec::new(),
+            },
+        );
+        assert!(retrying(actor));
+    }
+
+    /// The timer of a retry that a network change already ran
+    /// (`retry_now`) may have posted its message: it does nothing, neither
+    /// while that retry's sync runs (no second sync behind it) nor once a
+    /// newer failure waits for its own retry (not run early).
+    #[test]
+    fn a_retry_already_run_ignores_its_timer() {
+        let (_rk, _listener, mut actor) = signed_in_actor();
+        let _rt = runtime::runtime().unwrap().enter();
+        set_retry_delay_for_tests(&mut actor, Duration::ZERO);
+        sync_failed(&mut actor);
+        // The timer fired; its message comes after the network change.
+        let Done::Session(fired) = next_done(&mut actor) else {
+            panic!("not a session result");
+        };
+        assert!(retry_now(&mut actor));
+        // The retry's sync runs (this actor has no session to fetch with).
+        actor.session.driver.syncing = true;
+        done(&mut actor, fired);
+        assert!(
+            !actor.session.driver.pending,
+            "the stale timer queued a second sync"
+        );
+
+        // That sync failed too, its retry ran early again, and the next
+        // failure waits an hour for its retry.
+        sync_failed(&mut actor);
+        let Done::Session(fired) = next_done(&mut actor) else {
+            panic!("not a session result");
+        };
+        assert!(retry_now(&mut actor));
+        set_retry_delay_for_tests(&mut actor, Duration::from_secs(3_600));
+        sync_failed(&mut actor);
+        done(&mut actor, fired);
+        assert!(retrying(&actor));
+        assert!(
+            actor
+                .session
+                .retry_timer
+                .as_ref()
+                .is_some_and(|t| !t.is_finished()),
+            "the stale timer ran the newer retry"
+        );
+    }
 
     /// A close that never ends is given up: the close is `pending`, so only
     /// the timeout can end the `Closing`, and not before it. The integration

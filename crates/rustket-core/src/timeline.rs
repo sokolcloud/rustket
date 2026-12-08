@@ -335,6 +335,11 @@ impl Timeline {
         if let TimelineKind::Thread { tmid } = &self.kind
             && &m.id == tmid
         {
+            // Ids are client-chosen: a message of another room is never
+            // this thread's parent.
+            if m.rid != self.rid {
+                return false;
+            }
             if live {
                 self.note_updated(&m);
             }
@@ -1310,6 +1315,23 @@ mod tests {
         assert!(th.upsert(p2));
         assert_eq!(th.parent().unwrap().tcount, Some(2));
         assert_eq!(room.get("p").unwrap().message.tcount, Some(2));
+    }
+
+    #[test]
+    fn thread_takes_its_parent_only_from_its_room() {
+        let mut th = Timeline::new_thread("r", "p");
+        let (epoch, version) = (th.epoch(), th.version());
+        for live in [true, false] {
+            assert!(!th.upsert_from(msg("p", "other", 1000, "u"), live));
+        }
+        assert!(th.parent().is_none());
+        assert_eq!((th.epoch(), th.version()), (epoch, version));
+        assert!(th.upsert(msg("p", "r", 1000, "u")));
+        let mut foreign = msg("p", "other", 1000, "u");
+        foreign.msg = "not the parent".into();
+        foreign.updated_at = Some(ts(5000));
+        assert!(!th.upsert(foreign));
+        assert_eq!(th.parent().unwrap().rid, "r");
     }
 
     #[test]

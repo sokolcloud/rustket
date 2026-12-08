@@ -193,7 +193,14 @@ fn add_server_writes_entry_and_refuses_duplicate() {
     ));
     let r = restarted.clone();
     let listed = block_on_foreign(async move { r.start().await }).unwrap();
-    assert_eq!(listed, [info]);
+    // The server's version is not saved: known again once the login options are fetched.
+    assert_eq!(
+        listed,
+        [rustket_ffi::AccountInfo {
+            server_version: None,
+            ..info
+        }]
+    );
     assert_eq!(restarted.account(sid.clone()).unwrap().server_id(), sid);
 }
 
@@ -576,7 +583,7 @@ fn no_token_in_snapshots_errors_or_logs() {
     outputs.extend(seen.lists.iter().map(|s| format!("{s:?}")));
     outputs.extend(seen.notices.iter().map(|s| format!("{s:?}")));
     drop(seen);
-    let logged = logs.0.lock().unwrap().clone();
+    let logged = logs.flushed();
     assert!(!logged.is_empty(), "nothing was logged");
     outputs.extend(logged);
     // The digest the password login sends signs in like the password.

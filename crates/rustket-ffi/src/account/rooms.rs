@@ -15,13 +15,15 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use rocketchat::models::{Message, OutgoingMessage, RoomType};
+use rocketchat::models::{Message, OutgoingMessage, Paginated, RoomType};
 use rocketchat::rest::HistoryCursor;
 use rocketchat::session::{RoomWatch, log_safe};
 use rocketchat::{RcDate, RestClient, ServerUrl};
 use rustket_core::Dirty;
+use rustket_core::compose;
 use rustket_core::e2e::outgoing::{self, Mode};
-use rustket_core::permissions::{self, PostBlock};
+use rustket_core::indicators::IndicatorScheme;
+use rustket_core::permissions;
 use rustket_core::reads::{mark_clears, newest_from_others};
 use rustket_core::sync::RoomSync;
 use rustket_core::timeline::{DeliveryState, PageTicket};
@@ -33,10 +35,16 @@ use tokio::task::AbortHandle;
 use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::reading;
+
+mod threads;
+
+use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
-use crate::error::ErrorInfo;
+use crate::error::{ErrorInfo, Refusal};
 use crate::room::{Room, RoomObserver, RoomShared};
 use crate::{FfiError, runtime};
+pub(super) use threads::HandleKind;
+use threads::{OpenThread, Opening};
 
 /// The most `Account.fetch_asset` reads.
 const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
@@ -62,6 +70,14 @@ pub(crate) enum RoomCmd {
         shared: Arc<RoomShared>,
         reply: Reply<()>,
     },
+    /// `Account.open_thread`: the thread of message `id` of room `rid`.
+    OpenThread {
+        rid: String,
+        id: String,
+        handle: u64,
+        shared: Arc<RoomShared>,
+        reply: Reply<()>,
+    },
     Close {
         handle: u64,
     },
@@ -73,9 +89,14 @@ pub(crate) enum RoomCmd {
         handle: u64,
         reply: Reply<bool>,
     },
+    /// No `Debug`: the text is the user's.
     Send {
         handle: u64,
         text: String,
+        /// Ids of the messages the text quotes (`SendOptions.quoting`).
+        quoting: Vec<String>,
+        /// `SendOptions.also_to_room` (a thread reply's `tshow`).
+        also_to_room: bool,
         reply: Reply<String>,
     },
     Retry {
@@ -100,6 +121,21 @@ pub(crate) enum RoomCmd {
     Shown {
         handle: u64,
         id: String,
+    },
+    /// `Room.draft`.
+    Draft {
+        handle: u64,
+        reply: Reply<String>,
+    },
+    /// `Room.set_draft`. No `Debug`: the text is the user's.
+    SetDraft {
+        handle: u64,
+        text: String,
+    },
+    /// An action on a message (`super::actions`).
+    Act {
+        handle: u64,
+        cmd: super::actions::ActCmd,
     },
     /// The facade's tests: row (e)'s grace period (`None` keeps it) and a
     /// step of the rooms' clock ([`now`]).
@@ -146,12 +182,49 @@ pub(crate) enum RoomDone {
         question: u64,
         result: Box<rocketchat::Result<RoomSync>>,
     },
+    /// An action on a message came back (`super::actions`).
+    Act(super::actions::ActDone),
     /// Row (e)'s grace period of an open room ended ([`Grace`]).
     GraceOver {
         epoch: u64,
         rid: String,
         /// The number of the period (`RoomsState::next_grace`).
         seq: u64,
+    },
+    /// The `chat.getMessage` of an `open_thread` whose id the facade did not
+    /// hold (`RoomsState::opening`).
+    Resolved {
+        epoch: u64,
+        handle: u64,
+        /// The number of the request (`RoomsState::next_fetch`).
+        fetch: u64,
+        result: Box<rocketchat::Result<Message>>,
+    },
+    /// A page of an open thread's replies.
+    ThreadPage {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        ticket: PageTicket,
+        result: rocketchat::Result<Paginated<Message>>,
+    },
+    /// The fetch of an open thread's parent (`threads::ParentState`).
+    Parent {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        /// The number of the request (`RoomsState::next_fetch`).
+        fetch: u64,
+        result: Box<rocketchat::Result<Message>>,
+    },
+    /// The `chat.readThread` of `Room.mark_read` on a thread handle.
+    ThreadMarked {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        /// The number of the request (`RoomsState::next_read`).
+        read: u64,
+        result: rocketchat::Result<()>,
     },
 }
 
@@ -161,8 +234,14 @@ type Answer = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
 pub(super) struct RoomsState {
     rooms: BTreeMap<String, OpenRoom>,
-    /// Handle number to its room.
-    handles: HashMap<u64, String>,
+    /// Handle number to its room or thread.
+    handles: HashMap<u64, HandleOf>,
+    /// `open_thread` calls waiting for the `chat.getMessage` of an id the
+    /// facade did not hold, by handle.
+    opening: HashMap<u64, Opening>,
+    /// Numbers `chat.getMessage` requests of `open_thread` and of parent
+    /// fetches.
+    next_fetch: u64,
     /// Failed sends by room, then message id; kept after a room closes (its
     /// pending messages stay in the workspace) while the message is failed.
     failed: HashMap<String, HashMap<String, ErrorInfo>>,
@@ -195,6 +274,13 @@ pub(super) struct RoomsState {
     clock: Duration,
 }
 
+/// What a handle number names.
+#[derive(Clone)]
+enum HandleOf {
+    Room(String),
+    Thread { rid: String, tmid: String },
+}
+
 struct Handle {
     shared: Arc<RoomShared>,
     visible: bool,
@@ -220,11 +306,22 @@ struct Key {
     failed_rev: u64,
     history_error: Option<ErrorInfo>,
     real_names: Option<bool>,
+    reading: dto::RoomReading,
+    first_unread_id: Option<String>,
+    /// The indicator scheme (rows' thread marks, the header's threads mark).
+    scheme: IndicatorScheme,
+    /// `OpenRoom::threads_rev`.
+    threads_rev: u64,
 }
 
+/// An open room. One with no room handle is "kept": it stays open for its
+/// threads (watch, timeline, sync mark), builds no snapshot, is never
+/// visible and never marked read.
 #[derive(Default)]
 struct OpenRoom {
     handles: BTreeMap<u64, Handle>,
+    /// Its open threads, by `tmid`.
+    threads: BTreeMap<String, OpenThread>,
     /// The watch and the session generation it belongs to.
     watch: Option<(u64, RoomWatch)>,
     /// A watch is being obtained under this session generation.
@@ -237,6 +334,12 @@ struct OpenRoom {
     room_rev: u64,
     /// Grows with every change of the room's failed sends.
     failed_rev: u64,
+    /// Grows when a thread parent of this room changed, or an open thread
+    /// of it: a `tshow` row's excerpt reads a parent that may live outside
+    /// the room's timeline.
+    threads_rev: u64,
+    /// The `in_thread` excerpts of the room's `tshow` rows.
+    excerpts: dto::Excerpts,
     key: Option<Key>,
     last: Option<TimelineSnapshot>,
     /// The timeline epoch at the first open: history loaded under it counts
@@ -269,8 +372,13 @@ struct ReadState {
     /// subscription's `ls` reaches it: rule B measures the first unread from
     /// it meanwhile (`reading::first_unread`), from `ls` alone afterwards.
     ls_due: Option<i64>,
-    /// `marked_upto`, `on_show` and `ls_due` before the request in flight.
-    undo: Option<(Option<i64>, bool, Option<i64>)>,
+    /// The subscription's unread state when the mark of `ls_due` was sent:
+    /// while it is still the current one, the mark's own subscription change
+    /// is what the room waits for ([`reading_of`]).
+    due_state: Option<reading::UnreadState>,
+    /// `marked_upto`, `on_show`, `ls_due` and `due_state` before the request
+    /// in flight.
+    undo: Option<Undo>,
     /// The positions visible handles reported on screen during the room's
     /// current viewing (`Room.message_shown`): rule B's evidence
     /// (`reading`).
@@ -287,6 +395,9 @@ struct ReadState {
     /// explains (row (e), [`ask`]).
     question: Question,
 }
+
+/// `ReadState::undo`.
+type Undo = (Option<i64>, bool, Option<i64>, Option<reading::UnreadState>);
 
 /// Row (e) of rule B (`reading`): what the server was asked, and answered,
 /// about the room's unread states.
@@ -331,6 +442,7 @@ impl Drop for Grace {
 }
 
 impl OpenRoom {
+    /// Over room handles only: a thread handle never makes its room visible.
     fn visible(&self) -> bool {
         self.handles.values().any(|h| h.visible)
     }
@@ -345,7 +457,11 @@ impl OpenRoom {
     }
 }
 
-fn answer<T: Send + 'static>(actor: &mut Actor, reply: Reply<T>, result: Result<T, FfiError>) {
+pub(super) fn answer<T: Send + 'static>(
+    actor: &mut Actor,
+    reply: Reply<T>,
+    result: Result<T, FfiError>,
+) {
     actor.rooms.answers.push(Box::new(move || {
         let _ = reply.send(result);
     }));
@@ -362,15 +478,30 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             let r = open(actor, rid, handle, shared);
             answer(actor, reply, r);
         }
+        RoomCmd::OpenThread {
+            rid,
+            id,
+            handle,
+            shared,
+            reply,
+        } => threads::open(actor, rid, id, handle, shared, reply),
         RoomCmd::Close { handle } => close_handle(actor, handle),
-        RoomCmd::Visible { handle, visible } => set_visible(actor, handle, visible),
-        RoomCmd::Older { handle, reply } => older(actor, handle, reply),
+        RoomCmd::Visible { handle, visible } => match actor.rooms.handles.get(&handle) {
+            Some(HandleOf::Thread { .. }) => threads::set_visible(actor, handle, visible),
+            _ => set_visible(actor, handle, visible),
+        },
+        RoomCmd::Older { handle, reply } => match actor.rooms.handles.get(&handle) {
+            Some(HandleOf::Thread { .. }) => threads::older(actor, handle, reply),
+            _ => older(actor, handle, reply),
+        },
         RoomCmd::Send {
             handle,
             text,
+            quoting,
+            also_to_room,
             reply,
         } => {
-            let r = send(actor, handle, &text);
+            let r = send(actor, handle, &text, &quoting, also_to_room);
             answer(actor, reply, r);
         }
         RoomCmd::Retry { handle, id, reply } => {
@@ -378,7 +509,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             answer(actor, reply, r);
         }
         RoomCmd::Discard { handle, id } => {
-            if let Some(rid) = actor.rooms.handles.get(&handle).cloned() {
+            if let Ok((rid, _)) = handle_of(actor, handle) {
                 discard(actor, &rid, &id);
             }
         }
@@ -386,8 +517,31 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             handle,
             threads,
             reply,
-        } => explicit_read(actor, handle, threads, reply),
-        RoomCmd::Shown { handle, id } => message_shown(actor, handle, &id),
+        } => match actor.rooms.handles.get(&handle) {
+            // `include_threads` means nothing for one thread.
+            Some(HandleOf::Thread { .. }) => threads::explicit_read(actor, handle, reply),
+            _ => explicit_read(actor, handle, threads, reply),
+        },
+        RoomCmd::Shown { handle, id } => match actor.rooms.handles.get(&handle) {
+            Some(HandleOf::Thread { .. }) => threads::message_shown(actor, handle, &id),
+            _ => message_shown(actor, handle, &id),
+        },
+        RoomCmd::Draft { handle, reply } => {
+            let r = handle_of(actor, handle).map(|(rid, kind)| {
+                actor
+                    .ws
+                    .draft(&rid, kind.tmid())
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+            answer(actor, reply, r);
+        }
+        RoomCmd::SetDraft { handle, text } => {
+            if let Ok((rid, kind)) = handle_of(actor, handle) {
+                actor.ws.set_draft(&rid, kind.tmid(), &text);
+            }
+        }
+        RoomCmd::Act { handle, cmd } => super::actions::handle(actor, handle, cmd),
         RoomCmd::TestClock { grace, advance } => {
             if grace.is_some() {
                 actor.rooms.grace = grace;
@@ -456,6 +610,50 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
                 answered(actor, &rid, question, *result);
             }
         }
+        RoomDone::Act(done) => super::actions::done(actor, done),
+        RoomDone::Resolved {
+            epoch,
+            handle,
+            fetch,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                threads::resolved(actor, handle, fetch, *result);
+            }
+        }
+        RoomDone::ThreadPage {
+            epoch,
+            rid,
+            tmid,
+            ticket,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                threads::page_done(actor, &rid, &tmid, ticket, result);
+            }
+        }
+        RoomDone::Parent {
+            epoch,
+            rid,
+            tmid,
+            fetch,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                threads::parent_done(actor, &rid, &tmid, fetch, *result);
+            }
+        }
+        RoomDone::ThreadMarked {
+            epoch,
+            rid,
+            tmid,
+            read,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                threads::marked(actor, &rid, &tmid, read, result);
+            }
+        }
         RoomDone::GraceOver { epoch, rid, seq } => {
             let waiting = actor
                 .rooms
@@ -507,8 +705,9 @@ pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
             let _ = start_page(actor, &rid);
         }
         if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
-            auto_read(actor, &rid);
+            auto_read(actor, &rid, if reconnected { "reconnect" } else { "sync" });
         }
+        threads::on_reconnect(actor, &rid);
     }
 }
 
@@ -582,7 +781,8 @@ fn room_before<'a>(
         .into_iter()
         .filter(|rs| rs.rid == rid)
         .flat_map(|rs| &rs.updated)
-        .filter(|m| !held(&m.id))
+        // A longer id is never shown.
+        .filter(|m| m.id.len() <= MAX_ID_LEN && !held(&m.id))
         .map(|m| m.id.clone())
         .collect();
     RoomBefore {
@@ -705,6 +905,7 @@ pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
     if start_page(actor, rid) != PageStart::Started {
         release_older(actor, rid);
     }
+    threads::room_reset(actor, rid);
 }
 
 /// The workspace is about to be replaced (sign-in, sign-out, a session the
@@ -714,6 +915,10 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     let rooms = std::mem::take(&mut actor.rooms.rooms);
     actor.rooms.handles.clear();
     actor.rooms.failed.clear();
+    // A dropped reply would reach its caller as `AccountStopped`.
+    for (_, o) in std::mem::take(&mut actor.rooms.opening) {
+        answer(actor, o.reply, Err(FfiError::NotSignedIn));
+    }
     for (_, mut room) in rooms {
         for h in room.handles.values() {
             end_later(actor, &h.shared, RoomClosedReason::SignedOut);
@@ -724,6 +929,9 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
         }
         for w in reads {
             answer(actor, w, Err(FfiError::NotSignedIn));
+        }
+        for (_, t) in std::mem::take(&mut room.threads) {
+            threads::end(actor, t, RoomClosedReason::SignedOut, FfiError::NotSignedIn);
         }
     }
 }
@@ -742,9 +950,11 @@ pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
     for rid in gone {
         end_room(actor, &rid, RoomClosedReason::Gone);
     }
+    threads::openings_gone(actor);
     for rid in open_rids(actor) {
         room_changed(actor, &rid, changes);
         ask(actor, &rid);
+        threads::changed(actor, &rid);
     }
     if changes.areas.contains(Dirty::TIMELINES) || !changes.rooms.is_empty() {
         prune_failed(actor);
@@ -793,31 +1003,9 @@ fn open(
     }
     actor.rooms.next_seq += 1;
     let seq = actor.rooms.next_seq;
-    if actor.rooms.rule.is_none() {
-        actor.rooms.rule = Some(mark_on_open(actor));
-    }
-    if !actor.rooms.rooms.contains_key(&rid) {
-        let epoch = actor.ws.open_room(&rid).epoch();
-        let room = OpenRoom {
-            open_epoch: Some(epoch),
-            read: ReadState {
-                on_show: actor.ws.subscription(&rid).is_some_and(mark_clears),
-                // Opened during a catch-up: it catches up too (its first
-                // page may come before the streams are back).
-                catching_up: actor.rooms.catching_up,
-                ..ReadState::default()
-            },
-            ..OpenRoom::default()
-        };
-        actor.rooms.rooms.insert(rid.clone(), room);
-        ensure_watch(actor, &rid);
-        // A channel the server does not let non-members read: no history.
-        if !permissions::preview_blocked(&actor.ws, &rid) {
-            let _ = start_page(actor, &rid);
-        }
-    }
-    // A handle that joins an open room arms the mark on show again, as a
-    // desktop open does.
+    ensure_room(actor, &rid, true);
+    // A handle that joins an open room (also one kept for its threads) arms
+    // the mark on show again, as a desktop open does.
     let unread = actor.ws.subscription(&rid).is_some_and(mark_clears);
     if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
         room.read.on_show |= unread;
@@ -831,31 +1019,88 @@ fn open(
             },
         );
     }
-    actor.rooms.handles.insert(handle, rid);
+    actor.rooms.handles.insert(handle, HandleOf::Room(rid));
     Ok(())
 }
 
-/// Removes `handle`; the last handle of a room closes the room.
+/// Opens room `rid` in the actor unless it is open: its timeline, its watch
+/// and its first page. `on_show`: arm the mark on show (a room handle's
+/// open); a room kept for a thread arms nothing.
+fn ensure_room(actor: &mut Actor, rid: &str, on_show: bool) {
+    if actor.rooms.rule.is_none() {
+        actor.rooms.rule = Some(mark_on_open(actor));
+    }
+    if actor.rooms.rooms.contains_key(rid) {
+        return;
+    }
+    let epoch = actor.ws.open_room(rid).epoch();
+    let room = OpenRoom {
+        open_epoch: Some(epoch),
+        read: ReadState {
+            on_show: on_show && actor.ws.subscription(rid).is_some_and(mark_clears),
+            // Opened during a catch-up: it catches up too (its first
+            // page may come before the streams are back).
+            catching_up: actor.rooms.catching_up,
+            ..ReadState::default()
+        },
+        ..OpenRoom::default()
+    };
+    actor.rooms.rooms.insert(rid.to_owned(), room);
+    ensure_watch(actor, rid);
+    // A channel the server does not let non-members read: no history.
+    if !permissions::preview_blocked(&actor.ws, rid) {
+        let _ = start_page(actor, rid);
+    }
+}
+
+/// Removes `handle`; a room closes once it has no handle and no open thread
+/// (G3, G4). A handle of an `open_thread` still resolving drops it.
 fn close_handle(actor: &mut Actor, handle: u64) {
-    let Some(rid) = actor.rooms.handles.remove(&handle) else {
+    let Some(of) = actor.rooms.handles.remove(&handle) else {
+        // The caller stopped waiting: its answer, when it comes, opens
+        // nothing.
+        actor.rooms.opening.remove(&handle);
         return;
     };
-    let Some(room) = actor.rooms.rooms.get_mut(&rid) else {
-        return;
+    let rid = match of {
+        HandleOf::Room(rid) => {
+            if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
+                room.handles.remove(&handle);
+            }
+            rid
+        }
+        HandleOf::Thread { rid, tmid } => {
+            threads::close_handle(actor, &rid, &tmid, handle);
+            rid
+        }
     };
-    room.handles.remove(&handle);
-    if room.handles.is_empty() {
-        close_room(actor, &rid);
+    close_if_unused(actor, &rid);
+}
+
+/// Closes room `rid` when it has neither a room handle nor an open thread.
+fn close_if_unused(actor: &mut Actor, rid: &str) {
+    if actor
+        .rooms
+        .rooms
+        .get(rid)
+        .is_some_and(|r| r.handles.is_empty() && r.threads.is_empty())
+    {
+        close_room(actor, rid);
     }
 }
 
 /// Drops the watch and the timeline (as `RoomView::close`); pending sends
-/// stay in the workspace's outbox and still settle. Returns the room with
-/// its remaining handles.
+/// stay in the workspace's outbox and still settle. Its threads are closed
+/// first (their waiters answered `UnknownRoom`), so that `forget_preview`
+/// never runs under an open thread. Returns the room with its remaining
+/// handles and its closed threads' handles.
 fn close_room(actor: &mut Actor, rid: &str) -> Option<OpenRoom> {
     let mut room = actor.rooms.rooms.remove(rid)?;
     for h in room.handles.keys() {
         actor.rooms.handles.remove(h);
+    }
+    for (tmid, t) in &mut room.threads {
+        threads::close(actor, tmid, t);
     }
     room.watch = None;
     actor.ws.close_room(rid);
@@ -877,7 +1122,13 @@ fn end_room(actor: &mut Actor, rid: &str, reason: RoomClosedReason) {
         for h in room.handles.values() {
             end_later(actor, &h.shared, reason);
         }
+        for t in room.threads.values() {
+            for h in t.handles.values() {
+                end_later(actor, &h.shared, reason);
+            }
+        }
     }
+    threads::openings_of_room_end(actor, rid);
     actor.rooms.failed.remove(rid);
 }
 
@@ -976,7 +1227,7 @@ fn start_page(actor: &mut Actor, rid: &str) -> PageStart {
 }
 
 fn older(actor: &mut Actor, handle: u64, reply: Reply<bool>) {
-    let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
+    let Some(HandleOf::Room(rid)) = actor.rooms.handles.get(&handle).cloned() else {
         return answer(actor, reply, Err(FfiError::UnknownRoom));
     };
     match start_page(actor, &rid) {
@@ -1021,8 +1272,11 @@ fn page_done(
     let (result, error) = match result {
         Ok(ms) => (Ok(ms), None),
         Err(e) => {
-            tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "history page failed");
-            (Err(log_safe(&e)), Some(FfiError::from(&e)))
+            // Not the server's text (as for a send).
+            let error = FfiError::of_action(&e);
+            let kind = ErrorInfo::from(&error).kind;
+            tracing::warn!(server = %actor.sid, rid, kind = ?kind, "history page failed");
+            (Err("loading the page failed".to_owned()), Some(error))
         }
     };
     let shown_before = dto::shown_count(&actor.ws, rid);
@@ -1090,58 +1344,145 @@ fn page_done(
 
 // --- sending ----------------------------------------------------------------
 
-fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
-    actor
-        .rooms
-        .handles
-        .get(&handle)
-        .cloned()
-        .ok_or(FfiError::UnknownRoom)
-}
-
-/// Why a room state blocks posting, for `InvalidArgument`.
-fn block_reason(b: PostBlock) -> &'static str {
-    match b {
-        PostBlock::NotSubscribed => "the user is not a member of the room",
-        PostBlock::Archived => "the room is archived",
-        PostBlock::Muted => "the user is muted in the room",
-        PostBlock::ReadOnly => "the room is read-only",
-        PostBlock::Blocker => "the user blocked the other user",
-        PostBlock::Blocked => "the other user blocked the user",
+/// The room of `handle` and what it is a handle of.
+pub(super) fn handle_of(actor: &Actor, handle: u64) -> Result<(String, HandleKind), FfiError> {
+    match actor.rooms.handles.get(&handle) {
+        Some(HandleOf::Room(rid)) => Ok((rid.clone(), HandleKind::Room)),
+        Some(HandleOf::Thread { rid, tmid }) => Ok((rid.clone(), HandleKind::Thread(tmid.clone()))),
+        None => Err(FfiError::UnknownRoom),
     }
 }
 
-fn send(actor: &mut Actor, handle: u64, text: &str) -> Result<String, FfiError> {
-    let rid = handle_rid(actor, handle)?;
+/// The room of room handle `handle` (`UnknownRoom` for a thread handle).
+fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
+    match actor.rooms.handles.get(&handle) {
+        Some(HandleOf::Room(rid)) => Ok(rid.clone()),
+        _ => Err(FfiError::UnknownRoom),
+    }
+}
+
+/// Sends `raw` as the composer's rules make it (`rustket_core::compose`):
+/// trimmed, an unclosed code block closed, a slash command refused, the
+/// links of the quoted messages before it and the limit checked on the whole
+/// text. The text checks come first, so that a command is refused (and the
+/// host keeps its text) whatever the room's state. On a thread handle the
+/// message is a reply (`tmid`, and `tshow` with `also_to_room`).
+fn send(
+    actor: &mut Actor,
+    handle: u64,
+    raw: &str,
+    quoting: &[String],
+    also_to_room: bool,
+) -> Result<String, FfiError> {
+    let (rid, kind) = handle_of(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    let text = text.trim();
-    if text.is_empty() {
+    let typed = compose::typed(raw);
+    if typed.is_empty() {
         return Err(FfiError::invalid_argument("the message is empty"));
     }
-    room_accepts(actor, &rid)?;
-    let max = actor.ws.settings().max_message_size();
-    if text.encode_utf16().count() > max {
-        return Err(FfiError::MessageTooLong {
-            max: u32::try_from(max).unwrap_or(u32::MAX),
-        });
+    if compose::parse_slash(&typed).is_some() {
+        return Err(command_refused());
     }
+    let tmid = kind.tmid();
+    if let Some(tmid) = tmid {
+        threads::accepts_reply(actor, &rid, tmid)?;
+    }
+    room_accepts(actor, &rid)?;
+    let links = quote_links(actor, &rid, tmid, quoting)?;
+    let max = actor.ws.settings().max_message_size();
+    let text = compose::message_text(raw, &links, max).map_err(|r| match r {
+        compose::Refused::Empty => FfiError::invalid_argument("the message is empty"),
+        compose::Refused::Command => command_refused(),
+        compose::Refused::TooLong { max } => FfiError::MessageTooLong {
+            max: u32::try_from(max).unwrap_or(u32::MAX),
+        },
+    })?;
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let m = actor.ws.new_local_message(&rid, text, None, false);
+    let m = actor.ws.new_local_message(&rid, &text, tmid, also_to_room);
     let id = m.id.clone();
     spawn_send(actor, rest, &m);
     actor.ws.add_pending(m);
+    if let Some(tmid) = tmid {
+        threads::sent_here(actor, &rid, tmid);
+    }
     Ok(id)
+}
+
+pub(super) fn command_refused() -> FfiError {
+    FfiError::Refused {
+        refusal: Refusal::CommandNotSent,
+    }
+}
+
+/// The permalinks of the quoted messages `ids` (duplicates dropped, order
+/// kept): each must be a sent message this room's timeline shows (not
+/// pending, system, removed, ephemeral or undecrypted), or on a thread
+/// handle (`tmid`) a reply of the thread or its parent.
+fn quote_links(
+    actor: &Actor,
+    rid: &str,
+    tmid: Option<&str>,
+    ids: &[String],
+) -> Result<Vec<String>, FfiError> {
+    let not_quotable =
+        || FfiError::invalid_argument("a quoted message is not a sent message shown in this room");
+    // Longer than any shown message's id: unknown, before any lookup.
+    if ids.iter().any(|id| id.len() > MAX_ID_LEN) {
+        return Err(not_quotable());
+    }
+    let mut wanted = std::collections::HashSet::new();
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| wanted.insert(*id))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ws = &actor.ws;
+    let shown = dto::shown_filter(ws, rid);
+    let thread = tmid.and_then(|t| ws.thread(t)).filter(|t| t.rid() == rid);
+    let sent = DeliveryState::Sent;
+    // One pass over the timelines, whatever the number of ids.
+    let quotable: std::collections::HashSet<&str> = ws
+        .timeline(rid)
+        .into_iter()
+        .chain(thread)
+        .flat_map(|t| t.iter().map(|i| (&i.state, &i.message)))
+        .chain(thread.and_then(|t| t.parent()).map(|p| (&sent, p)))
+        .filter(|(state, m)| {
+            wanted.contains(m.id.as_str())
+                && matches!(state, DeliveryState::Sent)
+                && shown(m)
+                && !m.is_system()
+                && m.t.as_deref() != Some("rm")
+                && !(m.is_encrypted() && !rustket_core::e2e::shown::is_decrypted(m))
+                && !ws.is_ephemeral(rid, &m.id)
+        })
+        .map(|(_, m)| m.id.as_str())
+        .collect();
+    ids.into_iter()
+        .map(|id| {
+            if quotable.contains(id) {
+                super::actions::link(ws, &actor.url, rid, id).ok_or_else(not_quotable)
+            } else {
+                Err(not_quotable())
+            }
+        })
+        .collect()
 }
 
 /// The rule of the header's `SendAvailability`: the room accepts posts from
 /// this user and is not encrypted.
 fn room_accepts(actor: &Actor, rid: &str) -> Result<(), FfiError> {
-    if let Some(block) = permissions::post_block(&actor.ws, rid) {
-        return Err(FfiError::invalid_argument(block_reason(block)));
+    if permissions::post_block(&actor.ws, rid).is_some() {
+        return Err(FfiError::Refused {
+            refusal: Refusal::RoomNotWritable,
+        });
     }
     if !matches!(outgoing::mode(&actor.ws, rid), Mode::Plain) {
         return Err(FfiError::EncryptionRequired);
@@ -1249,24 +1590,31 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: rocketchat::Result<Messa
             actor.ws.apply_message(echo);
         }
         Err(e) => {
-            tracing::warn!(server = %actor.sid, rid, error = %log_safe(&e), "sending a message failed");
+            // Neither the server's text nor the message's: the server's
+            // refusal may repeat what the user typed.
+            let info = ErrorInfo::from(&FfiError::of_action(&e));
+            tracing::warn!(server = %actor.sid, rid, kind = ?info.kind, "sending a message failed");
             // Discarded meanwhile: nothing to mark.
             if let Some(p) = pending(actor, rid, id) {
                 actor
                     .ws
-                    .mark_pending_failed(rid, p.tmid.as_deref(), id, &log_safe(&e));
-                set_failed(actor, rid, id, Some(ErrorInfo::from(&e)));
+                    .mark_pending_failed(rid, p.tmid.as_deref(), id, "sending failed");
+                set_failed(actor, rid, id, Some(info));
             }
         }
     }
 }
 
 fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
-    let rid = handle_rid(actor, handle)?;
+    let (rid, _) = handle_of(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
-    let Some(p) = pending(actor, &rid, id) else {
+    // Longer than any message's id: unknown, before any lookup.
+    let Some(p) = (id.len() <= MAX_ID_LEN)
+        .then(|| pending(actor, &rid, id))
+        .flatten()
+    else {
         return Err(FfiError::invalid_argument(
             "no message of this room waits to be sent with this id",
         ));
@@ -1275,8 +1623,18 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
         // Still on its way.
         return Ok(());
     }
+    // Only `send` makes pending messages, and it refuses commands; this
+    // checks the stored text again as a guard. It sees the whole text: a
+    // quote reply's command line after its links was refused by `send`.
+    if compose::parse_slash(&compose::typed(&p.message.msg)).is_some() {
+        return Err(command_refused());
+    }
     // The room may have changed since the first attempt; the row stays
-    // failed when it refuses.
+    // failed when it refuses. A reply keeps its thread, whichever handle
+    // retries it.
+    if let Some(tmid) = p.tmid.as_deref() {
+        threads::accepts_reply(actor, &rid, tmid)?;
+    }
     room_accepts(actor, &rid)?;
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
@@ -1288,6 +1646,9 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
 }
 
 fn discard(actor: &mut Actor, rid: &str, id: &str) {
+    if id.len() > MAX_ID_LEN {
+        return;
+    }
     let Some(p) = pending(actor, rid, id) else {
         return;
     };
@@ -1365,10 +1726,35 @@ fn wait(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Wait {
     )
 }
 
+/// The row of `reading`'s table that decides rule B for open room `rid`.
+fn judge(actor: &Actor, rid: &str, room: &OpenRoom) -> reading::Row {
+    reading::judge(
+        &actor.ws,
+        rid,
+        reading::first_unread(&actor.ws, rid, room.read.ls_due),
+        &room.read.seen,
+        room.read.dismissed_ls,
+        room.read.catching_up.is_some(),
+        room.read.question.answered,
+    )
+}
+
 /// The rooms' clock: the monotonic one, moved ahead by the tests
 /// (`RoomCmd::TestClock`).
 fn now(actor: &Actor) -> Instant {
     Instant::now() + actor.rooms.clock
+}
+
+/// The wall clock, moved ahead with the rooms' clock by the tests: what the
+/// edit and delete time limits are measured with.
+pub(super) fn wall_now(actor: &Actor) -> chrono::DateTime<chrono::Utc> {
+    let ahead = chrono::Duration::from_std(actor.rooms.clock).unwrap_or_default();
+    chrono::Utc::now() + ahead
+}
+
+/// The real-names preference the open rooms follow.
+pub(super) fn real_names(actor: &mut Actor) -> Option<bool> {
+    prefs(actor).real_names
 }
 
 /// The unread state open room `rid` would ask the server about (row (e) of
@@ -1539,7 +1925,7 @@ fn answered(actor: &mut Actor, rid: &str, question: u64, result: rocketchat::Res
     // it and nothing else waits (`answered` also makes `wants_auto_read`
     // true while the subscription stays in this state).
     if readable(actor, rid) && actor.ws.subscription(rid).is_some_and(mark_clears) {
-        auto_read(actor, rid);
+        auto_read(actor, rid, "answer");
     }
 }
 
@@ -1554,6 +1940,7 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     let newest = newest_from_others(&actor.ws, rid);
     let due = actor.rooms.rooms.get(rid).and_then(|r| r.read.ls_due);
     let now = reading::first_unread(&actor.ws, rid, due);
+    let state = reading::unread_state(&actor.ws, rid);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
@@ -1565,10 +1952,11 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     r.seen.note(now);
     r.in_flight = Some(read);
     r.waiters = waiters;
-    r.undo = Some((r.marked_upto, r.on_show, r.ls_due));
+    r.undo = Some((r.marked_upto, r.on_show, r.ls_due, r.due_state));
     r.on_show = false;
     r.marked_upto = r.marked_upto.max(newest);
     r.ls_due = r.marked_upto;
+    r.due_state = state;
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
         let result = rest.subscriptions_read_with(&rid, threads).await;
@@ -1582,15 +1970,72 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
 }
 
 /// The automatic mark (unread threads stay): one request at a time.
-fn auto_read(actor: &mut Actor, rid: &str) {
+/// `cause`: what asked for it, for the debug line ([`log_auto_mark`]).
+fn auto_read(actor: &mut Actor, rid: &str, cause: &'static str) {
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
     if room.read.in_flight.is_some() {
         room.read.again = true;
+        tracing::debug!(server = %actor.sid, rid, cause, "automatic mark: after the one in flight");
         return;
     }
+    log_auto_mark(actor, rid, cause);
     send_read(actor, rid, false, Vec::new());
+}
+
+/// The debug line of an automatic mark of open room `rid` about to go out:
+/// what asked for it, the rule, the row of `reading`'s table that let it
+/// through (`-` under rule A, which marks without it), and the positions
+/// that row judged by (the first unread's id and time, the oldest and
+/// newest row reported in this viewing, the first unread noted as seen, the
+/// last seen time and what a mark sent from here covers). Ids and times
+/// only: no text, no name.
+fn log_auto_mark(actor: &Actor, rid: &str, cause: &'static str) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let Some(room) = actor.rooms.rooms.get(rid) else {
+        return;
+    };
+    let r = &room.read;
+    let now = reading::first_unread(&actor.ws, rid, r.ls_due);
+    let rule_a = mark_on_open(actor);
+    // Rule A marks without the table: no row let it through.
+    let row = if rule_a {
+        "-"
+    } else {
+        judge(actor, rid, room).label()
+    };
+    let first = reading::first_unread_id(&actor.ws, rid, r.ls_due);
+    let reading::Reported {
+        range,
+        ends,
+        earlier,
+    } = r.seen.reported();
+    let ls = actor
+        .ws
+        .subscription(rid)
+        .and_then(|s| s.ls)
+        .map(|d| d.timestamp_millis());
+    tracing::debug!(
+        server = %actor.sid,
+        rid,
+        cause,
+        rule = if rule_a { "A" } else { "B" },
+        row,
+        first_unread = ?first,
+        first_unread_at = ?now.at(),
+        oldest_reported = ?ends.map(|e| e.0.as_str()),
+        oldest_reported_at = ?range.map(|r| r.0),
+        newest_reported = ?ends.map(|e| e.1.as_str()),
+        newest_reported_at = ?range.map(|r| r.1),
+        noted_seen_at = ?earlier,
+        ls = ?ls,
+        ls_due = ?r.ls_due,
+        on_show = r.on_show,
+        "automatic mark"
+    );
 }
 
 fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>) {
@@ -1618,6 +2063,7 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
     // Asked for: rule B waits for nothing until `ls` changes (also when
     // the mark fails; the automatic one then tries again).
     room.read.dismissed_ls = ls;
+    tracing::debug!(server = %actor.sid, rid, handle, threads, "explicit mark");
     if room.read.in_flight.is_some() {
         let queued = room.read.queued.get_or_insert_with(|| (false, Vec::new()));
         queued.0 |= threads;
@@ -1629,8 +2075,10 @@ fn explicit_read(actor: &mut Actor, handle: u64, threads: bool, reply: Reply<()>
 
 fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Result<()>) {
     let result = result.map_err(|e| {
-        tracing::debug!(server = %actor.sid, rid, error = %log_safe(&e), "subscriptions.read failed");
-        FfiError::from(&e)
+        let error = FfiError::of_action(&e);
+        let kind = ErrorInfo::from(&error).kind;
+        tracing::debug!(server = %actor.sid, rid, kind = ?kind, "subscriptions.read failed");
+        error
     });
     let ls = actor
         .ws
@@ -1650,7 +2098,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
     r.in_flight = None;
     let undo = r.undo.take();
     if result.is_err()
-        && let Some((upto, on_show, due)) = undo
+        && let Some((upto, on_show, due, due_state)) = undo
     {
         // Not marked: the next change or reconnect tries again (not right
         // away, the network may be down).
@@ -1659,6 +2107,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
         // What an earlier mark covered, unless the server's `ls` reached it
         // meanwhile (`room_changed` drops it then).
         r.ls_due = due.filter(|d| ls < Some(*d));
+        r.due_state = r.ls_due.and(due_state);
     }
     let waiters = std::mem::take(&mut r.waiters);
     let queued = r.queued.take();
@@ -1671,6 +2120,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
     } else if again && result.is_ok() && readable(actor, rid) && wants_auto_read(actor, rid) {
         // A message that arrived meanwhile may have been counted after the
         // mark.
+        log_auto_mark(actor, rid, "again");
         send_read(actor, rid, false, Vec::new());
     }
 }
@@ -1685,7 +2135,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
 /// as seen before while it is still the first unread: what was reported
 /// before the room was hidden counts no more.
 fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
-    let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
+    let Some(HandleOf::Room(rid)) = actor.rooms.handles.get(&handle).cloned() else {
         return;
     };
     let Some(room) = actor.rooms.rooms.get_mut(&rid) else {
@@ -1696,7 +2146,19 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     };
     let shown = visible && !h.visible;
+    let changed = visible != h.visible;
     h.visible = visible;
+    if changed {
+        tracing::debug!(
+            server = %actor.sid,
+            rid,
+            handle,
+            visible,
+            room_was_visible = was,
+            room_visible = room.visible(),
+            "handle visibility"
+        );
+    }
     if !shown {
         return;
     }
@@ -1715,7 +2177,7 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
         return;
     }
     if due || (!was && wants_auto_read(actor, &rid)) {
-        auto_read(actor, &rid);
+        auto_read(actor, &rid, if due { "open" } else { "shown" });
     }
 }
 
@@ -1726,10 +2188,17 @@ fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
 /// room that waited for this is marked now, as `set_visible` marks it
 /// under rule A; rule A only records it.
 fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
-    let Some(rid) = actor.rooms.handles.get(&handle).cloned() else {
+    let Some(HandleOf::Room(rid)) = actor.rooms.handles.get(&handle).cloned() else {
         return;
     };
+    if id.len() > MAX_ID_LEN {
+        // Longer than any shown row's id: unknown, before any lookup.
+        tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");
+        return;
+    }
     let Some(at) = reading::shown_position(&actor.ws, &rid, id) else {
+        // Not a row the facade knows: the id is the host's input, not logged.
+        tracing::trace!(server = %actor.sid, rid, handle, "row reported: not a shown row");
         return;
     };
     let Some(marked) = actor
@@ -1739,21 +2208,23 @@ fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
         .filter(|r| r.handles.get(&handle).is_some_and(|h| h.visible))
         .map(|r| r.read.ls_due)
     else {
+        tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported: handle hidden");
         return;
     };
+    tracing::trace!(server = %actor.sid, rid, handle, id, at, "row reported");
     let now = reading::first_unread(&actor.ws, &rid, marked);
     // Only a report that ends the wait marks: a mark that failed is tried
     // again at the next change or reconnect, as under rule A.
     let waited = !readable(actor, &rid);
     if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
-        room.read.seen.report(now, at);
+        room.read.seen.report(now, at, id);
     }
     if waited
         && !mark_on_open(actor)
         && readable(actor, &rid)
         && (show_due(actor, &rid) || wants_auto_read(actor, &rid))
     {
-        auto_read(actor, &rid);
+        auto_read(actor, &rid, "report");
     }
 }
 
@@ -1768,7 +2239,7 @@ pub(super) fn prefs_changed(actor: &mut Actor) {
     }
     for rid in open_rids(actor) {
         if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
-            auto_read(actor, &rid);
+            auto_read(actor, &rid, "rule switched");
         }
     }
 }
@@ -1777,6 +2248,16 @@ pub(super) fn prefs_changed(actor: &mut Actor) {
 /// `after_update`, for one open room.
 fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
     let entry_changed = changes.rooms.contains(rid);
+    // A parent of this room, or a thread of it, changed: the excerpts of
+    // its `tshow` rows may read it (`OpenRoom::excerpts`).
+    let threads_changed = changes.parents.values().any(|m| m.rid == rid)
+        || changes
+            .threads
+            .iter()
+            .any(|t| t.len() <= MAX_ID_LEN && actor.ws.thread(t).is_some_and(|th| th.rid() == rid));
+    if threads_changed && let Some(room) = actor.rooms.rooms.get_mut(rid) {
+        room.threads_rev += 1;
+    }
     let visible = actor.rooms.rooms.get(rid).is_some_and(OpenRoom::visible);
     if entry_changed {
         let sub = actor.ws.subscription(rid);
@@ -1797,6 +2278,7 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
             // elsewhere moves it back).
             if ls >= room.read.ls_due {
                 room.read.ls_due = None;
+                room.read.due_state = None;
             }
             // A first unread noted as seen that `ls` reached is read: a
             // "mark unread" from it waits for its row again.
@@ -1818,7 +2300,7 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
         && readable(actor, rid)
         && wants_auto_read(actor, rid)
     {
-        auto_read(actor, rid);
+        auto_read(actor, rid, "change");
     }
 }
 
@@ -1830,6 +2312,8 @@ struct Prefs {
     real_names: Option<bool>,
     /// `mark_read_on_open`: rule A (`reading`).
     mark_read_on_open: bool,
+    /// `indicator_scheme` (thread marks of rows and header).
+    scheme: IndicatorScheme,
 }
 
 /// The shared settings, read again when they changed.
@@ -1847,6 +2331,7 @@ fn prefs(actor: &mut Actor) -> Prefs {
                         .read(|c| Prefs {
                             real_names: c.ui.use_real_names,
                             mark_read_on_open: c.ui.mark_read_on_open,
+                            scheme: c.ui.indicator_scheme,
                         })
                         .ok()
                 })
@@ -1872,13 +2357,58 @@ fn mark_on_open(actor: &Actor) -> bool {
     }
 }
 
+/// The reading state of open room `rid` for its timeline snapshot: the row
+/// of `reading`'s table as a [`dto::RoomReading`] (always `NotWaiting` under
+/// rule A), and the first unread row while the subscription is unread as the
+/// table counts it (not by its threads alone) and no unread message may be
+/// older than the loaded page (row (b)). Row (e) while a mark sent from here
+/// is in flight, or done and the subscription still in the unread state it
+/// was sent at, is no wait: the mark's subscription change explains the
+/// state, and nothing is asked ([`unexplained`]). Once that state changed
+/// otherwise (a "mark unread" elsewhere whose `ls` is older than what the
+/// mark covered) the room shows that it waits, so a host offers its mark.
+fn reading_of(actor: &Actor, rid: &str, room: &OpenRoom) -> (dto::RoomReading, Option<String>) {
+    let row = judge(actor, rid, room);
+    let unread = !matches!(row, reading::Row::NoSubscription | reading::Row::NotUnread);
+    let loaded = !reading::first_unread(&actor.ws, rid, room.read.ls_due).not_loaded();
+    let first = (unread && loaded)
+        .then(|| reading::first_unread_id(&actor.ws, rid, room.read.ls_due))
+        .flatten();
+    let marking = room.read.in_flight.is_some()
+        || room.read.ls_due.is_some()
+            && room.read.due_state == reading::unread_state(&actor.ws, rid);
+    let state = if mark_on_open(actor) {
+        dto::RoomReading::NotWaiting
+    } else {
+        match row.wait() {
+            reading::Wait::No => dto::RoomReading::NotWaiting,
+            reading::Wait::FirstUnread => dto::RoomReading::FirstUnread,
+            reading::Wait::NotLoaded => dto::RoomReading::OlderMessages,
+            reading::Wait::CatchingUp => dto::RoomReading::CatchingUp,
+            reading::Wait::Unexplained if marking => dto::RoomReading::NotWaiting,
+            reading::Wait::Unexplained => dto::RoomReading::AskingServer,
+        }
+    };
+    (state, first)
+}
+
 /// Publishes the timeline of every open room whose input changed, and the
 /// current one to handles that have none yet.
 fn publish(actor: &mut Actor) {
     if actor.rooms.rooms.is_empty() {
         return;
     }
-    let real_names = prefs(actor).real_names;
+    // A kept room (no room handle) has no reading state to show.
+    let readings: HashMap<String, (dto::RoomReading, Option<String>)> = actor
+        .rooms
+        .rooms
+        .iter()
+        .filter(|(_, room)| !room.handles.is_empty())
+        .map(|(rid, room)| (rid.clone(), reading_of(actor, rid, room)))
+        .collect();
+    let Prefs {
+        real_names, scheme, ..
+    } = prefs(actor);
     let revisions = [
         Dirty::SETTINGS,
         Dirty::PERMISSIONS,
@@ -1896,6 +2426,24 @@ fn publish(actor: &mut Actor) {
         let direct = ws
             .room(rid)
             .is_some_and(|e| e.room_type() == RoomType::Direct);
+        let failed = rs.failed.get(rid).unwrap_or(&empty);
+        let common = threads::Common {
+            epoch: actor.epoch,
+            revisions,
+            presence: if direct { presence } else { 0 },
+            real_names,
+            scheme,
+            now,
+        };
+        threads::publish(ws, &actor.url, rid, room, failed, &common);
+        if room.handles.is_empty() {
+            // Kept for its threads: no snapshot; the next room handle gets a
+            // fresh one.
+            room.key = None;
+            room.last = None;
+            room.excerpts.clear();
+            continue;
+        }
         let key = Key {
             epoch: actor.epoch,
             timeline: ws.timeline(rid).map(|t| (t.epoch(), t.version())),
@@ -1906,17 +2454,29 @@ fn publish(actor: &mut Actor) {
             failed_rev: room.failed_rev,
             history_error: room.history_error.clone(),
             real_names,
+            reading: readings
+                .get(rid)
+                .map_or(dto::RoomReading::NotWaiting, |r| r.0),
+            first_unread_id: readings.get(rid).and_then(|r| r.1.clone()),
+            scheme,
+            threads_rev: room.threads_rev,
         };
         if room.key.as_ref() != Some(&key) {
-            let snapshot = dto::snapshot(&TimelineInput {
-                ws: &actor.ws,
-                url: &actor.url,
-                rid,
-                failed: rs.failed.get(rid).unwrap_or(&empty),
-                history_error: room.history_error.as_ref(),
-                real_names,
-                now,
-            });
+            let snapshot = dto::snapshot(
+                &TimelineInput {
+                    ws: &actor.ws,
+                    url: &actor.url,
+                    rid,
+                    failed,
+                    history_error: room.history_error.as_ref(),
+                    real_names,
+                    now,
+                    reading: key.reading,
+                    first_unread_id: key.first_unread_id.clone(),
+                    scheme,
+                },
+                &mut room.excerpts,
+            );
             room.key = Some(key);
             if let Some(s) = snapshot
                 && room.last.as_ref() != Some(&s)
@@ -1941,7 +2501,7 @@ fn publish(actor: &mut Actor) {
 
 /// `raw` without credential parameters, when it is one of this server's
 /// file or image routes. The URL is never echoed: it may carry credentials.
-fn asset_url(server: &ServerUrl, raw: &str) -> Result<String, FfiError> {
+pub(crate) fn asset_url(server: &ServerUrl, raw: &str) -> Result<String, FfiError> {
     let refused = || FfiError::invalid_argument("not a file or image address of this server");
     let mut u = url::Url::parse(raw.trim()).map_err(|_| refused())?;
     let all: Vec<(String, String)> = u
@@ -1995,12 +2555,18 @@ fn too_large() -> FfiError {
     }
 }
 
+/// A download's `Content-Type` as `Asset.content_type`: bounded as an
+/// attachment's type is, without its parameters (`; charset=…`).
+fn asset_type(raw: &str) -> Option<String> {
+    crate::dto::attachment::clean_mime(cut_at(raw, 1024).split(';').next()?)
+}
+
 async fn download(rest: &RestClient, url: &str) -> Result<Asset, FfiError> {
     let dl = rest.download(url).await.map_err(|e| asset_error(&e))?;
     if dl.content_length.is_some_and(|n| n > MAX_ASSET_BYTES) {
         return Err(too_large());
     }
-    let content_type = dl.content_type.clone();
+    let content_type = dl.content_type.as_deref().and_then(asset_type);
     let mut bytes = Vec::new();
     let mut stream = std::pin::pin!(dl.stream());
     while let Some(chunk) = stream.next().await {
@@ -2031,7 +2597,8 @@ impl Account {
     }
 
     /// Moves the clock of rule B's grace periods ahead by `by`; a period
-    /// that ends by it asks at the end of the actor's batch.
+    /// that ends by it asks at the end of the actor's batch. The wall clock
+    /// of the edit and delete time limits (`wall_now`) moves with it.
     #[doc(hidden)]
     pub fn advance_reading_clock_for_tests(&self, by: Duration) {
         let _ = self.send(Cmd::Room(RoomCmd::TestClock {
@@ -2062,6 +2629,48 @@ impl Account {
         self.ask(|reply| {
             Cmd::Room(RoomCmd::Open {
                 rid,
+                handle,
+                shared,
+                reply,
+            })
+        })
+        .await?;
+        Ok(room)
+    }
+
+    /// Opens the thread of message `message_id` of room `rid` and returns a
+    /// handle of it: a `Room` whose `tmid()` is the thread's id, whose
+    /// timeline holds the replies (`TimelineSnapshot.thread` carries the
+    /// parent) and whose calls act on the thread (see the guide, Rooms,
+    /// Threads). `message_id` may name the parent or a reply: a reply opens
+    /// its parent's thread. An id the facade does not hold costs one
+    /// `chat.getMessage` before this returns. The first thread timeline is
+    /// published before this returns; the first page and, when not held,
+    /// the parent follow. Refused, with nothing opened: `NotSignedIn`;
+    /// `UnknownRoom`; `Refused { ThreadsOff }` when the server has threads
+    /// off; `Refused { NotAllowed }` in an omnichannel room or when the
+    /// server refuses access; `Refused { MessageGone }` for a message that
+    /// does not exist, is of another room or has an id longer than 255
+    /// bytes; `Refused { NotSent }` for a pending, failed or ephemeral
+    /// message; `NotConnected` when the id must be fetched without a
+    /// client; the transport errors of that fetch. Cancelling the call
+    /// (Kotlin) leaves nothing open; Swift cannot cancel it: detach the
+    /// returned handle at once when the user gave up.
+    pub async fn open_thread(
+        &self,
+        rid: String,
+        message_id: String,
+        observer: Arc<dyn RoomObserver>,
+    ) -> Result<Arc<Room>, FfiError> {
+        let shared = RoomShared::new(self.shared.notify.clone(), observer);
+        // Made first: when the caller stops waiting, dropping it closes the
+        // handle (or the open still resolving).
+        let room = Arc::new(Room::new(rid.clone(), self.shared.clone(), shared.clone()));
+        let handle = room.handle();
+        self.ask(|reply| {
+            Cmd::Room(RoomCmd::OpenThread {
+                rid,
+                id: message_id,
                 handle,
                 shared,
                 reply,
@@ -2132,6 +2741,18 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn asset_types_are_bounded() {
+        assert_eq!(asset_type("image/png").as_deref(), Some("image/png"));
+        assert_eq!(
+            asset_type(" Text/Plain; charset=utf-8").as_deref(),
+            Some("text/plain")
+        );
+        assert_eq!(asset_type(&format!("image/{}", "p".repeat(200))), None);
+        assert_eq!(asset_type(&"x".repeat(1 << 20)), None);
+        assert_eq!(asset_type("not a type"), None);
+    }
+
     /// A handle the running actor never opened (as one of an actor that
     /// stopped and was restarted) answers `UnknownRoom`; while the account
     /// is stopped, `AccountStopped`. Only a unit test can make the actor
@@ -2162,7 +2783,8 @@ mod tests {
             .spawn_account(
                 sid,
                 StartMode::SignedOut {
-                    meta: Some(rustket_core::login::LoginMeta::default()),
+                    meta: rustket_core::login::LoginMeta::default(),
+                    version: None,
                 },
             )
             .unwrap();
@@ -2189,7 +2811,7 @@ mod tests {
             assert_eq!(older(&room), Err(FfiError::UnknownRoom));
             let r = room.clone();
             assert_eq!(
-                block_on(async move { r.send_text("hi".into()).await }),
+                block_on(async move { r.send("hi".into(), Default::default()).await }),
                 Err(FfiError::UnknownRoom)
             );
             let r = room.clone();
@@ -2207,6 +2829,37 @@ mod tests {
             room.detach();
             assert_eq!(older(&room), Err(FfiError::UnknownRoom));
         }
+        drop(listener);
+    }
+
+    /// A failed pending message whose text is a command (whatever made it:
+    /// `send` refuses one) is not posted by a retry. Seen to catch: the
+    /// retry's command check removed (review B's mutation M2).
+    #[test]
+    fn a_retry_never_posts_a_command() {
+        use crate::account::actor::tests::{app, bare_actor};
+        use crate::dto::account::AccountPhase;
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
+        actor.phase = AccountPhase::SignedIn;
+        let _rt = runtime::runtime().unwrap().enter();
+        actor.ws.open_room("r1");
+        actor.rooms.handles.insert(7, HandleOf::Room("r1".into()));
+        let m = actor.ws.new_local_message("r1", "  /leave", None, false);
+        let id = m.id.clone();
+        actor.ws.add_pending(m);
+        actor
+            .ws
+            .mark_pending_failed("r1", None, &id, "sending failed");
+        assert_eq!(
+            retry(&mut actor, 7, &id),
+            Err(FfiError::Refused {
+                refusal: Refusal::CommandNotSent
+            })
+        );
         drop(listener);
     }
 

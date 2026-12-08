@@ -1087,6 +1087,50 @@ fn hidden_only_unread_does_not_keep_the_room_unread() {
     wait_reads(&s.mock, SYS, 1);
 }
 
+/// The only unread message has an id longer than 255 bytes: the timeline
+/// does not show it, so nothing can report it, and the room is marked as
+/// for a hidden system message (above). With an id of 255 bytes it is a row
+/// and the room waits for its report; a report with the long id is an
+/// unknown row.
+#[test]
+fn unread_message_with_an_overlong_id_does_not_keep_the_room_unread() {
+    if proxied() {
+        return;
+    }
+    for len in [256, 255] {
+        let s = setup_b(&format!("read-b-long-id-{len}"));
+        let id = "i".repeat(len);
+        for (_, m) in s
+            .rooms
+            .history
+            .lock()
+            .unwrap()
+            .get_mut(OTHER)
+            .unwrap()
+            .iter_mut()
+        {
+            m["_id"] = json!(id);
+        }
+        let obs = RoomRec::new();
+        let room = open(&s.account, OTHER, &obs).unwrap();
+        obs.wait_timeline("the first page", |t| {
+            t.first_page_loaded && !t.loading_before
+        });
+        let rows: Vec<String> = room.snapshot().rows.into_iter().map(|r| r.id).collect();
+        room.set_visible(true);
+        if len > 255 {
+            assert!(rows.is_empty(), "{}", rows.len());
+            wait_reads(&s.mock, OTHER, 1);
+        } else {
+            assert_eq!(rows, std::slice::from_ref(&id));
+            room.message_shown("i".repeat(4 << 20));
+            no_more_reads(&s.mock, &room, OTHER, 0);
+            room.message_shown(id);
+            wait_reads(&s.mock, OTHER, 1);
+        }
+    }
+}
+
 /// Two handles of one room, one visible: a report through the hidden one
 /// is not counted, one through the visible one is. Seen to catch: the
 /// report counted when any handle of the room is visible.

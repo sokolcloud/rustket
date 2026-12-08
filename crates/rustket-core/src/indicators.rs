@@ -218,6 +218,56 @@ pub fn rc_thread_kind(s: &Subscription, tmid: &str) -> Option<BadgeVariant> {
     }
 }
 
+/// Longest thread id a [`ThreadMarks`] takes: longer entries are skipped
+/// before they are hashed (no message id is that long).
+pub const THREAD_MARK_ID_MAX: usize = 255;
+
+/// A subscription's unread-thread lists as sets, built once (one pass over
+/// each list) so that marking many rows costs a lookup each. Entries longer
+/// than [`THREAD_MARK_ID_MAX`] bytes are skipped.
+#[derive(Debug, Clone, Default)]
+pub struct ThreadMarks<'a> {
+    pub tunread: std::collections::HashSet<&'a str>,
+    pub user: std::collections::HashSet<&'a str>,
+    pub group: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> ThreadMarks<'a> {
+    pub fn of(s: &'a Subscription) -> Self {
+        let set = |v: &'a Option<Vec<String>>| {
+            v.iter()
+                .flatten()
+                .filter(|t| t.len() <= THREAD_MARK_ID_MAX)
+                .map(String::as_str)
+                .collect()
+        };
+        Self {
+            tunread: set(&s.tunread),
+            user: set(&s.tunread_user),
+            group: set(&s.tunread_group),
+        }
+    }
+
+    /// Any of the three lists names `tmid`.
+    pub fn listed(&self, tmid: &str) -> bool {
+        self.tunread.contains(tmid) || self.user.contains(tmid) || self.group.contains(tmid)
+    }
+
+    /// The dot of thread `tmid`, only while `tunread` lists it: Thread under
+    /// Rustket; under Rocket.Chat [`rc_thread_kind`]'s order.
+    pub fn dot(&self, tmid: &str, scheme: IndicatorScheme) -> Option<BadgeVariant> {
+        if !self.tunread.contains(tmid) {
+            return None;
+        }
+        Some(match scheme {
+            IndicatorScheme::Rustket => BadgeVariant::Thread,
+            IndicatorScheme::RocketChat if self.user.contains(tmid) => BadgeVariant::Mention,
+            IndicatorScheme::RocketChat if self.group.contains(tmid) => BadgeVariant::GroupMention,
+            IndicatorScheme::RocketChat => BadgeVariant::Thread,
+        })
+    }
+}
+
 /// The room header's Threads counter (`useThreadRoomAction`): the number
 /// of unread threads (uncapped here; the header draws 99+), Mention when
 /// any `tunreadUser`, else GroupMention when any `tunreadGroup`, else

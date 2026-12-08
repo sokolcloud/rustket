@@ -105,6 +105,9 @@ struct Round {
 pub(super) struct LoginState {
     /// The server's login options; `None` while loading.
     pub(super) meta: Option<LoginMeta>,
+    /// The server version of the options' last successful fetch
+    /// (`AccountInfo.server_version` while signed out).
+    pub(super) server_version: Option<String>,
     options_error: Option<ErrorInfo>,
     /// Grows with every fetch of the options; only the newest one counts
     /// (an older success also counts while no options are held).
@@ -359,8 +362,9 @@ fn options_done(
         return;
     }
     let answer = match result {
-        Ok((_, meta)) => {
+        Ok((info, meta)) => {
             let options = LoginOptions::from(&meta);
+            l.server_version = info.best_version().map(str::to_owned);
             l.meta = Some(meta);
             l.options_error = None;
             Ok(options)

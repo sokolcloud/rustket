@@ -10,6 +10,7 @@ import io.github.sokolcloud.rustket.ffi.LoginOutcome
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomListSnapshot
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SendOptions
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import java.net.URI
 import java.util.UUID
@@ -187,12 +188,12 @@ class LiveFlowTest {
         val room = account.openRoom(rid, flows)
         room.use {
             assertEquals(rid, room.rid())
-            val first = flows.timeline.awaitTimeline("the first page") { !it.loadingBefore && !it.hasMoreBefore }
+            val first = flows.timeline.awaitTimeline("the first page") { it.firstPageLoaded && !it.loadingBefore }
             assertEquals(rid, first.rid)
 
             val text = "$prefix hello from alice"
-            val id = room.sendText(text)
-            // Published before sendText returned, under its final id.
+            val id = room.send(text, SendOptions())
+            // Published before send returned, under its final id.
             assertTrue(room.snapshot().rows.any { it.id == id })
             val sent = flows.timeline.awaitTimeline("the message as sent") { t ->
                 t.rows.any { it.id == id && it.delivery == Delivery.Sent }
@@ -223,7 +224,7 @@ class LiveFlowTest {
         room.detach()
         room.detach()
         expectThrows<FfiException.UnknownRoom>("loadOlder after detach") { room.loadOlder() }
-        expectThrows<FfiException.UnknownRoom>("sendText after detach") { room.sendText("not sent") }
+        expectThrows<FfiException.UnknownRoom>("send after detach") { room.send("not sent", SendOptions()) }
         expectThrows<FfiException.UnknownRoom>("markRead after detach") { room.markRead(false) }
         assertEquals(rid, room.snapshot().rid)
         room.close()

@@ -537,7 +537,12 @@ impl Rest {
     /// A fresh private group of this user with `members`, deleted when the
     /// guard is dropped.
     pub fn group(&self, what: &str, members: &[&str]) -> RoomGuard {
-        let name = unique(what);
+        self.group_named(unique(what), members)
+    }
+
+    /// A fresh private group named `name` (unique: the caller's) with
+    /// `members`, deleted when the guard is dropped.
+    pub fn group_named(&self, name: String, members: &[&str]) -> RoomGuard {
         let room = block(
             "groups.create",
             self.0.groups_create(&CreateRoom {

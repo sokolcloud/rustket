@@ -1,0 +1,106 @@
+{
+  "_id": "hTKR5SJ6SsZNvBMa5",
+  "rid": "6b105166d843e8459dc26582",
+  "ts": "2026-12-02T17:12:06.998Z",
+  "msg": "[ ](http://localhost:3000/channel/f1-zg1b1lmykr?msg=FndgG6nLqzkbAknZd)\nhere is mine",
+  "groupable": false,
+  "file": {
+    "_id": "6b105166d843e8459dc26585",
+    "name": "own.png",
+    "type": "image/png",
+    "size": 78,
+    "format": "png",
+    "typeGroup": "image"
+  },
+  "files": [
+    {
+      "_id": "6b105166d843e8459dc26585",
+      "name": "own.png",
+      "type": "image/png",
+      "size": 78,
+      "format": "png",
+      "typeGroup": "image"
+    }
+  ],
+  "attachments": [
+    {
+      "title": "own.png",
+      "title_link": "/file-upload/6b105166d843e8459dc26585/own.png",
+      "title_link_download": true,
+      "image_dimensions": {
+        "width": 20,
+        "height": 10
+      },
+      "image_preview": "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAQACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAUH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AiwDYU8AB/9k=",
+      "image_url": "/file-upload/6b105166d843e8459dc26585/own.png",
+      "image_type": "image/png",
+      "image_size": 78,
+      "type": "file",
+      "fileId": "6b105166d843e8459dc26585"
+    },
+    {
+      "text": "",
+      "message_link": "http://localhost:3000/channel/f1-zg1b1lmykr?msg=FndgG6nLqzkbAknZd",
+      "author_name": "alice",
+      "author_icon": "/avatar/alice",
+      "attachments": [
+        {
+          "title": "report.pdf",
+          "title_link": "/file-upload/6b105166d843e8459dc26584/report.pdf",
+          "title_link_download": true,
+          "type": "file",
+          "format": "PDF",
+          "size": 125,
+          "fileId": "6b105166d843e8459dc26584"
+        }
+      ],
+      "ts": "2026-12-02T17:12:06.938Z"
+    }
+  ],
+  "u": {
+    "_id": "Er3h8XYKahaopbSA7",
+    "username": "alice",
+    "name": "Alice"
+  },
+  "_updatedAt": "2026-12-02T17:12:07.015Z",
+  "md": [
+    {
+      "type": "PARAGRAPH",
+      "value": [
+        {
+          "type": "LINK",
+          "value": {
+            "src": {
+              "type": "PLAIN_TEXT",
+              "value": "http://localhost:3000/channel/f1-zg1b1lmykr?msg=FndgG6nLqzkbAknZd"
+            },
+            "label": [
+              {
+                "type": "PLAIN_TEXT",
+                "value": " "
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "PARAGRAPH",
+      "value": [
+        {
+          "type": "PLAIN_TEXT",
+          "value": "here is mine"
+        }
+      ]
+    }
+  ],
+  "mentions": [],
+  "channels": [],
+  "urls": [
+    {
+      "url": "http://localhost:3000/channel/f1-zg1b1lmykr?msg=FndgG6nLqzkbAknZd",
+      "meta": {},
+      "ignoreParse": true
+    }
+  ]
+}

@@ -109,7 +109,7 @@ fn reload_options(account: &Arc<Account>) -> Result<LoginOptions, FfiError> {
 /// No log line (the sink is at trace level) and nothing `rec` saw holds the
 /// token.
 fn assert_token_hidden(logs: &Logs, rec: &Recorder) {
-    let logged = logs.0.lock().unwrap().clone();
+    let logged = logs.flushed();
     let seen = rec.seen.lock().unwrap();
     let outputs = seen
         .states

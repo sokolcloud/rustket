@@ -1,0 +1,1258 @@
+[
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "32GotRCivrFBk88Zz",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "the *quoted* original",
+          "ts": {
+            "$date": 1796219663019
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663026
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "the "
+                },
+                {
+                  "type": "BOLD",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "quoted"
+                    }
+                  ]
+                },
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": " original"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "y4tXefXe29PoRNEb4",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663086
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc26398",
+            "name": "red.png",
+            "type": "image/png",
+            "size": 100,
+            "format": "png",
+            "typeGroup": "image"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc26398",
+              "name": "red.png",
+              "type": "image/png",
+              "size": 100,
+              "format": "png",
+              "typeGroup": "image"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "red.png",
+              "title_link": "/file-upload/6b10230fd843e8459dc26398/red.png",
+              "title_link_download": true,
+              "image_dimensions": {
+                "width": 40,
+                "height": 30
+              },
+              "image_preview": "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAYACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgAE82EAAAAAB/9k=",
+              "image_url": "/file-upload/6b10230fd843e8459dc26398/red.png",
+              "image_type": "image/png",
+              "image_size": 100,
+              "type": "file",
+              "image_alt": "a **red** box",
+              "fileId": "6b10230fd843e8459dc26398"
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663103
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "36ejtMiBZC7dDxvzv",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663160
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc2639a",
+            "name": "blue picture.png",
+            "type": "image/png",
+            "size": 79,
+            "format": "png",
+            "typeGroup": "image"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc2639a",
+              "name": "blue picture.png",
+              "type": "image/png",
+              "size": 79,
+              "format": "png",
+              "typeGroup": "image"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "blue picture.png",
+              "title_link": "/file-upload/6b10230fd843e8459dc2639a/blue%20picture.png",
+              "title_link_download": true,
+              "image_dimensions": {
+                "width": 16,
+                "height": 16
+              },
+              "image_preview": "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAgACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgAE82EAAAAAB/9k=",
+              "image_url": "/file-upload/6b10230fd843e8459dc2639a/blue%20picture.png",
+              "image_type": "image/png",
+              "image_size": 79,
+              "type": "file",
+              "fileId": "6b10230fd843e8459dc2639a"
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663178
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "xTcoaszKdxbizg2hM",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663231
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc2639c",
+            "name": "notes.txt",
+            "type": "text/plain",
+            "size": 11,
+            "format": "",
+            "typeGroup": "text"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc2639c",
+              "name": "notes.txt",
+              "type": "text/plain",
+              "size": 11,
+              "format": "",
+              "typeGroup": "text"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "notes.txt",
+              "title_link": "/file-upload/6b10230fd843e8459dc2639c/notes.txt",
+              "title_link_download": true,
+              "type": "file",
+              "description": "the notes",
+              "format": "TXT",
+              "size": 11,
+              "fileId": "6b10230fd843e8459dc2639c",
+              "descriptionMd": [
+                {
+                  "type": "PARAGRAPH",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "the notes"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663240
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "EKY25zJSiy2WmmxNs",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663291
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc2639e",
+            "name": "beep.wav",
+            "type": "audio/wav",
+            "size": 1644,
+            "format": "",
+            "typeGroup": "audio"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc2639e",
+              "name": "beep.wav",
+              "type": "audio/wav",
+              "size": 1644,
+              "format": "",
+              "typeGroup": "audio"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "beep.wav",
+              "title_link": "/file-upload/6b10230fd843e8459dc2639e/beep.wav",
+              "title_link_download": true,
+              "audio_url": "/file-upload/6b10230fd843e8459dc2639e/beep.wav",
+              "audio_type": "audio/wav",
+              "audio_size": 1644,
+              "type": "file",
+              "fileId": "6b10230fd843e8459dc2639e"
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663302
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "GKq562RzEXCfQgSLH",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663349
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc263a0",
+            "name": "clip.mp4",
+            "type": "video/mp4",
+            "size": 76,
+            "format": "",
+            "typeGroup": "video"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc263a0",
+              "name": "clip.mp4",
+              "type": "video/mp4",
+              "size": 76,
+              "format": "",
+              "typeGroup": "video"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "clip.mp4",
+              "title_link": "/file-upload/6b10230fd843e8459dc263a0/clip.mp4",
+              "title_link_download": true,
+              "video_url": "/file-upload/6b10230fd843e8459dc263a0/clip.mp4",
+              "video_type": "video/mp4",
+              "video_size": 76,
+              "type": "file",
+              "fileId": "6b10230fd843e8459dc263a0"
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663358
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "9PvwvAwgp8yn9Z8vY",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "[ ](http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz)\nagreed",
+          "ts": {
+            "$date": 1796219663382
+          },
+          "u": {
+            "_id": "SLiu9igvh94B9T9Xu",
+            "username": "bob",
+            "name": "Bob"
+          },
+          "_updatedAt": {
+            "$date": 1796219663388
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": " "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "agreed"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [
+            {
+              "url": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz",
+              "meta": {},
+              "ignoreParse": true
+            }
+          ],
+          "attachments": [
+            {
+              "text": "the *quoted* original",
+              "md": [
+                {
+                  "type": "PARAGRAPH",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "the "
+                    },
+                    {
+                      "type": "BOLD",
+                      "value": [
+                        {
+                          "type": "PLAIN_TEXT",
+                          "value": "quoted"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": " original"
+                    }
+                  ]
+                }
+              ],
+              "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz",
+              "author_name": "alice",
+              "author_icon": "/avatar/alice",
+              "attachments": [],
+              "ts": {
+                "$date": 1796219663019
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "3KFapyZ2wY4utFqtq",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "[ ](http://localhost:3000/channel/f1-otvndav4?msg=9PvwvAwgp8yn9Z8vY)\nand again",
+          "ts": {
+            "$date": 1796219663410
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663416
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "http://localhost:3000/channel/f1-otvndav4?msg=9PvwvAwgp8yn9Z8vY"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": " "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "and again"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [
+            {
+              "url": "http://localhost:3000/channel/f1-otvndav4?msg=9PvwvAwgp8yn9Z8vY",
+              "meta": {},
+              "ignoreParse": true
+            }
+          ],
+          "attachments": [
+            {
+              "text": "[ ](http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz)\nagreed",
+              "md": [
+                {
+                  "type": "PARAGRAPH",
+                  "value": [
+                    {
+                      "type": "LINK",
+                      "value": {
+                        "src": {
+                          "type": "PLAIN_TEXT",
+                          "value": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz"
+                        },
+                        "label": [
+                          {
+                            "type": "PLAIN_TEXT",
+                            "value": " "
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "PARAGRAPH",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "agreed"
+                    }
+                  ]
+                }
+              ],
+              "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=9PvwvAwgp8yn9Z8vY",
+              "author_name": "bob",
+              "author_icon": "/avatar/bob",
+              "attachments": [
+                {
+                  "text": "the *quoted* original",
+                  "md": [
+                    {
+                      "type": "PARAGRAPH",
+                      "value": [
+                        {
+                          "type": "PLAIN_TEXT",
+                          "value": "the "
+                        },
+                        {
+                          "type": "BOLD",
+                          "value": [
+                            {
+                              "type": "PLAIN_TEXT",
+                              "value": "quoted"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "PLAIN_TEXT",
+                          "value": " original"
+                        }
+                      ]
+                    }
+                  ],
+                  "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz",
+                  "author_name": "alice",
+                  "author_icon": "/avatar/alice",
+                  "ts": {
+                    "$date": 1796219663019
+                  }
+                }
+              ],
+              "ts": {
+                "$date": 1796219663382
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "FnzP4jW2wb2oMEMcL",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "[ ](http://localhost:3000/channel/f1-otvndav4?msg=y4tXefXe29PoRNEb4)\nnice picture",
+          "ts": {
+            "$date": 1796219663437
+          },
+          "u": {
+            "_id": "SLiu9igvh94B9T9Xu",
+            "username": "bob",
+            "name": "Bob"
+          },
+          "_updatedAt": {
+            "$date": 1796219663443
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "http://localhost:3000/channel/f1-otvndav4?msg=y4tXefXe29PoRNEb4"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": " "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "nice picture"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [
+            {
+              "url": "http://localhost:3000/channel/f1-otvndav4?msg=y4tXefXe29PoRNEb4",
+              "meta": {},
+              "ignoreParse": true
+            }
+          ],
+          "attachments": [
+            {
+              "text": "",
+              "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=y4tXefXe29PoRNEb4",
+              "author_name": "alice",
+              "author_icon": "/avatar/alice",
+              "attachments": [
+                {
+                  "title": "red.png",
+                  "title_link": "/file-upload/6b10230fd843e8459dc26398/red.png",
+                  "title_link_download": true,
+                  "image_dimensions": {
+                    "width": 40,
+                    "height": 30
+                  },
+                  "image_preview": "/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAYACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgAE82EAAAAAB/9k=",
+                  "image_url": "/file-upload/6b10230fd843e8459dc26398/red.png",
+                  "image_type": "image/png",
+                  "image_size": 100,
+                  "type": "file",
+                  "image_alt": "a **red** box",
+                  "fileId": "6b10230fd843e8459dc26398"
+                }
+              ],
+              "ts": {
+                "$date": 1796219663086
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "Bg3FRTm6coDkJZz3M",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "[ ](http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz)\n[ ](http://localhost:3000/channel/f1-otvndav4?msg=xTcoaszKdxbizg2hM)\nboth",
+          "ts": {
+            "$date": 1796219663465
+          },
+          "u": {
+            "_id": "SLiu9igvh94B9T9Xu",
+            "username": "bob",
+            "name": "Bob"
+          },
+          "_updatedAt": {
+            "$date": 1796219663470
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": " "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "http://localhost:3000/channel/f1-otvndav4?msg=xTcoaszKdxbizg2hM"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": " "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "both"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [
+            {
+              "url": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz",
+              "meta": {},
+              "ignoreParse": true
+            },
+            {
+              "url": "http://localhost:3000/channel/f1-otvndav4?msg=xTcoaszKdxbizg2hM",
+              "meta": {},
+              "ignoreParse": true
+            }
+          ],
+          "attachments": [
+            {
+              "text": "the *quoted* original",
+              "md": [
+                {
+                  "type": "PARAGRAPH",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "the "
+                    },
+                    {
+                      "type": "BOLD",
+                      "value": [
+                        {
+                          "type": "PLAIN_TEXT",
+                          "value": "quoted"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": " original"
+                    }
+                  ]
+                }
+              ],
+              "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=32GotRCivrFBk88Zz",
+              "author_name": "alice",
+              "author_icon": "/avatar/alice",
+              "attachments": [],
+              "ts": {
+                "$date": 1796219663019
+              }
+            },
+            {
+              "text": "",
+              "message_link": "http://localhost:3000/channel/f1-otvndav4?msg=xTcoaszKdxbizg2hM",
+              "author_name": "alice",
+              "author_icon": "/avatar/alice",
+              "attachments": [
+                {
+                  "title": "notes.txt",
+                  "title_link": "/file-upload/6b10230fd843e8459dc2639c/notes.txt",
+                  "title_link_download": true,
+                  "type": "file",
+                  "description": "the notes",
+                  "format": "TXT",
+                  "size": 11,
+                  "fileId": "6b10230fd843e8459dc2639c",
+                  "descriptionMd": [
+                    {
+                      "type": "PARAGRAPH",
+                      "value": [
+                        {
+                          "type": "PLAIN_TEXT",
+                          "value": "the notes"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "ts": {
+                "$date": 1796219663231
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "NxetiRapHG2mku5gv",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "see https://example.com",
+          "ts": {
+            "$date": 1796219663488
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663511
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "see "
+                },
+                {
+                  "type": "LINK",
+                  "value": {
+                    "src": {
+                      "type": "PLAIN_TEXT",
+                      "value": "https://example.com"
+                    },
+                    "label": [
+                      {
+                        "type": "PLAIN_TEXT",
+                        "value": "https://example.com"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [
+            {
+              "url": "https://example.com",
+              "meta": {
+                "pageTitle": "Example Domain"
+              },
+              "headers": {
+                "contentType": "text/html; charset=utf-8"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "T9sfXEKdDuvsxCFpC",
+          "rid": "6b10230dd843e8459dc2638d",
+          "ts": {
+            "$date": 1796219663541
+          },
+          "msg": "",
+          "groupable": false,
+          "file": {
+            "_id": "6b10230fd843e8459dc263a7",
+            "name": "gone.txt",
+            "type": "text/plain",
+            "size": 4,
+            "format": "",
+            "typeGroup": "text"
+          },
+          "files": [
+            {
+              "_id": "6b10230fd843e8459dc263a7",
+              "name": "gone.txt",
+              "type": "text/plain",
+              "size": 4,
+              "format": "",
+              "typeGroup": "text"
+            }
+          ],
+          "attachments": [
+            {
+              "title": "gone.txt",
+              "title_link": "/file-upload/6b10230fd843e8459dc263a7/gone.txt",
+              "title_link_download": true,
+              "type": "file",
+              "format": "TXT",
+              "size": 4,
+              "fileId": "6b10230fd843e8459dc263a7"
+            }
+          ],
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663553
+          },
+          "mentions": [],
+          "channels": [],
+          "urls": []
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "32GotRCivrFBk88Zz",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "the *quoted* original",
+          "ts": {
+            "$date": 1796219663019
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663578
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "the "
+                },
+                {
+                  "type": "BOLD",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "quoted"
+                    }
+                  ]
+                },
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": " original"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [],
+          "reactions": {
+            ":+1:": {
+              "usernames": [
+                "bob"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "32GotRCivrFBk88Zz",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "the *quoted* original",
+          "ts": {
+            "$date": 1796219663019
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663586
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "the "
+                },
+                {
+                  "type": "BOLD",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "quoted"
+                    }
+                  ]
+                },
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": " original"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [],
+          "reactions": {
+            ":+1:": {
+              "usernames": [
+                "bob",
+                "alice"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "32GotRCivrFBk88Zz",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "the *quoted* original",
+          "ts": {
+            "$date": 1796219663019
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663594
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "the "
+                },
+                {
+                  "type": "BOLD",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "quoted"
+                    }
+                  ]
+                },
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": " original"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [],
+          "reactions": {
+            ":+1:": {
+              "usernames": [
+                "bob",
+                "alice"
+              ]
+            },
+            ":thumbsup:": {
+              "usernames": [
+                "alice"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "msg": "changed",
+    "collection": "stream-room-messages",
+    "id": "id",
+    "fields": {
+      "eventName": "6b10230dd843e8459dc2638d",
+      "args": [
+        {
+          "_id": "32GotRCivrFBk88Zz",
+          "rid": "6b10230dd843e8459dc2638d",
+          "msg": "the *quoted* original",
+          "ts": {
+            "$date": 1796219663019
+          },
+          "u": {
+            "_id": "Er3h8XYKahaopbSA7",
+            "username": "alice",
+            "name": "Alice"
+          },
+          "_updatedAt": {
+            "$date": 1796219663601
+          },
+          "md": [
+            {
+              "type": "PARAGRAPH",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "the "
+                },
+                {
+                  "type": "BOLD",
+                  "value": [
+                    {
+                      "type": "PLAIN_TEXT",
+                      "value": "quoted"
+                    }
+                  ]
+                },
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": " original"
+                }
+              ]
+            }
+          ],
+          "mentions": [],
+          "channels": [],
+          "urls": [],
+          "reactions": {
+            ":+1:": {
+              "usernames": [
+                "bob",
+                "alice"
+              ]
+            },
+            ":thumbsup:": {
+              "usernames": [
+                "alice"
+              ]
+            },
+            ":tada:": {
+              "usernames": [
+                "bob"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+]

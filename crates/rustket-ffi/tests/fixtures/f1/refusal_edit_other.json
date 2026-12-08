@@ -1,0 +1,12 @@
+{
+  "status": 400,
+  "body": {
+    "success": false,
+    "error": "Message editing not allowed [error-action-not-allowed]",
+    "errorType": "error-action-not-allowed",
+    "details": {
+      "method": "updateMessage",
+      "action": "Message_editing"
+    }
+  }
+}

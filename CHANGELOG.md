@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The notice about a message that is too long uses the right plural form of
+  "characters" for its limit. An external locale file that translated it
+  needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with
+  `%{count}`) in place of `room_composer.too_long`; until then that notice
+  shows the bundled text.
+
+### Fixed
+
+- A quote's link is built from the server's `Site_Url` setting only when
+  that setting is an http(s) address, and from the address you connected to
+  otherwise, as "Copy link" already did.
+- A thread takes its parent message only from its own room: a message of
+  another room that carries the same id no longer replaces it.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added
