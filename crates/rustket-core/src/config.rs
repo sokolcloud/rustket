@@ -1656,9 +1656,16 @@ mod tests {
         };
         b.edit(&FlagBlob::default(), &room(Some(FlagColor::Blue)), 5, "d")
             .unwrap();
-        // A removal is a tombstone (null), which TOML cannot hold directly.
+        // A removal is a tombstone (null), which TOML cannot hold directly;
+        // one older than the flags' tombstone TTL is not saved.
+        let now = chrono::Utc::now().timestamp_millis();
         let mut gone = FlagBlob::default();
-        gone.edit(&b, &room(None), 6, "d").unwrap();
+        gone.edit(&b, &room(None), now, "d").unwrap();
+        let mut stale = FlagBlob::default();
+        stale.edit(&b, &room(None), 6, "d").unwrap();
+        let mut old = ServerEntry::new("https://a", "A");
+        assert!(old.set_pending_flags("u1", &stale));
+        assert!(old.pending_flags("u1").is_empty());
         assert!(s.set_pending_flags("u1", &b));
         assert!(!s.set_pending_flags("u1", &b));
         assert!(s.set_pending_flags("u2", &gone));
