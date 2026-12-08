@@ -6,11 +6,16 @@ use serde_json::{Map, Value};
 use super::file::AttachmentEncryption;
 use super::{E2eError, Result};
 use crate::ServerUrl;
+use crate::bound::{self, Bounded, GateError, MessageMarks};
 use crate::models::{FileInfo, MessageAttachment, lenient};
 
 /// The fields Rustket takes from a decrypted message plaintext. Everything else
 /// (`_id`, `rid`, `u`, `ts`, `t`, …) is ignored: the plaintext is controlled by
-/// any room member.
+/// any room member. The plaintext passes the gate under `bound::PLAINTEXT`
+/// first: what it cut or dropped of these fields is in `bounded`
+/// (`payload_pruned`, and `text_cut` / `cut_attachments` / `more_attachments`
+/// / `part_hidden` for the parts it describes), to be merged into the marks
+/// of the message the payload is merged into (`Marks::merge`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DecryptedMessage {
     /// `msg`, or the legacy `text` when there is no `msg`.
@@ -18,15 +23,19 @@ pub struct DecryptedMessage {
     pub attachments: Option<Vec<MessageAttachment>>,
     pub files: Option<Vec<FileInfo>>,
     pub file: Option<FileInfo>,
+    /// What the gate cut of the plaintext; `payload_pruned` when anything was.
+    pub bounded: MessageMarks,
 }
 
-impl DecryptedMessage {
-    /// Interprets a decrypted plaintext. Non-objects are an error
-    /// (indecipherable); invalid list entries are skipped.
-    pub fn from_value(v: &Value) -> Result<Self> {
+impl Bounded for DecryptedMessage {
+    type Marks = MessageMarks;
+
+    /// Reads the walked plaintext (never fails on an object: invalid entries
+    /// are skipped).
+    fn from_walked(v: Value, marks: MessageMarks, _weight: u32) -> serde_json::Result<Self> {
         let o = v
             .as_object()
-            .ok_or(E2eError::Format("decrypted payload is not an object"))?;
+            .ok_or_else(|| serde::de::Error::custom("expected an object"))?;
         let msg = o
             .get("msg")
             .and_then(Value::as_str)
@@ -39,7 +48,28 @@ impl DecryptedMessage {
             file: o
                 .get("file")
                 .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            bounded: marks,
         })
+    }
+}
+
+impl DecryptedMessage {
+    /// Interprets a decrypted plaintext. Non-objects are an error
+    /// (indecipherable); invalid list entries are skipped. Copies what the
+    /// gate keeps: a caller that owns the value uses [`Self::from_owned`].
+    pub fn from_value(v: &Value) -> Result<Self> {
+        if !v.is_object() {
+            return Err(not_an_object());
+        }
+        gated(bound::from_ref::<Self>(v, &bound::PLAINTEXT))
+    }
+
+    /// [`Self::from_value`] in place on an owned plaintext.
+    pub fn from_owned(v: Value) -> Result<Self> {
+        if !v.is_object() {
+            return Err(not_an_object());
+        }
+        gated(bound::from_value::<Self>(v, &bound::PLAINTEXT))
     }
 
     /// The plaintext object to encrypt (`attachments`/`files`/`file` omitted when
@@ -101,6 +131,16 @@ impl DecryptedMessage {
             })
             .collect()
     }
+}
+
+fn not_an_object() -> E2eError {
+    E2eError::Format("decrypted payload is not an object")
+}
+
+/// `PLAINTEXT` has no identifiers: nothing is refused, and an object always
+/// reads.
+fn gated(r: std::result::Result<DecryptedMessage, GateError>) -> Result<DecryptedMessage> {
+    r.map_err(|_| E2eError::Format("decrypted payload is not readable"))
 }
 
 fn list<T: serde::de::DeserializeOwned>(o: &Map<String, Value>, k: &str) -> Option<Vec<T>> {

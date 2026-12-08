@@ -122,7 +122,8 @@ pub fn notification(
         m.u.username.as_deref().or(m.u.name.as_deref())
     }
     .unwrap_or_default();
-    let encrypted = m.content.is_some();
+    // Also a legacy v1 message (its ciphertext in `msg`, no `content`).
+    let encrypted = m.is_encrypted();
     let msg = if encrypted { "" } else { m.msg.as_str() };
     Some(DesktopNotification {
         title: format!("#{}", crate::room_list::display_name(ws, entry, real_names)),
@@ -484,6 +485,23 @@ mod tests {
             ("bob: ", "")
         );
         assert!(n.payload.message.content.is_some());
+    }
+
+    /// A legacy v1 encrypted message keeps its ciphertext in `msg` and has
+    /// no `content`: the ciphertext is not the notification's text.
+    #[test]
+    fn a_legacy_encrypted_message_is_not_notified_as_text() {
+        let v1 = Message {
+            msg: "v1-ciphertext".into(),
+            t: Some("e2e".into()),
+            ..mentioning("m3", T)
+        };
+        let ws = workspace(big_room(500, Some(v1)), sub_with(1), json!({}));
+        let n = notification(&ws, "r1", ts(BEFORE), false).unwrap();
+        assert_eq!(
+            (n.text.as_str(), n.payload.message.msg.as_str()),
+            ("bob: ", "")
+        );
     }
 
     #[test]

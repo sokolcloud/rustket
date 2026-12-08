@@ -181,7 +181,13 @@ impl Reacted {
             present: m.is_some(),
             updated_at: m.and_then(|m| m.updated_at),
             emojis: map.map_or(0, |r| r.len()),
-            reactions: map.map_or(0, |r| r.values().map(|r| r.usernames.len()).sum()),
+            reactions: m.map_or(0, |m| {
+                m.reactions
+                    .iter()
+                    .flatten()
+                    .map(|(k, _)| rustket_core::own_state::reaction_count(m, k))
+                    .sum()
+            }),
         };
         if self.from == Some(seen) {
             return;
@@ -259,26 +265,27 @@ pub fn reactor_rows<'r>(
                 .take(DIALOG_REACTORS)
                 .map(|(u, e, n)| row(u, e, *n))
                 .collect(),
-            reacted.everyone.len(),
+            reacted.everyone.len()
+                + reacted
+                    .groups
+                    .iter()
+                    .map(|g| g.count.saturating_sub(g.users.len()))
+                    .sum::<usize>(),
         ),
         Some(t) => {
-            let users = reacted
-                .groups
-                .iter()
-                .find(|g| g.emoji == t)
-                .map(|g| g.users.as_slice())
-                .unwrap_or_default();
+            let group = reacted.groups.iter().find(|g| g.emoji == t);
+            let users = group.map(|g| g.users.as_slice()).unwrap_or_default();
             (
                 users
                     .iter()
                     .take(DIALOG_REACTORS)
                     .map(|u| row(u, &[], u.name.is_some()))
                     .collect(),
-                users.len(),
+                group.map_or(0, |g| g.count),
             )
         }
     };
-    let more = total - rows.len();
+    let more = total.saturating_sub(rows.len());
     (rows, more)
 }
 
@@ -430,7 +437,7 @@ pub fn reactions<'a>(
     for g in groups {
         tabs.push(reaction_pill(
             emoji_element::<Message>(emoji_piece(&g.emoji, &rc), 16.0),
-            u32::try_from(g.users.len()).unwrap_or(u32::MAX),
+            u32::try_from(g.count).unwrap_or(u32::MAX),
             tab == Some(g.emoji.as_str()),
             Some(Message::ReactionsTab(Some(g.emoji.clone()))),
         ));
@@ -1448,5 +1455,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An emoji tab's pill shows the original count of a cut list.
+    #[test]
+    fn reaction_tab_pills_count_cut_lists_by_their_totals() {
+        let users: Vec<String> = (0..450).map(|i| format!("u{i}")).collect();
+        let mut m = rocketchat::models::Message {
+            id: "m1".into(),
+            rid: "r".into(),
+            ..Default::default()
+        };
+        m.reactions = Some(
+            serde_json::from_value(serde_json::json!({
+                ":tada:": {"usernames": users},
+                ":eyes:": {"usernames": ["u1", "solo"]},
+            }))
+            .unwrap(),
+        );
+        m.bounded.reaction_totals.insert(":tada:".into(), 12_000);
+        let mut reacted = Reacted::default();
+        reacted.follow(Some(&m));
+        let parts = Parts::new(false);
+        let texts = crate::tree_probe::texts(reactions(&reacted, None, &parts.ctx()));
+        assert!(texts.contains(&"12000".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&"450".to_owned()), "{texts:?}");
     }
 }

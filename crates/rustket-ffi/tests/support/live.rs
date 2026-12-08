@@ -486,7 +486,7 @@ pub fn older(room: &Arc<Room>) -> Result<bool, FfiError> {
 /// The text of a message row (its spans joined), `None` for other bodies.
 pub fn text(row: &MessageRow) -> Option<String> {
     match &row.body {
-        MessageBody::Rich { text } => Some(
+        MessageBody::Rich { text, .. } => Some(
             text.blocks
                 .iter()
                 .map(|b| b.spans.iter().map(|s| s.text.as_str()).collect::<String>())

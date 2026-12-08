@@ -108,6 +108,9 @@ pub struct Thread {
     ticket: Option<PageTicket>,
     /// The flag menu of the header is open.
     flag_menu: bool,
+    /// The follow request last sent from this panel, for a parent whose
+    /// followers list was cut without the user in its tail (`OwnState::Unknown`).
+    follow_sent: Option<bool>,
 }
 
 /// The user's `alsoSendThreadToChannel` preference (`default`, `always`,
@@ -161,6 +164,7 @@ impl Thread {
             opened: false,
             ticket: None,
             flag_menu: false,
+            follow_sent: None,
         }
     }
 
@@ -355,10 +359,14 @@ impl Thread {
     }
 
     fn following(&self, ws: &Workspace) -> bool {
-        let me = ws.user_id();
-        self.parent.as_ref().is_some_and(|p| {
-            me.is_some_and(|id| p.message.replies.iter().flatten().any(|u| u == id))
-        })
+        use rustket_core::own_state::{self, OwnState};
+        self.parent
+            .as_ref()
+            .is_some_and(|p| match own_state::follow(&p.message, ws.user_id()) {
+                OwnState::Yes => true,
+                OwnState::No => false,
+                OwnState::Unknown => self.follow_sent == Some(true),
+            })
     }
 
     /// Follow/unfollow is offered when the parent's actions offer it.
@@ -526,6 +534,7 @@ impl Thread {
                 }
                 self.follow_busy = true;
                 let follow = !self.following(ctx.workspace);
+                self.follow_sent = Some(follow);
                 let tmid = self.tmid.clone();
                 Action::task(ctx.rest_task(
                     move |rest| async move {
@@ -542,10 +551,13 @@ impl Thread {
                 self.follow_busy = false;
                 match r {
                     Ok(()) => Action::none(),
-                    Err(e) => Action::effect(common::error_toast(
-                        &t!("room_panel.thread_follow_failed"),
-                        &e,
-                    )),
+                    Err(e) => {
+                        self.follow_sent = None;
+                        Action::effect(common::error_toast(
+                            &t!("room_panel.thread_follow_failed"),
+                            &e,
+                        ))
+                    }
                 }
             }
             Msg::ToggleKeep => {
@@ -578,7 +590,8 @@ impl Thread {
             }
             Msg::Flag(color) => {
                 self.flag_menu = false;
-                if !crate::workspace::flag_menu::can_flag_thread(ctx.workspace, ctx.rid) {
+                if !crate::workspace::flag_menu::can_flag_thread(ctx.workspace, ctx.rid, &self.tmid)
+                {
                     return Action::none();
                 }
                 Action::effect(Effect::SetFlag(rustket_core::flags::FlagEdit::Thread {
@@ -774,12 +787,14 @@ impl Thread {
             .map(|(k, e, d)| (k, e.map(Msg::Item), Msg::Item(d)))
     }
 
-    /// Header title: an excerpt of the parent message.
+    /// Header title: an excerpt of the parent message, read from a bounded
+    /// prefix (the header is drawn every frame; a parent may hold 1 MiB).
     pub fn title(&self) -> String {
+        const TITLE_SOURCE_CHARS: usize = 1024;
         let s = self
             .parent
             .as_ref()
-            .map(|p| render::plain_text(&p.message))
+            .map(|p| render::plain_text_prefix(&p.message, TITLE_SOURCE_CHARS))
             .unwrap_or_default();
         let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
         if s.is_empty() {
@@ -857,7 +872,7 @@ impl Thread {
             ));
         }
         if self.parent.is_some()
-            && crate::workspace::flag_menu::can_flag_thread(ctx.workspace, ctx.rid)
+            && crate::workspace::flag_menu::can_flag_thread(ctx.workspace, ctx.rid, &self.tmid)
         {
             out.push(self.flag_button(ctx.workspace));
         }

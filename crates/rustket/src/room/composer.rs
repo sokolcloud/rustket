@@ -44,6 +44,7 @@ pub(crate) use self::cache::{
 pub(crate) use self::send::add_reactions;
 pub(crate) use self::send::expand_groups;
 pub use self::send::orphan_result;
+pub(crate) use self::send::too_many_bytes;
 use self::send::{apply_send_result, commands_unavailable, error_toast, fetch, needs_join_code};
 use self::text::{Format, TriggerKind};
 use super::emoji_picker::{self, EmojiPicker};
@@ -1331,6 +1332,8 @@ impl Composer {
         )
     }
 
+    /// Opens the edit of `m`. Every edit starts here; `check_edit` refuses a
+    /// message the gate shortened (`room_composer.cannot_edit_too_long`).
     fn start_edit(&mut self, m: &rocketchat::models::Message, ws: &Workspace) -> Action<Message> {
         if !permissions::can_edit_message(ws, m, chrono::Utc::now()) {
             return Action::effect(error_toast(t!("room_composer.cannot_edit").into_owned()));
@@ -1442,8 +1445,12 @@ fn last_editable<'a>(
         .filter(|i| i.state != DeliveryState::Sending)
         .map(|i| &i.message)
         // An encrypted message that cannot be edited stops the search (an
-        // older message is not what the user meant).
-        .filter(|m| crate::e2e::room::check_edit(ws, m).is_ok())
+        // older message is not what the user meant). A message the gate
+        // shortened stops it too, but is returned: `start_edit` refuses it
+        // with its toast.
+        .filter(|m| {
+            crate::e2e::room::too_long_to_edit(m) || crate::e2e::room::check_edit(ws, m).is_ok()
+        })
 }
 
 #[cfg(test)]

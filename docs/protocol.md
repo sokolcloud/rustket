@@ -233,7 +233,27 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     it halves its `count` when a `loadHistory` answer is too large.
   - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB (its DDP frame is
     parsed once); past it, or when the decoded length is known to be larger, `Error::BodyTooLarge`.
-    Neither error carries anything the server sent.
+    Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
+    object is an invalid-JSON error without content. An error answer keeps `error`,
+    `errorType`, `message` and `reason` to 512 characters and `details` only under 64 KiB.
+  - A list writes a warn line for each of its first five skipped elements, then one line with
+    the counts.
+- **The message gate** (`bound`, `MESSAGE`): every `Message` built from JSON (REST elements,
+  the DDP streams, nested and generic contexts through its `Deserialize`, the cache through
+  `bound::from_cache`) is walked first. A message whose `_id`, `rid` or `tmid` is over 255 bytes
+  or not a string is refused: it is not in the model (`refused` in a list, `Error::Refused` for
+  a single record, no event on a stream, `None` where it is nested). Otherwise unknown keys are
+  removed, `msg` is cut to 1 MiB at a character boundary (its `md` dropped), `content` over
+  1 MiB is removed, membership lists keep their tails, and the parts are weighed against
+  8 MiB in a fixed order; what was cut is noted in `Message::bounded` (stored in the cache under
+  `_rustketBounded` only when not empty; never read from the network) and the weight in
+  `Message::weight`. A room's and an inquiry's `lastMessage` is the light `LAST_MESSAGE` (what
+  previews and notifications read: `msg` to 4 KiB, a one-paragraph `md` of 512 characters,
+  `content` to 64 KiB). A decrypted E2E payload passes `PLAINTEXT` (`payload_pruned` when
+  anything was cut). Ordinary messages come out as before, with empty marks. The
+  `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title and room
+  name are cut to 300 characters, its text and message to 4 KiB, a `content` over 64 KiB is
+  `None`.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the

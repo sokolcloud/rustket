@@ -651,8 +651,9 @@ impl Interactions {
                 }),
                 None => Action::none(),
             },
+            // A cut message copies its kept beginning and says so.
             Act::CopyText => Action::task(iced::clipboard::write(render::plain_text(&m)))
-                .with(toast_ok(t!("room_timeline.copied").into_owned())),
+                .with(toast_ok(actions::copied_toast(&m))),
             Act::CopyLink => Action::task(iced::clipboard::write(actions::permalink(
                 ctx.server,
                 ctx.workspace,
@@ -737,6 +738,8 @@ impl Interactions {
             }
             // Later follows the star: an older message than Later's seed
             // goes to In progress explicitly, an unstarred one leaves.
+            // (Not for ids Later cannot record: the star alone.)
+            Act::Star if !actions::later_ids(&m) => rest_act(ctx, act),
             Act::Star => {
                 rest_act(ctx, act).with(Effect::Later(rustket_core::later::LaterEdit::Status {
                     rid: m.rid.clone(),
@@ -1271,6 +1274,43 @@ mod tests {
         assert!(rows.iter().all(|r| r.emojis.is_empty()));
         let (rows, more) = dialogs::reactor_rows(&reacted, Some(":eyes:"), &presence);
         assert_eq!((rows.len(), more), (2, 0));
+    }
+
+    /// A reaction list the gate cut counts by its original total: in the
+    /// "All" tab, in its own tab and in the dialog's total.
+    #[test]
+    fn reactions_dialog_counts_cut_lists_by_their_totals() {
+        let users: Vec<String> = (0..450).map(|i| format!("u{i}")).collect();
+        let mut m = reply("m1", "x");
+        m.reactions = Some(
+            serde_json::from_value(json!({
+                ":tada:": {"usernames": users},
+                ":eyes:": {"usernames": ["u1", "solo"]},
+            }))
+            .unwrap(),
+        );
+        m.bounded.reaction_totals.insert(":tada:".into(), 12_000);
+        let presence = rustket_core::presence::Presence::new();
+        let mut reacted = dialogs::Reacted::default();
+        reacted.follow(Some(&m));
+        assert_eq!(reacted.total, 12_002);
+        let (_, more) = dialogs::reactor_rows(&reacted, Some(":tada:"), &presence);
+        assert_eq!(more, 11_800);
+        let (_, more) = dialogs::reactor_rows(&reacted, None, &presence);
+        assert_eq!(more, 251 + 11_550);
+        let (_, more) = dialogs::reactor_rows(&reacted, Some(":eyes:"), &presence);
+        assert_eq!(more, 0);
+        assert_eq!(
+            reacted
+                .groups
+                .iter()
+                .map(|g| (g.emoji.as_str(), g.count))
+                .collect::<Vec<_>>(),
+            [(":tada:", 12_000), (":eyes:", 2)]
+        );
+        let r = Receipts::new();
+        let texts = crate::tree_probe::texts(dialogs::reactions(&reacted, None, &r.view_ctx()));
+        assert!(texts.contains(&"12000".to_owned()), "{texts:?}");
     }
 
     /// The test workspace of [`joined`] with message `m1` reacted to as
@@ -2839,5 +2879,49 @@ mod tests {
             assert_eq!(listed_readers(&r, &i), ["u0003"], "tab={tab}");
             assert!(!r.texts(&i).contains(&none), "tab={tab}");
         }
+    }
+
+    /// Copy text of a cut message copies the kept beginning and says so
+    /// (decision 4); an ordinary message keeps the plain toast.
+    #[test]
+    fn copy_text_of_a_cut_message_says_it_is_the_beginning() {
+        let images = crate::images::Images::new(None);
+        let prefs = rustket_core::config::UiPrefs::default();
+        let sid = rustket_core::ServerId("s".into());
+        let url = rocketchat::ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut ws = joined();
+        let mut cut = reply("m1", "x");
+        cut.tmid = None;
+        cut.u.id = "bob".into();
+        cut.msg = "the kept beginning".into();
+        cut.bounded.text_cut = Some(3 << 20);
+        ws.apply_message(cut);
+        let mut whole = reply("m2", "x");
+        whole.tmid = None;
+        whole.u.id = "bob".into();
+        whole.msg = "whole".into();
+        ws.apply_message(whole);
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let mut i = Interactions::new(Source::Room);
+        let toast = |a: Action<Msg>| match a.effects.as_slice() {
+            [Effect::Toast(BannerKind::Success, title, _)] => title.clone(),
+            other => panic!("{other:?}"),
+        };
+        let a = i.update(Msg::Act("m1".into(), Act::CopyText), &mut ctx);
+        assert_eq!(toast(a), t!("room_timeline.copied_beginning"));
+        let a = i.update(Msg::Act("m2".into(), Act::CopyText), &mut ctx);
+        assert_eq!(toast(a), t!("room_timeline.copied"));
+        assert_ne!(
+            t!("room_timeline.copied_beginning"),
+            t!("room_timeline.copied")
+        );
     }
 }

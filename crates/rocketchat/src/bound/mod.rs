@@ -552,6 +552,31 @@ pub enum GateError {
     Invalid(serde_json::Error),
 }
 
+/// The text of a [`GateError::Refused`] carried by a serde error (nested
+/// and generic contexts, `Message`'s `Deserialize`).
+pub const REFUSED_TEXT: &str = "record refused";
+/// The text of a [`GateError::Invalid`] carried by a serde error.
+pub const INVALID_TEXT: &str = "invalid record";
+
+impl GateError {
+    /// A fixed text for a serde error made from this one ([`REFUSED_TEXT`]
+    /// or [`INVALID_TEXT`]): a custom error text is not shown otherwise
+    /// ([`crate::SafeJsonError`]), and it holds nothing of the record.
+    pub fn fixed_text(&self) -> &'static str {
+        match self {
+            Self::Refused(_) => REFUSED_TEXT,
+            Self::Invalid(_) => INVALID_TEXT,
+        }
+    }
+}
+
+/// Whether a serde error is a refusal of the gate in a nested or generic
+/// context ([`GateError::fixed_text`]): a list counts it as refused, not
+/// dropped. serde_json appends the position to the text when it has one.
+pub fn is_refusal(e: &serde_json::Error) -> bool {
+    e.classify() == serde_json::error::Category::Data && e.to_string().starts_with(REFUSED_TEXT)
+}
+
 impl fmt::Debug for GateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -582,7 +607,8 @@ pub trait Marks:
     }
 
     /// Drops what refers to parts the walked record does not have (a stored
-    /// mark naming a reaction or an attachment index it lacks).
+    /// mark naming a reaction or an attachment index it lacks) and a total
+    /// not above the length of the list it counts.
     fn fit_to(&mut self, _walked: &Value) {}
 
     /// Writes the marks into a record for the cache (see [`store_marks`]).
@@ -702,14 +728,42 @@ pub fn from_ref<T: Bounded>(v: &Value, p: &Profile) -> Result<T, GateError> {
 
 /// The model of a cached record: the stored marks are taken out, the record
 /// is walked like a network one, and the stored marks, fitted to the walked
-/// record first (a forged row costs no more than the record's own), are
-/// merged into the derived ones.
+/// record first (a forged row costs no more than the record's own, and a
+/// stored total never lowers a listed count), are merged into the derived ones.
 pub fn from_cache<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
     let mut stored = T::Marks::take_stored(&mut v);
     let mut w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
     stored.fit_to(&v);
     w.marks.merge(&stored);
     T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// The last message of a room or an inquiry (`deserialize_with`): read
+/// through [`last_message_of`]. Commit 6's `Room::from_walked` goes through
+/// it as well (the walked `lastMessage` is walked again, which changes
+/// nothing) and then merges `RoomMarks::last_message` into the result's
+/// `bounded`: the walk of a room derives the last message's marks there.
+pub fn last_message<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Box<crate::models::Message>>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?.and_then(last_message_of))
+}
+
+/// The light last message (`LAST_MESSAGE`, design §3.3.5) of `v`, walked in
+/// place; `null`, a refused or an invalid one is `None` (logged at debug,
+/// without content).
+pub fn last_message_of(v: Value) -> Option<Box<crate::models::Message>> {
+    if v.is_null() {
+        return None;
+    }
+    match from_value::<crate::models::Message>(v, &LAST_MESSAGE) {
+        Ok(m) => Some(Box::new(m)),
+        Err(GateError::Refused(_)) => None,
+        Err(GateError::Invalid(e)) => {
+            tracing::debug!(error = %crate::SafeJsonError(&e), "dropping an invalid last message");
+            None
+        }
+    }
 }
 
 /// Writes `marks` under [`MARKS_KEY`] of a record for the cache (removes the
@@ -831,9 +885,22 @@ impl Marks for MessageMarks {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         self.cut_attachments.retain(|i| (*i as usize) < atts);
+        // A total is the length of a list the gate cut, so always above the
+        // kept list's length: one that is not (a forged or stale row) would
+        // lower a shown count or make the own state unknown.
+        let listed = |v: Option<&Value>| v.and_then(Value::as_array).map_or(0, Vec::len);
         let reactions = walked.get("reactions").and_then(Value::as_object);
-        self.reaction_totals
-            .retain(|k, _| reactions.is_some_and(|r| r.contains_key(k)));
+        self.reaction_totals.retain(|k, n| {
+            reactions
+                .and_then(|r| r.get(k))
+                .is_some_and(|r| *n as usize > listed(r.get("usernames")))
+        });
+        self.replies_total = self
+            .replies_total
+            .filter(|n| *n as usize > listed(walked.get("replies")));
+        self.starred_total = self
+            .starred_total
+            .filter(|n| *n as usize > listed(walked.get("starred")));
     }
 }
 

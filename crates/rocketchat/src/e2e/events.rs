@@ -117,7 +117,7 @@ mod tests {
             cleared: Vec::new(),
             before: None,
         };
-        let ev = crate::session::decode_event(&msg);
+        let ev = crate::session::decode_event(&msg).unwrap();
         assert_eq!(
             RoomE2eKeyRequest::from_event(&ev).map(|r| r.key_id),
             Some(Some("kid".into()))

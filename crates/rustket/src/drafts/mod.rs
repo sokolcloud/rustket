@@ -84,6 +84,8 @@ pub enum Out {
 pub enum Refusal {
     /// Longer than the server's `Message_MaxAllowedSize`.
     TooLong(usize),
+    /// Over the byte limit of a sent text (`text::too_many_bytes`).
+    TooManyBytes,
     /// A slash command: it runs now or not at all.
     Command,
 }
@@ -246,6 +248,10 @@ impl DraftsView {
         if ctext::too_long(&text, max) {
             *confirm = None;
             return vec![Out::Refused(Refusal::TooLong(max))];
+        }
+        if ctext::too_many_bytes(&text) {
+            *confirm = None;
+            return vec![Out::Refused(Refusal::TooManyBytes)];
         }
         if !broad_ok
             && c.confirm_broad
@@ -486,6 +492,39 @@ mod tests {
             ..ctx(&ws)
         };
         assert_eq!(v.update(Msg::SaveEdit, &quiet).len(), 1);
+    }
+
+    /// A scheduled text edited past 1 MiB of UTF-8 is refused like a send;
+    /// the dialog keeps it.
+    #[test]
+    fn an_edit_past_the_byte_limit_stays_in_the_dialog() {
+        let mut ws = ws_with_scheduled();
+        ws.apply_setting(
+            rustket_core::Change::Updated,
+            rocketchat::models::Setting {
+                id: "Message_MaxAllowedSize".into(),
+                value: serde_json::json!(4_000_000),
+                ..Default::default()
+            },
+        );
+        let big = "é".repeat(rocketchat::bound::MAX_TEXT / 2 + 1);
+        let mut v = DraftsView::new();
+        v.update(Msg::Edit("s1".into()), &ctx(&ws));
+        v.update(Msg::EditAction(text_editor::Action::SelectAll), &ctx(&ws));
+        v.update(
+            Msg::EditAction(text_editor::Action::Edit(text_editor::Edit::Paste(
+                std::sync::Arc::new(big.clone()),
+            ))),
+            &ctx(&ws),
+        );
+        assert_eq!(
+            v.update(Msg::SaveEdit, &ctx(&ws)),
+            [Out::Refused(Refusal::TooManyBytes)]
+        );
+        assert!(matches!(
+            &v.dialog,
+            Some(Dialog::Edit { content, .. }) if content.text() == big
+        ));
     }
 
     #[test]

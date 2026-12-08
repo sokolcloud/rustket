@@ -1085,6 +1085,12 @@ admin.mod.message:
   es: "Último mensaje"
   th: "ข้อความล่าสุด"
   zh: "最后一条消息"
+admin.mod.message_unavailable:
+  en: "This message is too large or malformed to show here."
+  ru: "Это сообщение слишком большое или повреждено, его нельзя показать здесь."
+  es: "Este mensaje es demasiado grande o está mal formado para mostrarlo aquí."
+  th: "ข้อความนี้ใหญ่เกินไปหรือมีรูปแบบไม่ถูกต้อง จึงแสดงที่นี่ไม่ได้"
+  zh: "此消息过大或格式有误，无法在此显示。"
 admin.mod.messages:
   en: "Reported messages"
   ru: "Жалобы на сообщения"

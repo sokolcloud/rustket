@@ -50,8 +50,24 @@ impl Composer {
                 self.cancel_edit();
                 return Action::task(self.focus());
             }
+            // Checked again where the edit goes out (whatever opened it), on
+            // the message as it was opened and as the room holds it now: an
+            // edit of a shortened message would save its kept part over the
+            // original. The edit stays open with the text.
+            let now_held =
+                super::find_message(ctx.workspace, &self.rid, self.tmid.as_deref(), &ed.mid);
+            if crate::e2e::room::too_long_to_edit(&ed.message)
+                || now_held.is_some_and(crate::e2e::room::too_long_to_edit)
+            {
+                return Action::effect(error_toast(
+                    t!("room_composer.cannot_edit_too_long").into_owned(),
+                ));
+            }
             if text::too_long(&text, max) {
                 return Action::effect(too_long(max));
+            }
+            if text::too_many_bytes(&text) {
+                return Action::effect(too_many_bytes());
             }
             let rid = self.rid.clone();
             // Encrypted messages are edited encrypted (never with plaintext);
@@ -155,6 +171,10 @@ impl Composer {
         if text::too_long(&full, max) {
             return Action::effect(too_long(max));
         }
+        // Refused before anything is cleared: the text stays in the editor.
+        if text::too_many_bytes(&full) {
+            return Action::effect(too_many_bytes());
+        }
         self.quotes.clear();
         // The sent text does not come back by undo.
         self.reset_text("", 0..0);
@@ -235,6 +255,9 @@ impl Composer {
         if text::too_long(&text, max) {
             return Action::effect(too_long(max));
         }
+        if text::too_many_bytes(&text) {
+            return Action::effect(too_many_bytes());
+        }
         if let Some(ask) = self.ask_broad(&text, ctx) {
             self.broad_poll = Some((text, reactions));
             return ask;
@@ -295,6 +318,10 @@ impl Composer {
         else {
             return Action::none();
         };
+        // An outbox row from before the byte limit stays failed (and whole).
+        if text::too_many_bytes(&m.msg) {
+            return Action::effect(too_many_bytes());
+        }
         ctx.workspace
             .mark_pending_sending(&self.rid, m.tmid.as_deref(), id);
         Action::task(send_task(ctx, m))
@@ -394,6 +421,15 @@ fn too_long(max: usize) -> Effect {
         BannerKind::Error,
         t!("room_composer.too_long_title").into_owned(),
         t!("room_composer.too_long", max = max).into_owned(),
+    )
+}
+
+/// Over the byte limit of [`text::too_many_bytes`].
+pub(crate) fn too_many_bytes() -> Effect {
+    Effect::Toast(
+        BannerKind::Error,
+        t!("room_composer.too_long_title").into_owned(),
+        t!("room_composer.cannot_send_too_long").into_owned(),
     )
 }
 

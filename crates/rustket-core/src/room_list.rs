@@ -603,6 +603,15 @@ fn truncate(s: &str) -> String {
     out
 }
 
+/// Whether a preview or a thread title of `m` says "Encrypted message": an
+/// encrypted message the app has not decrypted in place (once decrypted it
+/// is shown like any other), and a stub, which has nothing to decrypt
+/// (`e2e::shown::is_stub`: a last message's `content` over 64 KiB is removed
+/// by `LAST_MESSAGE`).
+fn is_encrypted_shown(m: &Message) -> bool {
+    m.is_encrypted() && (!crate::e2e::shown::is_decrypted(m) || crate::e2e::shown::is_stub(m))
+}
+
 /// Structured last-message preview.
 pub fn preview(
     ws: &Workspace,
@@ -621,8 +630,7 @@ pub fn preview(
     let author = (!own && (room_type != RoomType::Direct || group_dm))
         .then_some(author_name)
         .flatten();
-    // Decrypted in place by the app: shown like any other message.
-    let encrypted = m.is_encrypted() && !crate::e2e::shown::is_decrypted(m);
+    let encrypted = is_encrypted_shown(m);
     let (kind, key, text): (PreviewKind, String, Option<String>) = if encrypted {
         (PreviewKind::Encrypted, "preview.encrypted".into(), None)
     } else if m.is_system() {
@@ -1075,7 +1083,7 @@ fn thread_title(m: &Message) -> ThreadTitle {
     if crate::thread_index::is_removed(m) {
         return ThreadTitle::Removed;
     }
-    if m.is_encrypted() && !crate::e2e::shown::is_decrypted(m) {
+    if is_encrypted_shown(m) {
         return ThreadTitle::Encrypted;
     }
     let text = m.plain_text_prefix(PREVIEW_SOURCE_CHARS);
@@ -2071,6 +2079,137 @@ mod tests {
         ] {
             assert_eq!(truncate(s), whole_truncate(s), "{s:?}");
         }
+    }
+
+    /// Every message object of a fixture, as JSON.
+    fn fixture_values(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if o.contains_key("_id")
+                    && o.contains_key("rid")
+                    && (o.contains_key("msg") || o.contains_key("attachments"))
+                {
+                    out.push(v.clone());
+                }
+                o.values().for_each(|c| fixture_values(c, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|c| fixture_values(c, out)),
+            _ => {}
+        }
+    }
+
+    /// The light last message (`LAST_MESSAGE`) keeps what the preview reads
+    /// (design §3.3.5, §3.12 item 10): its preview is the full message's.
+    #[test]
+    fn light_last_messages_preview_as_the_full_ones() {
+        use rocketchat::bound;
+        use serde_json::json;
+        let mut ws = Workspace::new();
+        ws.apply_me(me("me", "me"));
+        let mut list = Vec::new();
+        for name in [
+            "channels_history.json",
+            "load_history.json",
+            "load_history_system.json",
+            "chat_get_message.json",
+            "chat_get_pinned.json",
+            "chat_get_threads_list.json",
+            "chat_search.json",
+            "chat_sync_messages.json",
+            "message_forwarded.json",
+            "rooms_media_confirm.json",
+            "rooms_get.json",
+            "e2e/chat_get_message_e2e.json",
+            "e2e/chat_get_message_e2e_upload.json",
+            "e2e/message_pinned_e2e.json",
+        ] {
+            fixture_values(&crate::test_util::fixture(name), &mut list);
+        }
+        let base = |extra: serde_json::Value| {
+            let mut v = json!({"_id": "m", "rid": "r", "msg": "", "ts": "2026-01-01T00:00:00.000Z",
+                               "u": {"_id": "bob", "username": "bob", "name": "Bob"}});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let para = |nodes: serde_json::Value| json!([{"type": "PARAGRAPH", "value": nodes}]);
+        list.extend([
+            // Markdown.
+            base(json!({"msg": "**bold** and _it_", "md": para(json!([
+                {"type": "BOLD", "value": [{"type": "PLAIN_TEXT", "value": "bold"}]},
+                {"type": "PLAIN_TEXT", "value": " and "},
+                {"type": "ITALIC", "value": [{"type": "PLAIN_TEXT", "value": "it"}]},
+            ]))})),
+            base(json!({"msg": "long ".repeat(2000), "md": para(json!([
+                {"type": "PLAIN_TEXT", "value": "long ".repeat(2000)},
+            ]))})),
+            // A link with its preview.
+            base(json!({"msg": "see https://example.com", "md": para(json!([
+                {"type": "PLAIN_TEXT", "value": "see "},
+                {"type": "LINK", "value": {"src": {"type": "PLAIN_TEXT", "value": "https://example.com"},
+                                           "label": [{"type": "PLAIN_TEXT", "value": "https://example.com"}]}},
+            ])), "urls": [{"url": "https://example.com", "meta": {"ogTitle": "Example"}}]})),
+            // A quote.
+            base(json!({"msg": "[ ](https://chat.example.com/x?msg=q) reply",
+                        "attachments": [{"text": "the quoted text", "message_link": "https://chat.example.com/x?msg=q",
+                                         "author_name": "alice"}]})),
+            // A file upload and an image upload.
+            base(json!({"file": {"_id": "f", "name": "a.zip", "type": "application/zip"},
+                        "files": [{"_id": "f", "name": "a.zip", "type": "application/zip"}],
+                        "attachments": [{"type": "file", "title": "a.zip", "title_link": "/file-upload/f/a.zip"}]})),
+            base(json!({"file": {"_id": "i", "name": "cat.png", "type": "image/png"},
+                        "files": [{"_id": "i", "name": "cat.png", "type": "image/png"}],
+                        "attachments": [{"type": "file", "title": "cat.png", "image_url": "/file-upload/i/cat.png",
+                                         "image_type": "image/png", "description": "a cat"}]})),
+            // A bot attachment without a title.
+            base(json!({"attachments": [{"text": "build passed", "color": "#00ff00"}]})),
+            // A system message.
+            base(json!({"t": "room_changed_topic", "msg": "new topic"})),
+            base(json!({"t": "uj", "msg": "bob"})),
+            // An E2E message.
+            base(json!({"t": "e2e", "content": {"algorithm": "rc.v2.aes-sha2", "kid": "k", "iv": "aXY=",
+                                                 "ciphertext": "Y2lwaGVy"}})),
+        ]);
+        assert!(list.len() > 30, "{}", list.len());
+        for v in list {
+            let full: Message = bound::from_value(v.clone(), &bound::MESSAGE).unwrap();
+            let light: Message = bound::from_value(v, &bound::LAST_MESSAGE).unwrap();
+            for (t, dm) in [(RoomType::Channel, false), (RoomType::Direct, false)] {
+                for real in [false, true] {
+                    assert_eq!(
+                        preview(&ws, &light, t, dm, real),
+                        preview(&ws, &full, t, dm, real),
+                        "{}",
+                        full.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// A last message whose envelope `LAST_MESSAGE` removed (over 64 KiB)
+    /// previews as encrypted, also once the app processed it as decrypted
+    /// (it had nothing to decrypt).
+    #[test]
+    fn a_stubbed_last_message_previews_as_encrypted() {
+        use rocketchat::bound;
+        let ws = Workspace::new();
+        let v = serde_json::json!({"_id": "m", "rid": "r", "msg": "", "t": "e2e",
+            "u": {"_id": "bob", "username": "bob"},
+            "content": {"algorithm": "rc.v2.aes-sha2", "kid": "k", "iv": "aXY=",
+                        "ciphertext": "x".repeat(70_000)}});
+        let mut m: Message = bound::from_value(v, &bound::LAST_MESSAGE).unwrap();
+        assert!(m.content.is_none() && m.bounded.encrypted_too_large);
+        let kind = |m: &Message| preview(&ws, m, RoomType::Channel, false, false).kind;
+        assert_eq!(kind(&m), PreviewKind::Encrypted);
+        crate::e2e::shown::set_marker(&mut m, crate::e2e::shown::DECRYPTED);
+        assert_eq!(kind(&m), PreviewKind::Encrypted);
+        assert_eq!(thread_title(&m), ThreadTitle::Encrypted);
+        // A decrypted message with its envelope previews its text.
+        m.content = Some(serde_json::json!({"algorithm": "rc.v2.aes-sha2"}));
+        m.msg = "plain".into();
+        assert_eq!(kind(&m), PreviewKind::Text);
     }
 
     fn entry(s: Subscription) -> RoomEntry {

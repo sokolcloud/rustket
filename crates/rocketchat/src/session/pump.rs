@@ -152,14 +152,11 @@ pub(super) async fn run(
                 }
             },
             m = next_feed(&mut feed), if !terminating => match m {
-                Ok(m) if is_session_stream(&m.collection) => {
-                    let event = decode_event(&m);
-                    if observe(&event) {
-                        out.data(event)
-                    } else {
-                        true
-                    }
-                }
+                Ok(m) if is_session_stream(&m.collection) => match decode_event(&m) {
+                    Some(event) if observe(&event) => out.data(event),
+                    // Not delivered, or refused by the gate: no event.
+                    _ => true,
+                },
                 Ok(_) => true,
                 Err(broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!(dropped = n, "DDP feed lagged; requesting a resync");

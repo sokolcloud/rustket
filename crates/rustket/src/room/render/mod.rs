@@ -12,6 +12,7 @@
 mod attachments;
 pub(crate) mod fold;
 mod linkify;
+mod marks;
 mod md;
 #[cfg(test)]
 pub(crate) use md::overflow_shot as md_overflow_shot;
@@ -290,12 +291,16 @@ pub fn stateless<'a>(ctx: &ViewCtx<'a>) -> RenderCtx<'a> {
     }
 }
 
-/// What follows a message's body whatever draws the body (the markdown
-/// text, a poll card): link previews and the E2E note about plaintext the
-/// server copy also carried.
+/// What follows a message's body when the caller drew the text in place of
+/// the body (a poll card): the body's cut note, link previews, the E2E note
+/// about plaintext the server copy also carried and the note that a
+/// displayed part was dropped.
 pub fn body_trailer(msg: &Message, rc: &RenderCtx<'_>) -> Vec<Element<'static, RenderMsg>> {
     let mut budget = fold::Budget::new(rc.state.level(&msg.id, fold::EXPAND_REST));
-    trailer(msg, rc, &mut budget)
+    // The caller drew the text in place of the body: its cut note goes first.
+    let mut out: Vec<_> = marks::text_cut(msg).into_iter().collect();
+    out.extend(trailer(msg, rc, &mut budget));
+    out
 }
 
 fn trailer(
@@ -305,6 +310,7 @@ fn trailer(
 ) -> Vec<Element<'static, RenderMsg>> {
     let mut out = attachments::link_previews(msg, rc, budget);
     out.extend(crate::e2e::view::plaintext_note(msg));
+    out.extend(marks::part_hidden(msg));
     out
 }
 
@@ -312,11 +318,18 @@ fn trailer(
 /// attachments, downloads). The body, each attachment and the link previews
 /// share the row text budget ([`fold::Budget`]).
 pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, RenderMsg> {
-    // Encrypted messages that are not shown decrypted (pending, failed).
+    let stub = marks::too_large_stub(msg);
+    // Encrypted messages that are not shown decrypted (pending, failed). A
+    // stub is never decrypted: its lock line says why, whatever the keys.
     if let Some(p) = crate::e2e::view::placeholder(msg) {
-        return p;
+        return stub.unwrap_or(p);
     }
     let mut col: Column<'static, RenderMsg> = column![].spacing(SPACE_1);
+    // A stub shown as decrypted (nothing to decrypt): the lock line, then
+    // the server's attachments as before.
+    if let Some(s) = stub {
+        col = col.push(s);
+    }
     let rest = rc.state.level(&msg.id, fold::EXPAND_REST);
     let mut budget = fold::Budget::new(rest);
     // UIKit blocks hide the markdown body (docs/uikit.md §3.1).
@@ -325,9 +338,15 @@ pub fn message_body_with(msg: &Message, rc: &RenderCtx<'_>) -> Element<'static, 
         && let Some(text) = body_part(msg, rc, &mut budget)
     {
         col = col.push(text);
+        if let Some(n) = marks::text_cut(msg) {
+            col = col.push(n);
+        }
     }
     for a in attachments::attachments(msg, rc, &mut budget) {
         col = col.push(a);
+    }
+    if let Some(n) = marks::attachments_hidden(msg) {
+        col = col.push(n);
     }
     if let Some(b) = blocks {
         col = col.push(b);
@@ -592,6 +611,16 @@ pub fn plain_text(msg: &Message) -> String {
     s
 }
 
+/// Whether [`plain_text`] of `msg` is only a beginning: its body was cut,
+/// or (an empty body) a text of the first attachment.
+pub fn plain_text_cut(msg: &Message) -> bool {
+    if msg.plain_text().trim().is_empty() {
+        msg.bounded.cut_attachments.contains(&0)
+    } else {
+        msg.bounded.text_cut.is_some()
+    }
+}
+
 /// Bytes of a text a row key reads: its length and both ends.
 const KEY_WINDOW: usize = 1024;
 
@@ -633,7 +662,7 @@ pub fn message_key(msg: &Message, me: Option<&str>, me_id: Option<&str>) -> u64 
         r.len().hash(&mut h);
         for (k, v) in r {
             hash_window(k, &mut h);
-            v.usernames.len().hash(&mut h);
+            rustket_core::own_state::reaction_count(msg, k).hash(&mut h);
             me.is_some_and(|me| v.usernames.iter().any(|u| u == me))
                 .hash(&mut h);
         }
@@ -649,11 +678,26 @@ pub fn message_key(msg: &Message, me: Option<&str>, me_id: Option<&str>) -> u64 
     } else {
         0xffu8.hash(&mut h);
     }
+    hash_drawn_marks(msg, &mut h);
     h.finish()
+}
+
+/// The marks that change what a row draws: its notes and the "+N" chip
+/// (reaction totals go in through the counts).
+fn hash_drawn_marks(msg: &Message, h: &mut impl Hasher) {
+    let b = &msg.bounded;
+    b.text_cut.is_some().hash(h);
+    b.cut_attachments.hash(h);
+    b.more_attachments.hash(h);
+    b.more_reactions.hash(h);
+    b.part_hidden.hash(h);
+    b.encrypted_too_large.hash(h);
 }
 
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod marks_tests;
 #[cfg(test)]
 mod selection_tests;
 

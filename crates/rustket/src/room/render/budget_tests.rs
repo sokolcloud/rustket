@@ -14,7 +14,7 @@ use rustket_ui::widget::selectable::{Copied, SelectAll};
 use super::{RenderCtx, RenderMsg, RenderState, message_body_with};
 use crate::images::Images;
 
-struct Fx {
+pub(super) struct Fx {
     server_id: ServerId,
     server: ServerUrl,
     ws: Workspace,
@@ -23,7 +23,7 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             server_id: ServerId("s".into()),
             server: ServerUrl::parse("https://chat.example.com").unwrap(),
@@ -33,7 +33,7 @@ impl Fx {
         }
     }
 
-    fn rc(&self) -> RenderCtx<'_> {
+    pub(super) fn rc(&self) -> RenderCtx<'_> {
         RenderCtx {
             server_id: &self.server_id,
             server: &self.server,
@@ -67,7 +67,7 @@ fn ui(
 }
 
 /// What "select all, copy" gives for a rendered body.
-fn copied(msg: &Message, fx: &Fx) -> String {
+pub(super) fn copied(msg: &Message, fx: &Fx) -> String {
     rust_i18n::set_locale("en");
     let (mut ui, renderer) = ui(message_body_with(msg, &fx.rc()));
     ui.operate(&renderer, &mut SelectAll);
@@ -77,7 +77,7 @@ fn copied(msg: &Message, fx: &Fx) -> String {
 }
 
 /// Every plain `text` widget's content (button labels, titles).
-fn labels(msg: &Message, fx: &Fx) -> Vec<String> {
+pub(super) fn labels(msg: &Message, fx: &Fx) -> Vec<String> {
     use iced::advanced::widget::{Id, Operation};
     struct Texts(Vec<String>);
     impl Operation for Texts {
