@@ -181,7 +181,6 @@
     <string name="mobile_room_remove_reaction">移除回应</string>
     <string name="mobile_room_sending">正在发送…</string>
     <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
-    <string name="mobile_room_unread_threads">未读讨论串</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>
     <string name="mobile_room_mark_draft">草稿</string>
@@ -200,6 +199,8 @@
     <string name="mobile_sync_idle">已是最新</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">此讨论串已不存在。</string>
+    <string name="mobile_thread_follow_bell">讨论串关注</string>
+    <string name="mobile_thread_list_failed">无法加载讨论串</string>
     <string name="preview_attachment">附件</string>
     <string name="preview_audio">音频</string>
     <string name="preview_author">%1$s：%2$s</string>
@@ -255,8 +256,18 @@
     <plurals name="room_composer_too_long">
         <item quantity="other">消息最多可包含 %1$d 个字符。</item>
     </plurals>
+    <string name="room_header_threads">讨论串</string>
+    <string name="room_panel_all">全部</string>
     <string name="room_panel_encrypted">已加密</string>
+    <plurals name="room_panel_followers">
+        <item quantity="other">%1$d 位关注者</item>
+    </plurals>
+    <string name="room_panel_following">已关注</string>
+    <string name="room_panel_last_reply">最后回复 %1$s</string>
+    <string name="room_panel_no_threads">没有讨论串</string>
+    <string name="room_panel_replies">回复：%1$s</string>
     <string name="room_panel_retry">重试</string>
+    <string name="room_panel_search_threads">搜索讨论串</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
@@ -264,9 +275,14 @@
     <string name="room_panel_status_offline">离线</string>
     <string name="room_panel_thread">讨论串</string>
     <string name="room_panel_thread_also_send">同时发送至频道</string>
+    <string name="room_panel_thread_follow_failed">无法更改讨论串关注状态</string>
+    <string name="room_panel_thread_following">已关注</string>
+    <string name="room_panel_thread_new_replies">新回复：%1$s</string>
+    <string name="room_panel_thread_not_following">未关注</string>
     <plurals name="room_panel_thread_replies">
         <item quantity="other">%1$d 条回复</item>
     </plurals>
+    <string name="room_panel_unread">未读</string>
     <plurals name="room_render_attachments_hidden">
         <item quantity="other">还有 %1$d 个附件未显示。</item>
     </plurals>
@@ -342,10 +358,12 @@
     <string name="room_timeline_act_copy_text">复制文本</string>
     <string name="room_timeline_act_delete">删除</string>
     <string name="room_timeline_act_edit">编辑</string>
+    <string name="room_timeline_act_follow">关注讨论串</string>
     <string name="room_timeline_act_quote">引用</string>
     <string name="room_timeline_act_react">添加回应</string>
     <string name="room_timeline_act_reactions">谁做出了回应</string>
     <string name="room_timeline_act_reply_thread">在讨论串中回复</string>
+    <string name="room_timeline_act_unfollow">取消关注讨论串</string>
     <string name="room_timeline_cancel">取消</string>
     <string name="room_timeline_close">关闭</string>
     <string name="room_timeline_copied">已复制到剪贴板</string>

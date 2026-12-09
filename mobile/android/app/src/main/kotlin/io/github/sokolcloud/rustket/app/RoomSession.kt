@@ -13,6 +13,8 @@ import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendOptions
+import io.github.sokolcloud.rustket.ffi.ThreadFilter
+import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import io.github.sokolcloud.rustket.ffi.WhoReacted
 import java.time.ZoneId
@@ -20,12 +22,14 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -77,6 +81,12 @@ interface RoomHandle {
 
     suspend fun deleteMessage(id: String)
 
+    /** Follows ([follow] true) or unfollows the thread of message [id] (a parent's or a reply's id, or a thread's own). */
+    suspend fun followThread(id: String, follow: Boolean)
+
+    /** Opens the room's thread list of [filter] and [text] (`Room.thread_list`). */
+    suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle
+
     /** Ends the handle: no callback starts afterwards; releases the object. */
     fun detach()
 }
@@ -115,6 +125,11 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun deleteMessage(id: String) = room.deleteMessage(id)
 
+    override suspend fun followThread(id: String, follow: Boolean) = room.followThread(id, follow)
+
+    override suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle =
+        FfiThreadListHandle(room.threadList(filter, text, observer))
+
     override fun detach() {
         room.detach()
         room.close()
@@ -152,6 +167,28 @@ sealed interface ScrollTarget {
 data class ScrollRequest(val target: ScrollTarget, val seq: Long)
 
 /**
+ * The room's account as a room session watches it: connected (`Connection.Online`) and its
+ * sync idle (`SyncStatus.Idle`).
+ */
+data class AccountLink(val online: Boolean, val syncIdle: Boolean = true)
+
+/**
+ * When the rows on screen are reported again for a new viewing of the facade's. The facade
+ * starts it at a reconnect's resync, in the same turn as the sync it starts, and publishes a
+ * thread's snapshot only when its content changed: so the rows are reported again as soon as
+ * the sync is idle again while the account is online ([reportNow]); and, as before, at the next
+ * snapshot after the account came back online ([reconnected]).
+ */
+object ReconnectRules {
+    /** The account came back online after it was not. */
+    fun reconnected(before: AccountLink?, now: AccountLink): Boolean = before != null && now.online && !before.online
+
+    /** The sync came back to idle after it was not, while online: report the rows on screen now. */
+    fun reportNow(before: AccountLink?, now: AccountLink): Boolean =
+        before != null && now.online && now.syncIdle && !before.syncIdle
+}
+
+/**
  * One room on screen: its `Room` handle, held from [start] until [close] (one handle per
  * room screen, across rotations: the session lives in [AppCore], not in the composition), its
  * timeline as a [TimelineView], its visibility and what it reports as shown.
@@ -160,7 +197,10 @@ data class ScrollRequest(val target: ScrollTarget, val seq: Long)
  * screen ([screen]: [RoomPresence]) and the handle is open; it goes hidden at once otherwise.
  * Each time it becomes visible [viewing] grows and the screen lays out again: only rows laid
  * out then are reported. Reports go only through a visible handle ([ShownReporter]); an
- * app-made jump ([beginJump], [endJump]) starts a new viewing. [screen], [layout],
+ * app-made jump ([beginJump], [endJump]) starts a new viewing, and after a reconnect the rows
+ * on screen are reported again. A thread's session reports as a room's (the parent included):
+ * the facade marks the thread read by itself once its newest reply was reported; the app never
+ * calls `mark_read` on a thread. [screen], [layout],
  * [layoutGone], [pageIfNeeded] and the jump calls come from the main thread; the facade's
  * synchronous calls (`set_visible`, `message_shown`, `discard`) only queue a command and never
  * wait, and they are made under [lock], which [close] takes before it releases the handle.
@@ -185,10 +225,15 @@ class RoomSession(
     focus: ThreadFocus = ThreadFocus.None,
     /** Opens thread [tmid] of this room by its message [id] (a room's session only). */
     private val onOpenThread: (id: String, tmid: String, focus: ThreadFocus) -> Unit = { _, _, _ -> },
-    /** A monotonic clock in milliseconds (the app's [AppCore.clock]): the marker's pause, the menu's arming. */
+    /** A monotonic clock in milliseconds (the app's [AppCore.clock]): the menu's arming. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Set on a thread's session: [open] opens the thread, and leaving cancels an open still under way. */
     val thread: OpenThread? = null,
+    /**
+     * The room's account, connected and syncing, as it changes: after a reconnect the facade
+     * starts a new viewing, so the rows on screen are reported again ([ReconnectRules]).
+     */
+    private val online: Flow<AccountLink> = emptyFlow(),
 ) {
     private val flows = RoomFlows()
     private val lock = Any()
@@ -223,10 +268,21 @@ class RoomSession(
     private var jump: Job? = null
     private var highlightJob: Job? = null
     private var seq = 0L
+    /**
+     * The reply a thread opened at ([ThreadFocus.Row]) while the list has not gone to it: no row
+     * is reported meanwhile (the reporter is paused from the start), so that the newest replies
+     * laid out first never count as seen ([focusReply]).
+     */
     private var focusRow: String? = (focus as? ThreadFocus.Row)?.id
+    private var focusRequest: ScrollRequest? = null
+    private var focusJob: Job? = null
     private var focusComposer = focus == ThreadFocus.Composer
-    private var jumpPaused = false
-    private val marker = ThreadMarker()
+    /** A reconnect was seen: the rows on screen are reported again after the next snapshot. */
+    private var reconnected = false
+
+    init {
+        if (focusRow != null) reporter.pause()
+    }
 
     /** A thread's "Also send to channel" box. */
     val alsoSend = AlsoSendBox()
@@ -266,7 +322,11 @@ class RoomSession(
     /** Whether the room is visible to the facade now. */
     val visible: StateFlow<Boolean> = visibleFlow.asStateFlow()
 
-    /** Grows each time the room becomes visible: the screen reports what is on screen then. */
+    /**
+     * Grows each time the room becomes visible, and when the rows on screen are to be reported
+     * again (a reconnect, a reply's focus that ended without a jump): the screen reports what is
+     * on screen then.
+     */
     val viewing: StateFlow<Long> = viewingFlow.asStateFlow()
 
     /** The row a jump went to, marked for a moment (as the desktop marks it). */
@@ -307,10 +367,36 @@ class RoomSession(
                 // the wait go to the screen in the same value as the state they were judged by.
                 synchronized(lock) {
                     viewFlow.value = withBar(built, waitedLong)
-                    if (thread != null) threadStep(snapshot)
+                    if (thread != null) alsoSend.observe(snapshot.thread?.alsoSendDefault)
+                    if (reconnected) {
+                        reconnected = false
+                        reportAgain()
+                    }
                 }
             }
         }
+        scope.launch {
+            var before: AccountLink? = null
+            online.distinctUntilChanged().collect { now ->
+                synchronized(lock) {
+                    // Back online after it was not: the facade's viewing starts over.
+                    if (ReconnectRules.reconnected(before, now)) reconnected = true
+                    // Its sync is over: the new viewing has begun, and nothing may change in a thread.
+                    if (ReconnectRules.reportNow(before, now)) reportAgain()
+                }
+                before = now
+            }
+        }
+    }
+
+    /**
+     * Under [lock]: the rows on screen are reported again, as for a new viewing of the facade's
+     * (a reconnect), once the screen lays out the view now drawn ([viewing] grows).
+     */
+    private fun reportAgain() {
+        if (!applied || closed) return
+        reporter.layoutGone()
+        viewingFlow.value += 1
     }
 
     /**
@@ -395,6 +481,7 @@ class RoomSession(
         if (keep) {
             phaseFlow.value = RoomPhase.Open
             followDraft(h)
+            focusRow?.let { focusReply(h, it) }
         } else {
             h.detach()
         }
@@ -465,7 +552,6 @@ class RoomSession(
         reporter.shown(target)
         visibleFlow.value = target
         if (target) viewingFlow.value += 1
-        checkMark()
     }
 
     /**
@@ -490,7 +576,6 @@ class RoomSession(
         onScreen = rows.mapTo(HashSet()) { it.id }
         reporter.layout(rows)
         noteFirstBelow()
-        checkMark()
     }
 
     /**
@@ -511,7 +596,6 @@ class RoomSession(
      * list lays out is not reported, and the rows passed over are never counted as seen.
      */
     fun beginJump() = synchronized(lock) {
-        jumpPaused = true
         reporter.pause()
     }
 
@@ -521,8 +605,9 @@ class RoomSession(
      * the range of what was seen restarts, as when the room becomes visible again).
      */
     fun endJump(rows: List<OnScreen>?, epoch: ULong) = synchronized(lock) {
-        jumpPaused = false
         if (closed) return@synchronized
+        // A jump ends a reply's focus: the list went to it, or the user went elsewhere.
+        endFocus(restart = false)
         if (applied) {
             handle?.setVisible(false)
             handle?.setVisible(true)
@@ -531,7 +616,6 @@ class RoomSession(
         onScreen = fresh?.mapTo(HashSet()) { it.id } ?: emptySet()
         reporter.restart(fresh)
         noteFirstBelow()
-        checkMark()
     }
 
     /**
@@ -580,7 +664,7 @@ class RoomSession(
                 composer.sent()
                 if (thread != null) alsoSend.sent(flows.timeline.value?.thread?.alsoSendDefault)
                 // The own message, also when the list was scrolled up (as the desktop).
-                synchronized(lock) { if (!closed) scrollFlow.value = ScrollRequest(ScrollTarget.Bottom, ++seq) }
+                request(ScrollTarget.Bottom)
             } catch (e: CancellationException) {
                 // Not known to be refused: only that it was not sent.
                 composer.refused(text("room_timeline.not_sent"))
@@ -747,13 +831,17 @@ class RoomSession(
     }
 
     private fun request(target: ScrollTarget) = synchronized(lock) {
-        if (!closed) scrollFlow.value = ScrollRequest(target, ++seq)
+        if (closed) return@synchronized
+        // A request of its own replaces the focused reply's: that focus ends here.
+        if (focusRequest != null) endFocus(restart = true)
+        scrollFlow.value = ScrollRequest(target, ++seq)
     }
 
     /** The screen scrolled where [request] asked (or gave up); a jump to a row marks it for a moment. */
     fun scrolled(request: ScrollRequest, reached: Boolean = true) {
         if (!scrollFlow.compareAndSet(request, null)) return
-        synchronized(lock) { checkMark() }
+        // The list could not go to the focused reply: it shows the newest replies, reported now.
+        if (!reached) synchronized(lock) { if (request == focusRequest) endFocus(restart = true) }
         val target = request.target as? ScrollTarget.Row ?: return
         if (!reached) return
         highlightJob?.cancel()
@@ -767,65 +855,103 @@ class RoomSession(
     /** Opens thread [tmid] of this room by its message [id] ("Reply in thread", a summary, "Replied in a thread", the button). */
     fun openThread(id: String, tmid: String, focus: ThreadFocus) = onOpenThread(id, tmid, focus)
 
+    /**
+     * What opens the room's thread lists, once the room's handle is open (a room's session
+     * only); throws `UnknownRoom` when it will not be (the room could not be opened, or left).
+     */
+    suspend fun listOpener(): ThreadListOpener {
+        phase.first { it != RoomPhase.Opening }
+        val h = synchronized(lock) { handle.takeUnless { closed } } ?: throw FfiException.UnknownRoom()
+        return ThreadListOpener { filter, text, observer -> h.threadList(filter, text, observer) }
+    }
+
+    /** The thread's bell (a thread's session only): follows ([on]) or unfollows it, by its own id. */
+    fun followThread(on: Boolean) {
+        val tmid = flows.timeline.value?.thread?.tmid ?: thread?.tmid ?: return
+        actions.follow(tmid, tmid, on)
+    }
+
     /** "Reply in thread" opened this thread: true once, when the composer should take the focus. */
     fun takeComposerFocus(): Boolean = synchronized(lock) { focusComposer.also { focusComposer = false } }
 
     /**
-     * Under [lock], on a thread's session, for each new [snapshot]: the box follows the facade's
-     * default; a reply to go to ([ThreadFocus.Row]) is asked for once the first page is in, if it
-     * is among its rows (no paging to find it); then the read rule.
+     * A thread opened at reply [id] ([ThreadFocus.Row]): once the first page is in, older pages
+     * are loaded while the reply is not among the rows and the thread has older replies, each
+     * time waiting for the page; then the list is asked to go to it as a new viewing (its
+     * [endJump] ends the focus). A failed page (a rate limit included), the start of the thread
+     * without the reply, [JumpRules.MAX_PAGES] pages or the user taking the list ([cancelJump])
+     * end the focus where the list is, at the newest replies: rows are reported from then on.
      */
-    private fun threadStep(snapshot: TimelineSnapshot) {
-        alsoSend.observe(snapshot.thread?.alsoSendDefault)
-        val id = focusRow
-        if (id != null && (snapshot.firstPageLoaded || snapshot.historyError != null)) {
-            focusRow = null
-            if (snapshot.rows.any { it.id == id } && !closed) scrollFlow.value = ScrollRequest(ScrollTarget.Row(id, newViewing = true), ++seq)
+    private fun focusReply(h: RoomHandle, id: String) {
+        val job = scope.launch {
+            var found = false
+            try {
+                found = pageTo(h, id)
+            } finally {
+                if (!found) synchronized(lock) { endFocus(restart = true) }
+            }
         }
-        checkMark()
+        synchronized(lock) {
+            if (focusRow == null) {
+                job.cancel()
+                return
+            }
+            focusJob = job
+            // The user taking the list ([cancelJump]) ends it.
+            jump = job
+        }
     }
 
-    /**
-     * Under [lock]: the thread's read rule ([ThreadMarker]) against the view drawn and the rows
-     * laid out; a call it asks for runs on [scope], a failure is tried again after its pause.
-     */
-    private fun checkMark() {
-        if (thread == null) return
-        val h = handle ?: return
-        if (closed) return
-        val snapshot = viewFlow.value.snapshot ?: return
-        val info = snapshot.thread ?: return
-        val newest = snapshot.rows.lastOrNull()?.id ?: info.parent?.id
-        val conditions = ThreadMarker.Conditions(
-            onScreen = applied,
-            firstPageLoaded = snapshot.firstPageLoaded,
-            jumping = jumpPaused || scrollFlow.value != null || jump?.isActive == true || focusRow != null,
-            listed = info.tmid in snapshot.header.unreadThreads,
-            newest = newest,
-            newestLaidOut = newest != null && newest in onScreen,
-        )
-        if (!marker.due(conditions, clock())) return
-        scope.launch {
-            val ok = try {
-                h.markRead(false)
-                true
+    /** Pages until reply [id] is a row and asks the list to go there; false when it ends without. */
+    private suspend fun pageTo(h: RoomHandle, id: String): Boolean {
+        var pages = 0
+        while (true) {
+            val snapshot = flows.timeline.first {
+                it != null && !it.loadingBefore && (it.firstPageLoaded || it.historyError != null)
+            } ?: return false
+            if (snapshot.rows.any { it.id == id }) {
+                return synchronized(lock) {
+                    if (closed || focusRow != id) return@synchronized false
+                    val r = ScrollRequest(ScrollTarget.Row(id, newViewing = true), ++seq)
+                    focusRequest = r
+                    scrollFlow.value = r
+                    true
+                }
+            }
+            if (snapshot.historyError != null || !snapshot.hasMoreBefore || ++pages > JumpRules.MAX_PAGES) return false
+            val loaded = try {
+                h.loadOlder()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log("thread mark read failed: ${e.javaClass.simpleName}")
-                false
+                log("focus: load older failed: ${e.javaClass.simpleName}")
+                return false
             }
-            synchronized(lock) {
-                marker.answered(ok, clock())
-                // A reply laid out while the call was out (the marker refused it then).
-                if (ok) checkMark()
+            val changed = withTimeoutOrNull(if (loaded) PAGE_WAIT_MS else BUSY_WAIT_MS) {
+                flows.timeline.first { it != null && JumpRules.moved(snapshot, it) }
             }
-            if (!ok) {
-                delay(ThreadMarker.RETRY_MS)
-                synchronized(lock) { checkMark() }
-            }
+            if (changed == null && !loaded) return false
         }
     }
+
+    /**
+     * Under [lock]: a reply's focus ends; [restart]: without a jump of the list (the reply not
+     * found, or the list could not go to it), so the rows on screen are reported from now on.
+     */
+    private fun endFocus(restart: Boolean) {
+        if (focusRow == null) return
+        focusRow = null
+        focusRequest = null
+        focusJob?.cancel()
+        focusJob = null
+        if (!restart || closed) return
+        reporter.restart(null)
+        // The screen lays out again and reports what is on screen.
+        if (applied) viewingFlow.value += 1
+    }
+
+    /** Whether a reply's focus still holds the reports back (for tests). */
+    internal val focusing: Boolean get() = synchronized(lock) { focusRow != null }
 
     /** Ends the handle (once) and the session's work. */
     fun close() {

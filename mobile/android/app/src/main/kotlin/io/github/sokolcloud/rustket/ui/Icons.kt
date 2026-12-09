@@ -194,6 +194,20 @@ object AppIcons {
     )
     val Check = filled("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
 
+    // A thread's bell (Material Symbols' notifications, notifications_off, notifications_none).
+    val Bell = filled(
+        "bell",
+        "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.89,2 2,2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4c0,-0.83 " +
+            "-0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z",
+    )
+    val BellSilent: ImageVector get() = BellOff
+    val BellUnknown = filled(
+        "bell_unknown",
+        "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.9,2 2,2zM18,16v-5c0,-3.07 -1.63,-5.64 -4.5,-6.32V4c0,-0.83 " +
+            "-0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.64,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2zM16,17H8v-6" +
+            "c0,-2.48 1.51,-4.5 4,-4.5s4,2.02 4,4.5v6z",
+    )
+
     fun kind(kind: KindIcon): ImageVector = when (kind) {
         KindIcon.CHANNEL -> Hash
         KindIcon.PRIVATE -> Lock

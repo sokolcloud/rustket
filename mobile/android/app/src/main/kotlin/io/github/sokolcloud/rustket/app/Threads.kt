@@ -2,10 +2,13 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.BadgeVariant
 import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.FollowState
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageRow
-import io.github.sokolcloud.rustket.ffi.RoomHeader
+import io.github.sokolcloud.rustket.ffi.Participant
+import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import io.github.sokolcloud.rustket.ffi.ThreadMark
+import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,27 +62,32 @@ class AlsoSendBox {
     }
 }
 
+/**
+ * A thread's bell: [state] as the latest snapshot says (no change of the app's own), [busy]
+ * while a follow or unfollow of the thread has not answered (the bell takes no tap then).
+ */
+data class Bell(val state: FollowState, val busy: Boolean) {
+    /** The state in words (the bell's state description); null for `Unknown`: neither state is drawn. */
+    val label: LocalizedText?
+        get() = when (state) {
+            FollowState.FOLLOWING -> text("room_panel.thread_following")
+            FollowState.NOT_FOLLOWING -> text("room_panel.thread_not_following")
+            FollowState.UNKNOWN -> null
+        }
+
+    /** What a tap may ask (`follow` values): the other state, or both (a menu) when the state is unknown. */
+    val choices: List<Boolean>
+        get() = when (state) {
+            FollowState.FOLLOWING -> listOf(false)
+            FollowState.NOT_FOLLOWING -> listOf(true)
+            FollowState.UNKNOWN -> listOf(true, false)
+        }
+}
+
 /** How a thread is opened: by message [id], as thread [tmid] (its parent's id). */
 data class ThreadOpen(val id: String, val tmid: String)
 
-/** The room's "Unread threads" button. */
-data class ThreadButton(
-    /** The thread a tap opens (the first of `unread_threads`). */
-    val first: String,
-    val count: ULong,
-    val tone: BadgeTone,
-)
-
 object ThreadRules {
-    /** The button of a room's [header] (never on a thread screen); null while no thread is unread. */
-    fun button(header: RoomHeader?): ThreadButton? {
-        val ids = header?.unreadThreads.orEmpty()
-        val first = ids.firstOrNull() ?: return null
-        val indicator = header?.threadsUnread
-        val count = indicator?.count?.takeIf { it > 0u } ?: ids.size.toULong()
-        return ThreadButton(first, count, RowRules.tone(indicator?.variant))
-    }
-
     /**
      * How the thread of [row] (a parent, or a reply also sent to the room) opens: as the thread
      * it is in, by the row itself once it is sent (the list goes to it), by the parent while it
@@ -120,8 +128,45 @@ object ThreadRules {
         )
     }
 
+    /** The faces of a thread's summary: its first participants, at most [FACES] (as the desktop's). */
+    fun faces(summary: ThreadSummary): List<Participant> = summary.participants.take(FACES)
+
+    const val FACES = 3
+
     /** "%{count} reply" under a thread's title. */
     fun replies(count: ULong): LocalizedText = text("room_panel.thread_replies", "count" to count.toLong())
+
+    /**
+     * The bell of the thread [info] describes, while the facade offers one (`following` known);
+     * [busy]: the threads whose follow call has not answered.
+     */
+    fun bell(info: ThreadInfo?, busy: Set<String>): Bell? {
+        val state = info?.following ?: return null
+        return Bell(state, info.tmid in busy)
+    }
+
+    /** "Follow thread" ([on]) or "Unfollow thread": the menu's words, also of the bell's menu. */
+    fun followAction(on: Boolean): LocalizedText = text(if (on) "room_timeline.act_follow" else "room_timeline.act_unfollow")
+
+    /** "Couldn't change thread following". */
+    fun followFailed(): LocalizedText = text("room_panel.thread_follow_failed")
+
+    /** The bell's name for a screen reader ("Thread following"); its state goes with it. */
+    fun bellName(): LocalizedText = text("mobile.thread.follow_bell")
+
+    /**
+     * What the button to the bottom says about the [count] rows below the view: "New replies:
+     * %{count}" in a thread ([thread]), the room's "%{count} new messages" otherwise.
+     */
+    fun newBelow(count: Int, thread: Boolean): LocalizedText =
+        if (thread) text("room_panel.thread_new_replies", "count" to count.toString()) else text("room_timeline.new_messages", "count" to count.toString())
+
+    /**
+     * Whether a thread's "Also send to channel" box goes beside the field as a toggle rather than
+     * on a row of its own: a window lower than [QuoteBars.LOW_WINDOW_DP] with the keyboard up,
+     * where the row would take the field's place.
+     */
+    fun alsoSendInline(windowHeightDp: Int, keyboard: Boolean): Boolean = keyboard && windowHeightDp < QuoteBars.LOW_WINDOW_DP
 
     /** The sentence of a thread ended by the facade ("This thread no longer exists."). */
     fun gone(): LocalizedText = text("mobile.thread.closed_gone")

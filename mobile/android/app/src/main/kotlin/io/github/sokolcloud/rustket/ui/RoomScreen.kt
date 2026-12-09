@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -64,6 +67,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -82,7 +86,6 @@ import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Composer
 import io.github.sokolcloud.rustket.app.ErrorText
-import io.github.sokolcloud.rustket.app.ThreadFocus
 import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.FollowRules
 import io.github.sokolcloud.rustket.app.LaidOut
@@ -105,7 +108,6 @@ import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.TopState
 import io.github.sokolcloud.rustket.app.UnreadBar
 import io.github.sokolcloud.rustket.app.VisibleRows
-import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.SendAvailability
@@ -437,7 +439,7 @@ private fun Messages(core: AppCore, serverId: String, session: RoomSession, view
             }
         }
         if (!atBottom) {
-            JumpToBottom(newBelow, Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
+            JumpToBottom(newBelow, session.thread != null, Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
                 jumps.launch { jumpToBottom(session, listState) { currentView } }
             }
         }
@@ -493,11 +495,12 @@ private suspend fun scrollToTop(state: LazyListState, index: Int) {
 }
 
 @Composable
-private fun JumpToBottom(newBelow: Int, modifier: Modifier, onClick: () -> Unit) {
+private fun JumpToBottom(newBelow: Int, thread: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val label = str(R.string.room_timeline_jump_to_latest)
     SmallFloatingActionButton(onClick = onClick, modifier = modifier) {
         if (newBelow > 0) {
-            val count = tr(text("room_timeline.new_messages", "count" to newBelow.toString()))
+            // "New replies: N" in a thread, as the desktop's thread panel says it.
+            val count = tr(ThreadRules.newBelow(newBelow, thread))
             BadgedBox(badge = { Badge { Text(newBelow.toString()) } }) {
                 Icon(AppIcons.ArrowDown, contentDescription = count)
             }
@@ -594,8 +597,14 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
     LaunchedEffect(editing?.id) { if (editing != null) focus.requestFocus() }
     // "Reply in thread" opened this thread: the field takes the focus once.
     LaunchedEffect(session) { if (session.takeComposerFocus()) focus.requestFocus() }
+    val density = LocalDensity.current
+    val windowDp = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }.value.toInt()
+    // A low window with the keyboard up: the box goes into the field's row, so that it never
+    // takes the field's place.
+    val alsoSend = session.thread != null && editing == null
+    val alsoInline = alsoSend && ThreadRules.alsoSendInline(windowDp, keyboard = WindowInsets.ime.getBottom(density) > 0)
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (session.thread != null && editing == null) AlsoSendLine(session)
+        if (alsoSend && !alsoInline) AlsoSendLine(session)
         state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
         if (state.lookingUp) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -613,13 +622,13 @@ private fun ComposerArea(composer: Composer, session: RoomSession, send: SendAva
         if (state.quotes.isNotEmpty()) {
             // Bounded: many quotes scroll, and the bars take only what the field and the button
             // leave (down to nothing in a low window with the keyboard up).
-            val windowDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-            val max = QuoteBars.maxHeightDp(windowDp.value.toInt()).dp
+            val max = QuoteBars.maxHeightDp(windowDp).dp
             Column(Modifier.weight(1f, fill = false).heightIn(max = max).verticalScroll(rememberScrollState())) {
                 for (q in state.quotes) QuoteBar(q) { composer.removeQuote(q.id) }
             }
         }
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(start = 8.dp, end = 4.dp, bottom = 4.dp)) {
+            if (alsoInline) AlsoSendToggle(session)
             TextField(
                 value = value,
                 onValueChange = {
@@ -671,6 +680,37 @@ private fun AlsoSendLine(session: RoomSession) {
         Checkbox(checked = checked, onCheckedChange = null)
         Spacer(Modifier.width(8.dp))
         Text(str(R.string.room_panel_thread_also_send), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/**
+ * The same box beside the field (a low window with the keyboard up): a 48 dp toggle with its
+ * label on one line, cut, at most about a third of the row.
+ */
+@Composable
+private fun AlsoSendToggle(session: RoomSession) {
+    val checked by session.alsoSend.checked.collectAsStateWithLifecycle()
+    val label = str(R.string.room_panel_thread_also_send)
+    val density = LocalDensity.current
+    val third = with(density) { LocalWindowInfo.current.containerSize.width.toDp() } / 3
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .widthIn(max = third)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = session.alsoSend::set)
+            .semantics { contentDescription = label }
+            .padding(end = 4.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(48.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            // The row says it: the text is not read a second time.
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -810,21 +850,6 @@ fun ThreadTitle(core: AppCore, screen: Screen.Thread) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-        }
-    }
-}
-
-/** The room's "Unread threads" button: shown while the room has unread threads; a tap opens the first. */
-@Composable
-fun UnreadThreadsAction(core: AppCore, screen: Screen.Room) {
-    val session by core.session.collectAsStateWithLifecycle()
-    val s = session?.takeIf { it.key == OpenRoom(screen.serverId, screen.rid) && it.thread == null } ?: return
-    val header = s.timeline.collectAsStateWithLifecycle().value?.header
-    val button = ThreadRules.button(header) ?: return
-    val (bg, fg) = toneColors(button.tone)
-    IconButton(onClick = { s.openThread(button.first, button.first, ThreadFocus.None) }) {
-        BadgedBox(badge = { Badge(containerColor = bg, contentColor = fg) { Text(button.count.toString()) } }) {
-            Icon(AppIcons.Thread, contentDescription = str(R.string.mobile_room_unread_threads))
         }
     }
 }

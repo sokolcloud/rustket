@@ -34,11 +34,14 @@ import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.OpenThread
+import io.github.sokolcloud.rustket.app.OpenThreadList
 import io.github.sokolcloud.rustket.app.QuoteDraft
 import io.github.sokolcloud.rustket.app.SavedEdit
 import io.github.sokolcloud.rustket.app.SavedNav
+import io.github.sokolcloud.rustket.app.ThreadQuery
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.ConnectionState
+import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ui.AppShell
 import io.github.sokolcloud.rustket.ui.LocalPictures
 import io.github.sokolcloud.rustket.ui.RustketTheme
@@ -98,7 +101,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         // Ids: the workspace, the room on screen, the account screen.
-        val nav = SavedNav.of(core.nav.value)
+        val nav = SavedNav.of(core.nav.value, core.threadListQuery())
         outState.putString(KEY_SELECTED, nav.selected)
         outState.putString(KEY_ROOM_SERVER, nav.room?.serverId)
         outState.putString(KEY_ROOM, nav.room?.rid)
@@ -106,6 +109,12 @@ class MainActivity : ComponentActivity() {
         // The thread over the room: the message it was opened by, and the thread's own id.
         outState.putString(KEY_THREAD, nav.thread?.id)
         outState.putString(KEY_THREAD_TMID, nav.thread?.tmid)
+        // The thread list over the room (under that thread or not): its pill and search text.
+        outState.putBoolean(KEY_THREAD_LIST, nav.threadList != null)
+        nav.listQuery?.let { q ->
+            outState.putString(KEY_THREAD_LIST_FILTER, q.filter.name)
+            outState.putString(KEY_THREAD_LIST_TEXT, q.text)
+        }
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
         // the saved state can carry; the core keeps drafts in memory only.
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
@@ -160,6 +169,11 @@ class MainActivity : ComponentActivity() {
             room = if (server != null && rid != null) OpenRoom(server, rid) else null,
             accountScreen = state.getString(KEY_ACCOUNT),
             thread = if (server != null && rid != null && thread != null && tmid != null) OpenThread(server, rid, thread, tmid) else null,
+            threadList = if (server != null && rid != null && state.getBoolean(KEY_THREAD_LIST)) OpenThreadList(server, rid) else null,
+            listQuery = ThreadQuery(
+                filter = ThreadFilter.entries.firstOrNull { it.name == state.getString(KEY_THREAD_LIST_FILTER) } ?: ThreadFilter.ALL,
+                text = state.getString(KEY_THREAD_LIST_TEXT).orEmpty(),
+            ),
         )
     }
 
@@ -270,6 +284,9 @@ private const val KEY_ROOM = "nav.room.rid"
 private const val KEY_ACCOUNT = "nav.account"
 private const val KEY_THREAD = "nav.thread"
 private const val KEY_THREAD_TMID = "nav.thread.tmid"
+private const val KEY_THREAD_LIST = "nav.thread_list"
+private const val KEY_THREAD_LIST_FILTER = "nav.thread_list.filter"
+private const val KEY_THREAD_LIST_TEXT = "nav.thread_list.text"
 private const val KEY_DRAFT = "nav.room.draft"
 private const val KEY_THREAD_DRAFT = "nav.thread.draft"
 

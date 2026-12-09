@@ -241,6 +241,23 @@ room_timeline.act_reply_thread
 room_panel.thread_replies
 room_panel.thread_also_send
 room_panel.retry
+# Threads part two on Android: the bell, the menu's follow, new replies below the view.
+room_panel.thread_following
+room_panel.thread_not_following
+room_panel.thread_follow_failed
+room_panel.thread_new_replies
+room_timeline.act_follow
+room_timeline.act_unfollow
+# Threads part two on Android: the room's Threads button and the thread list.
+room_header.threads
+room_panel.all
+room_panel.following
+room_panel.unread
+room_panel.search_threads
+room_panel.replies
+room_panel.last_reply
+room_panel.followers
+room_panel.no_threads
 # What the core's bounds cut from a message (MessageBody::Rich.text_cut, MessageRow.more_attachments,
 # MessageRow.part_hidden) and the copy of a cut text.
 room_render.text_cut

@@ -12,6 +12,8 @@ import io.github.sokolcloud.rustket.ffi.RoomClosedReason
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.ThreadFilter
+import io.github.sokolcloud.rustket.ffi.ThreadListObserver
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import io.github.sokolcloud.rustket.ffi.WhoReacted
 import io.github.sokolcloud.rustket.waitUntil
@@ -112,6 +114,24 @@ class FakeRoom : RoomHandle {
 
     override fun detach() {
         calls += "detach"
+    }
+
+    /** What `thread_list` answers (may throw); every call is recorded. */
+    var threadListAnswer: suspend (ThreadFilter, String, ThreadListObserver) -> ThreadListHandle = { _, _, _ -> throw FfiException.UnknownRoom() }
+
+    override suspend fun threadList(filter: ThreadFilter, text: String, observer: ThreadListObserver): ThreadListHandle {
+        calls += "threads:$filter|$text"
+        check()
+        return threadListAnswer(filter, text, observer)
+    }
+
+    /** What `follow_thread` waits for before it answers (each call; may throw). */
+    var followAnswer: suspend (String, Boolean) -> Unit = { _, _ -> }
+
+    override suspend fun followThread(id: String, follow: Boolean) {
+        calls += "follow:$id|$follow"
+        check()
+        followAnswer(id, follow)
     }
 
     /** What the message actions answer (each may throw); every call is recorded. */

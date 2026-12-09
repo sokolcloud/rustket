@@ -77,6 +77,7 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.ThreadFocus
 import io.github.sokolcloud.rustket.app.ThreadRules
+import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
@@ -276,7 +277,7 @@ fun MessageLine(
                         Reactions(serverId, row, canReact, busy, actions)
                     }
                     if (session.thread == null) {
-                        row.thread?.let { ThreadLine(it, formats) { session.openThread(row.id, row.id, ThreadFocus.None) } }
+                        row.thread?.let { ThreadLine(serverId, it, formats, core.clock) { session.openThread(row.id, row.id, ThreadFocus.None) } }
                     }
                     if (row.delivery is Delivery.Failed) Failed(session, row)
                 }
@@ -669,11 +670,11 @@ internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
 private val EMOJI_SIZE = 18.dp
 
 /**
- * A parent's thread summary: "%{count} reply", "Last reply …" and the unread mark; the whole
- * line (48 dp high) opens the thread.
+ * A parent's thread summary: up to three participants' faces, "%{count} reply", "Last reply …"
+ * and the unread mark, as the desktop's; the whole line (48 dp high) opens the thread.
  */
 @Composable
-private fun ThreadLine(summary: ThreadSummary, formats: RoomFormats, onOpen: () -> Unit) {
+private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFormats, clock: () -> Long, onOpen: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -684,6 +685,13 @@ private fun ThreadLine(summary: ThreadSummary, formats: RoomFormats, onOpen: () 
     ) {
         Icon(AppIcons.Thread, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
+        // Faces only: a participant has no name here, and the count says the rest.
+        val faces = ThreadRules.faces(summary)
+        for (p in faces) {
+            Avatar(serverId, p.avatarUrl, "", KindIcon.DIRECT, FACE, clock)
+            Spacer(Modifier.width(2.dp))
+        }
+        if (faces.isNotEmpty()) Spacer(Modifier.width(4.dp))
         Text(
             tr(RowTexts.replies(summary.replies)),
             style = MaterialTheme.typography.labelLarge,
@@ -703,19 +711,27 @@ private fun ThreadLine(summary: ThreadSummary, formats: RoomFormats, onOpen: () 
         }
         summary.unread?.let { mark ->
             Spacer(Modifier.width(8.dp))
-            val label = ThreadRules.markLabel(mark)?.let { tr(it) }
-            val color = toneColors(RowRules.tone(mark.variant)).first
-            val size = if (mark.filled) 12.dp else 8.dp
-            Box(
-                Modifier
-                    .size(size)
-                    .clip(CircleShape)
-                    .background(color)
-                    .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
-            )
+            ThreadMarkDot(mark)
         }
     }
 }
+
+/** A thread's unread mark: filled and labelled, or a plain dot, in the colour of its kind. */
+@Composable
+fun ThreadMarkDot(mark: ThreadMark) {
+    val label = ThreadRules.markLabel(mark)?.let { tr(it) }
+    val color = toneColors(RowRules.tone(mark.variant)).first
+    val size = if (mark.filled) 12.dp else 8.dp
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(color)
+            .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
+    )
+}
+
+private val FACE = 18.dp
 
 /** "Replied in a thread: …" above a reply also sent to the room; a tap opens the thread at it. */
 @Composable

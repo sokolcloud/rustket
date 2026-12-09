@@ -31,7 +31,7 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core`. |
 | M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app calls none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
-| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer ([README](../mobile/android/README.md), App structure). iOS: diagnostic screens only. |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, copy link, edit, follow and unfollow the thread, delete); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging) ([README](../mobile/android/README.md), App structure, Threads). iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -1361,7 +1361,10 @@ the notice.
   (lay them out as they come). A viewing starts over when the thread is
   shown again (no handle of it was visible), at a reconnect, a suspension
   and a reload of the thread: what was reported before counts no more, so
-  report the rows on screen again after the next snapshot, as for a room.
+  report the rows on screen again. After a reconnect do it when the
+  account's `sync` is `Idle` again (the viewing starts over when the
+  catch-up starts, and a thread whose content did not change publishes no
+  snapshot to wait for), besides after the next snapshot, as for a room.
   Reports of a hidden handle, of a pending, failed or ephemeral row and of
   an unknown id count nothing. Both reading rules (`mark_read_on_open`)
   read threads this way: a thread opened at an older reply stays unread
@@ -1757,7 +1760,10 @@ to 12; the read rule of item 9, the follow call and the thread list, items
     `ThreadList.follow_thread(tmid, follow)`): the bell in the thread's
     header while `thread.following` is `Some` ("Following" / "Not
     following", `room_panel.thread_following`,
-    `room_panel.thread_not_following`), on parent rows and in list rows.
+    `room_panel.thread_not_following`) and in list rows; a parent row
+    carries the state too (`ThreadSummary.following`) for a host that wants
+    it there (the desktop and the Android app draw no bell under a parent;
+    its menu has Follow and Unfollow).
     `Unknown` draws neither state and offers both actions; Follow then
     makes it `Following`, Unfollow leaves it `Unknown` (the user is not
     among the followers the core kept, so there is nothing to take out).
@@ -3122,9 +3128,7 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   - A selection in the notices covers only the blocks on screen (Compose's
     lazy list).
 
-- Threads (F4): the Android app does not use the follow call, the message
-  actions `Follow`/`Unfollow` and the thread list yet (the app slice, with
-  the strings of Changes for hosts item 15). A thread list shows no thread
+- Threads (F4): the iOS app uses none of it yet. A thread list shows no thread
   started after it was opened and keeps the order of its pages (Rocket.Chat
   lists by the last reply); a new list shows them. The read rule has two windows no
   client closes: a reply the server saves after a `chat.readThread` was
@@ -3141,7 +3145,12 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   only for a highlight word (the user does not follow it, so later replies
   move no `lr`) learns of a reply by the parent's `tlm` alone: a later
   reply that overtakes one held back by its preview closes that gap, and
-  the thread is marked at its report. The core keeps the newest 1,000 entries of
+  the thread is marked at its report. A host learns that a reconnect
+  started a new viewing only from the account's `sync` (and the next
+  snapshot): the snapshots carry no mark of a viewing, so after a catch-up
+  so short that the host never saw `sync` leave `Idle`, a thread whose
+  content did not change is reported again only at its next snapshot, or
+  when it is shown again. The core keeps the newest 1,000 entries of
   each of the subscription's unread thread lists (`tunread`, `tunreadUser`,
   `tunreadGroup`): in a room with more unread threads than that, an older
   one shows no mark in a list or a row and is never marked by the rule

@@ -231,8 +231,12 @@ object QuoteRules {
 
     private fun missing(snapshot: TimelineSnapshot, ids: List<String>): Boolean {
         val rows = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
-        // A thread's parent is loaded with it, never a row of its pages.
-        snapshot.thread?.parent?.let { rows += it.id }
+        snapshot.thread?.let { t ->
+            // A thread's parent is loaded with it, never a row of its pages.
+            t.parent?.let { rows += it.id }
+            // A parent that failed to load is never on a page either: paging cannot bring it.
+            if (t.parentError != null) rows += t.tmid
+        }
         return ids.any { it !in rows }
     }
 }

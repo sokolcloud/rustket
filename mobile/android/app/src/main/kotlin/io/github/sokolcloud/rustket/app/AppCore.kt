@@ -14,6 +14,7 @@ import io.github.sokolcloud.rustket.ffi.RoomListPrefs
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
+import io.github.sokolcloud.rustket.ffi.SyncStatus
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -31,7 +32,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -206,6 +209,9 @@ class AppCore(
     private val threadComposers = HashMap<OpenThread, Composer>()
     /** What the next thread session of [NavState.thread] does first ([openThread]). */
     @Volatile private var threadFocus: Pair<OpenThread, ThreadFocus>? = null
+    private val threadListSessionFlow = MutableStateFlow<ThreadListSession?>(null)
+    /** What the next thread list session of [NavState.threadList] shows first ([openThreadList], [restoreNav]). */
+    @Volatile private var listStart: Pair<OpenThreadList, ThreadQuery>? = null
     private val draftOwners = DraftOwners()
     private val ids = AtomicLong(1)
 
@@ -258,6 +264,12 @@ class AppCore(
     /** The open thread of the thread screen ([NavState.thread]), over the room's [session]. */
     val threadSession: StateFlow<RoomSession?> = threadSessionFlow.asStateFlow()
 
+    /**
+     * The room's thread list ([NavState.threadList]), over the room's [session]: it stays while
+     * a thread opened from it covers it, and ends when the list is left for good.
+     */
+    val threadListSession: StateFlow<ThreadListSession?> = threadListSessionFlow.asStateFlow()
+
     /** How every account's room list is shown (shared); null until the core has started. */
     val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
@@ -279,6 +291,7 @@ class AppCore(
         scope.launch { roomRequestFlow.collectLatest { it?.let { request -> resolve(request) } } }
         scope.launch { navFlow.map { it.room }.distinctUntilChanged().collect(::switchRoom) }
         scope.launch { navFlow.map { ScreenRules.thread(it) }.distinctUntilChanged().collect(::switchThread) }
+        scope.launch { navFlow.map { ScreenRules.threadList(it) }.distinctUntilChanged().collect(::switchThreadList) }
         scope.launch {
             // One writer, in order; a burst of changes writes the last.
             for (prefs in prefsWrites) rustket.setRoomListPrefs(prefs)
@@ -314,6 +327,7 @@ class AppCore(
                 addServer = null,
                 diagnostics = false,
                 thread = it.thread?.takeIf { t -> t.serverId == serverId },
+                threadList = it.threadList?.takeIf { l -> l.serverId == serverId },
             )
         }
         // A room a link asked for in another workspace is no longer wanted.
@@ -324,7 +338,13 @@ class AppCore(
      * The activity's saved navigation after the process was killed in the background: applied
      * once, only while nothing has changed the navigation since the start.
      */
-    fun restoreNav(saved: SavedNav) = updateNav { if (it == NavState()) saved.applyTo(it) else it }
+    fun restoreNav(saved: SavedNav) = updateNav {
+        if (it != NavState()) return@updateNav it
+        val restored = saved.applyTo(it)
+        // The list's filter and search text come back with it.
+        restored.threadList?.let { list -> listStart = list to (saved.listQuery ?: ThreadQuery()) }
+        restored
+    }
 
     /** Every change of the navigation: a thread stays only over its own room ([ScreenRules.normal]). */
     private fun updateNav(change: (NavState) -> NavState) = navFlow.update { ScreenRules.normal(change(it)) }
@@ -336,14 +356,34 @@ class AppCore(
         val entry = entry(serverId) ?: return
         entry.openRowFlow.value = row
         roomRequestFlow.value = null
-        updateNav { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null, thread = null) }
+        updateNav { it.copy(selected = serverId, room = OpenRoom(serverId, row.rid), accountScreen = null, thread = null, threadList = null) }
     }
 
     /** Opens the thread [tmid] of [room] by its message [id] (the parent or a reply), over the room's screen. */
     fun openThread(room: OpenRoom, id: String, focus: ThreadFocus = ThreadFocus.None, tmid: String = id) {
         val t = OpenThread(room.serverId, room.rid, id, tmid)
         threadFocus = t to focus
-        updateNav { if (it.room == room) it.copy(thread = t) else it }
+        updateNav { ScreenRules.openThread(it, t, fromList = false) }
+    }
+
+    /** Opens thread [id] (a row of [list]) over the list: back returns to the list. */
+    fun openThreadFromList(list: OpenThreadList, id: String) {
+        val t = OpenThread(list.serverId, list.rid, id, id)
+        threadFocus = t to ThreadFocus.None
+        updateNav { ScreenRules.openThread(it, t, fromList = true) }
+    }
+
+    /** Opens the thread list of [room] over its screen, showing [query] first. */
+    fun openThreadList(room: OpenRoom, query: ThreadQuery) {
+        val list = OpenThreadList(room.serverId, room.rid)
+        listStart = list to query
+        updateNav { ScreenRules.openThreadList(it, list) }
+    }
+
+    /** What the open thread list shows (its filter and search text), for the activity's saved state. */
+    fun threadListQuery(): ThreadQuery? {
+        val list = ScreenRules.threadList(navFlow.value) ?: return null
+        return threadListSessionFlow.value?.takeIf { it.key == list }?.state?.value?.query
     }
 
     // The open room
@@ -369,6 +409,7 @@ class AppCore(
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
             onOpenThread = { id, tmid, focus -> openThread(room, id, focus, tmid) },
             clock = clock,
+            online = online(room.serverId),
         )
         sessionFlow.value = session
         session.start { roomReady(room) }
@@ -406,6 +447,7 @@ class AppCore(
             me = { entry(room.serverId)?.let { it.timedFlow.value.snapshot.me?.username ?: it.info.username } },
             focus = focus,
             clock = clock,
+            online = online(room.serverId),
         )
         threadSessionFlow.value = session
         session.start { roomReady(room) }
@@ -416,6 +458,39 @@ class AppCore(
             if (ScreenRules.thread(navFlow.value) == thread) {
                 if (!ThreadRules.roomEnds(closed.why)) post(closed.why)
                 updateNav { it.copy(thread = it.thread?.takeIf { t -> t != thread }) }
+            }
+        }
+    }
+
+    /** Ends the session of the thread list left, starts one for [list]. */
+    private fun switchThreadList(list: OpenThreadList?) {
+        val old = threadListSessionFlow.value
+        if (old?.key == list) return
+        threadListSessionFlow.value = null
+        old?.close()
+        if (list == null) return
+        val start = listStart?.takeIf { it.first == list }?.second ?: ThreadQuery()
+        listStart = null
+        val room = list.room
+        val sessionScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        val session = ThreadListSession(
+            key = list,
+            scope = sessionScope,
+            // The room's own session holds the handle the list is asked of.
+            room = { sessionFlow.first { it?.key == room }!!.listOpener() },
+            post = ::post,
+            log = log,
+            start = start,
+        )
+        threadListSessionFlow.value = session
+        session.start()
+        sessionScope.launch {
+            val why = session.closedWhy.first { it != null }!!
+            // The facade ended it (the room gone, signed out): the screen leaves. A room that
+            // ends ends its list too: the room's watcher says that, once.
+            if (ScreenRules.threadList(navFlow.value) == list) {
+                if (!ThreadRules.roomEnds(why)) post(why)
+                updateNav { it.copy(threadList = it.threadList?.takeIf { l -> l != list }) }
             }
         }
     }
@@ -447,6 +522,12 @@ class AppCore(
         draft?.let(c::restore)
         c.restoreQuotes(quotes)
         edit?.let(c::restoreEdit)
+    }
+
+    /** Whether the account of [serverId] is connected and its sync idle, as it changes (once the account is there). */
+    private fun online(serverId: String): Flow<AccountLink> = flow {
+        val entry = accountsFlow.map { list -> list.firstOrNull { it.serverId == serverId } }.first { it != null } ?: return@flow
+        emitAll(entry.flows.state.map { AccountLink(it.connection is Connection.Online, it.sync is SyncStatus.Idle) })
     }
 
     private fun roomAccount(room: OpenRoom): Account = entry(room.serverId)?.account ?: throw FfiException.UnknownServer()
@@ -622,6 +703,7 @@ class AppCore(
                         room = OpenRoom(request.serverId, d.rid),
                         accountScreen = null,
                         thread = null,
+                        threadList = null,
                         addServer = null,
                         diagnostics = false,
                     )

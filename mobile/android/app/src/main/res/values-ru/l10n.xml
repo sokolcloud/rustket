@@ -193,7 +193,6 @@
     <string name="mobile_room_remove_reaction">Убрать реакцию</string>
     <string name="mobile_room_sending">Отправляется…</string>
     <string name="mobile_room_spoiler">Спойлер — нажмите, чтобы показать</string>
-    <string name="mobile_room_unread_threads">Непрочитанные треды</string>
     <string name="mobile_room_kind_group_direct">Групповая переписка</string>
     <string name="mobile_room_kind_private_team">Приватная команда</string>
     <string name="mobile_room_mark_draft">Черновик</string>
@@ -212,6 +211,8 @@
     <string name="mobile_sync_idle">Данные актуальны</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">Этого треда больше нет.</string>
+    <string name="mobile_thread_follow_bell">Подписка на тред</string>
+    <string name="mobile_thread_list_failed">Не удалось загрузить треды</string>
     <string name="preview_attachment">Вложение</string>
     <string name="preview_audio">Аудио</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -270,8 +271,21 @@
         <item quantity="many">Сообщение может содержать не более %1$d символов.</item>
         <item quantity="other">Сообщение может содержать не более %1$d символов.</item>
     </plurals>
+    <string name="room_header_threads">Треды</string>
+    <string name="room_panel_all">Все</string>
     <string name="room_panel_encrypted">Зашифрована</string>
+    <plurals name="room_panel_followers">
+        <item quantity="one">%1$d подписчик</item>
+        <item quantity="few">%1$d подписчика</item>
+        <item quantity="many">%1$d подписчиков</item>
+        <item quantity="other">%1$d подписчиков</item>
+    </plurals>
+    <string name="room_panel_following">Отслеживаемые</string>
+    <string name="room_panel_last_reply">последний %1$s</string>
+    <string name="room_panel_no_threads">Тредов нет</string>
+    <string name="room_panel_replies">Ответов: %1$s</string>
     <string name="room_panel_retry">Повторить</string>
+    <string name="room_panel_search_threads">Поиск тредов</string>
     <string name="room_panel_size_b">Б</string>
     <string name="room_panel_size_gb">ГБ</string>
     <string name="room_panel_size_kb">КБ</string>
@@ -279,12 +293,17 @@
     <string name="room_panel_status_offline">Не в сети</string>
     <string name="room_panel_thread">Тред</string>
     <string name="room_panel_thread_also_send">Также отправить в канал</string>
+    <string name="room_panel_thread_follow_failed">Не удалось изменить подписку на тред</string>
+    <string name="room_panel_thread_following">Вы подписаны</string>
+    <string name="room_panel_thread_new_replies">Новых ответов: %1$s</string>
+    <string name="room_panel_thread_not_following">Вы не подписаны</string>
     <plurals name="room_panel_thread_replies">
         <item quantity="one">%1$d ответ</item>
         <item quantity="few">%1$d ответа</item>
         <item quantity="many">%1$d ответов</item>
         <item quantity="other">%1$d ответов</item>
     </plurals>
+    <string name="room_panel_unread">Непрочитанные</string>
     <plurals name="room_render_attachments_hidden">
         <item quantity="one">Ещё %1$d вложение не показано.</item>
         <item quantity="few">Ещё %1$d вложения не показаны.</item>
@@ -363,10 +382,12 @@
     <string name="room_timeline_act_copy_text">Копировать текст</string>
     <string name="room_timeline_act_delete">Удалить</string>
     <string name="room_timeline_act_edit">Редактировать</string>
+    <string name="room_timeline_act_follow">Следить за тредом</string>
     <string name="room_timeline_act_quote">Цитировать</string>
     <string name="room_timeline_act_react">Добавить реакцию</string>
     <string name="room_timeline_act_reactions">Кто отреагировал</string>
     <string name="room_timeline_act_reply_thread">Ответить в треде</string>
+    <string name="room_timeline_act_unfollow">Не следить за тредом</string>
     <string name="room_timeline_cancel">Отмена</string>
     <string name="room_timeline_close">Закрыть</string>
     <string name="room_timeline_copied">Скопировано в буфер обмена</string>

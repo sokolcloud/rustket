@@ -659,9 +659,15 @@ mobile.thread.closed_gone:
   es: "Este hilo ya no existe."
   th: "เธรดนี้ไม่มีอยู่แล้ว"
   zh: "此讨论串已不存在。"
-mobile.room.unread_threads:
-  en: "Unread threads"
-  ru: "Непрочитанные треды"
-  es: "Hilos no leídos"
-  th: "เธรดที่ยังไม่ได้อ่าน"
-  zh: "未读讨论串"
+mobile.thread.follow_bell:
+  en: "Thread following"
+  ru: "Подписка на тред"
+  es: "Seguimiento del hilo"
+  th: "การติดตามเธรด"
+  zh: "讨论串关注"
+mobile.thread_list.failed:
+  en: "Couldn't load threads"
+  ru: "Не удалось загрузить треды"
+  es: "No se pudieron cargar los hilos"
+  th: "ไม่สามารถโหลดเธรดได้"
+  zh: "无法加载讨论串"

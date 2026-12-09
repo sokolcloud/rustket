@@ -88,7 +88,8 @@ fun header(
     send: SendAvailability = SendAvailability.ALLOWED,
     unreadThreads: List<String> = emptyList(),
     threadsUnread: Indicator? = null,
-) = RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, true, null, true, threadsUnread, unreadThreads)
+    threads: Boolean = true,
+) = RoomHeader("room", RoomKind.Channel, "https://chat.example.com/avatar/room/R", null, send, true, null, threads, threadsUnread, unreadThreads)
 
 fun timeline(
     vararg rows: MessageRow,

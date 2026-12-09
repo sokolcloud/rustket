@@ -42,7 +42,7 @@ Releases are built, signed and published by `.github/workflows/android-release.y
 tag `android-v<version>-<build>` (`docs/mobile.md`, Releasing for Android). Locally:
 
 ```sh
-# The release's version: versionName 0.4.0+1, versionCode 40001 (unsigned).
+# The release's version: versionName <version>+1 (1.2.3+1: versionCode 1020301), unsigned.
 ./gradlew -Prustket.buildNumber=1 assembleRelease bundleRelease
 # Signed by Gradle (app-release.apk with v2 and v3, app-release.aab): the key from the
 # environment only, never from a file in the repository or a command-line argument.
@@ -196,22 +196,35 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
 
 ## Threads
 
-A thread opens from its room: the summary under a parent ("%{count} reply", "Last reply",
-the unread mark), "Replied in a thread" above a reply also sent to the room (the thread then
-goes to that reply when its first page holds it), the menu's "Reply in thread" (the composer
-takes the focus) and the room's "Unread threads" button (the first of `unread_threads`). The
-thread screen (`Screen.Thread`, `NavState.thread` over `NavState.room`) is the room screen's code
-over a second `RoomSession` on the thread's handle (`AppCore.threadSession`): the parent above
-the replies, paging, the composer with "Also send to channel" (`AlsoSendBox`), the message
-actions. A thread has one composer however it was opened (keyed by its `tmid`), and its text,
-quotes and edit are kept in the activity's saved state as the room's are. Back returns to the
-room as it was; the room's handle is not visible meanwhile. Not there yet: the thread list,
-following and its bell, faces in the summary, paging to find a
-reply, a notification that opens a thread. The facade does not mark threads read yet: the app's
-temporary rule (`app/ThreadMarker.kt`, to be deleted with it) calls `mark_read` on the thread's
-handle when the thread is on screen, its first page is in, no jump runs, the room lists it as
-unread and its newest row is laid out; once per newest row and listing, a failure retried after
-5 s.
+A thread opens from its room: the summary under a parent ("%{count} reply", up to three faces,
+"Last reply", the unread mark), "Replied in a thread" above a reply also sent to the room (the
+thread then goes to that reply, paging back to it), the menu's "Reply in thread" (the composer
+takes the focus), and the thread list. The thread screen (`Screen.Thread`, `NavState.thread`
+over `NavState.room`) is the room screen's code over a second `RoomSession` on the thread's
+handle (`AppCore.threadSession`): the parent above the replies, paging, the composer with "Also
+send to channel" (`AlsoSendBox`), the message actions. A thread has one composer however it was
+opened (keyed by its `tmid`), and its text, quotes and edit are kept in the activity's saved
+state as the room's are. Back returns to where the thread was opened from (the room or the
+list) as it was; the room's handle is not visible meanwhile.
+
+The app has no read rule of its own for threads: the facade marks a thread read by itself. The
+thread screen reports its rows as a room screen does (`set_visible`, `message_shown` for every
+row laid out, the parent included, again after a reconnect, a resume and a reload), and a
+thread opened at a reply reports nothing until older pages brought the reply and the list went
+to it (or it was not found: then from the newest replies on).
+
+The bell in the thread's top bar, the menu's "Follow thread" / "Unfollow thread" and the bell of
+each row of the thread list call `follow_thread`, with no change before the snapshot shows it.
+The room's top bar has a Threads button while threads are on there, with the room list's
+indicator of its unread threads; it opens the thread list (`Screen.ThreadList`,
+`NavState.threadList` over `NavState.room`; `app/ThreadList`, `ui/ThreadListScreen`) on
+"Unread" while the room has unread threads, otherwise on "All". The list has the pills "All",
+"Following" and "Unread" and a search field; a pill, or a search once typing pauses (350 ms), is
+a new facade list (`Room.thread_list`, one `ThreadListSession` per list screen in `AppCore`), the
+old one detached at once and its late words dropped. Its next page is asked for when the end of
+the list comes into view. The list stays open under a thread opened from it, keeps its place,
+and comes back with its pill and search text after a process death. Not there yet: a
+notification that opens a thread.
 
 ## App structure
 
