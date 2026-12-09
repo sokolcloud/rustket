@@ -245,7 +245,12 @@ impl RoomEditLocks {
 /// [`RoomEditLocks`] of `room` from its marks. A mark read from a tampered
 /// cache can only lock a field, never change what is shown.
 pub fn room_edit_locks(room: &rocketchat::models::Room) -> RoomEditLocks {
-    let b = &room.bounded;
+    room_edit_locks_of(&room.bounded)
+}
+
+/// [`RoomEditLocks`] from a room's marks, for every record that carries
+/// [`rocketchat::bound::RoomMarks`] (a room, an administration room).
+pub fn room_edit_locks_of(b: &rocketchat::bound::RoomMarks) -> RoomEditLocks {
     RoomEditLocks {
         name: b.name_over,
         fname: b.fname_cut,
@@ -278,7 +283,12 @@ impl ProfileEditLocks {
 
 /// [`ProfileEditLocks`] of the user's own record `me`.
 pub fn own_profile_locks(me: &rocketchat::models::User) -> ProfileEditLocks {
-    let b = &me.bounded;
+    profile_locks_of(&me.bounded)
+}
+
+/// [`ProfileEditLocks`] from a user's marks, for every record that carries
+/// [`rocketchat::bound::UserMarks`] (the own user, a user in administration).
+pub fn profile_locks_of(b: &rocketchat::bound::UserMarks) -> ProfileEditLocks {
     ProfileEditLocks {
         name: b.name_cut,
         nickname: b.nickname_cut,

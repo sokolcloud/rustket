@@ -111,8 +111,10 @@ impl<'de> Deserialize<'de> for VideoConfKind {
 }
 
 /// `IVideoConferenceUser`: a conference member (not necessarily in the call).
+/// A display variant of a user, gated under `bound::VIDEO_CONF_USER` (marks
+/// dropped): one refused drops out of `VideoConference.users`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct VideoConfUser {
     #[serde(rename = "_id")]
     pub id: String,
@@ -135,6 +137,20 @@ pub struct VideoConfUser {
     #[serde(deserialize_with = "lenient::opt")]
     pub ringing_at: Option<RcDate>,
 }
+
+impl crate::bound::Bounded for VideoConfUser {
+    type Marks = crate::bound::UserMarks;
+
+    fn from_walked(
+        value: Value,
+        _marks: crate::bound::UserMarks,
+        _weight: u32,
+    ) -> serde_json::Result<Self> {
+        Self::deserialize(value)
+    }
+}
+
+gated_serde!(VideoConfUser, crate::bound::VIDEO_CONF_USER);
 
 impl VideoConfUser {
     /// `hasJoinedVideoConference`: absent `joined` means joined.

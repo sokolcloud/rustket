@@ -28,6 +28,8 @@ mod tests;
 mod tests_gates;
 #[cfg(test)]
 mod tests_records;
+#[cfg(test)]
+mod tests_variants;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -37,13 +39,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use rules::{
-    ATTACHMENT, ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS,
-    EMAIL, ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, LAST_MESSAGE, LAST_MESSAGE_TABLE,
-    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MENTION, MESSAGE, MESSAGE_TABLE,
-    MESSAGE_URL, OLD_ROOM_KEY, OUTBOX, OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION,
-    RESPONSE_BY, ROOM, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION, SUBSCRIPTION_TABLE,
-    TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_REF, USER_SERVICES, USER_SETTINGS,
-    USER_TABLE, VISITOR_REF, WAITING_USER,
+    ADMIN_ROOM, ADMIN_ROOM_TABLE, ADMIN_USER, ADMIN_USER_ROOM, ADMIN_USER_TABLE, ATTACHMENT,
+    ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS, EMAIL,
+    ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, LAST_MESSAGE, LAST_MESSAGE_TABLE,
+    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MAX_ADMIN_USER_ROOMS,
+    MEMBER_SUBSCRIPTION, MENTION, MESSAGE, MESSAGE_TABLE, MESSAGE_URL, OLD_ROOM_KEY, OUTBOX,
+    OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION, RESPONSE_BY, ROOM, ROOM_PARENT,
+    ROOM_PARENT_TABLE, ROOM_SUMMARY, ROOM_SUMMARY_TABLE, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION,
+    SUBSCRIPTION_TABLE, TEAM_AUTOCOMPLETE, TEAM_AUTOCOMPLETE_TABLE, TEAM_MEMBER, TEAM_MEMBER_TABLE,
+    TEAM_MEMBER_USER, TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_IN_ROLE,
+    USER_IN_ROLE_TABLE, USER_REF, USER_SERVICES, USER_SETTINGS, USER_SUMMARY, USER_SUMMARY_TABLE,
+    USER_TABLE, VIDEO_CONF_USER, VIDEO_CONF_USER_TABLE, VISITOR_REF, WAITING_USER,
 };
 
 /// Bytes; exact, otherwise the record is refused or the field absent (per table).
@@ -263,6 +269,13 @@ pub enum Flag {
     UsernameOver,
     StatusTextCut,
     BioCut,
+    /// `AdminUser.reason` was cut.
+    ReasonCut,
+    /// `AdminUser.roles` lost an entry (by the count or an entry's bound).
+    RolesCut,
+    /// `AdminUser.emails` lost an entry (an address over its bound, or the
+    /// count).
+    EmailDropped,
 }
 
 /// Original counts of membership lists whose tail is kept.
@@ -272,6 +285,8 @@ pub enum Total {
     Starred,
     Muted,
     Unmuted,
+    /// `AdminUser.rooms`.
+    Rooms,
 }
 
 /// What the walk records about a cut; folded into the marks by [`Marks::note`].
@@ -431,6 +446,13 @@ impl Rule {
     pub const fn order(mut self, order: u8, short: Short) -> Self {
         self.order = order;
         self.short = short;
+        self
+    }
+
+    /// The rule for a model that takes a wrong-typed value in another way
+    /// (a display variant's lenient field).
+    pub const fn slot(mut self, slot: Slot) -> Self {
+        self.slot = slot;
         self
     }
 }
@@ -1149,6 +1171,57 @@ impl Marks for UserMarks {
     fn fit_to(&mut self, walked: &Value) {
         self.username_over &= walked.get("username").is_none();
         self.custom_fields_dropped &= walked.get("customFields").is_none();
+    }
+}
+
+/// Marks of a [`crate::models::admin::AdminUser`]: a user's, the cut
+/// registration reason, a cut roles or e-mail list, and the count of rooms
+/// past those kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdminUserMarks {
+    #[serde(flatten)]
+    pub user: UserMarks,
+    #[serde(skip_serializing_if = "is_false")]
+    pub reason_cut: bool,
+    /// Not every role the server listed is kept: the roles must not be sent
+    /// back (the server replaces the list).
+    #[serde(skip_serializing_if = "is_false")]
+    pub roles_cut: bool,
+    /// An e-mail entry was dropped: the shown address may not be the first.
+    #[serde(skip_serializing_if = "is_false")]
+    pub email_dropped: bool,
+    /// The user's rooms as the server listed them, when not all are kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rooms_total: Option<u32>,
+}
+
+impl Marks for AdminUserMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::Flag(Flag::ReasonCut) => self.reason_cut = true,
+            Note::Flag(Flag::RolesCut) => self.roles_cut = true,
+            Note::Flag(Flag::EmailDropped) => self.email_dropped = true,
+            Note::Total(Total::Rooms, n) => max_opt(&mut self.rooms_total, Some(*n)),
+            n => self.user.note(n),
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.user.merge(&o.user);
+        self.reason_cut |= o.reason_cut;
+        self.roles_cut |= o.roles_cut;
+        self.email_dropped |= o.email_dropped;
+        max_opt(&mut self.rooms_total, o.rooms_total);
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        self.user.fit_to(walked);
+        self.rooms_total = fit_total(self.rooms_total, walked, "rooms");
     }
 }
 

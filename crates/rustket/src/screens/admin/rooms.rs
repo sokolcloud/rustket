@@ -7,6 +7,7 @@ use iced::{Alignment, Element, Task};
 use rocketchat::models::admin::{AdminRoom, AdminRoomType, FavoriteSetting, RoomSettingsUpdate};
 use rocketchat::models::{Paginated, RoomType};
 use rust_i18n::t;
+use rustket_core::permissions::{RoomEditLocks, room_edit_locks_of};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium};
@@ -69,29 +70,31 @@ pub struct Form {
     pub default: bool,
     pub favorite: bool,
     pub featured: bool,
+    /// Texts the gate cut: shown, never sent back (`room_edit_locks_of`).
+    /// `name` here is the lock of the name field, whichever of `name` and
+    /// `fname` it shows.
+    pub locks: RoomEditLocks,
     pub busy: bool,
     pub error: Option<String>,
 }
 
 /// The editable room name like the web's `roomName`: `fname` for
 /// discussions and federated rooms, `fname || name` when special-character
-/// names are allowed, else `name`.
-fn base_name(r: &AdminRoom, special_chars: bool) -> Option<String> {
-    if r.prid.is_some() || r.federated == Some(true) {
-        r.fname.clone()
-    } else if special_chars {
-        r.fname
-            .clone()
-            .filter(|n| !n.is_empty())
-            .or_else(|| r.name.clone())
+/// names are allowed, else `name`. The flag says whether it is `fname`.
+fn base_name(r: &AdminRoom, special_chars: bool) -> (Option<String>, bool) {
+    let fname_set = r.fname.as_deref().is_some_and(|n| !n.is_empty());
+    if r.prid.is_some() || r.federated == Some(true) || (special_chars && fname_set) {
+        (r.fname.clone(), true)
     } else {
-        r.name.clone()
+        (r.name.clone(), false)
     }
 }
 
 impl Form {
     pub fn of(r: AdminRoom, special_chars: bool) -> Self {
-        let base = base_name(&r, special_chars);
+        let (base, by_fname) = base_name(&r, special_chars);
+        let mut locks = room_edit_locks_of(&r.bounded);
+        locks.name = if by_fname { locks.fname } else { locks.name };
         Self {
             name: base.clone().unwrap_or_default(),
             base_name: base,
@@ -104,6 +107,7 @@ impl Form {
             default: r.default.unwrap_or(false),
             favorite: r.favorite.unwrap_or(false),
             featured: r.featured.unwrap_or(false),
+            locks,
             room: r,
             busy: false,
             error: None,
@@ -114,17 +118,29 @@ impl Form {
         matches!(self.room.t, RoomType::Direct | RoomType::Livechat)
     }
 
+    fn is_locked(&self, f: F) -> bool {
+        let l = &self.locks;
+        match f {
+            F::Name => l.name,
+            F::Topic => l.topic,
+            F::Announcement => l.announcement,
+            F::Description => l.description,
+        }
+    }
+
     /// Dirty fields, plus `default` and `favorite` always (like the web).
+    /// A locked text is never sent.
     pub fn update(&self) -> RoomSettingsUpdate {
         let r = &self.room;
-        let ch = |new: &str, old: &Option<String>| {
-            (new.trim() != old.as_deref().unwrap_or("").trim()).then(|| new.trim().to_owned())
+        let ch = |f: F, new: &str, old: &Option<String>| {
+            (!self.is_locked(f) && new.trim() != old.as_deref().unwrap_or("").trim())
+                .then(|| new.trim().to_owned())
         };
         let mut up = RoomSettingsUpdate {
-            room_name: ch(&self.name, &self.base_name),
-            room_topic: ch(&self.topic, &r.topic),
-            room_announcement: ch(&self.announcement, &r.announcement),
-            room_description: ch(&self.description, &r.description),
+            room_name: ch(F::Name, &self.name, &self.base_name),
+            room_topic: ch(F::Topic, &self.topic, &r.topic),
+            room_announcement: ch(F::Announcement, &self.announcement, &r.announcement),
+            room_description: ch(F::Description, &self.description, &r.description),
             default: Some(self.default),
             favorite: Some(FavoriteSetting {
                 default_value: self.default,
@@ -250,7 +266,7 @@ impl State {
                 Task::none()
             }
             Msg::Field(f, v) => {
-                if let Some(form) = &mut self.form {
+                if let Some(form) = self.form.as_mut().filter(|form| !form.is_locked(f)) {
                     form.error = None;
                     match f {
                         F::Name => form.name = v,
@@ -278,7 +294,8 @@ impl State {
                 let Some(form) = &mut self.form else {
                     return Task::none();
                 };
-                if !form.is_dm() && form.name.trim().is_empty() {
+                // A locked name is never sent, so it needs no value here.
+                if !form.is_dm() && !form.locks.name && form.name.trim().is_empty() {
                     form.error = Some(t!("admin.rooms.name_required").into_owned());
                     return Task::none();
                 }
@@ -438,7 +455,18 @@ impl State {
         let f = self.form.as_ref()?;
         let ws = v.ctx.workspace;
         let can = |p: &str| rustket_core::permissions::has_permission(ws, p, Some(&f.room.id));
-        let fm = |field: F| Some(move |s| Message::Rooms(Msg::Field(field, s)));
+        // A text the gate cut is shown, not edited.
+        let text_field = |label: String, value: &'a str, which: F| {
+            let locked = f.is_locked(which);
+            field(
+                label,
+                locked.then(|| t!("room_panel.text_too_long").into_owned()),
+                input(
+                    value,
+                    (!locked).then_some(move |s| Message::Rooms(Msg::Field(which, s))),
+                ),
+            )
+        };
         let flag = |fl: Flag| Some(move |b| Message::Rooms(Msg::Flag(fl, b)));
         let dm = f.is_dm();
         let mut col = column![
@@ -456,25 +484,25 @@ impl State {
         .spacing(SPACE_3);
         if !dm {
             col = col
-                .push(field(
+                .push(text_field(
                     t!("admin.rooms.name").into_owned(),
-                    None,
-                    input(&f.name, fm(F::Name)),
+                    &f.name,
+                    F::Name,
                 ))
-                .push(field(
+                .push(text_field(
                     t!("admin.rooms.topic").into_owned(),
-                    None,
-                    input(&f.topic, fm(F::Topic)),
+                    &f.topic,
+                    F::Topic,
                 ))
-                .push(field(
+                .push(text_field(
                     t!("admin.rooms.announcement").into_owned(),
-                    None,
-                    input(&f.announcement, fm(F::Announcement)),
+                    &f.announcement,
+                    F::Announcement,
                 ))
-                .push(field(
+                .push(text_field(
                     t!("admin.rooms.description").into_owned(),
-                    None,
-                    input(&f.description, fm(F::Description)),
+                    &f.description,
+                    F::Description,
                 ))
                 .push(switch(
                     t!("admin.rooms.private").into_owned(),
@@ -602,6 +630,115 @@ mod tests {
         assert!(!up.favorite.unwrap().favorite);
         f.archived = true;
         assert_eq!(f.archive_change(), Some(true));
+    }
+
+    #[test]
+    fn admin_room_form_does_not_send_locked_texts() {
+        let mut room = AdminRoom {
+            id: "r1".into(),
+            t: RoomType::Channel,
+            name: Some("dev".into()),
+            topic: Some("the beginning of a long topic".into()),
+            ..AdminRoom::default()
+        };
+        room.bounded.topic_cut = true;
+        let mut st = State::new();
+        st.form = Some(Form::of(room, false));
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.update(Msg::Field(F::Topic, "typed over it".into()), cx);
+            let _ = st.update(Msg::Field(F::Description, "new".into()), cx);
+        });
+        let f = st.form.as_ref().unwrap();
+        assert!(f.is_locked(F::Topic) && !f.is_locked(F::Description));
+        assert_eq!(f.topic, "the beginning of a long topic", "read-only");
+        let up = f.update();
+        assert_eq!(up.room_description.as_deref(), Some("new"));
+        assert!(up.room_topic.is_none() && up.room_name.is_none());
+        // Even a changed value of a locked field is never sent.
+        let mut f = f.clone();
+        f.topic = "changed".into();
+        assert!(f.update().room_topic.is_none());
+    }
+
+    #[test]
+    fn admin_room_form_with_name_over_can_save_other_fields() {
+        let mut room = AdminRoom {
+            id: "r1".into(),
+            t: RoomType::Channel,
+            name: None,
+            ..AdminRoom::default()
+        };
+        room.bounded.name_over = true;
+        let mut st = State::new();
+        st.form = Some(Form::of(room, false));
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.update(Msg::Field(F::Topic, "new topic".into()), cx);
+            let _ = st.update(Msg::Save, cx);
+        });
+        let f = st.form.as_ref().unwrap();
+        assert!(f.error.is_none(), "{:?}", f.error);
+        assert!(f.busy, "the save started");
+        let up = f.update();
+        assert!(up.room_name.is_none());
+        assert_eq!(up.room_topic.as_deref(), Some("new topic"));
+    }
+
+    #[test]
+    fn admin_room_name_lock_follows_the_shown_name() {
+        let mut room = AdminRoom {
+            id: "d1".into(),
+            t: RoomType::Private,
+            name: Some("FbWCfgBpLnQuSSSfb".into()),
+            fname: Some("cut".into()),
+            prid: Some("p".into()),
+            ..AdminRoom::default()
+        };
+        room.bounded.fname_cut = true;
+        assert!(
+            Form::of(room.clone(), false).locks.name,
+            "discussion: fname"
+        );
+        room.prid = None;
+        assert!(
+            !Form::of(room.clone(), false).locks.name,
+            "the name is shown"
+        );
+        assert!(Form::of(room, true).locks.name, "special characters: fname");
+    }
+
+    /// P4: an admin room with three 1 MiB texts opens its editor fast, cut
+    /// and locked. Timing printed with `--nocapture`; the bound is loose for
+    /// debug builds on slow machines.
+    #[test]
+    fn admin_room_with_huge_texts_opens_cut_and_locked() {
+        let big = "x".repeat(1 << 20);
+        let body = serde_json::json!({
+            "_id": "r1", "t": "c", "name": "dev",
+            "topic": big, "announcement": big, "description": big,
+        })
+        .to_string();
+        let start = std::time::Instant::now();
+        let room: AdminRoom = serde_json::from_str(&body).unwrap();
+        let read = start.elapsed();
+        let f = Form::of(room, false);
+        let opened = start.elapsed();
+        println!(
+            "P4: read {read:?}, form {opened:?} (body {} bytes)",
+            body.len()
+        );
+        for (text, field) in [
+            (&f.topic, F::Topic),
+            (&f.announcement, F::Announcement),
+            (&f.description, F::Description),
+        ] {
+            assert!(text.len() <= 64 * 1024, "{field:?} cut: {}", text.len());
+            assert!(f.is_locked(field), "{field:?} locked");
+        }
+        assert!(!f.is_locked(F::Name));
+        assert!(
+            opened < std::time::Duration::from_secs(1),
+            "opening took {opened:?}"
+        );
     }
 
     #[test]

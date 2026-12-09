@@ -1,0 +1,186 @@
+{
+  "user": {
+    "_id": "Er3h8XYKahaopbSA7",
+    "createdAt": "2026-11-07T15:59:47.239Z",
+    "username": "alice",
+    "emails": [
+      {
+        "address": "alice@rustket.local",
+        "verified": true
+      }
+    ],
+    "name": "Alice",
+    "type": "user",
+    "roles": [
+      "user"
+    ],
+    "status": "offline",
+    "active": true,
+    "requirePasswordChange": false,
+    "lastLogin": "2026-12-09T15:01:10.289Z",
+    "statusConnection": "offline",
+    "statusText": "rustket test",
+    "utcOffset": 7,
+    "statusSource": "manual",
+    "canViewAllInfo": true,
+    "rooms": [
+      {
+        "_id": "6aef4cddf7fd7082521175bc",
+        "unread": 0,
+        "rid": "6aef4cddf7fd7082521175bb",
+        "name": "MTD7n9G466fx3fMHc",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6aef4b00f7fd70825211752a",
+        "unread": 1,
+        "rid": "6aef4adcf7fd708252117507",
+        "name": "dev-public",
+        "t": "c"
+      },
+      {
+        "_id": "6aef4cdcf7fd708252117575",
+        "unread": 0,
+        "rid": "6aef4cdcf7fd708252117574",
+        "name": "fixture-1794067676",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6aef4cfdf7fd7082521175d1",
+        "unread": 0,
+        "rid": "6aef4cfdf7fd7082521175d0",
+        "name": "fixture-sys-1794067709-renamed",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6aef4af3f7fd708252117515",
+        "unread": 0,
+        "rid": "GENERAL",
+        "name": "general",
+        "t": "c"
+      },
+      {
+        "_id": "6aef51a3ff2338a3f2a2bea8",
+        "unread": 0,
+        "rid": "6aef51a3ff2338a3f2a2bea7",
+        "name": "msgs-1794068899201-cc8w",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6aefeac5ff2338a3f2a3033c",
+        "unread": 0,
+        "rid": "6aefeac1ff2338a3f2a3033b",
+        "name": "rv-uikit-1794108087",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6af49e5dff2338a3f2a32c7d",
+        "unread": 0,
+        "rid": "6af49e5dff2338a3f2a32c7c",
+        "name": "sidebar-threads-1794416221463-kcm8",
+        "t": "c",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6af9ffbcd5de71deb45c536b",
+        "unread": 0,
+        "rid": "6af9ffbcd5de71deb45c536a",
+        "name": "smoke-p1-1794768828",
+        "t": "c"
+      },
+      {
+        "_id": "6af9ffbdd5de71deb45c53a0",
+        "unread": 1,
+        "rid": "6af9ffbdd5de71deb45c539f",
+        "name": "smoke-p1-1794768828-b",
+        "t": "c"
+      },
+      {
+        "_id": "6afa132dd5de71deb45c5990",
+        "unread": 0,
+        "rid": "6afa132dd5de71deb45c598e",
+        "name": "smoke2-1794773805",
+        "t": "c"
+      },
+      {
+        "_id": "6aef4af4f7fd70825211751b",
+        "rid": "6aef4af4f7fd708252117519",
+        "name": "admin",
+        "t": "d",
+        "unread": 0
+      },
+      {
+        "_id": "6aef51a5ff2338a3f2a2bec0",
+        "rid": "6aef51a5ff2338a3f2a2bebf",
+        "name": "bob",
+        "t": "d",
+        "unread": 0
+      },
+      {
+        "_id": "6aef4b00f7fd70825211752c",
+        "unread": 1,
+        "rid": "6aef4adcf7fd70825211750c",
+        "name": "dev-private",
+        "t": "p"
+      },
+      {
+        "_id": "6af982ffd5de71deb45c380b",
+        "unread": 0,
+        "rid": "6af982ffd5de71deb45c380a",
+        "name": "inbox-probe-1794736895",
+        "t": "p",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6af983fdd5de71deb45c381b",
+        "unread": 0,
+        "rid": "6af983fdd5de71deb45c381a",
+        "name": "inbox-probe2-1794737149",
+        "t": "p",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6aef9cbdff2338a3f2a2e9eb",
+        "unread": 0,
+        "rid": "6aef9cbdff2338a3f2a2e9ea",
+        "name": "rk-acct-team2-probe",
+        "t": "p",
+        "roles": [
+          "owner"
+        ]
+      },
+      {
+        "_id": "6afa00c7d5de71deb45c53a7",
+        "unread": 0,
+        "rid": "6afa00c7d5de71deb45c53a6",
+        "name": "rustket-sync-er3h8xykahaopbsa7",
+        "t": "p",
+        "roles": [
+          "owner"
+        ]
+      }
+    ]
+  },
+  "success": true
+}

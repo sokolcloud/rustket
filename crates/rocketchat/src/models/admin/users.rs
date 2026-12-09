@@ -6,12 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::RcDate;
+use crate::bound::{AdminUserMarks, Bounded, UserMarks};
 use crate::error::Error;
 use crate::models::{Email, UserStatus, lenient};
 
 /// A user row of `users.listByStatus`, or `users.info` with `includeUserRooms`.
+///
+/// A display variant of a user: its `Deserialize` is the gate under
+/// `bound::ADMIN_USER` (the first 1,000 rooms), its marks in `bounded`; the
+/// inherent `AdminUser::deserialize` is the derived code without it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct AdminUser {
     #[serde(rename = "_id")]
     pub id: String,
@@ -47,10 +52,27 @@ pub struct AdminUser {
     pub require_password_change: Option<bool>,
     #[serde(deserialize_with = "lenient::opt")]
     pub can_view_all_info: Option<bool>,
-    /// `users.info?includeUserRooms=true`: partial subscriptions.
+    /// `users.info?includeUserRooms=true`: partial subscriptions, the first
+    /// [`crate::bound::MAX_ADMIN_USER_ROOMS`] (`bounded.rooms_total` counts
+    /// them all when some are left out).
     #[serde(deserialize_with = "lenient::vec")]
     pub rooms: Vec<AdminUserRoom>,
+    /// What the gate cut; set by the gate only.
+    #[serde(skip)]
+    pub bounded: AdminUserMarks,
 }
+
+impl Bounded for AdminUser {
+    type Marks = AdminUserMarks;
+
+    fn from_walked(value: Value, marks: AdminUserMarks, _weight: u32) -> serde_json::Result<Self> {
+        let mut u = Self::deserialize(value)?;
+        u.bounded = marks;
+        Ok(u)
+    }
+}
+
+gated_serde!(AdminUser, crate::bound::ADMIN_USER);
 
 impl AdminUser {
     pub fn primary_email(&self) -> Option<&Email> {
@@ -62,6 +84,7 @@ impl AdminUser {
     }
 }
 
+/// An entry of `AdminUser.rooms`, bounded by its walk (`bound::ADMIN_USER_ROOM`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdminUserRoom {
@@ -277,9 +300,10 @@ pub struct ActiveStatusResult {
     pub active: bool,
 }
 
-/// User of `roles.getUsersInRole`.
+/// User of `roles.getUsersInRole`: a display variant of a user, gated under
+/// `bound::USER_IN_ROLE` (marks dropped).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct UserInRole {
     #[serde(rename = "_id")]
     pub id: String,
@@ -292,3 +316,13 @@ pub struct UserInRole {
     #[serde(deserialize_with = "lenient::opt")]
     pub created_at: Option<RcDate>,
 }
+
+impl Bounded for UserInRole {
+    type Marks = UserMarks;
+
+    fn from_walked(value: Value, _marks: UserMarks, _weight: u32) -> serde_json::Result<Self> {
+        Self::deserialize(value)
+    }
+}
+
+gated_serde!(UserInRole, crate::bound::USER_IN_ROLE);

@@ -8,7 +8,7 @@ use rocketchat::models::Paginated;
 use rocketchat::models::admin::{AdminUser, LastOwnerDetails, NewUser, UserUpdate, UsersFilter};
 use rocketchat::rest::UserLookup;
 use rust_i18n::t;
-use rustket_core::permissions::has_permission;
+use rustket_core::permissions::{ProfileEditLocks, has_permission, profile_locks_of};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_medium};
@@ -127,6 +127,11 @@ pub struct Form {
     pub join_default: bool,
     pub welcome: bool,
     pub roles: Vec<String>,
+    /// Texts the gate cut: shown, never sent back (`profile_locks_of`).
+    pub locks: ProfileEditLocks,
+    /// The gate cut the roles list: the server replaces a user's roles with
+    /// what is sent, so the roles are shown, never toggled or sent.
+    pub roles_locked: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -155,20 +160,57 @@ impl Form {
             nickname: u.nickname.clone().unwrap_or_default(),
             require_password_change: u.require_password_change.unwrap_or(false),
             roles: u.roles.clone(),
+            locks: profile_locks_of(&u.bounded.user),
+            roles_locked: u.bounded.roles_cut,
             user: Some(u.clone()),
             ..Self::default()
         }
     }
 
+    fn is_locked(&self, f: F) -> bool {
+        let l = &self.locks;
+        match f {
+            F::Name => l.name,
+            F::Username => l.username,
+            F::StatusText => l.status_text,
+            F::Bio => l.bio,
+            F::Nickname => l.nickname,
+            F::Email | F::Password => false,
+        }
+    }
+
+    /// The gate dropped an e-mail entry of the user being edited: the shown
+    /// address (if any) may not be the first one, which `verified` acts on.
+    pub fn email_dropped(&self) -> bool {
+        self.user.as_ref().is_some_and(|u| u.bounded.email_dropped)
+    }
+
+    /// The address the form started with (the user's shown one).
+    fn email_kept(&self) -> bool {
+        self.user.as_ref().is_some_and(|u| {
+            let old = u.primary_email().map_or("", |e| e.address.as_str());
+            self.email.trim() == old.trim()
+        })
+    }
+
+    /// `verified` alone is never sent while an entry was dropped (`update`),
+    /// so its switch works only once a new address is typed.
+    fn verified_editable(&self) -> bool {
+        !(self.email_dropped() && self.email_kept())
+    }
+
     /// A fresh `users.info` for the user being edited: fields the admin has
     /// not touched take the new values, touched ones stay as typed, and the
     /// new snapshot becomes the baseline (stale fields never turn into
-    /// changes, e.g. revoking a role granted meanwhile).
+    /// changes, e.g. revoking a role granted meanwhile). A locked text keeps
+    /// its value and its lock (its value is not the server's, so it must not
+    /// become editable); a text the new record locks takes the new value.
     pub fn rebase(&mut self, u: AdminUser) {
         let Some(old) = self.user.as_ref().map(Self::edit) else {
             return;
         };
         let new = Self::edit(&u);
+        let was = self.locks;
         macro_rules! take {
             ($($f:ident),*) => {
                 $(if self.$f == old.$f {
@@ -176,32 +218,39 @@ impl Form {
                 })*
             };
         }
-        take!(
-            name,
-            username,
-            email,
-            verified,
-            status_text,
-            bio,
-            nickname,
-            require_password_change
-        );
+        take!(email, verified, require_password_change);
+        macro_rules! take_text {
+            ($($f:ident),*) => {
+                $(if !was.$f && (new.locks.$f || self.$f == old.$f) {
+                    self.$f = new.$f.clone();
+                }
+                self.locks.$f = was.$f || new.locks.$f;)*
+            };
+        }
+        take_text!(name, username, status_text, bio, nickname);
+        self.locks.custom_fields = was.custom_fields || new.locks.custom_fields;
         let sorted = |r: &[String]| {
             let mut r = r.to_vec();
             r.sort();
             r
         };
-        if sorted(&self.roles) == sorted(&old.roles) {
+        // As a locked text: cut roles stay shown and locked.
+        if !self.roles_locked && (new.roles_locked || sorted(&self.roles) == sorted(&old.roles)) {
             self.roles = new.roles;
         }
+        self.roles_locked |= new.roles_locked;
         self.user = Some(u);
     }
 
     pub fn validate(&self) -> Option<String> {
-        if self.name.trim().is_empty() || self.username.trim().is_empty() {
+        // A locked field is never sent, so it needs no value here.
+        let missing = |f: F, v: &str| !self.is_locked(f) && v.trim().is_empty();
+        if missing(F::Name, &self.name) || missing(F::Username, &self.username) {
             return Some(t!("admin.users.required").into_owned());
         }
-        if !self.email.contains('@') {
+        // An edited user's address is checked only when changed (the gate
+        // may have dropped one it could not show).
+        if !self.email_kept() && !self.email.contains('@') {
             return Some(t!("admin.users.bad_email").into_owned());
         }
         if self.user.is_none() && !self.random_password && self.password.is_empty() {
@@ -235,26 +284,31 @@ impl Form {
     }
 
     /// Only the changed fields (an editor without `assign-admin-role` can then
-    /// edit an admin's other fields).
+    /// edit an admin's other fields). A locked text is never sent.
     pub fn update(&self) -> UserUpdate {
         let Some(u) = &self.user else {
             return UserUpdate::default();
         };
-        let changed = |new: &str, old: Option<&str>| {
-            (new.trim() != old.unwrap_or("").trim()).then(|| new.trim().to_owned())
+        let changed = |f: F, new: &str, old: Option<&str>| {
+            (!self.is_locked(f) && new.trim() != old.unwrap_or("").trim())
+                .then(|| new.trim().to_owned())
         };
         let old_email = u.primary_email();
         let mut up = UserUpdate {
-            name: changed(&self.name, u.name.as_deref()),
-            username: changed(&self.username, u.username.as_deref()),
-            email: changed(&self.email, old_email.map(|e| e.address.as_str())),
-            status_text: changed(&self.status_text, u.status_text.as_deref()),
-            bio: changed(&self.bio, u.bio.as_deref()),
-            nickname: changed(&self.nickname, u.nickname.as_deref()),
+            name: changed(F::Name, &self.name, u.name.as_deref()),
+            username: changed(F::Username, &self.username, u.username.as_deref()),
+            email: changed(F::Email, &self.email, old_email.map(|e| e.address.as_str())),
+            status_text: changed(F::StatusText, &self.status_text, u.status_text.as_deref()),
+            bio: changed(F::Bio, &self.bio, u.bio.as_deref()),
+            nickname: changed(F::Nickname, &self.nickname, u.nickname.as_deref()),
             ..UserUpdate::default()
         };
         // A changed address is stored unverified unless `verified` is sent.
-        if up.email.is_some() || self.verified != old_email.is_some_and(|e| e.verified) {
+        // The server sets `verified` on the first address: with an entry
+        // dropped that may be one the form does not show, so then only with
+        // a typed address.
+        let verified_changed = self.verified != old_email.is_some_and(|e| e.verified);
+        if up.email.is_some() || (verified_changed && !self.email_dropped()) {
             up.verified = Some(self.verified);
         }
         if self.random_password {
@@ -269,7 +323,7 @@ impl Form {
         let mut b = u.roles.clone();
         a.sort();
         b.sort();
-        if a != b {
+        if !self.roles_locked && a != b {
             up.roles = Some(self.roles.clone());
         }
         up
@@ -286,6 +340,18 @@ fn status_cell<'a>(s: Option<UserStatus>) -> Element<'a, Message> {
     .spacing(SPACE_1)
     .align_y(iced::Alignment::Center)
     .into()
+}
+
+/// Room names the details card lists at most.
+const ROOMS_SHOWN: usize = 12;
+
+/// The user's rooms the details card does not name: all the server listed
+/// (`total` when the gate cut the list, else the `kept` ones) less the
+/// `shown` names, when there are any.
+fn rooms_not_shown(total: Option<u64>, kept: usize, shown: usize) -> Option<u64> {
+    let all = total.unwrap_or(u64::try_from(kept).unwrap_or(u64::MAX));
+    all.checked_sub(u64::try_from(shown).unwrap_or(u64::MAX))
+        .filter(|n| *n > 0)
 }
 
 fn non_empty(s: &str) -> Option<String> {
@@ -436,7 +502,7 @@ impl State {
                 Task::none()
             }
             Msg::Field(field, v) => {
-                if let Some(f) = self.form() {
+                if let Some(f) = self.form().filter(|f| !f.is_locked(field)) {
                     f.error = None;
                     match field {
                         F::Name => f.name = v,
@@ -453,6 +519,7 @@ impl State {
             Msg::Flag(flag, v) => {
                 if let Some(f) = self.form() {
                     match flag {
+                        Flag::Verified if !f.verified_editable() => {}
                         Flag::Verified => f.verified = v,
                         Flag::RandomPassword => f.random_password = v,
                         Flag::RequirePasswordChange => f.require_password_change = v,
@@ -463,7 +530,7 @@ impl State {
                 Task::none()
             }
             Msg::Role(role, on) => {
-                if let Some(f) = self.form() {
+                if let Some(f) = self.form().filter(|f| !f.roles_locked) {
                     f.roles.retain(|r| *r != role);
                     if on {
                         f.roles.push(role);
@@ -503,13 +570,22 @@ impl State {
                 }
             }
             Msg::Created(r) => {
+                // A created user whose record the gate refused: the server
+                // created it, so it reads as done (`error::acted`).
+                let r = match r {
+                    Ok(u) => Ok(u.username),
+                    Err(f) if matches!(f.error(), rocketchat::Error::Refused) => {
+                        tracing::debug!("user created; its answer's record was refused");
+                        Ok(self.form().map(|f| f.username.trim().to_owned()))
+                    }
+                    Err(e) => Err(e),
+                };
                 match r {
-                    Ok(u) => {
-                        cx.ok(t!(
-                            "admin.users.created",
-                            name = u.username.clone().unwrap_or_default()
-                        )
-                        .into_owned());
+                    Ok(username) => {
+                        cx.ok(
+                            t!("admin.users.created", name = username.unwrap_or_default())
+                                .into_owned(),
+                        );
                         self.dialog = None;
                         return self.fetch(cx);
                     }
@@ -675,6 +751,13 @@ impl State {
             (Op::UpdateUser { .. }, Ok(Done::User(u))) => {
                 cx.ok(t!("admin.users.saved").into_owned());
                 self.dialog = Some(Dialog::Details(u.clone()));
+                self.fetch(cx)
+            }
+            // Saved, but the answer's record was refused (guard.rs): nothing
+            // to show, so the dialog closes and the list reloads.
+            (Op::UpdateUser { .. }, Ok(_)) => {
+                cx.ok(t!("admin.users.saved").into_owned());
+                self.dialog = None;
                 self.fetch(cx)
             }
             (Op::UpdateUser { .. }, Err(e)) => {
@@ -882,23 +965,25 @@ impl State {
                 info = info.push(kv(k.into_owned(), val.clone()));
             }
         }
-        if !u.rooms.is_empty() {
-            info = info.push(kv(
-                t!("admin.users.rooms").into_owned(),
-                // Subscriptions carry only `name` (a random id for discussions):
-                // prefer the room title known locally.
-                u.rooms
-                    .iter()
-                    .filter_map(|r| {
-                        ws.room(&r.rid)
-                            .and_then(|e| e.fname())
-                            .map(str::to_owned)
-                            .or_else(|| r.name.clone())
-                    })
-                    .take(12)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ));
+        // Subscriptions carry only `name` (a random id for discussions):
+        // prefer the room title known locally.
+        let names: Vec<String> = u
+            .rooms
+            .iter()
+            .filter_map(|r| {
+                ws.room(&r.rid)
+                    .and_then(|e| e.fname())
+                    .map(str::to_owned)
+                    .or_else(|| r.name.clone())
+            })
+            .take(ROOMS_SHOWN)
+            .collect();
+        if !names.is_empty() {
+            info = info.push(kv(t!("admin.users.rooms").into_owned(), names.join(", ")));
+        }
+        let total = u.bounded.rooms_total.map(u64::from);
+        if let Some(n) = rooms_not_shown(total, u.rooms.len(), names.len()) {
+            info = info.push(muted(t!("admin.users.rooms_more", count = n)));
         }
         let m = |x| Some(Message::Users(x));
         let mut actions: Vec<Element<'a, Message>> = Vec::new();
@@ -1014,43 +1099,45 @@ fn last_owner(d: LastOwnerDetails, retry: Message) -> Confirm {
 
 fn form_view<'a>(f: &'a Form, v: &V<'a>, smtp: bool) -> Element<'a, Message> {
     let fm = |field: F| move |s| Message::Users(Msg::Field(field, s));
+    // A text the gate cut is shown, not edited.
+    let text_field = |label: String, value: &'a str, which: F| {
+        let locked = f.is_locked(which);
+        field(
+            label,
+            locked.then(|| t!("room_panel.text_too_long").into_owned()),
+            input(value, (!locked).then_some(fm(which))),
+        )
+    };
     let flag = |fl: Flag| Some(move |b| Message::Users(Msg::Flag(fl, b)));
     let creating = f.user.is_none();
     let mut col: Column<'a, Message> = column![
-        field(
-            t!("admin.users.name").into_owned(),
-            None,
-            input(&f.name, Some(fm(F::Name)))
-        ),
-        field(
+        text_field(t!("admin.users.name").into_owned(), &f.name, F::Name),
+        text_field(
             t!("admin.users.username").into_owned(),
-            None,
-            input(&f.username, Some(fm(F::Username)))
+            &f.username,
+            F::Username
         ),
         field(
             t!("admin.users.email").into_owned(),
-            None,
+            (!creating && f.email_dropped()).then(|| t!("admin.users.email_too_long").into_owned()),
             input(&f.email, Some(fm(F::Email)))
         ),
         switch(
             t!("admin.users.verified").into_owned(),
             f.verified,
-            flag(Flag::Verified)
+            f.verified_editable()
+                .then_some(move |b| Message::Users(Msg::Flag(Flag::Verified, b)))
         ),
-        field(
+        text_field(
             t!("admin.users.status_text").into_owned(),
-            None,
-            input(&f.status_text, Some(fm(F::StatusText)))
+            &f.status_text,
+            F::StatusText
         ),
-        field(
-            t!("admin.users.bio").into_owned(),
-            None,
-            input(&f.bio, Some(fm(F::Bio)))
-        ),
-        field(
+        text_field(t!("admin.users.bio").into_owned(), &f.bio, F::Bio),
+        text_field(
             t!("admin.users.nickname").into_owned(),
-            None,
-            input(&f.nickname, Some(fm(F::Nickname)))
+            &f.nickname,
+            F::Nickname
         ),
         switch(
             t!("admin.users.random_password").into_owned(),
@@ -1083,18 +1170,20 @@ fn form_view<'a>(f: &'a Form, v: &V<'a>, smtp: bool) -> Element<'a, Message> {
     for r in roles {
         let on = f.roles.contains(&r.id);
         let id = r.id.clone();
-        role_col = role_col.push(
-            checkbox(on)
-                .label(r.name.clone())
-                .size(16)
-                .text_size(TEXT_SMALL)
-                .style(style::checkbox)
-                .on_toggle(move |b| Message::Users(Msg::Role(id.clone(), b))),
-        );
+        let mut b = checkbox(on)
+            .label(r.name.clone())
+            .size(16)
+            .text_size(TEXT_SMALL)
+            .style(style::checkbox);
+        if !f.roles_locked {
+            b = b.on_toggle(move |b| Message::Users(Msg::Role(id.clone(), b)));
+        }
+        role_col = role_col.push(b);
     }
     col = col.push(field(
         t!("admin.users.roles").into_owned(),
-        None,
+        f.roles_locked
+            .then(|| t!("admin.users.roles_too_many").into_owned()),
         role_col.wrap(),
     ));
     if creating {
@@ -1166,6 +1255,380 @@ mod tests {
         assert!(up.password.is_none());
     }
 
+    fn cut_bio() -> AdminUser {
+        let mut u = user();
+        u.bio = Some("the beginning of a long bio".into());
+        u.bounded.user.bio_cut = true;
+        u
+    }
+
+    #[test]
+    fn admin_user_form_does_not_send_locked_bio() {
+        let mut f = Form::edit(&cut_bio());
+        assert!(f.is_locked(F::Bio) && !f.is_locked(F::Nickname));
+        f.nickname = "bobby".into();
+        f.bio = "changed".into();
+        let up = f.update();
+        assert_eq!(up.nickname.as_deref(), Some("bobby"));
+        assert!(up.bio.is_none());
+        // The input refuses typing into it.
+        let mut st = State::new();
+        st.dialog = Some(Dialog::Form(Box::new(Form::edit(&cut_bio()))));
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.update(Msg::Field(F::Bio, "typed".into()), cx);
+        });
+        assert_eq!(
+            st.form().unwrap().bio,
+            "the beginning of a long bio",
+            "read-only"
+        );
+    }
+
+    #[test]
+    fn admin_user_locked_username_needs_no_value() {
+        let mut u = user();
+        u.username = None;
+        u.bounded.user.username_over = true;
+        let mut f = Form::edit(&u);
+        assert!(f.validate().is_none(), "{:?}", f.validate());
+        f.name = "Bobby".into();
+        let up = f.update();
+        assert!(up.username.is_none());
+        assert_eq!(up.name.as_deref(), Some("Bobby"));
+    }
+
+    #[test]
+    fn admin_user_rebase_keeps_locked_field() {
+        let mut f = Form::edit(&cut_bio());
+        let mut fresh = cut_bio();
+        fresh.bio = Some("another beginning".into());
+        fresh.nickname = Some("nick".into());
+        f.rebase(fresh.clone());
+        assert_eq!(f.bio, "the beginning of a long bio");
+        assert!(f.locks.bio);
+        assert_eq!(f.nickname, "nick", "an unlocked untouched field follows");
+        // A record that is no longer cut does not unlock the shown text.
+        let mut whole = fresh;
+        whole.bounded.user.bio_cut = false;
+        whole.bio = Some("short".into());
+        f.rebase(whole);
+        assert_eq!(f.bio, "the beginning of a long bio");
+        assert!(f.locks.bio && f.update().bio.is_none());
+        // A text the fresh record cuts locks, and shows the fresh value.
+        let mut f = Form::edit(&user());
+        f.bio = "typed".into();
+        f.rebase(cut_bio());
+        assert!(f.locks.bio);
+        assert_eq!(f.bio, "the beginning of a long bio");
+        assert!(f.update().bio.is_none());
+    }
+
+    #[test]
+    fn created_user_refused_reads_as_done() {
+        let mut st = State::new();
+        let mut form = Form::new();
+        form.username = "carl".into();
+        form.busy = true;
+        st.dialog = Some(Dialog::Form(Box::new(form)));
+        assert!(!st.list.loading);
+        let effects = super::super::common::with_test_cx(|cx| {
+            let _ = st.update(
+                Msg::Created(Err(crate::error::Failure::from(rocketchat::Error::Refused))),
+                cx,
+            );
+            std::mem::take(&mut cx.effects)
+        });
+        assert!(st.dialog.is_none(), "the dialog closed");
+        assert!(st.list.loading, "the list reloads");
+        assert_eq!(effects.len(), 1);
+        // Another error keeps the form open with its text.
+        let mut form = Form::new();
+        form.busy = true;
+        st.dialog = Some(Dialog::Form(Box::new(form)));
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.update(
+                Msg::Created(Err(crate::error::Failure::from(
+                    rocketchat::Error::Protocol("x".into()),
+                ))),
+                cx,
+            );
+        });
+        let f = st.form().unwrap();
+        assert!(!f.busy && f.error.is_some());
+    }
+
+    #[test]
+    fn updated_user_refused_reads_as_done() {
+        let mut st = State::new();
+        st.dialog = Some(Dialog::Form(Box::new(Form::edit(&user()))));
+        let op = Op::UpdateUser {
+            id: "u1".into(),
+            data: Box::default(),
+            relinquish: false,
+        };
+        assert!(!st.list.loading);
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.on_guarded(&op, &Ok(Done::Ok), cx);
+        });
+        assert!(st.dialog.is_none());
+        assert!(st.list.loading, "the list reloads");
+    }
+
+    /// The line counts against the names the card shows (at most 12).
+    #[test]
+    fn rooms_not_shown_counts_past_the_shown_names() {
+        assert_eq!(rooms_not_shown(None, 50, 12), Some(38));
+        assert_eq!(rooms_not_shown(Some(12_000), 1_000, 12), Some(11_988));
+        assert_eq!(rooms_not_shown(None, 5, 5), None);
+        assert_eq!(rooms_not_shown(None, 0, 0), None);
+        assert_eq!(rooms_not_shown(Some(12_000), 0, 0), Some(12_000));
+    }
+
+    /// `users.info` through the gate, the details dialog, Edit, then `msgs`.
+    fn edit(record: serde_json::Value, msgs: Vec<Msg>) -> (AdminUser, Form) {
+        let u: AdminUser = serde_json::from_value(record).unwrap();
+        let mut st = State::new();
+        super::super::common::with_test_cx(|cx| {
+            let _ = st.update(Msg::Info(u.id.clone(), true, Ok(u.clone())), cx);
+            let _ = st.update(Msg::Edit, cx);
+            for m in msgs {
+                let _ = st.update(m, cx);
+            }
+        });
+        let Some(Dialog::Form(f)) = st.dialog else {
+            panic!("form expected");
+        };
+        (u, *f)
+    }
+
+    fn with_roles(roles: &[String]) -> serde_json::Value {
+        serde_json::json!({
+            "_id": "u1", "username": "bob", "name": "Bob",
+            "emails": [{"address": "bob@x.io", "verified": true}],
+            "roles": roles,
+        })
+    }
+
+    /// `users.update` replaces the user's roles with the list sent: a tick
+    /// sends every role the server listed, and a list the gate cut is never
+    /// sent (nor toggled).
+    #[test]
+    fn ticking_a_role_keeps_the_roles_the_server_listed() {
+        let mut roles: Vec<String> = (0..70).map(|i| format!("customrole{i:02}")).collect();
+        roles[67] = "admin".into();
+        let (u, f) = edit(with_roles(&roles), vec![Msg::Role("bot".into(), true)]);
+        assert_eq!(u.roles, roles);
+        assert!(!f.roles_locked);
+        let sent = f.update().roles.expect("a changed role list is sent");
+        assert_eq!(sent.len(), 71);
+        assert!(roles.iter().all(|r| sent.contains(r)));
+        assert!(sent.contains(&"bot".to_owned()));
+
+        let roles: Vec<String> = (0..1_200).map(|i| format!("role{i}")).collect();
+        let (u, f) = edit(
+            with_roles(&roles),
+            vec![
+                Msg::Role("bot".into(), true),
+                Msg::Role("role0".into(), false),
+                Msg::Field(F::Name, "Bobby".into()),
+            ],
+        );
+        assert!(u.bounded.roles_cut);
+        assert!(f.roles_locked);
+        assert_eq!(f.roles, u.roles, "the toggles are ignored");
+        let up = f.update();
+        assert!(up.roles.is_none());
+        assert_eq!(up.name.as_deref(), Some("Bobby"));
+        // Not even a list changed some other way is sent.
+        let mut f = f;
+        f.roles.push("bot".into());
+        assert!(f.update().roles.is_none());
+    }
+
+    /// A fresh record keeps the roles lock, as it keeps a text lock.
+    #[test]
+    fn rebase_keeps_the_roles_lock() {
+        let mut cut = user();
+        cut.bounded.roles_cut = true;
+        let mut f = Form::edit(&cut);
+        let mut whole = user();
+        whole.roles = vec!["user".into()];
+        f.rebase(whole);
+        assert!(f.roles_locked);
+        assert_eq!(f.roles, ["user", "admin"]);
+        assert!(f.update().roles.is_none());
+        // A list the fresh record cuts locks, and shows the fresh roles.
+        let mut f = Form::edit(&user());
+        f.roles.push("bot".into());
+        let mut fresh = user();
+        fresh.roles = vec!["guest".into()];
+        fresh.bounded.roles_cut = true;
+        f.rebase(fresh);
+        assert!(f.roles_locked);
+        assert_eq!(f.roles, ["guest"]);
+        assert!(f.update().roles.is_none());
+    }
+
+    fn long_address() -> String {
+        format!("{}@example.com", "b".repeat(300))
+    }
+
+    /// The user's only address is over its bound (a member can set one): a
+    /// name change validates and sends no address.
+    #[test]
+    fn long_only_email_does_not_block_other_fields() {
+        let record = serde_json::json!({
+            "_id": "u1", "username": "bob", "name": "Bob",
+            "emails": [{"address": long_address(), "verified": false}],
+            "roles": ["user"],
+        });
+        let (u, f) = edit(record, vec![Msg::Field(F::Name, "Bobby".into())]);
+        assert!(u.emails.is_empty() && u.bounded.email_dropped);
+        assert_eq!(f.email, "");
+        assert!(f.validate().is_none(), "{:?}", f.validate());
+        let up = f.update();
+        assert!(up.email.is_none() && up.verified.is_none());
+        assert_eq!(up.name.as_deref(), Some("Bobby"));
+        // A typed address is checked and sent, `verified` with it.
+        let (_, f) = edit(
+            serde_json::json!({
+                "_id": "u1", "username": "bob", "name": "Bob",
+                "emails": [{"address": long_address(), "verified": false}],
+            }),
+            vec![
+                Msg::Field(F::Email, "nope".into()),
+                Msg::Flag(Flag::Verified, true),
+            ],
+        );
+        assert!(f.validate().is_some());
+        let mut f = f;
+        f.email = "bob@x.io".into();
+        assert!(f.validate().is_none());
+        let up = f.update();
+        assert_eq!(up.email.as_deref(), Some("bob@x.io"));
+        assert_eq!(up.verified, Some(true));
+    }
+
+    /// The first of two addresses was dropped: `verified` alone would reach
+    /// the hidden first address on the server, so it goes only with a typed
+    /// address.
+    #[test]
+    fn verified_never_targets_a_hidden_address() {
+        let record = serde_json::json!({
+            "_id": "u1", "username": "bob", "name": "Bob",
+            "emails": [
+                {"address": long_address(), "verified": false},
+                {"address": "bob@x.io", "verified": true},
+            ],
+            "roles": ["user"],
+        });
+        let (u, f) = edit(record.clone(), vec![Msg::Flag(Flag::Verified, false)]);
+        assert!(u.bounded.email_dropped);
+        assert_eq!(f.email, "bob@x.io");
+        // The switch does nothing until a new address is typed.
+        assert!(!f.verified_editable() && f.verified);
+        let up = f.update();
+        assert!(up.email.is_none() && up.verified.is_none(), "{up:?}");
+        // Set past the switch, it is still not sent.
+        let mut direct = f.clone();
+        direct.verified = false;
+        assert!(direct.update().verified.is_none());
+        let (_, f) = edit(
+            record,
+            vec![
+                Msg::Field(F::Email, "bob2@x.io".into()),
+                Msg::Flag(Flag::Verified, false),
+            ],
+        );
+        assert!(f.verified_editable() && !f.verified);
+        let up = f.update();
+        assert_eq!(up.email.as_deref(), Some("bob2@x.io"));
+        assert_eq!(up.verified, Some(false));
+        // Without a dropped entry `verified` alone is sent as before.
+        let mut f = Form::edit(&user());
+        assert!(f.verified_editable());
+        f.verified = false;
+        assert_eq!(f.update().verified, Some(false));
+        assert!(Form::new().verified_editable());
+    }
+
+    /// A user with no address at all: a name change saves.
+    #[test]
+    fn user_without_email_saves_other_fields() {
+        let (u, f) = edit(
+            serde_json::json!({"_id": "u1", "username": "bob", "name": "Bob"}),
+            vec![Msg::Field(F::Name, "Bobby".into())],
+        );
+        assert!(rocketchat::bound::Marks::is_empty(&u.bounded));
+        assert!(f.validate().is_none(), "{:?}", f.validate());
+        let up = f.update();
+        assert_eq!(up.name.as_deref(), Some("Bobby"));
+        assert!(up.email.is_none() && up.verified.is_none());
+    }
+
+    /// Each of the five texts, cut and marked: locked, typing ignored, and
+    /// `update()` leaves it out while the other texts are sent.
+    #[test]
+    fn every_cut_text_is_locked() {
+        type Mark = fn(&mut rocketchat::bound::UserMarks);
+        let cases: [(F, Mark); 5] = [
+            (F::Name, |m| m.name_cut = true),
+            (F::Username, |m| m.username_over = true),
+            (F::StatusText, |m| m.status_text_cut = true),
+            (F::Bio, |m| m.bio_cut = true),
+            (F::Nickname, |m| m.nickname_cut = true),
+        ];
+        let all = [F::Name, F::Username, F::StatusText, F::Bio, F::Nickname];
+        let sent = |up: &UserUpdate, f: F| match f {
+            F::Name => up.name.clone(),
+            F::Username => up.username.clone(),
+            F::StatusText => up.status_text.clone(),
+            F::Bio => up.bio.clone(),
+            F::Nickname => up.nickname.clone(),
+            F::Email | F::Password => None,
+        };
+        let value = |f: &Form, which: F| match which {
+            F::Name => f.name.clone(),
+            F::Username => f.username.clone(),
+            F::StatusText => f.status_text.clone(),
+            F::Bio => f.bio.clone(),
+            F::Nickname => f.nickname.clone(),
+            F::Email | F::Password => String::new(),
+        };
+        for (field, mark) in cases {
+            let mut u = user();
+            u.status_text = Some("away for a while".into());
+            u.bio = Some("a bio".into());
+            u.nickname = Some("bobby".into());
+            mark(&mut u.bounded.user);
+            let mut st = State::new();
+            st.dialog = Some(Dialog::Form(Box::new(Form::edit(&u))));
+            super::super::common::with_test_cx(|cx| {
+                for f in all {
+                    let _ = st.update(Msg::Field(f, "typed".into()), cx);
+                }
+            });
+            let shown = Form::edit(&u);
+            let f: &Form = st.form().unwrap();
+            let up = f.update();
+            for other in all {
+                let locked = other == field;
+                assert_eq!(f.is_locked(other), locked, "{field:?}: {other:?}");
+                let typed = if locked {
+                    value(&shown, other)
+                } else {
+                    "typed".to_owned()
+                };
+                assert_eq!(value(f, other), typed, "{field:?}: {other:?} typed");
+                assert_eq!(
+                    sent(&up, other).is_none(),
+                    locked,
+                    "{field:?}: {other:?} sent"
+                );
+            }
+        }
+    }
+
     #[test]
     fn email_change_keeps_verified_flag() {
         let mut f = Form::edit(&user());
@@ -1187,6 +1650,12 @@ mod tests {
         assert!(f.validate().is_some(), "password required");
         f.random_password = true;
         assert!(f.validate().is_none());
+        // A new user's address is always checked.
+        for bad in ["nope", ""] {
+            let mut g = f.clone();
+            g.email = bad.into();
+            assert!(g.validate().is_some(), "{bad:?}");
+        }
         let nu = f.new_user();
         assert_eq!(nu.password, "");
         assert_eq!(nu.set_random_password, Some(true));

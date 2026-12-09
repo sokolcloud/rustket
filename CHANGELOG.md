@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scrolling up through a room's history no longer stops early where a
   hundred or more messages share one millisecond (an import, a bot), on
   servers whose page limit is the default 100 or higher.
+- Member names, status texts and room names in search, mention completion,
+  member lists, video call cards and the administration screens are bounded
+  as in the room list: a very long one is cut instead of being kept whole.
+  The details of a user in administration show the first 12 of their rooms
+  and say how many more there are.
+- The administration editors of a room and of a user no longer save a text
+  the client had to shorten: such a field is read-only with a note, as in
+  room settings and your profile.
 - Your status text past its limit that arrives as a live status change is
   shown by its beginning and never saved back from the status menu or your
   profile, as one loaded at sign-in already was; a whole text that arrives

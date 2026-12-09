@@ -44,8 +44,8 @@ use crate::models::admin::{
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
     History, Inquiry, LivechatAgent, Message, Paginated, ReadReceipt, Removed, Room, RoomParent,
-    RoomSummary, Subscription, SyncMessages, Team, TeamMember, TeamRoomOfUser, UpdatedSince, User,
-    UserSummary, VideoConference,
+    RoomSummary, Subscription, SyncMessages, Team, TeamAutocompleteItem, TeamMember,
+    TeamRoomOfUser, UpdatedSince, User, UserSummary, VideoConference,
 };
 
 /// A record response of at most this many bytes is parsed from the collected
@@ -219,6 +219,38 @@ impl Record for Inquiry {
     }
 }
 
+/// The display variants (commit 6b): each through its own profile.
+macro_rules! gated_records {
+    ($($t:ty => $p:expr),+ $(,)?) => {
+        $(impl Record for $t {
+            fn from_element(v: Value) -> Element<Self> {
+                gated(v, &$p)
+            }
+        })+
+    };
+}
+
+gated_records!(
+    UserSummary => bound::USER_SUMMARY,
+    RoomSummary => bound::ROOM_SUMMARY,
+    RoomParent => bound::ROOM_PARENT,
+    TeamAutocompleteItem => bound::TEAM_AUTOCOMPLETE,
+    AdminUser => bound::ADMIN_USER,
+    AdminRoom => bound::ADMIN_ROOM,
+    UserInRole => bound::USER_IN_ROLE,
+);
+
+/// Refused before the walk without `user._id` ([`TeamMember::gate`]).
+impl Record for TeamMember {
+    fn from_element(v: Value) -> Element<Self> {
+        match TeamMember::gate(v) {
+            Ok(t) => Element::Kept(t),
+            Err(GateError::Refused(_)) => Element::Refused,
+            Err(GateError::Invalid(e)) => Element::Invalid(e),
+        }
+    }
+}
+
 /// `null` is `None`, as serde reads an `Option` (`subscriptions.getOne` of a
 /// room the user left).
 impl<T: Record> Record for Option<T> {
@@ -249,18 +281,11 @@ macro_rules! typed_records {
 
 typed_records!(
     bool,
-    UserSummary,
-    RoomSummary,
     TeamRoomOfUser,
-    TeamMember,
     Team,
-    RoomParent,
     ReadReceipt,
     LivechatAgent,
     VideoConference,
-    AdminUser,
-    AdminRoom,
-    UserInRole,
     ReportUser,
     ReportedMessagesRow,
     UserReportsRow,

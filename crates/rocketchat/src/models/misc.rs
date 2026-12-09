@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::{RoomType, UserStatus};
 use crate::RcDate;
+use crate::bound::{Bounded, RoomMarks, UserMarks};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -73,8 +74,12 @@ pub struct SlashCommand {
 }
 
 /// User entry in `spotlight`, `users.autocomplete`, `users.presence`, room members.
+///
+/// A display variant of a user: its `Deserialize` is the gate under
+/// `bound::USER_SUMMARY` (marks dropped), as for [`super::User`]; the
+/// inherent `UserSummary::deserialize` is the derived code without it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct UserSummary {
     #[serde(rename = "_id")]
     pub id: String,
@@ -104,6 +109,16 @@ pub struct UserSummary {
     pub subscription: Option<MemberSubscription>,
 }
 
+impl Bounded for UserSummary {
+    type Marks = UserMarks;
+
+    fn from_walked(value: Value, _marks: UserMarks, _weight: u32) -> serde_json::Result<Self> {
+        Self::deserialize(value)
+    }
+}
+
+gated_serde!(UserSummary, crate::bound::USER_SUMMARY);
+
 /// The part of a room member's subscription that member lists carry
 /// (`rooms.membersOrderedByRole`, `im.members`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -117,9 +132,10 @@ pub struct MemberSubscription {
     pub ts: Option<RcDate>,
 }
 
-/// Room entry in `spotlight` / `rooms.autocomplete.*`.
+/// Room entry in `spotlight` / `rooms.autocomplete.*`: a display variant
+/// of a room, gated under `bound::ROOM_SUMMARY` (marks dropped).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct RoomSummary {
     #[serde(rename = "_id")]
     pub id: String,
@@ -138,17 +154,31 @@ pub struct RoomSummary {
     pub prid: Option<String>,
 }
 
+impl Bounded for RoomSummary {
+    type Marks = RoomMarks;
+
+    fn from_walked(value: Value, _marks: RoomMarks, _weight: u32) -> serde_json::Result<Self> {
+        Self::deserialize(value)
+    }
+}
+
+gated_serde!(RoomSummary, crate::bound::ROOM_SUMMARY);
+
+/// A refused or invalid entry drops only itself.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SpotlightResult {
+    #[serde(deserialize_with = "super::lenient::vec")]
     pub users: Vec<UserSummary>,
+    #[serde(deserialize_with = "super::lenient::vec")]
     pub rooms: Vec<RoomSummary>,
 }
 
-/// `users.presence`.
+/// `users.presence`. A refused or invalid user drops only itself.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Presence {
+    #[serde(deserialize_with = "super::lenient::vec")]
     pub users: Vec<UserSummary>,
     /// `true` when the list is complete (no `from` filter).
     pub full: bool,

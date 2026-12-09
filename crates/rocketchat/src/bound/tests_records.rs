@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 use super::walk::{MAX_ATTACHMENTS, MAX_ATTACHMENTS_PER_LEVEL, PREVIEW_SOURCE_CHARS};
 use super::*;
 use crate::e2e::DecryptedMessage;
-use crate::models::admin::{AdminRoom, AdminUser, UserInRole};
+use crate::models::admin::{AdminRoom, AdminUser, AdminUserRoom, UserInRole};
 use crate::models::{
-    Email, Enabled, FileInfo, Inquiry, Mention, Message, MessageAttachment, OldRoomKey, ResponseBy,
-    Room, RoomParent, RoomSummary, SelectedAgent, Subscription, TeamAutocompleteItem,
-    TeamMemberUser, User, UserRef, UserServices, UserSettings, UserSummary, VideoConfUser,
-    VisitorRef, WaitingUser,
+    Email, Enabled, FileInfo, Inquiry, MemberSubscription, Mention, Message, MessageAttachment,
+    OldRoomKey, ResponseBy, Room, RoomParent, RoomSummary, SelectedAgent, Subscription,
+    TeamAutocompleteItem, TeamMember, TeamMemberUser, User, UserRef, UserServices, UserSettings,
+    UserSummary, VideoConfUser, VisitorRef, WaitingUser,
 };
 
 /// A model as the gate will hand it its walked value.
@@ -994,7 +994,7 @@ fn unread_threads_fit_their_share() {
     assert!(marks.is_empty(), "{marks:?}");
 }
 
-fn profiles() -> [&'static Profile; 8] {
+fn profiles() -> [&'static Profile; 17] {
     [
         &MESSAGE,
         &OUTBOX,
@@ -1004,6 +1004,15 @@ fn profiles() -> [&'static Profile; 8] {
         &SUBSCRIPTION,
         &USER,
         &INQUIRY,
+        &USER_SUMMARY,
+        &VIDEO_CONF_USER,
+        &ADMIN_USER,
+        &ADMIN_ROOM,
+        &TEAM_MEMBER,
+        &ROOM_SUMMARY,
+        &ROOM_PARENT,
+        &TEAM_AUTOCOMPLETE,
+        &USER_IN_ROLE,
     ]
 }
 
@@ -1411,8 +1420,8 @@ fn fields<T: DeserializeOwned>() -> &'static [&'static str] {
     })
 }
 
-/// Every serde field of the models of these profiles has a rule, and every
-/// rule names a field; the display variants lack only the listed fields.
+/// Every serde field of the models of these profiles, the display variants
+/// included, has a rule, and every rule names a field.
 #[test]
 fn every_field_has_a_rule() {
     // The derived field lists of the gated models (their `Deserialize` is
@@ -1482,6 +1491,11 @@ fn every_field_has_a_rule() {
         (&INQUIRY, &SELECTED_AGENT),
         (&INQUIRY, &LAST_MESSAGE_TABLE),
         (&PLAINTEXT, &ATTACHMENT),
+        (&USER_SUMMARY, &MEMBER_SUBSCRIPTION),
+        (&ADMIN_USER, &ADMIN_USER_ROOM),
+        (&ADMIN_USER, &EMAIL),
+        (&TEAM_MEMBER, &TEAM_MEMBER_USER),
+        (&TEAM_MEMBER, &USER_REF),
     ] {
         assert!(
             p.tables().iter().any(|r| std::ptr::eq(*r, t)),
@@ -1490,74 +1504,78 @@ fn every_field_has_a_rule() {
             t.name
         );
     }
-    // The display variants and the fields their table lacks.
-    let lacking = |f: &[&str], t: &Table| -> Vec<String> {
-        f.iter()
-            .filter(|k| t.rule(k).is_none())
-            .map(|k| (*k).to_owned())
-            .collect()
-    };
-    let variants: &[(&str, &[&str], &Table, &[&str])] = &[
-        ("RoomSummary", fields::<RoomSummary>(), &ROOM_TABLE, &[]),
+    // The display variants, each through its own table (commit 6b).
+    let variants: &[(&'static [&'static str], &Table)] = &[
         (
-            "AdminRoom",
-            fields::<AdminRoom>(),
-            &ROOM_TABLE,
-            &["favorite"],
+            fields_by(|r| {
+                let _ = UserSummary::deserialize(r);
+            }),
+            &USER_SUMMARY_TABLE,
         ),
-        ("RoomParent", fields::<RoomParent>(), &ROOM_TABLE, &[]),
+        (fields::<MemberSubscription>(), &MEMBER_SUBSCRIPTION),
         (
-            "TeamAutocompleteItem",
-            fields::<TeamAutocompleteItem>(),
-            &ROOM_TABLE,
-            &[],
+            fields_by(|r| {
+                let _ = VideoConfUser::deserialize(r);
+            }),
+            &VIDEO_CONF_USER_TABLE,
         ),
         (
-            "UserSummary",
-            fields::<UserSummary>(),
-            &USER_TABLE,
-            // `subscription`: a member's own subscription in a list of a
-            // room's members (the "Not yet" tab of read receipts).
-            &["outside", "subscription"],
+            fields_by(|r| {
+                let _ = AdminUser::deserialize(r);
+            }),
+            &ADMIN_USER_TABLE,
+        ),
+        (fields::<AdminUserRoom>(), &ADMIN_USER_ROOM),
+        (
+            fields_by(|r| {
+                let _ = AdminRoom::deserialize(r);
+            }),
+            &ADMIN_ROOM_TABLE,
         ),
         (
-            "AdminUser",
-            fields::<AdminUser>(),
-            &USER_TABLE,
-            &[
-                "reason",
-                "federated",
-                "freeSwitchExtension",
-                "canViewAllInfo",
-                "rooms",
-            ],
+            fields_by(|r| {
+                let _ = TeamMember::deserialize(r);
+            }),
+            &TEAM_MEMBER_TABLE,
         ),
-        ("UserInRole", fields::<UserInRole>(), &USER_TABLE, &[]),
+        (fields::<TeamMemberUser>(), &TEAM_MEMBER_USER),
         (
-            "TeamMemberUser",
-            fields::<TeamMemberUser>(),
-            &USER_TABLE,
-            &[],
+            fields_by(|r| {
+                let _ = RoomSummary::deserialize(r);
+            }),
+            &ROOM_SUMMARY_TABLE,
         ),
         (
-            "VideoConfUser",
-            fields::<VideoConfUser>(),
-            &USER_TABLE,
-            &[
-                "ts",
-                "joined",
-                "joinedAt",
-                "declined",
-                "declinedAt",
-                "leftAt",
-                "ringingAt",
-            ],
+            fields_by(|r| {
+                let _ = RoomParent::deserialize(r);
+            }),
+            &ROOM_PARENT_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = TeamAutocompleteItem::deserialize(r);
+            }),
+            &TEAM_AUTOCOMPLETE_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = UserInRole::deserialize(r);
+            }),
+            &USER_IN_ROLE_TABLE,
         ),
     ];
-    for (name, f, t, expected) in variants {
-        assert!(!f.is_empty(), "{name}");
-        assert_eq!(lacking(f, t), *expected, "{name}");
+    for (fields, table) in variants {
+        assert!(!fields.is_empty(), "{}", table.name);
+        for f in *fields {
+            assert!(table.rule(f).is_some(), "{}: no rule for {f}", table.name);
+        }
+        for k in table.keys() {
+            assert!(fields.contains(&k), "{}: {k} names no field", table.name);
+        }
     }
+    // Through the trait the gate reads a `Value`: no field list.
+    assert!(fields::<UserSummary>().is_empty() && fields::<AdminUser>().is_empty());
+    assert!(fields::<TeamMember>().is_empty() && fields::<RoomParent>().is_empty());
 }
 
 /// Errors and refusals carry field names and lengths only.

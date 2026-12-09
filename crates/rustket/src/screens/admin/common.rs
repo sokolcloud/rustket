@@ -814,6 +814,34 @@ pub fn done_of<T>(r: &Res<Done>, f: impl Fn(&Done) -> Option<T>) -> Option<Resul
     }
 }
 
+/// Runs `f` with an admin `Cx` (no session: a REST task fails when run).
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub fn with_test_cx<R>(f: impl FnOnce(&mut Cx<'_, '_>) -> R) -> R {
+    let sid = rustket_core::ServerId("s".into());
+    let url = rocketchat::ServerUrl::parse("http://localhost:3999").unwrap();
+    let images = crate::images::Images::new(None);
+    let config = rustket_core::AppConfig::default();
+    let mut ws = rustket_core::Workspace::new();
+    let mut ctx = crate::component::Ctx {
+        server_id: &sid,
+        server: &url,
+        workspace: &mut ws,
+        session: None,
+        images: &images,
+        config: &config,
+    };
+    let i18n = rustket_core::admin::server_i18n::ServerI18n::default();
+    let mut cx = Cx {
+        ctx: &mut ctx,
+        i18n: &i18n,
+        license: None,
+        effects: Vec::new(),
+        confirm: None,
+    };
+    f(&mut cx)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
