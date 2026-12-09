@@ -232,6 +232,25 @@ class NavigationTest {
     }
 
     @Test
+    fun theNoticesShowOverTheAccountScreenOnly() {
+        val notices = NavState(selected = "a", accountScreen = "a", notices = "a")
+        assertEquals(Screen.Notices("a"), decide(AccountPhase.SignedIn, notices))
+        assertEquals(Screen.Notices("a"), decide(AccountPhase.Suspended, notices))
+        // Back (the arrow and the system's back alike) returns to the account screen, then to the list.
+        val afterNotices = ScreenRules.back(notices, Screen.Notices("a"))
+        assertEquals(NavState(selected = "a", accountScreen = "a"), afterNotices)
+        assertEquals(Screen.Account("a"), decide(AccountPhase.SignedIn, afterNotices!!))
+        assertEquals(NavState(selected = "a"), ScreenRules.back(notices, Screen.Account("a")))
+        // Signed out: the login screen; the account screen gone takes the notices along.
+        assertEquals(Screen.Login("a"), decide(AccountPhase.SignedOut(null), notices))
+        assertEquals(NavState(selected = "a"), ScreenRules.normal(notices.copy(accountScreen = null)))
+        // Never over another workspace's account screen.
+        assertEquals(NavState(selected = "a", accountScreen = "a"), ScreenRules.normal(notices.copy(notices = "b")))
+        // Not saved: after a process death the account screen shows.
+        assertEquals(NavState(selected = "a", accountScreen = "a"), SavedNav.of(notices).applyTo(NavState()))
+    }
+
+    @Test
     fun theSavedNavigationRestoresTheRoomOfItsWorkspaceOnly() {
         val nav = NavState(selected = "a", room = OpenRoom("a", "R1"), diagnostics = true, addServer = AddServerRequest(4, null))
         val saved = SavedNav.of(nav)

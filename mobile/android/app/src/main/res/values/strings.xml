@@ -3,7 +3,6 @@
     <string name="app_name" translatable="false">Rustket</string>
     <!-- Diagnostics of the native core, English only. The UI strings are generated (l10n.xml). -->
     <string name="diag_title" translatable="false">Diagnostics</string>
-    <string name="diag_version" translatable="false">Version %1$s</string>
     <string name="diag_hello" translatable="false">hello(): %1$s</string>
     <string name="diag_ffi_version" translatable="false">ffiVersion(): %1$s</string>
     <string name="diag_secrets_backend" translatable="false">Secrets backend: %1$s</string>

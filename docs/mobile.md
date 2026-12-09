@@ -2021,6 +2021,12 @@ the Android build and Android clippy all pass under `deny` with no
   debug info: the bindgen reads its metadata from the symbol table (ELF
   `.symtab`, Mach-O symbols), which `strip = "symbols"` would remove. Gradle
   and Xcode strip the rest when packaging.
+- `crates/rustket-ffi/build.rs` links the Android library with
+  `-Wl,--build-id=sha1` (the NDK's linker adds no GNU build ID by itself). A
+  crash report names each frame's library by that ID, and Play matches it to
+  the bundle's symbol files by the same ID. A build script rather than
+  `RUSTFLAGS` in `build-rust.sh`: it holds however the library is built and
+  rebuilds no dependency. Other targets get nothing from it.
 
 ## Build and test
 
@@ -2031,7 +2037,8 @@ cargo-ndk 4.1.2, NDK 27.0.12077973):
 
 ```sh
 mobile/android/build-rust.sh      # librustket_ffi.so for arm64-v8a, armeabi-v7a, x86_64 (API 26),
-                                  # the host library for JVM tests, the Kotlin bindings
+                                  # the host library for JVM tests, the Kotlin bindings,
+                                  # the third-party notices (python3)
 cd mobile/android
 ./gradlew assembleDebug assembleRelease testDebugUnitTest lintDebug assembleDebugAndroidTest
 ./gradlew connectedDebugAndroidTest   # needs a device or emulator
@@ -2174,7 +2181,8 @@ Android release's scripts and workflow):
   Checks 16 KB alignment of `librustket_ffi.so` in the debug APK
   (`zipalign -c -P 16`) and of the LOAD segments of the 64-bit libraries
   (`llvm-readelf`, 0x4000); proves the release signing path with a key made
-  in the job (`bundleRelease`, `release-artifacts.sh check`, `sign` and
+  in the job (`bundleRelease`, `release-artifacts.sh check` with the
+  checked-out commit, `git rev-parse HEAD`, as `EXPECT_REVISION`, `sign` and
   `verify`, then the same through Gradle's signing configuration); uploads
   the debug APK (14 days). The toolchain steps (Rust, rust-cache, JDK, the
   wrapper check, the NDK, cargo-ndk) are the composite action
@@ -2227,6 +2235,124 @@ workspace version, Android X.Y.Z can be tagged only between the desktop's
   one: the workspace version and version code 1.
 - A version code is used once. Never delete and recreate a release or a tag
   to replace a build: tag the next build number.
+
+### What a build records
+
+A published APK or bundle says itself which build it is:
+
+- Version name and code: the manifest (`aapt2 dump badging <apk>`).
+- The commit: the manifest entry `<meta-data
+  android:name="io.github.sokolcloud.rustket.revision">`, `git:<40 hex
+  digits>`, from `GITHUB_SHA` (set in every workflow run; the workflows check
+  out that commit). A build without it (a local one) records `unknown`; a
+  `GITHUB_SHA` that is not 40 lower-case hex digits fails Gradle's
+  configuration. The prefix keeps the value text: aapt2 would store an id
+  such as `000…0123` as a number. Read it with `aapt2 dump xmltree --file
+  AndroidManifest.xml <apk>`. The app shows it as the last line of the
+  account screen (and on the debug diagnostics screen), `Rustket 0.5.0+1
+  (fa70164)`, selectable; `BuildConfig.GIT_REVISION` holds it (empty without
+  one). AGP's own `META-INF/version-control-info.textproto` is left out
+  (`vcsInfo { include = false }` for release): AGP looks for `.git` at the
+  Gradle root, `mobile/android`, finds none, and the file would only say
+  `NO_SUPPORTED_VCS_FOUND`.
+- The libraries: each `lib/<abi>/librustket_ffi.so` carries one GNU build ID
+  (`readelf -n`, GNU or the NDK's `llvm-readelf`), and the bundle's
+  `BUNDLE-METADATA/com.android.tools.build.debugsymbols/<abi>/librustket_ffi.so.sym`
+  carries the same one, which is what lets Play match a crash report from
+  that build to its symbols.
+
+`release-artifacts.sh check` reads all three from both files and fails when
+they disagree, when the revision entry directly under `<application>` is
+missing or there twice or its value is not text of the form above (it reads
+aapt2's dumps, which print strings unescaped, so it first refuses a manifest
+that has a string with a line break), when a build ID is missing, when a
+symbol file has no `.symtab` or another machine than its library, or when
+the revision is not `EXPECT_REVISION`. The build job of
+`android-release.yml` and `mobile.yml` pass the checked-out commit (`git
+rev-parse HEAD` in the step), not the `GITHUB_SHA` Gradle read, so the check
+also proves that the build recorded the tree it was built from; the sign
+job, which checks the signed files again, passes the run's commit
+(`github.sha`). It also refuses a debuggable APK or bundle.
+
+### Third-party notices
+
+The app carries the copyright notices and license texts of what it is made
+of, as the desktop packages do (`THIRD-PARTY-NOTICES` from
+`packaging/notices.py`): the asset `assets/THIRD-PARTY-NOTICES.txt` (in the
+bundle `base/assets/THIRD-PARTY-NOTICES.txt`), shown by the account screen's
+"Third-party notices" button on a screen of its own (a lazy list of blocks
+cut at blank lines, read off the main thread; back returns to the account
+screen).
+
+- What it covers, in this order: a section of bundled entries, each title
+  saying where the material is: the Rust standard library (statically linked
+  into `librustket_ffi.so`), the emoji table and the BIP-39 word list
+  (compiled into the library), the UniFFI Kotlin bindings (generated into the
+  app's code from the templates of `uniffi_bindgen`, whose version the
+  generator takes from the workspace's metadata) and the Material Icons path
+  data in `ui/Icons.kt` (in the app's code); the Rust crates linked into the
+  library (the normal dependencies of `rustket-ffi` for the Android targets,
+  without the crates only procedural macros reach: `cargo tree -e
+  normal,no-proc-macro` over `Cargo.lock`, then `cargo metadata`, with every
+  license, copyright and notice file each crate ships, as for the desktop),
+  followed by where the source code of each crate under MPL-2.0 is (its
+  `repository` and crates.io; such a crate without a `repository` ends the
+  run); the Android library families; the license texts.
+- `packaging/licenses/rust-std.txt` is a copy of the Rust toolchain's notice
+  for the standard library, assembled once from these sources (the generator
+  only copies it): the parts "Short version for non-lawyers", "Longer
+  version" and "In-tree files" of the toolchain's
+  `share/doc/rust/COPYRIGHT-library.html` as plain text (it says which rustc
+  shipped them), the crates the standard library is built with (licence and
+  copyright lines, from the same file, the crates.io registry or upstream),
+  the facts of `compiler_builtins`, and the licence texts it names that the
+  generated file does not end with; its first lines say where each part comes
+  from. When a new toolchain changes the standard library's crates (the
+  `.rlib` names under `lib/rustlib/<android triple>/lib/` other than the Rust
+  project's own and other than `getopts` and `rustc_literal_escaper`, which
+  only `test` and `proc_macro` use) or the notice in that HTML file, assemble
+  it again the same way.
+- The Android libraries come from the checked-in table
+  `mobile/android/notices/libraries.txt`: one row per library family
+  (Maven group or `group:artifact` prefix) with its license and copyright
+  holder as the library's POM, its parent POM or the jar's manifest names
+  them (or as the row's note says), and the notice files the row needs from
+  the same directory (JNA's `META-INF/LICENSE`, the LICENSE file of the
+  libffi sources in JNA for its `libjnidispatch.so`). JNA is dual-licensed
+  and used under Apache-2.0. The `org.rustls` AAR is built from the crate
+  `rustls-platform-verifier-android`, listed with the crates. The generated
+  section is headed `Android library families (<n>)`: it counts rows, not
+  modules.
+- Every Gradle build runs `checkNoticesTable`, which compares the modules of
+  `releaseRuntimeClasspath` with the table: a Maven module of the release
+  runtime classpath that no row covers fails every build, as do a row that
+  covers no module and a pattern with two rows (the generator refuses a
+  repeated pattern too). Not checked, so their licence is read by hand: a new
+  module inside a family the table already has, a local jar (`files(...)`)
+  and a debug-only dependency.
+- License texts come from `packaging/licenses` only (`Apache-2.0.txt`,
+  `MPL-2.0.txt`, MIT in the script), never from the build machine, also for
+  the crates that ship no license file (`jni`, `uniffi*`,
+  `rustls-platform-verifier-android`). The final section prints the text of
+  every licence id that a crate without a licence file, a table row or a
+  bundled entry declares (the Rust standard library declares MIT and
+  Apache-2.0, the UniFFI bindings MPL-2.0, the Material Icons Apache-2.0).
+  The generator fails closed: a licence id without a text there ends the run
+  naming the crate, row or entry that needs it; so do a crate with neither a
+  licence file nor a licence expression and a missing notice file.
+- `build-rust.sh` writes it after the Android libraries into
+  `app/build/generated/notices/` (an assets directory of `main`) with
+  `python3 -I packaging/notices.py --android <triples of $ABIS>`; python3 is
+  required. `-o` writes a temporary file beside the output and replaces the
+  output only when the whole text was written, so a failed run leaves no
+  asset and no temporary file (`build-rust.sh` removes the directory first).
+  Gradle's `checkNoticesAsset` fails a build (also with `skipRustBuild`) when
+  the file is missing or empty. The output is deterministic: the same commit
+  gives the same bytes.
+- `release-artifacts.sh check` requires the asset in the APK and the bundle,
+  byte-equal, with the generator's title, a Rust crates section with a count
+  above zero, the `Android library families` section and the Apache License
+  text, and prints `notices: <bytes> bytes, <n> Rust crates`.
 
 ### The key
 
@@ -2439,8 +2565,11 @@ Jobs (ubuntu-24.04):
   with `rustket.buildNumber`; `mobile/android/release-artifacts.sh check` (the
   APK and the bundle carry the package, the version name and the version
   code expected (the workflow computes the code from the tag on its own, so a
-  change to `AppVersion` that disagrees fails here), the same libraries,
-  16 KB alignment and the bundle's 16 KB page-alignment setting). Artifact
+  change to `AppVersion` that disagrees fails here), the checked-out commit
+  as their revision, not debuggable, the same libraries with one build ID
+  each and matching symbol files, the same third-party notices, 16 KB
+  alignment and the
+  bundle's 16 KB page-alignment setting). Artifact
   `android-unsigned` (7 days, longer than a wait for the signing
   environment's reviewer).
 - `sign` (environment `android-signing`, tags and the dry-run branch only):
@@ -2787,6 +2916,18 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   and runs the full initial load: `last_sync` is not persisted.
 
 ## Open items and unverified points
+
+- Third-party notices: the iOS app has none yet. On Android:
+  - JSpecify's holder: its POM names only a developer.
+  - Which icons of `ui/Icons.kt` are Material's path data was judged by
+    their shapes (no upstream file offline to compare with).
+  - Nothing checks that `packaging/licenses/rust-std.txt` matches the
+    toolchain of a build (it says which rustc shipped the notice it copies).
+  - The notices are shown as generated, hard-wrapped at 78 columns, so lines
+    break unevenly on a phone.
+  - The desktop's notices do not name the Rust standard library.
+  - A selection in the notices covers only the blocks on screen (Compose's
+    lazy list).
 
 - Threads (F4) part 1 is built without the read rule: the facade does not
   mark a thread by itself; a host calls `mark_read` on the thread handle

@@ -77,6 +77,8 @@ class RustketApp : Application() {
 
                 override fun retry(serverId: String) = pictures.retry(serverId)
             },
+            versionName = BuildConfig.VERSION_NAME,
+            revision = BuildConfig.GIT_REVISION,
         )
         core.launch()
         trackForeground()

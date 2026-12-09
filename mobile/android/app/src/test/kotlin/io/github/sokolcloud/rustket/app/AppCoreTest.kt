@@ -207,4 +207,16 @@ class AppCoreTest {
         core.accounts.await("removed") { it.isEmpty() }
         assertTrue(rustket!!.accounts().isEmpty())
     }
+
+    @Test
+    fun removingAWorkspaceThatWasNotSignedInClosesItsNotices() = runBlocking<Unit> {
+        // Never signed in: no sign-out closes the account screen, only the removal can.
+        val id = entry.serverId
+        core.openAccountScreen(id)
+        core.openNotices(id)
+        assertEquals(id, core.nav.value.notices)
+        core.removeServer(id)
+        core.accounts.await("removed") { it.isEmpty() }
+        core.nav.await("the notices closed") { it.notices == null }
+    }
 }

@@ -168,7 +168,10 @@ jobs:
           EXPECT_VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           set -euo pipefail
-          CHECK_RESULT="$GITHUB_OUTPUT" ./release-artifacts.sh check \
+          # The commit checked out here, not the variable Gradle read: the check then also
+          # proves that the build recorded the tree it was built from.
+          revision="$(git rev-parse HEAD)"
+          EXPECT_REVISION="$revision" CHECK_RESULT="$GITHUB_OUTPUT" ./release-artifacts.sh check \
             app/build/outputs/apk/release/app-release-unsigned.apk \
             app/build/outputs/bundle/release/app-release.aab
       - name: Collect
@@ -208,6 +211,8 @@ jobs:
       EXPECT_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
       EXPECT_VERSION_NAME: ${{ needs.build.outputs.version_name }}
       EXPECT_VERSION_CODE: ${{ needs.build.outputs.version_code }}
+      # The run's commit, which the build job checked against its checkout.
+      EXPECT_REVISION: ${{ github.sha }}
     outputs:
       signed: ${{ steps.policy.outputs.sign }}
     steps:

@@ -66,6 +66,7 @@
     <string name="errors_two_factor_invalid">Invalid code.</string>
     <string name="errors_unauthorized">Wrong username or password.</string>
     <string name="legal_privacy">Privacy Policy</string>
+    <string name="legal_third_party">Third-party notices</string>
     <string name="login_back">Back</string>
     <string name="login_browser">Sign in with browser</string>
     <string name="login_cancel">Cancel</string>

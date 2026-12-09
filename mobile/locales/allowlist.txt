@@ -198,6 +198,7 @@ room_panel.size_mb
 room_panel.size_gb
 admin.not_allowed
 legal.privacy
+legal.third_party
 
 # Acting on a message (A6): the menu, reactions, who reacted, edit, delete, links.
 room_timeline.act_react

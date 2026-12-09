@@ -194,6 +194,15 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 - Android builds for real on Linux: `mobile/android/build-rust.sh` (cargo-ndk 4.1.2, NDK
   27.0.12077973), then Gradle in `mobile/android`. `mobile/ios` builds only on macOS with
   Xcode (`mobile/ios/build-rust.sh`, XcodeGen) and in CI (`.github/workflows/mobile.yml`).
+- Third-party notices of the Android app (`docs/mobile.md`, Third-party notices):
+  `build-rust.sh` writes them with `packaging/notices.py --android`, the crates from
+  `Cargo.lock`. `mobile/android/notices/libraries.txt` has one row per library family (licence,
+  holder, notice files): a Maven module of the release runtime classpath that no row covers
+  fails every build (`checkNoticesTable`). Not checked, so read their licence by hand: a new
+  module inside a family the table already has, a local jar (`files(...)`), a debug-only
+  dependency. Third-party material copied or generated into the app's own code or resources (an
+  icon shape, a data table, generated bindings) needs an entry in the generator's
+  `ANDROID_ASSETS`.
 - Android releases (`docs/mobile.md`, Releasing for Android): one workflow run
   (`android-release.yml`, tags `android-v<version>-<build>`) signs one build for a GitHub
   release and for Play with the owner's one key. An Android GitHub release is always a

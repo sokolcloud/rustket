@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.sokolcloud.rustket.app.BuildLine
 import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.OpenRoom
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
                     val model: DiagnosticsViewModel = viewModel()
                     val state by model.state.collectAsStateWithLifecycle()
                         DiagnosticsScreen(
-                            versionName = BuildConfig.VERSION_NAME,
+                            buildLine = BuildLine.text(BuildConfig.VERSION_NAME, BuildConfig.GIT_REVISION),
                             state = state,
                             onPing = model::ping,
                         )
@@ -198,7 +199,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun DiagnosticsScreen(
-    versionName: String,
+    buildLine: String,
     state: DiagnosticsState,
     onPing: () -> Unit,
     modifier: Modifier = Modifier,
@@ -214,7 +215,7 @@ fun DiagnosticsScreen(
                 style = MaterialTheme.typography.headlineLarge,
             )
             Text(
-                text = stringResource(R.string.diag_version, versionName),
+                text = buildLine,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -250,7 +251,7 @@ fun DiagnosticsScreen(
 private fun DiagnosticsScreenPreview() {
     RustketTheme {
         DiagnosticsScreen(
-            versionName = "0.0.0",
+            buildLine = "Rustket 0.0.0",
             state = DiagnosticsState(
                 hello = "Hello, Android, from Rustket 0.0.0",
                 ffiVersion = "0.0.0",

@@ -38,6 +38,11 @@ data class NavState(
     val accountScreen: String? = null,
     /** The thread on screen, over [room] (only while [room] is its room: [ScreenRules.normal]). */
     val thread: OpenThread? = null,
+    /**
+     * The third-party notices, over the account screen of this server (only while that is
+     * open: [ScreenRules.normal]). Not saved: after a process death the account screen shows.
+     */
+    val notices: String? = null,
 )
 
 /**
@@ -88,15 +93,23 @@ sealed interface Screen {
     /** Who is signed in where, sign-out, removing the workspace (signed in or suspended). */
     data class Account(val serverId: String) : Screen
 
+    /** The app's third-party notices, over the account screen. */
+    data class Notices(val serverId: String) : Screen
+
     data class Failed(val serverId: String, val error: ErrorInfo) : Screen
 
     data object Diagnostics : Screen
 }
 
 object ScreenRules {
-    /** [nav] with a thread only over its own room: a room left or changed takes its thread along. */
-    fun normal(nav: NavState): NavState =
-        if (nav.thread == null || nav.thread.room == nav.room) nav else nav.copy(thread = null)
+    /**
+     * [nav] with a thread only over its own room (a room left or changed takes its thread
+     * along), the notices only over their account screen.
+     */
+    fun normal(nav: NavState): NavState {
+        val n = if (nav.thread == null || nav.thread.room == nav.room) nav else nav.copy(thread = null)
+        return if (n.notices == null || n.notices == n.accountScreen) n else n.copy(notices = null)
+    }
 
     /** The thread [nav] holds open (over its room), null when none. */
     fun thread(nav: NavState): OpenThread? = normal(nav).thread
@@ -139,7 +152,7 @@ object ScreenRules {
             AccountPhase.WaitingForSecrets -> Screen.WaitingForSecrets(id)
             is AccountPhase.SignedOut -> Screen.Login(id)
             AccountPhase.SignedIn, AccountPhase.Suspended -> when {
-                nav.accountScreen == id -> Screen.Account(id)
+                nav.accountScreen == id -> if (nav.notices == id) Screen.Notices(id) else Screen.Account(id)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
                     ?: Screen.Room(id, nav.room.rid)
@@ -160,7 +173,8 @@ object ScreenRules {
         is Screen.Room -> nav.copy(room = null, thread = null)
         // Back to the room as it was.
         is Screen.Thread -> nav.copy(thread = null)
-        is Screen.Account -> nav.copy(accountScreen = null)
+        is Screen.Account -> nav.copy(accountScreen = null, notices = null)
+        is Screen.Notices -> nav.copy(notices = null)
         // The account's own screens and the start: back leaves the app, as from a home screen.
         Screen.Starting, is Screen.StartFailed, is Screen.Restoring, is Screen.WaitingForSecrets,
         is Screen.Login, is Screen.Home, is Screen.Failed,

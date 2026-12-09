@@ -29,6 +29,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Rustket">
 
+        <!-- The commit the build was made from ("git:<id>", or "unknown" for a local build), so
+             that a published APK or bundle says it itself (release-artifacts.sh check reads it;
+             docs/mobile.md, Releasing for Android). -->
+        <meta-data
+            android:name="io.github.sokolcloud.rustket.revision"
+            android:value="${rustketRevision}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

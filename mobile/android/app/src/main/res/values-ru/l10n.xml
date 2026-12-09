@@ -66,6 +66,7 @@
     <string name="errors_two_factor_invalid">Неверный код.</string>
     <string name="errors_unauthorized">Неверное имя пользователя или пароль.</string>
     <string name="legal_privacy">Политика конфиденциальности</string>
+    <string name="legal_third_party">Сторонние компоненты</string>
     <string name="login_back">Назад</string>
     <string name="login_browser">Войти через браузер</string>
     <string name="login_cancel">Отмена</string>

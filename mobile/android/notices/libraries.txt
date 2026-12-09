@@ -1,0 +1,23 @@
+# The Android libraries of the app, for its third-party notices (packaging/notices.py --android).
+#
+# One row per library family of the release runtime classpath (releaseRuntimeClasspath):
+#   pattern | library | license (SPDX) | copyright holder | notice files | note
+# A pattern without ":" covers the modules of that Maven group and of its subgroups
+# (androidx covers androidx.core); one with ":" covers the modules whose group:artifact starts
+# with it. The longest matching pattern covers a module. Every build fails (task
+# checkNoticesTable in app/build.gradle.kts) when a Maven module of the release runtime
+# classpath has no row, a row covers no module, or a pattern has two rows. Not checked, so read
+# their licence by hand: a new module inside a family the table already has, a local jar
+# (files(...)), a debug-only dependency.
+# License and holder as the library's POM, its parent POM or the jar's manifest names them
+# (<licenses>, <organization> or <developers>; Implementation-Vendor), or as the row's note says.
+# Notice files are in this directory, "-" for none; a note is printed under the row.
+androidx | AndroidX (Jetpack) libraries | Apache-2.0 | The Android Open Source Project | - | -
+com.google.guava | Guava: ListenableFuture | Apache-2.0 | Google | - | -
+net.java.dev.jna | Java Native Access (JNA) | Apache-2.0 | JNA Development Team (Timothy Wall, Matthias Bläsing) | jna-LICENSE.txt libffi.txt | JNA is licensed under Apache-2.0 OR LGPL-2.1-or-later; the app uses it under Apache-2.0. Its libjnidispatch.so contains libffi (MIT).
+org.jetbrains:annotations | JetBrains Java Annotations | Apache-2.0 | JetBrains | - | -
+org.jetbrains.kotlin | Kotlin standard library | Apache-2.0 | JetBrains | - | -
+org.jetbrains.kotlinx:kotlinx-coroutines | kotlinx.coroutines | Apache-2.0 | JetBrains | - | -
+org.jetbrains.kotlinx:kotlinx-serialization | kotlinx.serialization | Apache-2.0 | JetBrains | - | -
+org.jspecify | JSpecify annotations | Apache-2.0 | Kevin Bourrillion (the POM's developer) | - | -
+org.rustls | rustls-platform-verifier, Android component | MIT OR Apache-2.0 | see the crate | - | Built from the Rust crate rustls-platform-verifier-android, which is listed with the Rust crates above (license, authors).
