@@ -2,6 +2,7 @@
 //! and the encrypted forms of messages, edits and uploads.
 
 use rocketchat::RestClient;
+use rocketchat::e2e::DecryptedMessage;
 use rocketchat::models::{Message, UploadedFile};
 use rocketchat::rest::EncryptedMediaConfirm;
 use rust_i18n::t;
@@ -10,7 +11,7 @@ use rustket_core::e2e::outgoing::room_encrypted;
 pub use rustket_core::e2e::outgoing::{
     Mode, mode, room_known, settings, settings_loaded, slash_commands_blocked,
 };
-use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
+use rustket_core::e2e::{E2eManager, E2eManagerError, OutgoingEncrypted, PreparedUpload};
 
 /// Why sending to `rid` is refused ([`Mode::Blocked`]), for a toast.
 pub fn blocked_text(ws: &Workspace, rid: &str) -> String {
@@ -44,6 +45,19 @@ pub fn prepare_send(
         Mode::Plain | Mode::Unencrypted => None,
         Mode::Blocked => Some(Err(local_error(blocked_text(ws, &m.rid)))),
         Mode::Encrypt(mgr) => Some(encrypt_text(&mgr, m, &is_group(ws)).map_err(local_error)),
+    }
+}
+
+/// Whether `text` sent to `rid` now would be encrypted into an envelope too
+/// large to keep ([`E2eManagerError::TooLarge`]). The composer asks before it
+/// lets the text go, so a refused text stays in the editor.
+pub fn too_large(ws: &Workspace, rid: &str, text: &str) -> bool {
+    match mode(ws, rid) {
+        Mode::Encrypt(mgr) => matches!(
+            mgr.encrypt_outgoing(rid, text),
+            Err(E2eManagerError::TooLarge)
+        ),
+        _ => false,
     }
 }
 
@@ -230,6 +244,41 @@ fn image_dimensions(mime: &str, data: &[u8]) -> Option<(u32, u32)> {
         .ok()
 }
 
+/// The decrypted payload of an uploaded file's message (the alt text of an
+/// image also on its attachment).
+fn payload_for(
+    prepared: &PreparedUpload,
+    uploaded: &UploadedFile,
+    caption: &str,
+    dims: Option<(u32, u32)>,
+) -> DecryptedMessage {
+    let mut payload = rustket_core::e2e::upload_payload(prepared, uploaded, caption, dims);
+    if let (Some(alt), Some(a)) = (
+        prepared.metadata.alt_text.clone(),
+        payload.attachments.as_mut().and_then(|a| a.first_mut()),
+    ) && a.image_url.is_some()
+    {
+        a.image_alt = Some(alt);
+    }
+    payload
+}
+
+/// Bytes of [`placeholder`]'s address: more than the server's
+/// `/file-upload/<id>/<name>` of a hashed name, so the size probe before the
+/// upload does not under-count.
+const PLACEHOLDER_URL_LEN: usize = 512;
+
+/// A stand-in for the upload's record, at least as long as the real one, to
+/// size the message before the file goes out.
+fn placeholder(prepared: &PreparedUpload) -> UploadedFile {
+    let id = "x".repeat(24);
+    let mut url = format!("/file-upload/{id}/{}", prepared.hashed_name);
+    if url.len() < PLACEHOLDER_URL_LEN {
+        url.push_str(&"x".repeat(PLACEHOLDER_URL_LEN - url.len()));
+    }
+    UploadedFile { id, url }
+}
+
 /// Encrypts and uploads a file, then confirms it as an encrypted message
 /// (§7.8). The caption goes into the encrypted payload; `description` (alt
 /// text) and the file name never reach the server in plaintext (§11.27).
@@ -259,6 +308,13 @@ pub async fn upload(
             .encrypt_value(&rid, &meta)
             .map_err(|e| super::error_text(&e))?;
     }
+    // A message too large to keep is refused before anything is uploaded (a
+    // refused confirm would leave an unconfirmed file on the server).
+    mgr.encrypt_payload(
+        &rid,
+        &payload_for(&prepared, &placeholder(&prepared), &caption, dims),
+    )
+    .map_err(|e| super::error_text(&e))?;
     let uploaded: UploadedFile = rest
         .e2e_upload_media(
             &rid,
@@ -269,16 +325,8 @@ pub async fn upload(
         )
         .await
         .map_err(|e| crate::error::user_text(&e))?;
-    let mut payload = rustket_core::e2e::upload_payload(&prepared, &uploaded, &caption, dims);
-    if let (Some(alt), Some(a)) = (
-        prepared.metadata.alt_text.clone(),
-        payload.attachments.as_mut().and_then(|a| a.first_mut()),
-    ) && a.image_url.is_some()
-    {
-        a.image_alt = Some(alt);
-    }
     let content = mgr
-        .encrypt_payload(&rid, &payload)
+        .encrypt_payload(&rid, &payload_for(&prepared, &uploaded, &caption, dims))
         .map_err(|e| super::error_text(&e))?;
     rest.e2e_confirm_media(
         &rid,
@@ -581,5 +629,105 @@ mod tests {
         assert!(prepare_edit(&off, "g", &plain, "x").is_none());
         assert!(super::super::room::check_edit(&off, &e2e).is_err());
         assert!(super::super::room::check_edit(&off, &plain).is_ok());
+    }
+
+    /// A text whose encrypted form the message gate would remove is refused
+    /// with the composer's "too long to send" text, on every path.
+    #[tokio::test]
+    async fn too_large_encrypted_texts_are_refused_with_the_send_text() {
+        let (mgr, _, server) = super::super::shown::tests::ready_manager_with_key("g").await;
+        let mut w = ws(true, false, true);
+        w.set_e2e(Some(mgr.clone()));
+        let refused = t!("room_composer.cannot_send_too_long").into_owned();
+        assert_eq!(
+            super::super::error_text(&E2eManagerError::TooLarge),
+            refused
+        );
+        let long = "a".repeat(800_000);
+        assert!(too_large(&w, "g", &long));
+        assert!(!too_large(&w, "g", &"a".repeat(1_000)));
+        // Not encrypted here: not this check's business.
+        assert!(!too_large(&ws(false, false, true), "g", &long));
+        let new = Message {
+            id: "n".into(),
+            rid: "g".into(),
+            msg: long.clone(),
+            ..Default::default()
+        };
+        match prepare_send(&w, &new) {
+            Some(Err(e)) => assert_eq!(crate::error::user_text(&e), refused),
+            other => panic!("not refused: {}", other.is_some()),
+        }
+        // An edit of an encrypted message, shown decrypted.
+        let content = mgr.encrypt_outgoing("g", "short").unwrap().content;
+        let mut list = [Message {
+            id: "e".into(),
+            rid: "g".into(),
+            t: Some("e2e".into()),
+            content: Some(content),
+            ..Default::default()
+        }];
+        super::super::shown::process_list(&w, &server, &mut list);
+        assert!(super::super::shown::is_decrypted(&list[0]));
+        assert!(matches!(
+            prepare_edit(&w, "g", &list[0], "edited"),
+            Some(Ok(_))
+        ));
+        assert_eq!(
+            prepare_edit(&w, "g", &list[0], &long).and_then(Result::err),
+            Some(refused)
+        );
+    }
+
+    /// The upload's size probe runs on a stand-in record at least as long as
+    /// the server's, before any request.
+    #[tokio::test]
+    async fn encrypted_uploads_are_sized_before_the_file_goes_out() {
+        let (mgr, _, _) = super::super::shown::tests::ready_manager_with_key("g").await;
+        let prepared = mgr
+            .prepare_upload("g", "a.png", "image/png", b"png")
+            .unwrap();
+        let stand_in = placeholder(&prepared);
+        let real = format!("/file-upload/{}/{}", "x".repeat(17), prepared.hashed_name);
+        assert!(stand_in.url.len() >= PLACEHOLDER_URL_LEN && stand_in.url.len() > real.len());
+        assert!(stand_in.id.len() > 17);
+        let probe = |caption: &str| {
+            mgr.encrypt_payload(
+                "g",
+                &payload_for(&prepared, &stand_in, caption, Some((1, 1))),
+            )
+        };
+        assert!(matches!(
+            probe(&"a".repeat(800_000)),
+            Err(E2eManagerError::TooLarge)
+        ));
+        assert!(probe("a caption").is_ok());
+    }
+
+    /// `upload` refuses a too-large caption before any request: nothing
+    /// listens on the client's address, so a request ends in another error.
+    #[tokio::test]
+    async fn encrypted_upload_refuses_before_any_request() {
+        let (mgr, _, _) = super::super::shown::tests::ready_manager_with_key("g").await;
+        let server = rocketchat::ServerUrl::parse("http://127.0.0.1:1").unwrap();
+        let rest = RestClient::new(server, &crate::session::tls_for(&[]).unwrap()).unwrap();
+        let refused = t!("room_composer.cannot_send_too_long").into_owned();
+        let up = |caption: String| {
+            upload(
+                mgr.clone(),
+                rest.clone(),
+                "g".into(),
+                None,
+                "a.txt".into(),
+                "text/plain".into(),
+                b"x".to_vec(),
+                caption,
+                None,
+                None,
+            )
+        };
+        assert_eq!(up("a".repeat(800_000)).await.err(), Some(refused.clone()));
+        let sent = up("short".into()).await.err();
+        assert!(sent.is_some() && sent != Some(refused), "{sent:?}");
     }
 }

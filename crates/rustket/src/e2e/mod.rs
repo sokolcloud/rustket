@@ -264,6 +264,7 @@ pub fn error_text(e: &rustket_core::e2e::E2eManagerError) -> String {
             t!("e2e.wrong_password")
         }
         E::NoRoomKeyId => t!("e2e.reset_no_key"),
+        E::TooLarge => t!("room_composer.cannot_send_too_long"),
         E::Crypto(_) => t!("e2e.err_crypto"),
         E::Rest(r) => return crate::error::user_text(r),
         E::Secret(_) => t!("e2e.err_secret"),

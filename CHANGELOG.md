@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with
   `%{count}`) in place of `room_composer.too_long`; until then that notice
   shows the bundled text.
+- In an encrypted room, a message whose encrypted form is over 1 MiB (about
+  770,000 Latin letters, 390,000 Cyrillic ones or 260,000 Chinese or Thai
+  characters; only on servers that allow such messages) is refused before
+  sending, and the text stays; before, it was sent and Rustket could show
+  it only as too large.
 
 ### Fixed
 

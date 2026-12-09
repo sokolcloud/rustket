@@ -1718,3 +1718,42 @@ async fn e2e_key_id_over_then_the_same_kid_reloads_the_key() {
     );
     assert!(!api.called("set_room_key_id"));
 }
+
+/// An envelope the message gate would remove (over 1 MiB of JSON) is never
+/// sent: every client would show the message as "too large".
+#[tokio::test]
+async fn encrypted_sends_the_gate_would_remove_are_refused() {
+    let (m, up, uploaded, _) = upload_room().await;
+    assert!(matches!(
+        m.encrypt_outgoing(RID, &"a".repeat(800_000)),
+        Err(E2eManagerError::TooLarge)
+    ));
+    // Escapes count: 140,000 control characters are 840,000 bytes of JSON.
+    assert!(matches!(
+        m.encrypt_outgoing(RID, &"\u{1}".repeat(140_000)),
+        Err(E2eManagerError::TooLarge)
+    ));
+    // What fits is kept whole by the gate and decrypts to the text.
+    let fits = "a".repeat(700_000);
+    let out = m.encrypt_outgoing(RID, &fits).unwrap();
+    let gated: Message = rocketchat::bound::from_value(
+        json!({"_id": "big", "rid": RID, "t": "e2e", "content": out.content.clone()}),
+        &rocketchat::bound::MESSAGE,
+    )
+    .unwrap();
+    assert_eq!(gated.content.as_ref(), Some(&out.content));
+    assert!(!gated.bounded.encrypted_too_large);
+    assert_eq!(
+        text(&m.decrypt_message(&e2e_msg("big", out.content, 1))),
+        fits
+    );
+    // An upload's caption counts as the text does.
+    assert!(matches!(
+        m.upload_message_content(RID, &up, &uploaded, &"a".repeat(800_000), None),
+        Err(E2eManagerError::TooLarge)
+    ));
+    assert!(
+        m.upload_message_content(RID, &up, &uploaded, "caption", None)
+            .is_ok()
+    );
+}
