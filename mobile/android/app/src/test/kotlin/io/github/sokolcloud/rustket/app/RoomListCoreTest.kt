@@ -96,14 +96,24 @@ class RoomListCoreTest {
         core.openSearch(id)
         core.typeSearch(id, "abc")
         entry.view.await("filtered") { it.filter == "abc" }
+        // The stub has no such room: its failed open may close it on another thread before a nav
+        // collector of the test runs (AppCore's own are resumed first). The room's session is set
+        // before it opens and is recorded in the setter's call (see
+        // aRoomScreenHasOneSessionEndedWhenTheScreenIsLeft).
+        val sessions = CopyOnWriteArrayList<RoomSession>()
+        val recorder = launch(Dispatchers.Unconfined) { core.session.collect { s -> if (s != null) sessions += s } }
         core.openRoom(id, row("R1"))
-        assertEquals(OpenRoom(id, "R1"), core.nav.value.room)
+        waitUntil("the room's session") { sessions.isNotEmpty() }
+        recorder.cancel()
+        assertEquals(OpenRoom(id, "R1"), sessions.first().key)
         core.logout(id)
         entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
         entry.search.await("search closed") { it == null }
         entry.view.await("the filter cleared") { it.filter == "" }
         core.nav.await("room closed") { it.room == null }
-        assertNull(entry.openRow.value)
+        // The sign-out clears it after the search and the filter; the room may already have
+        // been closed by its failed open, so the wait above does not order this.
+        entry.openRow.await("the room's row dropped") { it == null }
         waitFor { id in dropped }
     }
 
@@ -111,9 +121,14 @@ class RoomListCoreTest {
     fun aRoomOpensOverTheListAndBackReturns() = runBlocking<Unit> {
         val id = entry.serverId
         val r = row("R1", name = "general")
+        // As above; the navigation is read in the session's setter, before the room opens.
+        val navs = CopyOnWriteArrayList<NavState>()
+        val recorder = launch(Dispatchers.Unconfined) { core.session.collect { s -> if (s != null) navs += core.nav.value } }
         core.openRoom(id, r)
+        waitUntil("the room's session") { navs.isNotEmpty() }
+        recorder.cancel()
         assertEquals(r, entry.openRow.value)
-        val nav = core.nav.value
+        val nav = navs.first()
         val screen = ScreenRules.decide(StartState.Started, nav, listOf(id), AccountPhase.SignedIn, false)
         assertEquals(Screen.Room(id, "R1"), screen)
         // The list does not hold it (the stub has no rooms): the tapped row shows until the first load.
@@ -122,6 +137,8 @@ class RoomListCoreTest {
         assertEquals(Screen.Home(id), ScreenRules.decide(StartState.Started, core.nav.value, listOf(id), AccountPhase.SignedIn, false))
         core.openAccountScreen(id)
         assertEquals(id, core.nav.value.accountScreen)
+        core.back(Screen.Account(id))
+        assertNull(core.nav.value.accountScreen)
     }
 
     @Test
