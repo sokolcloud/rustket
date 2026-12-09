@@ -316,6 +316,23 @@ pub fn check_edit(ws: &Workspace, m: &Message, decrypted: bool) -> Result<(), Ed
     }
 }
 
+/// The text an edit of `m` starts from and replaces, as the server takes it
+/// (`updateMessage`: `msgText = attachments?.[0]?.description ?? msg`, and an
+/// edit's text goes into that description when it is not `undefined`): the
+/// first attachment's description when it has one (a file's caption, also
+/// an empty one), otherwise `msg`. An encrypted message always `msg`: its
+/// edit replaces the payload's `msg`, never the description.
+pub fn edit_source(m: &Message) -> &str {
+    if m.is_encrypted() {
+        return &m.msg;
+    }
+    m.attachments
+        .as_ref()
+        .and_then(|a| a.first())
+        .and_then(|a| a.description.as_deref())
+        .unwrap_or(&m.msg)
+}
+
 /// The actions [`available`] lists that `m` keeps as far as encryption goes:
 /// none of copy link, forward and selecting for an encrypted message (§10,
 /// like the web), edit only where [`check_edit`] allows it, and quoting and
@@ -332,5 +349,45 @@ pub fn encryption_keeps(ws: &Workspace, m: &Message, decrypted: bool) -> impl Fn
         Act::CopyLink | Act::Forward | Act::Select => !e2e,
         Act::Quote | Act::CopyText => !e2e || decrypted,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn msg(extra: Value) -> Message {
+        let mut v = json!({"_id": "m1", "rid": "r1", "msg": "hello", "u": {"_id": "me"}});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// What an edit replaces: a file's caption when the message has one
+    /// (also an empty one, as the server's `??`), otherwise `msg`; for an
+    /// encrypted message always `msg`, whatever its decrypted copy holds.
+    #[test]
+    fn edit_source_follows_the_server() {
+        let caption =
+            msg(json!({"msg": "", "attachments": [{"title": "f", "description": "the caption"}]}));
+        assert_eq!(edit_source(&caption), "the caption");
+        let both = msg(json!({"msg": "visible", "attachments": [{"description": "hidden"}]}));
+        assert_eq!(edit_source(&both), "hidden");
+        let empty = msg(json!({"msg": "text", "attachments": [{"description": ""}]}));
+        assert_eq!(edit_source(&empty), "");
+        let plain = msg(json!({"attachments": [{"title": "t"}]}));
+        assert_eq!(edit_source(&plain), "hello");
+        let none = msg(json!({}));
+        assert_eq!(edit_source(&none), "hello");
+        let encrypted = msg(json!({
+            "t": "e2e",
+            "msg": "the payload's text",
+            "content": {"algorithm": "rc.v2.aes-sha2", "kid": "k", "iv": "aXY=", "ciphertext": "Y2lwaGVy"},
+            "attachments": [{"title": "f", "description": "the decrypted caption"}],
+        }));
+        assert_eq!(edit_source(&encrypted), "the payload's text");
     }
 }

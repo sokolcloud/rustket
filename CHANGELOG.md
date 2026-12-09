@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   otherwise, as "Copy link" already did.
 - A thread takes its parent message only from its own room: a message of
   another room that carries the same id no longer replaces it.
+- Editing a file message that has a description starts from that
+  description, which is what the server changes; before, the editor showed
+  the message's text and saving replaced the description with it.
 
 ## [0.5.0] - 2026-12-09
 

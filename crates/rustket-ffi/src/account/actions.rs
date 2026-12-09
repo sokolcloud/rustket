@@ -13,7 +13,9 @@
 use rocketchat::models::{Message, Reaction, RoomType};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::Workspace;
-use rustket_core::actions::{self as core, Act};
+// What an edit replaces, as the server takes it: a file's caption when the
+// message has one, otherwise `msg` (the desktop's rule too).
+use rustket_core::actions::{self as core, Act, edit_source as source};
 use rustket_core::compose;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::permissions::{self, ActionBlock};
@@ -542,17 +544,6 @@ fn patch_reaction(
 
 // --- edit -------------------------------------------------------------------
 
-/// What an edit replaces, as the server takes it (`executeUpdateMessage`'s
-/// `msgText`; the web's edit field shows the same): the first attachment's
-/// description when it has one (a file's caption), otherwise `msg`.
-fn source(m: &Message) -> &str {
-    m.attachments
-        .as_ref()
-        .and_then(|a| a.first())
-        .and_then(|a| a.description.as_deref())
-        .unwrap_or(&m.msg)
-}
-
 /// Message `id` of the handle if the user may edit it now: the check of the
 /// list.
 fn editable<'a>(actor: &'a Actor, at: &At, id: &str) -> Result<&'a Message, FfiError> {
@@ -1053,28 +1044,16 @@ mod tests {
         }
     }
 
-    /// What an edit replaces: a file's caption when the message has one
-    /// (also an empty one, as the server's `??`), otherwise `msg`.
+    /// What an edit replaces is the core's rule (`edit_source_follows_the_server`
+    /// there): a file's caption when the message has one, otherwise `msg`.
     #[test]
     fn edit_sources_follow_the_server() {
-        let caption = msg(
-            "m1",
-            "me",
-            json!({"msg": "", "attachments": [{"title": "f", "description": "the caption"}]}),
-        );
-        assert_eq!(source(&caption), "the caption");
         let both = msg(
             "m2",
             "me",
             json!({"msg": "visible", "attachments": [{"description": "hidden"}]}),
         );
         assert_eq!(source(&both), "hidden");
-        let empty = msg(
-            "m3",
-            "me",
-            json!({"msg": "text", "attachments": [{"description": ""}]}),
-        );
-        assert_eq!(source(&empty), "");
         let plain = msg("m4", "me", json!({"attachments": [{"title": "t"}]}));
         assert_eq!(source(&plain), "hello");
     }

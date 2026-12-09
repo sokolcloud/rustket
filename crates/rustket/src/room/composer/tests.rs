@@ -661,6 +661,57 @@ fn edit_intent_and_up_edit_the_last_own_message() {
     assert_eq!(a.effects.len(), 1);
 }
 
+/// An own file message whose first attachment has a description `d`.
+fn captioned(id: &str, text: &str, d: &str) -> RcMessage {
+    let mut m = msg(id, "me", text);
+    m.attachments = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "type": "file", "title": "a.txt", "description": d,
+        }))
+        .unwrap(),
+    ]);
+    m
+}
+
+/// The server's edit of a file message with a description replaces the
+/// description, so the editor starts from it; saving unchanged sends
+/// nothing, a change goes out as `chat.update`.
+#[test]
+fn editing_a_file_with_a_description_starts_from_it() {
+    let mut env = Env::new("t-edit-caption");
+    env.ws
+        .apply_message(captioned("M1", "the message", "the description"));
+    let mut c = Composer::new("R1");
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), "the description");
+    // Unchanged: the edit ends with no request.
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(!c.is_editing());
+    assert!(!names(&outputs(a.task)).contains(&"Updated".to_owned()));
+
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    assert_eq!(c.text(), "the description");
+    type_text(&mut c, &mut env, " new");
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(!c.is_editing());
+    assert_eq!(names(&outputs(a.task)), ["Updated"]);
+    assert!(env.ws.pending_messages("R1").is_empty());
+}
+
+/// A file with only a description (an empty `msg`, as the web's uploads)
+/// opens with that description, not an empty editor.
+#[test]
+fn editing_a_file_with_only_a_description_starts_from_it() {
+    let mut env = Env::new("t-edit-caption-only");
+    env.ws
+        .apply_message(captioned("M1", "", "only the description"));
+    let mut c = Composer::new("R1");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), "only the description");
+}
+
 #[test]
 fn quotes_prepend_permalinks() {
     let mut env = Env::new("t-quote");
