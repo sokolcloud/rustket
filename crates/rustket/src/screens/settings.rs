@@ -1676,9 +1676,13 @@ mod tests {
         assert_eq!(cache_choices(750).len(), 6);
         assert_eq!(cache_choices(750)[3].0, 750);
         assert_eq!(size_label(1500), "1500 MB");
-        rust_i18n::set_locale("ru");
-        assert_eq!(size_label(2000), "2 ГБ");
-        rust_i18n::set_locale("en");
+        assert_eq!(size_label(2000), "2 GB");
+        // Never a process-wide switch: a test running beside this one
+        // would read Russian.
+        assert_eq!(
+            rust_i18n::t!("settings.size_gb", locale = "ru", n = 2),
+            "2 ГБ"
+        );
     }
 
     #[test]
