@@ -72,6 +72,12 @@ pub fn outgoing(text: &str, permalinks: &[String], max: usize) -> Result<String,
     }
 }
 
+/// The client's byte bound ([`too_many_bytes`]) as a number of UTF-16 units
+/// to tell a user: a text of at most this many units has at most
+/// [`rocketchat::bound::MAX_TEXT`] bytes (three per unit at most), and every
+/// text over that many bytes has more units.
+pub const MAX_TEXT_UNITS: usize = rocketchat::bound::MAX_TEXT / 3;
+
 /// Why [`message_text`] sends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -81,7 +87,9 @@ pub enum Refused {
     /// message, since it may carry private parameters. Running commands is
     /// the caller's business.
     Command,
-    /// The text that would go out is longer than the server's limit.
+    /// The text that would go out is too long. `max` is the limit in UTF-16
+    /// units the text must keep: the server's, or the client's bound of
+    /// [`rocketchat::bound::MAX_TEXT`] bytes expressed so ([`MAX_TEXT_UNITS`]).
     TooLong { max: usize },
 }
 
@@ -98,7 +106,14 @@ pub fn message_text(raw: &str, permalinks: &[String], max: usize) -> Result<Stri
     if parse_slash(&text).is_some() {
         return Err(Refused::Command);
     }
-    outgoing(&text, permalinks, max).map_err(|max| Refused::TooLong { max })
+    let full = outgoing(&text, permalinks, max).map_err(|max| Refused::TooLong { max })?;
+    // After the server's limit, so a smaller one is the number named.
+    if too_many_bytes(&full) {
+        return Err(Refused::TooLong {
+            max: MAX_TEXT_UNITS,
+        });
+    }
+    Ok(full)
 }
 
 /// Permalink of a message as the web client builds it (`getPermaLink`):
@@ -329,5 +344,48 @@ mod tests {
             Err(Refused::TooLong { max: 6 })
         );
         assert_eq!(message_text("```", &[], 7), Ok("```\n```".into()));
+    }
+
+    /// Past 1 MiB of UTF-8 the facade's send is refused, named as the
+    /// client's limit in UTF-16 units; the bytes count the quote links.
+    #[test]
+    fn message_text_refuses_past_the_byte_bound() {
+        use rocketchat::bound::MAX_TEXT;
+        assert_eq!(MAX_TEXT_UNITS, 349_525);
+        let over = "x".repeat(MAX_TEXT + 1);
+        assert_eq!(
+            message_text(&over, &[], usize::MAX),
+            Err(Refused::TooLong {
+                max: MAX_TEXT_UNITS
+            })
+        );
+        let fits = "x".repeat(MAX_TEXT);
+        assert_eq!(message_text(&fits, &[], usize::MAX), Ok(fits));
+        // The quote line (`[ ](L)` and a line break) is 7 bytes.
+        let text = "x".repeat(MAX_TEXT - 7);
+        assert!(message_text(&text, &["L".into()], usize::MAX).is_ok());
+        let text = "x".repeat(MAX_TEXT - 6);
+        assert_eq!(
+            message_text(&text, &["L".into()], usize::MAX),
+            Err(Refused::TooLong {
+                max: MAX_TEXT_UNITS
+            })
+        );
+        // A smaller server limit is the one named.
+        assert_eq!(
+            message_text(&over, &[], 10),
+            Err(Refused::TooLong { max: 10 })
+        );
+        // The number told is true at both ends: as many three-byte
+        // characters fit, one more does not.
+        let wide = "\u{2603}".repeat(MAX_TEXT_UNITS);
+        assert!(message_text(&wide, &[], usize::MAX).is_ok());
+        let wide = "\u{2603}".repeat(MAX_TEXT_UNITS + 1);
+        assert_eq!(
+            message_text(&wide, &[], usize::MAX),
+            Err(Refused::TooLong {
+                max: MAX_TEXT_UNITS
+            })
+        );
     }
 }

@@ -424,6 +424,26 @@ fn edits_follow_the_send_rules() {
     assert_eq!(refused(edit(&w.room, &id, "again")), Refusal::MessageGone);
 }
 
+/// An edit past 1 MiB of UTF-8 is refused as a send is, where the server
+/// allows more characters: nothing is sent.
+#[test]
+fn edits_refused_past_one_mib_of_text() {
+    let w = world_with(
+        "actions-edit-bytes",
+        |m| m.set_setting("Message_MaxAllowedSize", json!(2_000_000)),
+        |_| {},
+    );
+    assert_eq!(
+        edit(&w.room, &own(1), &"y".repeat((1 << 20) + 1)),
+        Err(FfiError::MessageTooLong { max: 349_525 })
+    );
+    assert!(
+        w.s.mock
+            .requests_to("POST", "/api/v1/chat.update")
+            .is_empty()
+    );
+}
+
 #[test]
 fn deletes_show_what_the_server_kept() {
     let w = world("actions-delete");

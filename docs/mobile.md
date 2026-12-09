@@ -922,7 +922,8 @@ the notice.
   in this room), `Refused { CommandNotSent }` (also with quotes),
   `Refused { RoomNotWritable }` (the room does not accept the user's
   messages: the header says why), `EncryptionRequired`,
-  `MessageTooLong { max }` (UTF-16 units, the server's limit). Not done
+  `MessageTooLong { max }` (UTF-16 units: the server's limit, or 349,525
+  for a text over 1 MiB of UTF-8, which the core would cut). Not done
   here, unlike the desktop: running commands, mention groups, the
   confirmation before `@all`/`@here`. Sends use the account's REST client,
   not the session: they go out while the session reconnects or the app is
@@ -1662,9 +1663,10 @@ is cut or dropped, and the record says so. What a host adapts to:
    caption or a pruned payload) lists no Edit, and `Room.edit_source` and `Room.edit` refuse it with
    `Refused { NotAllowed }`: saving the kept part would replace the
    original. There is no new `Refusal` kind and no new `FfiError` variant.
-8. `Room.send` does not check the 1 MiB bound: a longer text is sent
-   (where the server allows it) and comes back cut, and then cannot be
-   edited on the phone.
+8. `Room.send` did not check the 1 MiB bound in that merge: a longer text
+   was sent (where the server allows it) and came back cut, and then could
+   not be edited on the phone. Since the change after it, `Room.send` and
+   `Room.edit` refuse such a text with `MessageTooLong { max: 349525 }`.
 9. `Room.open_thread` (and `Account.open_thread`) of a message whose
    record the core refuses (a reply whose `tmid` is over 255 bytes,
    fetched by id) answers `Server` with the fixed reason "the server sent a

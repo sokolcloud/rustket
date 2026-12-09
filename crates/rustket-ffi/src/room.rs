@@ -323,8 +323,8 @@ impl Room {
     /// are plain text); `Refused { RoomNotWritable }` when the room does not
     /// accept messages from the user (the header's `send` says why);
     /// `EncryptionRequired` in an encrypted room; `MessageTooLong` above the
-    /// server's limit. The message still goes out, and settles, when the room
-    /// is closed meanwhile.
+    /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). The
+    /// message still goes out, and settles, when the room is closed meanwhile.
     pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Send {
@@ -480,8 +480,9 @@ impl Room {
     /// nothing sent. Refused, with nothing sent: `InvalidArgument` for an
     /// empty text (offer to delete the message instead), `Refused {
     /// CommandNotSent }` for a slash command (also after a quote reply's
-    /// links: an edit never posts a command), `MessageTooLong`, and the
-    /// refusals of `edit_source`, checked again now.
+    /// links: an edit never posts a command), `MessageTooLong` (as for
+    /// `send`, also above 1 MiB of UTF-8), and the refusals of `edit_source`,
+    /// checked again now.
     pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Edit { id, text, reply }).await

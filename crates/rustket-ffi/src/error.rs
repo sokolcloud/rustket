@@ -78,7 +78,9 @@ pub enum FfiError {
     /// The room is end-to-end encrypted, which this version cannot send to.
     #[error("the room requires encryption")]
     EncryptionRequired,
-    /// The message is longer than the server's limit of `max` UTF-16 units.
+    /// The message is longer than the server's limit of `max` UTF-16 units,
+    /// or over the client's bound of 1 MiB of UTF-8, given as `max` =
+    /// 349,525 units (a text of at most that many always fits).
     #[error("message longer than {max}")]
     MessageTooLong { max: u32 },
     /// The operation was cancelled (a newer login, `cancel_login`, shutdown).
