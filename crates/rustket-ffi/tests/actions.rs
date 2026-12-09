@@ -225,20 +225,20 @@ fn the_list_names_what_the_user_may_do() {
     let w = world("actions-list");
     assert_eq!(
         actions(&w.room, &own(0)).unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Edit, Delete]
+        [React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete]
     );
     assert_eq!(
         actions(&w.room, &mid(MAIN, 119)).unwrap(),
-        [React, ReplyInThread, Quote, CopyLink]
+        [React, ReplyInThread, Quote, CopyLink, Follow]
     );
     assert_eq!(
         actions(&w.room, "reacted").unwrap(),
-        [React, ReplyInThread, Quote, Reactions, CopyLink]
+        [React, ReplyInThread, Quote, Reactions, CopyLink, Follow]
     );
     // A source over the server's limit is not offered for editing.
     assert_eq!(
         actions(&w.room, "long").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Delete]
+        [React, ReplyInThread, Quote, CopyLink, Follow, Delete]
     );
     assert_eq!(
         refused(actions(&w.room, "no-such-id")),
@@ -597,7 +597,7 @@ fn read_only_rooms_and_system_messages_refuse_reactions() {
     ro_obs.wait_timeline("the read-only room", |t| row(t, &mid(RO, 0)).is_some());
     assert_eq!(
         actions(&ro, &mid(RO, 0)).unwrap(),
-        [MessageAction::CopyLink]
+        [MessageAction::CopyLink, MessageAction::Follow]
     );
     assert_eq!(
         refused(react(&ro, &mid(RO, 0), "👍", true)),
@@ -736,13 +736,13 @@ fn time_limits_end_edits_and_deletes() {
     use MessageAction::*;
     assert_eq!(
         actions(&w.room, "fresh").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink, Edit, Delete]
+        [React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete]
     );
     w.s.account
         .advance_reading_clock_for_tests(std::time::Duration::from_secs(150));
     assert_eq!(
         actions(&w.room, "fresh").unwrap(),
-        [React, ReplyInThread, Quote, CopyLink]
+        [React, ReplyInThread, Quote, CopyLink, Follow]
     );
     assert_eq!(
         refused(edit_source(&w.room, "fresh")),

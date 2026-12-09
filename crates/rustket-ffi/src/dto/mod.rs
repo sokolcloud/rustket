@@ -3,7 +3,7 @@
 //!
 //! One file per area: `text` (localisable text and labels), `account` (servers,
 //! login, account state), `room_list` (the room list), `timeline` (an open
-//! room) and `rich` (message text). Errors as values (`ErrorInfo`, `ErrorKind`)
+//! room), `thread_list` (a room's thread list) and `rich` (message text). Errors as values (`ErrorInfo`, `ErrorKind`)
 //! live in `crate::error`, next to `FfiError`, which they mirror.
 
 pub mod account;
@@ -12,6 +12,7 @@ pub mod attachment;
 pub mod rich;
 pub mod room_list;
 pub mod text;
+pub mod thread_list;
 pub mod timeline;
 
 /// The bytes UniFFI writes for `v` when it crosses to the host: what the

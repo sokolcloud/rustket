@@ -14,10 +14,12 @@ use crate::account::rooms::RoomCmd;
 use crate::account::{AccountShared, Cmd, Reply};
 use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::room_list::RoomKind;
+use crate::dto::thread_list::ThreadFilter;
 use crate::dto::timeline::{
     RoomClosedReason, RoomHeader, SendAvailability, SendOptions, TimelineSnapshot,
 };
 use crate::notify::{NotifyHandle, ObserverCell, Slot};
+use crate::thread_list::{ListShared, ThreadList, ThreadListObserver};
 use crate::{FfiError, runtime};
 
 /// Receives the timeline of one open room. Implemented by the host app;
@@ -40,9 +42,10 @@ pub trait RoomObserver: Send + Sync {
 
 pub(crate) type TimelineSlot = Slot<TimelineSnapshot, dyn RoomObserver>;
 
-/// Handle numbers, unique in the process: a handle of an earlier actor of
-/// the account is never taken for one of a new actor.
-static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+/// Handle numbers, unique in the process (thread lists take theirs here
+/// too): a handle of an earlier actor of the account is never taken for one
+/// of a new actor.
+pub(crate) static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 /// What a handle and the actor share: the observer, the published timeline
 /// and whether the handle ended.
@@ -515,6 +518,69 @@ impl Room {
     pub async fn who_reacted(&self, message_id: String) -> Result<WhoReacted, FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::WhoReacted { id, reply }).await
+    }
+
+    /// Follows (`follow`) or unfollows the thread of message `message_id`:
+    /// the message's own thread for a top-level message, its parent's for a
+    /// reply. `message_id` must be a row of this handle (on a thread handle a
+    /// reply, the parent, or the thread's own id). Always sends what was
+    /// asked (also when the bell already shows it, or shows `Unknown`).
+    /// Answers once the server took it, with every timeline and thread list
+    /// that shows the thread published with the new `following` (no
+    /// optimistic change before). Refused, with nothing sent: `NotSignedIn`;
+    /// `UnknownRoom` after `detach` or once the room ended;
+    /// `Refused { ThreadsOff }` when the server has threads off;
+    /// `Refused { NotAllowed }` in an omnichannel room and for a system
+    /// message; `Refused { MessageGone }` for an id that is no row of the
+    /// handle, a removed thread or a thread id longer than 255 bytes;
+    /// `Refused { NotSent }` for a pending, failed or ephemeral message;
+    /// `NotConnected` without a client. The server's refusals as for the
+    /// other actions (`Refused { NotAllowed }` when it refuses access or
+    /// has threads off itself, `RateLimited`: 5 calls per 5 s). A caller
+    /// that stops waiting does not stop it.
+    pub async fn follow_thread(&self, message_id: String, follow: bool) -> Result<(), FfiError> {
+        let id = message_id;
+        self.act(|reply| ActCmd::Follow { id, follow, reply }).await
+    }
+
+    /// Opens the room's thread list (`chat.getThreadsList`): the threads
+    /// `filter` selects whose parent contains `text` (trimmed; matched by
+    /// the server, case-insensitive; empty for no search), newest reply
+    /// first, 25 a page. Returns once the first list (`loading`, no rows)
+    /// is published; the first page follows, `ThreadList.load_more` asks
+    /// for the next. Rows follow their threads' changes (replies, follows,
+    /// edits, unread marks) but no row is added or moved: a new filter or
+    /// search is a new list (debounce typing). The list keeps the room open
+    /// and ends with `on_closed` as a room handle does. Refused: `UnknownRoom`
+    /// after `detach`; `NotSignedIn`; `Refused { ThreadsOff }`;
+    /// `Refused { NotAllowed }` in an omnichannel room; `InvalidArgument`
+    /// for a text longer than 1,000 characters. The text never reaches a log
+    /// line or an error.
+    pub async fn thread_list(
+        &self,
+        filter: ThreadFilter,
+        text: String,
+        observer: Arc<dyn ThreadListObserver>,
+    ) -> Result<Arc<ThreadList>, FfiError> {
+        let shared = ListShared::new(self.account.notify_handle(), observer);
+        // Made first: when the caller stops waiting, dropping it closes the
+        // list the actor may have opened meanwhile.
+        let list = Arc::new(ThreadList::new(
+            self.rid.clone(),
+            self.account.clone(),
+            shared.clone(),
+        ));
+        let (room, handle) = (self.handle, list.handle());
+        self.ask(|reply| RoomCmd::OpenList {
+            room,
+            handle,
+            filter,
+            text,
+            shared,
+            reply,
+        })
+        .await?;
+        Ok(list)
     }
 
     /// Ends this handle; idempotent. No callback starts afterwards, also

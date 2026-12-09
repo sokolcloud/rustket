@@ -32,6 +32,14 @@ pub enum MessageAction {
     /// the user may post, while threads are on and not in an omnichannel
     /// room.
     ReplyInThread,
+    /// Follow the message's thread (its own, or its parent's for a reply):
+    /// `Room.follow_thread(id, true)`. Offered while threads are on, not in
+    /// an omnichannel room, when the user is not known to follow it.
+    Follow,
+    /// Stop following it: `Room.follow_thread(id, false)`. Offered when the
+    /// user may follow it; both are listed when the thread's followers were
+    /// too many to keep (`FollowState::Unknown`).
+    Unfollow,
 }
 
 /// The users who reacted to a message, by reaction (`Room.who_reacted`).

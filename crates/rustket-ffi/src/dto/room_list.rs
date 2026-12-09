@@ -350,8 +350,9 @@ impl Indicator {
 pub struct RoomPreview {
     pub kind: PreviewKind,
     /// `preview.you` / `preview.author` around the body, or the body alone.
-    /// The body is at most 120 characters (the core's preview), the author
-    /// at most 300, each on one line (a cut one ends with `…`).
+    /// The body is at most 120 characters (the core's preview), 400 in a
+    /// thread list's row (`ThreadListRow.preview`, never with an author),
+    /// the author at most 300, each on one line (a cut one ends with `…`).
     pub text: LocalizedText,
     pub ts_ms: Option<i64>,
 }
@@ -387,7 +388,7 @@ impl From<CorePreview> for PreviewKind {
 
 impl RoomPreview {
     /// The line the desktop's `preview_text` builds, as keys and arguments.
-    fn of(p: &Preview) -> Self {
+    pub(crate) fn of(p: &Preview) -> Self {
         let text = |s: &str| TextValue::Text {
             value: sanitize_bidi(s).into_owned(),
         };

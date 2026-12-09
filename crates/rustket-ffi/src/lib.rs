@@ -41,6 +41,7 @@ mod secrets;
 mod server;
 #[cfg(test)]
 mod test_dirs;
+pub mod thread_list;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +63,7 @@ pub use dto::room_list::{
     RoomPreview, RoomRow, RoomSection, RoomSort, SectionKind,
 };
 pub use dto::text::{LocalizedText, TextArg, TextLabel, TextValue};
+pub use dto::thread_list::{ThreadFilter, ThreadListRow, ThreadListSnapshot};
 pub use dto::timeline::{
     Asset, Author, Delivery, FollowState, MAX_UNREAD_THREADS, MessageBody, MessageRow, Participant,
     ReactionStub, RoomClosedReason, RoomHeader, RoomReading, SendAvailability, SendOptions,
@@ -72,6 +74,7 @@ pub use logging::{LogLevel, LogSink, set_log_sink};
 pub use room::{Room, RoomObserver};
 pub use secrets::{HostSecretStore, HostSecretStoreError, SecretsBackend, SecretsStatus};
 pub use server::{ServerCandidate, ServerInfo};
+pub use thread_list::{ThreadList, ThreadListObserver};
 
 use account::restore::StartMode;
 use config::ConfigStore;

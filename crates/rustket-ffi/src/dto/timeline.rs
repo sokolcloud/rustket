@@ -163,7 +163,8 @@ pub struct RoomHeader {
     /// 50 (a longer list is cut; `threads_unread` still counts them all),
     /// ids longer than 255 bytes left out; empty when `threads` is false.
     /// For "open the next unread thread"; on a thread handle,
-    /// `unread_threads.contains(tmid)` tells that this thread is unread.
+    /// `unread_threads.contains(tmid)` tells that this thread is unread
+    /// (among the first 50: one past them is not in the list).
     pub unread_threads: Vec<String>,
 }
 
@@ -377,7 +378,7 @@ pub enum FollowState {
 impl FollowState {
     /// Whether user `me` (an id) follows the thread `m` starts, as the
     /// core's `own_state::follow` knows it from a list it may have cut.
-    fn of(m: &Message, me: Option<&str>) -> Self {
+    pub(crate) fn of(m: &Message, me: Option<&str>) -> Self {
         match own_state::follow(m, me) {
             OwnState::Yes => Self::Following,
             OwnState::No => Self::NotFollowing,
@@ -1173,10 +1174,16 @@ pub(crate) fn system_text(m: &Message, real_names: bool) -> LocalizedText {
 }
 
 fn author(m: &Message, cx: &RowContext<'_>) -> Author {
+    author_of(m, cx.ws, cx.url, cx.real_names)
+}
+
+/// The author of `m` (also of a thread list's row): `real_names` as the
+/// workspace resolves it (`Workspace::use_real_names`).
+pub(crate) fn author_of(m: &Message, ws: &Workspace, url: &ServerUrl, real_names: bool) -> Author {
     let u = &m.u;
     let shown = |s: Option<&str>| s.map(|s| label(s, MAX_LABEL)).filter(|s| !s.is_empty());
     let name = shown(m.alias.as_deref())
-        .or_else(|| cx.real_names.then(|| shown(u.name.as_deref())).flatten())
+        .or_else(|| real_names.then(|| shown(u.name.as_deref())).flatten())
         .or_else(|| u.username.as_deref().map(|n| label(n, MAX_LABEL)))
         .unwrap_or_default();
     let username = u.username.as_deref().filter(|n| !n.is_empty());
@@ -1185,19 +1192,19 @@ fn author(m: &Message, cx: &RowContext<'_>) -> Author {
         .avatar
         .as_deref()
         .filter(|a| !a.is_empty() && a.len() <= MAX_URL_LEN)
-        .map(|a| cx.url.absolute(a))
-        .filter(|a| cx.url.is_credentialed_asset(a));
+        .map(|a| url.absolute(a))
+        .filter(|a| url.is_credentialed_asset(a));
     // A user name too long for an address is not used in one.
     let avatar = own.or_else(|| match username.filter(|n| n.len() <= MAX_ID_LEN) {
-        Some(n) => Some(cx.url.avatar_user(n, Some(AVATAR_PX))),
-        None => (!u.id.is_empty()).then(|| cx.url.avatar_user_id(&u.id, Some(AVATAR_PX))),
+        Some(n) => Some(url.avatar_user(n, Some(AVATAR_PX))),
+        None => (!u.id.is_empty()).then(|| url.avatar_user_id(&u.id, Some(AVATAR_PX))),
     });
     Author {
         user_id: u.id.clone(),
         username: username.map(|n| label(n, MAX_LABEL)),
         name,
         avatar_url: avatar,
-        is_me: cx.ws.user_id().is_some_and(|id| id == u.id),
+        is_me: ws.user_id().is_some_and(|id| id == u.id),
     }
 }
 

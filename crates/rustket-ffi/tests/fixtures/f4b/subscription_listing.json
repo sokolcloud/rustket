@@ -1,0 +1,30 @@
+{
+  "subscription": {
+    "_id": "6b1943469e868253c32bdd86",
+    "open": true,
+    "alert": true,
+    "unread": 0,
+    "userMentions": 0,
+    "groupMentions": 0,
+    "ts": "2026-12-09T12:02:14.102Z",
+    "rid": "6b1943469e868253c32bdd85",
+    "name": "t2-fx-604a92e7",
+    "fname": "t2-fx-604a92e7",
+    "t": "p",
+    "u": {
+      "_id": "Er3h8XYKahaopbSA7",
+      "username": "alice",
+      "name": "Alice"
+    },
+    "ls": "2026-12-09T12:02:14.470Z",
+    "roles": [
+      "owner"
+    ],
+    "_updatedAt": "2026-12-09T12:02:14.524Z",
+    "lr": "2026-12-09T12:02:14.509Z",
+    "tunread": [
+      "LDQ8cEoQPedrhYqhv"
+    ]
+  },
+  "success": true
+}
