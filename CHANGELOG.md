@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scrolling up through a room's history no longer stops early where a
   hundred or more messages share one millisecond (an import, a bot), on
   servers whose page limit is the default 100 or higher.
+- Your status text past its limit that arrives as a live status change is
+  shown by its beginning and never saved back from the status menu or your
+  profile, as one loaded at sign-in already was; a whole text that arrives
+  later makes it editable again.
 
 ## [0.5.0] - 2026-12-09
 

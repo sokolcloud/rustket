@@ -316,6 +316,33 @@ fn realtime_config_survives_snapshots() {
     assert_eq!(ws.settings().str("Site_Name"), Some("Fresh"));
 }
 
+/// A status text the stream cut after a `me` snapshot started is kept with
+/// its mark when that stale snapshot lands: the text and its lock go
+/// together.
+#[test]
+fn snapshot_me_keeps_stream_cut() {
+    let mut ws = Workspace::new();
+    ws.apply_initial(InitialData {
+        me: me("me", "me"),
+        next_since: Some(ts(1)),
+        ..Default::default()
+    });
+    let started = Instant::now();
+    ws.apply_user_status_marked("me", Some("me"), UserStatus::Busy, Some("kept…"), true);
+    let mut stale = me("me", "me");
+    stale.status = Some(UserStatus::Online);
+    stale.status_text = Some("before".into());
+    ws.apply_delta(DeltaData {
+        me: Some(stale),
+        next_since: Some(ts(2)),
+        started_at: Some(started),
+        ..Default::default()
+    });
+    let m = ws.me().unwrap();
+    assert_eq!(m.status_text.as_deref(), Some("kept…"));
+    assert!(m.bounded.status_text_cut);
+}
+
 #[test]
 fn delta_removes_by_subscription_id() {
     let mut ws = Workspace::new();

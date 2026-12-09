@@ -1929,4 +1929,46 @@ mod tests {
         m.update(Message::CancelExpiry, &mut fx.ctx());
         assert!(!m.busy, "the cut text is not sent to keep the status");
     }
+
+    /// The same for a text the `user-status` stream cut: never remembered
+    /// or sent back; a later whole text from the stream is again.
+    #[test]
+    fn a_status_text_the_stream_cut_is_never_sent_back() {
+        use rocketchat::session::{decode_stream, streams};
+        let mut fx = Fx::new();
+        let status = |text: String| {
+            decode_stream(
+                streams::NOTIFY_LOGGED,
+                "user-status",
+                json!([["me", "me", 1, text, "Me"]]),
+            )
+            .unwrap()
+        };
+        crate::session::apply_event(&mut fx.ws, &status("s".repeat(600)));
+        assert!(
+            fx.ws
+                .me()
+                .unwrap()
+                .status_text
+                .as_ref()
+                .unwrap()
+                .ends_with('…')
+        );
+        assert!(text_cut(&fx.ws));
+        let mut m = StatusMenu::new();
+        let a = m.update(Message::Toggle(true), &mut fx.ctx());
+        assert!(m.recent.is_empty(), "never remembered");
+        assert!(
+            !a.effects
+                .iter()
+                .any(|e| matches!(e, Effect::RecentStatusTexts(_)))
+        );
+        m.update(Message::SubmitText, &mut fx.ctx());
+        assert!(!m.busy, "the unchanged cut text is not sent");
+        crate::session::apply_event(&mut fx.ws, &status("short".into()));
+        assert!(!text_cut(&fx.ws));
+        let mut m = StatusMenu::new();
+        m.update(Message::Toggle(true), &mut fx.ctx());
+        assert_eq!(m.recent, ["short"]);
+    }
 }

@@ -719,6 +719,7 @@ mod tests {
                 username: "alice".into(),
                 status: UserStatus::Online,
                 status_text: Some(String::new()),
+                status_text_cut: false,
                 status_expires_at: None,
             },
         );
@@ -917,6 +918,7 @@ mod tests {
                 username: "alice".into(),
                 status: UserStatus::Online,
                 status_text: Some("WFH".into()),
+                status_text_cut: false,
                 status_expires_at: rocketchat::RcDate::from_millis(at),
             },
         );

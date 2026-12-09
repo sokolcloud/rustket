@@ -412,6 +412,7 @@ impl Workspace {
         {
             me.status = cur.status;
             me.status_text = cur.status_text.clone();
+            me.bounded.status_text_cut = cur.bounded.status_text_cut;
         } else if let Some(status) = me.status
             && self.presence.update(
                 &me.id,

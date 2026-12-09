@@ -371,6 +371,9 @@ pub enum SessionEvent {
         username: String,
         status: UserStatus,
         status_text: Option<String>,
+        /// `status_text` was cut to its bound (an "…" ends it): saving it
+        /// back would replace the whole text with the kept part.
+        status_text_cut: bool,
         /// When the server clears the status (`None`: it does not, or a
         /// server before 8.6).
         status_expires_at: Option<RcDate>,
@@ -1224,10 +1227,14 @@ fn user_status(v: &Value) -> Result<Option<SessionEvent>, Over> {
     let Some(code) = t.get(2).and_then(Value::as_i64) else {
         return Ok(None);
     };
+    let mut status_text_cut = false;
     let status_text =
         t.get(3).and_then(Value::as_str).map(|s| {
             match bound::text::label_cut_bytes(s, STATUS_TEXT_BYTES) {
-                Some(at) => bound::text::cut_copy(s, at, Some(bound::text::ELLIPSIS)),
+                Some(at) => {
+                    status_text_cut = true;
+                    bound::text::cut_copy(s, at, Some(bound::text::ELLIPSIS))
+                }
                 None => s.to_owned(),
             }
         });
@@ -1236,6 +1243,7 @@ fn user_status(v: &Value) -> Result<Option<SessionEvent>, Over> {
         username: short(t.get(1), bound::MAX_USERNAME).unwrap_or_default(),
         status: status_from_code(code),
         status_text,
+        status_text_cut,
         status_expires_at: t.get(7).and_then(|v| RcDate::deserialize(v).ok()),
     }))
 }
@@ -1342,5 +1350,36 @@ mod tests {
         });
         assert!(logged.contains("invalid event payload"), "{logged}");
         assert!(!logged.contains("SECRETMARK"), "{logged}");
+    }
+
+    /// A `user-status` text past its bound arrives cut and says so; one
+    /// within it arrives whole and unmarked.
+    #[test]
+    fn long_stream_status_marks_cut() {
+        let event = |text: String| user_status(&json!(["u1", "bob", 1, text, "Bob"]));
+        let Ok(Some(SessionEvent::UserStatus {
+            status_text: Some(t),
+            status_text_cut,
+            ..
+        })) = event("x".repeat(600))
+        else {
+            panic!("no status event")
+        };
+        assert!(status_text_cut);
+        assert!(
+            t.len() <= STATUS_TEXT_BYTES && t.ends_with('…'),
+            "{}",
+            t.len()
+        );
+        let Ok(Some(SessionEvent::UserStatus {
+            status_text: Some(t),
+            status_text_cut,
+            ..
+        })) = event("y".repeat(100))
+        else {
+            panic!("no status event")
+        };
+        assert!(!status_text_cut);
+        assert_eq!(t, "y".repeat(100));
     }
 }

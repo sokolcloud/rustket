@@ -415,6 +415,7 @@ async fn direct_message_and_presence() {
                 username: b.username.clone(),
                 status: UserStatus::Busy,
                 status_text: Some("in a test".into()),
+                status_text_cut: false,
                 status_expires_at: expires,
             }
         );
