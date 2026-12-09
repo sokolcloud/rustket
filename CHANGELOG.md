@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editing a file message that has a description starts from that
   description, which is what the server changes; before, the editor showed
   the message's text and saving replaced the description with it.
+- Scrolling up through a room's history no longer stops early where a
+  hundred or more messages share one millisecond (an import, a bot), on
+  servers whose page limit is the default 100 or higher.
 
 ## [0.5.0] - 2026-12-09
 
