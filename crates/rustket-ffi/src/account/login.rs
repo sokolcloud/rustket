@@ -795,11 +795,16 @@ pub(super) fn settle(
         None => Some(outcome),
     };
     if let Some(outcome) = unclaimed {
-        shared.notice(match outcome {
-            Ok(outcome) => AccountNotice::LoginProgress { outcome },
-            Err(e) => AccountNotice::LoginFailed { error: e.into() },
-        });
+        self::unclaimed(shared, outcome);
     }
+}
+
+/// Raises the notice of a login outcome no caller took.
+pub(super) fn unclaimed(shared: &AccountShared, outcome: Result<LoginOutcome, FfiError>) {
+    shared.notice(match outcome {
+        Ok(outcome) => AccountNotice::LoginProgress { outcome },
+        Err(e) => AccountNotice::LoginFailed { error: e.into() },
+    });
 }
 
 fn prompt(ch: &TwoFactorChallenge, user: &str) -> TwoFactorPrompt {
@@ -953,7 +958,7 @@ impl Account {
     /// `AccountStopped`; when the caller stopped waiting, the outcome
     /// arrives as a notice (`LoginProgress`, `LoginFailed`).
     pub async fn submit_two_factor_code(&self, code: String) -> Result<LoginOutcome, FfiError> {
-        self.ask(|reply| Cmd::Login(LoginCmd::Code { code, reply }))
+        self.ask_login(|reply| Cmd::Login(LoginCmd::Code { code, reply }))
             .await
     }
 
@@ -996,9 +1001,12 @@ impl Account {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::task::{Context, Poll, Waker};
+    use std::time::{Duration, Instant};
 
     use rustket_core::ServerId;
     use tokio::sync::oneshot;
@@ -1072,6 +1080,186 @@ mod tests {
         ));
         assert_eq!(stored, Ok(()));
         assert_eq!(opened.get("token-key").unwrap().as_deref(), Some("new"));
+    }
+
+    /// An account whose commands go to the returned receiver (no actor), with
+    /// its notices on the other receiver.
+    fn stub_account() -> (
+        Account,
+        mpsc::UnboundedReceiver<Cmd>,
+        std::sync::mpsc::Receiver<AccountNotice>,
+        Notifier,
+    ) {
+        let n = Notifier::new().unwrap();
+        let shared = AccountShared::new(ServerId("srv".into()), n.handle());
+        let (tx, notices) = channel();
+        shared.observer.set(Some(Arc::new(Notices(Mutex::new(tx)))));
+        let (cmd_tx, cmds) = mpsc::unbounded_channel();
+        shared.link().tx = Some(cmd_tx);
+        let account = Account {
+            server_id: ServerId("srv".into()),
+            app: Weak::new(),
+            shared,
+        };
+        (account, cmds, notices, n)
+    }
+
+    fn password_reply(cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Reply<LoginOutcome> {
+        match cmds.try_recv() {
+            Ok(Cmd::Login(LoginCmd::Password { reply, .. })) => reply,
+            _ => panic!("no password login was asked for"),
+        }
+    }
+
+    fn code_reply(cmds: &mut mpsc::UnboundedReceiver<Cmd>) -> Reply<LoginOutcome> {
+        match cmds.try_recv() {
+            Ok(Cmd::Login(LoginCmd::Code { reply, .. })) => reply,
+            _ => panic!("no code was submitted"),
+        }
+    }
+
+    /// The notices raised so far (the callback thread runs them in order).
+    fn notices_so_far(
+        n: &Notifier,
+        notices: &std::sync::mpsc::Receiver<AccountNotice>,
+    ) -> Vec<AccountNotice> {
+        let (done_tx, done) = channel();
+        assert!(n.handle().run(move || done_tx.send(()).unwrap()));
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+        notices.try_iter().collect()
+    }
+
+    /// Polls a call's future once, as a foreign executor does.
+    fn poll_once<F: Future>(call: Pin<&mut F>) -> Poll<F::Output> {
+        call.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// Keeps every worker of the facade runtime busy until the returned
+    /// senders are dropped: no task of it runs meanwhile.
+    fn hold_workers() -> Vec<Sender<()>> {
+        let rt = crate::runtime::runtime().unwrap();
+        let (entered_tx, entered) = channel();
+        let releases: Vec<Sender<()>> = (0..rt.metrics().num_workers())
+            .map(|_| {
+                let (release, released) = channel::<()>();
+                let entered_tx = entered_tx.clone();
+                rt.spawn(async move {
+                    entered_tx.send(()).unwrap();
+                    let _ = released.recv();
+                });
+                release
+            })
+            .collect();
+        for _ in &releases {
+            entered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a runtime worker stayed busy");
+        }
+        releases
+    }
+
+    /// A login outcome that comes after the caller stopped waiting (Kotlin's
+    /// cancellation freed the call's future) is a notice, also when no
+    /// runtime worker ran in between.
+    #[test]
+    fn outcome_after_the_caller_left_is_a_notice() {
+        let (account, mut cmds, notices, n) = stub_account();
+        let refused = FfiError::Unauthorized {
+            rejection: AuthRejection::InvalidCredentials,
+        };
+        let held = hold_workers();
+        let mut call = Box::pin(account.login_password("user".into(), "pass".into()));
+        assert!(poll_once(call.as_mut()).is_pending());
+        drop(call);
+        settle(
+            &account.shared,
+            Some(password_reply(&mut cmds)),
+            Err(refused.clone()),
+        );
+        drop(held);
+        assert_eq!(
+            notices_so_far(&n, &notices),
+            [AccountNotice::LoginFailed {
+                error: refused.into()
+            }]
+        );
+    }
+
+    /// A login outcome sent to a caller that stopped waiting before reading
+    /// it is a notice; one the caller read is not.
+    #[test]
+    fn outcome_sent_but_never_read_is_a_notice() {
+        let (account, mut cmds, notices, n) = stub_account();
+        let refused = FfiError::Unauthorized {
+            rejection: AuthRejection::InvalidCredentials,
+        };
+        let mut call = Box::pin(account.login_password("user".into(), "pass".into()));
+        assert!(poll_once(call.as_mut()).is_pending());
+        settle(
+            &account.shared,
+            Some(password_reply(&mut cmds)),
+            Err(refused.clone()),
+        );
+        drop(call);
+        let mut read = Box::pin(account.login_password("user".into(), "pass".into()));
+        assert!(poll_once(read.as_mut()).is_pending());
+        settle(
+            &account.shared,
+            Some(password_reply(&mut cmds)),
+            Ok(LoginOutcome::SignedIn),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let got = loop {
+            if let Poll::Ready(got) = poll_once(read.as_mut()) {
+                break got;
+            }
+            assert!(Instant::now() < deadline, "the read call never resolved");
+            std::thread::yield_now();
+        };
+        assert_eq!(got, Ok(LoginOutcome::SignedIn));
+        drop(read);
+        assert_eq!(
+            notices_so_far(&n, &notices),
+            [AccountNotice::LoginFailed {
+                error: refused.into()
+            }]
+        );
+    }
+
+    /// A code's outcome sent to a caller that stopped waiting before reading
+    /// it is a notice too.
+    #[test]
+    fn code_outcome_sent_but_never_read_is_a_notice() {
+        let (account, mut cmds, notices, n) = stub_account();
+        let mut call = Box::pin(account.submit_two_factor_code("123456".into()));
+        assert!(poll_once(call.as_mut()).is_pending());
+        settle(
+            &account.shared,
+            Some(code_reply(&mut cmds)),
+            Ok(LoginOutcome::SignedIn),
+        );
+        drop(call);
+        assert_eq!(
+            notices_so_far(&n, &notices),
+            [AccountNotice::LoginProgress {
+                outcome: LoginOutcome::SignedIn
+            }]
+        );
+    }
+
+    /// A `Cancelled` answer (the host's own cancel, a newer login) that the
+    /// caller did not read is no notice.
+    #[test]
+    fn unread_cancel_is_no_notice() {
+        let (account, mut cmds, notices, n) = stub_account();
+        let mut call = Box::pin(account.login_password("user".into(), "pass".into()));
+        assert!(poll_once(call.as_mut()).is_pending());
+        password_reply(&mut cmds)
+            .send(Err(FfiError::Cancelled))
+            .unwrap();
+        drop(call);
+        let got = notices_so_far(&n, &notices);
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

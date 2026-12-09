@@ -491,29 +491,36 @@ impl Rustket {
         let app = self.shared.clone();
         let (tx, rx) = oneshot::channel();
         runtime::runtime()?.spawn(async move {
-            let Routed { outcome, account } = handle(&app, &url).await;
+            let routed = handle(&app, &url).await;
             drop(url);
-            let Err(unclaimed) = tx.send(outcome) else {
-                return;
-            };
-            let Some(account) = account else {
-                return;
-            };
-            match unclaimed {
-                Ok(LinkOutcome::Login { outcome, .. }) => {
-                    account.notice(AccountNotice::LoginProgress { outcome });
-                }
-                Ok(LinkOutcome::ConfirmAccount { confirmation }) => {
-                    account.notice(AccountNotice::LoginProgress {
-                        outcome: LoginOutcome::ConfirmAccount { confirmation },
-                    });
-                }
-                Err(e) => account.notice(AccountNotice::LoginFailed { error: e.into() }),
-                Ok(_) => {}
+            if let Err(routed) = tx.send(routed) {
+                unclaimed(routed);
             }
         });
-        rx.await
-            .unwrap_or_else(|_| Err(FfiError::internal("the link task ended")))
+        runtime::Claim::new(rx, unclaimed).await.map_or_else(
+            |_| Err(FfiError::internal("the link task ended")),
+            |r| r.outcome,
+        )
+    }
+}
+
+/// Raises the notice of a login outcome whose caller stopped waiting.
+fn unclaimed(routed: Routed) {
+    let Routed { outcome, account } = routed;
+    let Some(account) = account else {
+        return;
+    };
+    match outcome {
+        Ok(LinkOutcome::Login { outcome, .. }) => {
+            account.notice(AccountNotice::LoginProgress { outcome });
+        }
+        Ok(LinkOutcome::ConfirmAccount { confirmation }) => {
+            account.notice(AccountNotice::LoginProgress {
+                outcome: LoginOutcome::ConfirmAccount { confirmation },
+            });
+        }
+        Err(e) => account.notice(AccountNotice::LoginFailed { error: e.into() }),
+        Ok(_) => {}
     }
 }
 
