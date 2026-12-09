@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later makes it editable again.
 - The moderation console shows the first 16,384 characters of a very long
   reported message instead of laying out all of it.
+- A user in the directory who has no username no longer opens a direct
+  message addressed to their display name.
 
 ## [0.5.0] - 2026-12-09
 

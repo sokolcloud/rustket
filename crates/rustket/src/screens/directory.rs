@@ -164,11 +164,13 @@ impl Entry {
         }
     }
 
-    /// What clicking the row opens.
-    pub fn target(&self) -> Target {
+    /// What clicking the row opens: `None` for a user without a username
+    /// (a direct message is addressed by username; the display name could
+    /// name someone else).
+    pub fn target(&self) -> Option<Target> {
         match self.kind {
-            EntryKind::User => Target::User(self.username.clone().unwrap_or(self.name.clone())),
-            _ => Target::Room(self.id.clone()),
+            EntryKind::User => self.username.clone().map(Target::User),
+            _ => Some(Target::Room(self.id.clone())),
         }
     }
 }
@@ -378,10 +380,10 @@ impl Directory {
                 self.load(ctx)
             }
             Message::Open(e) => {
-                if self.busy.is_some() {
+                let Some(target) = e.target().filter(|_| self.busy.is_none()) else {
                     return Action::none();
-                }
-                let a = open::open(ctx, e.target(), |r| Message::Opened(Box::new(r)));
+                };
+                let a = open::open(ctx, target, |r| Message::Opened(Box::new(r)));
                 if a.effects.is_empty() {
                     self.busy = Some(e.id);
                 }
@@ -634,7 +636,9 @@ impl Directory {
             .width(Length::Fill)
             .padding([SPACE_2, SPACE_3])
             .style(style::button_list_item(busy))
-            .on_press_maybe(self.busy.is_none().then(|| Message::Open(e.clone())))
+            .on_press_maybe(
+                (self.busy.is_none() && e.target().is_some()).then(|| Message::Open(e.clone())),
+            )
             .into()
     }
 }
@@ -681,7 +685,7 @@ mod tests {
         assert_eq!(e.topic.as_deref(), Some("Hello topic"));
         assert_eq!(e.users_count, Some(2));
         assert!(e.created.is_some());
-        assert_eq!(e.target(), Target::Room("r1".into()));
+        assert_eq!(e.target(), Some(Target::Room("r1".into())));
 
         let team =
             json!({"_id":"r2","name":"t","t":"p","teamMain":true,"teamId":"T","roomsCount":3});
@@ -693,8 +697,35 @@ mod tests {
         let e = Entry::parse(Tab::Users, &user).unwrap();
         assert_eq!(e.kind, EntryKind::User);
         assert_eq!(e.title(), "Rocket.Cat");
-        assert_eq!(e.target(), Target::User("rocket.cat".into()));
+        assert_eq!(e.target(), Some(Target::User("rocket.cat".into())));
         assert!(Entry::parse(Tab::Users, &json!({"name": "x"})).is_none());
+    }
+
+    /// A user row without a username opens nothing: the display name is not
+    /// an address (it may be another user's username, or none).
+    #[test]
+    fn user_row_without_username_has_no_target() {
+        let user = json!({"_id": "u2", "name": "Alice Example"});
+        let e = Entry::parse(Tab::Users, &user).unwrap();
+        assert_eq!(e.title(), "Alice Example");
+        assert_eq!(e.target(), None);
+        let mut fx = ViewFx::new("joined");
+        let mut ctx = Ctx {
+            server_id: &fx.sid,
+            server: &fx.url,
+            workspace: &mut fx.ws,
+            session: None,
+            images: &fx.images,
+            config: &fx.config,
+        };
+        let mut d = Directory::new();
+        let _ = d.update(Message::Open(e), &mut ctx);
+        assert!(d.busy.is_none(), "nothing is being opened");
+        // With a username the row opens (it is busy until the answer).
+        let user = json!({"_id": "u3", "name": "Bob Example", "username": "bob"});
+        let e = Entry::parse(Tab::Users, &user).unwrap();
+        let _ = d.update(Message::Open(e), &mut ctx);
+        assert_eq!(d.busy.as_deref(), Some("u3"));
     }
 
     #[test]
