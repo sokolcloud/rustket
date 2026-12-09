@@ -457,4 +457,12 @@ fn cached_drop_marks_fit_the_walked_record() {
     let marks = json!({"usernameOver": true, "customFieldsDropped": true, "nameCut": true});
     let u: User = from_cache(with(user, MARKS_KEY, marks), &USER).unwrap();
     assert!(!u.bounded.username_over && !u.bounded.custom_fields_dropped && u.bounded.name_cut);
+    // Without the key, the user's mark stays.
+    assert!(base_user().get("customFields").is_none());
+    let u: User = from_cache(
+        with(base_user(), MARKS_KEY, json!({"customFieldsDropped": true})),
+        &USER,
+    )
+    .unwrap();
+    assert!(u.bounded.custom_fields_dropped);
 }

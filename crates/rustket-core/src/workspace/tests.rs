@@ -1436,7 +1436,14 @@ fn unreadable_room_is_a_service_room_only_when_bound() {
     assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
 
     // Bound as well: hidden, first in the service rooms, the blobs kept.
+    // The room list is told (the binding alone moved it).
+    ws.take_changes();
+    let rev = ws.revision(Dirty::ROOMS);
     ws.apply_me(bound(&["SVC", "N"]));
+    let c = ws.take_changes();
+    assert!(c.areas.contains(Dirty::ROOMS));
+    assert!(ws.revision(Dirty::ROOMS) > rev);
+    assert!(c.rooms.contains("N"), "{:?}", c.rooms);
     assert!(ws.is_service_room("N"));
     assert!(ws.service_data_unreadable());
     assert_eq!(ws.service_rooms(), ["N", "SVC"]);
