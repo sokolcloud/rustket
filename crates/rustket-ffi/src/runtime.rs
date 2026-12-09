@@ -2,12 +2,15 @@
 //!
 //! Swift and Kotlin poll exported futures on their own executors, while the core
 //! needs an ambient tokio runtime, so async bodies are spawned here and only the
-//! `JoinHandle` is awaited by the foreign executor.
+//! `JoinHandle` (or a reply, [`Claim`]) is awaited by the foreign executor.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::task::{Context, Poll, ready};
 
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::FfiError;
@@ -88,6 +91,48 @@ where
     T: Send + 'static,
 {
     joined(runtime()?.spawn(fut).await)
+}
+
+/// Awaits a reply from work that lives elsewhere (an account's actor, a
+/// detached task) on whatever executor polls it, without a task of the
+/// runtime: dropping it (Kotlin cancellation) drops the receiver at once, so
+/// a reply sent afterwards fails and its sender knows that nobody waits. A
+/// reply that came before the drop but was never read goes to `unread`,
+/// which runs on the dropping thread: it must only queue work.
+pub(crate) struct Claim<T, F: FnOnce(T)> {
+    rx: oneshot::Receiver<T>,
+    unread: Option<F>,
+}
+
+impl<T, F: FnOnce(T)> Claim<T, F> {
+    pub(crate) fn new(rx: oneshot::Receiver<T>, unread: F) -> Self {
+        Self {
+            rx,
+            unread: Some(unread),
+        }
+    }
+}
+
+impl<T, F: FnOnce(T) + Unpin> Future for Claim<T, F> {
+    type Output = Result<T, oneshot::error::RecvError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let got = ready!(Pin::new(&mut self.rx).poll(cx));
+        self.unread = None;
+        Poll::Ready(got)
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for Claim<T, F> {
+    fn drop(&mut self) {
+        if let Some(unread) = self.unread.take() {
+            // After `close` a send has either failed or left its value here.
+            self.rx.close();
+            if let Ok(value) = self.rx.try_recv() {
+                unread(value);
+            }
+        }
+    }
 }
 
 fn joined<T>(r: Result<Result<T, FfiError>, tokio::task::JoinError>) -> Result<T, FfiError> {
@@ -202,5 +247,31 @@ mod tests {
         let panicked: Result<(), FfiError> =
             rt.block_on(run_detached(async { panic!("boom in a test task") }));
         assert!(matches!(panicked, Err(FfiError::Internal { .. })));
+    }
+
+    #[test]
+    fn a_claim_hands_on_only_a_reply_nobody_read() {
+        let poll =
+            |c: Pin<&mut Claim<u8, _>>| c.poll(&mut Context::from_waker(std::task::Waker::noop()));
+        let (unread_tx, unread) = std::sync::mpsc::channel();
+        let on_unread = move |v: u8| unread_tx.send(v).unwrap();
+        // Dropped before the reply: sending it fails at once.
+        let (tx, rx) = oneshot::channel();
+        let mut claim = Box::pin(Claim::new(rx, on_unread.clone()));
+        assert!(poll(claim.as_mut()).is_pending());
+        drop(claim);
+        assert_eq!(tx.send(1), Err(1));
+        // Sent and never read: handed on.
+        let (tx, rx) = oneshot::channel();
+        let claim = Claim::new(rx, on_unread.clone());
+        tx.send(2).unwrap();
+        drop(claim);
+        // Read: not handed on.
+        let (tx, rx) = oneshot::channel();
+        let mut claim = Box::pin(Claim::new(rx, on_unread));
+        tx.send(3).unwrap();
+        assert!(matches!(poll(claim.as_mut()), Poll::Ready(Ok(3))));
+        drop(claim);
+        assert_eq!(unread.try_iter().collect::<Vec<_>>(), [2]);
     }
 }

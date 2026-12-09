@@ -25,6 +25,9 @@ enum Cmd {
     Save(Box<AppConfig>),
     /// Answered with whether the newest copy saved so far is on disk.
     Flush(mpsc::Sender<bool>),
+    /// Stops the writer until the sender is dropped (the tests).
+    #[cfg(test)]
+    Hold(mpsc::Receiver<()>),
 }
 
 pub(crate) struct ConfigStore {
@@ -126,6 +129,15 @@ impl ConfigStore {
         self.send(Cmd::Flush(ack)) && done.recv_timeout(timeout).unwrap_or(false)
     }
 
+    /// Stops the writer, before whatever is queued after this call, until
+    /// the returned sender is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> mpsc::Sender<()> {
+        let (release, released) = mpsc::channel();
+        assert!(self.send(Cmd::Hold(released)));
+        release
+    }
+
     fn send(&self, cmd: Cmd) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
     }
@@ -165,6 +177,10 @@ fn writer(dir: &std::path::Path, rx: &mpsc::Receiver<Cmd>) {
             match c {
                 Cmd::Save(config) => latest = Some(config),
                 Cmd::Flush(ack) => flushes.push(ack),
+                #[cfg(test)]
+                Cmd::Hold(released) => {
+                    let _ = released.recv();
+                }
             }
             next = rx.try_recv().ok();
         }

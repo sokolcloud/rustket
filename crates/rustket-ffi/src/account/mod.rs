@@ -374,14 +374,46 @@ impl Account {
     }
 
     /// Sends the command `make` builds and waits for its reply. Only the wait
-    /// is aborted when the caller stops waiting; the work goes on in the actor.
+    /// stops when the caller stops waiting; the work goes on in the actor.
     pub(crate) async fn ask<T: Send + 'static>(
         &self,
         make: impl FnOnce(Reply<T>) -> Cmd,
     ) -> Result<T, FfiError> {
+        self.ask_claimed(make, |_| {}).await
+    }
+
+    /// [`ask`](Self::ask) for a login outcome: one the caller stopped waiting
+    /// for is a notice (`login::settle` when the reply cannot be sent, the
+    /// wait's drop when it was sent but not read). A refusal answered just
+    /// before the caller left is a notice too.
+    pub(crate) async fn ask_login(
+        &self,
+        make: impl FnOnce(Reply<LoginOutcome>) -> Cmd,
+    ) -> Result<LoginOutcome, FfiError> {
+        let shared = &self.shared;
+        self.ask_claimed(make, move |outcome| {
+            // An unread `Cancelled` is no notice: a cancel, a newer login, a
+            // sign-in or sign-out, or the end of its browser login ended the
+            // login, which the state or another notice shows.
+            if !matches!(outcome, Err(FfiError::Cancelled)) {
+                login::unclaimed(shared, outcome);
+            }
+        })
+        .await
+    }
+
+    /// The reply is awaited in the caller's future (`runtime::Claim`), not in
+    /// a runtime task, so the actor sees at once that the caller left.
+    async fn ask_claimed<T: Send + 'static>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> Cmd,
+        unread: impl FnOnce(Result<T, FfiError>) + Send + Unpin,
+    ) -> Result<T, FfiError> {
         let (reply, rx) = oneshot::channel();
         self.send(make(reply))?;
-        runtime::run(async move { rx.await.map_err(|_| FfiError::AccountStopped)? }).await
+        runtime::Claim::new(rx, unread)
+            .await
+            .map_err(|_| FfiError::AccountStopped)?
     }
 }
 
@@ -461,7 +493,7 @@ impl Account {
         user: String,
         password: String,
     ) -> Result<LoginOutcome, FfiError> {
-        self.ask(|reply| {
+        self.ask_login(|reply| {
             Cmd::Login(login::LoginCmd::Password {
                 user,
                 password,

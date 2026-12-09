@@ -988,27 +988,74 @@ mod tests {
         assert_eq!(actor.life.last_network, Some(at(21_000)));
     }
 
-    /// `suspend` asks the config writer to flush and waits for it: the file
-    /// is on disk when it returns.
+    /// `suspend` asks the config writer to flush and waits for it, up to
+    /// `FLUSH_LIMIT`: the file is on disk when it returns, unless the save
+    /// takes longer than that. Decided by cause: a held writer shows the
+    /// wait, and a save not on disk afterwards must be one that finishes
+    /// later, after `suspend` waited the whole limit.
     #[test]
     fn suspend_flushes_the_config() {
         let (rk, app, _listener) = app();
-        let id = app
-            .config
-            .edit(|c| {
-                c.add_server(rustket_core::config::ServerEntry::new(
-                    "https://chat.example",
-                    "Chat",
-                ))
-            })
-            .unwrap();
-        let before = app.config.flushes.load(Ordering::SeqCst);
+        let add = |url: &str| {
+            app.config
+                .edit(|c| c.add_server(rustket_core::config::ServerEntry::new(url, "Chat")))
+                .unwrap()
+        };
+        let on_disk = |id: &ServerId| {
+            rustket_core::AppConfig::load(std::path::Path::new(&rk.dirs().config_dir))
+                .unwrap()
+                .server(id)
+                .is_some()
+        };
         let rt = runtime::runtime().unwrap();
+        let before = app.config.flushes.load(Ordering::SeqCst);
+
+        // The writer cannot save: `suspend` returns only after the limit.
+        let held = app.config.hold();
+        let first = add("https://one.example");
+        let started = std::time::Instant::now();
         assert_eq!(rt.block_on(suspend_all(app.clone())), Ok(()));
-        assert_eq!(app.config.flushes.load(Ordering::SeqCst), before + 1);
-        let saved =
-            rustket_core::AppConfig::load(std::path::Path::new(&rk.dirs().config_dir)).unwrap();
-        assert!(saved.server(&id).is_some());
+        let waited = started.elapsed();
+        assert_eq!(
+            app.config.flushes.load(Ordering::SeqCst),
+            before + 1,
+            "suspend did not ask for a flush"
+        );
+        assert!(
+            waited >= FLUSH_LIMIT,
+            "suspend did not wait for the flush ({waited:?})"
+        );
+        assert!(!on_disk(&first), "the held writer saved");
+        drop(held);
+
+        // A free writer: on disk when `suspend` returns, or a slow save.
+        let second = add("https://two.example");
+        let started = std::time::Instant::now();
+        assert_eq!(rt.block_on(suspend_all(app.clone())), Ok(()));
+        let waited = started.elapsed();
+        assert_eq!(
+            app.config.flushes.load(Ordering::SeqCst),
+            before + 2,
+            "suspend did not ask for a flush"
+        );
+        if on_disk(&second) {
+            return;
+        }
+        let asked = std::time::Instant::now();
+        let saved = app.config.flush(Duration::from_secs(60));
+        assert!(
+            saved || asked.elapsed() >= Duration::from_secs(60),
+            "the config save failed"
+        );
+        assert!(saved, "the config save took more than {waited:?} + 60 s");
+        assert!(
+            on_disk(&second),
+            "the save finished without the newest config"
+        );
+        assert!(
+            waited >= FLUSH_LIMIT,
+            "suspend returned after {waited:?}, before the slow save finished"
+        );
     }
 
     /// The design's bound on `suspend` (about 3 s whatever the network
