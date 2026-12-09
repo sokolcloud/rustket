@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shown by its beginning and never saved back from the status menu or your
   profile, as one loaded at sign-in already was; a whole text that arrives
   later makes it editable again.
+- The moderation console shows the first 16,384 characters of a very long
+  reported message instead of laying out all of it.
 
 ## [0.5.0] - 2026-12-09
 

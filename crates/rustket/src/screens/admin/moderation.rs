@@ -656,6 +656,20 @@ fn unavailable_card<'a>(
         .into()
 }
 
+/// The text a card shows of a reported message: at most what a folded
+/// timeline row lays out ([`ROW_FOLDED_CHARS`]), read only that far, and
+/// whether more was left out.
+///
+/// [`ROW_FOLDED_CHARS`]: crate::room::render::fold::ROW_FOLDED_CHARS
+fn preview_text(msg: &rocketchat::models::Message) -> (String, bool) {
+    use crate::room::render::fold::ROW_FOLDED_CHARS;
+    let mut s = crate::room::render::plain_text_prefix(msg, ROW_FOLDED_CHARS + 1);
+    let kept = crate::room::render::char_prefix(&s, ROW_FOLDED_CHARS).len();
+    let folded = kept < s.len();
+    s.truncate(kept);
+    (s, folded)
+}
+
 /// One reported message with its actions and (when opened) its reports.
 fn message_card<'a>(
     rm: &'a rocketchat::models::admin::ReportedMessage,
@@ -664,12 +678,9 @@ fn message_card<'a>(
     can_act: bool,
 ) -> Element<'a, Message> {
     let m = Message::Moderation;
-    let mut c = column![
-        card_head(rm),
-        text(crate::room::render::plain_text(msg)).size(TEXT_SMALL),
-    ]
-    .spacing(SPACE_1);
-    if crate::room::render::plain_text_cut(msg) {
+    let (preview, folded) = preview_text(msg);
+    let mut c = column![card_head(rm), text(preview).size(TEXT_SMALL)].spacing(SPACE_1);
+    if folded || crate::room::render::plain_text_cut(msg) {
         c = c.push(muted(t!("room_render.text_cut")));
     }
     c = c.push(
@@ -865,5 +876,67 @@ mod tests {
         let notes = texts.iter().filter(|t| **t == note).count();
         assert_eq!(notes, 1);
         assert!(texts.iter().any(|t| t == "ordinary text"));
+    }
+
+    /// A reported message of up to 1 MiB that the gate kept whole is laid
+    /// out only as far as a folded timeline row, with the note; one that
+    /// fits is shown whole, without it.
+    #[test]
+    fn a_long_reported_message_shows_its_beginning() {
+        use crate::room::render::fold::ROW_FOLDED_CHARS;
+        let data: UserReportedMessages = serde_json::from_value(serde_json::json!({
+            "messages": [
+                {"_id": "rep1", "ts": "2026-12-01T10:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "m1", "rid": "r1",
+                             "msg": "a".repeat(rocketchat::bound::MAX_TEXT)}},
+                {"_id": "rep2", "ts": "2026-12-01T11:00:00.000Z",
+                 "room": {"_id": "r1", "name": "general"},
+                 "message": {"_id": "m2", "rid": "r1",
+                             "msg": "b".repeat(ROW_FOLDED_CHARS)}},
+            ],
+            "count": 2, "offset": 0, "total": 2
+        }))
+        .unwrap();
+        assert!(
+            data.messages[0]
+                .message
+                .as_ref()
+                .is_some_and(|m| m.bounded.text_cut.is_none())
+        );
+        let mut details = Details::new(DetailKind::Messages, "u1".into(), "bob".into());
+        details.data = Some(data);
+        let state = State {
+            details: Some(details),
+            ..State::new()
+        };
+        let (sid, url) = (
+            rustket_core::ServerId("s".into()),
+            rocketchat::ServerUrl::parse("http://localhost:3000").unwrap(),
+        );
+        let ws = rustket_core::Workspace::new();
+        let images = crate::images::Images::new(None);
+        let config = rustket_core::config::AppConfig::default();
+        let i18n = rustket_core::admin::server_i18n::ServerI18n::default();
+        let v = V {
+            ctx: ViewCtx {
+                server_id: &sid,
+                server: &url,
+                workspace: &ws,
+                images: &images,
+                config: &config,
+                connected: true,
+                now: std::time::Instant::now(),
+            },
+            i18n: &i18n,
+            license: None,
+        };
+        rust_i18n::set_locale("en");
+        let texts = crate::tree_probe::texts(state.overlay(&v).unwrap());
+        let long = texts.iter().find(|t| t.starts_with("aaaa")).unwrap();
+        assert_eq!(long.chars().count(), ROW_FOLDED_CHARS);
+        assert!(texts.iter().any(|t| *t == "b".repeat(ROW_FOLDED_CHARS)));
+        let note = t!("room_render.text_cut").into_owned();
+        assert_eq!(texts.iter().filter(|t| **t == note).count(), 1);
     }
 }
