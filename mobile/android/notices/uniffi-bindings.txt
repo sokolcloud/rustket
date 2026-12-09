@@ -1,0 +1,6 @@
+UniFFI, https://github.com/mozilla/uniffi-rs
+
+The app's code contains the Kotlin bindings to librustket_ffi.so, which
+uniffi_bindgen generates from its templates. uniffi_bindgen is available under
+the Mozilla Public License 2.0, whose text is at the end of this file; its
+source code is at https://github.com/mozilla/uniffi-rs.

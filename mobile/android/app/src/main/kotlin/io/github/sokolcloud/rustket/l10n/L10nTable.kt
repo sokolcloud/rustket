@@ -73,6 +73,7 @@ object L10nTable {
         "errors.two_factor_invalid" to L10nEntry(R.string.errors_two_factor_invalid, false, listOf()),
         "errors.unauthorized" to L10nEntry(R.string.errors_unauthorized, false, listOf()),
         "legal.privacy" to L10nEntry(R.string.legal_privacy, false, listOf()),
+        "legal.third_party" to L10nEntry(R.string.legal_third_party, false, listOf()),
         "login.back" to L10nEntry(R.string.login_back, false, listOf()),
         "login.browser" to L10nEntry(R.string.login_browser, false, listOf()),
         "login.cancel" to L10nEntry(R.string.login_cancel, false, listOf()),

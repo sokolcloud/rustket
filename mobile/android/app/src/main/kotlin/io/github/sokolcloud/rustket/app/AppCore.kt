@@ -176,6 +176,9 @@ class AppCore(
     private val avatarEvents: AvatarEvents = AvatarEvents.NONE,
     /** The pause in typing after which a search is sent. */
     private val searchPauseMs: Long = SEARCH_PAUSE_MS,
+    /** `BuildConfig.VERSION_NAME` and `GIT_REVISION`, for the account screen's [BuildLine]. */
+    val versionName: String = "",
+    val revision: String = "",
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
@@ -519,8 +522,11 @@ class AppCore(
 
     fun openAccountScreen(serverId: String) {
         dropRoomRequest()
-        updateNav { it.copy(selected = serverId, accountScreen = serverId) }
+        updateNav { it.copy(selected = serverId, accountScreen = serverId, notices = null) }
     }
+
+    /** The third-party notices, over the account screen of [serverId] (open: [openAccountScreen]). */
+    fun openNotices(serverId: String) = updateNav { it.copy(notices = serverId) }
 
     /**
      * Folds or unfolds a section of the list on screen: a search's list only for that search (a
@@ -774,7 +780,12 @@ class AppCore(
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
-        updateNav { it.copy(room = it.room?.takeIf { r -> r.serverId != entry.serverId }) }
+        updateNav {
+            it.copy(
+                room = it.room?.takeIf { r -> r.serverId != entry.serverId },
+                notices = it.notices?.takeIf { id -> id != entry.serverId },
+            )
+        }
         dropDrafts(entry.serverId)
         avatarEvents.dropAccount(entry.serverId)
         roomRequestFlow.update { it?.takeIf { request -> request.serverId != entry.serverId } }

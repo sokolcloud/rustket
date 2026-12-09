@@ -14,6 +14,14 @@ class BuildConfigTest {
     }
 
     @Test
+    fun gitRevisionIsEmptyOrACommitId() {
+        assertTrue(
+            "GIT_REVISION '${BuildConfig.GIT_REVISION}' is neither empty nor 40 hex digits",
+            Regex("""(|[0-9a-f]{40})""").matches(BuildConfig.GIT_REVISION),
+        )
+    }
+
+    @Test
     fun applicationIdIsFixed() {
         assertEquals("io.github.sokolcloud.rustket", BuildConfig.APPLICATION_ID)
     }

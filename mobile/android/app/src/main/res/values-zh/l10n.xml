@@ -66,6 +66,7 @@
     <string name="errors_two_factor_invalid">验证码无效。</string>
     <string name="errors_unauthorized">用户名或密码错误。</string>
     <string name="legal_privacy">隐私政策</string>
+    <string name="legal_third_party">第三方声明</string>
     <string name="login_back">返回</string>
     <string name="login_browser">通过浏览器登录</string>
     <string name="login_cancel">取消</string>

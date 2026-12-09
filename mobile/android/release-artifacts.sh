@@ -4,10 +4,17 @@
 #
 #   release-artifacts.sh check  <apk> <aab>
 #       Package, version name and code of both (equal to each other and to EXPECT_PACKAGE,
-#       EXPECT_VERSION_NAME, EXPECT_VERSION_CODE when set), the APK's 16 KB alignment, the
-#       LOAD alignment of the 64-bit libraries, the bundle's 16 KB page alignment setting and
-#       the same libraries in both. With CHECK_RESULT=<file>, appends package=, version_name=
-#       and version_code= lines to it (a step's GITHUB_OUTPUT).
+#       EXPECT_VERSION_NAME, EXPECT_VERSION_CODE when set), neither of them debuggable, the
+#       revision both record (the manifest entry io.github.sokolcloud.rustket.revision under
+#       <application>: equal, and EXPECT_REVISION when set), the APK's 16 KB alignment, the
+#       LOAD alignment of the 64-bit libraries, the bundle's 16 KB page alignment setting, the
+#       same libraries in both, one GNU build ID in each library and the same one in its symbol
+#       file in the bundle (which has a .symtab and the library's machine), the third-party
+#       notices (assets/THIRD-PARTY-NOTICES.txt in both, equal, with the shape
+#       packaging/notices.py --android gives them: its title, Rust crates, Android library
+#       families, the Apache license text). With CHECK_RESULT=<file>, appends package=,
+#       version_name=, version_code= and revision= (empty for a build without one) lines to it
+#       (a step's GITHUB_OUTPUT).
 #   release-artifacts.sh sign   <apk> <aab> <signed apk> <signed aab>
 #       Signs the APK with apksigner (v2 and v3) and the bundle with jarsigner, with the key
 #       RUSTKET_ANDROID_KEY_ALIAS of the PKCS12 keystore RUSTKET_ANDROID_KEYSTORE; passwords
@@ -18,13 +25,19 @@
 #       and both certificates' SHA-256 equal to EXPECT_CERT_SHA256 (hex, colons optional).
 #
 # Tools: the newest Android build-tools (or 36.0.0) of ANDROID_HOME, the JDK, python3, unzip,
-# readelf (llvm-readelf of ANDROID_NDK_HOME when set), sha256sum.
+# readelf (GNU, or llvm-readelf of ANDROID_NDK_HOME when set), sha256sum.
 set -euo pipefail
 
 ABIS="arm64-v8a armeabi-v7a x86_64"
 # armeabi-v7a is exempt from Play's 16 KB requirement.
 ABIS_64="arm64-v8a x86_64"
 LIB=librustket_ffi.so
+# The symbol files AGP puts into the bundle for Play.
+SYMBOLS=BUNDLE-METADATA/com.android.tools.build.debugsymbols
+REVISION_ENTRY=io.github.sokolcloud.rustket.revision
+# Written by build-rust.sh with packaging/notices.py --android.
+NOTICES=assets/THIRD-PARTY-NOTICES.txt
+NOTICES_TITLE="Third-party software in Rustket for Android"
 
 die() {
     echo "::error::release-artifacts: $*" >&2
@@ -61,6 +74,95 @@ with zipfile.ZipFile(sys.argv[1]) as aab, zipfile.ZipFile(sys.argv[2], "w") as o
     out.writestr("AndroidManifest.xml", aab.read("base/manifest/AndroidManifest.xml"))
     out.writestr("resources.pb", aab.read("base/resources.pb"))
 PY
+}
+
+# aapt2 prints the manifest's strings unescaped, so a line break in one could add lines to its
+# dumps: a manifest with one is refused. aapt2's dump of the string pool counts the strings in its
+# first line, then prints one line per string.
+no_line_breaks() {
+    local count lines
+    # Counted through a pipe: a command substitution would drop the line breaks that end the
+    # last string.
+    lines="$("$1/aapt2" dump xmlstrings --file AndroidManifest.xml "$2" | wc -l)" \
+        || die "aapt2 cannot read the manifest of $3"
+    count="$("$1/aapt2" dump xmlstrings --file AndroidManifest.xml "$2" \
+        | sed -n '1s/^String pool of [0-9]* unique .* strings, \([0-9]*\) entries .*/\1/p')" \
+        || die "aapt2 cannot read the manifest of $3"
+    [ -n "$count" ] || die "cannot read the string pool of the manifest of $3"
+    [ "$count" -eq "$((lines - 1))" ] || die "the manifest of $3 has a string with a line break"
+}
+
+# Every manifest entry <meta-data android:name="$REVISION_ENTRY"> directly under <application>
+# (the ones PackageManager keeps in ApplicationInfo.metaData), one per line as "entry:<value>",
+# so that an empty value is a line too. Only the android:name and android:value attributes count
+# (no_line_breaks first: a dump line is then one element or one attribute). A value counts as
+# text only when aapt2 shows it as text without a quote whose raw form is the same; anything else
+# is marked "(not text)". An android:resource beside the value is not looked at.
+manifest_revisions() {
+    "$1/aapt2" dump xmltree --file AndroidManifest.xml "$2" | awk -v entry="$REVISION_ENTRY" '
+        function value(line,   v, n) {
+            if (line ~ /^ *A: [^"]*\)="[^"]*" \(Raw: "[^"]*"\)$/) {
+                v = substr(line, index(line, "\"") + 1)
+                v = substr(v, 1, length(v) - 2)
+                n = index(v, "\" (Raw: \"")
+                if (substr(v, 1, n - 1) == substr(v, n + 9)) return substr(v, 1, n - 1)
+            }
+            if (line ~ /^ *A: [^"]*\)=""$/) return ""
+            sub(/^[^=]*\)=/, "", line)
+            return "(not text) " line
+        }
+        function flush() { if (meta && name == entry) print "entry:" val }
+        # aapt2 prints the namespace declarations of an element (N:) where the element would
+        # stand and the element 2 spaces further for each: its level is that of its first N:.
+        $1 == "N:" { if (!ns) ns = match($0, /[^ ]/); next }
+        $1 == "E:" {
+            flush()
+            # The parent is the nearest element above at a lower level.
+            depth = ns ? ns : match($0, /[^ ]/); ns = 0
+            while (top > 0 && at[top] >= depth) top--
+            # PackageManager reads an element by its local name, whatever its namespace.
+            el = $2; sub(/^.*:/, "", el)
+            meta = (el == "meta-data" && top > 0 && element[top] == "application")
+            top++; at[top] = depth; element[top] = el
+            name = ""; val = ""; next
+        }
+        meta && /^ *A: http:\/\/schemas\.android\.com\/apk\/res\/android:name\(0x01010003\)=/ { name = value($0) }
+        meta && /^ *A: http:\/\/schemas\.android\.com\/apk\/res\/android:value\(0x01010024\)=/ { val = value($0) }
+        END { flush() }'
+}
+
+# The commit a file records: its 40 hex digits for "git:<id>", empty for "unknown" (a build
+# without GITHUB_SHA). No entry under <application>, two entries there (whatever their values),
+# or any other value (empty, a resource, not text) fails.
+revision_of() {
+    local values="$1" file="$2"
+    [ -n "$values" ] || die "$file has no revision entry (meta-data $REVISION_ENTRY in its manifest)"
+    [ "$(wc -l <<<"$values")" -eq 1 ] || die "$file has more than one revision entry ($REVISION_ENTRY)"
+    values="${values#entry:}"
+    if [[ "$values" =~ ^git:([0-9a-f]{40})$ ]]; then
+        echo "${BASH_REMATCH[1]}"
+    elif [ "$values" = unknown ]; then
+        echo ""
+    else
+        die "$file: the revision entry ($REVISION_ENTRY) is neither git:<commit id> nor unknown: $values"
+    fi
+}
+
+# The GNU build ID of an ELF file (readelf -n, GNU or LLVM) when it has exactly one.
+build_id() {
+    local ids
+    ids="$("$1" -n "$2" | sed -n 's/^[[:space:]]*Build ID:[[:space:]]*//p')"
+    [[ "$ids" =~ ^[0-9a-f]{40}$ ]] || return 1
+    echo "$ids"
+}
+
+# The Machine: line of an ELF header (readelf -h, GNU or LLVM); fails when there is none.
+elf_machine() {
+    local header machine
+    header="$("$1" -h "$2")" || return 1
+    machine="$(sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' <<<"$header")"
+    [ -n "$machine" ] || return 1
+    echo "$machine"
 }
 
 # Prints "<enabled> <alignment>" of optimizations.uncompress_native_libraries in the bundle's
@@ -123,16 +225,40 @@ need_file() {
     [ -f "$1" ] || die "$1 does not exist"
 }
 
+# The third-party notices: in the APK and the bundle, byte-equal, with the generator's sections.
+check_notices() {
+    local apk="$1" aab="$2" tmp="$TMP" file crates
+    unzip -p "$apk" "$NOTICES" >"$tmp/apk-notices.txt" 2>/dev/null || die "$NOTICES missing from $apk"
+    unzip -p "$aab" "base/$NOTICES" >"$tmp/aab-notices.txt" 2>/dev/null \
+        || die "base/$NOTICES missing from $aab"
+    [ "$(file_sha256 "$tmp/apk-notices.txt")" = "$(file_sha256 "$tmp/aab-notices.txt")" ] \
+        || die "base/$NOTICES of the bundle differs from the APK's"
+    file="$tmp/apk-notices.txt"
+    [ "$(head -n 1 "$file")" = "$NOTICES_TITLE" ] \
+        || die "$NOTICES of $apk does not start with \"$NOTICES_TITLE\""
+    crates="$(sed -n 's/^Rust crates (\([0-9]*\))$/\1/p' "$file" | head -n 1)"
+    [ -n "$crates" ] && [ "$crates" -gt 0 ] || die "$NOTICES of $apk has no Rust crates section"
+    grep -qE '^Android library families \([1-9][0-9]*\)$' "$file" \
+        || die "$NOTICES of $apk has no Android library families section"
+    # The license texts at the end, the Apache License among them: its heading there, and after
+    # it the line that opens its terms.
+    awk '/^Apache License 2\.0 \(Apache-2\.0\)$/ { heading = 1 }
+         heading && /^ *TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION$/ { found = 1 }
+         END { exit !found }' "$file" \
+        || die "$NOTICES of $apk lacks the Apache License 2.0 text"
+    echo "notices: $(wc -c <"$file") bytes, $crates Rust crates"
+}
+
 cmd_check() {
-    local apk="$1" aab="$2" tools badging pkg code name bpkg bcode bname
+    local apk="$1" aab="$2" tools apk_badging badging pkg code name bpkg bcode bname
     need_file "$apk"
     need_file "$aab"
     tools="$(build_tools)"
 
-    badging="$("$tools/aapt2" dump badging "$apk")"
-    pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$badging")"
-    code="$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" <<<"$badging")"
-    name="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
+    apk_badging="$("$tools/aapt2" dump badging "$apk")"
+    pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$apk_badging")"
+    code="$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" <<<"$apk_badging")"
+    name="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<<"$apk_badging")"
     bundle_base_as_apk "$aab" "$TMP/base.apk"
     badging="$("$tools/aapt2" dump badging "$TMP/base.apk")"
     bpkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"$badging")"
@@ -140,6 +266,8 @@ cmd_check() {
     bname="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
     echo "APK: package $pkg, versionName $name, versionCode $code"
     echo "AAB: package $bpkg, versionName $bname, versionCode $bcode"
+    if grep -q '^application-debuggable' <<<"$apk_badging"; then die "$apk is debuggable"; fi
+    if grep -q '^application-debuggable' <<<"$badging"; then die "$aab is debuggable"; fi
     [ -n "$pkg" ] && [ -n "$code" ] && [ -n "$name" ] || die "cannot read the APK's package and version"
     [ "$pkg" = "$bpkg" ] && [ "$code" = "$bcode" ] && [ "$name" = "$bname" ] \
         || die "the APK and the bundle differ in package or version"
@@ -150,9 +278,24 @@ cmd_check() {
     [ -z "${EXPECT_VERSION_NAME:-}" ] || [ "$name" = "$EXPECT_VERSION_NAME" ] \
         || die "versionName $name, expected $EXPECT_VERSION_NAME"
 
+    local rev brev
+    no_line_breaks "$tools" "$apk" "$apk"
+    no_line_breaks "$tools" "$TMP/base.apk" "$aab"
+    rev="$(revision_of "$(manifest_revisions "$tools" "$apk")" "$apk")"
+    brev="$(revision_of "$(manifest_revisions "$tools" "$TMP/base.apk")" "$aab")"
+    echo "revision: ${rev:-none (unknown)}"
+    [ "$rev" = "$brev" ] \
+        || die "the APK records revision ${rev:-unknown}, the bundle ${brev:-unknown}"
+    if [ -n "${EXPECT_REVISION:-}" ]; then
+        [[ "$EXPECT_REVISION" =~ ^[0-9a-f]{40}$ ]] || die "EXPECT_REVISION is not a commit id (40 lower-case hex digits)"
+        [ "$rev" = "$EXPECT_REVISION" ] \
+            || die "revision ${rev:-none (unknown)}, expected $EXPECT_REVISION"
+    fi
+
+    check_notices "$apk" "$aab"
     check_apk_alignment "$apk" "$tools"
 
-    local tmp="$TMP" abi aligns readelf
+    local tmp="$TMP" abi aligns readelf id sym_id out machine sym_machine
     readelf="$(readelf_tool)"
     for abi in $ABIS; do
         unzip -p "$apk" "lib/$abi/$LIB" >"$tmp/apk-$abi.so"
@@ -160,6 +303,29 @@ cmd_check() {
         [ -s "$tmp/apk-$abi.so" ] || die "lib/$abi/$LIB missing from $apk"
         [ "$(file_sha256 "$tmp/apk-$abi.so")" = "$(file_sha256 "$tmp/aab-$abi.so")" ] \
             || die "base/lib/$abi/$LIB of the bundle differs from the APK's"
+        # A crash report names each frame's library by its build ID, and Play matches it to
+        # the symbol file by the same ID.
+        if ! id="$(build_id "$readelf" "$tmp/apk-$abi.so")"; then
+            die "lib/$abi/$LIB of $apk does not carry exactly one GNU build ID"
+        fi
+        echo "$abi build ID: $id"
+        unzip -p "$aab" "$SYMBOLS/$abi/$LIB.sym" >"$tmp/aab-$abi.sym" 2>/dev/null \
+            || die "$SYMBOLS/$abi/$LIB.sym missing from $aab"
+        if ! sym_id="$(build_id "$readelf" "$tmp/aab-$abi.sym")"; then
+            die "$SYMBOLS/$abi/$LIB.sym of $aab does not carry exactly one GNU build ID"
+        fi
+        [ "$sym_id" = "$id" ] \
+            || die "$SYMBOLS/$abi/$LIB.sym of $aab has build ID $sym_id, the library $id"
+        # A symbol file without symbols (a stripped copy, say after strip = "symbols" in the
+        # profile) is of no use to Play.
+        out="$("$readelf" -SW "$tmp/aab-$abi.sym")" || die "readelf cannot read $SYMBOLS/$abi/$LIB.sym of $aab"
+        grep -q ' \.symtab ' <<<"$out" || die "$SYMBOLS/$abi/$LIB.sym of $aab has no .symtab section"
+        machine="$(elf_machine "$readelf" "$tmp/apk-$abi.so")" \
+            || die "cannot read the machine of lib/$abi/$LIB of $apk"
+        sym_machine="$(elf_machine "$readelf" "$tmp/aab-$abi.sym")" \
+            || die "cannot read the machine of $SYMBOLS/$abi/$LIB.sym of $aab"
+        [ "$sym_machine" = "$machine" ] \
+            || die "$SYMBOLS/$abi/$LIB.sym of $aab is for machine $sym_machine, the library for $machine"
     done
     for abi in $ABIS_64; do
         aligns="$("$readelf" -lW "$tmp/apk-$abi.so" | awk '$1 == "LOAD" { print $NF }' | sort -u)"
@@ -174,7 +340,7 @@ cmd_check() {
     [ "$native" = "1 2" ] \
         || die "the bundle does not keep native libraries uncompressed and 16 KB aligned (enabled, alignment: $native; want 1 2)"
     if [ -n "${CHECK_RESULT:-}" ]; then
-        printf 'package=%s\nversion_name=%s\nversion_code=%s\n' "$pkg" "$name" "$code" >>"$CHECK_RESULT"
+        printf 'package=%s\nversion_name=%s\nversion_code=%s\nrevision=%s\n' "$pkg" "$name" "$code" "$rev" >>"$CHECK_RESULT"
     fi
     echo "check: $apk and $aab are consistent"
 }
@@ -270,7 +436,7 @@ cmd_verify() {
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 
-[ $# -ge 1 ] || { sed -n '2,22s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,28s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cmd="$1"
 shift
 case "$cmd" in

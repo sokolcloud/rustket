@@ -66,6 +66,7 @@
     <string name="errors_two_factor_invalid">Código no válido.</string>
     <string name="errors_unauthorized">Nombre de usuario o contraseña incorrectos.</string>
     <string name="legal_privacy">Política de privacidad</string>
+    <string name="legal_third_party">Avisos de terceros</string>
     <string name="login_back">Atrás</string>
     <string name="login_browser">Iniciar sesión con el navegador</string>
     <string name="login_cancel">Cancelar</string>

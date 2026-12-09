@@ -57,6 +57,17 @@ val appVersion: rustket.version.AppVersion = rustket.version.AppVersion.of(
     providers.gradleProperty("rustket.buildNumber").orNull,
 )
 
+// The commit the build is made from: GITHUB_SHA, which GitHub sets in every workflow run (the
+// workflows check out that commit). Unset or empty: a local build, which has no revision.
+val gitRevision: String = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf(String::isNotEmpty)
+    ?.also {
+        if (!Regex("^[0-9a-f]{40}$").matches(it)) {
+            throw GradleException("GITHUB_SHA is not a commit id (40 lower-case hex digits)")
+        }
+    }
+    .orEmpty()
+
 // Release signing from the environment only (docs/mobile.md, Releasing for Android): the
 // keystore's path, its password, the key's alias and, optionally, the key's password (a PKCS12
 // keystore has one password for both). None set: the release build is unsigned. Some set: the
@@ -101,6 +112,12 @@ android {
         versionCode = appVersion.code
         versionName = appVersion.name
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GIT_REVISION", "\"$gitRevision\"")
+        // The manifest entry io.github.sokolcloud.rustket.revision. "git:" keeps it text: aapt2
+        // stores a value that reads as a number as one (an id 000…0123 becomes 123, 000…1e10
+        // a float).
+        manifestPlaceholders["rustketRevision"] =
+            if (gitRevision.isEmpty()) "unknown" else "git:$gitRevision"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -136,6 +153,10 @@ android {
             if (releaseSigningMissing.isEmpty()) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            // AGP looks for .git at the Gradle root (mobile/android) and would ship a
+            // version-control-info.textproto saying NO_SUPPORTED_VCS_FOUND; the manifest entry
+            // records the commit instead.
+            vcsInfo { include = false }
         }
     }
 
@@ -152,10 +173,12 @@ android {
     sourceSets {
         named("main") {
             // Filled by ../build-rust.sh (task buildRust): librustket_ffi.so per ABI in
-            // build/rustJniLibs/<abi>/, and the UniFFI Kotlin bindings (package
-            // io.github.sokolcloud.rustket.ffi) in build/generated/uniffi/.
+            // build/rustJniLibs/<abi>/, the UniFFI Kotlin bindings (package
+            // io.github.sokolcloud.rustket.ffi) in build/generated/uniffi/, and the asset
+            // THIRD-PARTY-NOTICES.txt in build/generated/notices/.
             jniLibs.directories += "build/rustJniLibs"
             kotlin.directories += "build/generated/uniffi"
+            assets.directories += "build/generated/notices"
         }
     }
 
@@ -210,6 +233,104 @@ val buildRust = tasks.register<Exec>("buildRust") {
 }
 tasks.named("preBuild") { dependsOn(buildRust) }
 
+// The app's third-party notices (docs/mobile.md, Third-party notices): ../build-rust.sh writes
+// them with packaging/notices.py --android; the Android libraries come from the table
+// ../notices/libraries.txt. No build without them, and no library without a row.
+val noticesFile: File = layout.buildDirectory.file("generated/notices/THIRD-PARTY-NOTICES.txt").get().asFile
+
+abstract class CheckNoticesAsset : DefaultTask() {
+    @get:Internal
+    abstract val notices: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val file = notices.get().asFile
+        if (!file.isFile || file.length() == 0L) {
+            throw GradleException(
+                "the third-party notices $file are missing or empty; run ../build-rust.sh " +
+                    "(it writes them)",
+            )
+        }
+    }
+}
+
+abstract class CheckNoticesTable : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val table: RegularFileProperty
+
+    /** The release runtime classpath's graph. */
+    @get:Input
+    abstract val root: Property<ResolvedComponentResult>
+
+    private fun covers(pattern: String, module: String): Boolean =
+        if (':' in pattern) {
+            module.startsWith(pattern)
+        } else {
+            val group = module.substringBefore(':')
+            group == pattern || group.startsWith("$pattern.")
+        }
+
+    @TaskAction
+    fun check() {
+        val file = table.get().asFile
+        val patterns = file.readLines()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { it.substringBefore(" | ").trim() }
+        val repeated = patterns.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        if (repeated.isNotEmpty()) {
+            throw GradleException("$file has more than one row for " + repeated.sorted().joinToString(", "))
+        }
+        val modules = sortedSetOf<String>()
+        val seen = mutableSetOf<ResolvedComponentResult>()
+        val queue = ArrayDeque(listOf(root.get()))
+        while (queue.isNotEmpty()) {
+            val component = queue.removeFirst()
+            if (!seen.add(component)) continue
+            (component.id as? ModuleComponentIdentifier)?.let { modules += "${it.group}:${it.module}" }
+            component.dependencies
+                .filterIsInstance<ResolvedDependencyResult>()
+                .filterNot { it.isConstraint }
+                .forEach { queue += it.selected }
+        }
+        val used = mutableSetOf<String>()
+        val uncovered = modules.filter { module ->
+            val row = patterns.filter { covers(it, module) }.maxByOrNull(String::length)
+            row?.let(used::add)
+            row == null
+        }
+        val unused = patterns.filterNot(used::contains)
+        if (uncovered.isNotEmpty() || unused.isNotEmpty()) {
+            val problems = uncovered.map { "no row covers $it" } + unused.map { "row $it covers no module" }
+            throw GradleException(
+                "$file does not match releaseRuntimeClasspath (every module needs a row, every " +
+                    "row a module):\n  " + problems.joinToString("\n  "),
+            )
+        }
+    }
+}
+
+val checkNoticesAsset = tasks.register<CheckNoticesAsset>("checkNoticesAsset") {
+    group = "verification"
+    description = "Fails when build-rust.sh has not written the third-party notices."
+    notices.set(noticesFile)
+    mustRunAfter(buildRust)
+}
+val checkNoticesTable = tasks.register<CheckNoticesTable>("checkNoticesTable") {
+    group = "verification"
+    description = "Fails when a module of releaseRuntimeClasspath has no row in ../notices/libraries.txt."
+    table.set(rootProject.layout.projectDirectory.file("notices/libraries.txt"))
+}
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        checkNoticesTable.configure {
+            root.set(variant.runtimeConfiguration.incoming.resolutionResult.rootComponent)
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(checkNoticesAsset, checkNoticesTable) }
+
 // JVM unit tests load the host build of the Rust library through JNA. The library is found at
 // execution time, after buildRust has run. Without it the tests that need it skip themselves,
 // unless rustket.requireHostLib is true (the default when buildRust runs; CI sets it): then the
@@ -241,6 +362,15 @@ class FixturesDir(
 
 val fixturesDir: File = repoRoot.dir("crates/rocketchat/tests/fixtures").asFile
 
+// NoticeBlocksTest cuts the generated third-party notices (noticesFile; checkNoticesAsset
+// ensures they exist).
+class NoticesFile(
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) val file: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("-Drustket.noticesFile=${file.absolutePath}")
+}
+
+
 // The core's HTTP client takes a proxy from the environment and does not bypass loopback by
 // itself: the test JVM gets 127.0.0.1 and localhost added to NO_PROXY and no_proxy (after what
 // both held), so a proxy in the environment never sends the stub tests' requests away or makes
@@ -263,6 +393,7 @@ tasks.withType<Test>().configureEach {
         .withPathSensitivity(PathSensitivity.NONE)
         .optional()
     jvmArgumentProviders.add(FixturesDir(fixturesDir))
+    jvmArgumentProviders.add(NoticesFile(noticesFile))
     // GeneratedStringsTest reads the locale files in place: a change to them runs it again.
     inputs.dir(repoRoot.dir("crates/rustket/locales"))
         .withPropertyName("desktopLocales")

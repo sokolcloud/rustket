@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.BuildLine
 import io.github.sokolcloud.rustket.app.ErrorText
 import io.github.sokolcloud.rustket.app.HomeText
 import io.github.sokolcloud.rustket.app.RestoreRules
@@ -44,7 +47,8 @@ import io.github.sokolcloud.rustket.ffi.SyncStatus
 /**
  * The account screen, from the room list's top bar: who is signed in where, the server's
  * version, the connection, the rule for marking rooms read (shared by every account), sign-out,
- * removing the workspace and (debug builds) the diagnostics.
+ * removing the workspace, the privacy policy and the third-party notices, (debug builds) the
+ * diagnostics, and the line that names the build.
  */
 @Composable
 fun AccountScreen(
@@ -52,6 +56,7 @@ fun AccountScreen(
     entry: AccountEntry,
     timed: TimedSnapshot,
     onRemove: () -> Unit,
+    scroll: ScrollState,
     padding: PaddingValues,
 ) {
     val snapshot = timed.snapshot
@@ -64,7 +69,7 @@ fun AccountScreen(
     val info by entry.infoFlow.collectAsStateWithLifecycle()
     val signingOut by entry.signingOut.collectAsStateWithLifecycle()
 
-    ScreenColumn(padding) {
+    ScreenColumn(padding, scroll) {
         // The top bar keeps the workspace switcher; the screen says what it is.
         Text(
             str(R.string.account_title),
@@ -108,8 +113,17 @@ fun AccountScreen(
             Text(str(R.string.status_menu_remove_server))
         }
         PrivacyPolicy(core)
+        TextButton(onClick = { core.openNotices(entry.serverId) }) { Text(str(R.string.legal_third_party)) }
         if (core.debug) {
             TextButton(onClick = { core.showDiagnostics(true) }) { Text(str(R.string.diag_title)) }
+        }
+        // Which build this is, for a tester to copy into a report.
+        SelectionContainer {
+            Text(
+                BuildLine.text(core.versionName, core.revision),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

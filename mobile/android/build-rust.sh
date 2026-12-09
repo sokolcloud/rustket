@@ -3,6 +3,8 @@
 #   app/build/rustJniLibs/<abi>/librustket_ffi.so   arm64-v8a, armeabi-v7a, x86_64 (cargo ndk, API 26)
 #   app/build/rustHostLib/librustket_ffi.{so,dylib} host debug build, for JVM unit tests
 #   app/build/generated/uniffi/                       Kotlin bindings (io.github.sokolcloud.rustket.ffi)
+#   app/build/generated/notices/THIRD-PARTY-NOTICES.txt  the app's third-party notices, an asset
+#                                                     (packaging/notices.py --android; needs python3)
 #
 # Environment:
 #   ANDROID_NDK_HOME        default: $ANDROID_HOME/ndk/27.0.12077973 (the Gradle task buildRust
@@ -31,6 +33,8 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
     export PATH
 fi
 command -v cargo >/dev/null 2>&1 || die "cargo not found (install Rust with rustup)"
+command -v python3 >/dev/null 2>&1 \
+    || die "python3 not found (it writes the third-party notices, packaging/notices.py)"
 cargo ndk --version >/dev/null 2>&1 \
     || die "cargo-ndk not found (cargo install cargo-ndk --version 4.1.2 --locked)"
 
@@ -49,9 +53,22 @@ target_dir=${CARGO_TARGET_DIR:-$repo_root/target}
 
 cd "$repo_root"
 
+# The Rust target of each ABI, for the notices.
+rust_target() {
+    case $1 in
+        arm64-v8a) echo aarch64-linux-android ;;
+        armeabi-v7a) echo armv7-linux-androideabi ;;
+        x86_64) echo x86_64-linux-android ;;
+        x86) echo i686-linux-android ;;
+        *) die "no Rust target known for ABI $1" ;;
+    esac
+}
+
 ndk_targets=
+rust_targets=
 for abi in $ABIS; do
     ndk_targets="$ndk_targets -t $abi"
+    rust_targets="$rust_targets $(rust_target "$abi")"
 done
 echo "build-rust.sh: Android libraries ($ABIS, profile $profile)" >&2
 # cargo ndk copies a library only when it is newer than the copy already there: start empty, so
@@ -66,6 +83,14 @@ for abi in $ABIS; do
     [ -f "$app_build/rustJniLibs/$abi/librustket_ffi.so" ] \
         || die "cargo ndk produced no $abi/librustket_ffi.so"
 done
+
+echo "build-rust.sh: third-party notices" >&2
+rm -rf "$app_build/generated/notices"
+mkdir -p "$app_build/generated/notices"
+# shellcheck disable=SC2086
+python3 -I "$repo_root/packaging/notices.py" --android $rust_targets \
+    -o "$app_build/generated/notices/THIRD-PARTY-NOTICES.txt" \
+    || die "packaging/notices.py failed"
 
 echo "build-rust.sh: host library and Kotlin bindings" >&2
 # shellcheck disable=SC2086

@@ -1,0 +1,6 @@
+Material Icons, https://github.com/google/material-design-icons
+
+Several icon shapes the app draws (mobile/android/app/src/main/kotlin/io/github/sokolcloud/
+rustket/ui/Icons.kt, for example arrow_back, close, search, send, content_copy and delete) are
+the path data of Google's Material Icons, which are available under the Apache License,
+Version 2.0. Its text is at the end of this file.

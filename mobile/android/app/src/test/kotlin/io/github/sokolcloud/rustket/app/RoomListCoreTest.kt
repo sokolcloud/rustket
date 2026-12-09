@@ -142,6 +142,39 @@ class RoomListCoreTest {
     }
 
     @Test
+    fun theNoticesOpenOverTheAccountScreenAndGoWithIt() = runBlocking<Unit> {
+        val id = entry.serverId
+        fun screen() = ScreenRules.decide(StartState.Started, core.nav.value, listOf(id), entry.timed.value.snapshot.phase, false)
+        core.openNotices(id) // no account screen: nothing opens
+        assertNull(core.nav.value.notices)
+        core.openAccountScreen(id)
+        core.openNotices(id)
+        assertEquals(Screen.Notices(id), screen())
+        // The top bar's arrow and the system's back both go through back.
+        core.backFrom(Screen.Notices(id))
+        assertEquals(Screen.Account(id), screen())
+        core.openNotices(id)
+        // Opening the account screen again starts without them.
+        core.openAccountScreen(id)
+        assertEquals(Screen.Account(id), screen())
+        core.openNotices(id)
+        core.logout(id)
+        entry.timed.await("signed out") { it.snapshot.phase is AccountPhase.SignedOut }
+        core.nav.await("the notices closed with the account screen") { it.notices == null && it.accountScreen == null }
+    }
+
+    @Test
+    fun removingTheWorkspaceClosesItsNotices() = runBlocking<Unit> {
+        val id = entry.serverId
+        core.openAccountScreen(id)
+        core.openNotices(id)
+        assertEquals(id, core.nav.value.notices)
+        core.removeServer(id)
+        core.accounts.await("removed") { it.isEmpty() }
+        core.nav.await("the notices closed") { it.notices == null }
+    }
+
+    @Test
     fun theTextTypedIsKeptPerRoomAndDroppedAtSignOut() = runBlocking<Unit> {
         val id = entry.serverId
         val r1 = OpenRoom(id, "R1")

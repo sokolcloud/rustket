@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,9 +65,12 @@ fun tr(text: LocalizedText): String = LocalTexts.current.resolve(text)
 @Composable
 fun str(@StringRes id: Int, vararg args: Any): String = stringResource(id, *args)
 
-/** A screen's scrolling column: inside the bars, above the keyboard, at most 560 dp wide. */
+/**
+ * A screen's scrolling column: inside the bars, above the keyboard, at most 560 dp wide; [scroll]
+ * held by the caller when the place must outlive the screen.
+ */
 @Composable
-fun ScreenColumn(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+fun ScreenColumn(padding: PaddingValues, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -79,7 +83,7 @@ fun ScreenColumn(padding: PaddingValues, content: @Composable ColumnScope.() -> 
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
