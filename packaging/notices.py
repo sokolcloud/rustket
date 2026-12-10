@@ -6,7 +6,9 @@ Every crate compiled into the binary (normal dependencies of `rustket`, from
 copyright and notice file the crate ships (located through `cargo metadata`).
 Identical texts are printed once with the list of crates they cover. Bundled
 non-crate assets (fonts, icon font, data tables) come from packaging/licenses
-and the font directory.
+and the font directory, and so does the notice of the Rust standard library,
+which every build links; the MIT and Apache-2.0 texts it refers to end the
+output.
 
     python3 -I packaging/notices.py > THIRD-PARTY-NOTICES
     python -I packaging/notices.py x86_64-pc-windows-msvc -o THIRD-PARTY-NOTICES.txt
@@ -43,7 +45,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense|authors)", re.I)
+RUST_STD = "packaging/licenses/rust-std.txt"
+APACHE = "packaging/licenses/Apache-2.0.txt"
 ASSETS = [
+    ("Rust standard library (statically linked into the binary)", RUST_STD),
     ("Noto Sans fonts (bundled in the binary)", "crates/rustket-ui/assets/fonts/OFL.txt"),
     ("Lucide icons", "packaging/licenses/Lucide.txt"),
     ("Emoji table", "packaging/licenses/emoji-data.txt"),
@@ -55,7 +60,7 @@ ASSETS = [
 ANDROID_ASSETS = [
     (
         "Rust standard library (statically linked into librustket_ffi.so)",
-        "packaging/licenses/rust-std.txt", ["MIT", "Apache-2.0"],
+        RUST_STD, ["MIT", "Apache-2.0"],
     ),
     ("Emoji table (compiled into librustket_ffi.so)", "packaging/licenses/emoji-data.txt", []),
     ("BIP-39 word list (compiled into librustket_ffi.so)", "packaging/licenses/bip39.txt", []),
@@ -75,7 +80,7 @@ ANDROID_TABLE = "mobile/android/notices/libraries.txt"
 ANDROID_NOTICES = "mobile/android/notices"
 # The license texts the Android notices may need, by SPDX id (MIT is the constant below).
 ANDROID_TEXTS = {
-    "Apache-2.0": ("Apache License 2.0", "packaging/licenses/Apache-2.0.txt"),
+    "Apache-2.0": ("Apache License 2.0", APACHE),
     "MPL-2.0": ("Mozilla Public License 2.0", "packaging/licenses/MPL-2.0.txt"),
 }
 
@@ -339,19 +344,25 @@ def main():
             w(f"{label} | {lic} | {repo}\n    Copyright (c) {authors}\n")
             need(needed, spdx_ids(lic), f"the crate {label}")
         w("\n")
-    elif missing:
-        w(f"{'-' * 78}\n")
-        w("Crates that ship no license file. License expression and authors are from\n")
-        w("their Cargo.toml; the standard license texts follow the list.\n\n")
-        for label, lic, repo, authors in sorted(missing):
-            w(f"{label} | {lic} | {repo}\n    Copyright (c) {authors}\n")
-        w(f"\n{'-' * 78}\nMIT License (for the crates above that use it)\n{'-' * 78}\n\n{MIT}\n")
-        for spdx in ("Apache-2.0", "CC0-1.0"):
-            path = os.path.join("/usr/share/common-licenses", spdx)
-            if any(spdx in lic for _, lic, _, _ in missing) and os.path.isfile(path):
-                with open(path, encoding="utf-8") as f:
-                    text = f.read().strip()
-                w(f"\n{'-' * 78}\n{spdx} (for the crates above that use it)\n{'-' * 78}\n\n{text}\n")
+    elif not args.android:
+        if missing:
+            w(f"{'-' * 78}\n")
+            w("Crates that ship no license file. License expression and authors are from\n")
+            w("their Cargo.toml; the standard license texts follow the list.\n\n")
+            for label, lic, repo, authors in sorted(missing):
+                w(f"{label} | {lic} | {repo}\n    Copyright (c) {authors}\n")
+            w("\n")
+        # The notice of the Rust standard library refers here for both texts, so they are
+        # printed for every build and from the repository, never from the build machine.
+        who = "for the Rust standard library and crates above"
+        apache = read_notice(APACHE, "the license text of Apache-2.0")
+        w(f"{'-' * 78}\nMIT License ({who})\n{'-' * 78}\n\n{MIT}\n")
+        w(f"\n{'-' * 78}\nApache License 2.0 ({who})\n{'-' * 78}\n\n{apache}\n")
+        path = "/usr/share/common-licenses/CC0-1.0"
+        if any("CC0-1.0" in lic for _, lic, _, _ in missing) and os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                text = f.read().strip()
+            w(f"\n{'-' * 78}\nCC0-1.0 (for the crates above that use it)\n{'-' * 78}\n\n{text}\n")
     if args.android:
         write_android_libraries(w, rows, needed)
 

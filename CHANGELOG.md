@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The third-party notices of the packages name the Rust standard library,
+  which every build links, with its notice; the MIT and Apache-2.0 texts at
+  their end come with the package on every system.
 - The notice about a message that is too long uses the right plural form of
   "characters" for its limit. An external locale file that translated it
   needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with

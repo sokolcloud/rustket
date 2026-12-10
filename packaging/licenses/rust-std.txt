@@ -13,10 +13,12 @@ Where the parts of this notice come from:
 
 1. What is linked
 
-librustket_ffi.so is linked with the Rust standard library of the toolchain
-that built it (the crates std, core, alloc, panic_unwind, std_detect, unwind
-and compiler_builtins of the Rust project, https://github.com/rust-lang/rust)
-and with the crates the standard library is built with, listed below.
+The program this notice comes with is linked with the Rust standard library of
+the toolchain that built it (the crates std, core, alloc, panic_unwind,
+std_detect, unwind and compiler_builtins of the Rust project,
+https://github.com/rust-lang/rust) and with crates the standard library is
+built with. They are listed below; which of them a build links depends on its
+target.
 
 2. The Rust project's notice (as shipped with rustc 1.99.1)
 

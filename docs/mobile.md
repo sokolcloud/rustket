@@ -2506,11 +2506,15 @@ screen).
   copyright lines, from the same file, the crates.io registry or upstream),
   the facts of `compiler_builtins`, and the licence texts it names that the
   generated file does not end with; its first lines say where each part comes
-  from. When a new toolchain changes the standard library's crates (the
-  `.rlib` names under `lib/rustlib/<android triple>/lib/` other than the Rust
-  project's own and other than `getopts` and `rustc_literal_escaper`, which
-  only `test` and `proc_macro` use) or the notice in that HTML file, assemble
-  it again the same way.
+  from. The desktop's notices print the same file (`ASSETS` of the generator),
+  so its table is the union over the targets a package is built for: Linux and
+  macOS link the crates Android does, Windows fewer of them (its
+  `windows_link` is the Rust project's own, `library/windows_link`).
+  When a new toolchain changes the standard library's crates (the `.rlib`
+  names under `lib/rustlib/<triple>/lib/` for the Android triples and the
+  desktop's, other than the Rust project's own and other than `getopts` and
+  `rustc_literal_escaper`, which only `test` and `proc_macro` use) or the
+  notice in that HTML file, assemble it again the same way.
 - The Android libraries come from the checked-in table
   `mobile/android/notices/libraries.txt`: one row per library family
   (Maven group or `group:artifact` prefix) with its license and copyright
@@ -3116,15 +3120,15 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 ## Open items and unverified points
 
-- Third-party notices: the iOS app has none yet. On Android:
+- Third-party notices: the iOS app has none yet. Nothing checks that
+  `packaging/licenses/rust-std.txt` matches the toolchain of a build, of the
+  Android app or of a desktop package (it says which rustc shipped the notice
+  it copies; CI installs the current stable). On Android:
   - JSpecify's holder: its POM names only a developer.
   - Which icons of `ui/Icons.kt` are Material's path data was judged by
     their shapes (no upstream file offline to compare with).
-  - Nothing checks that `packaging/licenses/rust-std.txt` matches the
-    toolchain of a build (it says which rustc shipped the notice it copies).
   - The notices are shown as generated, hard-wrapped at 78 columns, so lines
     break unevenly on a phone.
-  - The desktop's notices do not name the Rust standard library.
   - A selection in the notices covers only the blocks on screen (Compose's
     lazy list).
 
