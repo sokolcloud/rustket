@@ -43,9 +43,10 @@ use crate::models::admin::{
 };
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
-    History, Inquiry, LivechatAgent, Message, Paginated, ReadReceipt, Removed, Room, RoomParent,
-    RoomSummary, Subscription, SyncMessages, Team, TeamAutocompleteItem, TeamMember,
-    TeamRoomOfUser, UpdatedSince, User, UserSummary, VideoConference,
+    Contact, ContactChannel, History, Inquiry, JoinableCall, LivechatAgent, Message, Paginated,
+    ReadReceipt, Removed, Room, RoomParent, RoomSummary, Subscription, SyncMessages, Team,
+    TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser, UpdatedSince, User,
+    UserSummary, UserTeam, VideoConference,
 };
 
 /// A record response of at most this many bytes is parsed from the collected
@@ -219,7 +220,8 @@ impl Record for Inquiry {
     }
 }
 
-/// The display variants (commit 6b): each through its own profile.
+/// The display variants (commit 6b) and the member-written records of
+/// commit 6d: each through its own profile.
 macro_rules! gated_records {
     ($($t:ty => $p:expr),+ $(,)?) => {
         $(impl Record for $t {
@@ -238,7 +240,61 @@ gated_records!(
     AdminUser => bound::ADMIN_USER,
     AdminRoom => bound::ADMIN_ROOM,
     UserInRole => bound::USER_IN_ROLE,
+    VideoConference => bound::VIDEO_CONFERENCE,
+    ReadReceipt => bound::READ_RECEIPT,
+    JoinableCall => bound::JOINABLE_CALL,
+    crate::models::Visitor => bound::VISITOR,
+    Contact => bound::CONTACT,
+    ContactChannel => bound::CONTACT_CHANNEL,
+    LivechatAgent => bound::LIVECHAT_AGENT,
+    Team => bound::TEAM,
+    super::e2e::RawUserWithoutKey => bound::RAW_USER_WITHOUT_KEY,
+    ReportUser => bound::REPORT_USER,
+    ReportedMessagesRow => bound::REPORTED_MESSAGES_ROW,
+    ReportedMessage => bound::REPORTED_MESSAGE,
+    ModerationReport => bound::MODERATION_REPORT,
 );
+
+/// Refused before the walk without `reportedUser._id` ([`UserReportsRow::gate`]).
+impl Record for UserReportsRow {
+    fn from_element(v: Value) -> Element<Self> {
+        match UserReportsRow::gate(v) {
+            Ok(t) => Element::Kept(t),
+            Err(GateError::Refused(_)) => Element::Refused,
+            Err(GateError::Invalid(e)) => Element::Invalid(e),
+        }
+    }
+}
+
+/// A list entry of a team (`flatten` of the gated [`Team`]): refused when
+/// its `_id` or `roomId` is a string over [`bound::MAX_ID`] bytes (the
+/// gate of a team would leave the entry with an empty id); else the
+/// derived code, whose `team` passes the gate.
+fn team_entry<T: DeserializeOwned>(v: Value) -> Element<T> {
+    let over = |key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::len)
+            .filter(|n| *n > bound::MAX_ID)
+    };
+    if let Some(len) = over("_id").or_else(|| over("roomId")) {
+        tracing::debug!(len, "team entry refused");
+        return Element::Refused;
+    }
+    typed(v)
+}
+
+impl Record for TeamListItem {
+    fn from_element(v: Value) -> Element<Self> {
+        team_entry(v)
+    }
+}
+
+impl Record for UserTeam {
+    fn from_element(v: Value) -> Element<Self> {
+        team_entry(v)
+    }
+}
 
 /// Refused before the walk without `user._id` ([`TeamMember::gate`]).
 impl Record for TeamMember {
@@ -279,19 +335,7 @@ macro_rules! typed_records {
     };
 }
 
-typed_records!(
-    bool,
-    TeamRoomOfUser,
-    Team,
-    ReadReceipt,
-    LivechatAgent,
-    VideoConference,
-    ReportUser,
-    ReportedMessagesRow,
-    UserReportsRow,
-    ReportedMessage,
-    ModerationReport,
-);
+typed_records!(bool, TeamRoomOfUser);
 
 fn log_refused<T>() {
     let ty = std::any::type_name::<T>();

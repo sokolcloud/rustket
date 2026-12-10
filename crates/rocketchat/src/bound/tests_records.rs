@@ -10,12 +10,20 @@ use serde_json::{Value, json};
 use super::walk::{MAX_ATTACHMENTS, MAX_ATTACHMENTS_PER_LEVEL, PREVIEW_SOURCE_CHARS};
 use super::*;
 use crate::e2e::DecryptedMessage;
-use crate::models::admin::{AdminRoom, AdminUser, AdminUserRoom, UserInRole};
+use crate::models::admin::{
+    AdminRoom, AdminUser, AdminUserRoom, ModerationReport, ReportRoom, ReportUser, ReportedMessage,
+    ReportedMessagesRow, UserInRole, UserReportsRow,
+};
 use crate::models::{
-    Email, Enabled, FileInfo, Inquiry, MemberSubscription, Mention, Message, MessageAttachment,
-    OldRoomKey, ResponseBy, Room, RoomParent, RoomSummary, SelectedAgent, Subscription,
-    TeamAutocompleteItem, TeamMember, TeamMemberUser, User, UserRef, UserServices, UserSettings,
-    UserSummary, VideoConfUser, VisitorRef, WaitingUser,
+    Contact, ContactChannel, ContactVisitor, Email, Enabled, FileInfo, Inquiry, JoinableCall,
+    MemberSubscription, Mention, Message, MessageAttachment, OldRoomKey, ReadReceipt, ResponseBy,
+    Room, RoomParent, RoomSummary, SelectedAgent, Subscription, TeamAutocompleteItem, TeamMember,
+    TeamMemberUser, User, UserRef, UserServices, UserSettings, UserSummary, VideoConfCapabilities,
+    VideoConfMessages, VideoConfUser, VideoConference, VisitorRef, WaitingUser,
+};
+use crate::models::{
+    LastChat, LivechatAgent, OmnichannelSource, Team, Visitor as LivechatVisitor, VisitorEmail,
+    VisitorPhone,
 };
 
 /// A model as the gate will hand it its walked value.
@@ -994,7 +1002,7 @@ fn unread_threads_fit_their_share() {
     assert!(marks.is_empty(), "{marks:?}");
 }
 
-fn profiles() -> [&'static Profile; 17] {
+fn profiles() -> [&'static Profile; 31] {
     [
         &MESSAGE,
         &OUTBOX,
@@ -1013,7 +1021,44 @@ fn profiles() -> [&'static Profile; 17] {
         &ROOM_PARENT,
         &TEAM_AUTOCOMPLETE,
         &USER_IN_ROLE,
+        &VIDEO_CONFERENCE,
+        &READ_RECEIPT,
+        &JOINABLE_CALL,
+        &VISITOR,
+        &CONTACT,
+        &CONTACT_CHANNEL,
+        &LIVECHAT_AGENT,
+        &TEAM,
+        &RAW_USER_WITHOUT_KEY,
+        &REPORT_USER,
+        &REPORTED_MESSAGES_ROW,
+        &USER_REPORTS_ROW,
+        &REPORTED_MESSAGE,
+        &MODERATION_REPORT,
     ]
+}
+
+/// [`profiles`] lists every `static <NAME>: Profile` of `rules.rs`, each
+/// once, and nothing else (compared by the profile's `name`, which is its
+/// static's name): a profile defined and not listed escapes the checks that
+/// walk the list.
+#[test]
+fn profiles_lists_every_profile() {
+    let defined: Vec<&str> = include_str!("rules.rs")
+        .lines()
+        .filter_map(|l| {
+            let (head, rest) = l.split_once("static ")?;
+            let (name, ty) = rest.split_once(':')?;
+            (!head.contains("//") && ty.trim_start().starts_with("Profile ="))
+                .then_some(name.trim())
+        })
+        .collect();
+    let listed: Vec<&str> = profiles().iter().map(|p| p.name).collect();
+    let defined_set: std::collections::BTreeSet<&str> = defined.iter().copied().collect();
+    let listed_set: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
+    assert_eq!(defined_set.len(), defined.len(), "a name defined twice");
+    assert_eq!(listed_set.len(), listed.len(), "a profile listed twice");
+    assert_eq!(listed_set, defined_set);
 }
 
 /// No raw value at the top of a profile is kept whatever its weight
@@ -1496,6 +1541,34 @@ fn every_field_has_a_rule() {
         (&ADMIN_USER, &EMAIL),
         (&TEAM_MEMBER, &TEAM_MEMBER_USER),
         (&TEAM_MEMBER, &USER_REF),
+        (&VIDEO_CONFERENCE, &VIDEO_CONF_USER_ENTRY),
+        (&VIDEO_CONFERENCE, &VIDEO_CONF_MESSAGES),
+        (&VIDEO_CONFERENCE, &VIDEO_CONF_CAPABILITIES),
+        (&VIDEO_CONFERENCE, &USER_REF),
+        (&READ_RECEIPT, &USER_REF),
+        (&JOINABLE_CALL, &USER_REF),
+        (&VISITOR, &VISITOR_EMAIL),
+        (&VISITOR, &VISITOR_PHONE),
+        (&VISITOR, &LAST_CHAT),
+        (&CONTACT, &CONTACT_CHANNEL_TABLE),
+        (&CONTACT, &CONTACT_VISITOR),
+        (&CONTACT, &OMNICHANNEL_SOURCE),
+        (&CONTACT, &VISITOR_EMAIL),
+        (&CONTACT, &VISITOR_PHONE),
+        (&CONTACT, &LAST_CHAT),
+        (&CONTACT_CHANNEL, &OMNICHANNEL_SOURCE),
+        (&LIVECHAT_AGENT, &EMAIL),
+        (&TEAM, &USER_REF),
+        (&RAW_USER_WITHOUT_KEY, &RAW_E2E),
+        (&REPORT_USER, &EMAIL),
+        (&REPORTED_MESSAGES_ROW, &REPORT_ROOM),
+        (&USER_REPORTS_ROW, &REPORT_USER_ENTRY),
+        (&USER_REPORTS_ROW, &EMAIL),
+        (&REPORTED_MESSAGE, &REPORT_ROOM),
+        (&REPORTED_MESSAGE, &MESSAGE_TABLE),
+        (&MODERATION_REPORT, &REPORT_USER_ENTRY),
+        (&MODERATION_REPORT, &REPORT_ROOM),
+        (&MODERATION_REPORT, &MESSAGE_TABLE),
     ] {
         assert!(
             p.tables().iter().any(|r| std::ptr::eq(*r, t)),
@@ -1563,6 +1636,111 @@ fn every_field_has_a_rule() {
             }),
             &USER_IN_ROLE_TABLE,
         ),
+        // The member-written records (commit 6d). `JoinableCall.participants`
+        // is a list of `Value`: only its top table is checked.
+        (
+            fields_by(|r| {
+                let _ = VideoConference::deserialize(r);
+            }),
+            &VIDEO_CONFERENCE_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = VideoConfUser::deserialize(r);
+            }),
+            &VIDEO_CONF_USER_ENTRY,
+        ),
+        (fields::<VideoConfMessages>(), &VIDEO_CONF_MESSAGES),
+        (fields::<VideoConfCapabilities>(), &VIDEO_CONF_CAPABILITIES),
+        (
+            fields_by(|r| {
+                let _ = ReadReceipt::deserialize(r);
+            }),
+            &READ_RECEIPT_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = JoinableCall::deserialize(r);
+            }),
+            &JOINABLE_CALL_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = LivechatVisitor::deserialize(r);
+            }),
+            &VISITOR_TABLE,
+        ),
+        (fields::<VisitorEmail>(), &VISITOR_EMAIL),
+        (fields::<VisitorPhone>(), &VISITOR_PHONE),
+        (fields::<LastChat>(), &LAST_CHAT),
+        (
+            fields_by(|r| {
+                let _ = Contact::deserialize(r);
+            }),
+            &CONTACT_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = ContactChannel::deserialize(r);
+            }),
+            &CONTACT_CHANNEL_TABLE,
+        ),
+        (fields::<ContactVisitor>(), &CONTACT_VISITOR),
+        (fields::<OmnichannelSource>(), &OMNICHANNEL_SOURCE),
+        (
+            fields_by(|r| {
+                let _ = LivechatAgent::deserialize(r);
+            }),
+            &LIVECHAT_AGENT_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = Team::deserialize(r);
+            }),
+            &TEAM_TABLE,
+        ),
+        (
+            fields::<crate::rest::RawUserWithoutKey>(),
+            &RAW_USER_WITHOUT_KEY_TABLE,
+        ),
+        (fields::<crate::rest::RawE2e>(), &RAW_E2E),
+        (fields::<ReportRoom>(), &REPORT_ROOM),
+        (
+            fields_by(|r| {
+                let _ = ReportUser::deserialize(r);
+            }),
+            &REPORT_USER_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = ReportUser::deserialize(r);
+            }),
+            &REPORT_USER_ENTRY,
+        ),
+        (
+            fields_by(|r| {
+                let _ = ReportedMessagesRow::deserialize(r);
+            }),
+            &REPORTED_MESSAGES_ROW_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = UserReportsRow::deserialize(r);
+            }),
+            &USER_REPORTS_ROW_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = ReportedMessage::deserialize(r);
+            }),
+            &REPORTED_MESSAGE_TABLE,
+        ),
+        (
+            fields_by(|r| {
+                let _ = ModerationReport::deserialize(r);
+            }),
+            &MODERATION_REPORT_TABLE,
+        ),
     ];
     for (fields, table) in variants {
         assert!(!fields.is_empty(), "{}", table.name);
@@ -1576,6 +1754,13 @@ fn every_field_has_a_rule() {
     // Through the trait the gate reads a `Value`: no field list.
     assert!(fields::<UserSummary>().is_empty() && fields::<AdminUser>().is_empty());
     assert!(fields::<TeamMember>().is_empty() && fields::<RoomParent>().is_empty());
+    assert!(fields::<VideoConference>().is_empty() && fields::<ReadReceipt>().is_empty());
+    assert!(fields::<JoinableCall>().is_empty() && fields::<LivechatVisitor>().is_empty());
+    assert!(fields::<Contact>().is_empty() && fields::<ContactChannel>().is_empty());
+    assert!(fields::<LivechatAgent>().is_empty() && fields::<Team>().is_empty());
+    assert!(fields::<ReportUser>().is_empty() && fields::<ReportedMessagesRow>().is_empty());
+    assert!(fields::<UserReportsRow>().is_empty() && fields::<ReportedMessage>().is_empty());
+    assert!(fields::<ModerationReport>().is_empty());
 }
 
 /// Errors and refusals carry field names and lengths only.

@@ -49,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported message instead of laying out all of it.
 - A user in the directory who has no username no longer opens a direct
   message addressed to their display name.
+- Video call details, read receipts, omnichannel visitors, contacts and
+  agents, teams, the members an encrypted room's key is sent to and the
+  moderation console bound what other people wrote, as the room list does:
+  a very long call title, name, address, report or reason is cut or left
+  out instead of being kept whole, a call lists at most its last 1,000
+  members and a contact at most 64 channels. A visitor's e-mail address
+  over 255 bytes is never used as a transcript recipient, a member whose
+  public key is over 16 KiB gets no room key, and the moderation list shows
+  the first 1,000 characters of a reported text.
+- The call details list the first 20 participants and the number of the
+  others.
 
 ## [0.5.0] - 2026-12-09
 

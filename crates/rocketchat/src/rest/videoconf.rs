@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::teams::Page;
 use super::{Query, RestClient};
+use crate::bound;
 use crate::error::{Error, Result};
 use crate::models::{
     JoinResult, JoinableCall, Paginated, ProviderCapabilities, StartInstructions,
@@ -17,6 +18,22 @@ pub const NO_PROVIDER_APP: &str = "no-videoconf-provider-app";
 pub const NO_ACTIVE_PROVIDER: &str = "no-active-video-conf-provider";
 pub const PROVIDER_NOT_CONFIGURED: &str = "video-conf-provider-not-configured";
 pub const PROVIDER_UNAVAILABLE: &str = "video-conf-provider-unavailable";
+
+/// Moves the entries of `call.users` whose `_id` is `me` to the end, the
+/// others keeping their order, when the list is longer than
+/// [`bound::MAX_CALL_MEMBERS`] (one pass, nothing cloned).
+fn own_members_last(call: &mut Value, me: &str) {
+    let Some(users) = call.get_mut("users").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if users.len() <= bound::MAX_CALL_MEMBERS {
+        return;
+    }
+    let mine: Vec<Value> = users
+        .extract_if(.., |u| u.get("_id").and_then(Value::as_str) == Some(me))
+        .collect();
+    users.extend(mine);
+}
 
 /// The provider error code of `e` (`no-videoconf-provider-app`, …), if it is one.
 pub fn provider_error(e: &Error) -> Option<&str> {
@@ -85,13 +102,26 @@ impl RestClient {
             .await
     }
 
-    /// `video-conference.info` (with `capabilities` and `chatAccess`).
+    /// `video-conference.info` (with `capabilities` and `chatAccess`): the
+    /// whole body is the call, read through its gate. The gate keeps the
+    /// last [`bound::MAX_CALL_MEMBERS`] members; when `users` holds more,
+    /// the signed-in user's entries are moved to the end first, so a member
+    /// the server rings again in place (`ringMember`), early in a long list,
+    /// is still found by the core's ring check. A shorter list keeps the
+    /// server's order. Errors as the gate's `Deserialize` gives them (its
+    /// fixed texts in [`Error::Json`]).
     pub async fn videoconf_info(&self, call_id: &str) -> Result<VideoConference> {
-        self.get(
-            "video-conference.info",
-            &Query::new().push("callId", call_id),
-        )
-        .await
+        let mut v = self
+            .send_value(self.get_request(
+                "video-conference.info",
+                &Query::new().push("callId", call_id),
+            ))
+            .await?;
+        if let Some(me) = self.user_id() {
+            own_members_last(&mut v, &me);
+        }
+        bound::from_value::<VideoConference>(v, &bound::VIDEO_CONFERENCE)
+            .map_err(|e| Error::Json(serde::de::Error::custom(e.fixed_text())))
     }
 
     /// `video-conference.list`: call history of a room, newest first.
@@ -107,12 +137,13 @@ impl RestClient {
         self.get_list("video-conference.list", &q, "data").await
     }
 
-    /// `video-conference.joinable`.
+    /// `video-conference.joinable` (a missing `calls` is an empty list).
     pub async fn videoconf_joinable(&self) -> Result<Vec<JoinableCall>> {
-        let v: Value = self.get("video-conference.joinable", &Query::new()).await?;
-        Ok(crate::models::lenient::vec_from_value(
-            v.get("calls").cloned().unwrap_or_default(),
-        ))
+        self.items(
+            self.get_request("video-conference.joinable", &Query::new()),
+            "calls",
+        )
+        .await
     }
 
     /// `video-conference.ring`: re-rings one member; `true` if it rang.

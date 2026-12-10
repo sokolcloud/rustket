@@ -404,50 +404,51 @@ impl RestClient {
 
     // --- visitors and contacts -----------------------------------------------------
 
-    /// `GET livechat/visitors.info?visitorId=`.
+    /// `GET livechat/visitors.info?visitorId=` ([`Error::Refused`] for a
+    /// visitor whose id is over its bound).
     pub async fn livechat_visitor_info(&self, visitor_id: &str) -> Result<Visitor> {
-        let v: Value = self
-            .get(
-                "livechat/visitors.info",
-                &Query::new().push("visitorId", visitor_id),
-            )
-            .await?;
-        field(v, "visitor")
+        self.get_one(
+            "livechat/visitors.info",
+            &Query::new().push("visitorId", visitor_id),
+            "visitor",
+        )
+        .await
     }
 
     /// `GET omnichannel/contacts.get?contactId=` (`None` when missing).
     pub async fn omnichannel_contact(&self, contact_id: &str) -> Result<Option<Contact>> {
-        let r: Result<Value> = self
-            .get(
-                "omnichannel/contacts.get",
-                &Query::new().push("contactId", contact_id),
+        // Missing, `null`, invalid or refused: no contact.
+        let q = Query::new().push("contactId", contact_id);
+        let r = self
+            .records(
+                self.get_request("omnichannel/contacts.get", &q),
+                (OneSlot::<Contact>::new("contact", self.element_cap()),),
             )
             .await;
         match r {
-            Ok(mut v) => Ok(v
-                .get_mut("contact")
-                .map(Value::take)
-                .filter(|c| !c.is_null())
-                .and_then(crate::models::lenient::try_convert)),
+            Ok(p) => {
+                let (contact,) = p.slots;
+                Ok(contact.kept())
+            }
             Err(Error::Api { status: 404, .. }) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    /// `GET omnichannel/contacts.channels?contactId=`.
+    /// `GET omnichannel/contacts.channels?contactId=` (a missing `channels`
+    /// is an empty list).
     pub async fn omnichannel_contact_channels(
         &self,
         contact_id: &str,
     ) -> Result<Vec<ContactChannel>> {
-        let mut v: Value = self
-            .get(
+        self.items(
+            self.get_request(
                 "omnichannel/contacts.channels",
                 &Query::new().push("contactId", contact_id),
-            )
-            .await?;
-        Ok(crate::models::lenient::vec_from_value(
-            v.get_mut("channels").map(Value::take).unwrap_or_default(),
-        ))
+            ),
+            "channels",
+        )
+        .await
     }
 
     /// `GET omnichannel/contacts.search` (`count` echoes the request, not the
@@ -458,13 +459,12 @@ impl RestClient {
         unknown: Option<bool>,
         page: LivechatPage,
     ) -> Result<Paginated<Contact>> {
-        let v: Value = self
-            .get(
-                "omnichannel/contacts.search",
-                &page.apply(Query::new().opt("searchText", text).opt("unknown", unknown)),
-            )
-            .await?;
-        paginated(v, "contacts")
+        self.get_list(
+            "omnichannel/contacts.search",
+            &page.apply(Query::new().opt("searchText", text).opt("unknown", unknown)),
+            "contacts",
+        )
+        .await
     }
 
     /// `GET omnichannel/contacts.history`: closed chats of a contact, newest first.

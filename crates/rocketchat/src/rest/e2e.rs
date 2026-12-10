@@ -12,6 +12,7 @@ use crate::auth::TwoFactorCode;
 use crate::e2e::E2eMentions;
 use crate::error::{Error, Result};
 use crate::models::{Message, UploadedFile};
+use crate::rest::record::{Element, Record};
 
 /// MIME type of encrypted uploads (the server stores this for every encrypted
 /// file anyway).
@@ -59,20 +60,34 @@ pub struct UserPublicKeyEntry {
     pub public_key: String,
 }
 
+/// An entry of both lists, read only through its gate under
+/// `bound::RAW_USER_WITHOUT_KEY` (its `Record`): an over-long id refuses
+/// it, a public key over its bound is removed (the member is then skipped
+/// as one without a key). Its `Deserialize` is the derived code.
 #[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(default)]
-struct RawUserWithoutKey {
+pub(crate) struct RawUserWithoutKey {
     #[serde(rename = "_id")]
-    id: String,
-    e2e: Option<RawE2e>,
+    pub(crate) id: String,
+    pub(crate) e2e: Option<RawE2e>,
     /// `fetchUsersWaitingForGroupKey` puts it at the top level.
-    public_key: Option<String>,
+    pub(crate) public_key: Option<String>,
+}
+
+impl crate::bound::Bounded for RawUserWithoutKey {
+    type Marks = ();
+
+    fn from_walked(value: Value, _marks: (), _weight: u32) -> serde_json::Result<Self> {
+        Self::deserialize(value)
+    }
 }
 
 #[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(default)]
-struct RawE2e {
-    public_key: Option<String>,
+pub(crate) struct RawE2e {
+    pub(crate) public_key: Option<String>,
 }
 
 impl RawUserWithoutKey {
@@ -88,11 +103,32 @@ impl RawUserWithoutKey {
     }
 }
 
+/// The entries of one room's list of `fetchUsersWaitingForGroupKey`, each
+/// through the gate: a refused or invalid element is skipped (counted at
+/// debug), as is a member without a usable key.
 fn entries(v: Value) -> Vec<UserPublicKeyEntry> {
-    crate::models::lenient::vec_from_value::<RawUserWithoutKey>(v)
+    let Value::Array(items) = v else {
+        return Vec::new();
+    };
+    let (mut refused, mut invalid) = (0usize, 0usize);
+    let out = items
         .into_iter()
-        .filter_map(RawUserWithoutKey::into_entry)
-        .collect()
+        .filter_map(|x| match RawUserWithoutKey::from_element(x) {
+            Element::Kept(u) => u.into_entry(),
+            Element::Refused => {
+                refused += 1;
+                None
+            }
+            Element::Invalid(_) => {
+                invalid += 1;
+                None
+            }
+        })
+        .collect();
+    if refused + invalid > 0 {
+        tracing::debug!(refused, invalid, "members waiting for a room key skipped");
+    }
+    out
 }
 
 /// An old room key wrapped for a member (`oldKeys[]` of
@@ -195,13 +231,19 @@ impl RestClient {
         &self,
         rid: &str,
     ) -> Result<Vec<UserPublicKeyEntry>> {
-        let v: Value = self
-            .get(
-                "e2e.getUsersOfRoomWithoutKey",
-                &Query::new().push("rid", rid),
+        let users: Vec<RawUserWithoutKey> = self
+            .items(
+                self.get_request(
+                    "e2e.getUsersOfRoomWithoutKey",
+                    &Query::new().push("rid", rid),
+                ),
+                "users",
             )
             .await?;
-        Ok(v.get("users").cloned().map(entries).unwrap_or_default())
+        Ok(users
+            .into_iter()
+            .filter_map(RawUserWithoutKey::into_entry)
+            .collect())
     }
 
     /// `POST e2e.acceptSuggestedGroupKey`.
@@ -229,11 +271,13 @@ impl RestClient {
         let q = room_ids
             .iter()
             .fold(Query::new(), |q, rid| q.push("roomIds[]", rid));
-        let v: Value = self.get("e2e.fetchUsersWaitingForGroupKey", &q).await?;
+        // A whole-body read: the room ids are the map's keys. Each list is
+        // taken out of the map and each entry gated.
+        let mut v: Value = self.get("e2e.fetchUsersWaitingForGroupKey", &q).await?;
         let mut out = HashMap::new();
-        if let Some(Value::Object(map)) = v.get("usersWaitingForE2EKeys") {
+        if let Some(Value::Object(map)) = v.get_mut("usersWaitingForE2EKeys").map(Value::take) {
             for (rid, users) in map {
-                out.insert(rid.clone(), entries(users.clone()));
+                out.insert(rid, entries(users));
             }
         }
         Ok(out)

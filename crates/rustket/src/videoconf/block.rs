@@ -73,6 +73,28 @@ pub fn shown(v: &VideoConference) -> Shown {
     Shown::Ongoing
 }
 
+/// Names listed in the call information before "+N joined".
+pub const INFO_NAMES: usize = 20;
+
+/// The call information's participants line: the first [`INFO_NAMES`]
+/// joined members by name, then how many more joined; `None` without any.
+pub fn participants_line(v: &VideoConference) -> Option<String> {
+    let mut names = v
+        .joined_users()
+        .filter_map(|u| u.name.as_deref().or(u.username.as_deref()));
+    let shown: Vec<&str> = names.by_ref().take(INFO_NAMES).collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let mut line = shown.join(", ");
+    let more = names.count();
+    if more > 0 {
+        line.push_str(", ");
+        line.push_str(&t!("videoconf.joined_more", count = more));
+    }
+    Some(line)
+}
+
 fn joined_text(n: usize) -> String {
     let n = n as u64;
     let form = crate::room::render::plural(n);
@@ -275,6 +297,35 @@ mod tests {
         assert_eq!(call_id(&m), Some("c1"));
         let m: Message = serde_json::from_value(json!({"_id": "m", "rid": "r"})).unwrap();
         assert_eq!(call_id(&m), None);
+    }
+
+    /// The call information lists 20 joined names, then counts the other
+    /// joined members it does not show (members that did not join count
+    /// for neither).
+    #[test]
+    fn info_participants_line_is_capped() {
+        let user = |i: usize, joined: bool| rocketchat::models::VideoConfUser {
+            id: format!("u{i}"),
+            username: Some(format!("user{i}")),
+            name: Some(format!("Name {i}")),
+            joined: Some(joined),
+            ..Default::default()
+        };
+        let mut v = VideoConference {
+            users: (0..30).map(|i| user(i, true)).collect(),
+            ..Default::default()
+        };
+        v.users.insert(5, user(99, false));
+        let names: Vec<String> = (0..20).map(|i| format!("Name {i}")).collect();
+        let more = t!("videoconf.joined_more", count = 10);
+        assert_eq!(
+            participants_line(&v).unwrap(),
+            format!("{}, {more}", names.join(", "))
+        );
+        v.users.truncate(3);
+        assert_eq!(participants_line(&v).unwrap(), "Name 0, Name 1, Name 2");
+        v.users.clear();
+        assert_eq!(participants_line(&v), None);
     }
 
     #[test]

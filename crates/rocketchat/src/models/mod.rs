@@ -26,6 +26,26 @@ macro_rules! gated_serde {
     };
 }
 
+/// [`gated_serde!`] for a model with no marks (`#[serde(remote = "Self")]`):
+/// its [`crate::bound::Bounded`] reads the walked value with the derived code.
+macro_rules! gated_model {
+    ($t:ty, $profile:expr) => {
+        impl crate::bound::Bounded for $t {
+            type Marks = ();
+
+            fn from_walked(
+                value: serde_json::Value,
+                _marks: (),
+                _weight: u32,
+            ) -> serde_json::Result<Self> {
+                Self::deserialize(value)
+            }
+        }
+
+        gated_serde!($t, $profile);
+    };
+}
+
 pub mod admin;
 mod apps;
 pub mod lenient;

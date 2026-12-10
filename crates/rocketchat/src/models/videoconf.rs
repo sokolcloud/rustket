@@ -221,9 +221,10 @@ pub struct VideoConfProvider {
 }
 
 /// `IVideoConference` (+ `capabilities`/`chatAccess` from `video-conference.info`;
-/// `providerData` is stripped by every endpoint).
+/// `providerData` is stripped by every endpoint). Gated under
+/// `bound::VIDEO_CONFERENCE`: the newest `bound::MAX_CALL_MEMBERS` members.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct VideoConference {
     #[serde(rename = "_id")]
     pub id: String,
@@ -260,6 +261,8 @@ pub struct VideoConference {
     pub capabilities: Option<VideoConfCapabilities>,
     pub chat_access: Option<Value>,
 }
+
+gated_model!(VideoConference, crate::bound::VIDEO_CONFERENCE);
 
 impl VideoConference {
     pub fn is_ended(&self) -> bool {
@@ -343,9 +346,9 @@ pub struct JoinResult {
     pub rid: Option<String>,
 }
 
-/// Entry of `video-conference.joinable`.
+/// Entry of `video-conference.joinable`, gated under `bound::JOINABLE_CALL`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct JoinableCall {
     pub call_id: String,
     pub name: String,
@@ -359,6 +362,8 @@ pub struct JoinableCall {
     #[serde(deserialize_with = "lenient::opt")]
     pub ringing_at: Option<RcDate>,
 }
+
+gated_model!(JoinableCall, crate::bound::JOINABLE_CALL);
 
 /// `action` of a `{uid}/video-conference` signal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

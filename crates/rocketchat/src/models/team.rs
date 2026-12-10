@@ -58,9 +58,11 @@ impl<'de> Deserialize<'de> for TeamType {
     }
 }
 
-/// `ITeam` (`teams.create` → `team`, `teams.info` → `teamInfo`).
+/// `ITeam` (`teams.create` → `team`, `teams.info` → `teamInfo`), gated
+/// under `bound::TEAM` (also as the `flatten` part of [`TeamListItem`] and
+/// [`UserTeam`]).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Team {
     #[serde(rename = "_id")]
     pub id: String,
@@ -86,6 +88,8 @@ pub struct Team {
     )]
     pub updated_at: Option<RcDate>,
 }
+
+gated_model!(Team, crate::bound::TEAM);
 
 /// Former name of [`Team`].
 pub type TeamInfo = Team;

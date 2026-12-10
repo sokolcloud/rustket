@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::record::{self, OneSlot};
-use super::{Query, RestClient, field, paginated};
+use super::{Query, RestClient};
 use crate::error::Result;
 use crate::models::{
     Message, Paginated, Room, RoomInfoExtended, RoomParent, Team, TeamAutocompleteItem,
@@ -152,26 +152,24 @@ pub fn remove_member_body(team: TeamRef<'_>, uid: &str, rooms: &[&str]) -> Value
 impl RestClient {
     /// `teams.create`.
     pub async fn teams_create(&self, params: &CreateTeam) -> Result<Team> {
-        let v: Value = self.post("teams.create", &params.body()).await?;
-        field(v, "team")
+        self.post_one("teams.create", &params.body(), "team").await
     }
 
     /// `teams.info`.
     pub async fn teams_info(&self, team: TeamRef<'_>) -> Result<Team> {
-        let v: Value = self.get("teams.info", &team.query()).await?;
-        field(v, "teamInfo")
+        self.get_one("teams.info", &team.query(), "teamInfo").await
     }
 
     /// `teams.list`: the caller's teams.
     pub async fn teams_list(&self, page: Page) -> Result<Paginated<TeamListItem>> {
-        let v: Value = self.get("teams.list", &page.apply(Query::new())).await?;
-        paginated(v, "teams")
+        self.get_list("teams.list", &page.apply(Query::new()), "teams")
+            .await
     }
 
     /// `teams.listAll` (`view-all-teams`).
     pub async fn teams_list_all(&self, page: Page) -> Result<Paginated<TeamListItem>> {
-        let v: Value = self.get("teams.listAll", &page.apply(Query::new())).await?;
-        paginated(v, "teams")
+        self.get_list("teams.listAll", &page.apply(Query::new()), "teams")
+            .await
     }
 
     /// `teams.autocomplete`: main rooms whose name starts with `name`.
@@ -223,18 +221,18 @@ impl RestClient {
 
     /// `channels.convertToTeam`.
     pub async fn channels_convert_to_team(&self, rid: &str) -> Result<Team> {
-        let v: Value = self
-            .post("channels.convertToTeam", &json!({ "channelId": rid }))
-            .await?;
-        field(v, "team")
+        self.post_one(
+            "channels.convertToTeam",
+            &json!({ "channelId": rid }),
+            "team",
+        )
+        .await
     }
 
     /// `groups.convertToTeam`.
     pub async fn groups_convert_to_team(&self, rid: &str) -> Result<Team> {
-        let v: Value = self
-            .post("groups.convertToTeam", &json!({ "roomId": rid }))
-            .await?;
-        field(v, "team")
+        self.post_one("groups.convertToTeam", &json!({ "roomId": rid }), "team")
+            .await
     }
 
     /// `teams.listRooms`: child rooms (never the main room). `filter` matches
@@ -406,12 +404,11 @@ impl RestClient {
 
     /// `users.listTeams`.
     pub async fn users_list_teams(&self, uid: &str) -> Result<Vec<UserTeam>> {
-        let v: Value = self
-            .get("users.listTeams", &Query::new().push("userId", uid))
-            .await?;
-        Ok(crate::models::lenient::vec_from_value(
-            v.get("teams").cloned().unwrap_or_default(),
-        ))
+        self.items(
+            self.get_request("users.listTeams", &Query::new().push("userId", uid)),
+            "teams",
+        )
+        .await
     }
 
     /// `rooms.info` with `team` / `parent`: a refused room is

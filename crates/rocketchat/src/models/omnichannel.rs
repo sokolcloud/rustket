@@ -379,9 +379,10 @@ pub struct LastChat {
     pub ts: Option<RcDate>,
 }
 
-/// `ILivechatVisitor` (`livechat/visitors.info`).
+/// `ILivechatVisitor` (`livechat/visitors.info`), gated under
+/// `bound::VISITOR`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Visitor {
     #[serde(rename = "_id")]
     pub id: String,
@@ -455,6 +456,8 @@ pub struct Visitor {
     pub updated_at: Option<RcDate>,
 }
 
+gated_model!(Visitor, crate::bound::VISITOR);
+
 impl Visitor {
     pub fn display_name(&self) -> &str {
         self.name
@@ -488,9 +491,10 @@ pub struct ContactVisitor {
     pub source: OmnichannelSource,
 }
 
-/// `ILivechatContactChannel`.
+/// `ILivechatContactChannel`, gated under `bound::CONTACT_CHANNEL` (inside
+/// a contact too, after the contact's own walk).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct ContactChannel {
     pub name: String,
     #[serde(deserialize_with = "lenient::or_default")]
@@ -511,9 +515,12 @@ pub struct ContactChannel {
     pub last_chat: Option<LastChat>,
 }
 
-/// `ILivechatContact` (`omnichannel/contacts.get`, `contacts.search`).
+gated_model!(ContactChannel, crate::bound::CONTACT_CHANNEL);
+
+/// `ILivechatContact` (`omnichannel/contacts.get`, `contacts.search`),
+/// gated under `bound::CONTACT`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct Contact {
     #[serde(rename = "_id")]
     pub id: String,
@@ -571,6 +578,8 @@ pub struct Contact {
     )]
     pub updated_at: Option<RcDate>,
 }
+
+gated_model!(Contact, crate::bound::CONTACT);
 
 impl Contact {
     /// The contact manager's user id, whatever the shape.
@@ -693,9 +702,10 @@ pub struct AgentDepartment {
     pub updated_at: Option<RcDate>,
 }
 
-/// An agent in `livechat/users/agent` (forward picker).
+/// An agent in `livechat/users/agent` (forward picker), gated under
+/// `bound::LIVECHAT_AGENT`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct LivechatAgent {
     #[serde(rename = "_id")]
     pub id: String,
@@ -723,6 +733,8 @@ pub struct LivechatAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub livechat: Option<Value>,
 }
+
+gated_model!(LivechatAgent, crate::bound::LIVECHAT_AGENT);
 
 impl LivechatAgent {
     pub fn display_name(&self) -> &str {

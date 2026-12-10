@@ -27,6 +27,8 @@ mod tests;
 #[cfg(test)]
 mod tests_gates;
 #[cfg(test)]
+mod tests_members;
+#[cfg(test)]
 mod tests_records;
 #[cfg(test)]
 mod tests_variants;
@@ -40,16 +42,28 @@ use serde_json::Value;
 
 pub use rules::{
     ADMIN_ROOM, ADMIN_ROOM_TABLE, ADMIN_USER, ADMIN_USER_ROOM, ADMIN_USER_TABLE, ATTACHMENT,
-    ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS, EMAIL,
-    ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, LAST_MESSAGE, LAST_MESSAGE_TABLE,
-    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MAX_ADMIN_USER_ROOMS,
-    MEMBER_SUBSCRIPTION, MENTION, MESSAGE, MESSAGE_TABLE, MESSAGE_URL, OLD_ROOM_KEY, OUTBOX,
-    OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION, RESPONSE_BY, ROOM, ROOM_PARENT,
-    ROOM_PARENT_TABLE, ROOM_SUMMARY, ROOM_SUMMARY_TABLE, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION,
-    SUBSCRIPTION_TABLE, TEAM_AUTOCOMPLETE, TEAM_AUTOCOMPLETE_TABLE, TEAM_MEMBER, TEAM_MEMBER_TABLE,
-    TEAM_MEMBER_USER, TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_IN_ROLE,
-    USER_IN_ROLE_TABLE, USER_REF, USER_SERVICES, USER_SETTINGS, USER_SUMMARY, USER_SUMMARY_TABLE,
-    USER_TABLE, VIDEO_CONF_USER, VIDEO_CONF_USER_TABLE, VISITOR_REF, WAITING_USER,
+    ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, CONTACT, CONTACT_CHANNEL, CONTACT_CHANNEL_TABLE,
+    CONTACT_TABLE, CONTACT_VISITOR, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS, EMAIL, ENABLED,
+    FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, JOINABLE_CALL, JOINABLE_CALL_TABLE, LAST_CHAT,
+    LAST_MESSAGE, LAST_MESSAGE_TABLE, LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION,
+    LIVECHAT_AGENT, LIVECHAT_AGENT_TABLE, MAX_ADMIN_USER_ROOMS, MAX_CALL_MEMBERS,
+    MAX_CONTACT_ADDRESSES, MAX_CONTACT_CHANNELS, MAX_JOINABLE_PARTICIPANTS, MEMBER_SUBSCRIPTION,
+    MENTION, MESSAGE, MESSAGE_TABLE, MESSAGE_URL, OLD_ROOM_KEY, OMNICHANNEL_SOURCE, OUTBOX,
+    OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION, READ_RECEIPT, READ_RECEIPT_TABLE,
+    RESPONSE_BY, ROOM, ROOM_PARENT, ROOM_PARENT_TABLE, ROOM_SUMMARY, ROOM_SUMMARY_TABLE,
+    ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION, SUBSCRIPTION_TABLE, TEAM_AUTOCOMPLETE,
+    TEAM_AUTOCOMPLETE_TABLE, TEAM_MEMBER, TEAM_MEMBER_TABLE, TEAM_MEMBER_USER, TRANSFER_ACTOR,
+    TRANSFER_DATA, URL_HEADERS, USER, USER_IN_ROLE, USER_IN_ROLE_TABLE, USER_REF, USER_SERVICES,
+    USER_SETTINGS, USER_SUMMARY, USER_SUMMARY_TABLE, USER_TABLE, VIDEO_CONF_CAPABILITIES,
+    VIDEO_CONF_MESSAGES, VIDEO_CONF_USER, VIDEO_CONF_USER_ENTRY, VIDEO_CONF_USER_TABLE,
+    VIDEO_CONFERENCE, VIDEO_CONFERENCE_TABLE, VISITOR, VISITOR_EMAIL, VISITOR_PHONE, VISITOR_REF,
+    VISITOR_TABLE, WAITING_USER,
+};
+pub use rules::{
+    MAX_REPORT_ROOMS, MAX_REPORT_ROW_TEXT, MODERATION_REPORT, MODERATION_REPORT_TABLE, RAW_E2E,
+    RAW_USER_WITHOUT_KEY, RAW_USER_WITHOUT_KEY_TABLE, REPORT_ROOM, REPORT_USER, REPORT_USER_ENTRY,
+    REPORT_USER_TABLE, REPORTED_MESSAGE, REPORTED_MESSAGE_TABLE, REPORTED_MESSAGES_ROW,
+    REPORTED_MESSAGES_ROW_TABLE, TEAM, TEAM_TABLE, USER_REPORTS_ROW, USER_REPORTS_ROW_TABLE,
 };
 
 /// Bytes; exact, otherwise the record is refused or the field absent (per table).
@@ -1222,6 +1236,46 @@ impl Marks for AdminUserMarks {
     fn fit_to(&mut self, walked: &Value) {
         self.user.fit_to(walked);
         self.rooms_total = fit_total(self.rooms_total, walked, "rooms");
+    }
+}
+
+/// No marks: a record none of whose cuts a consumer reads (the
+/// member-written records of commit 6d, `gated_model!`).
+impl Marks for () {
+    fn note(&mut self, _: &Note) {}
+
+    fn merge(&mut self, _: &Self) {}
+
+    fn is_empty(&self) -> bool {
+        true
+    }
+}
+
+/// Marks of a moderation report or a reported message: only those of its
+/// `message` (a `Class::Record` of `MESSAGE`), which the model's
+/// [`Bounded::from_walked`] moves into `message.bounded` (the moderation
+/// card reads them). These records are never cached.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReportMarks {
+    #[serde(skip)]
+    pub message: MessageMarks,
+}
+
+impl Marks for ReportMarks {
+    fn note(&mut self, note: &Note) {
+        if let Note::LastMessage(notes) = note {
+            for n in notes {
+                self.message.note(n);
+            }
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.message.merge(&o.message);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.message.is_empty()
     }
 }
 

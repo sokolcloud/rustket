@@ -2443,6 +2443,932 @@ pub static USER_IN_ROLE: Profile = Profile {
     pruned: None,
 };
 
+// ===== Member-written records (commit 6d) =====
+//
+// Records with no marks (no consumer reads what was cut). A table used as a
+// list entry or as a nested object drops it for an over-long identifier
+// (`Over::Refuse` acts only at a record's top level).
+
+/// `VideoConference.users[]`: [`VIDEO_CONF_USER_TABLE`] whose over-long
+/// `_id` drops the member (inside the call's walk), never leaves it with an
+/// empty id. Each kept member then passes its own gate as well.
+pub static VIDEO_CONF_USER_ENTRY: Table = Table {
+    name: "VIDEO_CONF_USER_ENTRY",
+    model: "VideoConfUser",
+    rules: &VIDEO_CONF_USER_ENTRY_RULES,
+};
+
+static VIDEO_CONF_USER_ENTRY_RULES: [Rule; VIDEO_CONF_USER_RULES.len()] = derive(
+    &VIDEO_CONF_USER_RULES,
+    &[rule_of(USER_RULES, "_id").over(Over::DropEntry)],
+    None,
+);
+
+/// Members of a call kept (the newest, the tail: the server appends a
+/// member when it joins or is added and never removes one). For
+/// `video-conference.info` the reader (`RestClient::videoconf_info`) first
+/// moves the signed-in user's own entry to the end, so it is kept too.
+pub const MAX_CALL_MEMBERS: usize = 1_000;
+
+/// Weight of a walked call member with every field of its table set to an
+/// ordinary value (probe P1 of commit 6d: 3,358; one whose strings reach
+/// their bounds weighs 5,231).
+pub(super) const CALL_MEMBER_WEIGHT: usize = 3_500;
+
+/// The share of `users`: [`MAX_CALL_MEMBERS`] ordinary members and 10 %.
+pub(super) const CALL_MEMBERS_SHARE: usize = MAX_CALL_MEMBERS * CALL_MEMBER_WEIGHT * 11 / 10;
+
+static VIDEO_CONF_MEMBERS: ListRule = ListRule {
+    elem: Elem::Object(&VIDEO_CONF_USER_ENTRY),
+    max: MAX_CALL_MEMBERS,
+    keep: Keep::Tail,
+    total: None,
+    mark: None,
+    id_cost: false,
+    shown: None,
+};
+
+pub static VIDEO_CONF_MESSAGES: Table = Table {
+    name: "VIDEO_CONF_MESSAGES",
+    model: "VideoConfMessages",
+    rules: &[
+        r("started", "started", ID, MAX_ID, Slot::Opt),
+        r("ended", "ended", ID, MAX_ID, Slot::Opt),
+    ],
+};
+
+pub static VIDEO_CONF_CAPABILITIES: Table = Table {
+    name: "VIDEO_CONF_CAPABILITIES",
+    model: "VideoConfCapabilities",
+    rules: &[
+        r("mic", "mic", BOOL, 0, Slot::Lenient),
+        r("cam", "cam", BOOL, 0, Slot::Lenient),
+        r("title", "title", BOOL, 0, Slot::Lenient),
+        r("persistentChat", "persistent_chat", BOOL, 0, Slot::Lenient),
+        r("embedded", "embedded", BOOL, 0, Slot::Lenient),
+    ],
+};
+
+/// `VideoConference` (`video-conference.info`, `.list`).
+pub static VIDEO_CONFERENCE_TABLE: Table = Table {
+    name: "VIDEO_CONFERENCE",
+    model: "VideoConference",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        // `VideoConfKind` reads any value.
+        r("type", "kind", TOKEN, MAX_TOKEN, Slot::Any),
+        r("rid", "rid", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        // `VideoConfStatus` reads any value (a number other than a code: `Unknown`).
+        r("status", "status", UINT, 0, Slot::Any),
+        r(
+            "users",
+            "users",
+            Class::List(&VIDEO_CONF_MEMBERS),
+            0,
+            Slot::Lenient,
+        )
+        .order(2, Short::Tail),
+        r(
+            "messages",
+            "messages",
+            Class::Object(&VIDEO_CONF_MESSAGES),
+            0,
+            Slot::Lenient,
+        ),
+        r("url", "url", URL, MAX_URL, Slot::Lenient),
+        r(
+            "createdBy",
+            "created_by",
+            Class::Object(&USER_REF),
+            0,
+            Slot::Lenient,
+        ),
+        r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+        r(
+            "endedBy",
+            "ended_by",
+            Class::Object(&USER_REF),
+            0,
+            Slot::Lenient,
+        ),
+        r("endedAt", "ended_at", DATE, 0, Slot::Lenient),
+        r("providerName", "provider_name", TOKEN, MAX_TOKEN, Slot::Req).over(Over::Empty),
+        r("ringing", "ringing", BOOL, 0, Slot::Lenient),
+        r("discussionRid", "discussion_rid", ID, MAX_ID, Slot::Lenient),
+        r("title", "title", LABEL, MAX_LABEL, Slot::Lenient),
+        r("anonymousUsers", "anonymous_users", UINT, 0, Slot::Lenient),
+        r(
+            "capabilities",
+            "capabilities",
+            Class::Object(&VIDEO_CONF_CAPABILITIES),
+            0,
+            Slot::Lenient,
+        ),
+        // Read by no consumer.
+        r(
+            "chatAccess",
+            "chat_access",
+            Class::Value,
+            16 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+    ],
+};
+
+/// A call: 64 KiB of weight besides the share of its members.
+pub static VIDEO_CONFERENCE: Profile = Profile {
+    name: "VIDEO_CONFERENCE",
+    table: &VIDEO_CONFERENCE_TABLE,
+    budget: (64 << 10) + CALL_MEMBERS_SHARE,
+    shares: &[(2, CALL_MEMBERS_SHARE)],
+    pruned: None,
+};
+
+/// `ReadReceipt` (`chat.getMessageReadReceipts`): `userId` is the identity
+/// the readers are told apart by; the other ids are read by no consumer.
+pub static READ_RECEIPT_TABLE: Table = Table {
+    name: "READ_RECEIPT",
+    model: "ReadReceipt",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Empty),
+        r("roomId", "room_id", ID, MAX_ID, Slot::Req).over(Over::Empty),
+        r("userId", "user_id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("messageId", "message_id", ID, MAX_ID, Slot::Req).over(Over::Empty),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r("user", "user", Class::Object(&USER_REF), 0, Slot::Lenient),
+    ],
+};
+
+pub static READ_RECEIPT: Profile = Profile {
+    name: "READ_RECEIPT",
+    table: &READ_RECEIPT_TABLE,
+    budget: 8 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// Participants of a joinable call kept (the server sends at most 2).
+pub const MAX_JOINABLE_PARTICIPANTS: usize = 8;
+
+static JOINABLE_PARTICIPANTS: ListRule = ListRule {
+    elem: Elem::Object(&USER_REF),
+    max: MAX_JOINABLE_PARTICIPANTS,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: false,
+    shown: None,
+};
+
+/// `JoinableCall` (`video-conference.joinable`).
+pub static JOINABLE_CALL_TABLE: Table = Table {
+    name: "JOINABLE_CALL",
+    model: "JoinableCall",
+    rules: &[
+        r("callId", "call_id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Req),
+        r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+        r("usersCount", "users_count", UINT, 0, Slot::Req),
+        r(
+            "participants",
+            "participants",
+            Class::List(&JOINABLE_PARTICIPANTS),
+            0,
+            Slot::Lenient,
+        ),
+        r("joined", "joined", BOOL, 0, Slot::Req),
+        r("declined", "declined", BOOL, 0, Slot::Req),
+        r("ringingAt", "ringing_at", DATE, 0, Slot::Lenient),
+    ],
+};
+
+pub static JOINABLE_CALL: Profile = Profile {
+    name: "JOINABLE_CALL",
+    table: &JOINABLE_CALL_TABLE,
+    budget: 16 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// Addresses and phone numbers of a visitor or a contact kept (the first).
+pub const MAX_CONTACT_ADDRESSES: usize = 16;
+
+/// `visitorEmails[]`, `Contact.emails[]`: the address is sent back as a
+/// transcript recipient, so it is exact; over its bound the entry is
+/// dropped, never cut.
+pub static VISITOR_EMAIL: Table = Table {
+    name: "VISITOR_EMAIL",
+    model: "VisitorEmail",
+    rules: &[r("address", "address", TOKEN, MAX_TOKEN, Slot::Req).over(Over::DropEntry)],
+};
+
+/// `phone[]`, `Contact.phones[]`: exact, as the addresses.
+pub static VISITOR_PHONE: Table = Table {
+    name: "VISITOR_PHONE",
+    model: "VisitorPhone",
+    rules: &[r("phoneNumber", "phone_number", TOKEN, MAX_TOKEN, Slot::Req).over(Over::DropEntry)],
+};
+
+static VISITOR_EMAILS: ListRule = ListRule {
+    elem: Elem::Object(&VISITOR_EMAIL),
+    max: MAX_CONTACT_ADDRESSES,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: false,
+    shown: None,
+};
+
+static VISITOR_PHONES: ListRule = ListRule {
+    elem: Elem::Object(&VISITOR_PHONE),
+    ..VISITOR_EMAILS
+};
+
+/// `lastChat` of a visitor, a contact or a channel: absent with an
+/// over-long room id.
+pub static LAST_CHAT: Table = Table {
+    name: "LAST_CHAT",
+    model: "LastChat",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::DropEntry),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+    ],
+};
+
+/// `Visitor` (`livechat/visitors.info`): everything but `userAgent`, `ip`
+/// and `host` is written by the visitor (`livechat/visitor` takes plain
+/// strings without a length).
+pub static VISITOR_TABLE: Table = Table {
+    name: "VISITOR",
+    model: "Visitor",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r(
+            "username",
+            "username",
+            Class::Username,
+            MAX_USERNAME,
+            Slot::Opt,
+        ),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+        r("token", "token", TOKEN, MAX_TOKEN, Slot::Opt),
+        r(
+            "visitorEmails",
+            "visitor_emails",
+            Class::List(&VISITOR_EMAILS),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "phone",
+            "phone",
+            Class::List(&VISITOR_PHONES),
+            0,
+            Slot::Lenient,
+        ),
+        // Over its bound: "", `Unknown` as today (`#[serde(other)]`).
+        r("status", "status", TOKEN, MAX_TOKEN, Slot::Lenient).over(Over::Empty),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r(
+            "userAgent",
+            "user_agent",
+            Class::LabelBytes,
+            KIB,
+            Slot::Lenient,
+        ),
+        r("ip", "ip", TOKEN, MAX_TOKEN, Slot::Lenient),
+        r("host", "host", URL, MAX_URL, Slot::Lenient),
+        r(
+            "lastChat",
+            "last_chat",
+            Class::Object(&LAST_CHAT),
+            0,
+            Slot::Lenient,
+        ),
+        r("department", "department", ID, MAX_ID, Slot::Lenient),
+        r(
+            "activity",
+            "activity",
+            Class::List(&ACTIVITY),
+            0,
+            Slot::Lenient,
+        ),
+        r("_updatedAt", "updated_at", DATE, 0, Slot::Lenient),
+        // Read by no consumer.
+        r("lastAgent", "last_agent", Class::Value, 4 * KIB, Slot::Any).order(10, Short::Drop(None)),
+        r(
+            "contactManager",
+            "contact_manager",
+            Class::Value,
+            4 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+        r(
+            "livechatData",
+            "livechat_data",
+            Class::Value,
+            64 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+    ],
+};
+
+pub static VISITOR: Profile = Profile {
+    name: "VISITOR",
+    table: &VISITOR_TABLE,
+    budget: 128 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `IOmnichannelSource` of a contact channel (`details`, `visitor.source`).
+pub static OMNICHANNEL_SOURCE: Table = Table {
+    name: "OMNICHANNEL_SOURCE",
+    model: "OmnichannelSource",
+    rules: &[
+        // `SourceType` reads any string (`#[serde(other)]`).
+        r("type", "kind", TOKEN, MAX_TOKEN, Slot::Lenient),
+        r("id", "id", ID, MAX_ID, Slot::Opt),
+        r("alias", "alias", LABEL, MAX_LABEL, Slot::Opt),
+        r("label", "label", LABEL, MAX_LABEL, Slot::Opt),
+        r("sidebarIcon", "sidebar_icon", TOKEN, MAX_TOKEN, Slot::Opt),
+        r("defaultIcon", "default_icon", TOKEN, MAX_TOKEN, Slot::Opt),
+        r("destination", "destination", LABEL, MAX_LABEL, Slot::Opt),
+    ],
+};
+
+/// `visitor` of a contact channel: absent with an over-long visitor id
+/// (the model's default, as a channel without one).
+pub static CONTACT_VISITOR: Table = Table {
+    name: "CONTACT_VISITOR",
+    model: "ContactVisitor",
+    rules: &[
+        r("visitorId", "visitor_id", ID, MAX_ID, Slot::Req).over(Over::DropEntry),
+        r(
+            "source",
+            "source",
+            Class::Object(&OMNICHANNEL_SOURCE),
+            0,
+            Slot::Lenient,
+        ),
+    ],
+};
+
+/// `ContactChannel` (`omnichannel/contacts.channels`, `Contact.channels`).
+pub static CONTACT_CHANNEL_TABLE: Table = Table {
+    name: "CONTACT_CHANNEL",
+    model: "ContactChannel",
+    rules: &[
+        r("name", "name", TOKEN, MAX_TOKEN, Slot::Req).over(Over::Empty),
+        r(
+            "visitor",
+            "visitor",
+            Class::Object(&CONTACT_VISITOR),
+            0,
+            Slot::Lenient,
+        ),
+        r("blocked", "blocked", BOOL, 0, Slot::Lenient),
+        r("verified", "verified", BOOL, 0, Slot::Lenient),
+        r(
+            "details",
+            "details",
+            Class::Object(&OMNICHANNEL_SOURCE),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "lastChat",
+            "last_chat",
+            Class::Object(&LAST_CHAT),
+            0,
+            Slot::Lenient,
+        ),
+    ],
+};
+
+pub static CONTACT_CHANNEL: Profile = Profile {
+    name: "CONTACT_CHANNEL",
+    table: &CONTACT_CHANNEL_TABLE,
+    budget: 16 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// Channels of a contact kept (the first).
+pub const MAX_CONTACT_CHANNELS: usize = 64;
+
+/// The share of `Contact.channels`: 64 channels of up to 8 KiB of weight
+/// (a channel with every field set weighs about 5.3 KB, one whose labels
+/// reach their bounds about 13 KB: 40 such fit).
+pub(super) const CONTACT_CHANNELS_SHARE: usize = 512 << 10;
+
+static CONTACT_CHANNELS: ListRule = ListRule {
+    elem: Elem::Object(&CONTACT_CHANNEL_TABLE),
+    max: MAX_CONTACT_CHANNELS,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: false,
+    shown: None,
+};
+
+/// `Contact` (`omnichannel/contacts.get`, `contacts.search`): made from a
+/// visitor's registration or by an agent.
+pub static CONTACT_TABLE: Table = Table {
+    name: "CONTACT",
+    model: "Contact",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+        r(
+            "emails",
+            "emails",
+            Class::List(&VISITOR_EMAILS),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "phones",
+            "phones",
+            Class::List(&VISITOR_PHONES),
+            0,
+            Slot::Lenient,
+        ),
+        r("unknown", "unknown", BOOL, 0, Slot::Lenient),
+        r(
+            "channels",
+            "channels",
+            Class::List(&CONTACT_CHANNELS),
+            0,
+            Slot::Lenient,
+        )
+        .order(3, Short::Head),
+        r(
+            "lastChat",
+            "last_chat",
+            Class::Object(&LAST_CHAT),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "activity",
+            "activity",
+            Class::List(&ACTIVITY),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "preRegistration",
+            "pre_registration",
+            BOOL,
+            0,
+            Slot::Lenient,
+        ),
+        r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+        r("_updatedAt", "updated_at", DATE, 0, Slot::Lenient),
+        // Read by no consumer.
+        r(
+            "contactManager",
+            "contact_manager",
+            Class::Value,
+            4 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+        r(
+            "customFields",
+            "custom_fields",
+            Class::Value,
+            64 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+        r(
+            "conflictingFields",
+            "conflicting_fields",
+            Class::Value,
+            16 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+    ],
+};
+
+/// A contact: 128 KiB of weight besides the share of its channels.
+pub static CONTACT: Profile = Profile {
+    name: "CONTACT",
+    table: &CONTACT_TABLE,
+    budget: (128 << 10) + CONTACT_CHANNELS_SHARE,
+    shares: &[(3, CONTACT_CHANNELS_SHARE)],
+    pruned: None,
+};
+
+/// `LivechatAgent.departments`: department ids, exact.
+static AGENT_DEPARTMENTS: ListRule = ListRule {
+    elem: Elem::Str(Class::Id, MAX_ID),
+    max: 1000,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: true,
+    shown: None,
+};
+
+/// `LivechatAgent` (`livechat/users/agent`, the forward picker): a user
+/// whose `_id` is sent back as the forward's target (refused when over).
+pub static LIVECHAT_AGENT_TABLE: Table = Table {
+    name: "LIVECHAT_AGENT",
+    model: "LivechatAgent",
+    rules: &LIVECHAT_AGENT_RULES,
+};
+
+static LIVECHAT_AGENT_RULES: [Rule; 8] = extend(
+    USER_RULES,
+    &[
+        "_id",
+        "username",
+        "name",
+        "status",
+        "statusLivechat",
+        "emails",
+    ],
+    &[
+        // Without USER's marks: the record has none.
+        r(
+            "username",
+            "username",
+            Class::Username,
+            MAX_USERNAME,
+            Slot::Opt,
+        ),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+        rule_of(USER_RULES, "status").slot(Slot::Lenient),
+    ],
+    &[
+        r(
+            "departments",
+            "departments",
+            Class::List(&AGENT_DEPARTMENTS),
+            0,
+            Slot::Lenient,
+        ),
+        // Read by no consumer.
+        r("livechat", "livechat", Class::Value, 4 * KIB, Slot::Any).order(10, Short::Drop(None)),
+    ],
+);
+
+pub static LIVECHAT_AGENT: Profile = Profile {
+    name: "LIVECHAT_AGENT",
+    table: &LIVECHAT_AGENT_TABLE,
+    budget: 32 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `Team` (`teams.info`, `teams.create`, the conversions, `rooms.info`
+/// `team`; through `flatten` the entries of `teams.list`, `teams.listAll`
+/// and `users.listTeams`). No consumer reads its ids or its name, so an
+/// over-long one becomes empty and the team is never refused (a done
+/// conversion stays done); a list entry with an over-long id is refused
+/// before the gate (`rest::record`).
+pub static TEAM_TABLE: Table = Table {
+    name: "TEAM",
+    model: "Team",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Empty),
+        r("name", "name", Class::NameList, MAX_NAME_LIST, Slot::Req).over(Over::Empty),
+        // `TeamType` reads any value.
+        r("type", "kind", UINT, 0, Slot::Any),
+        r("roomId", "room_id", ID, MAX_ID, Slot::Req).over(Over::Empty),
+        r(
+            "createdBy",
+            "created_by",
+            Class::Object(&USER_REF),
+            0,
+            Slot::Lenient,
+        ),
+        r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+        r("_updatedAt", "updated_at", DATE, 0, Slot::Lenient),
+    ],
+};
+
+pub static TEAM: Profile = Profile {
+    name: "TEAM",
+    table: &TEAM_TABLE,
+    budget: 32 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `e2e` of a member without the room key.
+pub static RAW_E2E: Table = Table {
+    name: "RAW_E2E",
+    model: "RawE2e",
+    rules: &[r(
+        "public_key",
+        "public_key",
+        Class::Key,
+        MAX_KEY,
+        Slot::Opt,
+    )],
+};
+
+/// A member without the room key (`e2e.getUsersOfRoomWithoutKey`,
+/// `e2e.fetchUsersWaitingForGroupKey`): the id is the key's recipient
+/// (refused when over); a public key over 16 KiB (no real one is) is
+/// removed, and the member is then skipped as one without a key.
+pub static RAW_USER_WITHOUT_KEY_TABLE: Table = Table {
+    name: "RAW_USER_WITHOUT_KEY",
+    model: "RawUserWithoutKey",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("e2e", "e2e", Class::Object(&RAW_E2E), 0, Slot::Opt),
+        r("public_key", "public_key", Class::Key, MAX_KEY, Slot::Opt),
+    ],
+};
+
+pub static RAW_USER_WITHOUT_KEY: Profile = Profile {
+    name: "RAW_USER_WITHOUT_KEY",
+    table: &RAW_USER_WITHOUT_KEY_TABLE,
+    budget: 48 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `room` of a report and `rooms[]` of a reported author's row.
+pub static REPORT_ROOM: Table = Table {
+    name: "REPORT_ROOM",
+    model: "ReportRoom",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::DropEntry),
+        r("name", "name", Class::NameList, MAX_NAME_LIST, Slot::Opt),
+        r("fname", "fname", LABEL, MAX_LABEL, Slot::Opt),
+        r("t", "t", TOKEN, MAX_TOKEN, Slot::Opt),
+        r("federated", "federated", BOOL, 0, Slot::Lenient),
+    ],
+};
+
+/// `ReportUser` (`user` of the moderation details): its id names the user
+/// the console acts on (refused when over).
+pub static REPORT_USER_TABLE: Table = Table {
+    name: "REPORT_USER",
+    model: "ReportUser",
+    rules: &REPORT_USER_RULES,
+};
+
+const REPORT_USER_RULES: [Rule; 5] = [
+    r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+    r(
+        "username",
+        "username",
+        Class::Username,
+        MAX_USERNAME,
+        Slot::Opt,
+    ),
+    r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+    r("emails", "emails", Class::List(&EMAILS), 0, Slot::Lenient),
+    r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+];
+
+pub static REPORT_USER: Profile = Profile {
+    name: "REPORT_USER",
+    table: &REPORT_USER_TABLE,
+    budget: 16 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// A [`REPORT_USER_TABLE`] inside a report or a row: an over-long id drops
+/// the user (the row of `moderation.userReports` is refused before its
+/// walk for that, see `UserReportsRow::gate`).
+pub static REPORT_USER_ENTRY: Table = Table {
+    name: "REPORT_USER_ENTRY",
+    model: "ReportUser",
+    rules: &REPORT_USER_ENTRY_RULES,
+};
+
+static REPORT_USER_ENTRY_RULES: [Rule; REPORT_USER_RULES.len()] = derive(
+    &REPORT_USER_RULES,
+    &[r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::DropEntry)],
+    None,
+);
+
+/// Rooms of a reported author's row kept (the first).
+pub const MAX_REPORT_ROOMS: usize = 64;
+
+/// Weight of a walked report room with ordinary values (measured by
+/// `report_rooms_within_their_share`).
+pub(super) const REPORT_ROOM_WEIGHT: usize = 2_048;
+
+/// The share of `rooms`: [`MAX_REPORT_ROOMS`] ordinary rooms and 10 %.
+pub(super) const REPORT_ROOMS_SHARE: usize = MAX_REPORT_ROOMS * REPORT_ROOM_WEIGHT * 11 / 10;
+
+static REPORT_ROOMS: ListRule = ListRule {
+    elem: Elem::Object(&REPORT_ROOM),
+    max: MAX_REPORT_ROOMS,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: false,
+    shown: None,
+};
+
+/// Room ids of a reported author's row kept (read by no consumer).
+const MAX_REPORT_ROOM_IDS: usize = 1_000;
+
+static REPORT_ROOM_IDS: ListRule = ListRule {
+    elem: Elem::Str(Class::Id, MAX_ID),
+    max: MAX_REPORT_ROOM_IDS,
+    keep: Keep::Head,
+    total: None,
+    mark: None,
+    id_cost: true,
+    shown: None,
+};
+
+/// Characters of a row's reported text kept: one table cell (the whole
+/// message is in the details, gated as a message).
+pub const MAX_REPORT_ROW_TEXT: usize = 1_000;
+
+/// `ReportedMessagesRow` (`moderation.reportsByUsers`): `userId` opens the
+/// details and is acted on (refused when over).
+pub static REPORTED_MESSAGES_ROW_TABLE: Table = Table {
+    name: "REPORTED_MESSAGES_ROW",
+    model: "ReportedMessagesRow",
+    rules: &[
+        r("userId", "user_id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r(
+            "username",
+            "username",
+            Class::Username,
+            MAX_USERNAME,
+            Slot::Opt,
+        ),
+        r("name", "name", LABEL, MAX_LABEL, Slot::Opt),
+        r("message", "message", LABEL, MAX_REPORT_ROW_TEXT, Slot::Opt),
+        r("msgId", "msg_id", ID, MAX_ID, Slot::Opt),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r("count", "count", UINT, 0, Slot::Req),
+        r(
+            "rooms",
+            "rooms",
+            Class::List(&REPORT_ROOMS),
+            0,
+            Slot::Lenient,
+        )
+        .order(2, Short::Head),
+        r(
+            "roomIds",
+            "room_ids",
+            Class::List(&REPORT_ROOM_IDS),
+            0,
+            Slot::Lenient,
+        ),
+        r("isUserDeleted", "is_user_deleted", BOOL, 0, Slot::Lenient),
+    ],
+};
+
+/// A row: 64 KiB of weight besides its room ids at their bound and the
+/// share of its rooms.
+pub static REPORTED_MESSAGES_ROW: Profile = Profile {
+    name: "REPORTED_MESSAGES_ROW",
+    table: &REPORTED_MESSAGES_ROW_TABLE,
+    budget: (64 << 10) + MAX_REPORT_ROOM_IDS * (MAX_ID + super::ID_ENTRY_COST) + REPORT_ROOMS_SHARE,
+    shares: &[(2, REPORT_ROOMS_SHARE)],
+    pruned: None,
+};
+
+/// `UserReportsRow` (`moderation.userReports`): refused before its walk
+/// without a usable `reportedUser._id` (`UserReportsRow::gate`).
+pub static USER_REPORTS_ROW_TABLE: Table = Table {
+    name: "USER_REPORTS_ROW",
+    model: "UserReportsRow",
+    rules: &[
+        r(
+            "reportedUser",
+            "reported_user",
+            Class::Object(&REPORT_USER_ENTRY),
+            0,
+            Slot::Req,
+        ),
+        r("count", "count", UINT, 0, Slot::Req),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+    ],
+};
+
+pub static USER_REPORTS_ROW: Profile = Profile {
+    name: "USER_REPORTS_ROW",
+    table: &USER_REPORTS_ROW_TABLE,
+    budget: 16 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `ReportedMessage` (`moderation.user.reportedMessages`): the message
+/// passes the message gate apart from the budget (its marks reach
+/// `message.bounded`); a refused one is absent and the report stays.
+pub static REPORTED_MESSAGE_TABLE: Table = Table {
+    name: "REPORTED_MESSAGE",
+    model: "ReportedMessage",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r(
+            "message",
+            "message",
+            Class::Record(&MESSAGE),
+            0,
+            Slot::Lenient,
+        )
+        .order(11, Short::Keep),
+        r(
+            "room",
+            "room",
+            Class::Object(&REPORT_ROOM),
+            0,
+            Slot::Lenient,
+        ),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+    ],
+};
+
+pub static REPORTED_MESSAGE: Profile = Profile {
+    name: "REPORTED_MESSAGE",
+    table: &REPORTED_MESSAGE_TABLE,
+    budget: 64 << 10,
+    shares: &[],
+    pruned: None,
+};
+
+/// `ModerationReport` (`moderation.reports`, `.reportInfo`,
+/// `.user.reportsByUserId`): the reporter's reason is prose; the message as
+/// in [`REPORTED_MESSAGE_TABLE`].
+pub static MODERATION_REPORT_TABLE: Table = Table {
+    name: "MODERATION_REPORT",
+    model: "ModerationReport",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r(
+            "description",
+            "description",
+            Class::Prose,
+            MAX_PROSE,
+            Slot::Opt,
+        ),
+        r(
+            "reportedBy",
+            "reported_by",
+            Class::Object(&REPORT_USER_ENTRY),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "reportedUser",
+            "reported_user",
+            Class::Object(&REPORT_USER_ENTRY),
+            0,
+            Slot::Lenient,
+        ),
+        r(
+            "message",
+            "message",
+            Class::Record(&MESSAGE),
+            0,
+            Slot::Lenient,
+        )
+        .order(11, Short::Keep),
+        r(
+            "room",
+            "room",
+            Class::Object(&REPORT_ROOM),
+            0,
+            Slot::Lenient,
+        ),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r("_hidden", "hidden", BOOL, 0, Slot::Lenient),
+        // Read by no consumer.
+        r(
+            "moderationInfo",
+            "moderation_info",
+            Class::Value,
+            16 * KIB,
+            Slot::Any,
+        )
+        .order(10, Short::Drop(None)),
+    ],
+};
+
+/// A report: 128 KiB of weight besides its message.
+pub static MODERATION_REPORT: Profile = Profile {
+    name: "MODERATION_REPORT",
+    table: &MODERATION_REPORT_TABLE,
+    budget: 128 << 10,
+    shares: &[],
+    pruned: None,
+};
+
 // Each share limits a list of its profile (risk R1 of commit 6b): a share
 // is an order, and a table built by `extend` keeps the orders of its base.
 const _: () = assert!(
@@ -2453,4 +3379,7 @@ const _: () = assert!(
         && shares_named(&SUBSCRIPTION)
         && shares_named(&ADMIN_USER)
         && shares_named(&ADMIN_ROOM)
+        && shares_named(&VIDEO_CONFERENCE)
+        && shares_named(&CONTACT)
+        && shares_named(&REPORTED_MESSAGES_ROW)
 );
