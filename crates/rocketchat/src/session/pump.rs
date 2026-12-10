@@ -736,6 +736,80 @@ mod tests {
         );
     }
 
+    /// A notification is charged what it holds after its bounds: the
+    /// base, every string as kept (a 10 KB text counts 4 KiB, 100 actions
+    /// count 8) and the weight of its `content`.
+    #[test]
+    fn a_notification_is_charged_what_it_holds() {
+        let actions: Vec<Value> = (0..100)
+            .map(|i| json!({"action": format!("a{i}"), "title": "t".repeat(1000)}))
+            .collect();
+        let content = json!({"algorithm": "x", "ciphertext": "c".repeat(30_000)});
+        let n = json!({
+            "title": "T".repeat(1000), "text": "x".repeat(10_000), "icon": "i".repeat(9_000),
+            "actions": actions,
+            "payload": {"_id": "m1", "rid": "r1", "tmid": "t1", "name": "n".repeat(1000),
+                "sender": {"_id": "u2", "username": "bob", "name": "B".repeat(1000)},
+                "conferenceId": "c1", "audioNotificationValue": "chime",
+                "message": {"msg": "y".repeat(10_000), "t": "e2e", "content": content}},
+        });
+        let frame = data(streams::NOTIFY_USER, "u1/notification", json!([n]));
+        let (event, weight) = decode_weighed(&frame).unwrap();
+        let SessionEvent::Notification(d) = event else {
+            panic!("{event:?}");
+        };
+        let p = &d.payload;
+        let actions = d.actions.as_ref().unwrap();
+        assert_eq!(actions.len(), 8);
+        let sender = p.sender.as_ref().unwrap();
+        let strings = d.title.len()
+            + d.text.len()
+            + actions
+                .iter()
+                .map(|a| a.action.len() + a.title.len())
+                .sum::<usize>()
+            + p.id.len()
+            + p.rid.len()
+            + 2
+            + sender.id.len()
+            + 3
+            + sender.name.as_ref().unwrap().len()
+            + p.name.as_ref().unwrap().len()
+            + 2
+            + p.message.msg.len()
+            + 3
+            + 5;
+        assert_eq!(d.text.len(), 4096);
+        assert_eq!(d.icon, None);
+        assert_eq!(
+            weight,
+            EVENT_BASE_WEIGHT + strings as u64 + crate::bound::value_weight(&content)
+        );
+    }
+
+    /// An event whose name is over its bound is charged nothing and queues
+    /// nothing (no event, no resync): the next event is the only one in the
+    /// queue and the gauge holds its weight alone.
+    #[tokio::test]
+    async fn an_event_dropped_for_its_name_queues_nothing() {
+        let mut h = weighed_harness(10, 64, u64::MAX);
+        let over = "x".repeat(super::super::events::MAX_EVENT_NAME + 1);
+        h.feed
+            .send(data(
+                streams::NOTIFY_ALL,
+                &over,
+                json!([{"k": "v".repeat(1000)}]),
+            ))
+            .unwrap();
+        h.feed.send(del("after")).unwrap();
+        gauge_at(&h.gauge, EVENT_BASE_WEIGHT).await;
+        assert_eq!(next(&mut h.rx).await, Some(deleted("after")));
+        gauge_at(&h.gauge, 0).await;
+        settle().await;
+        assert!(h.rx.try_recv().is_none());
+        h.task.abort();
+    }
+
     #[tokio::test]
     async fn observer_sees_decoded_events() {
         let (tx, gauge, mut rx) = channel(10, u64::MAX);

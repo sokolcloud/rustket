@@ -14,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::events::{Gated, NotificationPayload, Over, SessionEvent, gate, id, label, streams};
+use super::events::{
+    Gated, NotificationPayload, Over, SessionEvent, gate, id, label, name_within, streams,
+};
 use super::supervisor::{Registry, StreamSpec, StreamStatus};
 use super::{Session, stream_error};
 use crate::bound;
@@ -130,12 +132,16 @@ pub(super) fn decode_typed(
 }
 
 /// Decodes the stream data of an omnichannel event as the pump does;
-/// `None` for a refused record too.
+/// `None` for a refused record or a name over
+/// [`MAX_EVENT_NAME`](super::events::MAX_EVENT_NAME) too.
 pub fn decode_omnichannel(
     collection: &str,
     event_name: &str,
     args: &[Value],
 ) -> Option<OmnichannelEvent> {
+    if !name_within(event_name) {
+        return None;
+    }
     decode(collection, event_name, args, &mut 0).ok().flatten()
 }
 

@@ -257,10 +257,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   previews and notifications read: `msg` to 4 KiB, a one-paragraph `md` of 512 characters,
   `content` to 64 KiB). A decrypted E2E payload passes `PLAINTEXT` (`payload_pruned` when
   anything was cut). Ordinary messages come out as before, with empty marks. The
-  `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title and room
-  name are cut to 300 characters, its text and message to 4 KiB, a `content` over 64 KiB is
-  `None`; its sender's id over 255 bytes drops the sender, a username over 255 bytes is
-  `None`, the name is cut to 300 characters.
+  `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title, room
+  name and an action's title are cut to 300 characters, its text and message to 4 KiB, a
+  message type over 255 bytes to 64 characters, an `icon` over 8 KiB and a `content` over
+  64 KiB are `None`, the first 8 actions whose `action` is at most 255 bytes are kept; its
+  sender's id over 255 bytes drops the sender, a username over 255 bytes is `None`, the name is
+  cut to 300 characters.
 - **Record gates** (`bound`, `ROOM`, `SUBSCRIPTION`, `USER`, `INQUIRY`): every `Room`,
   `Subscription`, `User` and `Inquiry` built from JSON (REST, the DDP streams, login, the cache
   through `bound::from_cache`) is walked like a message. A record whose `_id` (or a
@@ -287,10 +289,15 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   scan without a time, and a cache without the own user restores no Later scan, so those rooms
   are scanned again.
 - **Event values** (`session/events.rs`, design §3.2.6): every stream event is decoded from the
-  borrowed DDP frame, and each value is weighed before it is copied, except the
-  `{uid}/notification` payload, whose strings and `content` are copied once (within the 16 MiB
-  frame limit) and then cut, and the event name, which is copied whole into `Unknown` and
-  `InquiryQueue`.
+  borrowed DDP frame, and each value is weighed before it is copied. The `{uid}/notification`
+  payload is built field by field from the frame (the derived `DesktopNotification` keys,
+  defaults and types; an ordinary one decodes equal to it), each string cut before it is
+  copied, `content` copied only within 64 KiB.
+  - An event name over `MAX_EVENT_NAME` (255 + 64 bytes) gives no event before anything of it
+    is read or copied (a debug line with its length only): on every stream, `stream-apps`,
+    the omnichannel decode and `Unknown` included; the event queue charges it nothing. The
+    longest name the server passes is an id and a suffix of 21 bytes
+    (`subscriptions-changed`); its bare names reach 28 bytes (`omnichannel.priority-changed`).
   - Rooms and subscriptions of `{uid}/rooms-changed` and `{uid}/subscriptions-changed` go
     through their gates (`ROOM`, `SUBSCRIPTION`): a refused one (an id over 255 bytes) gives no
     event, a cut one carries its marks.
@@ -322,7 +329,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     stays). Each drop or `Null` writes a debug line with sizes only.
   - The event queue has a weight gauge besides its 10,000 events
     (`SessionOptions::event_weight_capacity`, 256 MiB): a stream event is charged its record's
-    gate weight, or 1 KiB plus the weight of the raw value it keeps, when it is queued, and
+    gate weight, or 1 KiB plus the weight of the raw value it keeps (a notification: its
+    strings and `content` as kept), when it is queued, and
     given back when it is read, sent back by a full queue or dropped with the consumer. Past
     the limit a stream event is dropped like one past the count (one `Resync { Overflow }` covers
     every drop until it is read); one event alone passes whatever its weight, and control events

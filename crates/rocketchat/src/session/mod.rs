@@ -42,9 +42,9 @@ use tokio::sync::{mpsc, watch};
 pub use crate::models::md::MAX_MD_DEPTH;
 pub use events::{
     BulkDelete, ChangeKind, ConnectionState, CustomSound, DesktopNotification, MAX_BULK_ENTRIES,
-    NotificationAction, NotificationMessage, NotificationPayload, ReplaceBy, ResyncReason,
-    RoleAssignment, SessionEvent, TimeRange, decode_event, decode_stream, status_from_code,
-    streams,
+    MAX_EVENT_NAME, NotificationAction, NotificationMessage, NotificationPayload, ReplaceBy,
+    ResyncReason, RoleAssignment, SessionEvent, TimeRange, decode_event, decode_stream,
+    status_from_code, streams,
 };
 pub use meteor_ddp::{BackoffConfig, DataKind, DataMessage, HeartbeatConfig, log_safe};
 pub use omnichannel::{

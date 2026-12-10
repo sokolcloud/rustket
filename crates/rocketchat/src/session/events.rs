@@ -480,8 +480,9 @@ pub enum SessionEvent {
 
 /// Decodes one stream data message into an event. `None` when the gate
 /// refused the record the payload carries (a message, room or subscription
-/// with an own or placing id over 255 bytes, a notification about one) or an
-/// identifier of the event is over its bound: nothing is delivered for it.
+/// with an own or placing id over 255 bytes, a notification about one), the
+/// event name is over [`MAX_EVENT_NAME`] or an identifier of the event is
+/// over its bound: nothing is delivered for it.
 /// Unknown or malformed payloads become [`SessionEvent::Unknown`] (logged at
 /// debug level), their arguments `Null` past [`UNKNOWN_ARGS_LIMIT`].
 ///
@@ -500,6 +501,9 @@ pub(crate) const EVENT_BASE_WEIGHT: u64 = 1024;
 /// [`EVENT_BASE_WEIGHT`] plus the weight of the raw value it keeps.
 pub(crate) fn decode_weighed(msg: &DataMessage) -> Option<(SessionEvent, u64)> {
     let event_name = msg.event_name().unwrap_or_default();
+    if !name_within(event_name) {
+        return None;
+    }
     let args = msg.args().unwrap_or_default();
     // `stream-apps` events stay `Unknown` (no dedicated variant yet) without
     // the "undecoded" log line.
@@ -562,7 +566,8 @@ pub(crate) fn decode_weighed(msg: &DataMessage) -> Option<(SessionEvent, u64)> {
 /// `event` with its weight: `gate_weight` when a gate made its record,
 /// otherwise [`EVENT_BASE_WEIGHT`] plus the weight of the raw value it keeps
 /// (for `uiInteraction` the frame's payload it was read from, at most 4 MiB
-/// of JSON).
+/// of JSON; for a notification its strings and `content` after their
+/// bounds).
 fn weighed(event: SessionEvent, gate_weight: u64, args: &[Value]) -> (SessionEvent, u64) {
     if gate_weight > 0 {
         return (event, gate_weight);
@@ -574,12 +579,7 @@ fn weighed(event: SessionEvent, gate_weight: u64, args: &[Value]) -> (SessionEve
         | SessionEvent::Calendar(v)
         | SessionEvent::Webdav(v) => bound::value_weight(v),
         SessionEvent::UiInteraction(_) => args.first().map_or(0, bound::value_weight),
-        SessionEvent::Notification(n) => n
-            .payload
-            .message
-            .content
-            .as_ref()
-            .map_or(0, bound::value_weight),
+        SessionEvent::Notification(n) => notification_held(n),
         _ => 0,
     };
     (event, EVENT_BASE_WEIGHT.saturating_add(value))
@@ -588,6 +588,9 @@ fn weighed(event: SessionEvent, gate_weight: u64, args: &[Value]) -> (SessionEve
 /// [`decode_event`] of one stream data message given by its parts (tests and
 /// probes of the consumers).
 pub fn decode_stream(collection: &str, event_name: &str, args: Value) -> Option<SessionEvent> {
+    if !name_within(event_name) {
+        return None;
+    }
     let mut fields = serde_json::Map::new();
     fields.insert("eventName".into(), Value::String(event_name.to_owned()));
     fields.insert("args".into(), args);
@@ -599,6 +602,26 @@ pub fn decode_stream(collection: &str, event_name: &str, args: Value) -> Option<
         cleared: Vec::new(),
         before: None,
     })
+}
+
+/// Bytes of a stream event's name past which the event is dropped before
+/// anything of it is read or copied: an id and a suffix (`{rid}/{event}`,
+/// `{uid}/{event}`, `department/{id}`). The longest the server passes is
+/// 21 bytes of suffix (`subscriptions-changed`) or 28 of a bare name
+/// (`omnichannel.priority-changed`).
+pub const MAX_EVENT_NAME: usize = bound::MAX_ID + 64;
+
+/// Whether an event name is within [`MAX_EVENT_NAME`] (a debug line with its
+/// length only when not).
+pub(super) fn name_within(event_name: &str) -> bool {
+    if event_name.len() <= MAX_EVENT_NAME {
+        return true;
+    }
+    tracing::debug!(
+        event_len = event_name.len(),
+        "stream event dropped: its name is over its bound"
+    );
+    false
 }
 
 /// JSON bytes up to which the arguments of an [`SessionEvent::Unknown`]
@@ -844,20 +867,159 @@ pub(super) fn gate<T: Bounded>(
     Ok(t)
 }
 
-/// Characters of a notification's `title` and its room `name`.
+/// Characters of a notification's `title`, its room `name` and an action's
+/// `title`.
 const NOTIFICATION_LABEL: usize = bound::MAX_LABEL;
 /// Bytes of a notification's `text` and of its message's `msg`.
 const NOTIFICATION_TEXT: usize = 4 * 1024;
 /// JSON size up to which a notification's encrypted `content` is kept.
 const NOTIFICATION_CONTENT: usize = 64 << 10;
+/// Actions of a notification kept: the first ones whose `action` is within
+/// [`bound::MAX_TOKEN`].
+const NOTIFICATION_ACTIONS: usize = 8;
+/// Characters a message type over [`bound::MAX_TOKEN`] is cut to (MESSAGE's
+/// rule for `t`).
+const NOTIFICATION_TYPE_CHARS: usize = 64;
 
-/// `{uid}/notification` under its bounds (design §3.4): a payload id over
-/// [`bound::MAX_ID`] drops the notification; the title and the room name
-/// are cut as labels, the text and the message's `msg` to 4 KiB, an
-/// encrypted `content` over 64 KiB is `None`; the sender follows the user
-/// reference rules (an id over its bound: no sender; a username over its
-/// bound: none; the name cut), a conference id or a sound over its bound is
-/// `None`.
+/// [`DesktopNotification`] as it is read: the same keys, defaults and types,
+/// its strings borrowed from the frame. `payload.sender` (lenient: anything
+/// that is not a user reference is no sender) and `payload.message.content`
+/// (any value) are read apart from the borrowed value.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawNotification<'a> {
+    title: &'a str,
+    text: &'a str,
+    icon: Option<&'a str>,
+    duration: Option<f64>,
+    require_interaction: Option<bool>,
+    #[serde(borrow)]
+    actions: Option<FirstActions<'a>>,
+    #[serde(borrow)]
+    payload: RawPayload<'a>,
+}
+
+/// [`NotificationPayload`] as it is read. The fields keep their order: a
+/// struct may come as an array of its fields (serde's sequence form), and
+/// [`field`] reads `sender` and `message` by their place then.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawPayload<'a> {
+    #[serde(rename = "_id")]
+    id: &'a str,
+    rid: &'a str,
+    tmid: Option<&'a str>,
+    sender: serde::de::IgnoredAny,
+    #[serde(rename = "type")]
+    room_type: Option<RoomType>,
+    name: Option<&'a str>,
+    conference_id: Option<&'a str>,
+    #[serde(borrow)]
+    message: RawMessage<'a>,
+    audio_notification_value: Option<&'a str>,
+}
+
+/// [`NotificationMessage`] as it is read (`content` read apart, by
+/// [`field`]).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawMessage<'a> {
+    msg: &'a str,
+    t: Option<&'a str>,
+    content: serde::de::IgnoredAny,
+}
+
+/// [`NotificationAction`] as it is read.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAction<'a> {
+    action: &'a str,
+    title: &'a str,
+}
+
+/// [`UserRef`] as it is read.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawUserRef<'a> {
+    #[serde(rename = "_id")]
+    id: &'a str,
+    username: Option<&'a str>,
+    name: Option<&'a str>,
+}
+
+/// The first [`NOTIFICATION_ACTIONS`] actions whose `action` is within
+/// [`bound::MAX_TOKEN`]. Every entry is still read as an action, so a list
+/// the derived `Vec<NotificationAction>` refused is refused here too.
+struct FirstActions<'a>(Vec<RawAction<'a>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for FirstActions<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Actions<'a>(std::marker::PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for Actions<'a> {
+            type Value = FirstActions<'a>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a sequence")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut kept = Vec::new();
+                while let Some(a) = seq.next_element::<RawAction<'a>>()? {
+                    if kept.len() < NOTIFICATION_ACTIONS && a.action.len() <= bound::MAX_TOKEN {
+                        kept.push(a);
+                    }
+                }
+                Ok(FirstActions(kept))
+            }
+        }
+        d.deserialize_seq(Actions(std::marker::PhantomData))
+    }
+}
+
+/// Field `key` of a struct read from `v`, or the field at place `at` when
+/// `v` is an array (serde's sequence form of a struct).
+fn field<'a>(v: &'a Value, key: &str, at: usize) -> Option<&'a Value> {
+    match v {
+        Value::Array(a) => a.get(at),
+        _ => v.get(key),
+    }
+}
+
+/// A copy of a LABEL cut at [`bound::MAX_LABEL`] characters with "…" (at
+/// most the bound is read and copied).
+fn cut_label(s: &str) -> String {
+    match bound::text::label_cut_chars(s, NOTIFICATION_LABEL) {
+        Some(at) => bound::text::cut_copy(s, at, Some(bound::text::ELLIPSIS)),
+        None => s.to_owned(),
+    }
+}
+
+/// A copy of a TEXT cut at `max` bytes.
+fn cut_text(s: &str, max: usize) -> String {
+    match bound::text::text_cut(s, max) {
+        Some(at) => bound::text::cut_copy(s, at, None),
+        None => s.to_owned(),
+    }
+}
+
+/// `s` when it is within `max` bytes.
+fn within(s: Option<&str>, max: usize) -> Option<String> {
+    s.filter(|s| s.len() <= max).map(str::to_owned)
+}
+
+/// `{uid}/notification` under its bounds (design §3.4), built field by field
+/// from the borrowed frame, each string cut before it is copied: a payload id
+/// over [`bound::MAX_ID`] drops the notification; the title, the room name
+/// and an action's title are cut as labels, the text and the message's `msg`
+/// to 4 KiB, a message type over [`bound::MAX_TOKEN`] to 64 characters; an
+/// encrypted `content` over 64 KiB is `None` (never copied); the sender
+/// follows the user reference rules (an id over its bound: no sender; a
+/// username over its bound: none; the name cut); a conference id, a sound or
+/// an `icon` over its bound (8 KiB) is `None`; the first 8 `actions` whose
+/// `action` is within its bound are kept. What the derived
+/// [`DesktopNotification`] refused is refused (then `Unknown`), and an
+/// ordinary notification decodes equal to it.
 fn notification(v: &Value) -> Gated {
     let payload = v.get("payload");
     let over = ["_id", "rid", "tmid"].iter().any(|k| {
@@ -870,59 +1032,103 @@ fn notification(v: &Value) -> Gated {
         tracing::debug!("notification refused: an id is over its bound");
         return Gated::Refused;
     }
-    let Some(mut n) = parse::<DesktopNotification>(v) else {
+    let Some(raw) = parse::<RawNotification>(v) else {
         return Gated::Other;
     };
-    let label = |s: &mut String| {
-        if let Some(at) = bound::text::label_cut_chars(s, NOTIFICATION_LABEL) {
-            bound::text::cut_owned(s, at, Some(bound::text::ELLIPSIS));
-        }
-    };
-    let text = |s: &mut String| {
-        if let Some(at) = bound::text::text_cut(s, NOTIFICATION_TEXT) {
-            bound::text::cut_owned(s, at, None);
-        }
-    };
-    label(&mut n.title);
-    text(&mut n.text);
-    if let Some(name) = &mut n.payload.name {
-        label(name);
-    }
-    text(&mut n.payload.message.msg);
-    if n.payload.message.content.as_ref().is_some_and(|c| {
-        bound::raw_json_size(c, NOTIFICATION_CONTENT, bound::MAX_VALUE_DEPTH).is_none()
-    }) {
-        n.payload.message.content = None;
-    }
-    if n.payload
-        .sender
-        .as_ref()
-        .is_some_and(|s| s.id.len() > bound::MAX_ID)
+    let p = &raw.payload;
+    // The same ids of a payload in sequence form.
+    if [Some(p.id), Some(p.rid), p.tmid]
+        .into_iter()
+        .flatten()
+        .any(|s| s.len() > bound::MAX_ID)
     {
-        n.payload.sender = None;
+        tracing::debug!("notification refused: an id is over its bound");
+        return Gated::Refused;
     }
-    if let Some(s) = &mut n.payload.sender {
-        if s.username
-            .as_ref()
-            .is_some_and(|u| u.len() > bound::MAX_USERNAME)
-        {
-            s.username = None;
+    let payload = field(v, "payload", 6);
+    let message = payload.and_then(|p| field(p, "message", 7));
+    let sender = payload
+        .and_then(|p| field(p, "sender", 3))
+        .filter(|s| !s.is_null())
+        .and_then(|s| RawUserRef::deserialize(s).ok())
+        .filter(|s| s.id.len() <= bound::MAX_ID)
+        .map(|s| UserRef {
+            id: s.id.to_owned(),
+            username: within(s.username, bound::MAX_USERNAME),
+            name: s.name.map(cut_label),
+        });
+    let content = message
+        .and_then(|m| field(m, "content", 2))
+        .filter(|c| !c.is_null() && fits(c, NOTIFICATION_CONTENT))
+        .cloned();
+    let t = p.message.t.map(|t| {
+        match bound::text::chars_cut(t, bound::MAX_TOKEN, NOTIFICATION_TYPE_CHARS) {
+            Some(at) => bound::text::cut_copy(t, at, Some(bound::text::ELLIPSIS)),
+            None => t.to_owned(),
         }
-        if let Some(name) = &mut s.name {
-            label(name);
-        }
-    }
-    let over = |s: &Option<String>, max: usize| s.as_ref().is_some_and(|s| s.len() > max);
-    if over(&n.payload.conference_id, bound::MAX_ID) {
-        n.payload.conference_id = None;
-    }
-    if over(&n.payload.audio_notification_value, bound::MAX_TOKEN) {
-        n.payload.audio_notification_value = None;
-    }
+    });
+    let n = DesktopNotification {
+        title: cut_label(raw.title),
+        text: cut_text(raw.text, NOTIFICATION_TEXT),
+        icon: within(raw.icon, bound::MAX_URL),
+        duration: raw.duration,
+        require_interaction: raw.require_interaction,
+        actions: raw.actions.map(|a| {
+            a.0.into_iter()
+                .map(|a| NotificationAction {
+                    action: a.action.to_owned(),
+                    title: cut_label(a.title),
+                })
+                .collect()
+        }),
+        payload: NotificationPayload {
+            id: p.id.to_owned(),
+            rid: p.rid.to_owned(),
+            tmid: p.tmid.map(str::to_owned),
+            sender,
+            room_type: p.room_type,
+            name: p.name.map(cut_label),
+            conference_id: within(p.conference_id, bound::MAX_ID),
+            message: NotificationMessage {
+                msg: cut_text(p.message.msg, NOTIFICATION_TEXT),
+                t,
+                content,
+            },
+            audio_notification_value: within(p.audio_notification_value, bound::MAX_TOKEN),
+        },
+    };
     Gated::Event(SessionEvent::Notification(Box::new(n)))
 }
 
-fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
+/// The bytes a notification holds after its bounds: its strings and the
+/// weight of its `content` (what the event queue charges beside
+/// [`EVENT_BASE_WEIGHT`]).
+fn notification_held(n: &DesktopNotification) -> u64 {
+    let p = &n.payload;
+    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    let strings = n.title.len()
+        + n.text.len()
+        + opt(&n.icon)
+        + n.actions
+            .iter()
+            .flatten()
+            .map(|a| a.action.len() + a.title.len())
+            .sum::<usize>()
+        + p.id.len()
+        + p.rid.len()
+        + opt(&p.tmid)
+        + p.sender
+            .as_ref()
+            .map_or(0, |s| s.id.len() + opt(&s.username) + opt(&s.name))
+        + opt(&p.name)
+        + opt(&p.conference_id)
+        + p.message.msg.len()
+        + opt(&p.message.t)
+        + opt(&p.audio_notification_value);
+    (strings as u64).saturating_add(p.message.content.as_ref().map_or(0, bound::value_weight))
+}
+
+fn parse<'a, T: Deserialize<'a>>(v: &'a Value) -> Option<T> {
     match T::deserialize(v) {
         Ok(t) => Some(t),
         Err(e) => {

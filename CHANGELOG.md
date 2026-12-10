@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it again. When a saved Later message cannot be read, the starred messages
   of its room are checked with the server again, so its Later item is no
   longer taken for unstarred elsewhere and forgotten when Later is full.
+- A desktop notification whose text, picture address, buttons or encrypted
+  content the server sent very large is cut without a full copy being made
+  first, and a live update whose event name is far longer than any the
+  server uses is ignored.
 - A message that mentions more than about 3,800 people with long names
   could lose the mention of you; it is now found in the text.
 - A quote's link is built from the server's `Site_Url` setting only when
