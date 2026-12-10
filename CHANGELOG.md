@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still loads every room that mentions you, each within its own limit.
 - A server answer whose records would take more than 1 GiB of memory is
   refused as too large (a history page is then asked for in smaller pages).
+- Flags that were removed in the last 30 days now count toward the space of
+  synced data, and a new flag is refused (with a message) when that space is
+  full; removed flags free it after 30 days. Removing a flag always works.
 
 ### Fixed
 

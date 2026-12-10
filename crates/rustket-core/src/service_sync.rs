@@ -13,9 +13,10 @@
 //! One client writes every key of a server in one read-merge-write loop
 //! ([`push_all`] over a [`FieldsStore`]): the keys never overwrite each other
 //! inside the client and a burst of edits on several keys costs one write.
-//! All keys together stay within [`BUDGET_BYTES`] (checked at edit time,
-//! [`fits_budget`]): the server copies the fields into the subscription on
-//! every change and streams them to every device.
+//! All keys together stay within [`BUDGET_BYTES`], or [`FLAGS_BUDGET_BYTES`]
+//! for an edit of the flags (checked at edit time, [`fits_budget`]): the
+//! server copies the fields into the subscription on every change and
+//! streams them to every device.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -30,6 +31,13 @@ pub const MAX_FUTURE_MS: i64 = 365 * 24 * 3600 * 1000;
 pub const MAX_ID_CHARS: usize = 128;
 /// Serialized size all synced keys of an account together may grow to.
 pub const BUDGET_BYTES: usize = 64 * 1024;
+/// The same for an edit of the flags, which keep up to
+/// [`crate::flags::MAX_FLAGGED_ITEMS`] (1,000 thread flags of a DM are about
+/// 117 KiB) and count their removals until they expire. The service room
+/// stays readable: the gate keeps its fields up to 256 KiB of JSON as it
+/// counts them, about 228 KiB of the densest flags (removed room flags,
+/// `probe_flag_entry_sizes`).
+pub const FLAGS_BUDGET_BYTES: usize = 192 * 1024;
 
 /// Whether `id` can key a blob entry (Rocket.Chat ids are alphanumeric).
 pub fn valid_id(id: &str) -> bool {
@@ -232,9 +240,8 @@ pub trait SyncBlob: Clone + Default + PartialEq + std::fmt::Debug + Send + Sync 
         self.to_value_over_at(&[], now_ms)
     }
 
-    /// What this blob charges against [`BUDGET_BYTES`]: its stored form. A
-    /// blob whose tombstones never expire leaves them out (removing an entry
-    /// could never free its space).
+    /// What this blob charges against [`BUDGET_BYTES`]: its stored form,
+    /// tombstones included until they expire.
     fn budget_bytes(&self, now_ms: i64) -> usize {
         key_bytes(Self::KEY, &self.to_value_at(now_ms))
     }
@@ -255,8 +262,8 @@ pub trait EditBlob: SyncBlob {
         device: &str,
     ) -> Result<bool, Self::Error>;
 
-    /// The refusal of an edit that would grow the synced keys past
-    /// [`BUDGET_BYTES`].
+    /// The refusal of an edit that would grow the synced keys past their
+    /// budget.
     fn too_large() -> Self::Error;
 }
 
@@ -267,10 +274,10 @@ pub fn key_bytes(key: &str, value: &Value) -> usize {
 }
 
 /// Whether an edit that takes the synced keys from `before` to `after`
-/// bytes is allowed: within the budget, or not growing (so a user over it,
+/// bytes is allowed: within `budget`, or not growing (so a user over it,
 /// e.g. after a newer version wrote more, can still remove things).
-pub fn fits_budget(before: usize, after: usize) -> bool {
-    after <= BUDGET_BYTES || after <= before
+pub fn fits_budget(before: usize, after: usize, budget: usize) -> bool {
+    after <= budget || after <= before
 }
 
 /// The blob of key `B` across every copy of the service fields (several
@@ -936,19 +943,21 @@ pub(crate) mod tests {
 
     #[test]
     fn budget() {
-        assert!(fits_budget(0, BUDGET_BYTES));
-        assert!(!fits_budget(0, BUDGET_BYTES + 1));
+        let b = BUDGET_BYTES;
+        assert!(fits_budget(0, b, b));
+        assert!(!fits_budget(0, b + 1, b));
+        assert!(fits_budget(0, b + 1, FLAGS_BUDGET_BYTES));
         // Over it already: shrinking or equal is fine, growing is not.
-        assert!(fits_budget(BUDGET_BYTES + 10, BUDGET_BYTES + 5));
-        assert!(fits_budget(BUDGET_BYTES + 10, BUDGET_BYTES + 10));
-        assert!(!fits_budget(BUDGET_BYTES + 10, BUDGET_BYTES + 11));
+        assert!(fits_budget(b + 10, b + 5, b));
+        assert!(fits_budget(b + 10, b + 10, b));
+        assert!(!fits_budget(b + 10, b + 11, b));
         assert_eq!(key_bytes("k", &json!({})), 1 + 4 + 2);
     }
 
     #[test]
-    fn budget_bytes_leave_out_tombstones_that_never_expire() {
+    fn budget_bytes_count_tombstones_until_they_expire() {
         let now = 10_000;
-        // Flags: removed flags cost nothing (they can never be freed).
+        // Removed flags count as they are written, until they expire.
         let mut flags = FlagBlob::default();
         for n in 0..50 {
             let rid = format!("R{n}");
@@ -961,10 +970,14 @@ pub(crate) mod tests {
             flags.edit(&FlagBlob::default(), &off, 20, "dev").unwrap();
         }
         let empty = FlagBlob::default().budget_bytes(now);
-        assert_eq!(flags.budget_bytes(now), empty);
-        assert!(key_bytes(FlagBlob::KEY, &flags.to_value()) > empty + 50 * 20);
+        let written = key_bytes(FlagBlob::KEY, &flags.to_value());
+        assert!(written > empty + 50 * 20);
+        assert_eq!(flags.budget_bytes(now), written);
+        let ttl = crate::flags::TOMBSTONE_TTL_MS;
+        assert_eq!(flags.budget_bytes(20 + ttl), written, "not expired yet");
+        assert_eq!(flags.budget_bytes(21 + ttl), empty, "expired");
         flags.merge(&flag("R1", FlagColor::Blue, 30));
-        assert!(flags.budget_bytes(now) > empty);
+        assert!(flags.budget_bytes(21 + ttl) > empty);
         // Expiring tombstones count until they expire.
         let tomb = toy(&[("a", None, now - 10)]);
         assert!(tomb.budget_bytes(now) > toy(&[]).budget_bytes(now));

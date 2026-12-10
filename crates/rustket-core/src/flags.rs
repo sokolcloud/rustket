@@ -28,7 +28,9 @@ pub use crate::service_sync::{MAX_FUTURE_MS, MAX_ID_CHARS, PushError, Stamp, val
 
 /// Longest flag name in characters.
 pub const MAX_FLAG_NAME_CHARS: usize = 40;
-/// Most flagged items (rooms and threads) a device adds flags up to.
+/// Most flagged items (rooms and threads) a device adds flags up to. The
+/// flags' share of the synced data is bounded too
+/// ([`crate::service_sync::FLAGS_BUDGET_BYTES`], removed flags included).
 pub const MAX_FLAGGED_ITEMS: usize = 1000;
 /// Format written into the blob's `v`. Readers accept any version.
 pub const FLAGS_FORMAT: u64 = 1;
@@ -176,12 +178,28 @@ pub enum FlagEdit {
     ClearColor(FlagColor),
 }
 
+impl FlagEdit {
+    /// Removes a flag or a color's name: always allowed, also when the synced
+    /// data is full (it frees its space once the removal expires).
+    pub fn is_removal(&self) -> bool {
+        match self {
+            Self::Room { color, .. } | Self::Thread { color, .. } => color.is_none(),
+            Self::Rename { name, .. } => name.as_deref().and_then(clean_flag_name).is_none(),
+            Self::ClearColor(_) => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FlagError {
     #[error("invalid room or message id")]
     InvalidId,
     #[error("too many flagged items")]
     Full,
+    /// The synced data is full, mostly of flags removed in the last
+    /// [`TOMBSTONE_TTL_MS`].
+    #[error("too many flags changed recently")]
+    Budget,
 }
 
 /// The synced flags: per-entry last-writer-wins maps plus top-level keys a
@@ -480,13 +498,6 @@ impl FlagBlob {
     }
 }
 
-fn live_of<M: Entry>(map: &BTreeMap<String, M>) -> BTreeMap<String, M> {
-    map.iter()
-        .filter(|(_, m)| !m.is_tombstone())
-        .map(|(k, m)| (k.clone(), m.clone()))
-        .collect()
-}
-
 impl SyncBlob for FlagBlob {
     const KEY: &'static str = rocketchat::models::FLAGS_KEY;
     const TOMBSTONE_TTL_MS: Option<i64> = Some(TOMBSTONE_TTL_MS);
@@ -516,18 +527,6 @@ impl SyncBlob for FlagBlob {
             extra: self.extra.clone(),
         }
         .to_value()
-    }
-
-    /// Flags are not budgeted (they keep [`MAX_FLAGGED_ITEMS`]): only their
-    /// live entries count against the other keys.
-    fn budget_bytes(&self, _now_ms: i64) -> usize {
-        let live = FlagBlob {
-            rooms: live_of(&self.rooms),
-            threads: live_of(&self.threads),
-            names: live_of(&self.names),
-            ..self.clone()
-        };
-        crate::service_sync::key_bytes(Self::KEY, &live.to_value())
     }
 
     fn merge(&mut self, other: &Self) -> bool {
@@ -584,7 +583,7 @@ impl EditBlob for FlagBlob {
     }
 
     fn too_large() -> FlagError {
-        FlagError::Full
+        FlagError::Budget
     }
 }
 
@@ -1152,5 +1151,215 @@ mod tests {
         .unwrap();
         assert!(!sub.bounded.custom_fields_dropped);
         assert!(sub.service_verdict("u1").is_service());
+    }
+
+    /// Removing a flag, clearing a color or a color's name never makes the
+    /// stored form longer, for every color id, when the entry it replaces was
+    /// written by a device with an id of the same length: `"c":null` is not
+    /// longer than any color, and the stamp keeps its length. (A removal is
+    /// let through the budget in any case, [`FlagEdit::is_removal`].)
+    #[test]
+    fn a_removal_never_grows_the_stored_form() {
+        let now = 1_765_000_000_000;
+        let size = |b: &FlagBlob| serde_json::to_vec(&b.to_value_at(now)).unwrap().len();
+        let (dev, other) = ("Zx9Yw8Vu7Ts6Rq5Po", "Ab1Cd2Ef3Gh4Ij5Kl");
+        let dm = "u0000000000000001v0000000000000002";
+        for c in FlagColor::ALL {
+            for writer in [dev, other] {
+                let stored = edited(
+                    &FlagBlob::default(),
+                    &[
+                        room("R0000000000000001", Some(c)),
+                        thread(dm, "T0000000000000001", Some(c)),
+                        FlagEdit::Rename {
+                            color: c,
+                            name: Some("Срочно, до пятницы".into()),
+                        },
+                    ],
+                    now - 5,
+                    writer,
+                );
+                let removals = [
+                    room("R0000000000000001", None),
+                    thread(dm, "T0000000000000001", None),
+                    FlagEdit::Rename {
+                        color: c,
+                        name: None,
+                    },
+                    FlagEdit::Rename {
+                        color: c,
+                        name: Some(" ".into()),
+                    },
+                    FlagEdit::ClearColor(c),
+                ];
+                for e in &removals {
+                    assert!(e.is_removal(), "{e:?}");
+                    let p = edited(&stored, std::slice::from_ref(e), now, dev);
+                    assert!(!p.is_empty(), "{e:?}");
+                    let after = stored.merged(&p);
+                    assert!(size(&after) <= size(&stored), "{c:?} {e:?}");
+                }
+            }
+            assert!(!room("R", Some(c)).is_removal());
+            assert!(!thread("R", "T", Some(c)).is_removal());
+        }
+        let named = FlagEdit::Rename {
+            color: Red,
+            name: Some("x".into()),
+        };
+        assert!(!named.is_removal());
+    }
+
+    /// The flags' budget leaves the service room readable: all synced keys
+    /// at [`FLAGS_BUDGET_BYTES`](crate::service_sync::FLAGS_BUDGET_BYTES) of
+    /// the densest real-shaped flags (removed room flags with 17-character
+    /// ids, measured by `probe_flag_entry_sizes`) pass the gates of the
+    /// room and of its subscription.
+    #[test]
+    fn the_flags_budget_keeps_the_service_room_readable() {
+        use crate::service_sync::{FLAGS_BUDGET_BYTES, key_bytes};
+        let now: i64 = 1_765_000_000_000;
+        // 73 bytes an entry: just past the budget.
+        let rooms: Map<String, Value> = (0..FLAGS_BUDGET_BYTES / 73 + 1)
+            .map(|n| {
+                let entry = json!({"c": null, "t": now - n as i64, "d": "Zx9Yw8Vu7Ts6Rq5Po"});
+                (format!("R{n:0>16}"), entry)
+            })
+            .collect();
+        let blob = FlagBlob::from_value_at(Some(&json!({"v": 1, "rooms": rooms})), now);
+        let bytes = key_bytes(rocketchat::models::FLAGS_KEY, &blob.to_value_at(now));
+        assert!(
+            bytes > FLAGS_BUDGET_BYTES && bytes <= FLAGS_BUDGET_BYTES + 128,
+            "{bytes}"
+        );
+        let mut fields = rocketchat::models::ServiceFields::new("u1");
+        fields.set(rocketchat::models::FLAGS_KEY, blob.to_value_at(now));
+        let fields = fields.to_custom_fields();
+        let sub: rocketchat::models::Subscription = serde_json::from_value(json!({
+            "_id": "S", "rid": "SVC", "t": "p", "name": "rustket-sync-u1",
+            "u": { "_id": "u1", "username": "me" }, "roles": ["owner"],
+            "customFields": fields,
+        }))
+        .unwrap();
+        assert!(!sub.bounded.custom_fields_dropped && sub.custom_fields.is_some());
+        let room: rocketchat::models::Room = serde_json::from_value(json!({
+            "_id": "SVC", "t": "p", "name": "rustket-sync-u1",
+            "u": { "_id": "u1", "username": "me" },
+            "customFields": fields,
+        }))
+        .unwrap();
+        assert!(!room.bounded.custom_fields_dropped && room.custom_fields.is_some());
+    }
+
+    /// Decision 3 of commit 7f: stored sizes of real-shaped flags (17-character
+    /// ids, a 34-character DM rid, a 17-character device id, today's stamps),
+    /// their gate weight, and how many of one shape the service room's and its
+    /// subscription's gates keep. Prints only.
+    #[test]
+    #[ignore = "probe: prints sizes"]
+    fn probe_flag_entry_sizes() {
+        let now: i64 = 1_765_000_000_000;
+        let dev = "Zx9Yw8Vu7Ts6Rq5Po";
+        type Shape = (
+            &'static str,
+            &'static str,
+            fn(usize, i64, &str) -> (String, Value),
+        );
+        let shapes: [Shape; 5] = [
+            ("thread, DM, live", "threads", |n, t, d| {
+                (
+                    format!("T{n:0>16}"),
+                    json!({"c": "orange", "rid": format!("u{n:0>16}v{n:0>16}"), "t": t, "d": d}),
+                )
+            }),
+            ("thread, DM, removed", "threads", |n, t, d| {
+                (
+                    format!("T{n:0>16}"),
+                    json!({"c": null, "rid": format!("u{n:0>16}v{n:0>16}"), "t": t, "d": d}),
+                )
+            }),
+            ("room, live", "rooms", |n, t, d| {
+                (format!("R{n:0>16}"), json!({"c": "orange", "t": t, "d": d}))
+            }),
+            ("room, removed", "rooms", |n, t, d| {
+                (format!("R{n:0>16}"), json!({"c": null, "t": t, "d": d}))
+            }),
+            ("room, DM, live", "rooms", |n, t, d| {
+                (
+                    format!("u{n:0>16}v{n:0>16}"),
+                    json!({"c": "orange", "t": t, "d": d}),
+                )
+            }),
+        ];
+        let empty = crate::service_sync::key_bytes(
+            rocketchat::models::FLAGS_KEY,
+            &FlagBlob::default().to_value(),
+        );
+        println!("empty flags key: {empty} B");
+        for (name, key, make) in shapes {
+            let blob_of = |count: usize| {
+                let mut m = Map::new();
+                for n in 0..count {
+                    let (k, v) = make(n, now, dev);
+                    m.insert(k, v);
+                }
+                FlagBlob::from_value_at(Some(&json!({"v": 1, key: m})), now)
+            };
+            let bytes = |count: usize| {
+                crate::service_sync::key_bytes(
+                    rocketchat::models::FLAGS_KEY,
+                    &blob_of(count).to_value_at(now),
+                )
+            };
+            let per = bytes(1000) - bytes(999);
+            let w =
+                |count: usize| rocketchat::bound::value_weight(&blob_of(count).to_value_at(now));
+            let per_w = w(1000) - w(999);
+            let fields = |count: usize| {
+                let mut f = rocketchat::models::ServiceFields::new("u1");
+                f.set(
+                    rocketchat::models::FLAGS_KEY,
+                    blob_of(count).to_value_at(now),
+                );
+                f.to_custom_fields()
+            };
+            let sub_keeps = |count: usize| {
+                let sub: rocketchat::models::Subscription = serde_json::from_value(json!({
+                    "_id": "S", "rid": "SVC", "t": "p", "name": "rustket-sync-u1",
+                    "u": { "_id": "u1", "username": "me" }, "roles": ["owner"],
+                    "customFields": fields(count),
+                }))
+                .unwrap();
+                !sub.bounded.custom_fields_dropped && sub.custom_fields.is_some()
+            };
+            let room_keeps = |count: usize| {
+                let room: rocketchat::models::Room = serde_json::from_value(json!({
+                    "_id": "SVC", "t": "p", "name": "rustket-sync-u1",
+                    "u": { "_id": "u1", "username": "me" },
+                    "customFields": fields(count),
+                }))
+                .unwrap();
+                !room.bounded.custom_fields_dropped && room.custom_fields.is_some()
+            };
+            let most = |keeps: &dyn Fn(usize) -> bool| {
+                let (mut lo, mut hi) = (0usize, 20_000usize);
+                assert!(keeps(lo) && !keeps(hi));
+                while hi - lo > 1 {
+                    let mid = (lo + hi) / 2;
+                    if keeps(mid) { lo = mid } else { hi = mid }
+                }
+                lo
+            };
+            let (ns, nr) = (most(&sub_keeps), most(&room_keeps));
+            let one = make(0, now, dev);
+            println!(
+                "{name}: one entry {} B as stored ({}), {per} B per entry in the key, weight {per_w} per entry; \
+                 the subscription gate keeps {ns} ({} B of key), the room gate {nr} ({} B of key)",
+                serde_json::to_string(&one.1).unwrap().len() + one.0.len() + 4,
+                serde_json::to_string(&json!({one.0: one.1})).unwrap(),
+                bytes(ns),
+                bytes(nr),
+            );
+        }
     }
 }

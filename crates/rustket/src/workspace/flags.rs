@@ -44,9 +44,9 @@ impl ServiceKey for FlagsKey {
     type Blob = FlagBlob;
     const DIRTY: Dirty = Dirty::FLAGS;
     const LOG: &'static str = "flags";
-    // Flags keep their own cap (`MAX_FLAGGED_ITEMS`); their live entries
-    // still count against the other keys.
-    const BUDGETED: bool = false;
+    // Up to `MAX_FLAGGED_ITEMS` flags and their removals of the last 30
+    // days; both count against the other keys too.
+    const BUDGET: usize = rustket_core::service_sync::FLAGS_BUDGET_BYTES;
 
     fn stored(ws: &Workspace) -> &FlagBlob {
         ws.flag_blob()
@@ -58,6 +58,11 @@ impl ServiceKey for FlagsKey {
 
     fn set_overlay(ws: &mut Workspace, overlay: FlagBlob) {
         ws.set_flag_overlay(overlay);
+    }
+
+    /// A removal always passes: it frees its space when it expires.
+    fn unbudgeted(edit: &rustket_core::flags::FlagEdit) -> bool {
+        edit.is_removal()
     }
 }
 
