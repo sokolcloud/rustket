@@ -1432,6 +1432,7 @@ fn message(code: Code, msg: Incoming, mods: RoomMods, cfg: &AppConfig, env: &Hel
         highlighted: !rc_scheme
             && crate::room::timeline::row::highlights_row(
                 Some(&acc.user_id),
+                Some(&acc.username),
                 sub.mute_group_mentions == Some(true),
                 &words,
                 &m,

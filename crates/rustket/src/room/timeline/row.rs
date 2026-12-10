@@ -303,15 +303,20 @@ pub(crate) fn highlights_in(ws: &rustket_core::workspace::Workspace, m: &RcMessa
         .subscription(&m.rid)
         .is_some_and(|s| s.mute_group_mentions == Some(true));
     let words = render::highlight_words(ws);
-    highlights_row(ws.user_id(), mute_group, &words, m)
+    let me_name = ws.username().filter(|n| !n.is_empty());
+    highlights_row(ws.user_id(), me_name, mute_group, &words, m)
 }
 
-/// The row of `m` gets the mention highlight for user `me_id`: someone
-/// else's message mentioning the user, containing one of the user's
-/// highlight `words` (matched like the server does), or `@all` / `@here`
-/// unless the room mutes group mentions (`mute_group`).
+/// The row of `m` gets the mention highlight for user `me_id` (`me_name`):
+/// someone else's message mentioning the user, containing one of the
+/// user's highlight `words` (matched like the server does), or `@all` /
+/// `@here` unless the room mutes group mentions (`mute_group`). When the
+/// gate cut the mention list (`mentions_cut`), what the core accepts for a
+/// cut list counts too (`@name`, `@all`, `@here` in the text); an uncut
+/// list is read alone.
 pub(crate) fn highlights_row(
     me_id: Option<&str>,
+    me_name: Option<&str>,
     mute_group: bool,
     words: &[String],
     m: &RcMessage,
@@ -319,11 +324,16 @@ pub(crate) fn highlights_row(
     if me_id.is_some_and(|id| id == m.u.id) || m.is_system() {
         return false;
     }
-    m.mentions.as_ref().is_some_and(|list| {
+    let listed = m.mentions.as_ref().is_some_and(|list| {
         list.iter().any(|x| {
             (!mute_group && (x.id == "all" || x.id == "here")) || me_id.is_some_and(|id| id == x.id)
         })
-    }) || rustket_core::highlight::contains(&m.msg, words)
+    });
+    let cut = m.bounded.mentions_cut
+        && (me_name.is_some_and(|name| {
+            rustket_core::inbox::mentions_me(m, name, me_id.unwrap_or_default())
+        }) || (!mute_group && rustket_core::inbox::is_group_mention(m)));
+    listed || cut || rustket_core::highlight::contains(&m.msg, words)
 }
 
 fn reactions(env: &Env<'_>, m: &RcMessage, can_react: bool) -> Option<El> {
@@ -910,10 +920,25 @@ mod tests {
             ..Default::default()
         };
         for id in ["all", "here"] {
-            assert!(highlights_row(Some("me"), false, &[], &msg(&[id])));
-            assert!(!highlights_row(Some("me"), true, &[], &msg(&[id])), "R4");
+            assert!(highlights_row(
+                Some("me"),
+                Some("me"),
+                false,
+                &[],
+                &msg(&[id])
+            ));
+            assert!(
+                !highlights_row(Some("me"), Some("me"), true, &[], &msg(&[id])),
+                "R4"
+            );
         }
-        assert!(highlights_row(Some("me"), true, &[], &msg(&["here", "me"])));
+        assert!(highlights_row(
+            Some("me"),
+            Some("me"),
+            true,
+            &[],
+            &msg(&["here", "me"])
+        ));
     }
 
     #[test]
@@ -929,6 +954,7 @@ mod tests {
         };
         assert!(highlights_row(
             Some("me"),
+            Some("me"),
             false,
             &words,
             &msg("bob", "Deploy at 5")
@@ -936,17 +962,20 @@ mod tests {
         // R4 mutes @all / @here only.
         assert!(highlights_row(
             Some("me"),
+            Some("me"),
             true,
             &words,
             &msg("bob", "deploy!")
         ));
         assert!(!highlights_row(
             Some("me"),
+            Some("me"),
             false,
             &words,
             &msg("bob", "deployment")
         ));
         assert!(!highlights_row(
+            Some("me"),
             Some("me"),
             false,
             &[],
@@ -955,9 +984,67 @@ mod tests {
         // Never the user's own message.
         assert!(!highlights_row(
             Some("me"),
+            Some("me"),
             false,
             &words,
             &msg("me", "deploy")
+        ));
+    }
+
+    /// A mention list the gate cut (`mentions_cut`) highlights also by the
+    /// text, as the core counts it: `@me`, `@all`, `@here` (the group ones
+    /// not when the room mutes group mentions), also through `highlights_in`
+    /// with the signed-in username; an uncut list is read alone.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_cut_mention_list_highlights_by_the_text() {
+        let msg = |text: &str, cut: bool| {
+            let mut m = RcMessage {
+                msg: text.into(),
+                u: UserRef {
+                    id: "bob".into(),
+                    ..Default::default()
+                },
+                mentions: Some(vec![rocketchat::models::Mention {
+                    id: "carol".into(),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            };
+            m.bounded.mentions_cut = cut;
+            m
+        };
+        let row = |mute: bool, m: &RcMessage| highlights_row(Some("me"), Some("me"), mute, &[], m);
+        for text in ["hi @me", "hi @all", "hi @here"] {
+            assert!(row(false, &msg(text, true)), "{text}");
+            assert!(!row(false, &msg(text, false)), "uncut: {text}");
+        }
+        assert!(
+            row(true, &msg("hi @me", true)),
+            "R4 mutes group mentions only"
+        );
+        assert!(!row(true, &msg("hi @all", true)), "R4");
+        assert!(!row(true, &msg("hi @here", true)), "R4");
+        assert!(!row(false, &msg("hi @meow", true)));
+        assert!(
+            !highlights_row(Some("me"), None, false, &[], &msg("hi @me", true)),
+            "no username, no text match"
+        );
+        let mut ws = Workspace::new();
+        ws.apply_me(
+            serde_json::from_value(serde_json::json!({"_id": "me", "username": "me"})).unwrap(),
+        );
+        assert!(highlights_in(&ws, &msg("hi @me", true)));
+        assert!(!highlights_in(&ws, &msg("hi @me", false)));
+        assert!(highlights_for(
+            &ws,
+            &msg("hi @me", true),
+            IndicatorScheme::Rustket
+        ));
+        assert!(!highlights_for(
+            &ws,
+            &msg("hi @me", true),
+            IndicatorScheme::RocketChat
         ));
     }
 

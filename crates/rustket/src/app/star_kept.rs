@@ -195,18 +195,10 @@ impl App {
                 StarJob::ClearDone => {
                     let m = match q.shown {
                         Some(m) => *m,
-                        None => {
-                            let Some(m) = s
-                                .workspace
-                                .later_index()
-                                .starred()
-                                .find(|m| m.id == q.mid)
-                                .cloned()
-                            else {
-                                continue;
-                            };
-                            m
-                        }
+                        None => match unstar_target(&s.workspace, &q.mid) {
+                            Some(m) => m,
+                            None => continue,
+                        },
                     };
                     self.star_message_call(&q.sid, m, false, Some(q.job))
                 }
@@ -287,6 +279,11 @@ impl App {
         match result {
             Ok(()) => {
                 if !on {
+                    if let Some(s) = self.servers.get_mut(&sid)
+                        && s.is_current(epoch)
+                    {
+                        s.workspace.later_unstarred(&m.id);
+                    }
                     return self.set_later(&sid, LaterEdit::Forget { mid: m.id });
                 }
                 Task::none()
@@ -375,6 +372,22 @@ impl App {
     }
 }
 
+/// The message "Remove from Later" unstars: the Later index's copy, or for
+/// a starred message dropped from memory for its weight a stand-in with its
+/// ids (its row goes with the server's unstarred copy).
+fn unstar_target(ws: &rustket_core::Workspace, mid: &str) -> Option<RcMessage> {
+    let idx = ws.later_index();
+    if let Some(m) = idx.starred().find(|m| m.id == mid) {
+        return Some(m.clone());
+    }
+    idx.dropped_star(mid).map(|d| RcMessage {
+        id: mid.to_owned(),
+        rid: d.rid.clone(),
+        tmid: d.tmid.clone(),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +400,134 @@ mod tests {
             job,
             shown: None,
         }
+    }
+
+    /// "Remove from Later" of a starred message the Later index dropped for
+    /// its weight still unstars it, by its ids.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_later_item_dropped_for_weight_can_still_be_removed() {
+        use rustket_core::workspace::{Change, Workspace};
+        let mut ws = Workspace::new();
+        ws.apply_me(rocketchat::models::User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        });
+        ws.apply_subscription(
+            Change::Inserted,
+            rocketchat::models::Subscription {
+                rid: "r".into(),
+                open: true,
+                ..Default::default()
+            },
+        );
+        ws.set_later_tracking(true);
+        let star = |id: &str, ms: i64| {
+            let mut m = RcMessage {
+                id: id.into(),
+                rid: "r".into(),
+                tmid: Some("T".into()),
+                ts: rocketchat::RcDate::from_millis(ms),
+                weight: 40 * 1024 * 1024,
+                ..Default::default()
+            };
+            m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+            m
+        };
+        ws.apply_later_messages(vec![star("old", 1), star("new", 2)]);
+        assert!(ws.later_message("old").is_none());
+        let m = unstar_target(&ws, "old").unwrap();
+        assert_eq!(
+            (m.id.as_str(), m.rid.as_str(), m.tmid.as_deref()),
+            ("old", "r", Some("T"))
+        );
+        assert_eq!(unstar_target(&ws, "new").unwrap().weight, 40 * 1024 * 1024);
+        assert!(unstar_target(&ws, "none").is_none());
+    }
+
+    /// The user's own unstar of a Later item dropped for its weight, once
+    /// stored, removes its row from every tab at once, before any echo of
+    /// the server; a failed unstar leaves the row as it was.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn an_unstarred_later_item_dropped_for_weight_leaves_at_once() {
+        use rustket_core::workspace::LaterTab;
+        let (mut app, sid) = super::super::rooms::tests::app();
+        let star = |id: &str, ms: i64| {
+            let mut m = RcMessage {
+                id: id.into(),
+                rid: "R1".into(),
+                ts: rocketchat::RcDate::from_millis(ms),
+                weight: 40 * 1024 * 1024,
+                ..Default::default()
+            };
+            m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+            m
+        };
+        let rows = |app: &App| -> Vec<(LaterTab, String)> {
+            let ws = &app.servers[&sid].workspace;
+            LaterTab::ALL
+                .iter()
+                .flat_map(|t| ws.later_rows(*t).into_iter().map(move |r| (*t, r.mid)))
+                .filter(|(_, mid)| mid == "old")
+                .collect()
+        };
+        let epoch = {
+            let s = app.servers.get_mut(&sid).unwrap();
+            s.workspace.set_later_tracking(true);
+            s.workspace
+                .apply_later_messages(vec![star("old", 1), star("new", 2)]);
+            assert!(s.workspace.later_index().dropped_star("old").is_some());
+            s.generation
+        };
+        // Later's sync follows the signed-in account after an update.
+        app.config.server_mut(&sid).unwrap().user_id = Some("me".into());
+        let _ = app.update(Message::Noop);
+        let _ = app.set_later(
+            &sid,
+            LaterEdit::Status {
+                rid: "R1".into(),
+                mid: "old".into(),
+                ts_ms: Some(1),
+                status: LaterStatus::Done,
+            },
+        );
+        assert_eq!(rows(&app), [(LaterTab::Done, "old".to_owned())]);
+        let m = unstar_target(&app.servers[&sid].workspace, "old").unwrap();
+        // What `star_message_call` does before the request.
+        app.servers
+            .get_mut(&sid)
+            .unwrap()
+            .workspace
+            .set_message_starred(&m, false);
+        assert_eq!(rows(&app), [(LaterTab::Done, "old".to_owned())]);
+        let starred = |result: Result<(), Failure>| Message::MessageStarred {
+            sid: sid.clone(),
+            epoch,
+            m: Box::new(m.clone()),
+            on: false,
+            job: None,
+            result,
+        };
+        let failed = Failure::from(rocketchat::Error::Api {
+            status: 500,
+            error: None,
+            error_type: None,
+            message: None,
+            details: None,
+        });
+        let _ = app.update(starred(Err(failed)));
+        assert_eq!(
+            rows(&app),
+            [(LaterTab::Done, "old".to_owned())],
+            "a failed unstar leaves the row"
+        );
+        let _ = app.update(starred(Ok(())));
+        assert!(rows(&app).is_empty(), "no row in any tab: {:?}", rows(&app));
+        let ws = &app.servers[&sid].workspace;
+        assert!(ws.later_index().dropped_star("old").is_none());
+        assert!(ws.later_message("new").is_some(), "the other item stays");
     }
 
     /// Later removals go before the kept threads' bulk job (in their own

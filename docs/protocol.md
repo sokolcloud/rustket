@@ -230,7 +230,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     bytes, wherever it stands) are kept as raw times: `History::raw_oldest_ts`,
     `raw_newest_updated` of `History`, `SyncMessages` and `UpdatedSince`. `HistoryCursor` takes
     its next page from the raw oldest `ts`, so a page of refused messages still moves it;
-    it halves its `count` when a `loadHistory` answer is too large.
+    it halves its `count` when an answer is too large (down to 1, then the error).
+  - Every answer has a bound of kept bytes (`RestConfig::answer_kept_cap`, 1 GiB, the same for
+    every endpoint): each kept element is charged twice its model's size plus its gate weight
+    (refused and dropped elements cost nothing), and past the bound the read stops with
+    `Error::BodyTooLarge`, in place, streamed and in a `method.call` frame alike. A page of 50
+    legitimate 48-quote messages is charged about 314 MB.
   - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB (its DDP frame is
     parsed once); past it, or when the decoded length is known to be larger, `Error::BodyTooLarge`.
     Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
@@ -244,8 +249,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   or not a string is refused: it is not in the model (`refused` in a list, `Error::Refused` for
   a single record, no event on a stream, `None` where it is nested). Otherwise unknown keys are
   removed, `msg` is cut to 1 MiB at a character boundary (its `md` dropped), `content` over
-  1 MiB is removed, membership lists keep their tails, and the parts are weighed against
-  8 MiB in a fixed order; what was cut is noted in `Message::bounded` (stored in the cache under
+  1 MiB is removed, membership lists keep their tails, `mentions` that lose an entry set
+  `mentions_cut`, and the parts are weighed against 8 MiB in a fixed order (a capped part
+  such as `content` apart); what was cut is noted in `Message::bounded` (stored in the cache under
   `_rustketBounded` only when not empty; never read from the network) and the weight in
   `Message::weight`. A room's and an inquiry's `lastMessage` is the light `LAST_MESSAGE` (what
   previews and notifications read: `msg` to 4 KiB, a one-paragraph `md` of 512 characters,
@@ -308,6 +314,16 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `stream-apps` arguments over 1 MiB keep only `[[key]]` (the refetch still happens); a
     `uiInteraction` over 4 MiB is `ServerInteraction::Unknown(Null)` (ignored, an open view
     stays). Each drop or `Null` writes a debug line with sizes only.
+  - The event queue has a weight gauge besides its 10,000 events
+    (`SessionOptions::event_weight_capacity`, 256 MiB): a stream event is charged its record's
+    gate weight, or 1 KiB plus the weight of the raw value it keeps, when it is queued, and
+    given back when it is read, sent back by a full queue or dropped with the consumer. Past
+    the limit a stream event is dropped like one past the count (one `Resync { Overflow }` covers
+    every drop until it is read); one event alone passes whatever its weight, and control events
+    (connection, `Degraded`, resyncs) are never dropped. The gauge bounds the session's own
+    queue only: the core runner hands the events it read on through a channel of 16
+    (`runner::EVENT_BUFFER`), and on the desktop iced's own queue (about 200 messages) comes
+    after it; both count events, not weight.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the

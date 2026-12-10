@@ -27,6 +27,7 @@ use std::time::Instant;
 use rocketchat::models::Message;
 use serde_json::{Map, Value, json};
 
+use crate::held::HeldMap;
 use crate::service_sync::{
     EditBlob, Entry, MAX_FUTURE_MS, Stamp, SyncBlob, covers_map, merge_entry, merge_map, stamp_of,
     str_of, uncovered_map, valid_id, written,
@@ -41,6 +42,10 @@ pub const MAX_LATER_ENTRIES: usize = 500;
 pub const TOMBSTONE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Most starred messages the index keeps (oldest go first).
 pub const MAX_LATER_MESSAGES: usize = 3000;
+/// [`Message::held_bytes`] of the starred messages the index keeps (oldest
+/// go first; they stay listed as [`DroppedStar`]s). Measured: 3,000
+/// messages of the captured fixtures hold about 29 MB.
+pub const MAX_LATER_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where a starred message stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -501,12 +506,27 @@ struct StarChange {
     at: Instant,
 }
 
+/// A starred message the index dropped for [`MAX_LATER_BYTES`]: its row
+/// stays (without the message) so it can still be removed from Later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedStar {
+    pub rid: String,
+    pub tmid: Option<String>,
+    pub ts_ms: Option<i64>,
+}
+
 /// Messages the Later view lists: every message the user starred that this
 /// device knows, and copies of messages with a reminder.
 #[derive(Debug, Clone, Default)]
 pub struct LaterIndex {
     /// Starred by the user: mid -> message.
-    starred: HashMap<String, Message>,
+    starred: HeldMap,
+    /// Starred messages dropped for their weight (at most
+    /// [`MAX_LATER_MESSAGES`], oldest out): mid -> what the row needs.
+    dropped: HashMap<String, DroppedStar>,
+    /// Starred messages were dropped for their weight (see
+    /// [`is_full`](LaterIndex::is_full)).
+    dropped_for_bytes: bool,
     /// Not starred, kept for a reminder: mid -> message.
     copies: HashMap<String, Message>,
     /// rid -> last complete starred-messages scan.
@@ -543,8 +563,19 @@ impl LaterIndex {
         self.starred.get(mid).or_else(|| self.copies.get(mid))
     }
 
+    /// Starred here: listed, or dropped for its weight.
     pub fn is_starred(&self, mid: &str) -> bool {
-        self.starred.contains_key(mid)
+        self.starred.contains_key(mid) || self.dropped.contains_key(mid)
+    }
+
+    /// Starred messages dropped for their weight: mid -> row data.
+    pub fn dropped(&self) -> impl Iterator<Item = (&str, &DroppedStar)> + '_ {
+        self.dropped.iter().map(|(m, d)| (m.as_str(), d))
+    }
+
+    /// A starred message dropped for its weight.
+    pub fn dropped_star(&self, mid: &str) -> Option<&DroppedStar> {
+        self.dropped.get(mid)
     }
 
     /// The starred messages.
@@ -553,9 +584,10 @@ impl LaterIndex {
     }
 
     /// Whether the index dropped starred messages for its cap
-    /// ([`MAX_LATER_MESSAGES`]): a message missing here may still be starred.
+    /// ([`MAX_LATER_MESSAGES`]) or its byte budget ([`MAX_LATER_BYTES`]): a
+    /// message missing here may still be starred.
     pub fn is_full(&self) -> bool {
-        self.starred.len() >= MAX_LATER_MESSAGES
+        self.starred.len() >= MAX_LATER_MESSAGES || self.dropped_for_bytes
     }
 
     /// Reminder copies (not starred).
@@ -602,13 +634,17 @@ impl LaterIndex {
             return false;
         }
         self.copies.remove(&m.id);
-        self.starred.insert(m.id.clone(), m);
+        self.dropped.remove(&m.id);
+        self.starred.insert(m);
         self.evict();
         true
     }
 
+    /// Past [`MAX_LATER_MESSAGES`] or [`MAX_LATER_BYTES`], the oldest
+    /// starred messages go; the ones over the byte budget stay listed as
+    /// [`DroppedStar`]s.
     fn evict(&mut self) {
-        if self.starred.len() <= MAX_LATER_MESSAGES {
+        if self.starred.len() <= MAX_LATER_MESSAGES && self.starred.bytes() <= MAX_LATER_BYTES {
             return;
         }
         let mut by_ts: Vec<(Option<i64>, String)> = self
@@ -617,10 +653,38 @@ impl LaterIndex {
             .map(|m| (ts_ms(m), m.id.clone()))
             .collect();
         by_ts.sort();
-        let excess = self.starred.len() - MAX_LATER_MESSAGES;
-        for (_, mid) in by_ts.into_iter().take(excess) {
-            self.starred.remove(&mid);
+        for (_, mid) in by_ts {
+            if self.starred.len() > MAX_LATER_MESSAGES {
+                self.starred.remove(&mid);
+            } else if self.starred.bytes() > MAX_LATER_BYTES {
+                if let Some(m) = self.starred.remove(&mid) {
+                    self.note_dropped(&m);
+                }
+            } else {
+                break;
+            }
         }
+    }
+
+    fn note_dropped(&mut self, m: &Message) {
+        self.dropped_for_bytes = true;
+        if self.dropped.len() >= MAX_LATER_MESSAGES
+            && let Some(oldest) = self
+                .dropped
+                .iter()
+                .min_by_key(|(mid, d)| (d.ts_ms, *mid))
+                .map(|(mid, _)| mid.clone())
+        {
+            self.dropped.remove(&oldest);
+        }
+        self.dropped.insert(
+            m.id.clone(),
+            DroppedStar {
+                rid: m.rid.clone(),
+                tmid: m.tmid.clone(),
+                ts_ms: ts_ms(m),
+            },
+        );
     }
 
     /// A message seen live (or fetched): starred by `me` it is listed,
@@ -638,7 +702,7 @@ impl LaterIndex {
         if on {
             return self.put_starred(m.clone());
         }
-        let mut changed = false;
+        let mut changed = self.dropped.remove(&m.id).is_some();
         if self.starred.remove(&m.id).is_some() {
             self.copies.insert(m.id.clone(), m.clone());
             changed = true;
@@ -658,6 +722,12 @@ impl LaterIndex {
     /// (the offline cache tells starred messages from reminder copies by it).
     pub fn set_starred(&mut self, m: &Message, me: &str, on: bool, now: Instant) -> bool {
         self.note(&m.id, on, now);
+        // A message dropped for its weight stays listed as it is until a
+        // copy or a scan says otherwise (`m` may be a stand-in built from
+        // its row, which must not be listed as the message).
+        if self.dropped.contains_key(&m.id) {
+            return false;
+        }
         if on {
             self.copies.remove(&m.id);
             let changed = self
@@ -666,7 +736,7 @@ impl LaterIndex {
                 .is_none_or(|old| !old.is_starred_by(me));
             let base = self.starred.get(&m.id).unwrap_or(m);
             let copy = with_star(base, me, true);
-            self.starred.insert(m.id.clone(), copy);
+            self.starred.insert(copy);
             self.evict();
             changed
         } else {
@@ -759,8 +829,22 @@ impl LaterIndex {
                 self.copies.insert(mid, m);
             }
         }
+        let before = self.dropped.len();
+        let changes = &self.changes;
+        self.dropped.retain(|mid, d| {
+            d.rid != rid
+                || found.contains(mid)
+                || changes.get(mid).is_some_and(|c| c.at >= started && c.on)
+        });
+        changed |= self.dropped.len() != before;
         changed |= self.scans.insert(rid.to_owned(), scan) != Some(scan);
         changed
+    }
+
+    /// Forgets the stand-in of a starred message dropped for its weight
+    /// (the user's own unstar of it was stored).
+    pub fn forget_dropped(&mut self, mid: &str) -> bool {
+        self.dropped.remove(mid).is_some()
     }
 
     /// Forgets a room's scan (scanned again).
@@ -772,28 +856,26 @@ impl LaterIndex {
     pub fn remove(&mut self, mid: &str) -> bool {
         let a = self.starred.remove(mid).is_some();
         let b = self.copies.remove(mid).is_some();
-        a || b
+        let c = self.dropped.remove(mid).is_some();
+        a || b || c
     }
 
     /// The user left room `rid`.
     pub fn forget_room(&mut self, rid: &str) -> bool {
-        let before = self.starred.len() + self.copies.len() + self.scans.len();
+        let len = |s: &Self| s.starred.len() + s.copies.len() + s.scans.len() + s.dropped.len();
+        let before = len(self);
         self.starred.retain(|_, m| m.rid != rid);
         self.copies.retain(|_, m| m.rid != rid);
+        self.dropped.retain(|_, d| d.rid != rid);
         self.scans.remove(rid);
         self.pending.remove(rid);
-        before != self.starred.len() + self.copies.len() + self.scans.len()
+        before != len(self)
     }
 
     /// Rewrites the messages of room `rid` (E2E decryption, renames).
     pub fn rewrite(&mut self, rid: &str, f: &mut dyn FnMut(&mut Message) -> bool) -> bool {
-        let mut changed = false;
-        for m in self
-            .starred
-            .values_mut()
-            .chain(self.copies.values_mut())
-            .filter(|m| m.rid == rid)
-        {
+        let mut changed = self.starred.update(|_, m| m.rid == rid, f);
+        for m in self.copies.values_mut().filter(|m| m.rid == rid) {
             changed |= f(m);
         }
         changed
@@ -813,7 +895,8 @@ impl LaterIndex {
                 continue;
             }
             if me.is_some_and(|me| m.is_starred_by(me)) {
-                self.starred.insert(m.id.clone(), m);
+                self.dropped.remove(&m.id);
+                self.starred.insert(m);
             } else {
                 self.copies.insert(m.id.clone(), m);
             }
@@ -1133,6 +1216,130 @@ mod tests {
         idx.observe(&msg("f", "r", true, 6), "me", t2);
         assert!(idx.forget_room("r"));
         assert!(idx.get("f").is_none() && idx.scan("r").is_none());
+    }
+
+    fn heavy(id: &str, rid: &str, ts: i64, mib: u32) -> Message {
+        let mut m = msg(id, rid, true, ts);
+        m.weight = mib * 1024 * 1024;
+        m
+    }
+
+    /// Starred messages past [`MAX_LATER_BYTES`] (far under the count cap):
+    /// the oldest go, the index reports itself full, and each one stays
+    /// listed as a [`DroppedStar`] (starred here), which a copy, a scan or
+    /// an unstar takes away; a stand-in built from its row is not listed.
+    #[test]
+    fn starred_messages_past_the_byte_budget_drop_oldest_and_report_full() {
+        let mut idx = LaterIndex::default();
+        let t = Instant::now();
+        for n in 0..10 {
+            let mut m = heavy(&format!("m{n}"), "r", n + 1, 8);
+            m.tmid = (n == 0).then(|| "T".to_owned());
+            assert!(idx.observe(&m, "me", t));
+        }
+        assert!(idx.starred.bytes() <= MAX_LATER_BYTES);
+        assert_eq!(idx.starred().count(), 7);
+        assert!(idx.get("m0").is_none() && idx.get("m2").is_none() && idx.get("m3").is_some());
+        assert!(idx.is_full());
+        assert!(idx.is_starred("m0") && idx.is_starred("m2"));
+        assert_eq!(
+            idx.dropped_star("m0"),
+            Some(&DroppedStar {
+                rid: "r".into(),
+                tmid: Some("T".into()),
+                ts_ms: Some(1),
+            })
+        );
+        // A stand-in of its row neither lists it nor unlists it.
+        let stand_in = Message {
+            id: "m0".into(),
+            rid: "r".into(),
+            ..Default::default()
+        };
+        assert!(!idx.set_starred(&stand_in, "me", true, t));
+        assert!(!idx.set_starred(&stand_in, "me", false, t));
+        assert!(idx.get("m0").is_none() && idx.is_starred("m0"));
+        // The server's unstarred copy takes it away.
+        assert!(idx.observe(&msg("m0", "r", false, 1), "me", t));
+        assert!(!idx.is_starred("m0"));
+        // A scan that does not find it does too; one that does keeps it.
+        let t1 = t + std::time::Duration::from_millis(5);
+        idx.apply_scan_page("r", &[msg("m3", "r", true, 4)], "me", t1);
+        idx.finish_scan("r", t1, StarredScan::default());
+        assert!(!idx.is_starred("m1") && !idx.is_starred("m2"));
+        assert!(idx.is_full(), "until cleared");
+        idx.clear();
+        assert!(!idx.is_full());
+    }
+
+    /// A restore past [`MAX_LATER_BYTES`] (ten starred messages of 8 MiB)
+    /// leaves the index within its budget and full, with the oldest starred
+    /// message kept as a stand-in.
+    #[test]
+    fn a_restore_past_the_byte_budget_is_evicted_at_once() {
+        let mut idx = LaterIndex::default();
+        let msgs = (0..10)
+            .map(|n| heavy(&format!("m{n}"), "r", n + 1, 8))
+            .collect();
+        assert!(idx.restore(msgs, Vec::new(), Some("me")));
+        assert!(idx.starred.bytes() <= MAX_LATER_BYTES);
+        assert!(idx.is_full());
+        assert!(idx.get("m0").is_none() && idx.is_starred("m0"));
+        assert_eq!(
+            idx.dropped_star("m0"),
+            Some(&DroppedStar {
+                rid: "r".into(),
+                tmid: None,
+                ts_ms: Some(1),
+            })
+        );
+        assert!(idx.get("m9").is_some());
+    }
+
+    /// The running total equals a recount after every kind of change.
+    #[test]
+    fn the_later_total_follows_every_change() {
+        let mut idx = LaterIndex::default();
+        let t = Instant::now();
+        let check = |idx: &LaterIndex, at: &str| {
+            assert_eq!(idx.starred.bytes(), idx.starred.recount(), "{at}");
+        };
+        for n in 0..6 {
+            idx.observe(&heavy(&format!("a{n}"), "a", n, 1), "me", t);
+            idx.observe(&heavy(&format!("b{n}"), "b", n, 2), "me", t);
+        }
+        check(&idx, "observe");
+        let mut edited = heavy("a0", "a", 0, 3);
+        edited.msg = "edited".into();
+        assert!(idx.observe(&edited, "me", t));
+        check(&idx, "replaced");
+        idx.observe(&msg("a1", "a", false, 1), "me", t);
+        check(&idx, "unstarred copy");
+        idx.set_starred(&msg("a2", "a", true, 2), "me", false, t);
+        check(&idx, "set_starred off");
+        idx.set_starred(&msg("n", "a", false, 9), "me", true, t);
+        check(&idx, "set_starred on");
+        idx.rewrite("a", &mut |m| {
+            m.weight += 5;
+            true
+        });
+        check(&idx, "rewrite");
+        idx.remove("a3");
+        check(&idx, "remove");
+        idx.forget_room("b");
+        check(&idx, "forget_room");
+        let t1 = t + std::time::Duration::from_millis(5);
+        idx.apply_scan_page("a", &[msg("a4", "a", true, 4)], "me", t1);
+        idx.finish_scan("a", t1, StarredScan::default());
+        check(&idx, "finish_scan");
+        idx.restore(vec![heavy("r1", "a", 1, 4)], Vec::new(), Some("me"));
+        check(&idx, "restore");
+        for n in 0..9 {
+            idx.observe(&heavy(&format!("h{n}"), "h", 10 + n, 9), "me", t);
+        }
+        check(&idx, "evict");
+        idx.clear();
+        assert_eq!(idx.starred.bytes(), 0);
     }
 
     /// The blob of a service subscription captured from the dev server.

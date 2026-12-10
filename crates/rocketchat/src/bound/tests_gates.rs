@@ -532,10 +532,14 @@ fn walked_empty_list_keeps_total() {
 
 /// The budget drops a body tree past what the message has left: the
 /// message notes it (`md_dropped`), on every path and through the cache.
+/// The text and a reaction of 10,000 long names take 3 MiB of the budget
+/// (the capped `content` takes none of it).
 #[test]
 fn md_dropped_by_budget_is_marked() {
     let mut v = with(base_msg(), "msg", json!("a".repeat(MAX_TEXT)));
     v["content"] = json!({"algorithm": "rc.v1.aes-sha2", "ciphertext": "c".repeat(MAX_TEXT - 64)});
+    let users: Vec<String> = (0..10_000).map(|i| format!("{i:0>250}")).collect();
+    v["reactions"] = json!({":x:": {"usernames": users}});
     v["md"] = plain_md(8_000);
     assert!(crate::models::md::within_limits(&v["md"]));
     let m: Message = same_on_every_path(&v, &MESSAGE);
@@ -545,7 +549,7 @@ fn md_dropped_by_budget_is_marked() {
     assert!(m.bounded.md_dropped, "{:?}", m.bounded);
     assert_eq!(m.bounded.text_cut, None);
     // With room left the tree stays and nothing is noted.
-    v["content"] = Value::Null;
+    v.as_object_mut().unwrap().remove("reactions");
     let m: Message = same_on_every_path(&v, &MESSAGE);
     assert!(m.md.is_some() && !m.bounded.md_dropped);
 }

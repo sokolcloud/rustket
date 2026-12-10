@@ -849,7 +849,10 @@ fn references_share_their_budget() {
     let kept = out["mentions"].as_array().unwrap();
     assert_eq!(kept.len(), 4_096);
     assert_eq!(kept[..], mentions[..4_096]);
-    assert!(marks.is_empty());
+    assert!(marks.mentions_cut);
+    let (out, marks, _) = check(&with(base(), "mentions", json!(&mentions[..4_096])));
+    assert_eq!(out["mentions"].as_array().unwrap().len(), 4_096);
+    assert!(marks.is_empty(), "{marks:?}");
     let channels: Vec<Value> = (0..4_097)
         .map(|i| json!({"_id": format!("{i:017}"), "name": format!("c{i}"), "fname": "Channel"}))
         .collect();
@@ -864,7 +867,10 @@ fn references_share_their_budget() {
     assert_eq!(kept.last().unwrap()["_id"], long[kept.len() - 1]["_id"]);
     let r = MESSAGE_TABLE.rule("mentions").unwrap();
     assert!(super::walk::field_weight_for_tests(r, &out["mentions"]) <= 512 << 10);
-    assert!(marks.is_empty());
+    assert!(marks.mentions_cut);
+    let mut rest = marks.clone();
+    rest.mentions_cut = false;
+    assert!(rest.is_empty(), "{marks:?}");
     // A few are kept whole.
     let (out, ..) = check(&with(base(), "mentions", json!(&mentions[..100])));
     assert_eq!(out["mentions"].as_array().unwrap().len(), 100);
@@ -1358,4 +1364,168 @@ fn errors_carry_no_content() {
     let e =
         from_value::<Gated>(with(base(), "alias", json!(["secretvalue"])), &MESSAGE).unwrap_err();
     assert!(!format!("{e} {e:?}").contains("secretvalue"));
+}
+
+/// A capped part is apart from the budget: `content` at its cap leaves the
+/// whole 8 MiB to the parts after it, so 128 attachments of 60,000 bytes
+/// (about 7.4 MiB) are all kept; the record weighs at most its budget plus
+/// the cap.
+#[test]
+fn a_capped_part_leaves_the_budget_to_later_parts() {
+    let v2 = |n: usize| {
+        json!({"algorithm": "rc.v2.aes-sha2", "kid": "k".repeat(12), "iv": "i".repeat(16),
+            "ciphertext": "c".repeat(n)})
+    };
+    let size = |n: usize| super::walk::json_size(&v2(n), usize::MAX, usize::MAX).unwrap();
+    let content = v2(MAX_TEXT - size(0));
+    let atts: Vec<Value> = (0..128)
+        .map(|i| json!({"title": format!("a{i}"), "text": "t".repeat(60_000)}))
+        .collect();
+    let mut v = with(base(), "t", json!("e2e"));
+    v["content"] = content.clone();
+    v["attachments"] = json!(atts);
+    let (out, marks, weight) = check(&v);
+    assert_eq!(out["content"], content);
+    assert_eq!(out["attachments"].as_array().unwrap().len(), 128);
+    assert!(marks.is_empty(), "{marks:?}");
+    assert!(weight as usize > MESSAGE.budget, "{weight}");
+    assert!(u64::from(weight) <= MESSAGE.budget as u64 + MAX_CONTENT_WEIGHT);
+}
+
+/// `mentions_cut`: set when an entry is lost past the count, past the
+/// share, or for an over-long field (an id of 256 bytes); in the light
+/// last message too (past its 1,024 entries, or 255-byte usernames past
+/// its share). Merged, kept by `fit_to` only with a list, stored as
+/// `mentionsCut` and only when set.
+#[test]
+fn mentions_cut_marks() {
+    let entry = |i: usize| json!({"_id": format!("u{i}"), "username": format!("user{i}")});
+    let list = |n: usize| json!((0..n).map(entry).collect::<Vec<_>>());
+    let (_, marks, _) = check(&with(base(), "mentions", list(100)));
+    assert!(!marks.mentions_cut);
+    let (out, marks, _) = check(&with(base(), "mentions", list(4_097)));
+    assert_eq!(out["mentions"].as_array().unwrap().len(), 4_096);
+    assert!(marks.mentions_cut);
+    let v = with(
+        base(),
+        "mentions",
+        json!([{"_id": "i".repeat(256)}, {"_id": "ok"}]),
+    );
+    let (out, marks, _) = check(&v);
+    assert_eq!(out["mentions"].as_array().unwrap().len(), 1);
+    assert!(marks.mentions_cut, "{marks:?}");
+
+    let light = |v: &Value| walk_ref::<MessageMarks>(v, &LAST_MESSAGE).unwrap();
+    let (out, w) = light(&with(base(), "mentions", list(1_024)));
+    assert_eq!(out["mentions"].as_array().unwrap().len(), 1_024);
+    assert!(!w.marks.mentions_cut);
+    let (out, w) = light(&with(base(), "mentions", list(1_025)));
+    assert_eq!(out["mentions"].as_array().unwrap().len(), 1_024);
+    assert!(w.marks.mentions_cut);
+    let long: Vec<Value> = (0..1_024)
+        .map(|i| json!({"_id": format!("u{i}"), "username": format!("{i:0>255}")}))
+        .collect();
+    let (out, w) = light(&with(base(), "mentions", json!(long)));
+    let kept = out["mentions"].as_array().unwrap().len();
+    assert!(kept < 1_024, "{kept}");
+    assert!(w.marks.mentions_cut);
+
+    let mut a = MessageMarks::default();
+    a.merge(&MessageMarks {
+        mentions_cut: true,
+        ..MessageMarks::default()
+    });
+    assert!(a.mentions_cut && !a.is_empty());
+    let mut stored = with(base(), "mentions", list(1));
+    store_marks(&mut stored, &a);
+    assert_eq!(stored[MARKS_KEY], json!({"mentionsCut": true}));
+    let g = from_cache::<Gated>(stored.clone(), &MESSAGE).unwrap();
+    assert!(g.marks.mentions_cut);
+    stored.as_object_mut().unwrap().remove("mentions");
+    let g = from_cache::<Gated>(stored, &MESSAGE).unwrap();
+    assert!(!g.marks.mentions_cut, "{:?}", g.marks);
+    let empty = serde_json::to_value(MessageMarks::default()).unwrap();
+    assert!(empty.get("mentionsCut").is_none(), "{empty}");
+}
+
+/// The measure of a held message: its model's size and at least
+/// `VALUE_COST`; of a raw value: its walk weight.
+#[test]
+fn held_bytes_and_value_weight() {
+    let (_, _, weight) = check(&with(base(), "msg", json!("m".repeat(10_000))));
+    let m =
+        from_value::<Message>(with(base(), "msg", json!("m".repeat(10_000))), &MESSAGE).unwrap();
+    assert_eq!(m.weight, weight);
+    let size = std::mem::size_of::<Message>() as u64;
+    assert_eq!(m.held_bytes(), size + u64::from(weight));
+    assert_eq!(Message::default().held_bytes(), size + VALUE_COST as u64);
+    assert_eq!(value_weight(&json!("abc")), VALUE_COST as u64 + 3);
+    assert_eq!(
+        value_weight(&json!({"k": [null, "xy"]})),
+        super::walk::weight(&json!({"k": [null, "xy"]}))
+    );
+    assert_eq!(value_weight(&json!([null, null])), 3 * VALUE_COST as u64);
+}
+
+/// Measurement P2 (commit 7; `--ignored --nocapture`): typed bytes of a
+/// message's mentions against their weight, for the server's shape and for
+/// forged entries of one-byte strings. Requested bytes: the `Vec`'s
+/// capacity times the entry size plus every string's capacity; with the
+/// allocator: each string's allocation rounded to a 32-byte chunk (glibc's
+/// minimum, 16-byte steps).
+#[test]
+#[ignore = "measurement"]
+fn probe_p2_mention_bytes() {
+    let chunk = |n: usize| {
+        if n == 0 {
+            0
+        } else {
+            (n + 8).div_ceil(16).max(2) * 16
+        }
+    };
+    type Make = fn(usize) -> Value;
+    let shapes: [(&str, Make); 3] = [
+        ("server", |i| {
+            json!({"_id": format!("{i:017}"), "username": format!("user{i}"),
+                "name": "Firstname Lastname", "type": "user"})
+        }),
+        (
+            "forged-5",
+            |_| json!({"_id": "a", "type": "b", "username": "c", "name": "d", "fname": "e"}),
+        ),
+        ("forged-id", |_| json!({"_id": "a"})),
+    ];
+    for (label, make) in shapes {
+        let list: Vec<Value> = (0..4_096).map(make).collect();
+        let v = with(base(), "mentions", json!(list));
+        let (out, _) = walk_ref::<MessageMarks>(&v, &MESSAGE).unwrap();
+        let r = MESSAGE_TABLE.rule("mentions").unwrap();
+        let weight = super::walk::field_weight_for_tests(r, &out["mentions"]);
+        let m = parse(&out).unwrap();
+        let ms = m.mentions.unwrap();
+        let strings = |x: &Mention| {
+            [
+                Some(&x.id),
+                x.kind.as_ref(),
+                x.username.as_ref(),
+                x.name.as_ref(),
+                x.fname.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(String::capacity)
+            .collect::<Vec<_>>()
+        };
+        let vec_bytes = ms.capacity() * std::mem::size_of::<Mention>();
+        let requested: usize = vec_bytes + ms.iter().flat_map(strings).sum::<usize>();
+        let malloc: usize =
+            chunk(vec_bytes) + ms.iter().flat_map(strings).map(chunk).sum::<usize>();
+        println!(
+            "P2 {label}: {} entries, size_of {} B, weight {weight}, requested {requested} ({:.2}x), with chunks {malloc} ({:.2}x)",
+            ms.len(),
+            std::mem::size_of::<Mention>(),
+            requested as f64 / weight as f64,
+            malloc as f64 / weight as f64
+        );
+    }
 }

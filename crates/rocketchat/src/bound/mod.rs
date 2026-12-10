@@ -90,10 +90,16 @@ pub const VALUE_COST: usize = 256;
 /// Weight overhead of one entry of an identifier list: the entry weighs its
 /// string bytes plus this. It tracks the typed model of ids and usernames to
 /// about 15 %; an object entry (a mention, a channel) holds more typed bytes
-/// than it weighs, up to about 5.3× for a forged one of short strings.
+/// than it weighs: measured for 4,096 mentions (`probe_p2_mention_bytes`),
+/// 2.4× requested and 5.3× with the allocator's chunks for forged ones of
+/// one-byte strings, 1.8× and 2.6× for the server's shape.
 pub const ID_ENTRY_COST: usize = 48;
 /// Weight; a streamed element past it is refused (the transport's cap).
 pub const ELEMENT_HARD_CAP: usize = 512 << 20;
+/// Bytes the lists of one record response may keep (each element charged
+/// twice its size and its weight); past it the answer is too large. A page
+/// of 50 maximal messages keeps about 450 MiB.
+pub const ANSWER_KEPT_CAP: usize = 1 << 30;
 
 /// Deepest raw `Value` field kept (VALUE and EXEMPT classes).
 pub const MAX_VALUE_DEPTH: usize = 16;
@@ -294,6 +300,9 @@ pub enum Flag {
     /// A message's `md` was dropped by the budget or failed to normalize
     /// (its `msg` was not cut).
     MdDropped,
+    /// A message's `mentions` lost an entry: an over-long one, or past the
+    /// count or the share.
+    MentionsCut,
 }
 
 /// Original counts of membership lists whose tail is kept.
@@ -380,9 +389,11 @@ pub enum Short {
     Head,
     /// Kept if it fits, else removed, with the mark.
     Drop(Option<Flag>),
-    /// Kept whole up to this weight and counted like `Keep`; past it removed
-    /// with the rule's mark. For a value whose JSON bound does not bound its
-    /// weight and whose fate the budget must not decide.
+    /// Kept whole up to this weight, apart from the budget (it leaves the
+    /// remaining weight to the later parts); past it removed with the rule's
+    /// mark. For a value whose JSON bound does not bound its weight and whose
+    /// fate the budget must not decide. A record's weight is at most its
+    /// budget plus the caps of its capped parts.
     Capped(u64),
     /// A list keeps the head that fits, anything else is removed; with the mark.
     Fit(Option<Flag>),
@@ -746,15 +757,16 @@ pub fn weight_of(v: &Value, p: &Profile) -> u32 {
     walk::weigh_record(v, p.table)
 }
 
-/// The weight of a raw value (§3.3.3 without identifier lists): what the
-/// transport counts against [`ELEMENT_HARD_CAP`] while it reads, through
-/// [`raw_node_weight`] and [`raw_key_weight`].
-#[cfg(test)]
-pub(crate) fn raw_weight(v: &Value) -> u64 {
+/// The weight of a raw value (§3.3.3 without identifier lists): string and
+/// key bytes plus [`VALUE_COST`] per value. What the transport counts against
+/// [`ELEMENT_HARD_CAP`] while it reads (through [`raw_node_weight`] and
+/// [`raw_key_weight`]), and the measure of a raw value a collection keeps.
+/// It reads the whole value once.
+pub fn value_weight(v: &Value) -> u64 {
     walk::weight(v)
 }
 
-/// [`raw_weight`] counted while a value is read: a value adds
+/// [`value_weight`] counted while a value is read: a value adds
 /// `raw_node_weight(string bytes or 0)`, an object key `raw_key_weight(bytes)`.
 pub(crate) use walk::{key_weight as raw_key_weight, node_weight as raw_node_weight};
 
@@ -765,16 +777,28 @@ pub(crate) fn raw_json_size(v: &Value, limit: usize, max_depth: usize) -> Option
 }
 
 /// The model of a network record (REST): walked in place, marks derived only.
-pub fn from_value<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
+pub fn from_value<T: Bounded>(v: Value, p: &Profile) -> Result<T, GateError> {
+    from_value_weighed(v, p).map(|(t, _)| t)
+}
+
+/// [`from_value`], and the walked record's weight.
+pub fn from_value_weighed<T: Bounded>(mut v: Value, p: &Profile) -> Result<(T, u32), GateError> {
     let w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
-    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
+    Ok((t, w.weight))
 }
 
 /// The model of a borrowed network record (the DDP pump). It copies as
 /// [`walk_ref`] does: a caller that owns the value should use [`from_value`].
 pub fn from_ref<T: Bounded>(v: &Value, p: &Profile) -> Result<T, GateError> {
+    from_ref_weighed(v, p).map(|(t, _)| t)
+}
+
+/// [`from_ref`], and the walked record's weight.
+pub fn from_ref_weighed<T: Bounded>(v: &Value, p: &Profile) -> Result<(T, u32), GateError> {
     let (v, w) = walk_ref::<T::Marks>(v, p).inspect_err(|r| log_refused(p, r))?;
-    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
+    Ok((t, w.weight))
 }
 
 /// The model of a cached record: the stored marks are taken out, the record
@@ -887,6 +911,11 @@ pub struct MessageMarks {
     /// wrong-typed `md` is removed without this mark.
     #[serde(skip_serializing_if = "is_false")]
     pub md_dropped: bool,
+    /// `mentions` lost entries (an over-long one, past the count, or past
+    /// their share of the weight): a user missing from the list may still be
+    /// mentioned in `msg`. Kept only beside a `mentions` list.
+    #[serde(skip_serializing_if = "is_false")]
+    pub mentions_cut: bool,
 }
 
 impl Marks for MessageMarks {
@@ -912,6 +941,7 @@ impl Marks for MessageMarks {
             Note::Flag(Flag::PayloadPruned) => self.payload_pruned = true,
             Note::Flag(Flag::EncryptedTooLarge) => self.encrypted_too_large = true,
             Note::Flag(Flag::MdDropped) => self.md_dropped = true,
+            Note::Flag(Flag::MentionsCut) => self.mentions_cut = true,
             Note::Total(..) | Note::Flag(_) | Note::LastMessage(_) => {}
         }
     }
@@ -932,6 +962,7 @@ impl Marks for MessageMarks {
         self.payload_pruned |= o.payload_pruned;
         self.encrypted_too_large |= o.encrypted_too_large;
         self.md_dropped |= o.md_dropped;
+        self.mentions_cut |= o.mentions_cut;
     }
 
     fn is_empty(&self) -> bool {
@@ -958,6 +989,8 @@ impl Marks for MessageMarks {
         self.starred_total = fit_total(self.starred_total, walked, "starred");
         // A cut `msg` drops `md` and is shown plain with its note.
         self.md_dropped &= walked.get("md").is_none() && self.text_cut.is_none();
+        // A cut list is kept (maybe empty); without one nothing was cut.
+        self.mentions_cut &= walked.get("mentions").is_some_and(Value::is_array);
     }
 }
 

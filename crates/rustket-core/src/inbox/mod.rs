@@ -252,19 +252,50 @@ fn group_mentions_count(s: &rocketchat::models::Subscription) -> bool {
 }
 
 /// `m` mentions the user (`username` / user id `uid`) by name; `@all` and
-/// `@here` do not count.
+/// `@here` do not count. When the gate cut the list (`mentions_cut`), an
+/// `@username` word in the text counts too.
 pub fn mentions_me(m: &Message, username: &str, uid: &str) -> bool {
     m.mentions
         .iter()
         .flatten()
         .any(|x| x.username.as_deref() == Some(username) || (!uid.is_empty() && x.id == uid))
+        || (m.bounded.mentions_cut && !username.is_empty() && mentions_word(&m.msg, username))
 }
 
-/// `m` mentions `@all` or `@here`.
+/// `m` mentions `@all` or `@here` (in the text too when the gate cut the
+/// list).
 pub fn is_group_mention(m: &Message) -> bool {
     m.mentions.iter().flatten().any(|x| {
         matches!(x.id.as_str(), "all" | "here")
             || matches!(x.username.as_deref(), Some("all" | "here"))
+    }) || (m.bounded.mentions_cut
+        && (mentions_word(&m.msg, "all") || mentions_word(&m.msg, "here")))
+}
+
+/// `text` holds `@name` as a word of its own: not inside another word, and
+/// not the start of a longer name (`@meow` is not `@me`; a sentence's final
+/// `.` ends it). One pass over the text. Read only when the gate cut the
+/// mention list (`mentions_cut`). It accepts a little more than the server's
+/// parser, which wants the start of the text, white space or `>` before the
+/// `@` and compares the name's case: `(@me)` and `@ME` count here, so a cut
+/// list errs towards an extra mention.
+fn mentions_word(text: &str, name: &str) -> bool {
+    let name_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
+    let b = text.as_bytes();
+    text.match_indices('@').any(|(at, _)| {
+        let start = at + 1;
+        let end = start + name.len();
+        if at > 0 && (name_char(b[at - 1]) || b[at - 1] == b'@') {
+            return false;
+        }
+        if end > b.len() || !b[start..end].eq_ignore_ascii_case(name.as_bytes()) {
+            return false;
+        }
+        match b.get(end) {
+            None => true,
+            Some(b'.') => b.get(end + 1).is_none_or(|c| !name_char(*c)),
+            Some(c) => !name_char(*c),
+        }
     })
 }
 

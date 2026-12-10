@@ -446,7 +446,7 @@ static MENTIONS: ListRule = ListRule {
     max: 4096,
     keep: Keep::Head,
     total: None,
-    mark: None,
+    mark: Some(Flag::MentionsCut),
     id_cost: true,
     shown: None,
 };
@@ -686,7 +686,8 @@ const MESSAGE_RULES: &[Rule] = &[
     r("comment", "comment", Class::Prose, MAX_PROSE, Slot::Lenient).order(10, Short::Drop(None)),
 ];
 
-/// A message as the timeline holds it: 8 MiB of weight.
+/// A message as the timeline holds it: 8 MiB of weight, its capped
+/// `content` apart (so at most about 9 MiB).
 pub static MESSAGE: Profile = Profile {
     name: "MESSAGE",
     table: &MESSAGE_TABLE,
@@ -1018,7 +1019,7 @@ static LIGHT_MENTIONS: ListRule = ListRule {
     max: 1024,
     keep: Keep::Head,
     total: None,
-    mark: None,
+    mark: Some(Flag::MentionsCut),
     id_cost: true,
     shown: None,
 };
@@ -1753,15 +1754,15 @@ static EMAILS: ListRule = ListRule {
     shown: None,
 };
 
-/// `settings` of the own user: `preferences` are written back by
-/// `users.setPreferences` (EXEMPT); `profile` is not read.
+/// `settings` of the own user: only `preferences`, written back by
+/// `users.setPreferences` (EXEMPT) and kept apart from the budget: they are
+/// set by the user or an administrator only, and their absence acts (the
+/// service room binding, `dontAskAgainList`). `profile` (the server writes
+/// only `{}` there, nothing reads it) has no rule: it is removed unweighed.
 pub static USER_SETTINGS: Table = Table {
     name: "USER_SETTINGS",
     model: "UserSettings",
-    rules: &[
-        r("profile", "profile", Class::Value, 16 * KIB, Slot::Any),
-        r("preferences", "preferences", Class::Exempt, 0, Slot::Opt),
-    ],
+    rules: &[r("preferences", "preferences", Class::Exempt, 0, Slot::Opt)],
 };
 
 pub static ENABLED: Table = Table {

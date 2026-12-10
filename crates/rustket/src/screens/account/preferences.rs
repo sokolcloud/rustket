@@ -621,7 +621,6 @@ mod tests {
             id: "u1".into(),
             language: Some("ru".into()),
             settings: Some(UserSettings {
-                profile: None,
                 preferences: prefs.as_object().cloned(),
             }),
             ..Default::default()

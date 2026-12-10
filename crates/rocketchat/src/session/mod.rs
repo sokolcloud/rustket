@@ -227,6 +227,11 @@ pub struct SessionOptions {
     /// Capacity of the [`SessionEvents`] channel. When it is full, stream events
     /// are dropped and a [`SessionEvent::Resync`] is queued instead.
     pub event_capacity: usize,
+    /// Weight of the stream events queued in the [`SessionEvents`] channel
+    /// (their records' gate weight, or about 1 KiB for an event without
+    /// one). Past it stream events are dropped as when the channel is full;
+    /// one event is let through alone however heavy.
+    pub event_weight_capacity: u64,
     /// Capacity of the DDP data message feed (clamped by meteor-ddp to 65536).
     pub feed_capacity: usize,
     pub heartbeat: HeartbeatConfig,
@@ -255,6 +260,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             event_capacity: 10_000,
+            event_weight_capacity: 256 << 20,
             feed_capacity: 16_384,
             heartbeat: HeartbeatConfig::default(),
             backoff: BackoffConfig::default(),
@@ -280,21 +286,31 @@ impl SessionOptions {
 }
 
 /// The consumer side of a session's events. Ends after the terminal event
-/// (session closed, dropped or logged out).
+/// (session closed, dropped or logged out). Every read gives the event's
+/// weight back to the pump's gauge.
 #[derive(Debug)]
 pub struct SessionEvents {
-    rx: mpsc::Receiver<SessionEvent>,
+    rx: mpsc::Receiver<pump::Queued>,
+    gauge: Arc<pump::Gauge>,
 }
 
 impl SessionEvents {
     /// Next event; `None` once the session has stopped and all events were read.
     pub async fn recv(&mut self) -> Option<SessionEvent> {
-        self.rx.recv().await
+        let q = self.rx.recv().await?;
+        Some(self.taken(q))
     }
 
     /// Next event if one is queued.
     pub fn try_recv(&mut self) -> Option<SessionEvent> {
-        self.rx.try_recv().ok()
+        let q = self.rx.try_recv().ok()?;
+        Some(self.taken(q))
+    }
+
+    fn taken(&self, q: pump::Queued) -> SessionEvent {
+        self.gauge.sub(q.weight);
+        self.gauge.read(&q.event);
+        q.event
     }
 }
 
@@ -302,7 +318,17 @@ impl Stream for SessionEvents {
     type Item = SessionEvent;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
+        self.rx.poll_recv(cx).map(|q| q.map(|q| self.taken(q)))
+    }
+}
+
+/// The events still queued give their weight back.
+impl Drop for SessionEvents {
+    fn drop(&mut self) {
+        self.rx.close();
+        while let Ok(q) = self.rx.try_recv() {
+            self.gauge.sub(q.weight);
+        }
     }
 }
 
@@ -676,6 +702,7 @@ impl Session {
         let url = url::Url::parse(&rest.server().websocket())
             .map_err(|e| Error::Url(format!("websocket url: {e}")))?;
         let (tx, rx) = mpsc::channel(options.event_capacity.max(16));
+        let gauge = Arc::new(pump::Gauge::new(options.event_weight_capacity));
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         let core = Arc::new(Core {
             credentials,
@@ -774,16 +801,20 @@ impl Session {
         core.emit(SessionEvent::Connection(ConnectionState::Connected));
         core.emit(SessionEvent::Ready { me: Box::new(me) });
         let observer = Arc::downgrade(core);
-        tokio::spawn(pump::run(tx, ctl_rx, Some(feed), move |event| {
-            observer.upgrade().is_none_or(|core| core.observe(event))
-        }));
+        tokio::spawn(pump::run(
+            tx,
+            gauge.clone(),
+            ctl_rx,
+            Some(feed),
+            move |event| observer.upgrade().is_none_or(|core| core.observe(event)),
+        ));
         tokio::spawn(supervisor::monitor(
             Arc::downgrade(core),
             session.ddp.watch_state(),
             initial_state,
             session.options.resync_wait,
         ));
-        Ok((session, SessionEvents { rx }))
+        Ok((session, SessionEvents { rx, gauge }))
     }
 
     fn spawn_supervisor(&self, spec: StreamSpec, extra: Option<watch::Receiver<()>>) -> u64 {

@@ -124,6 +124,11 @@ pub struct RestConfig {
     /// Weight past which one element of a record response is refused while
     /// it is read ([`crate::bound::ELEMENT_HARD_CAP`]; smaller only in tests).
     pub element_weight_cap: usize,
+    /// Bytes past which the lists of one record response keep too much: each
+    /// kept element is charged twice its size and its weight, and the answer
+    /// is [`Error::BodyTooLarge`] past it ([`crate::bound::ANSWER_KEPT_CAP`];
+    /// smaller only in tests).
+    pub answer_kept_cap: usize,
 }
 
 impl Default for RestConfig {
@@ -135,6 +140,7 @@ impl Default for RestConfig {
             upload_response_timeout: Duration::from_secs(120),
             max_foreign_redirects: 5,
             element_weight_cap: crate::bound::ELEMENT_HARD_CAP,
+            answer_kept_cap: crate::bound::ANSWER_KEPT_CAP,
         }
     }
 }

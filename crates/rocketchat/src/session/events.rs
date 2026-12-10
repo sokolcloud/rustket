@@ -488,29 +488,44 @@ pub enum SessionEvent {
 /// Every value is weighed on the borrowed frame before anything of it is
 /// copied (design §3.2.6).
 pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
+    decode_weighed(msg).map(|(event, _)| event)
+}
+
+/// What a decoded event is charged in the session's event queue: an event
+/// without a record or a raw value (ids, names, small typed payloads).
+pub(crate) const EVENT_BASE_WEIGHT: u64 = 1024;
+
+/// [`decode_event`], and the weight the event queue charges for it: the
+/// gate's weight of the records it carries (without a second walk), else
+/// [`EVENT_BASE_WEIGHT`] plus the weight of the raw value it keeps.
+pub(crate) fn decode_weighed(msg: &DataMessage) -> Option<(SessionEvent, u64)> {
     let event_name = msg.event_name().unwrap_or_default();
     let args = msg.args().unwrap_or_default();
     // `stream-apps` events stay `Unknown` (no dedicated variant yet) without
     // the "undecoded" log line.
     if msg.collection == streams::APPS {
-        return Some(SessionEvent::Unknown {
+        let event = SessionEvent::Unknown {
             collection: msg.collection.clone(),
             event_name: event_name.to_owned(),
             args: apps_args(args),
-        });
+        };
+        return Some(weighed(event, 0, args));
     }
     // The typed omnichannel decode comes before `Unknown` and its cap: a
     // livechat room whose raw last message is megabytes is light once gated.
-    let gated = match decode_gated(&msg.collection, event_name, args) {
-        Gated::Other => super::omnichannel::decode_typed(&msg.collection, event_name, args),
+    let mut gate_weight = 0;
+    let gated = match decode_gated(&msg.collection, event_name, args, &mut gate_weight) {
+        Gated::Other => {
+            super::omnichannel::decode_typed(&msg.collection, event_name, args, &mut gate_weight)
+        }
         g => g,
     };
     match gated {
-        Gated::Event(ev) => return Some(ev),
+        Gated::Event(ev) => return Some(weighed(ev, gate_weight, args)),
         Gated::Refused => return None,
         Gated::Other => {}
     }
-    match decode_known(&msg.collection, event_name, args) {
+    let event = match decode_known(&msg.collection, event_name, args) {
         Ok(Some(ev)) => Some(ev),
         Err(Over) => {
             tracing::debug!(
@@ -540,7 +555,34 @@ pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
                 args: unknown_args(args),
             })
         }
+    };
+    event.map(|ev| weighed(ev, 0, args))
+}
+
+/// `event` with its weight: `gate_weight` when a gate made its record,
+/// otherwise [`EVENT_BASE_WEIGHT`] plus the weight of the raw value it keeps
+/// (for `uiInteraction` the frame's payload it was read from, at most 4 MiB
+/// of JSON).
+fn weighed(event: SessionEvent, gate_weight: u64, args: &[Value]) -> (SessionEvent, u64) {
+    if gate_weight > 0 {
+        return (event, gate_weight);
     }
+    let value = match &event {
+        SessionEvent::Unknown { args, .. } => bound::value_weight(args),
+        SessionEvent::UserData(v)
+        | SessionEvent::Banner(v)
+        | SessionEvent::Calendar(v)
+        | SessionEvent::Webdav(v) => bound::value_weight(v),
+        SessionEvent::UiInteraction(_) => args.first().map_or(0, bound::value_weight),
+        SessionEvent::Notification(n) => n
+            .payload
+            .message
+            .content
+            .as_ref()
+            .map_or(0, bound::value_weight),
+        _ => 0,
+    };
+    (event, EVENT_BASE_WEIGHT.saturating_add(value))
 }
 
 /// [`decode_event`] of one stream data message given by its parts (tests and
@@ -702,7 +744,9 @@ pub(super) enum Gated {
 /// and subscriptions of `{uid}/rooms-changed` and `{uid}/subscriptions-changed`.
 /// A record goes through the gate on the borrowed frame ([`bound::from_ref`],
 /// which copies only what it keeps).
-fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
+///
+/// `weight` gains the gate's weight of each record kept.
+fn decode_gated(collection: &str, event: &str, args: &[Value], weight: &mut u64) -> Gated {
     let kind = event.split_once('/').map(|(_, k)| k);
     match (collection, kind) {
         (streams::ROOM_MESSAGES, _) => {
@@ -714,7 +758,7 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
                 .and_then(|meta| meta.get("roomParticipant"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            match gate::<Message>(first, &bound::MESSAGE) {
+            match gate::<Message>(first, &bound::MESSAGE, weight) {
                 Ok(m) => Gated::Event(SessionEvent::Message {
                     message: Box::new(m),
                     room_participant,
@@ -723,7 +767,10 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
             }
         }
         (streams::NOTIFY_USER, Some("message")) => {
-            match args.first().map(|v| gate::<Message>(v, &bound::MESSAGE)) {
+            match args
+                .first()
+                .map(|v| gate::<Message>(v, &bound::MESSAGE, weight))
+            {
                 Some(Ok(m)) => Gated::Event(SessionEvent::EphemeralMessage(Box::new(m))),
                 Some(Err(g)) => g,
                 None => Gated::Other,
@@ -734,13 +781,15 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
             None => Gated::Other,
         },
         (streams::NOTIFY_USER, Some("rooms-changed")) => {
-            changed::<Room>(args, &bound::ROOM, |kind, room| SessionEvent::RoomChanged {
-                kind,
-                room: Box::new(room),
+            changed::<Room>(args, &bound::ROOM, weight, |kind, room| {
+                SessionEvent::RoomChanged {
+                    kind,
+                    room: Box::new(room),
+                }
             })
         }
         (streams::NOTIFY_USER, Some("subscriptions-changed")) => {
-            changed::<Subscription>(args, &bound::SUBSCRIPTION, |kind, sub| {
+            changed::<Subscription>(args, &bound::SUBSCRIPTION, weight, |kind, sub| {
                 SessionEvent::SubscriptionChanged {
                     kind,
                     sub: Box::new(sub),
@@ -756,6 +805,7 @@ fn decode_gated(collection: &str, event: &str, args: &[Value]) -> Gated {
 fn changed<T: Bounded>(
     args: &[Value],
     p: &bound::Profile,
+    weight: &mut u64,
     event: impl FnOnce(ChangeKind, T) -> SessionEvent,
 ) -> Gated {
     let kind = args
@@ -765,16 +815,21 @@ fn changed<T: Bounded>(
     let (Some(kind), Some(v)) = (kind, args.get(1)) else {
         return Gated::Other;
     };
-    match gate::<T>(v, p) {
+    match gate::<T>(v, p, weight) {
         Ok(t) => Gated::Event(event(kind, t)),
         Err(g) => g,
     }
 }
 
-/// A streamed record through the gate; `Err` is what its event becomes
-/// when it is not kept ([`Gated::Refused`] or [`Gated::Other`]).
-pub(super) fn gate<T: Bounded>(v: &Value, p: &bound::Profile) -> Result<T, Gated> {
-    bound::from_ref::<T>(v, p).map_err(|e| match e {
+/// A streamed record through the gate, its weight added to `weight`; `Err`
+/// is what its event becomes when it is not kept ([`Gated::Refused`] or
+/// [`Gated::Other`]).
+pub(super) fn gate<T: Bounded>(
+    v: &Value,
+    p: &bound::Profile,
+    weight: &mut u64,
+) -> Result<T, Gated> {
+    let (t, w) = bound::from_ref_weighed::<T>(v, p).map_err(|e| match e {
         bound::GateError::Refused(_) => Gated::Refused,
         bound::GateError::Invalid(e) => {
             tracing::debug!(
@@ -784,7 +839,9 @@ pub(super) fn gate<T: Bounded>(v: &Value, p: &bound::Profile) -> Result<T, Gated
             );
             Gated::Other
         }
-    })
+    })?;
+    *weight = weight.saturating_add(u64::from(w));
+    Ok(t)
 }
 
 /// Characters of a notification's `title` and its room `name`.

@@ -126,7 +126,7 @@ fn video_conference_members_within_their_share() {
     let mut v = call((0..MAX_CALL_MEMBERS).map(heavy).collect());
     walk::<()>(&mut v, &VIDEO_CONFERENCE).unwrap();
     let users = v["users"].as_array().unwrap();
-    let kept: u64 = users.iter().map(raw_weight).sum();
+    let kept: u64 = users.iter().map(value_weight).sum();
     assert!(kept <= CALL_MEMBERS_SHARE as u64, "{kept}");
     assert!(users.len() < MAX_CALL_MEMBERS);
     assert_eq!(users.last().unwrap()["_id"], "m999");
@@ -139,7 +139,7 @@ fn call_member_weight_fits_the_share() {
     let weigh = |m: Value| {
         let mut v = call(vec![m]);
         walk::<()>(&mut v, &VIDEO_CONFERENCE).unwrap();
-        raw_weight(&v["users"][0])
+        value_weight(&v["users"][0])
     };
     // A server id, a long ordinary username and name.
     let mut m = member(0);
@@ -407,11 +407,11 @@ fn contact_channels_within_their_share() {
     v["channels"] = (0..MAX_CONTACT_CHANNELS).map(heavy).collect();
     walk::<()>(&mut v, &CONTACT).unwrap();
     let channels = v["channels"].as_array().unwrap();
-    let kept: u64 = channels.iter().map(raw_weight).sum();
+    let kept: u64 = channels.iter().map(value_weight).sum();
     assert!(kept <= CONTACT_CHANNELS_SHARE as u64, "{kept}");
     assert!(!channels.is_empty() && channels.len() < MAX_CONTACT_CHANNELS);
     assert_eq!(channels[0]["visitor"]["visitorId"], "v0");
-    let heavy_weight = raw_weight(&channels[0]);
+    let heavy_weight = value_weight(&channels[0]);
     // An ordinary channel fits 64 times.
     let mut v = contact(MAX_CONTACT_CHANNELS);
     walk::<()>(&mut v, &CONTACT).unwrap();
@@ -420,7 +420,7 @@ fn contact_channels_within_their_share() {
     println!(
         "contact channel weight: ordinary {}, heavy {heavy_weight}, share {CONTACT_CHANNELS_SHARE}, \
          heavy channels in the share {}",
-        raw_weight(&channels[0]),
+        value_weight(&channels[0]),
         CONTACT_CHANNELS_SHARE as u64 / heavy_weight
     );
 }
@@ -669,16 +669,16 @@ fn report_rooms_within_their_share() {
     v["rooms"] = (0..MAX_REPORT_ROOMS).map(heavy).collect();
     walk::<()>(&mut v, &REPORTED_MESSAGES_ROW).unwrap();
     let rooms = v["rooms"].as_array().unwrap();
-    let kept: u64 = rooms.iter().map(raw_weight).sum();
+    let kept: u64 = rooms.iter().map(value_weight).sum();
     assert!(kept <= REPORT_ROOMS_SHARE as u64, "{kept}");
     assert!(!rooms.is_empty() && rooms.len() < MAX_REPORT_ROOMS);
     assert_eq!(rooms[0]["t"], "c");
-    let heavy_weight = raw_weight(&rooms[0]);
+    let heavy_weight = value_weight(&rooms[0]);
     let mut v = reported_row(MAX_REPORT_ROOMS);
     walk::<()>(&mut v, &REPORTED_MESSAGES_ROW).unwrap();
     let rooms = v["rooms"].as_array().unwrap();
     assert_eq!(rooms.len(), MAX_REPORT_ROOMS);
-    let ordinary = raw_weight(&rooms[0]);
+    let ordinary = value_weight(&rooms[0]);
     println!(
         "report room weight: ordinary {ordinary}, heavy {heavy_weight}, share {REPORT_ROOMS_SHARE}, \
          heavy rooms in the share {}",

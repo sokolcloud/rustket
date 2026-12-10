@@ -1325,6 +1325,7 @@ fn thread_item(
     let rid = e.rid();
     let me = ws.user_id();
     let parent = idx.parent(tmid).filter(|p| p.rid == rid);
+    let dropped = idx.dropped(tmid).filter(|d| d.rid == rid);
     let unread = e.sub.as_ref().and_then(|s| thread_unread(s, tmid));
     let kept = idx.is_kept(tmid) && opts.layout.threads != ThreadsMode::Unread;
     let title = match parent {
@@ -1357,12 +1358,18 @@ fn thread_item(
         title,
         author,
         avatar,
-        tlm: parent.and_then(crate::thread_index::activity),
+        // A parent dropped for its weight keeps its place and its follow.
+        tlm: match parent {
+            Some(p) => crate::thread_index::activity(p),
+            None => dropped.and_then(|d| d.activity),
+        },
         tcount: parent.and_then(|p| p.tcount).unwrap_or(0),
         unread,
         kept,
-        following: me
-            .is_some_and(|id| parent.is_some_and(|p| p.replies.iter().flatten().any(|u| u == id))),
+        following: match parent {
+            Some(p) => me.is_some_and(|id| p.replies.iter().flatten().any(|u| u == id)),
+            None => dropped.is_some_and(|d| d.follows),
+        },
         starred: idx.is_starred(tmid),
         flag: (kind_of(e) != RoomKind::Omnichannel)
             .then(|| ws.thread_flag(tmid))
@@ -3245,6 +3252,25 @@ mod tests {
             parent("t2", "a", 100, "carol"),
         ]);
         ws
+    }
+
+    /// A parent dropped for its weight (`ThreadIndex::dropped`) shows as
+    /// unavailable, keeps its place by its activity and the user's follow
+    /// (its menu offers Unfollow).
+    #[test]
+    fn a_parent_dropped_for_weight_keeps_its_row() {
+        let mut ws = threads_ws(ThreadsMode::Unread);
+        let mut heavy = parent("t3", "a", 200, "me");
+        heavy.weight = u32::try_from(crate::thread_index::MAX_PARENT_BYTES).unwrap();
+        ws.apply_thread_parents(vec![heavy]);
+        assert!(ws.thread_index().dropped("t3").is_some());
+        let s = compute(&ws, &thread_opts(ThreadsMode::Unread), "");
+        let rows = &s[0].threads;
+        assert_eq!(tmids(rows), ["t1", "t3", "t2"]);
+        let t3 = rows.iter().find(|r| r.tmid == "t3").unwrap();
+        assert_eq!(t3.title, ThreadTitle::Unavailable);
+        assert_eq!(t3.tlm, Some(ts(200)));
+        assert!(t3.following);
     }
 
     #[test]

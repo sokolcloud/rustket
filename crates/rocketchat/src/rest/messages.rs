@@ -512,8 +512,9 @@ impl HistoryCursor {
                 )
                 .await;
             let page = match page {
-                // Only the `loadHistory` fallback has a size bound: a smaller
-                // page fits (at 1 it always does for a real server).
+                // The answer kept too much (both paths) or its body was too
+                // long (`loadHistory`): a smaller page fits (at 1 it always
+                // does for a real server).
                 Err(crate::Error::BodyTooLarge) if limit > 1 => {
                     limit /= 2;
                     ceiling = limit;

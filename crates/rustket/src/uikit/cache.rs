@@ -2,27 +2,76 @@
 //! the size guard and a full decode, so it must not run on every frame.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use rocketchat::models::Message;
 use rocketchat::uikit::LayoutBlock;
 use serde_json::Value;
 
-/// Entries kept before the cache starts over.
+/// Entries kept; the oldest go first.
 const CAPACITY: usize = 512;
+/// What the entries may hold ([`Entry::bytes`]); the oldest go first, the
+/// newest always stays. Several maximal block messages on screen at once
+/// replace each other and are decoded again on each view pass.
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The raw `blocks` an entry was decoded from, and the result.
 struct Entry {
     raw: Value,
     decoded: Option<Rc<Vec<LayoutBlock>>>,
+    /// Twice the raw value's gate weight: the raw clone and, at most as
+    /// much, the decoded blocks.
+    bytes: u64,
+}
+
+type Key = (String, String);
+
+/// By room and message id, in insertion order, with the running total of
+/// the entries' bytes.
+#[derive(Default)]
+struct Cache {
+    entries: HashMap<Key, Entry>,
+    order: VecDeque<Key>,
+    bytes: u64,
+}
+
+impl Cache {
+    fn get(&self, key: &Key) -> Option<&Entry> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: Key, raw: Value, decoded: Option<Rc<Vec<LayoutBlock>>>) {
+        let bytes = 2 * rocketchat::bound::value_weight(&raw);
+        self.bytes += bytes;
+        let e = Entry {
+            raw,
+            decoded,
+            bytes,
+        };
+        if let Some(old) = self.entries.insert(key.clone(), e) {
+            self.bytes -= old.bytes;
+            if let Some(i) = self.order.iter().position(|k| *k == key) {
+                self.order.remove(i);
+            }
+        }
+        self.order.push_back(key);
+        while self.entries.len() > CAPACITY || (self.bytes > MAX_BYTES && self.entries.len() > 1) {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(e) = self.entries.remove(&old) {
+                self.bytes -= e.bytes;
+            }
+        }
+    }
 }
 
 thread_local! {
     /// By room and message id. The cache is shared by all servers, and ids
     /// and timestamps are chosen by whoever delivers a message, so a hit
     /// counts only when the stored raw blocks equal the message's.
-    static CACHE: RefCell<HashMap<(String, String), Entry>> = RefCell::new(HashMap::new());
+    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
 }
 
 /// The decoded blocks of `m`; `None` when it has none (or only blocks the
@@ -40,17 +89,7 @@ pub fn blocks(m: &Message) -> Option<Rc<Vec<LayoutBlock>>> {
             return e.decoded.clone();
         }
         let decoded = m.has_blocks().then(|| Rc::new(m.uikit_blocks()));
-        let mut c = c.borrow_mut();
-        if c.len() >= CAPACITY && !c.contains_key(&key) {
-            c.clear();
-        }
-        c.insert(
-            key,
-            Entry {
-                raw: raw.clone(),
-                decoded: decoded.clone(),
-            },
-        );
+        c.borrow_mut().insert(key, raw.clone(), decoded.clone());
         decoded
     })
 }
@@ -118,6 +157,68 @@ mod tests {
                 .zip(blocks(&forged))
                 .is_some_and(|(a, b)| Rc::ptr_eq(&a, &b))
         );
+    }
+
+    /// `n` divider blocks: a raw value of about `n` × 768 bytes of weight.
+    fn dividers(n: usize) -> Value {
+        Value::Array(vec![json!({"type": "divider"}); n])
+    }
+
+    fn cached(rid: &str, id: &str) -> bool {
+        CACHE.with(|c| c.borrow().get(&(rid.to_owned(), id.to_owned())).is_some())
+    }
+
+    fn check() {
+        CACHE.with(|c| {
+            let c = c.borrow();
+            let sum: u64 = c.entries.values().map(|e| e.bytes).sum();
+            assert_eq!(c.bytes, sum);
+            assert_eq!(c.order.len(), c.entries.len());
+        });
+    }
+
+    /// Past [`MAX_BYTES`] the oldest entries go, one by one (the cache no
+    /// longer starts over), far under the count.
+    #[test]
+    fn entries_past_the_byte_budget_go_oldest_first() {
+        let raw = dividers(4000);
+        let each = 2 * rocketchat::bound::value_weight(&raw);
+        let fit = (MAX_BYTES / each) as usize;
+        assert!(fit > 2 && fit < CAPACITY, "{each}");
+        for n in 0..=fit {
+            let mut m = message("r", raw.clone());
+            m.id = format!("m{n}");
+            assert!(blocks(&m).is_some());
+            check();
+        }
+        assert!(!cached("r", "m0"), "the oldest went");
+        assert!(cached("r", "m1") && cached("r", &format!("m{fit}")));
+        CACHE.with(|c| assert!(c.borrow().bytes <= MAX_BYTES));
+        // New content under a known id replaces it and is the newest.
+        let mut m = message("r", dividers(3));
+        m.id = "m1".into();
+        assert!(blocks(&m).is_some());
+        check();
+        let mut n = message("r", dividers(8000));
+        n.id = "next".into();
+        blocks(&n);
+        assert!(cached("r", "m1") && !cached("r", "m2"));
+    }
+
+    /// One entry over the budget is still cached (alone): here blocks the
+    /// size guard drops (a decoded list within its limits stays under the
+    /// budget), whose answer is cached too.
+    #[test]
+    fn a_heavy_entry_is_still_cached_alone() {
+        let light = message("r", button("app", "one"));
+        assert!(blocks(&light).is_some());
+        let mut heavy = message("r", dividers(40_000));
+        heavy.id = "heavy".into();
+        let raw = heavy.blocks.clone().unwrap_or_default();
+        assert!(2 * rocketchat::bound::value_weight(&raw) > MAX_BYTES);
+        assert!(blocks(&heavy).is_none());
+        assert!(cached("r", "heavy") && !cached("r", "same-id"));
+        check();
     }
 
     #[test]

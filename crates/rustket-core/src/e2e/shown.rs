@@ -95,7 +95,8 @@ pub fn is_stub(m: &Message) -> bool {
 
 /// The marks of `b` that stay true of an encrypted message once its
 /// decrypted payload replaced its text and attachments: the envelope's and
-/// the membership lists'. What `cache::sanitize` keeps of a processed row.
+/// those of the membership and mention lists. What `cache::sanitize` keeps
+/// of a processed row.
 pub fn envelope_marks(b: &MessageMarks) -> MessageMarks {
     MessageMarks {
         more_reactions: b.more_reactions,
@@ -103,6 +104,7 @@ pub fn envelope_marks(b: &MessageMarks) -> MessageMarks {
         replies_total: b.replies_total,
         starred_total: b.starred_total,
         encrypted_too_large: b.encrypted_too_large,
+        mentions_cut: b.mentions_cut,
         ..MessageMarks::default()
     }
 }
@@ -221,6 +223,7 @@ mod tests {
             reaction_totals: [(":a:".to_owned(), 12_000)].into(),
             replies_total: Some(30_000),
             starred_total: Some(40_000),
+            mentions_cut: true,
             ..MessageMarks::default()
         };
         let kept = MessageMarks {
@@ -228,6 +231,7 @@ mod tests {
             reaction_totals: [(":a:".to_owned(), 12_000)].into(),
             replies_total: Some(30_000),
             starred_total: Some(40_000),
+            mentions_cut: true,
             ..MessageMarks::default()
         };
         let payload = DecryptedMessage::from_owned(serde_json::json!({"msg": "hi"})).unwrap();

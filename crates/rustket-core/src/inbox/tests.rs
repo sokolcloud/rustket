@@ -255,6 +255,48 @@ fn mention_predicates() {
     assert!(is_group_mention(&m));
 }
 
+/// A list the gate cut (`mentions_cut`) can miss the user: an `@username`
+/// (or `@all`, `@here`) word in the text counts then, in any case, at the
+/// start, after punctuation and before a sentence's end. Without the mark
+/// the text is not read.
+#[test]
+fn a_cut_mention_list_still_finds_me_in_the_text() {
+    let mut m = msg("m", "r", 1, "bob");
+    m.mentions = Some(vec![mention("someone")]);
+    m.msg = "hi (@Me), see this".into();
+    assert!(!mentions_me(&m, "me", "me"), "no mark: the list decides");
+    m.bounded.mentions_cut = true;
+    assert!(mentions_me(&m, "me", "me"));
+    for text in ["@me", "ok @me.", "@me: look", "x\n@me!"] {
+        m.msg = text.into();
+        assert!(mentions_me(&m, "me", "me"), "{text}");
+    }
+    assert!(!mentions_me(&m, "", "me"), "no username");
+    assert!(!is_group_mention(&m));
+    m.msg = "ping @here now".into();
+    assert!(is_group_mention(&m));
+    m.msg = "@all".into();
+    assert!(is_group_mention(&m));
+    m.bounded.mentions_cut = false;
+    assert!(!is_group_mention(&m));
+}
+
+/// Only a whole word counts: not the start of a longer name, not inside an
+/// address or another mention.
+#[test]
+fn a_word_that_only_starts_with_my_name_is_not_a_mention() {
+    let mut m = msg("m", "r", 1, "bob");
+    m.mentions = Some(Vec::new());
+    m.bounded.mentions_cut = true;
+    for text in [
+        "@meow", "@me.too", "@me_2", "@me-x", "mail@me", "@@me", "me", "@m", "@allow", "@hereby",
+    ] {
+        m.msg = text.into();
+        assert!(!mentions_me(&m, "me", "me"), "{text}");
+        assert!(!is_group_mention(&m), "{text}");
+    }
+}
+
 /// Loads room `rid`'s feed with `msgs` (one page, nothing older).
 fn load_feed(ws: &mut Workspace, rid: &str, msgs: Vec<Message>) {
     let req = ws.begin_feed(rid, false).unwrap();

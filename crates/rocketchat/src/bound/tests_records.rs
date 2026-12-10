@@ -281,8 +281,11 @@ fn light_last_message_shape() {
     // `msg`: its first 4 KiB, the original length in the marks.
     assert_eq!(out["msg"].as_str().unwrap().len(), 4 * 1024);
     assert_eq!(marks.text_cut, Some(15_000));
+    // 2,000 mentions past the light count of 1,024.
+    assert!(marks.mentions_cut);
     let mut only = marks.clone();
     only.text_cut = None;
+    only.mentions_cut = false;
     assert!(only.is_empty(), "{marks:?}");
     // `md`: one paragraph of one plain text, the first 512 collapsed characters.
     let full: Message = serde_json::from_value(v.clone()).unwrap();
@@ -1795,4 +1798,64 @@ fn errors_carry_no_content() {
     .unwrap_err();
     assert!(matches!(e, GateError::Invalid(_)));
     assert!(!format!("{e} {e:?}").contains("secretvalue"));
+}
+
+/// A Head or Tail list given less room than its base is kept as `[]`: a
+/// room is over its budget by at most the bases of its Head and Tail rules
+/// (design §3.3.3). 1,000 waiting users of about 1 KB pass the budget, the
+/// topic's length moves what they leave; `muted ["a"]` and `unmuted ["b"]`
+/// then get less than their bases at some lengths.
+#[test]
+fn a_record_is_over_its_budget_by_at_most_its_list_bases() {
+    let bases: u64 = ROOM_TABLE
+        .rules
+        .iter()
+        .filter(|r| matches!(r.short, Short::Head | Short::Tail))
+        .map(|r| (r.key.len() + VALUE_COST) as u64)
+        .sum();
+    let waiting: Vec<Value> = (0..1_000)
+        .map(|i| json!({"userId": format!("{i:0>250}"), "ts": "2026-11-20T10:00:00.000Z"}))
+        .collect();
+    let mut v = base_room();
+    v["usersWaitingForE2EKeys"] = json!(waiting);
+    v["muted"] = json!(["a"]);
+    v["unmuted"] = json!(["b"]);
+    let mut most = 0u64;
+    for len in (4_000..6_000).step_by(7) {
+        v["topic"] = json!("t".repeat(len));
+        let (out, w) = walk_ref::<RoomMarks>(&v, &ROOM).unwrap();
+        let weight = u64::from(w.weight);
+        assert!(weight <= ROOM.budget as u64 + bases, "{len}: {weight}");
+        assert!(out["muted"].is_array() && out["unmuted"].is_array());
+        most = most.max(weight.saturating_sub(ROOM.budget as u64));
+    }
+    assert!(most > 0, "never over the budget");
+}
+
+/// A user's `settings.profile` is not read: a profile of 2,700 nulls
+/// (within the 16 KiB its old rule allowed, about 700 KB of weight) costs
+/// nothing and is not kept.
+#[test]
+fn an_unread_profile_costs_nothing() {
+    let profile = json!(vec![Value::Null; 2_700]);
+    let plain = with(base_user(), "settings", json!({"preferences": {"p": 1}}));
+    let mut heavy = plain.clone();
+    heavy["settings"]["profile"] = profile;
+    let (out, marks, weight) = user(&heavy);
+    assert!(marks.is_empty(), "{marks:?}");
+    assert!(out["settings"].get("profile").is_none());
+    assert_eq!(weight, user(&plain).2);
+}
+
+/// A decrypted payload carries its gate weight, which its equality ignores.
+#[test]
+fn a_decrypted_payload_carries_its_weight() {
+    let v = json!({"msg": "m".repeat(5_000), "attachments": [{"text": "t"}]});
+    let (_, _, weight) = plaintext(&v);
+    let d = DecryptedMessage::from_value(&v).unwrap();
+    assert_eq!(d.weight, weight);
+    assert!(d.weight > 5_000);
+    let mut other = d.clone();
+    other.weight = 0;
+    assert_eq!(other, d);
 }

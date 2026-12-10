@@ -220,6 +220,16 @@ impl Workspace {
         }
     }
 
+    /// The user's own unstar of `mid` was stored: its row goes now also when
+    /// it stands in for a message dropped for its weight (which
+    /// [`Self::set_message_starred`] leaves listed until the server's copy
+    /// or a scan says otherwise).
+    pub fn later_unstarred(&mut self, mid: &str) {
+        if self.later_index.forget_dropped(mid) {
+            self.mark(Dirty::LATER);
+        }
+    }
+
     /// Keeps a local copy of `m` for its reminder (notification text, the
     /// Later view). Nothing without a live reminder for it.
     pub fn keep_reminder_copy(&mut self, m: &Message) {
@@ -405,12 +415,17 @@ impl Workspace {
         })
     }
 
+    /// The row of `mid` (`m`: its message, if here; a starred message
+    /// dropped for its weight gives its thread and time).
     fn later_row(&self, mid: &str, rid: &str, m: Option<&Message>, starred: bool) -> LaterRow {
-        let ts = m.and_then(ts_ms);
+        let dropped = self.later_index.dropped_star(mid);
+        let ts = m.and_then(ts_ms).or_else(|| dropped.and_then(|d| d.ts_ms));
         LaterRow {
             mid: mid.to_owned(),
             rid: rid.to_owned(),
-            tmid: m.and_then(|m| m.tmid.clone()),
+            tmid: m
+                .and_then(|m| m.tmid.clone())
+                .or_else(|| dropped.and_then(|d| d.tmid.clone())),
             starred,
             status: self.later.status_of(mid, ts),
             due_ms: self.later.due_of(mid),
@@ -448,6 +463,12 @@ impl Workspace {
                     .starred()
                     .filter(|m| self.later_room(&m.rid))
                     .map(|m| self.later_row(&m.id, &m.rid, Some(m), true))
+                    .chain(
+                        self.later_index
+                            .dropped()
+                            .filter(|(_, d)| self.later_room(&d.rid))
+                            .map(|(mid, d)| self.later_row(mid, &d.rid, None, true)),
+                    )
                     .filter(|r| r.status == want)
                     .collect()
             }
@@ -478,11 +499,20 @@ impl Workspace {
     /// Rows per tab, in [`LaterTab::ALL`] order (one pass, no rows built).
     pub fn later_counts(&self) -> [usize; 4] {
         let mut counts = [0; 4];
-        for m in self.later_index.starred() {
-            if !self.later_room(&m.rid) {
+        let starred = self
+            .later_index
+            .starred()
+            .map(|m| (m.id.as_str(), m.rid.as_str(), ts_ms(m)))
+            .chain(
+                self.later_index
+                    .dropped()
+                    .map(|(mid, d)| (mid, d.rid.as_str(), d.ts_ms)),
+            );
+        for (mid, rid, ts) in starred {
+            if !self.later_room(rid) {
                 continue;
             }
-            let i = match self.later.status_of(&m.id, ts_ms(m)) {
+            let i = match self.later.status_of(mid, ts) {
                 LaterStatus::InProgress => 0,
                 LaterStatus::Done => 2,
                 LaterStatus::Archived => 3,
@@ -506,6 +536,17 @@ impl Workspace {
             && let Some(m) = m.filter(|m| self.later_room(&m.rid))
         {
             let mut row = self.later_row(mid, &m.rid, Some(m), true);
+            if row.tmid.is_none() {
+                row.tmid = reminder.and_then(|r| r.tmid.clone());
+            }
+            return Some(row);
+        }
+        if let Some(d) = self
+            .later_index
+            .dropped_star(mid)
+            .filter(|d| self.later_room(&d.rid))
+        {
+            let mut row = self.later_row(mid, &d.rid, None, true);
             if row.tmid.is_none() {
                 row.tmid = reminder.and_then(|r| r.tmid.clone());
             }

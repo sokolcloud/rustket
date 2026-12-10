@@ -114,7 +114,7 @@ fn entries(v: Value) -> Vec<UserPublicKeyEntry> {
     let out = items
         .into_iter()
         .filter_map(|x| match RawUserWithoutKey::from_element(x) {
-            Element::Kept(u) => u.into_entry(),
+            Element::Kept(u, _) => u.into_entry(),
             Element::Refused => {
                 refused += 1;
                 None

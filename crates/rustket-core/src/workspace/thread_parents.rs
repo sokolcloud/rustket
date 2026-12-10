@@ -441,10 +441,10 @@ impl Workspace {
             .collect();
         // A room without a mark: not known to be current.
         let synced = |rid: &str| synced.get(rid).copied().flatten();
-        if self
+        let restored = self
             .thread_index
-            .restore(parents, followed, starred, synced)
-        {
+            .restore(parents, followed, starred, synced);
+        if self.evict_thread_parents() || restored {
             self.mark(Dirty::THREAD_INDEX);
         }
     }
@@ -640,7 +640,9 @@ impl Workspace {
         }
     }
 
-    /// Evicts parents no row source refers to once the index is full.
+    /// Evicts parents no row source refers to once the index is full, and
+    /// past its byte budget referenced ones, heaviest first
+    /// (`ThreadIndex::evict`).
     fn evict_thread_parents(&mut self) -> bool {
         if !self.thread_index.needs_eviction() {
             return false;
@@ -657,6 +659,7 @@ impl Workspace {
                 referenced.extend(v.iter().cloned());
             }
         }
-        self.thread_index.evict(&referenced)
+        let me = self.user_id().map(str::to_owned);
+        self.thread_index.evict(&referenced, me.as_deref())
     }
 }

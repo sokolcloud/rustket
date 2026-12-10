@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use rocketchat::RcDate;
 use rocketchat::models::{History, Message};
 
+use crate::held::HeldVec;
+
 /// Messages per history page.
 pub const FEED_PAGE: u32 = 30;
 /// Messages kept per room; older unread ones are left to the room itself.
@@ -19,6 +21,13 @@ pub const FEED_MAX_PER_ROOM: usize = 300;
 pub const FEED_MAX_ROOMS: usize = 200;
 /// Thread mentions kept per room (the newest per thread).
 pub const THREAD_MENTIONS_PER_ROOM: usize = 50;
+/// [`Message::held_bytes`] a room's feed (and its thread mentions) keeps;
+/// the oldest messages go first, as past [`FEED_MAX_PER_ROOM`].
+pub const FEED_MAX_BYTES_PER_ROOM: u64 = 32 * 1024 * 1024;
+/// [`Message::held_bytes`] of all feeds before the least recently used ones
+/// go (as past [`FEED_MAX_ROOMS`]; feeds the open view wants stay). Measured:
+/// 200 full feeds of the captured fixtures' messages hold about 580 MB.
+pub const FEED_MAX_BYTES: u64 = 640 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum FeedState {
@@ -35,7 +44,10 @@ pub enum FeedState {
 #[derive(Debug, Clone, Default)]
 pub struct Feed {
     /// Ascending by `(ts, _id)`; only messages after `since`.
-    messages: Vec<Message>,
+    messages: HeldVec,
+    /// Messages were dropped for [`FEED_MAX_BYTES_PER_ROOM`] since the
+    /// feed was last loaded: no earlier page is loaded.
+    capped: bool,
     /// The subscription's `ls` the feed follows.
     since: Option<RcDate>,
     /// Oldest loaded `ts` (cursor of the next earlier page).
@@ -56,7 +68,7 @@ pub struct Feed {
 
 impl Feed {
     pub fn messages(&self) -> &[Message] {
-        &self.messages
+        self.messages.as_slice()
     }
 
     pub fn state(&self) -> &FeedState {
@@ -81,9 +93,10 @@ impl Feed {
         self.earlier > 0 && !self.is_full()
     }
 
-    /// The cap is reached with older unread messages left: open the room.
+    /// The cap (count or bytes) is reached with older unread messages left:
+    /// open the room.
     pub fn is_full(&self) -> bool {
-        self.messages.len() >= FEED_MAX_PER_ROOM && self.earlier > 0
+        (self.messages.len() >= FEED_MAX_PER_ROOM || self.capped) && self.earlier > 0
     }
 
     pub fn is_loading_earlier(&self) -> bool {
@@ -91,12 +104,13 @@ impl Feed {
     }
 
     fn upsert(&mut self, m: Message) -> bool {
-        if let Some(i) = self.messages.iter().position(|x| x.id == m.id) {
-            let old = &self.messages[i];
+        let list = self.messages.as_slice();
+        if let Some(i) = list.iter().position(|x| x.id == m.id) {
+            let old = &list[i];
             if matches!((m.updated_at, old.updated_at), (Some(n), Some(o)) if n < o) || *old == m {
                 return false;
             }
-            self.messages[i] = m;
+            self.messages.set(i, m);
             return true;
         }
         if !after(m.ts, self.since) {
@@ -104,20 +118,34 @@ impl Feed {
         }
         let at = {
             let key = (m.ts, m.id.as_str());
-            self.messages
-                .partition_point(|x| (x.ts, x.id.as_str()) < key)
+            list.partition_point(|x| (x.ts, x.id.as_str()) < key)
         };
         self.messages.insert(at, m);
         true
     }
 
-    /// Drops the oldest messages beyond the cap (they count as earlier).
+    /// Drops the oldest messages beyond the cap or the byte budget (keeping
+    /// the newest one); they count as earlier.
     fn trim(&mut self) {
-        let over = self.messages.len().saturating_sub(FEED_MAX_PER_ROOM);
+        let mut over = self.messages.len().saturating_sub(FEED_MAX_PER_ROOM);
+        let mut bytes = self.messages.bytes();
+        for m in &self.messages.as_slice()[..over] {
+            bytes -= m.held_bytes();
+        }
+        let mut by_bytes = 0;
+        for m in &self.messages.as_slice()[over..] {
+            if bytes <= FEED_MAX_BYTES_PER_ROOM || over + by_bytes + 1 >= self.messages.len() {
+                break;
+            }
+            bytes -= m.held_bytes();
+            by_bytes += 1;
+        }
+        self.capped |= by_bytes > 0;
+        over += by_bytes;
         if over > 0 {
-            self.messages.drain(..over);
+            self.messages.drain_front(over);
             self.earlier += over as u64;
-            self.oldest = self.messages.first().and_then(|m| m.ts);
+            self.oldest = self.messages.as_slice().first().and_then(|m| m.ts);
         }
     }
 }
@@ -158,7 +186,7 @@ impl FeedReq {
 #[derive(Debug, Clone, Default)]
 struct ThreadMentions {
     /// The newest mention per thread, newest first.
-    messages: Vec<Message>,
+    messages: HeldVec,
     state: FeedState,
     /// Live updates may have been missed (disconnected): ask again, the
     /// loaded ones still shown meanwhile.
@@ -172,10 +200,11 @@ impl ThreadMentions {
         };
         if let Some(i) = self
             .messages
+            .as_slice()
             .iter()
             .position(|x| x.tmid.as_deref() == Some(tmid))
         {
-            let old = &self.messages[i];
+            let old = &self.messages.as_slice()[i];
             if old.id != m.id && old.ts >= m.ts {
                 return false;
             }
@@ -184,9 +213,13 @@ impl ThreadMentions {
             }
             self.messages.remove(i);
         }
-        let at = self.messages.partition_point(|x| x.ts > m.ts);
+        let at = self.messages.as_slice().partition_point(|x| x.ts > m.ts);
         self.messages.insert(at, m);
         self.messages.truncate(THREAD_MENTIONS_PER_ROOM);
+        // The oldest go past the byte budget too (the newest stays).
+        while self.messages.bytes() > FEED_MAX_BYTES_PER_ROOM && self.messages.len() > 1 {
+            self.messages.truncate(self.messages.len() - 1);
+        }
         true
     }
 }
@@ -248,6 +281,7 @@ impl FeedStore {
         }
         f.state = FeedState::Loading;
         f.loading_earlier = false;
+        f.capped = false;
         f.ticket = ticket;
         f.used = clock;
         if after(ls, f.since) {
@@ -266,19 +300,41 @@ impl FeedStore {
     /// loading or wanted.
     fn evict(&mut self) {
         while self.feeds.len() >= FEED_MAX_ROOMS {
-            let Some(rid) = self
-                .feeds
-                .iter()
-                .filter(|(r, f)| {
-                    f.state != FeedState::Loading && !f.loading_earlier && !self.kept.contains(*r)
-                })
-                .min_by_key(|(_, f)| f.used)
-                .map(|(r, _)| r.clone())
-            else {
+            if !self.evict_one() {
                 return;
-            };
-            self.feeds.remove(&rid);
+            }
         }
+    }
+
+    /// Drops the least recently used feeds that are not loading or wanted
+    /// while all feeds hold more than [`FEED_MAX_BYTES`].
+    fn evict_bytes(&mut self) {
+        while self.bytes() > FEED_MAX_BYTES {
+            if !self.evict_one() {
+                return;
+            }
+        }
+    }
+
+    /// [`Message::held_bytes`] of every feed.
+    fn bytes(&self) -> u64 {
+        self.feeds.values().map(|f| f.messages.bytes()).sum()
+    }
+
+    fn evict_one(&mut self) -> bool {
+        let Some(rid) = self
+            .feeds
+            .iter()
+            .filter(|(r, f)| {
+                f.state != FeedState::Loading && !f.loading_earlier && !self.kept.contains(*r)
+            })
+            .min_by_key(|(_, f)| f.used)
+            .map(|(r, _)| r.clone())
+        else {
+            return false;
+        };
+        self.feeds.remove(&rid);
+        true
     }
 
     /// A page ended. `Err(None)`: it will be tried again (the feed waits
@@ -341,6 +397,7 @@ impl FeedStore {
             f.stale = false;
         }
         f.trim();
+        self.evict_bytes();
         true
     }
 
@@ -375,6 +432,7 @@ impl FeedStore {
             && f.upsert(m.clone())
         {
             f.trim();
+            self.evict_bytes();
             changed = true;
         }
         changed
@@ -408,6 +466,7 @@ impl FeedStore {
         f.messages.retain(|m| after(m.ts, ls));
         if f.oldest.is_some_and(|o| !after(Some(o), ls)) || f.messages.is_empty() {
             f.earlier = 0;
+            f.capped = false;
         }
         true
     }
@@ -450,14 +509,10 @@ impl FeedStore {
     pub fn rewrite(&mut self, rid: &str, f: &mut dyn FnMut(&mut Message) -> bool) -> bool {
         let mut changed = false;
         if let Some(feed) = self.feeds.get_mut(rid) {
-            for m in &mut feed.messages {
-                changed |= f(m);
-            }
+            changed |= feed.messages.update(f);
         }
         if let Some(tm) = self.mentions.get_mut(rid) {
-            for m in &mut tm.messages {
-                changed |= f(m);
-            }
+            changed |= tm.messages.update(f);
         }
         changed
     }
@@ -479,6 +534,7 @@ impl FeedStore {
         self.mentions
             .get(rid)?
             .messages
+            .as_slice()
             .iter()
             .find(|m| m.tmid.as_deref() == Some(tmid))
     }
@@ -525,5 +581,155 @@ impl FeedStore {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::test_util::{msg, ts};
+
+    const MIB: u32 = 1024 * 1024;
+
+    fn heavy(id: &str, rid: &str, at: i64, mib: u32) -> Message {
+        let mut m = msg(id, rid, at, "bob");
+        m.weight = mib * MIB;
+        m
+    }
+
+    /// A page of `msgs` with more unread messages left (`earlier`).
+    fn page(msgs: Vec<Message>, earlier: u64) -> History {
+        History {
+            messages: msgs,
+            unread_not_loaded: Some(earlier),
+            raw_len: FEED_PAGE as usize,
+            ..Default::default()
+        }
+    }
+
+    fn check(f: &Feed, at: &str) {
+        assert_eq!(f.messages.bytes(), f.messages.recount(), "{at}");
+    }
+
+    /// Past [`FEED_MAX_BYTES_PER_ROOM`] a feed drops its oldest messages
+    /// (counted as earlier), keeping the newest; it is then full, so no
+    /// earlier page is loaded (it would be dropped again) until it loads
+    /// again. Its total follows every change.
+    #[test]
+    fn a_feed_past_its_byte_budget_drops_its_oldest() {
+        let mut store = FeedStore::default();
+        let req = store.begin("r", false, None).unwrap();
+        let msgs = (0..6)
+            .map(|n| heavy(&format!("m{n}"), "r", 10 + n, 8))
+            .collect();
+        assert!(store.finish(&req, Ok(page(msgs, 5)), None));
+        let f = store.feed("r").unwrap();
+        let ids: Vec<&str> = f.messages().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m3", "m4", "m5"]);
+        assert!(f.messages.bytes() <= FEED_MAX_BYTES_PER_ROOM);
+        assert_eq!(f.earlier(), 8);
+        assert!(f.is_full() && !f.has_earlier());
+        assert_eq!(f.oldest, Some(ts(13)));
+        check(f, "finish");
+        assert!(store.begin("r", true, None).is_none(), "no earlier page");
+        // Live: a newer heavy message pushes the oldest out.
+        assert!(store.apply(&heavy("m6", "r", 16, 8), None));
+        let f = store.feed("r").unwrap();
+        assert_eq!(f.messages()[0].id, "m4");
+        check(f, "apply");
+        // One message over the budget alone stays.
+        assert!(store.apply(&heavy("big", "r", 17, 40), None));
+        let f = store.feed("r").unwrap();
+        assert_eq!(f.messages().len(), 1);
+        check(f, "alone");
+        let mut edited = heavy("big", "r", 17, 1);
+        edited.msg = "edited".into();
+        store.apply(&edited, None);
+        check(store.feed("r").unwrap(), "replaced");
+        store.rewrite("r", &mut |m| {
+            m.weight += 3;
+            true
+        });
+        check(store.feed("r").unwrap(), "rewrite");
+        store.apply(&heavy("n", "r", 18, 1), None);
+        store.remove("r", "n");
+        check(store.feed("r").unwrap(), "remove");
+        store.prune("r", Some(ts(17)));
+        check(store.feed("r").unwrap(), "prune");
+        // Loading again lifts the cap.
+        assert!(store.begin("r", false, Some(ts(17))).is_some());
+        assert!(!store.feed("r").unwrap().capped);
+    }
+
+    /// Past [`FEED_MAX_BYTES`] over all feeds, the least recently used ones
+    /// go (wanted ones stay), even below [`FEED_MAX_ROOMS`]; live messages
+    /// count too.
+    #[test]
+    fn feeds_past_the_total_budget_evict_the_least_used() {
+        let mut store = FeedStore::default();
+        store.keep(&["r0".to_owned()]);
+        for i in 0..25 {
+            let rid = format!("r{i}");
+            let req = store.begin(&rid, false, None).unwrap();
+            let msgs = (0..3)
+                .map(|n| heavy(&format!("{rid}-{n}"), &rid, n, 9))
+                .collect();
+            store.finish(&req, Ok(page(msgs, 0)), None);
+        }
+        assert!(store.bytes() <= FEED_MAX_BYTES);
+        assert_eq!(store.feeds.len(), 23);
+        assert!(store.feed("r0").is_some(), "wanted");
+        assert!(store.feed("r1").is_none() && store.feed("r2").is_none());
+        assert!(store.feed("r3").is_some() && store.feed("r24").is_some());
+        store.keep(&[]);
+        for i in 20..25 {
+            store.apply(&heavy(&format!("x{i}"), &format!("r{i}"), 9, 4), None);
+        }
+        assert!(store.bytes() <= FEED_MAX_BYTES);
+        assert!(store.feed("r0").is_none(), "no longer wanted, least used");
+        assert!(store.feed("r3").is_some());
+    }
+
+    /// A room's thread mentions keep the newest past the byte budget.
+    #[test]
+    fn thread_mentions_past_the_byte_budget_keep_the_newest() {
+        let mut store = FeedStore::default();
+        assert!(store.begin_mentions("r"));
+        let list = (0..5)
+            .map(|n| {
+                let mut m = heavy(&format!("m{n}"), "r", 10 + n, 9);
+                m.tmid = Some(format!("t{n}"));
+                m
+            })
+            .collect();
+        store.finish_mentions("r", Ok(list));
+        let tm = &store.mentions["r"];
+        assert_eq!(tm.messages.len(), 3);
+        assert!(store.thread_mention("r", "t4").is_some());
+        assert!(store.thread_mention("r", "t1").is_none());
+        assert_eq!(tm.messages.bytes(), tm.messages.recount());
+    }
+
+    /// A newer mention in the same thread replaces the older one (of another
+    /// weight): one is kept, and the room's total equals a recount.
+    #[test]
+    fn a_replaced_thread_mention_gives_its_weight_back() {
+        let mut store = FeedStore::default();
+        assert!(store.begin_mentions("r"));
+        let mut old = heavy("m1", "r", 10, 2);
+        old.tmid = Some("t".into());
+        store.finish_mentions("r", Ok(vec![old]));
+        let mut new = heavy("m2", "r", 20, 1);
+        new.tmid = Some("t".into());
+        let tm = store.mentions.get_mut("r").unwrap();
+        assert!(tm.upsert(new));
+        assert_eq!(tm.messages.len(), 1);
+        assert_eq!(
+            store.thread_mention("r", "t").map(|m| m.id.as_str()),
+            Some("m2")
+        );
+        let tm = &store.mentions["r"];
+        assert_eq!(tm.messages.bytes(), tm.messages.recount());
     }
 }

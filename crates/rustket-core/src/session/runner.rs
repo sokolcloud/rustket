@@ -12,8 +12,11 @@ use tokio::sync::mpsc;
 
 use super::{SessionHandle, SessionSpec, tls_for};
 
-/// What iced's `stream::channel(256, …)` gave the desktop.
-pub const EVENT_BUFFER: usize = 256;
+/// The runner's own channel to its consumer. Events wait here by count only,
+/// after the session's weight gauge gave their weight back (they were taken
+/// from its queue), so the buffer is small: a consumer that falls behind
+/// stops the runner, and the back-pressure reaches the gauged queue.
+pub const EVENT_BUFFER: usize = 16;
 
 /// What a session runner publishes.
 #[derive(Debug, Clone)]

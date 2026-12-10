@@ -353,6 +353,17 @@ impl PartialEq for Message {
     }
 }
 
+impl Message {
+    /// What a kept copy of this message is charged in a collection measured
+    /// in bytes: the struct and its gate weight, which approximates the
+    /// model's heap (a message built in code weighs 0 and is charged one
+    /// value). The weight is not recomputed when a stored copy is changed in
+    /// place (a decrypted text is at most the ciphertext it replaces).
+    pub fn held_bytes(&self) -> u64 {
+        std::mem::size_of::<Self>() as u64 + u64::from(self.weight).max(bound::VALUE_COST as u64)
+    }
+}
+
 impl Bounded for Message {
     type Marks = MessageMarks;
 

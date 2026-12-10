@@ -1084,10 +1084,10 @@ impl Walker {
                         room = room.saturating_sub(used);
                         remaining = remaining.saturating_sub(used);
                     }
+                    // Apart from the budget: what it keeps leaves the
+                    // remaining weight to the later parts.
                     Short::Capped(cap) => {
-                        if w <= cap {
-                            remaining = remaining.saturating_sub(w);
-                        } else {
+                        if w > cap {
                             self.lost = true;
                             out.remove(r.key);
                             self.note_mark(r.mark, 0);
@@ -1175,7 +1175,10 @@ impl Walker {
     }
 
     /// Trims a membership list (tail) or a reference list (head) to `room`;
-    /// the weight it keeps.
+    /// the weight it keeps. A list is kept, maybe empty, also when `room` is
+    /// less than its base (`key.len() + VALUE_COST`; a total needs its list):
+    /// a record is then over its budget by at most the sum of the bases of
+    /// its Head and Tail rules.
     fn trim(&mut self, r: &'static Rule, v: &mut Value, room: u64) -> u64 {
         let base = (r.key.len() + VALUE_COST) as u64;
         match (r.class, v) {

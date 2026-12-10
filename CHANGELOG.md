@@ -23,9 +23,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nested is shown with its formatting (bold, links, code) parsed from its
   text when the text is at most 64 KiB; a longer one stays plain text as
   before. This is a display change, not a protection.
+- Thread lists, Later, All unreads, the decrypted-message cache, the offline
+  cache writes, the message blocks of apps and the incoming event queue are
+  now limited by size, not only by count, so a few very large messages take
+  far less memory than before. Past the limit a thread whose first message
+  is very large shows as "Message unavailable" in the sidebar (it stays
+  kept, starred, flagged and followed), and the oldest starred messages stay
+  in Later without their text, where they can still be removed. Activity
+  still loads every room that mentions you, each within its own limit.
+- A server answer whose records would take more than 1 GiB of memory is
+  refused as too large (a history page is then asked for in smaller pages).
 
 ### Fixed
 
+- A message that mentions more than about 3,800 people with long names
+  could lose the mention of you; it is now found in the text.
 - A quote's link is built from the server's `Site_Url` setting only when
   that setting is an http(s) address, and from the address you connected to
   otherwise, as "Copy link" already did.
