@@ -31,7 +31,7 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 | M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core`. |
 | M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app calls none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
-| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer ([README](../mobile/android/README.md), App structure). iOS: diagnostic screens only. |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, copy link, edit, follow and unfollow the thread, delete); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging) ([README](../mobile/android/README.md), App structure, Threads). iOS: diagnostic screens only. |
 | M4 | Offline cache | Planned. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Designed (below), not implemented. |
 
@@ -898,6 +898,29 @@ the notice.
   - the user's own message on its way: its quote lines are looked for in its
     whole text;
   - the room list's previews (the core's `room_list::preview`, Open items).
+
+  Threads. A room's row carries a `thread` summary whose `participants` are
+  the first three followers with an id of at most 255 bytes (longer ones
+  are skipped, not cut), each with its `/avatar/uid/` address; a `tshow`
+  reply's `in_thread` is the parent's first 120 characters on one line,
+  read from at most 2,048 characters of its text and made once per version
+  of the parent, not per row. A thread handle's `ThreadInfo` has its
+  `tmid` (at most 255 bytes: a longer one opens no thread), a `title` of at
+  most 120 characters, and its `parent` built as a row of its own, with the
+  512 KiB of one row and outside the 4 MiB the replies share. A thread
+  list's row (`ThreadListRow`) is built once per version of its parent and
+  kept without the message: its id (at most 255 bytes), the author as a
+  row's (names of at most 300 characters; the name of the other real-names
+  setting is kept beside it, as bounded, and picked at publish), the
+  preview (a text of at most 400 characters read from at most 6,400 of the
+  parent's text, other kinds the core's 120-character line), two followers
+  (ids of at most 255 bytes, with their avatar addresses) and numbers: at
+  most about 15 KiB, most of it an integration's avatar address of up to
+  8 KiB. A list holds at most 500 rows, so a publish of a list copies at
+  most about 7.5 MiB; it is made only when the list changed (a page, a
+  parent's new copy, a follow, the unread marks, the real-names setting),
+  and its unread marks come from one pass over the subscription's unread
+  thread lists (at most 1,000 entries each) per room.
 - `load_older()`: `true` once a page is loaded and published (pages that
   show nothing, such as thread replies, are skipped); `false` at the start
   of the room or while a page loads. A failure is returned and shown as
@@ -1263,13 +1286,15 @@ the notice.
   the parent; `TimelineSnapshot.thread` (`ThreadInfo`, `None` on a room
   handle) carries the parent (draw it above the oldest reply, with the
   paging row between them while `has_more_before`), `parent_error`, the
-  title, the reply count, the bell's state (`following`, shown only from
-  part 2 on; `Unknown` when the core cut the thread's followers and the
-  user is not in what it kept: draw the bell in neither state) and
+  title, the reply count, the bell's state (`following`; `Unknown` when
+  the core cut the thread's followers and the user is not in what it kept:
+  draw the bell in neither state) and
   `also_send_default`; `unread_divider_id` and
   `first_unread_id` are `None` and `reading` is `NotWaiting` (no unread
   divider, no unread bar); `header` is the room's (its `unread_threads`
-  tells whether this thread is unread: `contains(tmid)`); `typing` is the
+  holds the room's first 50 unread threads: `contains(tmid)` tells that
+  this thread is one of them; an unread thread past the fiftieth is not in
+  it); `typing` is the
   thread's typing line; `draft()` / `set_draft` are the thread's own draft.
   The thread's first snapshot is published before the call returns, and the
   first page (50 replies) follows; `load_older` pages back (and retries a
@@ -1304,22 +1329,117 @@ the notice.
   `Removed`, the title "Thread removed"). A failed parent fetch (a proxy's
   page, a 401, a rate limit) is `parent_error` and keeps the thread; the
   room's end ends its threads with `Gone`, a sign-out with `SignedOut`.
-- A thread is not marked read by the facade yet. `mark_read(_)` on a thread
-  handle sends `chat.readThread` for the thread (the flag is ignored; a
-  second call while one runs waits for it and sends its own afterwards) and
-  answers when the server did; `set_visible` on a thread handle changes only
-  that handle (the room's reading does not start, nothing is marked) and
-  `message_shown` on it does nothing. `mark_read` on a thread is `Ok`
-  without a request when the room has no subscription, and `NotConnected`
-  while the account has no connection. While a thread screen covers the
-  room's screen, the room handle is not on screen: call `set_visible(false)`
-  on it (and `true` again when the room's screen is back). A visible room
-  handle keeps the room's reading rule running, and its new messages are
-  marked read. Until the facade's read rule is built,
-  a host calls `mark_read` on the thread handle when the thread's newest
-  reply is on screen. What that costs: a reply the server announced but has
-  not sent yet (one with links is sent after its preview is fetched) can be
-  marked read unseen.
+- A thread is marked read by the facade (`chat.readThread`) once its
+  newest reply was on screen. Report a thread's rows as a room's: show the
+  handle with `set_visible(true)` while the thread's screen is on screen
+  (`false` when it leaves) and call `message_shown(id)` for each row laid
+  out on screen, the parent included. The facade marks the thread when the
+  room's subscription lists it as unread (its `tunread`, `tunreadUser` or
+  `tunreadGroup`; `header.unread_threads` shows the first 50 of
+  `tunread`), a handle of it is visible, its first page is loaded, the room
+  is not catching up (after a reconnect or a resume, until its sync is
+  applied), its newest reply the server sent (the parent when it has none)
+  was reported in this viewing, and every reply the server announced is
+  accounted for. Rocket.Chat lists a thread and moves the subscription's
+  `lr` and the parent's `tlm` before it sends the reply, and sends a reply
+  with links only after it fetched their previews (up to 10 s a link), so
+  a later reply can arrive first. So a reply the facade holds never stands
+  for one the server announced: after each reply announced to the user in
+  a thread that is on screen and unread, the facade reads the thread's
+  newest replies once before it marks (a question, one
+  `chat.getThreadMessages`): at once when a newer reply from someone else
+  has arrived, after 3 s otherwise, and never sooner than 3 s after the
+  previous question's answer, so at most one question per thread per 3 s
+  (the thread's pages are not counted). Opening an unread thread costs
+  nothing more: its first page is that read. A reply a question's answer
+  brings in below the newest row already reported (the one the preview
+  held back) must be laid out and reported too before the thread is marked
+  in this viewing; a new viewing no longer waits for it. Nothing else below
+  the newest report is waited for: not what the thread's first page or a
+  reconnect's sync brings in there (when a live reply was reported while
+  that page or sync was on its way), nor a reply that arrives live there
+  (lay them out as they come). A viewing starts over when the thread is
+  shown again (no handle of it was visible), at a reconnect, a suspension
+  and a reload of the thread: what was reported before counts no more, so
+  report the rows on screen again. After a reconnect do it when the
+  account's `sync` is `Idle` again (the viewing starts over when the
+  catch-up starts, and a thread whose content did not change publishes no
+  snapshot to wait for), besides after the next snapshot, as for a room.
+  Reports of a hidden handle, of a pending, failed or ephemeral row and of
+  an unknown id count nothing. Both reading rules (`mark_read_on_open`)
+  read threads this way: a thread opened at an older reply stays unread
+  until its newest reply is on screen (so while a host scrolls to a focused
+  reply it reports no row, Changes for hosts item 5). A visible thread
+  never makes its room visible and never marks the room's messages;
+  marking a room's last unread thread clears the room's alert on the server
+  (as on the desktop and the web). `mark_read(_)` on a thread handle marks
+  the thread now, without waiting for the rule (the flag is ignored): one
+  `chat.readThread` per thread at a time, the rule's and the calls' (a call
+  while one runs waits for it and sends its own afterwards), answered when
+  the server did. `mark_read` on a thread is `Ok` without a request when
+  the room has no subscription, and `NotConnected` while the account has no
+  connection. A failed automatic mark is tried again at a newer reply, when
+  the thread is shown again and at a reconnect or the end of a sync, never
+  at once. While a thread screen covers the room's screen, the room handle
+  is not on screen: call `set_visible(false)` on it (and `true` again when
+  the room's screen is back). A visible room handle keeps the room's
+  reading rule running, and its new messages are marked read.
+- Following: `Room.follow_thread(message_id, follow)` follows or unfollows
+  the thread of `message_id` (a parent's id or a reply's, on a room or a
+  thread handle; on a thread handle also the thread's own id while its
+  parent is not loaded) with one `chat.followMessage` or
+  `chat.unfollowMessage`, and answers once the server took it and every
+  copy the facade holds shows it: the room's parent row, the thread's
+  `ThreadInfo.following` and every open thread list's row (the server's
+  own change, the user's id added to or taken out of the followers; no
+  read-back). A parent whose followers the core cut (`Unknown`): a follow
+  adds the user to what it kept (`Following`), an unfollow leaves it
+  `Unknown`. Refusals: `NotSignedIn`, `UnknownRoom`, `Refused { ThreadsOff }`,
+  `Refused { NotAllowed }` (omnichannel rooms, a system message, the
+  server), `Refused { MessageGone }` (no such message here, a removed
+  parent, an id or a `tmid` longer than 255 bytes), `Refused { NotSent }`,
+  `NotConnected`, and the transport errors of the request (`RateLimited`,
+  `Network`, `Timeout`, `Server`). The message actions list `Follow` or
+  `Unfollow` by the thread's state.
+- Thread lists: `Room.thread_list(filter, text, observer)` (`ThreadFilter`
+  `All`, `Following` or `Unread`; `text` searches the parents' text, an
+  empty one lists all; trimmed, over 1,000 characters `InvalidArgument`)
+  returns a `ThreadList` of the room's threads, newest reply first, as
+  `chat.getThreadsList` pages them (25 a page). Its first snapshot
+  (`loading`, no rows) is published before the call returns and goes to
+  `ThreadListObserver.on_threads`; the first page follows. `load_more()`
+  asks for the next page and answers `true` once that page was read and
+  published; it may have added no row (every thread of it left out or
+  already listed), so a host that wants more rows calls again while
+  `has_more`. It answers `false` without a request while a page is on its
+  way or when the list is complete (`has_more` false, also at 500 rows),
+  and `Refused { ThreadsOff }` without a request once the server turned
+  threads off. A failed page is `error` (an `ErrorInfo`, never the server's
+  text), the call answers that error, and `load_more` tries the page again
+  (`NotConnected` while the account has no connection). `snapshot()` returns the last snapshot. Rows (`ThreadListRow`):
+  the parent's id, author, time and preview (`RoomPreview`, up to 400
+  characters, never with "you:" or the author), `replies`,
+  `last_reply_ms`, the first two followers (`Participant`), `follower_count`,
+  `following` and the unread mark (`unread`, from the room's subscription,
+  as `ThreadSummary.unread`). Rows change while the list is open (a new
+  reply, a follow, the subscription's unread threads) but are never added
+  or reordered: a new search or filter is a new list. A list keeps its
+  room watched (also with no room handle) and never makes it visible or
+  marks it. `ThreadList.follow_thread(tmid, follow)` works as
+  `Room.follow_thread` for an id the list shows (`MessageGone` for any
+  other); a row of a removed parent is followed as any other (its thread
+  keeps its replies), where a room or thread handle refuses a parent it
+  holds as removed. A row opens with `Account.open_thread(rid, row.id)`,
+  with no request before the answer while the list is open: detach the list
+  only after `open_thread` has returned (or keep it open under the thread's
+  screen); an open after the list was detached spends one `chat.getMessage`
+  before it answers when no open room or thread holds the parent. A row
+  follows a new name of its author only with the parent's next change (as
+  the desktop's list). A list ends as a handle does (`detach()`,
+  `on_closed(Gone)`, `on_closed(SignedOut)`); its calls then answer
+  `UnknownRoom` (`load_more`, `follow_thread`), `detach` does nothing. Refusals of
+  `thread_list`: `NotSignedIn`, `UnknownRoom`, `Refused { ThreadsOff }`,
+  `Refused { NotAllowed }` (omnichannel rooms), `InvalidArgument`.
 - Ending a handle: `detach()` (idempotent). No callback starts afterwards
   (one already running may finish), and the last handle of a room releases
   its server-side subscriptions;
@@ -1352,7 +1472,7 @@ that would hide one. `Refusal`, with the sentence each wants:
 | `MessageGone` | the message is not a row of this room (deleted meanwhile, never loaded, an id of another room), or the server no longer has it (`error-message-not-found`, `error-invalid-message`, "No message found") | "This message no longer exists." (refresh the menu) |
 | `NotSent` | the message is not on the server yet: `Sending`, `Failed`, or `ephemeral` | "This message has not been sent." (offer retry or discard for a failed one) |
 | `Encrypted` | the message is end-to-end encrypted and this version does not edit it or give its link | "Not available for encrypted messages." |
-| `ThreadsOff` | threads are turned off on the server (`Threads_enabled`): `open_thread`, a reply, a thread page | "Threads are turned off on this server." |
+| `ThreadsOff` | threads are turned off on the server (`Threads_enabled`): `open_thread`, a reply, a thread page, `follow_thread`, `thread_list` | "Threads are turned off on this server." |
 | `UnknownEmoji` | `react` with a reaction that is neither a key of the message nor an emoji of the server | "This emoji is not available on this server." |
 | `Other` | any other refusal of the server (a code without a kind of its own) | "The server refused this." |
 
@@ -1528,8 +1648,9 @@ What a host adapts to after the slice that added the message actions:
 
 #### Changes for hosts in the threads slice (F4)
 
-What a host adapts to after the slice that added threads (part 1: no
-thread list, no follow call, no read rule yet):
+What a host adapts to after the slice that added threads (part 1: items 1
+to 12; the read rule of item 9, the follow call and the thread list, items
+13 to 15, came with part 2):
 
 1. `MessageRow.thread_replies` is gone: `MessageRow.thread`
    (`ThreadSummary`: `replies`, `last_reply_ms`, `participants`,
@@ -1551,9 +1672,9 @@ thread list, no follow call, no read rule yet):
    `threads_unread` (an `Indicator`, drawn as in the room list) and
    `unread_threads` (the ids of the room's unread threads, the server's
    order, at most `MAX_UNREAD_THREADS` = 50, ids over 255 bytes skipped,
-   empty when `threads` is false), for a control "open the next unread
-   thread" until the list exists. There is no thread list yet: do not show
-   a Threads button.
+   empty when `threads` is false). Show the Threads button
+   (`room_header.threads`) while `threads` is true: it opens the thread
+   list (item 15).
 4. New call `Account.open_thread(rid, message_id, observer) -> Room` and
    `Room.tmid()` (Rooms, Threads). Show `thread.parent` above the oldest
    reply, the title `thread.title` (a `LocalizedText`: `mobile.text`,
@@ -1567,7 +1688,11 @@ thread list, no follow call, no read rule yet):
    you have it (`row.id` of a row with `thread`, a notification's `tmid`);
    for the "Replied in a thread" line pass `row.id` (held: nothing is
    fetched before the answer). When `room.tmid()` differs from the id
-   passed, focus that reply: wait for `first_page_loaded`, call `load_older`
+   passed, or a notification named a reply, focus that reply. Until its row
+   is on screen, report no row with `message_shown` (Android:
+   `RoomSession.beginJump` before the first layout, `endJump` with the rows
+   where the list landed), so that the newest replies laid out first do not
+   mark the thread read (item 9). Wait for `first_page_loaded`, call `load_older`
    while the row is not in `rows` and `has_more_before` is true, stop on an
    error (`RateLimited` included) and show the thread at its newest reply,
    as when the row is never found.
@@ -1580,24 +1705,38 @@ thread list, no follow call, no read rule yet):
 7. `Refusal::ThreadsOff`, `RoomClosedReason::ThreadGone` ("This thread no
    longer exists.", close the screen) and `MessageAction::ReplyInThread`
    are new: exhaustive `when`/`switch` need a branch each. `FollowState`
-   (`Following`, `NotFollowing`, `Unknown`; `Unknown` is not produced yet),
-   `ThreadMark`, `ThreadSummary`, `Participant` and `ThreadInfo` are new.
+   (`Following`, `NotFollowing`, `Unknown`: the core cut the thread's
+   followers and the user is not among those it kept, see the bounded-input
+   merge, item 5), `ThreadMark`, `ThreadSummary`, `Participant` and
+   `ThreadInfo` are new.
 8. `SendOptions.also_to_room` (default `false`): the checkbox "Also send to
    channel" (`room_panel.thread_also_send`) on a thread handle, offered
    when `header.send` allows sending. Leave it unchecked while
    `thread.also_send_default` is `None`; set it from the value the first
    time it is `Some` (unless the user changed the box meanwhile), and again
    after each `send` returns. On a room handle the flag is ignored.
-9. On a thread handle `mark_read(_)` marks the thread (the flag is
-   ignored) and answers after the server; nothing marks a thread by itself
-   yet: call `mark_read` when the thread's newest reply is on screen (a
-   reply announced but not yet sent can be marked unseen). `set_visible` and
-   `message_shown` on a thread handle never mark the room or the thread.
-   While a thread screen covers the room's screen, the room handle is not
-   on screen: call `set_visible(false)` on it (and `true` again when the
+9. On a thread handle `mark_read(_)` marks the thread now (the flag is
+   ignored) and answers after the server; the thread is also marked by
+   itself while visible once its newest reply was reported with
+   `message_shown` and the facade has accounted for every reply the server
+   announced (report rows of a thread as of a room, the parent included).
+   After each reply the server announces in a visible unread thread, the
+   facade reads the thread's newest replies once before it marks (a
+   question: at most one `chat.getThreadMessages` per thread per 3 s beside
+   the thread's pages; an unread thread opened needs none beyond its first
+   page); a reply a question's answer brings in below the newest row
+   already reported (one with links is sent after its preview is fetched,
+   so a later reply can overtake it) must be laid out and reported before
+   the thread is marked in that viewing.
+   A host that called `mark_read` itself once the newest reply was laid out
+   stops doing so (Android: `ThreadMarker`); the call still works, for an
+   explicit "mark read", but it can mark such a reply unseen. A visible
+   thread never marks the room's messages, but marking a room's last unread
+   thread clears the room's alert on the server (as on the desktop and the
+   web). While a thread screen covers the room's screen, the room handle is
+   not on screen: call `set_visible(false)` on it (and `true` again when the
    room's screen is back). A visible room handle keeps the room's reading
-   rule running, and its new messages are marked read. Marking a room's last unread thread clears the room's alert on the
-   server (as on the desktop and the web).
+   rule running, and its new messages are marked read.
 10. `MessageAction::ReplyInThread`: `open_thread(rid, id)` and focus the
     composer.
 11. Thread screen strings (desktop keys the app slice adds to the
@@ -1613,7 +1752,62 @@ thread list, no follow call, no read rule yet):
     desktop's panel collapses the whole text to 80 characters); the "Replied
     in a thread" line opens the thread at that reply (the desktop opens it
     at the parent); a spoiler's text shows in `in_thread` and the title, as
-    in the room list's preview, until the core has a masking helper.
+    in the room list's preview, until the core has a masking helper; the
+    thread is marked once its newest reply was reported, not "while the view
+    is at the bottom" (the facade has no viewport), and not before a reply
+    the server announced has arrived.
+13. New call `Room.follow_thread(message_id, follow)` (and
+    `ThreadList.follow_thread(tmid, follow)`): the bell in the thread's
+    header while `thread.following` is `Some` ("Following" / "Not
+    following", `room_panel.thread_following`,
+    `room_panel.thread_not_following`) and in list rows; a parent row
+    carries the state too (`ThreadSummary.following`) for a host that wants
+    it there (the desktop and the Android app draw no bell under a parent;
+    its menu has Follow and Unfollow).
+    `Unknown` draws neither state and offers both actions; Follow then
+    makes it `Following`, Unfollow leaves it `Unknown` (the user is not
+    among the followers the core kept, so there is nothing to take out).
+    The call answers after the new state is in the snapshots (the room's,
+    the thread's and every open list's), with no optimistic change: on an
+    error show "Couldn't change thread following"
+    (`room_panel.thread_follow_failed`). A reply's id follows its thread.
+    Refusals: `MessageGone` (an id the room does not hold as a parent or a
+    reply, a parent a room or thread handle holds as removed, an id a list
+    does not show; a list row of a removed parent is followed), `ThreadsOff`,
+    `NotSent`, `NotAllowed` (a system message, an omnichannel room),
+    `UnknownRoom` (a detached or ended handle or list), `NotSignedIn`,
+    `NotConnected`, and the transport errors
+    of the one request (`RateLimited` with its wait, `Network`, `Timeout`,
+    `Server`).
+14. `MessageAction` has `Follow` and `Unfollow` (listed by the state of the
+    message's thread, also on a message with no replies yet, as on the
+    desktop and the web; both for `Unknown`; none in an omnichannel room):
+    exhaustive `when`/`switch` need branches. Each calls `follow_thread`.
+15. New object `ThreadList` (`Room.thread_list(filter, text, observer)`,
+    `ThreadListObserver`, `ThreadListSnapshot`, `ThreadListRow`,
+    `ThreadFilter`): pills "All", "Following", "Unread" (`room_panel.all`,
+    `room_panel.following`, `room_panel.unread`), the search field "Search
+    threads" (`room_panel.search_threads`; a new search or filter is a new
+    list: detach the old one, debounce typing about 350 ms; over 1,000
+    characters `InvalidArgument`), rows with the author, the preview
+    (`preview`, up to 400 characters, no "you:" or author prefix; show two
+    lines), "Replies: %{count}" (`room_panel.replies`), "last %{time}"
+    (`room_panel.last_reply`), up to two faces (`followers`, `Participant`s:
+    `avatar_url` through `fetch_asset`) and "+N" or "%{count} follower"
+    (`room_panel.followers`, from `follower_count`), the bell (`following`)
+    and the unread mark (`unread`, drawn as `ThreadSummary.unread`); "No
+    threads" (`room_panel.no_threads`) when `rows` is empty and not
+    `loading`; "Couldn't load threads" (a new key of the app slice) with
+    Retry (`load_more`) on `error`; `load_more` at the end while `has_more`
+    (`true` means a page was read, maybe with no new row: call again while
+    `has_more`). A row opens `Account.open_thread(rid, row.id)`, which
+    fetches nothing before it answers while the list is open: detach the
+    list after `open_thread` has returned, or keep it under the thread's
+    screen. Rows change live (replies, the last reply, the
+    followers, the mark) and are never added: a thread started after the
+    list was opened shows in a new list. A list holds at most 500 rows.
+    Detach it as a `Room` (`on_closed` with the room's reasons when the room
+    goes, the user signs out or the account is removed).
 
 The facade exports `room_panel.thread` and `sidebar.thread_removed`
 (`mobile/locales/allowlist.txt`), the keys `ThreadInfo.title` emits.
@@ -2119,7 +2313,8 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
-| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time) and no mark from visibility or reports, the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs or errors |
+| `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors |
+| `thread_list.rs` | Following and the thread list (F4 part 2): `follow_thread` from a room, a thread and a list handle (one request, no read-back, the new state in every copy when it returns, also with the server's re-broadcast first; a reply's id; a removed parent, refused on a room or thread handle and followed from a list row whether the room holds its copy or not; an unlisted or over-long id, a rate limit; an open thread whose parent the room's page lacks shows the new state), a parent with its followers cut (`Unknown`: follow and unfollow), `Follow`/`Unfollow` in the message actions by state, the list's filters, search text, pages, end and its 500-row cap (a message of another room, a hidden type and a 300-byte id in an answer left out; a page that crosses 500 cut; a thread bumped between two pages listed once; a page that adds no row answered `true` with `has_more`; `load_more` with threads off refused before a request), rows kept live by parent changes, the subscription's marks and the real-names setting with no insertion, a listed thread opened with no request before the answer, the search text, a parent's text and its author's name never in a log line or an error (over 1,000 characters `InvalidArgument`), lists ended by detach, the room's end, a sign-out and a held page, the dev server's payloads (`tests/fixtures/f4b/`) |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke), a download's redirect |
 | `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes |
 | `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
@@ -2145,7 +2340,11 @@ refused) and an uploaded picture read back as an `Image` (made over REST)
 in rooms named `f1-…`, a thread opened, paged (60 replies) and replied in
 (also to the room), a thread opened by a reply's id, and a thread marked
 read by call (the room header's `unread_threads` unlists it) in rooms named
-`f4-…`,
+`f4-…`, a thread marked read by the facade once its rows were reported, and
+a reply with a link that stays unread until it was reported (skipped when
+the server's `API_Embed` is off), a thread followed and unfollowed from
+the room and from a thread list, and the thread list's filters and search
+against what the server lists, in rooms named `t2-…`,
 the probe, and an OAuth browser login through Keycloak
 (`RUSTKET_TEST_KEYCLOAK`; that test skips itself when the server has no
 `keycloak` service or Keycloak does not answer, also with
@@ -2929,12 +3128,37 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   - A selection in the notices covers only the blocks on screen (Compose's
     lazy list).
 
-- Threads (F4) part 1 is built without the read rule: the facade does not
-  mark a thread by itself; a host calls `mark_read` on the thread handle
-  when the newest reply is on screen, and so can mark a reply read that the
-  server announced but has not sent yet. The read rule, the thread list
-  (`Room.thread_list`), the follow call and the Threads button come with
-  part 2.
+- Threads (F4): the iOS app uses none of it yet. A thread list shows no thread
+  started after it was opened and keeps the order of its pages (Rocket.Chat
+  lists by the last reply); a new list shows them. The read rule has two windows no
+  client closes: a reply the server saves after a `chat.readThread` was
+  sent and before the server ran it is unlisted with the mark unseen (the
+  server keeps no position per thread; the desktop has the same window);
+  and in a room where a thread the user follows gets a reply more often
+  than one question's round trip, without end, a visible thread waits (each
+  `lr` move needs a question sent after it; the cost stays at one
+  question per thread per 3 s). Two more cases are left as they are. What
+  a thread's first page or a reconnect's sync brings in below a live reply
+  reported while it was on its way is not waited for: the thread is marked
+  before those rows were laid out (a room's range starts over in the
+  sync's case; a thread's does not). And a thread the subscription lists
+  only for a highlight word (the user does not follow it, so later replies
+  move no `lr`) learns of a reply by the parent's `tlm` alone: a later
+  reply that overtakes one held back by its preview closes that gap, and
+  the thread is marked at its report. A host learns that a reconnect
+  started a new viewing only from the account's `sync` (and the next
+  snapshot): the snapshots carry no mark of a viewing, so after a catch-up
+  so short that the host never saw `sync` leave `Idle`, a thread whose
+  content did not change is reported again only at its next snapshot, or
+  when it is shown again. The core keeps the newest 1,000 entries of
+  each of the subscription's unread thread lists (`tunread`, `tunreadUser`,
+  `tunreadGroup`): in a room with more unread threads than that, an older
+  one shows no mark in a list or a row and is never marked by the rule
+  (reading it leaves it unread on the server and the web; `mark_read` on
+  its handle works); the desktop does the same. The live test with a link
+  (`live_thread_reply_with_a_link`) did not exercise the preview delay on
+  the dev server (the reply reached the thread within 100 ms); the mock
+  tests do.
 
 - Sizes of a row (above), two points left open and one decided:
   - A message whose id is longer than 255 bytes is not shown, so a member
@@ -3094,6 +3318,15 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
     report) saw only marks the table allows; a room read on the server by
     the same user elsewhere (a message posted from another client marks
     the room read there) changes `ls` with no such line.
+  - Every automatic thread mark ("automatic thread mark") and every
+    question of the thread rule ("thread question") logs a debug line
+    (target `rustket_ffi::account::rooms::threads`) with the table's row,
+    the thread's id, `held`, the newest row reported in this viewing, N,
+    the parent's `tlm` and the number of replies brought in below that
+    report not reported yet (never their ids); a question's answer logs the
+    same number; a failed question or mark logs its kind, and at
+    trace level every reported thread row ("thread row reported"). Ids and
+    times only.
   - Row (e) costs one `chat.syncMessages` per unread state that stays
     unexplained for three seconds while the room is visible: a deleted
     message, an alert with another cause, a message slower than that.

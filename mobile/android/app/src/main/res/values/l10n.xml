@@ -185,7 +185,6 @@
     <string name="mobile_room_remove_reaction">Remove reaction</string>
     <string name="mobile_room_sending">Sending…</string>
     <string name="mobile_room_spoiler">Spoiler — tap to reveal</string>
-    <string name="mobile_room_unread_threads">Unread threads</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>
     <string name="mobile_room_mark_draft">Draft</string>
@@ -204,6 +203,8 @@
     <string name="mobile_sync_idle">Up to date</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">This thread no longer exists.</string>
+    <string name="mobile_thread_follow_bell">Thread following</string>
+    <string name="mobile_thread_list_failed">Couldn\'t load threads</string>
     <string name="preview_attachment">Attachment</string>
     <string name="preview_audio">Audio</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -260,8 +261,19 @@
         <item quantity="one">Messages may have at most %1$d character.</item>
         <item quantity="other">Messages may have at most %1$d characters.</item>
     </plurals>
+    <string name="room_header_threads">Threads</string>
+    <string name="room_panel_all">All</string>
     <string name="room_panel_encrypted">Encrypted</string>
+    <plurals name="room_panel_followers">
+        <item quantity="one">%1$d follower</item>
+        <item quantity="other">%1$d followers</item>
+    </plurals>
+    <string name="room_panel_following">Following</string>
+    <string name="room_panel_last_reply">last %1$s</string>
+    <string name="room_panel_no_threads">No threads</string>
+    <string name="room_panel_replies">Replies: %1$s</string>
     <string name="room_panel_retry">Retry</string>
+    <string name="room_panel_search_threads">Search threads</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
@@ -269,10 +281,15 @@
     <string name="room_panel_status_offline">Offline</string>
     <string name="room_panel_thread">Thread</string>
     <string name="room_panel_thread_also_send">Also send to channel</string>
+    <string name="room_panel_thread_follow_failed">Couldn\'t change thread following</string>
+    <string name="room_panel_thread_following">Following</string>
+    <string name="room_panel_thread_new_replies">New replies: %1$s</string>
+    <string name="room_panel_thread_not_following">Not following</string>
     <plurals name="room_panel_thread_replies">
         <item quantity="one">%1$d reply</item>
         <item quantity="other">%1$d replies</item>
     </plurals>
+    <string name="room_panel_unread">Unread</string>
     <plurals name="room_render_attachments_hidden">
         <item quantity="one">%1$d more attachment is not shown.</item>
         <item quantity="other">%1$d more attachments are not shown.</item>
@@ -349,10 +366,12 @@
     <string name="room_timeline_act_copy_text">Copy text</string>
     <string name="room_timeline_act_delete">Delete</string>
     <string name="room_timeline_act_edit">Edit</string>
+    <string name="room_timeline_act_follow">Follow thread</string>
     <string name="room_timeline_act_quote">Quote</string>
     <string name="room_timeline_act_react">Add reaction</string>
     <string name="room_timeline_act_reactions">Who reacted</string>
     <string name="room_timeline_act_reply_thread">Reply in thread</string>
+    <string name="room_timeline_act_unfollow">Unfollow thread</string>
     <string name="room_timeline_cancel">Cancel</string>
     <string name="room_timeline_close">Close</string>
     <string name="room_timeline_copied">Copied to clipboard</string>

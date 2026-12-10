@@ -229,7 +229,7 @@ private fun MenuSheet(
                             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("link", link)))
                             ClipboardRules.confirmation(Build.VERSION.SDK_INT, link = true)?.let(core::post)
                         }
-                        MenuItem.REACTIONS, MenuItem.EDIT, MenuItem.DELETE -> Unit
+                        MenuItem.REACTIONS, MenuItem.EDIT, MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW -> Unit
                     }
                 }
             }
@@ -245,6 +245,8 @@ private fun MenuItem.icon(): ImageVector = when (this) {
     MenuItem.COPY_LINK -> AppIcons.Link
     MenuItem.EDIT -> AppIcons.Edit
     MenuItem.DELETE -> AppIcons.Delete
+    MenuItem.FOLLOW -> AppIcons.Bell
+    MenuItem.UNFOLLOW -> AppIcons.BellSilent
 }
 
 @Composable

@@ -181,7 +181,6 @@
     <string name="mobile_room_remove_reaction">นำความรู้สึกออก</string>
     <string name="mobile_room_sending">กำลังส่ง…</string>
     <string name="mobile_room_spoiler">สปอยเลอร์ — แตะเพื่อแสดง</string>
-    <string name="mobile_room_unread_threads">เธรดที่ยังไม่ได้อ่าน</string>
     <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
     <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>
     <string name="mobile_room_mark_draft">ฉบับร่าง</string>
@@ -200,6 +199,8 @@
     <string name="mobile_sync_idle">เป็นข้อมูลล่าสุดแล้ว</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">เธรดนี้ไม่มีอยู่แล้ว</string>
+    <string name="mobile_thread_follow_bell">การติดตามเธรด</string>
+    <string name="mobile_thread_list_failed">ไม่สามารถโหลดเธรดได้</string>
     <string name="preview_attachment">ไฟล์แนบ</string>
     <string name="preview_audio">เสียง</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -255,8 +256,18 @@
     <plurals name="room_composer_too_long">
         <item quantity="other">ข้อความมีได้ไม่เกิน %1$d ตัวอักษร</item>
     </plurals>
+    <string name="room_header_threads">เธรด</string>
+    <string name="room_panel_all">ทั้งหมด</string>
     <string name="room_panel_encrypted">เข้ารหัสแล้ว</string>
+    <plurals name="room_panel_followers">
+        <item quantity="other">ผู้ติดตาม %1$d คน</item>
+    </plurals>
+    <string name="room_panel_following">กำลังติดตาม</string>
+    <string name="room_panel_last_reply">ล่าสุด %1$s</string>
+    <string name="room_panel_no_threads">ไม่มีเธรด</string>
+    <string name="room_panel_replies">การตอบกลับ: %1$s</string>
     <string name="room_panel_retry">ลองอีกครั้ง</string>
+    <string name="room_panel_search_threads">ค้นหาเธรด</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
@@ -264,9 +275,14 @@
     <string name="room_panel_status_offline">ออฟไลน์</string>
     <string name="room_panel_thread">เธรด</string>
     <string name="room_panel_thread_also_send">ส่งไปยังช่องด้วย</string>
+    <string name="room_panel_thread_follow_failed">ไม่สามารถเปลี่ยนการติดตามเธรดได้</string>
+    <string name="room_panel_thread_following">กำลังติดตาม</string>
+    <string name="room_panel_thread_new_replies">การตอบกลับใหม่: %1$s</string>
+    <string name="room_panel_thread_not_following">ไม่ได้ติดตาม</string>
     <plurals name="room_panel_thread_replies">
         <item quantity="other">ตอบกลับ %1$d รายการ</item>
     </plurals>
+    <string name="room_panel_unread">ยังไม่ได้อ่าน</string>
     <plurals name="room_render_attachments_hidden">
         <item quantity="other">ไม่ได้แสดงไฟล์แนบอีก %1$d รายการ</item>
     </plurals>
@@ -342,10 +358,12 @@
     <string name="room_timeline_act_copy_text">คัดลอกข้อความ</string>
     <string name="room_timeline_act_delete">ลบ</string>
     <string name="room_timeline_act_edit">แก้ไข</string>
+    <string name="room_timeline_act_follow">ติดตามเธรด</string>
     <string name="room_timeline_act_quote">อ้างอิง</string>
     <string name="room_timeline_act_react">แสดงความรู้สึก</string>
     <string name="room_timeline_act_reactions">ใครแสดงความรู้สึก</string>
     <string name="room_timeline_act_reply_thread">ตอบกลับในเธรด</string>
+    <string name="room_timeline_act_unfollow">เลิกติดตามเธรด</string>
     <string name="room_timeline_cancel">ยกเลิก</string>
     <string name="room_timeline_close">ปิด</string>
     <string name="room_timeline_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>

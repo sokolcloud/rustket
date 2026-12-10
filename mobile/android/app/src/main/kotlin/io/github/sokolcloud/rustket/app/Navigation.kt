@@ -4,6 +4,7 @@ import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginScreen
+import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.TwoFactorMethod
 
 /**
@@ -27,6 +28,11 @@ data class OpenThread(val serverId: String, val rid: String, val id: String, val
     val room: OpenRoom get() = OpenRoom(serverId, rid)
 }
 
+/** The thread list of room [rid] of account [serverId], over the room's screen. */
+data class OpenThreadList(val serverId: String, val rid: String) {
+    val room: OpenRoom get() = OpenRoom(serverId, rid)
+}
+
 /** What the user chose to look at; the screen itself follows from this and the core's state. */
 data class NavState(
     val selected: String? = null,
@@ -36,8 +42,13 @@ data class NavState(
     val room: OpenRoom? = null,
     /** The account screen of this server, over its room list. */
     val accountScreen: String? = null,
-    /** The thread on screen, over [room] (only while [room] is its room: [ScreenRules.normal]). */
+    /**
+     * The thread on screen, over [room] (only while [room] is its room: [ScreenRules.normal]),
+     * and over [threadList] when it was opened from the list.
+     */
     val thread: OpenThread? = null,
+    /** The room's thread list, over [room] (only while [room] is its room: [ScreenRules.normal]). */
+    val threadList: OpenThreadList? = null,
     /**
      * The third-party notices, over the account screen of this server (only while that is
      * open: [ScreenRules.normal]). Not saved: after a process death the account screen shows.
@@ -47,20 +58,40 @@ data class NavState(
 
 /**
  * What survives the process being killed in the background (the activity's saved state): the
- * workspace, the room on screen, the account screen. Ids only, no name.
+ * workspace, the room on screen, the account screen, the thread and the thread list over the
+ * room with the list's filter and search text ([listQuery]). Ids only, no name, no row's text.
  */
-data class SavedNav(val selected: String?, val room: OpenRoom?, val accountScreen: String?, val thread: OpenThread? = null) {
+data class SavedNav(
+    val selected: String?,
+    val room: OpenRoom?,
+    val accountScreen: String?,
+    val thread: OpenThread? = null,
+    val threadList: OpenThreadList? = null,
+    val listQuery: ThreadQuery? = null,
+) {
     companion object {
-        fun of(nav: NavState) = SavedNav(nav.selected, nav.room, nav.accountScreen, nav.thread)
+        /** [query]: what the open thread list shows (its session's), null without a list. */
+        fun of(nav: NavState, query: ThreadQuery? = null) = SavedNav(
+            nav.selected,
+            nav.room,
+            nav.accountScreen,
+            nav.thread,
+            nav.threadList,
+            query?.takeIf { nav.threadList != null },
+        )
     }
 
-    /** [nav] with this restored; a room or account screen only for the restored workspace, a thread only over its room. */
+    /**
+     * [nav] with this restored; a room or account screen only for the restored workspace, a
+     * thread and a thread list only over their room.
+     */
     fun applyTo(nav: NavState): NavState = ScreenRules.normal(
         nav.copy(
             selected = selected,
             room = room?.takeIf { it.serverId == selected },
             accountScreen = accountScreen?.takeIf { it == selected },
             thread = thread,
+            threadList = threadList,
         ),
     )
 }
@@ -85,7 +116,12 @@ sealed interface Screen {
     /** A room opened from the list (signed in or suspended). */
     data class Room(val serverId: String, val rid: String) : Screen
 
-    /** A thread over its room ([OpenThread]). */
+    /** The room's thread list over its room ([OpenThreadList]). */
+    data class ThreadList(val serverId: String, val rid: String) : Screen {
+        val key: OpenThreadList get() = OpenThreadList(serverId, rid)
+    }
+
+    /** A thread over its room ([OpenThread]), or over the room's thread list. */
     data class Thread(val serverId: String, val rid: String, val id: String, val tmid: String = id) : Screen {
         val key: OpenThread get() = OpenThread(serverId, rid, id, tmid)
     }
@@ -103,16 +139,35 @@ sealed interface Screen {
 
 object ScreenRules {
     /**
-     * [nav] with a thread only over its own room (a room left or changed takes its thread
-     * along), the notices only over their account screen.
+     * [nav] with a thread and a thread list only over their own room (a room left or changed
+     * takes them along), the notices only over their account screen.
      */
     fun normal(nav: NavState): NavState {
-        val n = if (nav.thread == null || nav.thread.room == nav.room) nav else nav.copy(thread = null)
+        var n = if (nav.thread == null || nav.thread.room == nav.room) nav else nav.copy(thread = null)
+        if (n.threadList != null && n.threadList.room != n.room) n = n.copy(threadList = null)
         return if (n.notices == null || n.notices == n.accountScreen) n else n.copy(notices = null)
     }
 
     /** The thread [nav] holds open (over its room), null when none. */
     fun thread(nav: NavState): OpenThread? = normal(nav).thread
+
+    /** The thread list [nav] holds open (over its room, maybe under a thread), null when none. */
+    fun threadList(nav: NavState): OpenThreadList? = normal(nav).threadList
+
+    /**
+     * [nav] with thread [thread] on screen while its room is: opened from the room's thread list
+     * ([fromList]) over the list, so that back returns to it; from the room over the room alone.
+     */
+    fun openThread(nav: NavState, thread: OpenThread, fromList: Boolean): NavState =
+        if (nav.room != thread.room) {
+            nav
+        } else {
+            nav.copy(thread = thread, threadList = if (fromList) nav.threadList?.takeIf { it.room == thread.room } else null)
+        }
+
+    /** [nav] with the thread list [list] over its room, while that room is on screen. */
+    fun openThreadList(nav: NavState, list: OpenThreadList): NavState =
+        if (nav.room != list.room) nav else nav.copy(threadList = list, thread = null)
 
     /** The request shown when there is no server at all. */
     val FIRST_SERVER = AddServerRequest(0, null)
@@ -155,6 +210,7 @@ object ScreenRules {
                 nav.accountScreen == id -> if (nav.notices == id) Screen.Notices(id) else Screen.Account(id)
                 nav.room?.serverId == id -> nav.thread?.takeIf { it.room == nav.room }
                     ?.let { Screen.Thread(id, it.rid, it.id, it.tmid) }
+                    ?: nav.threadList?.takeIf { it.room == nav.room }?.let { Screen.ThreadList(id, it.rid) }
                     ?: Screen.Room(id, nav.room.rid)
                 else -> Screen.Home(id)
             }
@@ -170,9 +226,10 @@ object ScreenRules {
     fun back(nav: NavState, screen: Screen): NavState? = when (screen) {
         Screen.Diagnostics -> nav.copy(diagnostics = false)
         is Screen.AddServer -> if (screen.cancellable) nav.copy(addServer = null) else null
-        is Screen.Room -> nav.copy(room = null, thread = null)
-        // Back to the room as it was.
+        is Screen.Room -> nav.copy(room = null, thread = null, threadList = null)
+        // Back to the thread list it was opened from, or to the room, as it was.
         is Screen.Thread -> nav.copy(thread = null)
+        is Screen.ThreadList -> nav.copy(threadList = null, thread = null)
         is Screen.Account -> nav.copy(accountScreen = null, notices = null)
         is Screen.Notices -> nav.copy(notices = null)
         // The account's own screens and the start: back leaves the app, as from a home screen.

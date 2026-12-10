@@ -279,6 +279,11 @@ impl AccountShared {
         }
     }
 
+    /// The callback queue, for the slots of a room's objects.
+    pub(crate) fn notify_handle(&self) -> NotifyHandle {
+        self.notify.clone()
+    }
+
     /// Queues a notice for the observer (dropped when none is set).
     pub(crate) fn notice(&self, notice: AccountNotice) {
         self.notify

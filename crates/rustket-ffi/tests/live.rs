@@ -2003,3 +2003,306 @@ fn live_thread_mark_by_call() {
     drop((r, th));
     assert_eq!(logout(&alice), Ok(()));
 }
+
+// --- the thread read rule (threads, part two) ----------------------------------
+
+fn t2_room(rest: &Rest, members: &[&str]) -> RoomGuard {
+    rest.group_named(
+        format!("t2-{}", rocketchat::ids::random_id_len(10).to_lowercase()),
+        members,
+    )
+}
+
+/// The server's `API_Embed` (public, read only).
+fn api_embed(server: &str) -> bool {
+    block("settings.public", async {
+        let v: serde_json::Value = plain_http()
+            .get(format!("{server}/api/v1/settings.public?_id=API_Embed"))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        v["settings"][0]["value"].as_bool()
+    })
+    .expect("API_Embed in settings.public")
+}
+
+/// Proves the read rule against the real server: bob's reply lists alice's
+/// thread; she shows the thread and reports its rows, and the facade marks
+/// it by itself (the room header's thread mark goes).
+#[test]
+fn live_thread_read_mark() {
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = t2_room(&alice_rest, &["bob"]);
+    let parent = alice_rest.post(&room.rid, "t2 alice's parent");
+    let device = Device::new(&server, "live-thread-read");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    let reply = post_reply(&bob_rest, &room.rid, &parent, "t2 bob's reply");
+    wait_timeline(&room_obs, "the thread unread", |t| {
+        t.header.threads_unread.is_some()
+    });
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    th.set_visible(true);
+    let t = wait_timeline(&obs, "the reply in the thread", |t| {
+        t.first_page_loaded && t.rows.iter().any(|r| r.id == reply)
+    });
+    th.message_shown(parent.clone());
+    for row in &t.rows {
+        th.message_shown(row.id.clone());
+    }
+    wait_timeline(&room_obs, "the thread read", |t| {
+        t.header.threads_unread.is_none() && !t.header.unread_threads.contains(&parent)
+    });
+    drop((r, th));
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves that a reply the server announces before it sends it (a link
+/// whose preview it fetches first; RFC 5737 TEST-NET-1, never routed) is
+/// not marked unseen: alice's thread is shown with its newest row
+/// reported, and until bob's reply is in her thread and reported, every
+/// room snapshot she gets keeps the thread unread. Passes at any speed;
+/// prints how long the reply took.
+#[test]
+fn live_thread_reply_with_a_link() {
+    let Some(server) = server() else { return };
+    if !api_embed(&server) {
+        eprintln!("API_Embed is off on this server: the delay is not exercised, skipped");
+        return;
+    }
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = t2_room(&alice_rest, &["bob"]);
+    let parent = alice_rest.post(&room.rid, "t2 alice's parent, a link follows");
+    let device = Device::new(&server, "live-thread-link");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the room's first page", |t| t.first_page_loaded);
+    let (th, obs) = open_thread_live(&alice, &room.rid, &parent);
+    th.set_visible(true);
+    wait_timeline(&obs, "the thread's first page", |t| t.first_page_loaded);
+    th.message_shown(parent.clone());
+    let suffix = rocketchat::ids::random_id_len(10).to_lowercase();
+    let started = std::time::Instant::now();
+    let reply = post_reply(
+        &bob_rest,
+        &room.rid,
+        &parent,
+        &format!("t2 see http://192.0.2.1/t2-{suffix}"),
+    );
+    let sent = started.elapsed();
+    wait_timeline(&room_obs, "the thread unread", |t| {
+        t.header.threads_unread.is_some()
+    });
+    let first_unread = room_obs
+        .seen
+        .lock()
+        .unwrap()
+        .timelines
+        .iter()
+        .rposition(|t| t.header.threads_unread.is_none())
+        .map_or(0, |i| i + 1);
+    let t = wait_timeline(&obs, "the reply in the thread", |t| {
+        t.rows.iter().any(|r| r.id == reply)
+    });
+    let arrived = started.elapsed();
+    eprintln!("the reply was sent after {sent:?} and reached the thread after {arrived:?}");
+    // Not reported yet: the thread stays unread.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    {
+        let seen = room_obs.seen.lock().unwrap();
+        assert!(
+            seen.timelines[first_unread..]
+                .iter()
+                .all(|t| t.header.threads_unread.is_some()),
+            "the thread was marked before its reply was reported"
+        );
+    }
+    for row in &t.rows {
+        th.message_shown(row.id.clone());
+    }
+    wait_timeline(&room_obs, "the thread read", |t| {
+        t.header.threads_unread.is_none()
+    });
+    drop((r, th));
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+// --- following and the thread list (threads, part two) --------------------------
+
+/// The ids of the threads the server lists for `rest`'s user in `rid`.
+fn server_threads(rest: &Rest, rid: &str, kind: Option<&str>) -> Vec<String> {
+    let mut ids: Vec<String> = block(
+        "chat.getThreadsList",
+        rest.0.threads_list(rid, kind, None, 0, 25),
+    )
+    .unwrap_or_else(|e| panic!("chat.getThreadsList: {e}"))
+    .items
+    .into_iter()
+    .map(|m| m.id)
+    .collect();
+    ids.sort();
+    ids
+}
+
+fn list_ids_sorted(l: &rustket_ffi::ThreadListSnapshot) -> Vec<String> {
+    let mut ids: Vec<String> = l.rows.iter().map(|r| r.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+fn follow_live(
+    room: &std::sync::Arc<rustket_ffi::Room>,
+    id: &str,
+    on: bool,
+) -> Result<(), FfiError> {
+    let (r, id) = (room.clone(), id.to_owned());
+    call(
+        "follow_thread",
+        async move { r.follow_thread(id, on).await },
+    )
+}
+
+fn summary_following(
+    t: &rustket_ffi::TimelineSnapshot,
+    id: &str,
+) -> Option<rustket_ffi::FollowState> {
+    t.rows
+        .iter()
+        .find(|r| r.id == id)
+        .and_then(|r| r.thread.as_ref())
+        .map(|s| s.following)
+}
+
+/// Proves following against the real server: alice follows and unfollows
+/// bob's thread, from the room and from a thread list; each call returns
+/// with her room row (and the list row) showing the server's new state, and
+/// the server agrees.
+#[test]
+fn live_thread_follow() {
+    use rustket_ffi::FollowState::{Following, NotFollowing};
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = t2_room(&alice_rest, &["bob"]);
+    let parent = bob_rest.post(&room.rid, "t2 bob's parent");
+    post_reply(&bob_rest, &room.rid, &parent, "t2 bob's reply");
+    let device = Device::new(&server, "live-thread-follow");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, room_obs) = open(&alice, &room.rid);
+    wait_timeline(&room_obs, "the parent's summary", |t| {
+        summary_following(t, &parent) == Some(NotFollowing)
+    });
+    assert_eq!(follow_live(&r, &parent, true), Ok(()));
+    assert_eq!(summary_following(&r.snapshot(), &parent), Some(Following));
+    assert_eq!(
+        server_threads(&alice_rest, &room.rid, Some("following")),
+        std::slice::from_ref(&parent)
+    );
+    assert_eq!(follow_live(&r, &parent, false), Ok(()));
+    assert_eq!(
+        summary_following(&r.snapshot(), &parent),
+        Some(NotFollowing)
+    );
+    assert!(server_threads(&alice_rest, &room.rid, Some("following")).is_empty());
+    // From a thread list.
+    let obs = support::rooms::ListRec::new();
+    let (rr, o) = (r.clone(), obs.clone());
+    let list = call("thread_list", async move {
+        rr.thread_list(rustket_ffi::ThreadFilter::All, String::new(), o)
+            .await
+    })
+    .unwrap();
+    obs.wait_list("the list", |l| l.rows.len() == 1);
+    let (l, p) = (list.clone(), parent.clone());
+    assert_eq!(
+        call(
+            "follow_thread",
+            async move { l.follow_thread(p, true).await }
+        ),
+        Ok(())
+    );
+    let row = list.snapshot().unwrap().rows[0].clone();
+    assert_eq!(row.following, Following);
+    assert_eq!(row.follower_count, 2);
+    assert_eq!(summary_following(&r.snapshot(), &parent), Some(Following));
+    drop((list, r));
+    assert_eq!(logout(&alice), Ok(()));
+}
+
+/// Proves the thread list's filters and search against the real server:
+/// three threads of bob's, one followed by alice and one that mentions her
+/// (which makes her a follower with an unread thread); All lists three,
+/// Following and Unread what the server lists for her, a search for a word
+/// of one parent lists that one.
+#[test]
+fn live_thread_list_filters() {
+    use rustket_ffi::ThreadFilter::{All, Following, Unread};
+    let Some(server) = server() else { return };
+    let alice_rest = Rest::login(&server, "alice");
+    let bob_rest = Rest::login(&server, "bob");
+    let room = t2_room(&alice_rest, &["bob"]);
+    let word = format!("w{}", rocketchat::ids::random_id_len(8).to_lowercase());
+    let a = bob_rest.post(&room.rid, &format!("t2 first parent {word}"));
+    let b = bob_rest.post(&room.rid, "t2 second parent");
+    let c = bob_rest.post(&room.rid, "t2 third parent");
+    for p in [&a, &b, &c] {
+        post_reply(&bob_rest, &room.rid, p, "t2 a reply");
+    }
+    block("chat.followMessage", alice_rest.0.follow_message(&b))
+        .unwrap_or_else(|e| panic!("chat.followMessage: {e}"));
+    post_reply(&bob_rest, &room.rid, &c, "t2 @alice have a look");
+    let following = server_threads(&alice_rest, &room.rid, Some("following"));
+    let unread = server_threads(&alice_rest, &room.rid, Some("unread"));
+    assert!(following.contains(&b), "{following:?}");
+    assert!(unread.contains(&c), "{unread:?}");
+    let device = Device::new(&server, "live-thread-list");
+    let (alice, rec) = device.signed_in("alice");
+    wait_list(&rec, "the room in the list", |l| {
+        row_of(l, &room.rid).is_some()
+    });
+    let (r, _room_obs) = open(&alice, &room.rid);
+    let list = |filter, text: &str| {
+        let obs = support::rooms::ListRec::new();
+        let (rr, o, text) = (r.clone(), obs.clone(), text.to_owned());
+        let l = call("thread_list", async move {
+            rr.thread_list(filter, text, o).await
+        })
+        .unwrap();
+        let snap = obs.wait_list("the list", |l| !l.loading);
+        assert_eq!(snap.error, None);
+        (l, obs, snap)
+    };
+    let (_all, _, s) = list(All, "");
+    let mut all = vec![a.clone(), b.clone(), c.clone()];
+    all.sort();
+    assert_eq!(list_ids_sorted(&s), all);
+    assert_eq!(s.total, 3);
+    let (_f, _, s) = list(Following, "");
+    assert_eq!(list_ids_sorted(&s), following);
+    let (_u, obs, s) = list(Unread, "");
+    assert_eq!(list_ids_sorted(&s), unread);
+    // The mark comes with alice's subscription.
+    obs.wait_list("the mention's mark", |l| {
+        l.rows.iter().any(|row| row.id == c && row.unread.is_some())
+    });
+    let (_s, _, s) = list(All, &word.to_uppercase());
+    assert_eq!(list_ids_sorted(&s), std::slice::from_ref(&a));
+    drop(r);
+    assert_eq!(logout(&alice), Ok(()));
+}

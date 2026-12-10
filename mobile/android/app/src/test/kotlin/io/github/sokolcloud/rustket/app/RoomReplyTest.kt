@@ -323,6 +323,15 @@ class RoomReplyTest {
         assertFalse(QuoteRules.notLoaded(thread, listOf("P")))
         // A reply above the loaded page still does.
         assertTrue(QuoteRules.needsOlder(thread, listOf("P", "r1")))
+        // A parent that failed to load is never brought by a page either (V2).
+        val failed = timeline(
+            message("r60", 60),
+            more = true,
+            thread = info.copy(parent = null, parentError = io.github.sokolcloud.rustket.ffi.ErrorInfo(io.github.sokolcloud.rustket.ffi.ErrorKind.Network, null)),
+        )
+        assertFalse(QuoteRules.needsOlder(failed, listOf("P")))
+        // Still loading (no error): it may yet come with the thread, not with a page; asked as before.
+        assertTrue(QuoteRules.needsOlder(timeline(message("r60", 60), more = true, thread = info.copy(parent = null)), listOf("P")))
     }
 
     @Test

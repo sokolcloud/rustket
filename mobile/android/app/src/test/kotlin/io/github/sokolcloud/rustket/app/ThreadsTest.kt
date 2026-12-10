@@ -8,7 +8,6 @@ import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FollowState
-import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.MessageAction
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
@@ -87,58 +86,6 @@ class ThreadsTest {
         assertNull(stale.thread)
     }
 
-    // The read rule
-
-    private fun cond(
-        onScreen: Boolean = true,
-        loaded: Boolean = true,
-        jumping: Boolean = false,
-        listed: Boolean = true,
-        newest: String? = "r3",
-        laidOut: Boolean = true,
-    ) = ThreadMarker.Conditions(onScreen, loaded, jumping, listed, newest, laidOut)
-
-    @Test
-    fun theMarkerNeedsEveryCondition() {
-        for (c in listOf(
-            cond(onScreen = false),
-            cond(loaded = false),
-            cond(jumping = true),
-            cond(listed = false),
-            cond(newest = null),
-            cond(laidOut = false),
-        )) {
-            assertFalse(c.toString(), ThreadMarker().due(c, 0))
-        }
-        assertTrue(ThreadMarker().due(cond(), 0))
-    }
-
-    @Test
-    fun theMarkerCallsOncePerNewestRowAndListing() {
-        val m = ThreadMarker()
-        assertTrue(m.due(cond(), 0))
-        // While the call runs: nothing more.
-        assertFalse(m.due(cond(), 1))
-        m.answered(true, 2)
-        assertFalse(m.due(cond(), 3))
-        // A newer row, laid out: again.
-        assertFalse(m.due(cond(newest = "r4", laidOut = false), 4))
-        assertTrue(m.due(cond(newest = "r4"), 5))
-        m.answered(true, 6)
-        // Unlisted, then listed again with the same newest row: again.
-        assertFalse(m.due(cond(newest = "r4", listed = false), 7))
-        assertTrue(m.due(cond(newest = "r4"), 8))
-    }
-
-    @Test
-    fun aFailedMarkIsTriedAgainNotBeforeFiveSeconds() {
-        val m = ThreadMarker()
-        assertTrue(m.due(cond(), 1_000))
-        m.answered(false, 1_000)
-        assertFalse(m.due(cond(), 1_000 + ThreadMarker.RETRY_MS - 1))
-        assertTrue(m.due(cond(), 1_000 + ThreadMarker.RETRY_MS))
-    }
-
     // The also-send box
 
     @Test
@@ -188,18 +135,6 @@ class ThreadsTest {
         assertEquals(listOf(MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT), MenuRules.entries(listOf(MessageAction.REPLY_IN_THREAD, MessageAction.QUOTE), true))
     }
 
-    @Test
-    fun theUnreadThreadsButtonFromAHeader() {
-        assertNull(ThreadRules.button(header()))
-        assertNull(ThreadRules.button(null))
-        assertEquals(ThreadButton("t1", 2u, BadgeTone.UNREAD), ThreadRules.button(header(unreadThreads = listOf("t1", "t2"))))
-        val mention = Indicator(5u, BadgeVariant.MENTION, false, true, false)
-        assertEquals(
-            ThreadButton("t1", 5u, BadgeTone.MENTION),
-            ThreadRules.button(header(unreadThreads = listOf("t1", "t2"), threadsUnread = mention)),
-        )
-    }
-
     // The thread's list and session
 
     private fun info(parent: MessageRow? = message("P", 1), default: Boolean? = null, error: io.github.sokolcloud.rustket.ffi.ErrorInfo? = null) =
@@ -223,10 +158,14 @@ class ThreadsTest {
 
     private val handle = FakeRoom()
 
-    private fun threadSession(focus: ThreadFocus = ThreadFocus.None, open: suspend (RoomObserver) -> RoomHandle = {
-        handle.observer = it
-        handle
-    }): RoomSession = RoomSession(
+    private fun threadSession(
+        focus: ThreadFocus = ThreadFocus.None,
+        online: kotlinx.coroutines.flow.Flow<AccountLink> = kotlinx.coroutines.flow.emptyFlow(),
+        open: suspend (RoomObserver) -> RoomHandle = {
+            handle.observer = it
+            handle
+        },
+    ): RoomSession = RoomSession(
         key = OpenRoom("S", "R"),
         scope = CoroutineScope(scope.coroutineContext + SupervisorJob()),
         appScope = scope,
@@ -237,10 +176,11 @@ class ThreadsTest {
         draftPauseMs = 10,
         focus = focus,
         thread = OpenThread("S", "R", "P"),
+        online = online,
     ).also { it.start { true } }
 
     @Test
-    fun aThreadSendsWithTheBoxAndMarksReadWhenItsNewestReplyWasOnScreen() = runBlocking<Unit> {
+    fun aThreadSendsWithTheBox() = runBlocking<Unit> {
         val s = threadSession()
         s.phase.await("open") { it == RoomPhase.Open }
         handle.publish(timeline(message("r1", 2), thread = info(default = true), unreadThreads = listOf("P")))
@@ -248,17 +188,6 @@ class ThreadsTest {
         s.composer.edit("hi", s.composer.state.value.version, 2, 2)
         s.send(s.composer, SendAvailability.ALLOWED)
         waitUntil("sent") { "send:hi|also" in handle.calls }
-        // The screen goes to the own reply (a jump: no mark meanwhile).
-        val bottom = s.scroll.await("to the bottom") { it != null }!!
-        s.scrolled(bottom)
-        // Not on screen: no mark; on screen with the newest reply laid out: one mark.
-        s.layout(listOf(OnScreen("r1", false)), 1u)
-        assertFalse("read:false" in handle.calls)
-        s.screen(true)
-        s.layout(listOf(OnScreen("r1", false)), 1u)
-        waitUntil("marked") { "read:false" in handle.calls }
-        s.layout(listOf(OnScreen("r1", false)), 1u)
-        assertEquals(1, handle.calls.count { it == "read:false" })
         s.close()
     }
 
@@ -272,21 +201,6 @@ class ThreadsTest {
         val refused = threadSession(open = { throw FfiException.Refused(Refusal.THREADS_OFF) })
         assertEquals(RoomPhase.Closed(text("mobile.refusal.threads_off")), refused.phase.await("refused") { it is RoomPhase.Closed })
         refused.close()
-    }
-
-    @Test
-    fun aReplyToGoToIsAskedForOnlyWhenTheFirstPageHoldsIt() = runBlocking<Unit> {
-        val s = threadSession(focus = ThreadFocus.Row("r2"))
-        s.phase.await("open") { it == RoomPhase.Open }
-        handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info()))
-        assertEquals(ScrollTarget.Row("r2", newViewing = true), s.scroll.await("scroll") { it != null }!!.target)
-        s.close()
-        val missing = threadSession(focus = ThreadFocus.Row("old"))
-        missing.phase.await("open") { it == RoomPhase.Open }
-        handle.publish(timeline(message("r1", 2), thread = info()))
-        missing.view.await("view") { it.messages == 1 }
-        assertNull(missing.scroll.value)
-        missing.close()
     }
 
     // Fix round (A7m review)
@@ -331,24 +245,312 @@ class ThreadsTest {
         assertEquals("stamp $lastNightMs", ThreadRules.lastReplyTime(lastNightMs, today, zone, time, stamp))
     }
 
+    // Threads part two: the facade's read rule
+
+    private fun shown(id: String) = handle.calls.count { it == "shown:$id" }
+
     @Test
-    fun aReplyLaidOutWhileAMarkIsAnsweredIsMarkedAfterIt() = runBlocking<Unit> {
-        val answer = CompletableDeferred<Unit>()
-        handle.readAnswer = { answer.await() }
+    fun aThreadReportsItsRowsAsARoomDoesAndNeverMarksItself() = runBlocking<Unit> {
         val s = threadSession()
         s.phase.await("open") { it == RoomPhase.Open }
-        handle.publish(timeline(message("r1", 2), thread = info(), unreadThreads = listOf("P")))
-        s.view.await("r1") { it.snapshot?.rows?.size == 1 }
-        s.screen(true)
-        s.layout(listOf(OnScreen("r1", false)), 1u)
-        waitUntil("marking for r1") { "read:false" in handle.calls }
-        // Bob's r2 comes and is laid out while the call is out; the server lists the thread again.
         handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info(), unreadThreads = listOf("P")))
-        s.view.await("r2") { it.snapshot?.rows?.size == 2 }
-        s.layout(listOf(OnScreen("r1", false), OnScreen("r2", false)), 1u)
-        assertEquals(1, handle.calls.count { it == "read:false" })
-        answer.complete(Unit)
-        waitUntil("marked again for r2") { handle.calls.count { it == "read:false" } == 2 }
+        s.view.await("rows") { it.snapshot?.rows?.size == 2 }
+        val rows = listOf(OnScreen("P", false), OnScreen("r1", false), OnScreen("r2", false))
+        // Not on screen: nothing reported.
+        s.layout(rows, 1u)
+        assertTrue(handle.calls.none { it.startsWith("shown:") })
+        // On screen: visible, every row laid out reported once, the parent included.
+        s.screen(true)
+        assertTrue("visible:true" in handle.calls)
+        s.layout(rows, 1u)
+        s.layout(rows, 1u)
+        assertEquals(listOf(1, 1, 1), listOf(shown("P"), shown("r1"), shown("r2")))
+        // Left and shown again: a new viewing, reported again.
+        s.screen(false)
+        assertEquals("visible:false", handle.calls.last())
+        s.screen(true)
+        s.layout(rows, 1u)
+        assertEquals(2, shown("r2"))
+        // A reload (a new epoch): the old list's layout counts nothing, the new one's again.
+        handle.publish(timeline(message("r1", 2), message("r2", 3), epoch = 2u, thread = info(), unreadThreads = listOf("P")))
+        s.view.await("reloaded") { it.epoch == 2uL }
+        s.layout(rows, 1u)
+        assertEquals(2, shown("r2"))
+        s.layout(rows, 2u)
+        assertEquals(3, shown("r2"))
+        // The app never marks a thread by itself.
+        assertTrue(handle.calls.none { it.startsWith("read:") })
         s.close()
+    }
+
+    @Test
+    fun theRowsOnScreenAreReportedAgainAfterAReconnect() = runBlocking<Unit> {
+        val online = kotlinx.coroutines.flow.MutableSharedFlow<AccountLink>(extraBufferCapacity = 8)
+        val s = threadSession(online = online)
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2), thread = info()))
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
+        s.screen(true)
+        val rows = listOf(OnScreen("r1", false))
+        s.layout(rows, 1u)
+        assertEquals(1, shown("r1"))
+        val before = s.viewing.value
+        online.subscriptionCount.await("watching the connection") { it > 0 }
+        // Connected, then not, then again (the sync idle throughout).
+        online.tryEmit(AccountLink(online = true))
+        online.tryEmit(AccountLink(online = false))
+        online.tryEmit(AccountLink(online = true))
+        // The reconnect's snapshots (the facade catches up): the screen lays out again.
+        waitUntil("a new viewing") {
+            handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info()))
+            s.viewing.value > before
+        }
+        s.layout(rows + OnScreen("r2", false), 1u)
+        assertEquals(2, shown("r1"))
+        assertEquals(1, shown("r2"))
+        s.close()
+    }
+
+    @Test
+    fun theRowsOnScreenAreReportedAgainWhenTheReconnectsSyncEndsWithNoNewSnapshot() = runBlocking<Unit> {
+        val online = kotlinx.coroutines.flow.MutableSharedFlow<AccountLink>(extraBufferCapacity = 8)
+        val s = threadSession(online = online)
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2), thread = info()))
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
+        s.screen(true)
+        val rows = listOf(OnScreen("r1", false))
+        s.layout(rows, 1u)
+        assertEquals(1, shown("r1"))
+        online.subscriptionCount.await("watching the connection") { it > 0 }
+        online.tryEmit(AccountLink(online = true))
+        online.tryEmit(AccountLink(online = false))
+        val before = s.viewing.value
+        // Back: the facade's resync starts its new viewing and its sync; nothing in the thread
+        // changed, so no timeline snapshot comes. Once the sync is idle the rows are reported again.
+        online.tryEmit(AccountLink(online = true, syncIdle = false))
+        online.tryEmit(AccountLink(online = true, syncIdle = true))
+        waitUntil("a new viewing") { s.viewing.value > before }
+        s.layout(rows, 1u)
+        assertEquals(2, shown("r1"))
+        s.close()
+    }
+
+    @Test
+    fun theRowsAreReportedAgainWhenTheSyncIsIdleWhileOnline() {
+        val offline = AccountLink(online = false, syncIdle = false)
+        val loading = AccountLink(online = true, syncIdle = false)
+        val idle = AccountLink(online = true)
+        assertTrue(ReconnectRules.reportNow(loading, idle))
+        // Offline (a sync that failed meanwhile ends while the link is down): not yet.
+        assertFalse(ReconnectRules.reportNow(offline, AccountLink(online = false)))
+        // Idle again at once with the link back (the sync's states were not seen apart).
+        assertTrue(ReconnectRules.reportNow(offline, idle))
+        assertFalse(ReconnectRules.reportNow(idle, idle))
+        assertFalse(ReconnectRules.reportNow(null, idle))
+        assertFalse(ReconnectRules.reportNow(idle, loading))
+        assertTrue(ReconnectRules.reconnected(AccountLink(online = false), loading))
+        assertFalse(ReconnectRules.reconnected(loading, idle))
+        assertFalse(ReconnectRules.reconnected(null, idle))
+    }
+
+    @Test
+    fun theRoomHandleIsHiddenWhileAThreadCoversIt() {
+        // The thread's screen replaces the room's (ScreenRules), whose Presence then says gone.
+        val nav = NavState(selected = "a", room = room, thread = thread)
+        assertEquals(Screen.Thread("a", "R", "P"), decide(nav))
+        val roomHandle = FakeRoom()
+        val presence = RoomPresence({ roomHandle.setVisible(it) }, covered = false)
+        presence.resumed(true)
+        presence.focused(true)
+        assertEquals("visible:true", roomHandle.calls.last())
+        presence.gone()
+        assertEquals("visible:false", roomHandle.calls.last())
+        // Back to the room: a new presence of its screen shows it again.
+        val again = RoomPresence({ roomHandle.setVisible(it) }, covered = false)
+        again.resumed(true)
+        again.focused(true)
+        assertEquals("visible:true", roomHandle.calls.last())
+    }
+
+    // Focusing a reply
+
+    @Test
+    fun aFocusedReplyIsPagedToWithNothingReportedUntilTheListIsThere() = runBlocking<Unit> {
+        val s = threadSession(focus = ThreadFocus.Row("r1"))
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.screen(true)
+        // The older page comes when the test says so.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        handle.older = {
+            gate.await()
+            handle.publish(timeline(message("r1", 1), message("r2", 2), message("r3", 3), thread = info()))
+        }
+        handle.publish(timeline(message("r2", 2), message("r3", 3), more = true, thread = info()))
+        s.view.await("first page") { it.snapshot?.rows?.size == 2 }
+        // The newest replies are laid out first: not reported, also while the page is asked for.
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        waitUntil("paging") { "older" in handle.calls }
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        gate.countDown()
+        val request = s.scroll.await("to the reply") { it != null }!!
+        assertEquals(ScrollTarget.Row("r1", newViewing = true), request.target)
+        assertEquals(1, handle.calls.count { it == "older" })
+        s.layout(listOf(OnScreen("r2", false), OnScreen("r3", false)), 1u)
+        assertTrue(handle.calls.none { it.startsWith("shown:") })
+        assertTrue(s.focusing)
+        // The screen's jump to it ends the focus with the rows where it landed.
+        s.beginJump()
+        s.endJump(listOf(OnScreen("P", false), OnScreen("r1", false)), 1u)
+        s.scrolled(request)
+        assertFalse(s.focusing)
+        assertEquals(listOf(0, 1, 1), listOf(shown("r3"), shown("r1"), shown("P")))
+        s.close()
+    }
+
+    @Test
+    fun aReplyNeverFoundShowsTheNewestRepliesReportedFromThen() = runBlocking<Unit> {
+        val s = threadSession(focus = ThreadFocus.Row("gone"))
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.screen(true)
+        val viewing = s.viewing.value
+        handle.publish(timeline(message("r1", 2), more = false, thread = info()))
+        s.viewing.await("laid out again") { it > viewing }
+        assertFalse(s.focusing)
+        assertNull("no jump", s.scroll.value)
+        assertTrue("no page past the start", "older" !in handle.calls)
+        s.layout(listOf(OnScreen("r1", false)), 1u)
+        assertEquals(1, shown("r1"))
+        s.close()
+    }
+
+    @Test
+    fun aFailedPageEndsTheFocusAtTheNewestReplies() = runBlocking<Unit> {
+        val s = threadSession(focus = ThreadFocus.Row("old"))
+        s.phase.await("open") { it == RoomPhase.Open }
+        s.screen(true)
+        handle.older = { throw FfiException.RateLimited(5_000u) }
+        handle.publish(timeline(message("r1", 2), more = true, thread = info()))
+        waitUntil("focus ended") { !s.focusing }
+        assertEquals(1, handle.calls.count { it == "older" })
+        assertNull(s.scroll.value)
+        s.layout(listOf(OnScreen("r1", false)), 1u)
+        assertEquals(1, shown("r1"))
+        // A list that could not go to a reply it was asked for also ends the focus.
+        val t = threadSession(focus = ThreadFocus.Row("r1"))
+        t.phase.await("open") { it == RoomPhase.Open }
+        t.screen(true)
+        handle.publish(timeline(message("r1", 2), message("r2", 3), thread = info()))
+        val request = t.scroll.await("to the reply") { it != null }!!
+        assertTrue(t.focusing)
+        t.scrolled(request, reached = false)
+        assertFalse(t.focusing)
+        t.layout(listOf(OnScreen("r2", false)), 1u)
+        assertEquals(1, shown("r2"))
+        s.close()
+        t.close()
+    }
+
+    // The bell
+
+    private fun infoWith(following: FollowState?) =
+        ThreadInfo("P", message("P", 1), null, text("room_panel.thread"), 2u, following, null)
+
+    @Test
+    fun theBellShowsWhatTheSnapshotSays() {
+        assertNull(ThreadRules.bell(null, emptySet()))
+        assertNull("no bell offered", ThreadRules.bell(infoWith(null), emptySet()))
+        val following = ThreadRules.bell(infoWith(FollowState.FOLLOWING), emptySet())!!
+        assertEquals(text("room_panel.thread_following"), following.label)
+        assertEquals(listOf(false), following.choices)
+        assertFalse(following.busy)
+        val not = ThreadRules.bell(infoWith(FollowState.NOT_FOLLOWING), emptySet())!!
+        assertEquals(text("room_panel.thread_not_following"), not.label)
+        assertEquals(listOf(true), not.choices)
+        // Unknown: neither state, both actions.
+        val unknown = ThreadRules.bell(infoWith(FollowState.UNKNOWN), emptySet())!!
+        assertNull(unknown.label)
+        assertEquals(listOf(true, false), unknown.choices)
+        // In flight: off.
+        assertTrue(ThreadRules.bell(infoWith(FollowState.FOLLOWING), setOf("P"))!!.busy)
+        assertFalse(ThreadRules.bell(infoWith(FollowState.FOLLOWING), setOf("Q"))!!.busy)
+    }
+
+    @Test
+    fun theBellCallsOnceAtATimeAndSaysAFailure() = runBlocking<Unit> {
+        val answer = CompletableDeferred<Unit>()
+        handle.followAnswer = { _, _ -> answer.await() }
+        val s = threadSession()
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2), thread = infoWith(FollowState.NOT_FOLLOWING)))
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
+        s.followThread(true)
+        s.actions.following.await("in flight") { "P" in it }
+        s.followThread(true)
+        assertEquals(1, handle.calls.count { it.startsWith("follow:") })
+        assertEquals("follow:P|true", handle.calls.first { it.startsWith("follow:") })
+        // No change of the app's own: the snapshot still says not following.
+        assertEquals(FollowState.NOT_FOLLOWING, s.timeline.value?.thread?.following)
+        answer.complete(Unit)
+        s.actions.following.await("answered") { it.isEmpty() }
+        assertTrue(posted.isEmpty())
+        // A failure says so, and the bell takes taps again.
+        handle.followAnswer = { _, _ -> throw FfiException.RateLimited(1_000u) }
+        s.followThread(false)
+        waitUntil("said") { ThreadRules.followFailed() in posted }
+        s.actions.following.await("answered") { it.isEmpty() }
+        assertEquals("follow:P|false", handle.calls.last { it.startsWith("follow:") })
+        s.close()
+    }
+
+    @Test
+    fun theMenuFollowsAndUnfollowsTheThreadOfAMessage() = runBlocking<Unit> {
+        assertEquals(
+            listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.FOLLOW),
+            MenuRules.entries(listOf(MessageAction.QUOTE, MessageAction.FOLLOW), true),
+        )
+        assertEquals(listOf(MenuItem.UNFOLLOW, MenuItem.DELETE), MenuRules.entries(listOf(MessageAction.UNFOLLOW, MessageAction.DELETE), false))
+        val s = threadSession()
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2, tmid = "P"), thread = infoWith(FollowState.UNKNOWN)))
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
+        handle.actionsAnswer = { listOf(MessageAction.QUOTE, MessageAction.FOLLOW, MessageAction.UNFOLLOW) }
+        val reply = message("r1", 2, tmid = "P")
+        s.actions.openMenu(reply, MessageModels.of(reply, null), true)
+        val menu = s.actions.menu.await("filled") { it is MenuState.Open && it.entries != null } as MenuState.Open
+        assertEquals(listOf(MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.FOLLOW, MenuItem.UNFOLLOW), menu.entries)
+        waitUntil("armed") { s.actions.choose(MenuItem.FOLLOW) != null }
+        // A reply's id follows its thread; the thread's bell is off meanwhile.
+        waitUntil("followed") { "follow:r1|true" in handle.calls }
+        s.close()
+    }
+
+    // Texts of part two
+
+    @Test
+    fun thePartTwoTexts() {
+        assertEquals(text("room_panel.thread_new_replies", "count" to "3"), ThreadRules.newBelow(3, thread = true))
+        assertEquals(text("room_timeline.new_messages", "count" to "3"), ThreadRules.newBelow(3, thread = false))
+        assertEquals(text("room_timeline.act_follow"), ThreadRules.followAction(true))
+        assertEquals(text("room_timeline.act_unfollow"), ThreadRules.followAction(false))
+        assertEquals(text("room_panel.thread_follow_failed"), ThreadRules.followFailed())
+        assertEquals(text("mobile.thread.follow_bell"), ThreadRules.bellName())
+        assertEquals("room_timeline.act_follow", MenuItem.FOLLOW.key)
+        assertEquals("room_timeline.act_unfollow", MenuItem.UNFOLLOW.key)
+    }
+
+    @Test
+    fun theSummaryShowsAtMostThreeFaces() {
+        val people = (1..5).map { io.github.sokolcloud.rustket.ffi.Participant("u$it", "https://chat.example.com/avatar/uid/u$it") }
+        val summary = io.github.sokolcloud.rustket.ffi.ThreadSummary(4u, 10L, people, FollowState.FOLLOWING, null)
+        assertEquals(listOf("u1", "u2", "u3"), ThreadRules.faces(summary).map { it.userId })
+        assertEquals(emptyList<io.github.sokolcloud.rustket.ffi.Participant>(), ThreadRules.faces(summary.copy(participants = emptyList())))
+    }
+
+    @Test
+    fun theAlsoSendBoxGoesBesideTheFieldInALowWindowWithTheKeyboardUp() {
+        assertTrue(ThreadRules.alsoSendInline(QuoteBars.LOW_WINDOW_DP - 1, keyboard = true))
+        assertFalse(ThreadRules.alsoSendInline(QuoteBars.LOW_WINDOW_DP - 1, keyboard = false))
+        assertFalse(ThreadRules.alsoSendInline(QuoteBars.LOW_WINDOW_DP, keyboard = true))
     }
 }

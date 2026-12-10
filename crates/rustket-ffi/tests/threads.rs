@@ -1,8 +1,8 @@
-//! Threads (`Account.open_thread` and thread handles, design F4 part 1
-//! without the read rule): opening by a parent or a reply, the refusals,
-//! the room kept open under a thread, pages, the parent fetch, replies, the
-//! actions, the mark by call, and the end of a thread, against the mock
-//! server of `support/mock_rc.rs` with the rooms of `support/rooms.rs`.
+//! Threads (`Account.open_thread` and thread handles, design F4 part 1):
+//! opening by a parent or a reply, the refusals, the room kept open under a
+//! thread, pages, the parent fetch, replies, the actions, the mark by call,
+//! the read rule, and the end of a thread, against the mock server of
+//! `support/mock_rc.rs` with the rooms of `support/rooms.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1055,7 +1055,7 @@ fn two_handles_one_thread() {
     assert!(b_obs.closed().is_empty());
 }
 
-// --- marks (D1: no read rule) -----------------------------------------------
+// --- marks by call -----------------------------------------------------------
 
 /// Catches: `mark_read` on a thread handle that marks the room, sends two
 /// requests at once, or answers before the server.
@@ -1090,15 +1090,15 @@ fn mark_read_on_a_thread_marks_it_once() {
     assert!(matches!(mark(&th), Err(FfiError::Server { .. })));
 }
 
-/// Catches (D1): a thread handle's visibility or reports reaching the
-/// room's reading: no `chat.readThread`, no room mark, the room's reading
-/// state unchanged.
+/// Catches: a visible thread that marks its room, or reaches the room's
+/// reading: the thread is marked (`chat.readThread`), the room is not
+/// (`subscriptions.read`), and the room's reading state stays as it was.
 #[test]
-fn thread_visibility_and_reports_mark_nothing() {
+fn thread_read_does_not_mark_the_room() {
     if proxied() {
         return;
     }
-    let (s, _t) = thread_setup("t-no-rule");
+    let (s, _t) = thread_setup("t-no-room-mark");
     add_thread(&s, "p1", 2, T0 + 200_000);
     // The room is unread.
     let mut sub = subscription(THREADS);
@@ -1128,8 +1128,12 @@ fn thread_visibility_and_reports_mark_nothing() {
         th.message_shown(r.id.clone());
     }
     th.message_shown("p1".into());
+    wait_until("the thread mark", || reads(&s) == ["p1"]);
     std::thread::sleep(QUIET);
-    assert!(reads(&s).is_empty());
+    assert_eq!(reads(&s), ["p1"]);
+    // Listed when it was opened: its first page, asked after the listing,
+    // accounts for it without a question.
+    assert_eq!(thread_pages(&s), 1);
     assert!(
         s.mock
             .requests_to("POST", "/api/v1/subscriptions.read")
@@ -1182,6 +1186,21 @@ fn no_thread_text_in_logs_or_errors() {
         row(t, &id).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
     });
     wait_log(&logs, &s.account.server_id(), "sending a message failed");
+    // The read rule's lines: a question (grace zero) and an automatic mark.
+    obs.wait_timeline("the replies", |t| loaded(t) && row(t, "p1-r").is_some());
+    th.set_visible(true);
+    let mut sub = sub_event(THREADS);
+    sub["tunread"] = json!(["p1"]);
+    sub["_updatedAt"] = json!({ "$date": T0 + 600_000 });
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["updated", sub]),
+    );
+    obs.wait_timeline("listed", |t| t.header.unread_threads == ["p1"]);
+    th.message_shown("p1-r".into());
+    wait_log(&logs, &s.account.server_id(), "thread question");
+    wait_log(&logs, &s.account.server_id(), "automatic thread mark");
     let errors = format!("{:?}", failed.history_error);
     for out in logs.flushed().iter().chain([&errors]) {
         for secret in [PARENT, REPLY, "bob-secret-name"] {
@@ -1226,4 +1245,1619 @@ fn real_payloads_open_a_thread() {
     let tl = obs.wait_timeline("the page", loaded);
     assert_eq!(ids(&tl), [rid.as_str()]);
     assert!(!tl.has_more_before);
+}
+
+// --- the read rule ------------------------------------------------------------
+//
+// Design F4 section 3 with the fix round's D1 and D2: rows (a) to (e), the
+// state (armed on the listing, re-armed on an `lr` move, `held`,
+// `page_before`), accounted for only by a read sent after it (a question or
+// a first page), the gap (the parent's `tlm`), the wait before a question
+// (at once when explained, the grace period otherwise, spaced from the
+// previous answer), the fill-ins, the guard and the failure policy.
+// Times go through the rooms' clock (`advance`); the grace period is
+// `GRACE` (its real timer never fires while a test runs) unless a test asks
+// at once (zero).
+
+/// The read rule's grace period in the tests that move the clock.
+const GRACE: Duration = Duration::from_secs(600);
+
+/// A thread setup whose `chat.syncMessages` answers from the history, with
+/// the grace period [`GRACE`].
+fn rule_setup(name: &str) -> (Setup, Arc<ThreadRoutes>) {
+    let (s, t) = thread_setup(name);
+    s.rooms.answer_syncs(&s.mock);
+    s.account.set_unexplained_grace_for_tests(GRACE);
+    (s, t)
+}
+
+/// THREADS's subscription lists `tunread` with `lr` and `_updatedAt` (ms):
+/// streamed, and what `subscriptions.get` answers from now on (a resync).
+fn sub_change(s: &Setup, tunread: &[&str], lr: i64, updated: i64) {
+    let mut ev = sub_event(THREADS);
+    ev["tunread"] = json!(tunread);
+    ev["lr"] = json!({ "$date": lr });
+    ev["_updatedAt"] = json!({ "$date": updated });
+    let mut rest = subscription(THREADS);
+    rest["tunread"] = json!(tunread);
+    rest["lr"] = json!(iso(lr));
+    rest["_updatedAt"] = json!(iso(updated));
+    s.mock.route(
+        "GET",
+        "/api/v1/subscriptions.get",
+        Reply::json(
+            200,
+            json!({"update": subscriptions_with(rest), "remove": [], "success": true}),
+        ),
+    );
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["updated", ev]),
+    );
+}
+
+/// A reply `id` from bob to thread `tmid` at `ts`, stored (pages and
+/// questions see it) but not streamed: held back by the preview parser.
+fn stored_reply(s: &Setup, tmid: &str, id: &str, ts: i64) {
+    let mut r = message(THREADS, id, ts, (BOB, "bob"), "reply");
+    r["tmid"] = json!(tmid);
+    put(s, r);
+}
+
+/// A reply `id` from bob to thread `tmid` at `ts`, stored and streamed.
+fn bob_reply(s: &Setup, tmid: &str, id: &str, ts: i64) {
+    stored_reply(s, tmid, id, ts);
+    let mut live = live_message(THREADS, id, ts, "reply");
+    live["tmid"] = json!(tmid);
+    push_message(&s.mock, live);
+}
+
+/// The parent `tmid` streamed again with `tcount` and `tlm` (ms).
+fn parent_update(s: &Setup, tmid: &str, ts: i64, tcount: u64, tlm: i64) {
+    let mut p = live_message(THREADS, tmid, ts, &format!("parent {tmid}"));
+    p["tcount"] = json!(tcount);
+    p["tlm"] = json!({ "$date": tlm });
+    p["replies"] = json!([BOB, UID]);
+    p["_updatedAt"] = json!({ "$date": tlm + 1 });
+    push_message(&s.mock, p);
+}
+
+/// The first pages and questions of thread `tmid` (offset 0).
+fn first_pages(s: &Setup, tmid: &str) -> usize {
+    s.mock
+        .requests_to("GET", "/api/v1/chat.getThreadMessages")
+        .iter()
+        .filter(|r| {
+            r.query_param("tmid").as_deref() == Some(tmid)
+                && r.query_param("offset").as_deref() == Some("0")
+        })
+        .count()
+}
+
+fn reads_of(s: &Setup, tmid: &str) -> usize {
+    reads(s).iter().filter(|t| *t == tmid).count()
+}
+
+/// The actor took every command sent through `th` before (its answer comes
+/// after them and after the batch's read rule).
+fn barrier(th: &Arc<rustket_ffi::Room>) {
+    let r = th.clone();
+    let b = call(
+        "retry_send",
+        async move { r.retry_send("none".into()).await },
+    );
+    assert!(matches!(b, Err(FfiError::InvalidArgument { .. })));
+}
+
+/// Nothing more is marked: after a barrier, no `chat.readThread` beyond
+/// `n` within [`QUIET`].
+fn no_more_marks(s: &Setup, th: &Arc<rustket_ffi::Room>, n: usize) {
+    barrier(th);
+    std::thread::sleep(QUIET);
+    assert_eq!(reads(s).len(), n, "an unexpected thread mark");
+}
+
+/// Moves the rooms' clock ahead by `by`; the barrier shows the actor took it.
+fn advance(s: &Setup, th: &Arc<rustket_ffi::Room>, by: Duration) {
+    s.account.advance_reading_clock_for_tests(by);
+    barrier(th);
+}
+
+/// Opens thread `id` of THREADS, waits for its first page, shows it.
+fn shown_thread(s: &Setup, id: &str) -> (Arc<rustket_ffi::Room>, Arc<RoomRec>) {
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, id, &obs).unwrap();
+    obs.wait_timeline("the thread's first page", loaded);
+    th.set_visible(true);
+    (th, obs)
+}
+
+fn listed(t: &TimelineSnapshot, tmid: &str) -> bool {
+    t.header.unread_threads.iter().any(|u| u == tmid)
+}
+
+/// Rows (a) to (d). Catches: a question or a mark before the first page is
+/// loaded (b); a mark while the room catches up after a reconnect (a); a
+/// mark of a hidden thread (the report made while it was visible); a mark
+/// before the newest reply is reported (c); a second request while one is
+/// in flight, and no second mark for a reply that came meanwhile (d).
+#[test]
+fn thread_read_rule_a_to_d() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-ad");
+    s.account.set_unexplained_grace_for_tests(Duration::ZERO);
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    // (b): the first page held, the thread listed, shown, its parent
+    // reported: no question, no mark.
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    th.set_visible(true);
+    sub_change(&s, &["p1"], T0 + 202_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    th.message_shown("p1".into());
+    no_more_marks(&s, &th, 0);
+    assert_eq!(first_pages(&s, "p1"), 1);
+    // The page (asked before the listing) holds nothing newer: the state
+    // waits for a newer reply or the question, which (grace zero) follows
+    // the page at once.
+    page.open();
+    obs.wait_timeline("the first page", loaded);
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    // (c): the newest reply is not reported.
+    no_more_marks(&s, &th, 0);
+    // (a): a reconnect whose sync is held: the report counts no mark.
+    let sync = Gate::new();
+    *s.rooms.sync_gate.lock().unwrap() = Some(sync.clone());
+    s.mock.kill();
+    s.mock
+        .wait_request(|r| r.is("GET", "/api/v1/chat.syncMessages"));
+    th.message_shown("p1-r001".into());
+    no_more_marks(&s, &th, 0);
+    // Hidden: the report made while shown marks nothing once the room has
+    // caught up.
+    th.set_visible(false);
+    sync.open();
+    no_more_marks(&s, &th, 0);
+    // (d): shown again (a new viewing) and reported: one mark, held in
+    // flight while a newer reply is announced and arrives.
+    let read = Gate::new();
+    *t.read_gate.lock().unwrap() = Some(read.clone());
+    th.set_visible(true);
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    sub_change(&s, &["p1", "zz-1"], T0 + 300_000, T0 + 600_001);
+    obs.wait_timeline("listed again", |t| listed(t, "zz-1"));
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the new reply", |t| row(t, "p1-new").is_some());
+    th.message_shown("p1-new".into());
+    no_more_marks(&s, &th, 1);
+    read.open();
+    wait_until("the second mark", || reads(&s).len() == 2);
+    no_more_marks(&s, &th, 2);
+    assert!(
+        s.mock
+            .requests_to("POST", "/api/v1/subscriptions.read")
+            .is_empty()
+    );
+}
+
+/// Catches: no guard (a second `chat.readThread` when the answer came
+/// before the subscription change that unlists the thread).
+#[test]
+fn no_second_mark_before_the_subscription_change() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-guard");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the new reply", |t| row(t, "p1-new").is_some());
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    // The answer is in; the subscription still lists the thread.
+    th.message_shown("p1-new".into());
+    th.set_draft("draft".into());
+    no_more_marks(&s, &th, 1);
+    // The mark's subscription change: unlisted, nothing more either.
+    sub_change(&s, &[], T0 + 300_000, T0 + 600_001);
+    obs.wait_timeline("unlisted", |t| !listed(t, "p1"));
+    no_more_marks(&s, &th, 1);
+}
+
+/// An ordinary reply in a visible unread thread costs one question and one
+/// mark. Catches: a mark at the listing (no state); a question before the
+/// reply while the grace period runs; the reply taken as accounting for its
+/// listing (a mark at its report without a question: a later reply can
+/// overtake an earlier one); a question that waits the grace period once
+/// the reply is there; a second question or mark.
+#[test]
+fn ordinary_reply_costs_one_question_and_one_mark() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-ordinary");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    advance(&s, &th, GRACE - Duration::from_secs(1));
+    no_more_marks(&s, &th, 0);
+    assert_eq!(first_pages(&s, "p1"), 1, "a question before the reply");
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-new").is_some());
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 2, "a second question");
+}
+
+/// Catches: no question (a listing whose reply never comes on the stream
+/// stays unread), a mark before the reply the question brought is
+/// reported, more than one mark; and with nothing newer, no mark after the
+/// answer although N was reported.
+#[test]
+fn unexplained_listing_asks_the_server() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-asks");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    add_thread(&s, "p2", 2, T0 + 250_000);
+    // The question brings a newer reply.
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-new", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    no_more_marks(&s, &th, 0);
+    assert_eq!(first_pages(&s, "p1"), 1);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    let q = s
+        .mock
+        .requests_to("GET", "/api/v1/chat.getThreadMessages")
+        .pop()
+        .unwrap();
+    assert_eq!(q.query_param("count").as_deref(), Some("50"));
+    assert_eq!(q.query_param("sort").as_deref(), Some(r#"{"ts":-1}"#));
+    obs.wait_timeline("the reply the question brought", |t| {
+        row(t, "p1-new").is_some()
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads_of(&s, "p1") == 1);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 2);
+    th.set_visible(false);
+    // Nothing newer: marked once the answer is in, N being reported.
+    let (th2, obs2) = shown_thread(&s, "p2");
+    th2.message_shown("p2-r001".into());
+    sub_change(&s, &["p2"], T0 + 400_000, T0 + 600_001);
+    obs2.wait_timeline("listed", |t| listed(t, "p2"));
+    no_more_marks(&s, &th2, 1);
+    advance(&s, &th2, GRACE + Duration::from_secs(1));
+    wait_until("the second thread's mark", || reads_of(&s, "p2") == 1);
+    assert_eq!(first_pages(&s, "p2"), 2);
+    no_more_marks(&s, &th2, 2);
+}
+
+/// Catches: a mark on the grace period alone (the reply held back by the
+/// preview parser is announced by `lr`, the listing and the parent's
+/// `tlm`, and comes only through the question).
+#[test]
+fn delayed_reply_is_never_marked_unseen() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-delayed");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-link", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    parent_update(&s, "p1", T0 + 200_000, 3, T0 + 300_000);
+    obs.wait_timeline("listed, the parent's count", |t| {
+        listed(t, "p1") && t.thread.as_ref().is_some_and(|i| i.replies == 3)
+    });
+    advance(&s, &th, GRACE / 2);
+    no_more_marks(&s, &th, 0);
+    // The grace period ends; the question's answer is held.
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    advance(&s, &th, GRACE);
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 0);
+    page.open();
+    obs.wait_timeline("the reply", |t| row(t, "p1-link").is_some());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Catches: an `lr` move that does not re-arm a listed thread (a reply
+/// announced again would be marked before it arrives); a second reply that
+/// does not wait for the questions' spacing (a question sooner than a grace
+/// period after the previous answer).
+#[test]
+fn lr_change_rearms_a_listed_thread() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-lr");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    // Asked, the reply not reported; then `lr` moves again.
+    sub_change(&s, &["p1", "zz-1"], T0 + 400_000, T0 + 600_001);
+    obs.wait_timeline("lr moved", |t| listed(t, "zz-1"));
+    th.message_shown("p1-a".into());
+    no_more_marks(&s, &th, 0);
+    // The second reply: its question waits a grace period from the answer.
+    bob_reply(&s, "p1", "p1-b", T0 + 400_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-b").is_some());
+    th.message_shown("p1-b".into());
+    no_more_marks(&s, &th, 0);
+    assert_eq!(first_pages(&s, "p1"), 2, "a question within the spacing");
+    wait_until("the second question", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 3
+    });
+    wait_until("the mark", || reads(&s).len() == 1);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 3);
+}
+
+/// Catches: an answered read forgotten after a mark (the subscription
+/// change that lifts the guard and still lists the thread must find it
+/// accounted for); no gap (a parent's `tlm` naming a reply the facade lacks,
+/// with no `lr` move, marked without asking); and a gap the question
+/// answered asked about again (one question per `tlm`). The mock's
+/// `chat.readThread` sends no subscription change: the test sends it.
+#[test]
+fn stuck_tlm_is_answered_once() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-tlm");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    th.message_shown("p1-a".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    // The mark's subscription change, still listing it (no `lr` move): the
+    // guard goes, the thread is still accounted for and marked again.
+    sub_change(&s, &["p1", "zz-1"], T0 + 300_000, T0 + 600_001);
+    obs.wait_timeline("the change", |t| listed(t, "zz-1"));
+    wait_until("marked again (still listed)", || reads(&s).len() == 2);
+    // The parent counts a later reply that was deleted meanwhile.
+    parent_update(&s, "p1", T0 + 200_000, 4, T0 + 500_000);
+    obs.wait_timeline("the parent", |t| {
+        t.thread.as_ref().is_some_and(|i| i.replies == 4)
+    });
+    sub_change(&s, &["p1", "zz-2"], T0 + 300_000, T0 + 600_002);
+    obs.wait_timeline("the next change", |t| listed(t, "zz-2"));
+    no_more_marks(&s, &th, 2);
+    assert_eq!(first_pages(&s, "p1"), 2);
+    wait_until("the question for the tlm", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 3
+    });
+    wait_until("the mark after it", || reads(&s).len() == 3);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 3);
+    assert_eq!(first_pages(&s, "p1"), 3, "a second question for the tlm");
+}
+
+/// Catches: a first page asked before the listing taken as accounting for
+/// it (`page_before`): the reply that listed the thread may be saved after
+/// that page's query.
+#[test]
+fn listing_before_a_first_page_asked_earlier() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-page-before");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    th.set_visible(true);
+    s.mock
+        .wait_request(|r| r.is("GET", "/api/v1/chat.getThreadMessages"));
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    page.open();
+    obs.wait_timeline("the first page", loaded);
+    th.message_shown("p1-r001".into());
+    no_more_marks(&s, &th, 0);
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-new").is_some());
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Catches: a reply that came with (or before) its listing taken as
+/// accounting for it; also after a resume, whose resync brings the listing
+/// and the reply in one batch. Marked after the grace period and one
+/// question.
+#[test]
+fn listing_and_reply_in_one_batch() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-batch");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    add_thread(&s, "p2", 2, T0 + 250_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("the reply, listed", |t| {
+        row(t, "p1-new").is_some() && listed(t, "p1")
+    });
+    th.message_shown("p1-new".into());
+    no_more_marks(&s, &th, 0);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the mark after the question", || reads_of(&s, "p1") == 1);
+    assert_eq!(first_pages(&s, "p1"), 2);
+    th.set_visible(false);
+    // A resume: the resync's subscription lists the thread and its room
+    // sync brings the reply.
+    let (th2, obs2) = shown_thread(&s, "p2");
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    stored_reply(&s, "p2", "p2-new", now);
+    let mut rest = subscription(THREADS);
+    rest["tunread"] = json!(["p2"]);
+    rest["lr"] = json!(iso(now));
+    rest["_updatedAt"] = json!(iso(now));
+    s.mock.route(
+        "GET",
+        "/api/v1/subscriptions.get",
+        Reply::json(
+            200,
+            json!({"update": subscriptions_with(rest), "remove": [], "success": true}),
+        ),
+    );
+    s.rk.resume();
+    obs2.wait_timeline("the reply and the listing", |t| {
+        row(t, "p2-new").is_some() && listed(t, "p2")
+    });
+    th2.message_shown("p2-new".into());
+    no_more_marks(&s, &th2, 1);
+    wait_until("the question and the mark", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        reads_of(&s, "p2") == 1
+    });
+    assert_eq!(first_pages(&s, "p2"), 2);
+}
+
+/// Catches: a failed mark retried at once (or on typing, a draft, another
+/// room's change), or never: it is retried at a new reply, when the thread
+/// is shown again and at a reconnect.
+#[test]
+fn failed_thread_mark_retry_policy() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-retry");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    t.read_fail.store(1, Ordering::SeqCst);
+    th.message_shown("p1-a".into());
+    wait_until("the failed mark", || reads(&s).len() == 1);
+    // Typing, a draft, another room's change: no retry.
+    s.mock.stream(
+        "stream-notify-room",
+        &format!("{THREADS}/user-activity"),
+        json!(["bob", ["user-typing"], {"tmid": "p1"}]),
+    );
+    obs.wait_timeline("typing", |t| t.typing.is_some());
+    th.set_draft("a draft".into());
+    let mut other = sub_event(MAIN);
+    other["_updatedAt"] = json!({ "$date": T0 + 600_500 });
+    other["unread"] = json!(5);
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!(["updated", other]),
+    );
+    no_more_marks(&s, &th, 1);
+    // A new reply: retried.
+    bob_reply(&s, "p1", "p1-b", T0 + 310_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-b").is_some());
+    th.message_shown("p1-b".into());
+    wait_until("the retry at a new reply", || reads(&s).len() == 2);
+    // Listed again (the guard lifted), failing: retried when shown again.
+    t.read_fail.store(1, Ordering::SeqCst);
+    sub_change(&s, &["p1", "zz-1"], T0 + 300_000, T0 + 600_001);
+    wait_until("the failed mark", || reads(&s).len() == 3);
+    no_more_marks(&s, &th, 3);
+    th.set_visible(false);
+    th.set_visible(true);
+    th.message_shown("p1-b".into());
+    wait_until("the retry when shown", || reads(&s).len() == 4);
+    // Listed again, failing: retried after a reconnect.
+    t.read_fail.store(1, Ordering::SeqCst);
+    sub_change(&s, &["p1", "zz-2"], T0 + 300_000, T0 + 600_002);
+    wait_until("the failed mark", || reads(&s).len() == 5);
+    no_more_marks(&s, &th, 5);
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.mock.kill();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    th.message_shown("p1-b".into());
+    wait_until("the retry after the reconnect", || reads(&s).len() == 6);
+}
+
+/// Catches: a viewing that survives a reconnect (a report made before it
+/// counted after the question answered).
+#[test]
+fn reconnect_restarts_the_viewing() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-reconnect");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.mock.kill();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    wait_until("the question", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 2
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Catches: a viewing that survives a suspension (a report made before it
+/// counted after the resume).
+#[test]
+fn suspension_restarts_the_viewing() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-suspend");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.rk.resume();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    wait_until("the question", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 2
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Catches: a report of a hidden handle counted while another handle of
+/// the thread is visible (design G5).
+#[test]
+fn only_visible_handles_reports_count() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-handles");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    let hidden_obs = RoomRec::new();
+    let hidden = open_thread(&s.account, THREADS, "p1", &hidden_obs).unwrap();
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-new").is_some());
+    hidden.message_shown("p1-new".into());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Catches: a viewing that survives hiding the thread (a report made before
+/// it was hidden counted once it is shown again).
+#[test]
+fn shown_again_waits_for_a_new_report() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-shown-again");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    th.set_visible(false);
+    th.set_visible(true);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// An unread thread opened and read to its newest reply: its first page,
+/// asked after the listing, is the read that accounts for it. Catches: a
+/// question beyond the first page, a mark before the report, more than one
+/// mark.
+#[test]
+fn opened_unread_thread_costs_only_its_first_page() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-open-unread");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    // The listing is in before the thread is opened (seen through a room
+    // handle, which marks nothing while hidden).
+    let room_obs = RoomRec::new();
+    let _room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room", first_page);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    room_obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let (th, _obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r000".into());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 1, "a question beyond the first page");
+}
+
+/// The X1 sequence up to its fill-in: `p1-link` (bob, with a link, held back
+/// by the preview parser) is announced (`lr`, the listing, the parent's
+/// `tlm`); the plain `p1-fast` overtakes it (its `lr`, the parent, the
+/// reply), is reported while the question it caused is held; the question's
+/// answer then brings `p1-link` below the report. Returns the thread and
+/// its recorder with `p1-link` shown in the timeline and nothing marked.
+fn overtaken_and_filled_in(s: &Setup, t: &ThreadRoutes) -> (Arc<rustket_ffi::Room>, Arc<RoomRec>) {
+    add_thread(s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(s, "p1", "p1-link", T0 + 300_000);
+    sub_change(s, &["p1"], T0 + 300_000, T0 + 600_000);
+    parent_update(s, "p1", T0 + 200_000, 3, T0 + 300_000);
+    obs.wait_timeline("listed, the parent's count", |t| {
+        listed(t, "p1") && t.thread.as_ref().is_some_and(|i| i.replies == 3)
+    });
+    no_more_marks(s, &th, 0);
+    assert_eq!(
+        first_pages(s, "p1"),
+        1,
+        "a question before the grace period"
+    );
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    // The fast reply in the server's order, each step seen before the next.
+    sub_change(s, &["p1", "zz-1"], T0 + 301_000, T0 + 600_001);
+    obs.wait_timeline("lr moved", |t| listed(t, "zz-1"));
+    parent_update(s, "p1", T0 + 200_000, 4, T0 + 301_000);
+    obs.wait_timeline("tlm moved", |t| {
+        t.thread.as_ref().is_some_and(|i| i.replies == 4)
+    });
+    bob_reply(s, "p1", "p1-fast", T0 + 301_000);
+    obs.wait_timeline("the fast reply", |t| row(t, "p1-fast").is_some());
+    wait_until("the question at the reply", || first_pages(s, "p1") == 2);
+    th.message_shown("p1-fast".into());
+    no_more_marks(s, &th, 0);
+    page.open();
+    let tl = obs.wait_timeline("the reply the question brought", |t| {
+        row(t, "p1-link").is_some()
+    });
+    let ids = ids(&tl);
+    assert_eq!(&ids[ids.len() - 2..], ["p1-link", "p1-fast"]);
+    no_more_marks(s, &th, 0);
+    (th, obs)
+}
+
+/// X1 and D2: a reply held back by the preview parser and overtaken by a
+/// later one. Catches: the later reply taken as accounting for the earlier
+/// one's announcement (a mark at its report, review X1 sequence 1); the
+/// question's fill-in below the report not waiting for its own report; no
+/// mark once it is reported, or more than one; another question.
+#[test]
+fn overtaken_delayed_reply_is_not_marked_unseen() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-overtaken");
+    let (th, _obs) = overtaken_and_filled_in(&s, &t);
+    th.message_shown("p1-link".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 2);
+}
+
+/// The same with no `lr` move after the listing (second reader's V/X1: the
+/// fast reply alone used to account for the listing), the held-back reply
+/// arriving live below the report while the question is out. Catches: a
+/// mark at the fast reply's report before the question's answer; no mark,
+/// or more than one, once both are reported and the answer is in.
+#[test]
+fn overtaken_reply_arriving_live_is_marked_once() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-overtaken-live");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-link", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    parent_update(&s, "p1", T0 + 200_000, 3, T0 + 300_000);
+    obs.wait_timeline("listed, the parent's count", |t| {
+        listed(t, "p1") && t.thread.as_ref().is_some_and(|i| i.replies == 3)
+    });
+    no_more_marks(&s, &th, 0);
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    parent_update(&s, "p1", T0 + 200_000, 4, T0 + 301_000);
+    bob_reply(&s, "p1", "p1-fast", T0 + 301_000);
+    obs.wait_timeline("the fast reply", |t| {
+        row(t, "p1-fast").is_some() && t.thread.as_ref().is_some_and(|i| i.replies == 4)
+    });
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    th.message_shown("p1-fast".into());
+    no_more_marks(&s, &th, 0);
+    let mut late = live_message(THREADS, "p1-link", T0 + 300_000, "reply");
+    late["tmid"] = json!("p1");
+    push_message(&s.mock, late);
+    let tl = obs.wait_timeline("the late reply", |t| row(t, "p1-link").is_some());
+    let ids = ids(&tl);
+    assert_eq!(&ids[ids.len() - 2..], ["p1-link", "p1-fast"]);
+    th.message_shown("p1-link".into());
+    no_more_marks(&s, &th, 0);
+    page.open();
+    wait_until("the mark after the answer", || reads(&s).len() == 1);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 2);
+}
+
+/// D2: a fill-in deleted before it is reported holds the mark no more.
+#[test]
+fn deleted_fill_in_no_longer_holds_the_mark() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-fill-deleted");
+    let (th, obs) = overtaken_and_filled_in(&s, &t);
+    s.mock.stream(
+        "stream-notify-room",
+        &format!("{THREADS}/deleteMessage"),
+        json!([{"_id": "p1-link"}]),
+    );
+    obs.wait_timeline("the fill-in gone", |t| row(t, "p1-link").is_none());
+    wait_until("the mark", || reads(&s).len() == 1);
+    no_more_marks(&s, &th, 1);
+}
+
+/// D2: a new viewing drops the fill-ins with the reports: shown again, the
+/// thread is marked once its newest reply is reported again.
+#[test]
+fn new_viewing_drops_the_fill_ins() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-fill-viewing");
+    let (th, _obs) = overtaken_and_filled_in(&s, &t);
+    th.set_visible(false);
+    th.set_visible(true);
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-fast".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    no_more_marks(&s, &th, 1);
+}
+
+/// X1 sequence 2 and X6: the user's own reply (from another device)
+/// overtakes a held-back one. Catches: an own reply that explains (a
+/// question at once) or accounts (a mark at its report); the question's
+/// fill-in, older than the reported own reply, marked unreported; no mark
+/// once it is reported.
+#[test]
+fn reply_filled_in_below_the_report_waits_for_its_report() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-filled");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-link", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    parent_update(&s, "p1", T0 + 200_000, 3, T0 + 300_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    // The user's own reply, sent elsewhere: it arrives on the stream.
+    let mut own = live_message(THREADS, "p1-own", T0 + 302_000, "own");
+    own["u"] = json!({"_id": UID, "username": "alice", "name": "Alice"});
+    own["tmid"] = json!("p1");
+    let mut stored = message(THREADS, "p1-own", T0 + 302_000, (UID, "alice"), "own");
+    stored["tmid"] = json!("p1");
+    put(&s, stored);
+    sub_change(&s, &["p1"], T0 + 302_000, T0 + 600_001);
+    parent_update(&s, "p1", T0 + 200_000, 4, T0 + 302_000);
+    push_message(&s.mock, own);
+    obs.wait_timeline("the own reply", |t| row(t, "p1-own").is_some());
+    th.message_shown("p1-own".into());
+    no_more_marks(&s, &th, 0);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        1,
+        "an own reply explained the listing"
+    );
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    obs.wait_timeline("the reply the question brought", |t| {
+        row(t, "p1-link").is_some()
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    no_more_marks(&s, &th, 1);
+}
+
+/// X6: an answer from before the latest re-arm does not count as asked.
+#[test]
+fn answer_before_a_rearm_does_not_count() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-old-answer");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    stored_reply(&s, "p1", "p1-q", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    obs.wait_timeline("the answer", |t| row(t, "p1-q").is_some());
+    barrier(&th);
+    sub_change(&s, &["p1", "zz-1"], T0 + 310_000, T0 + 600_001);
+    obs.wait_timeline("re-armed", |t| listed(t, "zz-1"));
+    th.message_shown("p1-q".into());
+    no_more_marks(&s, &th, 0);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the mark after a new question", || reads(&s).len() == 1);
+    assert_eq!(first_pages(&s, "p1"), 3);
+}
+
+/// X7: a pending own reply reported on screen is not N's report.
+#[test]
+fn pending_reply_report_does_not_count() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-pending");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-new").is_some());
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    let g = Gate::new();
+    *s.rooms.send_gate.lock().unwrap() = Some(g.clone());
+    let id = reply(&th, "mine", false).unwrap();
+    obs.wait_timeline("the pending row", |t| row(t, &id).is_some());
+    th.message_shown(id.clone());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    g.open();
+}
+
+/// X5: a question answered with messages of another thread and of another
+/// room: none reaches a timeline; the thread is asked and marked.
+#[test]
+fn question_answer_keeps_to_its_thread() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-answer");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let other_obs = RoomRec::new();
+    let other = open(&s.account, OTHER, &other_obs).unwrap();
+    other_obs.wait_timeline("the other room", |t| t.first_page_loaded);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let mut a = message(THREADS, "x-p2", T0 + 400_000, (BOB, "bob"), "other thread");
+    a["tmid"] = json!("p2");
+    let mut b = message(OTHER, "x-other", T0 + 400_000, (BOB, "bob"), "other room");
+    b["tmid"] = json!("p1");
+    let c = message(
+        OTHER,
+        "x-other-top",
+        T0 + 400_000,
+        (BOB, "bob"),
+        "other top",
+    );
+    *t.page_reply.lock().unwrap() = Some(Reply::json(
+        200,
+        json!({"messages": [a, b, c], "count": 3, "offset": 0, "total": 3, "success": true}),
+    ));
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    wait_until("the mark", || reads(&s).len() == 1);
+    barrier(&th);
+    std::thread::sleep(QUIET);
+    assert!(row(&th.snapshot(), "x-other").is_none());
+    assert!(row(&th.snapshot(), "x-p2").is_none());
+    let o = other.snapshot();
+    assert!(
+        row(&o, "x-other-top").is_none(),
+        "another room's message applied"
+    );
+    assert!(row(&o, "x-other").is_none());
+}
+
+/// X2: the grace period ends by its own timer when nothing else happens (a
+/// real short grace period; no input after the listing but the report).
+#[test]
+fn grace_ends_by_its_timer() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-timer");
+    s.account
+        .set_unexplained_grace_for_tests(Duration::from_millis(400));
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-new", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    obs.wait_timeline("the reply", |t| row(t, "p1-new").is_some());
+    th.message_shown("p1-new".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// R1, X3 and X4: one question at a time; the grace period runs from the
+/// first unaccounted moment (a re-arm does not restart it); the next
+/// question no sooner than a grace period after an answer; a failed
+/// question is not asked again in a loop, but at a reconnect.
+#[test]
+fn question_spacing_and_failure() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-questions");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    // A re-arm half-way does not restart the grace period.
+    advance(&s, &th, GRACE / 2);
+    sub_change(&s, &["p1", "zz-1"], T0 + 310_000, T0 + 600_001);
+    obs.wait_timeline("re-armed", |t| listed(t, "zz-1"));
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    advance(&s, &th, GRACE / 2 + Duration::from_secs(1));
+    wait_until("the first question", || first_pages(&s, "p1") == 2);
+    // Held: no second question beside it.
+    advance(&s, &th, GRACE * 3);
+    advance(&s, &th, GRACE * 3);
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        2,
+        "a second question while one is out"
+    );
+    // Re-armed while it was out: its answer does not count; the next one only
+    // after a new grace period.
+    sub_change(&s, &["p1", "zz-2"], T0 + 320_000, T0 + 600_002);
+    obs.wait_timeline("re-armed again", |t| listed(t, "zz-2"));
+    page.open();
+    barrier(&th);
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        2,
+        "a question at once after an answer"
+    );
+    // That next question fails: not asked again in a loop.
+    t.page_fail.store(1, Ordering::SeqCst);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the failing question", || first_pages(&s, "p1") == 3);
+    for _ in 0..3 {
+        advance(&s, &th, GRACE * 2);
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        3,
+        "a failed question asked again in a loop"
+    );
+    // A reconnect is an occasion: asked again after a grace period.
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.mock.kill();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    wait_until("the question after the reconnect", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") >= 4
+    });
+}
+
+/// R1 and X4: a failed question is asked again only at an occasion (shown
+/// again) or a newer N, never after a grace period alone.
+#[test]
+fn failed_question_waits_for_an_occasion() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-rule-qfail");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    add_thread(&s, "p2", 2, T0 + 250_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    t.page_fail.store(1, Ordering::SeqCst);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the failed question", || first_pages(&s, "p1") == 2);
+    for _ in 0..5 {
+        advance(&s, &th, GRACE + Duration::from_secs(1));
+    }
+    no_more_marks(&s, &th, 0);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        2,
+        "a failed question asked again in a loop"
+    );
+    th.set_visible(false);
+    th.set_visible(true);
+    wait_until("the question after the show", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 3
+    });
+    th.set_visible(false);
+    // A newer N (the user's own reply, which explains nothing) clears it.
+    let (th2, obs2) = shown_thread(&s, "p2");
+    th2.message_shown("p2-r001".into());
+    sub_change(&s, &["p1", "p2"], T0 + 400_000, T0 + 600_001);
+    obs2.wait_timeline("listed", |t| listed(t, "p2"));
+    t.page_fail.store(1, Ordering::SeqCst);
+    advance(&s, &th2, GRACE + Duration::from_secs(1));
+    wait_until("the failed question", || first_pages(&s, "p2") == 2);
+    for _ in 0..3 {
+        advance(&s, &th2, GRACE + Duration::from_secs(1));
+    }
+    assert_eq!(
+        first_pages(&s, "p2"),
+        2,
+        "a failed question asked again in a loop"
+    );
+    let mut own = live_message(THREADS, "p2-own", T0 + 260_000, "mine");
+    own["u"] = json!({"_id": UID, "username": "alice", "name": "alice"});
+    own["tmid"] = json!("p2");
+    push_message(&s.mock, own);
+    obs2.wait_timeline("the own reply", |t| row(t, "p2-own").is_some());
+    wait_until("the question after a newer N", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p2") == 3
+    });
+}
+
+/// R1 and X3: no question while no handle of the thread is visible; shown
+/// again, it waits a whole grace period (a hidden thread drops its wait).
+#[test]
+fn no_question_while_hidden() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-hidden");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    advance(&s, &th, GRACE / 2);
+    th.set_visible(false);
+    for _ in 0..3 {
+        advance(&s, &th, GRACE + Duration::from_secs(1));
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(first_pages(&s, "p1"), 1, "a question while hidden");
+    th.set_visible(true);
+    barrier(&th);
+    std::thread::sleep(QUIET);
+    assert_eq!(first_pages(&s, "p1"), 1, "asked at once when shown again");
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the question once shown", || first_pages(&s, "p1") == 2);
+}
+
+/// R1: no question while the room catches up.
+#[test]
+fn no_question_while_catching_up() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-rule-catchup");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let sync = Gate::new();
+    *s.rooms.sync_gate.lock().unwrap() = Some(sync.clone());
+    s.mock.kill();
+    s.mock
+        .wait_request(|r| r.is("GET", "/api/v1/chat.syncMessages"));
+    for _ in 0..3 {
+        advance(&s, &th, GRACE + Duration::from_secs(1));
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(first_pages(&s, "p1"), 1, "a question while catching up");
+    sync.open();
+    wait_until("the question after the catch-up", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 2
+    });
+}
+
+// --- the read rule: what the re-check of the fix round added ----------------
+
+/// A `load_older` page while the thread is not accounted for is not a read
+/// of its newest replies (it would mark with the announced reply never
+/// held).
+#[test]
+fn older_page_is_not_a_read() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-g-older");
+    add_thread(&s, "p1", 60, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r059".into());
+    stored_reply(&s, "p1", "p1-link", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    assert_eq!(older(&th), Ok(true));
+    no_more_marks(&s, &th, 0);
+    assert_eq!(first_pages(&s, "p1"), 1);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    obs.wait_timeline("the reply the question brought", |t| {
+        row(t, "p1-link").is_some()
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// A failed question spaces the next one as an answer does (a newer reply
+/// from someone else after a failure does not ask at once: a rate limit
+/// would otherwise cost one request per reply).
+#[test]
+fn failed_question_spaces_the_next() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-fail-spacing");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-link", T0 + 300_000);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    t.page_fail.store(1, Ordering::SeqCst);
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the failed question", || first_pages(&s, "p1") == 2);
+    barrier(&th);
+    bob_reply(&s, "p1", "p1-new", T0 + 301_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-new").is_some());
+    barrier(&th);
+    std::thread::sleep(QUIET);
+    assert_eq!(
+        first_pages(&s, "p1"),
+        2,
+        "a question at once after a failed one"
+    );
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    wait_until("the next question", || first_pages(&s, "p1") == 3);
+}
+
+/// A fill-in reported through a hidden handle is not settled.
+#[test]
+fn hidden_report_does_not_settle_a_fill_in() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-fill-hidden");
+    let (th, _obs) = overtaken_and_filled_in(&s, &t);
+    let hobs = RoomRec::new();
+    let hidden = open_thread(&s.account, THREADS, "p1", &hobs).unwrap();
+    hidden.message_shown("p1-link".into());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// Two replies held back and overtaken, both filled in below the report:
+/// each holds the mark until reported.
+#[test]
+fn two_fill_ins_each_hold_the_mark() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-two-fills");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-link1", T0 + 300_000);
+    stored_reply(&s, "p1", "p1-link2", T0 + 300_500);
+    sub_change(&s, &["p1"], T0 + 300_500, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    bob_reply(&s, "p1", "p1-fast", T0 + 301_000);
+    obs.wait_timeline("the fast reply", |t| row(t, "p1-fast").is_some());
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    th.message_shown("p1-fast".into());
+    page.open();
+    obs.wait_timeline("both filled in", |t| {
+        row(t, "p1-link1").is_some() && row(t, "p1-link2").is_some()
+    });
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link2".into());
+    no_more_marks(&s, &th, 0);
+    th.message_shown("p1-link1".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// No question while a mark of the thread from here is in flight.
+#[test]
+fn no_question_while_a_mark_is_in_flight() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-mark-flight");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    wait_until("the question", || first_pages(&s, "p1") == 2);
+    let read = Gate::new();
+    *t.read_gate.lock().unwrap() = Some(read.clone());
+    th.message_shown("p1-a".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    // While it is out: an `lr` move and a newer reply, the spacing over.
+    sub_change(&s, &["p1", "zz-1"], T0 + 310_000, T0 + 600_001);
+    obs.wait_timeline("re-armed", |t| listed(t, "zz-1"));
+    bob_reply(&s, "p1", "p1-b", T0 + 310_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-b").is_some());
+    advance(&s, &th, GRACE * 2);
+    advance(&s, &th, GRACE * 2);
+    std::thread::sleep(QUIET);
+    assert_eq!(first_pages(&s, "p1"), 2, "a question with a mark in flight");
+    read.open();
+    wait_until("the question after the mark", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        first_pages(&s, "p1") == 3
+    });
+}
+
+/// The user's own reply (sent elsewhere, held back by its preview and
+/// overtaken) brought in below the report holds nothing.
+#[test]
+fn own_fill_in_holds_nothing() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-own-fill");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    let mut own = message(THREADS, "p1-ownlink", T0 + 300_000, (UID, "alice"), "own");
+    own["tmid"] = json!("p1");
+    put(&s, own);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    sub_change(&s, &["p1", "zz-1"], T0 + 301_000, T0 + 600_001);
+    obs.wait_timeline("lr moved", |t| listed(t, "zz-1"));
+    bob_reply(&s, "p1", "p1-fast", T0 + 301_000);
+    obs.wait_timeline("the fast reply", |t| row(t, "p1-fast").is_some());
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    th.message_shown("p1-fast".into());
+    no_more_marks(&s, &th, 0);
+    page.open();
+    obs.wait_timeline("the own reply brought in", |t| {
+        row(t, "p1-ownlink").is_some()
+    });
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// A reply the question brings above the newest report (not N) is no
+/// fill-in: N's report marks.
+#[test]
+fn reply_brought_above_the_report_is_no_fill_in() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-g-above");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-a", T0 + 300_000);
+    stored_reply(&s, "p1", "p1-b", T0 + 301_000);
+    sub_change(&s, &["p1"], T0 + 301_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    obs.wait_timeline("both brought", |t| {
+        row(t, "p1-a").is_some() && row(t, "p1-b").is_some()
+    });
+    th.message_shown("p1-b".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// With nothing reported in the viewing, what the question brings is no
+/// fill-in: N's report marks.
+#[test]
+fn nothing_reported_no_fill_in() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-g-unreported");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    stored_reply(&s, "p1", "p1-a", T0 + 300_000);
+    stored_reply(&s, "p1", "p1-b", T0 + 301_000);
+    sub_change(&s, &["p1"], T0 + 301_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    advance(&s, &th, GRACE + Duration::from_secs(1));
+    obs.wait_timeline("both brought", |t| {
+        row(t, "p1-a").is_some() && row(t, "p1-b").is_some()
+    });
+    th.message_shown("p1-b".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+}
+
+/// A fill-in goes when the thread is read elsewhere (unlisted); a later
+/// reply needs only its own report.
+#[test]
+fn unlisting_drops_the_fill_ins() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-fill-unlisted");
+    let (th, obs) = overtaken_and_filled_in(&s, &t);
+    sub_change(&s, &[], T0 + 301_000, T0 + 600_002);
+    obs.wait_timeline("unlisted", |t| !listed(t, "p1"));
+    barrier(&th);
+    sub_change(&s, &["p1"], T0 + 310_000, T0 + 600_003);
+    obs.wait_timeline("listed again", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-c", T0 + 310_000);
+    obs.wait_timeline("the new reply", |t| row(t, "p1-c").is_some());
+    th.message_shown("p1-c".into());
+    wait_until("the mark", || {
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        reads(&s).len() == 1
+    });
+}
+
+/// An unread thread opened whose parent's `tlm` is ahead of the newest reply
+/// the user can see (a reply deleted or hidden) costs no question: the
+/// first page was sent while the parent carried that `tlm`.
+#[test]
+fn opened_thread_with_tlm_ahead_costs_only_its_first_page() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-g-open-tlm");
+    let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent p1");
+    p["tcount"] = json!(3);
+    p["tlm"] = json!(iso(T0 + 250_000));
+    p["replies"] = json!([BOB]);
+    put(&s, p);
+    for (i, ts) in [(0, 201_000), (1, 202_000)] {
+        let mut r = message(
+            THREADS,
+            &format!("p1-r{i:03}"),
+            T0 + ts,
+            (BOB, "bob"),
+            "reply",
+        );
+        r["tmid"] = json!("p1");
+        put(&s, r);
+    }
+    let room_obs = RoomRec::new();
+    let _room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room", first_page);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    room_obs.wait_timeline("listed", |t| listed(t, "p1"));
+    let (th, _obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    wait_until("the mark", || reads(&s).len() == 1);
+    advance(&s, &th, GRACE * 2);
+    no_more_marks(&s, &th, 1);
+    assert_eq!(first_pages(&s, "p1"), 1, "a question beyond the first page");
+}
+
+/// The next question waits a whole grace period after the previous answer.
+#[test]
+fn spacing_is_a_whole_grace_period() {
+    if proxied() {
+        return;
+    }
+    let (s, _t) = rule_setup("t-g-spacing");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    bob_reply(&s, "p1", "p1-a", T0 + 300_000);
+    obs.wait_timeline("the reply", |t| row(t, "p1-a").is_some());
+    wait_until("the question at the reply", || first_pages(&s, "p1") == 2);
+    barrier(&th);
+    sub_change(&s, &["p1", "zz-1"], T0 + 310_000, T0 + 600_001);
+    obs.wait_timeline("re-armed", |t| listed(t, "zz-1"));
+    bob_reply(&s, "p1", "p1-b", T0 + 310_000);
+    obs.wait_timeline("the newer reply", |t| row(t, "p1-b").is_some());
+    advance(&s, &th, GRACE - Duration::from_secs(5));
+    std::thread::sleep(QUIET);
+    assert_eq!(first_pages(&s, "p1"), 2, "a question within the spacing");
+    advance(&s, &th, Duration::from_secs(10));
+    wait_until("the question after the spacing", || {
+        first_pages(&s, "p1") == 3
+    });
+}
+
+/// A question its grace period's own timer sent, re-armed while it is out
+/// (a newer reply): the next one goes no sooner than a grace period after
+/// its answer (real timers, compared by the mock's request times: valid at
+/// any speed; a slow machine can only miss a defect).
+#[test]
+fn spacing_after_a_question_its_timer_sent() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-timer-spacing");
+    let grace = Duration::from_millis(800);
+    s.account.set_unexplained_grace_for_tests(grace);
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let (th, obs) = shown_thread(&s, "p1");
+    th.message_shown("p1-r001".into());
+    stored_reply(&s, "p1", "p1-q", T0 + 300_000);
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    obs.wait_timeline("listed", |t| listed(t, "p1"));
+    wait_until("the question its timer sent", || first_pages(&s, "p1") == 2);
+    sub_change(&s, &["p1", "zz-1"], T0 + 310_000, T0 + 600_001);
+    bob_reply(&s, "p1", "p1-b", T0 + 310_000);
+    obs.wait_timeline("the newer reply", |t| {
+        row(t, "p1-b").is_some() && listed(t, "zz-1")
+    });
+    page.open();
+    wait_until("the next question", || first_pages(&s, "p1") == 3);
+    let q: Vec<_> = s
+        .mock
+        .requests_to("GET", "/api/v1/chat.getThreadMessages")
+        .into_iter()
+        .filter(|r| {
+            r.query_param("tmid").as_deref() == Some("p1")
+                && r.query_param("offset").as_deref() == Some("0")
+        })
+        .collect();
+    assert!(q[2].at >= q[1].at + grace, "a question within the spacing");
+}
+
+/// A suspension drops the fill-ins with the reports; after the resume N's
+/// report marks.
+#[test]
+fn suspension_drops_the_fill_ins() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-fill-suspend");
+    let (th, _obs) = overtaken_and_filled_in(&s, &t);
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    let syncs = s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len();
+    s.rk.resume();
+    wait_until("the resync", || {
+        s.mock.requests_to("GET", "/api/v1/chat.syncMessages").len() > syncs
+    });
+    wait_until("the mark", || {
+        th.message_shown("p1-fast".into());
+        s.account
+            .advance_reading_clock_for_tests(GRACE + Duration::from_secs(1));
+        reads(&s).len() == 1
+    });
+}
+
+/// A first page that lands below a live reply already reported fills in
+/// nothing: it starts the thread's rows, which are laid out as the thread
+/// loads, so the report of N marks (as when the page lands first).
+#[test]
+fn first_page_below_a_live_report_is_not_waited_for() {
+    if proxied() {
+        return;
+    }
+    let (s, t) = rule_setup("t-g-page-below");
+    add_thread(&s, "p1", 2, T0 + 200_000);
+    let room_obs = RoomRec::new();
+    let _room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room", first_page);
+    sub_change(&s, &["p1"], T0 + 300_000, T0 + 600_000);
+    room_obs.wait_timeline("listed", |t| listed(t, "p1"));
+    // The first page is slow; a new reply streams in meanwhile and the host
+    // shows and reports it (and the parent).
+    let page = Gate::new();
+    *t.page_gate.lock().unwrap() = Some(page.clone());
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    th.set_visible(true);
+    s.mock
+        .wait_request(|r| r.is("GET", "/api/v1/chat.getThreadMessages"));
+    bob_reply(&s, "p1", "p1-new", T0 + 300_000);
+    obs.wait_timeline("the live reply", |t| row(t, "p1-new").is_some());
+    th.message_shown("p1".into());
+    th.message_shown("p1-new".into());
+    no_more_marks(&s, &th, 0);
+    page.open();
+    obs.wait_timeline("the first page", |t| {
+        loaded(t) && row(t, "p1-r000").is_some()
+    });
+    wait_until("the mark", || reads(&s).len() == 1);
+    no_more_marks(&s, &th, 1);
 }

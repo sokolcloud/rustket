@@ -1,0 +1,84 @@
+{
+  "threads": [
+    {
+      "_id": "LDQ8cEoQPedrhYqhv",
+      "rid": "6b1943469e868253c32bdd85",
+      "msg": "alice's own parent",
+      "ts": "2026-12-09T12:02:14.451Z",
+      "u": {
+        "_id": "Er3h8XYKahaopbSA7",
+        "username": "alice",
+        "name": "Alice"
+      },
+      "_updatedAt": "2026-12-09T12:02:14.517Z",
+      "md": [
+        {
+          "type": "PARAGRAPH",
+          "value": [
+            {
+              "type": "PLAIN_TEXT",
+              "value": "alice's own parent"
+            }
+          ]
+        }
+      ],
+      "mentions": [],
+      "channels": [],
+      "urls": [],
+      "replies": [
+        "Er3h8XYKahaopbSA7",
+        "SLiu9igvh94B9T9Xu"
+      ],
+      "tcount": 1,
+      "tlm": "2026-12-09T12:02:14.495Z"
+    },
+    {
+      "_id": "nA7y7PZ7ePQdgmPp3",
+      "rid": "6b1943469e868253c32bdd85",
+      "msg": "fixture parent with *bold* text",
+      "ts": "2026-12-09T12:02:14.333Z",
+      "u": {
+        "_id": "SLiu9igvh94B9T9Xu",
+        "username": "bob",
+        "name": "Bob"
+      },
+      "_updatedAt": "2026-12-09T12:02:14.428Z",
+      "md": [
+        {
+          "type": "PARAGRAPH",
+          "value": [
+            {
+              "type": "PLAIN_TEXT",
+              "value": "fixture parent with "
+            },
+            {
+              "type": "BOLD",
+              "value": [
+                {
+                  "type": "PLAIN_TEXT",
+                  "value": "bold"
+                }
+              ]
+            },
+            {
+              "type": "PLAIN_TEXT",
+              "value": " text"
+            }
+          ]
+        }
+      ],
+      "mentions": [],
+      "channels": [],
+      "urls": [],
+      "replies": [
+        "SLiu9igvh94B9T9Xu"
+      ],
+      "tcount": 1,
+      "tlm": "2026-12-09T12:02:14.405Z"
+    }
+  ],
+  "count": 2,
+  "offset": 0,
+  "total": 2,
+  "success": true
+}

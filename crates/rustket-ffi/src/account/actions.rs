@@ -16,6 +16,7 @@ use rustket_core::Workspace;
 use rustket_core::actions::{self as core, Act};
 use rustket_core::compose;
 use rustket_core::e2e::outgoing::{self, Mode};
+use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, ActionBlock};
 use rustket_core::timeline::DeliveryState;
 
@@ -64,6 +65,13 @@ pub(crate) enum ActCmd {
         id: String,
         reply: Reply<WhoReacted>,
     },
+    /// `Room.follow_thread` (a row of the handle) and
+    /// `ThreadList.follow_thread` (a thread of the list).
+    Follow {
+        id: String,
+        follow: bool,
+        reply: Reply<()>,
+    },
 }
 
 /// `RoomDone::Act`: the server's answer and the caller waiting for it.
@@ -97,6 +105,14 @@ pub(crate) enum ActDone {
         /// The message as the server has it after the delete
         /// (`chat.getMessage`), when the delete succeeded.
         after: Option<Box<rocketchat::Result<Message>>>,
+        reply: Reply<()>,
+    },
+    Followed {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        follow: bool,
+        result: rocketchat::Result<()>,
         reply: Reply<()>,
     },
 }
@@ -148,6 +164,10 @@ pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
             });
             rooms::answer(actor, reply, r);
         }
+        ActCmd::Follow { id, follow, reply } => match follow_thread(actor, handle, &id, follow) {
+            Ok(start) => start(actor, reply),
+            Err(e) => rooms::answer(actor, reply, Err(e)),
+        },
     }
 }
 
@@ -218,6 +238,19 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     Some(Err(_)) if has_replies(&actor.ws, &rid, tmid.as_deref(), &id) => {}
                     _ => actor.ws.apply_message_deleted(&rid, &id),
                 }
+            }
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+        }
+        ActDone::Followed {
+            epoch,
+            rid,
+            tmid,
+            follow,
+            result,
+            reply,
+        } => {
+            if result.is_ok() && epoch == actor.epoch {
+                patch_follow(actor, &rid, &tmid, follow);
             }
             rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
         }
@@ -352,6 +385,17 @@ fn listed(
                 (plain && source_fits(ws, m).is_ok() && !is_e2e(m)).then_some(MessageAction::Edit)
             }
             Act::Delete => Some(MessageAction::Delete),
+            // `follow_thread` refuses these (`follow_target`).
+            Act::Follow | Act::Unfollow => {
+                let tmid = m.tmid.as_deref().unwrap_or(&m.id);
+                let offered =
+                    !omnichannel && tmid.len() <= MAX_ID_LEN && !removed(ws, &m.rid, tmid);
+                offered.then_some(if a == Act::Follow {
+                    MessageAction::Follow
+                } else {
+                    MessageAction::Unfollow
+                })
+            }
             _ => None,
         })
         .collect()
@@ -538,6 +582,156 @@ fn patch_reaction(
     reactions.retain(|_, r| !r.usernames.is_empty());
     m.reactions = (!reactions.is_empty()).then_some(reactions);
     ws.apply_message(m);
+}
+
+// --- follow -----------------------------------------------------------------
+
+/// The copies of thread `tmid`'s parent the facade holds: the room's row and
+/// the open thread's parent.
+fn parent_copies<'a>(ws: &'a Workspace, rid: &str, tmid: &str) -> [Option<&'a Message>; 2] {
+    [
+        ws.timeline(rid)
+            .and_then(|t| t.get(tmid))
+            .map(|i| &i.message),
+        ws.thread(tmid)
+            .filter(|t| t.rid() == rid)
+            .and_then(|t| t.parent()),
+    ]
+    .map(|m| m.filter(|m| m.rid == rid && m.id == tmid))
+}
+
+/// Whether the facade holds thread `tmid`'s parent as removed (`t: "rm"`).
+fn removed(ws: &Workspace, rid: &str, tmid: &str) -> bool {
+    tmid.len() <= MAX_ID_LEN
+        && parent_copies(ws, rid, tmid)
+            .into_iter()
+            .flatten()
+            .any(|m| m.t.as_deref() == Some("rm"))
+}
+
+/// The room and thread a follow of `id` on `handle` acts on, with the
+/// refusals of `follow_thread`: on a list handle `id` must be a thread of
+/// the list (a removed parent included); on a room or thread handle a row of
+/// the handle (on a thread handle also the thread's own id while its parent
+/// is not held), whose thread is its own or its parent's, not held as
+/// removed.
+fn follow_target(actor: &Actor, handle: u64, id: &str) -> Result<(String, String), FfiError> {
+    let gone = || refused(Refusal::MessageGone);
+    if let Some(rid) = rooms::list_rid(actor, handle) {
+        rooms::thread_checks(actor, &rid)?;
+        // No removed check: a removed parent that kept its replies is a live
+        // thread, and whether a removed copy is held elsewhere must not change
+        // the answer (the desktop's list has no such check either).
+        if id.len() > MAX_ID_LEN || !rooms::list_holds(actor, &rid, handle, id) {
+            return Err(gone());
+        }
+        return Ok((rid, id.to_owned()));
+    }
+    let at = in_room(actor, handle)?;
+    rooms::thread_checks(actor, &at.rid)?;
+    // The thread's own id on its handle, before its parent arrived.
+    if id.len() <= MAX_ID_LEN
+        && at.tmid.as_deref() == Some(id)
+        && held(&actor.ws, &at.rid, at.tmid.as_deref(), id).is_none()
+    {
+        return Ok((at.rid, id.to_owned()));
+    }
+    let m = sent(actor, &at, id)?;
+    if m.is_system() {
+        return Err(refused(Refusal::NotAllowed));
+    }
+    let tmid = m.tmid.as_deref().unwrap_or(&m.id);
+    if tmid.len() > MAX_ID_LEN || removed(&actor.ws, &at.rid, tmid) {
+        return Err(gone());
+    }
+    Ok((at.rid.clone(), tmid.to_owned()))
+}
+
+fn follow_thread(
+    actor: &mut Actor,
+    handle: u64,
+    id: &str,
+    follow: bool,
+) -> Result<Start, FfiError> {
+    let (rid, tmid) = follow_target(actor, handle, id)?;
+    let Some(rest) = actor.rest.clone() else {
+        return Err(FfiError::NotConnected);
+    };
+    Ok(Box::new(move |actor: &mut Actor, reply| {
+        let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+        tokio::spawn(async move {
+            // No read-back: the server's change is exactly the patch below,
+            // and it broadcasts the parent after it.
+            let result = if follow {
+                rest.follow_message(&tmid).await
+            } else {
+                rest.unfollow_message(&tmid).await
+            };
+            let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Followed {
+                epoch,
+                rid,
+                tmid,
+                follow,
+                result,
+                reply,
+            })));
+        });
+    }))
+}
+
+/// Adds the user `me` to `m`'s followers (`follow`, only when absent) or
+/// removes every occurrence, as the server's `$addToSet` / `$pull` does.
+/// A list the core cut keeps its tail: a follow appends to it, and the
+/// server's count (`replies_total`) moves only for an unfollow of a user the
+/// tail held (one in the cut part may or may not have been counted).
+fn follow_patch(m: &mut Message, me: &str, follow: bool) -> bool {
+    let before = own_state::follow(m, Some(me));
+    let list = m.replies.get_or_insert_with(Vec::new);
+    let changed = if follow {
+        let absent = !list.iter().any(|u| u == me);
+        if absent {
+            list.push(me.to_owned());
+        }
+        absent
+    } else {
+        let n = list.len();
+        list.retain(|u| u != me);
+        list.len() != n
+    };
+    if changed
+        && !follow
+        && before == OwnState::Yes
+        && let Some(total) = m.bounded.replies_total.as_mut()
+    {
+        *total = total.saturating_sub(1);
+    }
+    changed
+}
+
+/// A follow the server took (F3): every copy of the parent the facade holds
+/// gets the user's id added or removed, and the room's list rows follow
+/// (`rooms::lists_followed`). Each copy is patched on its own and applied
+/// (the workspace keeps the newer of two copies in each place).
+fn patch_follow(actor: &mut Actor, rid: &str, tmid: &str, follow: bool) {
+    let Some(me) = actor.ws.user_id().map(str::to_owned) else {
+        return;
+    };
+    let copies: Vec<Message> = parent_copies(&actor.ws, rid, tmid)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let mut newest: Option<Message> = None;
+    for mut m in copies {
+        if follow_patch(&mut m, &me, follow) {
+            actor.ws.apply_message(m.clone());
+        }
+        let stamp = |m: &Message| m.updated_at.map(|d| d.timestamp_millis());
+        if newest.as_ref().is_none_or(|n| stamp(&m) >= stamp(n)) {
+            newest = Some(m);
+        }
+    }
+    rooms::lists_followed(actor, rid, tmid, follow, newest.as_ref());
 }
 
 // --- edit -------------------------------------------------------------------
@@ -804,6 +998,8 @@ mod tests {
                 Act::CopyLink => Some(MessageAction::CopyLink),
                 Act::Edit => Some(MessageAction::Edit),
                 Act::Delete => Some(MessageAction::Delete),
+                Act::Follow => Some(MessageAction::Follow),
+                Act::Unfollow => Some(MessageAction::Unfollow),
                 _ => None,
             })
             .collect()
@@ -811,7 +1007,8 @@ mod tests {
 
     /// The facade lists what the desktop lists, less quote and edit where
     /// `Room.send` would not send (an encrypted room) and less edit of an
-    /// encrypted message or of a source over the limit.
+    /// encrypted message or of a source over the limit. Follow and Unfollow
+    /// as the desktop (threads on, no message has followers here).
     #[test]
     fn action_lists_follow_the_desktop() {
         use MessageAction::*;
@@ -926,114 +1123,124 @@ mod tests {
                 "own",
                 &plain,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "theirs",
                 &plain,
                 &theirs,
-                vec![React, ReplyInThread, Quote, CopyLink],
+                vec![React, ReplyInThread, Quote, CopyLink, Follow],
             ),
             (
                 "moderator",
                 &moderator,
                 &theirs,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "reacted",
                 &plain,
                 &reacted,
-                vec![React, ReplyInThread, Quote, Reactions, CopyLink],
+                vec![React, ReplyInThread, Quote, Reactions, CopyLink, Follow],
             ),
-            ("read-only", &read_only, &mine, vec![CopyLink]),
+            ("read-only", &read_only, &mine, vec![CopyLink, Follow]),
             (
                 "encrypted room",
                 &encrypted,
                 &mine,
-                vec![React, ReplyInThread, CopyLink, Delete],
+                vec![React, ReplyInThread, CopyLink, Follow, Delete],
             ),
             (
                 "encrypted message",
                 &encrypted,
                 &e2e,
-                vec![React, ReplyInThread, Delete],
+                vec![React, ReplyInThread, Follow, Delete],
             ),
             ("system", &plain, &system, vec![]),
             (
                 "over the limit",
                 &plain,
                 &long,
-                vec![React, ReplyInThread, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
             ),
             (
                 "past the limits",
                 &limited,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink],
+                vec![React, ReplyInThread, Quote, CopyLink, Follow],
             ),
             (
                 "in the limits",
                 &limited,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "no editing",
                 &no_editing,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
             ),
             (
                 "moderator, no editing",
                 &mod_no_editing,
                 &theirs,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "direct message",
                 &direct,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
-            ("archived", &archived, &mine, vec![React, CopyLink, Delete]),
+            (
+                "archived",
+                &archived,
+                &mine,
+                vec![React, CopyLink, Follow, Delete],
+            ),
             (
                 "archived, theirs",
                 &archived,
                 &reacted,
-                vec![React, Reactions, CopyLink],
+                vec![React, Reactions, CopyLink, Follow],
             ),
-            ("muted", &muted, &mine, vec![CopyLink, Delete]),
-            ("muted, theirs", &muted, &reacted, vec![Reactions, CopyLink]),
+            ("muted", &muted, &mine, vec![CopyLink, Follow, Delete]),
+            (
+                "muted, theirs",
+                &muted,
+                &reacted,
+                vec![Reactions, CopyLink, Follow],
+            ),
             (
                 "react when read-only",
                 &react_ro,
                 &mine,
-                vec![React, CopyLink],
+                vec![React, CopyLink, Follow],
             ),
             (
                 "post-readonly",
                 &post_ro,
                 &mine,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "bypassing the limits",
                 &bypass,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink, Edit, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Edit, Follow, Delete],
             ),
             (
                 "force-delete past the limit",
                 &force,
                 &old,
-                vec![React, ReplyInThread, Quote, CopyLink, Delete],
+                vec![React, ReplyInThread, Quote, CopyLink, Follow, Delete],
             ),
             (
                 "no link",
                 &no_link,
                 &mine,
-                vec![React, ReplyInThread, Edit, Delete],
+                vec![React, ReplyInThread, Edit, Follow, Delete],
             ),
         ];
         for (name, world, m, want) in cases {
@@ -1242,6 +1449,63 @@ mod tests {
             ..World::default()
         });
         assert_eq!(link(&w, &url(), "r1", "m1"), None);
+    }
+
+    /// Follow and Unfollow by the user's state: Unfollow for a follower,
+    /// both when the followers were cut and the user is not in the kept
+    /// tail, neither for a reply whose thread id is over 255 bytes nor in an
+    /// omnichannel room.
+    #[test]
+    fn follow_offers_by_state() {
+        use MessageAction::*;
+        let w = ws(&World::default());
+        let follows = |w: &Workspace, m: &Message| {
+            listed(w, &url(), m, now())
+                .into_iter()
+                .filter(|a| matches!(a, Follow | Unfollow))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(follows(&w, &msg("m1", "bob", json!({}))), [Follow]);
+        let followed = msg("m1", "bob", json!({"tcount": 1, "replies": ["bob", "me"]}));
+        assert_eq!(follows(&w, &followed), [Unfollow]);
+        let mut cut = msg("m1", "bob", json!({"tcount": 1, "replies": ["bob"]}));
+        cut.bounded.replies_total = Some(30_000);
+        assert_eq!(follows(&w, &cut), [Follow, Unfollow]);
+        // The core refuses such a record; built here past its gate.
+        let mut long = msg("m2", "bob", json!({}));
+        long.tmid = Some("t".repeat(300));
+        assert_eq!(follows(&w, &long), []);
+        let live = ws(&World {
+            t: RoomType::Livechat,
+            ..World::default()
+        });
+        assert_eq!(follows(&live, &msg("m1", "bob", json!({}))), []);
+    }
+
+    /// The patch of a follow is the server's `$addToSet` / `$pull`: added
+    /// once, every occurrence removed; a cut list's count moves only for an
+    /// unfollow of a user its tail held.
+    #[test]
+    fn follow_patch_is_the_servers_change() {
+        let ids = |m: &Message| m.replies.clone().unwrap_or_default();
+        let mut m = msg("p", "bob", json!({"replies": ["bob", "me", "me"]}));
+        assert!(!follow_patch(&mut m, "me", true));
+        assert!(follow_patch(&mut m, "me", false));
+        assert_eq!(ids(&m), ["bob"]);
+        assert!(!follow_patch(&mut m, "me", false));
+        assert!(follow_patch(&mut m, "me", true));
+        assert_eq!(ids(&m), ["bob", "me"]);
+        let mut none = msg("p", "bob", json!({}));
+        assert!(follow_patch(&mut none, "me", true));
+        assert_eq!(ids(&none), ["me"]);
+        let mut cut = msg("p", "bob", json!({"replies": ["bob"]}));
+        cut.bounded.replies_total = Some(30_000);
+        assert!(follow_patch(&mut cut, "me", true));
+        assert_eq!(cut.bounded.replies_total, Some(30_000));
+        assert_eq!(own_state::follow(&cut, Some("me")), OwnState::Yes);
+        assert!(follow_patch(&mut cut, "me", false));
+        assert_eq!(cut.bounded.replies_total, Some(29_999));
+        assert_eq!(own_state::follow(&cut, Some("me")), OwnState::Unknown);
     }
 
     /// A reaction is a key the message carries as given, a Unicode emoji as

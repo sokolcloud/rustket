@@ -27,6 +27,8 @@ enum class MenuItem(val key: String, val group: Int) {
     COPY_TEXT("room_timeline.act_copy_text", 1),
     COPY_LINK("room_timeline.act_copy_link", 1),
     EDIT("room_timeline.act_edit", 2),
+    FOLLOW("room_timeline.act_follow", 2),
+    UNFOLLOW("room_timeline.act_unfollow", 2),
     DELETE("room_timeline.act_delete", 3),
 }
 
@@ -58,6 +60,8 @@ object MenuRules {
                 MessageAction.COPY_LINK -> MenuItem.COPY_LINK
                 MessageAction.EDIT -> MenuItem.EDIT
                 MessageAction.DELETE -> MenuItem.DELETE
+                MessageAction.FOLLOW -> MenuItem.FOLLOW
+                MessageAction.UNFOLLOW -> MenuItem.UNFOLLOW
             } ?: continue
             if (!copied && item.group >= MenuItem.COPY_TEXT.group) {
                 out += MenuItem.COPY_TEXT
@@ -288,6 +292,7 @@ class MessageActions(
     private val whoFlow = MutableStateFlow<WhoState>(WhoState.Closed)
     private val deleteFlow = MutableStateFlow<DeleteState?>(null)
     private val leavingFlow = MutableStateFlow(false)
+    private val followingFlow = MutableStateFlow<Set<String>>(emptySet())
     private var seq = 0L
     private var editing = false
 
@@ -303,6 +308,9 @@ class MessageActions(
 
     /** Leaving the room waits for the user's answer about a changed edit. */
     val leaving: StateFlow<Boolean> = leavingFlow.asStateFlow()
+
+    /** Threads (by their parent's id) whose follow or unfollow has not answered: their bell is off. */
+    val following: StateFlow<Set<String>> = followingFlow.asStateFlow()
 
     /**
      * A long press on [row] ([model]: as drawn; [hasText]: it has text to copy). A row the facade
@@ -368,6 +376,7 @@ class MessageActions(
             MenuItem.REACTIONS -> openWho(m.id)
             MenuItem.EDIT -> beginEdit(m.id)
             MenuItem.DELETE -> askDelete(m.id)
+            MenuItem.FOLLOW, MenuItem.UNFOLLOW -> follow(m.row.tmid ?: m.id, m.id, item == MenuItem.FOLLOW)
             MenuItem.QUOTE, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.REPLY_THREAD -> Unit
         }
         return m
@@ -535,6 +544,31 @@ class MessageActions(
 
     /** The bar's cancel: the edit's text goes, the draft comes back. */
     fun cancelEdit() = composer.cancelEdit()
+
+    /**
+     * Follows ([on]) or unfollows thread [thread] through message [id] (the thread's own id or
+     * one of its messages): no change before the snapshots show it, one call per thread at a
+     * time ([following]); a failure says "Couldn't change thread following".
+     */
+    fun follow(thread: String, id: String, on: Boolean) {
+        val h = handle() ?: return
+        var taken = false
+        followingFlow.update { if (thread in it) it else it.plus(thread).also { taken = true } }
+        if (!taken) return
+        scope.launch {
+            try {
+                h.followThread(id, on)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("follow failed: ${e.javaClass.simpleName}")
+                // A released handle (the room left meanwhile) has nothing to say.
+                if (e is FfiException) post(ThreadRules.followFailed())
+            } finally {
+                followingFlow.update { it - thread }
+            }
+        }
+    }
 
     /** "Delete" of the menu: asks first. */
     fun askDelete(id: String) {

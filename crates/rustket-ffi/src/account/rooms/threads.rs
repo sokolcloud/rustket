@@ -1,13 +1,52 @@
 //! Open threads (design F4, part 1): `Account.open_thread`, thread handles,
-//! the parent fetch, the thread's pages, replies and the mark by call.
+//! the parent fetch, the thread's pages, replies, the read rule and the
+//! mark by call.
 //!
 //! A thread is a `Room` handle on an [`OpenThread`] in its room's
 //! [`OpenRoom::threads`]. The room stays open under its threads ("kept"
 //! when it has no room handle of its own): its watch brings deletions and
-//! typing, its timeline the sync mark. A thread is never marked read by
-//! itself in this version: `Room.mark_read` on a thread handle sends
-//! `chat.readThread`, nothing else does (the read rule is a later change,
-//! [`changed`] and [`message_shown`] are where it hooks in).
+//! typing, its timeline the sync mark.
+//!
+//! The read rule (design F4 section 3, [`ThreadRead`], [`rule`]): the server
+//! keeps no read position per thread, only whether the subscription lists
+//! it (`tunread`, `tunreadUser`, `tunreadGroup`), and `chat.readThread`
+//! unlists it whole. A listed thread is marked once its newest reply the
+//! server sent (N) was reported on screen through a visible handle of it in
+//! the current viewing, and the facade has accounted for every reply the
+//! server announced: Rocket.Chat lists a thread, moves the subscription's
+//! `lr` and the parent's `tlm` before it broadcasts the reply, and a reply
+//! with links only after its preview parser ran, so a later reply can
+//! arrive before an earlier one. A reply the facade holds therefore never
+//! stands for an announced one. A listing or an `lr` move ("the state") is
+//! accounted for only by a read of the thread's newest replies sent after
+//! it: the server's answer to a question (`chat.getThreadMessages`, newest
+//! first), or the thread's first page when it was requested after the
+//! state. A `tlm` newer than N ("the gap") is accounted for by holding that
+//! reply or by a read sent while the parent carried that `tlm`. Whether the
+//! thread holds a reply from someone else newer than what it held when the
+//! state came ("explained") only decides when the question goes: at once,
+//! or after a grace period (3 s) otherwise; never sooner than a grace
+//! period after the previous question's answer. A reply of someone else
+//! that a question's answer fills in at or below the newest report ("a
+//! fill-in") holds the mark until it is reported. Rows of the table
+//! ([`Row`]):
+//! - (a) the room catches up (a reconnect or a resume whose sync has not
+//!   been applied): waits;
+//! - (b) the thread's first page is not loaded: waits;
+//! - (c) accounted for, N or a fill-in not reported in this viewing: waits
+//!   for the report;
+//! - (d) accounted for, N and every fill-in reported: marks;
+//! - (e) not accounted for: asks (at once when explained, otherwise after
+//!   the grace period), then reads itself again with the answer.
+//!
+//! The rule is read at the end of every batch ([`changed`]); the occasions
+//! that retry a failed mark or question (a new viewing, a reconnect or the
+//! end of a sync, a new reply in the thread) are recorded where they
+//! happen. A visible thread never makes its room visible and never marks
+//! it; `Room.mark_read` on a thread handle shares the rule's one request at
+//! a time.
+
+use std::collections::BTreeSet;
 
 use super::*;
 use rustket_core::Workspace;
@@ -18,6 +57,9 @@ use crate::error::is_message_gone;
 
 /// Replies a thread page asks for (`chat.getThreadMessages`, never 0).
 const PAGE_SIZE: u64 = 50;
+
+/// Replies the read rule's question asks for (the newest ones).
+const QUESTION_SIZE: u64 = 50;
 
 /// What a handle number is a handle of (`rooms::handle_of`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +112,7 @@ pub(in crate::account) struct OpenThread {
     key: Option<ThreadKey>,
     last: Option<TimelineSnapshot>,
     mark: Mark,
+    read: ThreadRead,
 }
 
 impl OpenThread {
@@ -96,13 +139,124 @@ enum ParentState {
     Unknown,
 }
 
-/// `Room.mark_read` on the thread's handles: one `chat.readThread` at a
-/// time, a call meanwhile waits for the next one.
+/// The thread's `chat.readThread` requests, of the read rule and of
+/// `Room.mark_read` on its handles: one at a time, a call meanwhile waits
+/// for the next one (the rule reads itself again after the answer).
 #[derive(Default)]
 struct Mark {
+    /// The number of the request in flight (`RoomsState::next_read`).
     in_flight: Option<u64>,
+    /// The room's subscription `_updatedAt` (ms) when it was sent.
+    sending: Option<Option<i64>>,
     waiters: Vec<Reply<()>>,
     queued: Vec<Reply<()>>,
+    /// The guard: the subscription's `_updatedAt` when the last request
+    /// that succeeded was sent. While the subscription still has it, the
+    /// rule marks nothing: the answer can come before the subscription
+    /// change that unlists the thread, which always comes (Rocket.Chat's
+    /// `readThread` stamps the subscription).
+    guard: Option<Option<i64>>,
+    /// The last request failed while N was at this position: the rule
+    /// sends no other until an occasion ([`occasion`]) or a newer N.
+    failed: Option<Option<i64>>,
+}
+
+/// The read rule's state of one open thread (design F4 section 3.1).
+#[derive(Default)]
+struct ThreadRead {
+    /// What the facade knew when it last learnt that a reply may have come:
+    /// armed on the listing, re-armed on an `lr` move, cleared when the
+    /// subscription no longer lists the thread.
+    state: Option<ThreadState>,
+    /// The room's `lr` (ms) when the rule last read it.
+    lr: Option<Option<i64>>,
+    /// The thread timeline's epoch the current viewing belongs to: a reset
+    /// or a reload starts the viewing over.
+    epoch: Option<(u64, u64)>,
+    /// The newest position (ms) reported through a visible handle in the
+    /// current viewing.
+    seen: Option<i64>,
+    /// Fill-ins: replies of someone else, shown and sent, that a question's
+    /// answer brought at or below `seen` while the thread did not hold
+    /// them. Each holds the mark until a visible handle reports it; it goes
+    /// when it is no longer such a row, and with the viewing or the state.
+    /// At most [`QUESTION_SIZE`] ids, each at most `MAX_ID_LEN` bytes.
+    fills: BTreeSet<String>,
+    /// The question in flight: its number (`RoomsState::next_question`),
+    /// its stamp ([`stamp`]) and the parent's `tlm` (ms) then.
+    asking: Option<(u64, u64, Option<i64>)>,
+    /// The first page in flight: its stamp and the parent's `tlm` then. It
+    /// is a read of the newest replies like a question's.
+    first_page: Option<(u64, Option<i64>)>,
+    /// The newest read answered (a question, or a first page): its stamp
+    /// and the parent's `tlm` when it was sent.
+    asked: Option<(u64, Option<i64>)>,
+    /// When the last question answered or failed (the rooms' clock): the
+    /// next goes no sooner than a grace period after it.
+    answered: Option<Instant>,
+    /// The last question failed while N was at this position: none until
+    /// an occasion or a newer N.
+    question_failed: Option<Option<i64>>,
+    /// The grace period of a thread not accounted for.
+    grace: Option<ThreadGrace>,
+}
+
+impl ThreadRead {
+    /// A read of the newest replies sent at `stamp`, while the parent
+    /// carried `tlm`, answered: the newest such read counts.
+    fn answered_read(&mut self, stamp: u64, tlm: Option<i64>) {
+        if self.asked.is_none_or(|(s, _)| s < stamp) {
+            self.asked = Some((stamp, tlm));
+        }
+    }
+}
+
+/// [`ThreadRead::state`]. `since` is a stamp ([`stamp`]): a question or a
+/// first page counts as after it when its stamp is larger.
+#[derive(Clone, Copy, Debug)]
+struct ThreadState {
+    since: u64,
+    /// N's position when armed; `None` while the first page is not loaded.
+    /// After a first page requested after `since` it is `i64::MIN`, after
+    /// one requested before it N. A reply from someone else newer than it
+    /// makes the state "explained": the question goes at once.
+    held: Option<i64>,
+    /// A first page in flight was requested before `since`.
+    page_before: bool,
+}
+
+/// The read rule's wait before a question: from when the thread was first
+/// not accounted for while it could ask, until `due`. Its timer runs on
+/// `Actor::timers`; dropped (timer aborted) once the thread is accounted
+/// for, asks or can no longer ask.
+struct ThreadGrace {
+    /// When it started (the rooms' clock, [`now`]).
+    since: Instant,
+    /// When the question may go (the timer's end): a grace period after
+    /// `since`, at once when explained, and never sooner than a grace
+    /// period after the previous question's answer.
+    due: Instant,
+    /// The number of the period (`RoomsState::next_grace`).
+    seq: u64,
+    /// Its timer fired.
+    over: bool,
+    timer: AbortHandle,
+}
+
+impl Drop for ThreadGrace {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
+}
+
+/// The rows of the read rule's table, for the debug line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    CatchingUp,
+    NotLoaded,
+    Newest,
+    Marks,
+    Unexplained,
 }
 
 /// What a thread snapshot was last built from.
@@ -147,8 +301,8 @@ fn threads_off() -> FfiError {
 // --- opening ----------------------------------------------------------------
 
 /// Refusals 1 to 3 of `open_thread`, checked at the call and again when a
-/// fetch answers.
-fn room_checks(actor: &Actor, rid: &str) -> Result<(), FfiError> {
+/// fetch answers (also of `Room.thread_list` and `follow_thread`).
+pub(super) fn room_checks(actor: &Actor, rid: &str) -> Result<(), FfiError> {
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
     }
@@ -186,8 +340,10 @@ impl Found {
 }
 
 /// Message `id` (at most `MAX_ID_LEN` bytes) where the facade holds it: the
-/// room's timeline, the open threads of the room (replies and parents),
-/// then a thread already open on that id.
+/// room's timeline, the open threads of the room (replies and parents), a
+/// thread an open list of the room shows (O14: its parent is fetched after
+/// the answer, as for a parent the timeline does not hold), then a thread
+/// already open on that id.
 fn local(actor: &Actor, rid: &str, id: &str) -> Option<Found> {
     let ws = &actor.ws;
     let sent_item = |i: &TimelineItem| {
@@ -208,6 +364,19 @@ fn local(actor: &Actor, rid: &str, id: &str) -> Option<Found> {
         if let Some(p) = t.parent().filter(|p| p.id == id) {
             return Some(Found::of(p, true));
         }
+    }
+    let listed = actor
+        .rooms
+        .rooms
+        .get(rid)
+        .is_some_and(|r| r.lists.values().any(|l| l.holds(id)));
+    if listed {
+        return Some(Found {
+            id: id.to_owned(),
+            rid: rid.to_owned(),
+            tmid: None,
+            sent: true,
+        });
     }
     ws.thread(id).map(|t| Found {
         id: id.to_owned(),
@@ -378,6 +547,10 @@ fn finish(
     );
     tracing::debug!(server = %actor.sid, rid, tmid, handle, new, "thread opened");
     if new {
+        // A listing the open already sees is armed before the first page is
+        // asked for: that page, asked after it, accounts for it.
+        let f = facts(actor, rid, tmid);
+        read_state(actor, rid, tmid, &f);
         let _ = start_page(actor, rid, tmid);
         if parent_held(actor, tmid) {
             set_parent(actor, rid, tmid, ParentState::Known);
@@ -516,6 +689,16 @@ fn parent_held(actor: &Actor, tmid: &str) -> bool {
     actor.ws.thread(tmid).and_then(Timeline::parent).is_some()
 }
 
+/// The `tlm` (ms) of the parent thread `tmid` holds, when it holds one.
+fn parent_tlm(actor: &Actor, tmid: &str) -> Option<i64> {
+    actor
+        .ws
+        .thread(tmid)
+        .and_then(Timeline::parent)
+        .and_then(|p| p.tlm)
+        .map(|d| d.timestamp_millis())
+}
+
 fn set_parent(actor: &mut Actor, rid: &str, tmid: &str, state: ParentState) {
     if let Some(t) = thread_mut(actor, rid, tmid) {
         t.parent = state;
@@ -525,9 +708,11 @@ fn set_parent(actor: &mut Actor, rid: &str, tmid: &str, state: ParentState) {
 /// A session became ready, reconnected or finished a sync (as the room's
 /// `on_reconnect`): every open thread of `rid` gets its timeline back, its
 /// first page again when it is missing or failed, and a missing or failed
-/// parent fetched (not before a rate limit's wait).
-pub(super) fn on_reconnect(actor: &mut Actor, rid: &str) {
+/// parent fetched (not before a rate limit's wait). An occasion for the
+/// read rule to retry; `reconnected` (a new connection): a new viewing.
+pub(super) fn on_reconnect(actor: &mut Actor, rid: &str, reconnected: bool) {
     for tmid in tmids(actor, rid) {
+        occasion(actor, rid, &tmid, reconnected);
         if actor.ws.thread(&tmid).is_none() {
             actor.ws.open_thread(rid, &tmid);
         }
@@ -548,6 +733,7 @@ pub(super) fn on_reconnect(actor: &mut Actor, rid: &str) {
 /// thread loads its first page again.
 pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
     for tmid in tmids(actor, rid) {
+        occasion(actor, rid, &tmid, true);
         if actor.ws.thread(&tmid).is_none() {
             actor.ws.open_thread(rid, &tmid);
         }
@@ -560,10 +746,37 @@ pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
     }
 }
 
+/// The session goes (the app is suspended): every open thread's viewing
+/// starts over and its grace period goes (the room catches up meanwhile,
+/// row (a)).
+pub(super) fn suspended(actor: &mut Actor) {
+    for room in actor.rooms.rooms.values_mut() {
+        for t in room.threads.values_mut() {
+            t.read.seen = None;
+            t.read.fills.clear();
+            t.read.grace = None;
+        }
+    }
+}
+
+/// An occasion to retry a failed mark or question: a reconnect, the end of
+/// a sync, a new viewing. `viewing`: the viewing also starts over (what was
+/// reported before counts no more, and so do the fill-ins).
+fn occasion(actor: &mut Actor, rid: &str, tmid: &str, viewing: bool) {
+    if let Some(t) = thread_mut(actor, rid, tmid) {
+        t.mark.failed = None;
+        t.read.question_failed = None;
+        if viewing {
+            t.read.seen = None;
+            t.read.fills.clear();
+        }
+    }
+}
+
 /// After each batch, for the open threads of `rid`: a parent the timeline
 /// lost (a deletion: a reset keeps it) is fetched once to tell whether the
 /// thread still exists, and replies are refused meanwhile; a parent that
-/// arrived ends that. The read rule (a later change) hooks in here.
+/// arrived ends that. Then the read rule ([`rule`]).
 pub(super) fn changed(actor: &mut Actor, rid: &str) {
     for tmid in tmids(actor, rid) {
         if actor.ws.thread(&tmid).is_none() {
@@ -590,6 +803,7 @@ pub(super) fn changed(actor: &mut Actor, rid: &str) {
             }
             (_, false) => {}
         }
+        rule(actor, rid, &tmid);
     }
 }
 
@@ -716,9 +930,23 @@ fn start_page(actor: &mut Actor, rid: &str, tmid: &str) -> PageStart {
     let Some(rest) = actor.rest.clone() else {
         return PageStart::NoRest;
     };
+    let first = actor.ws.thread(tmid).is_some_and(|t| !t.pagination.loaded);
     let Some((offset, ticket)) = actor.ws.begin_load_thread_ticket(tmid) else {
         return PageStart::Nothing;
     };
+    if first {
+        // A read of the newest replies, asked after the current state: it
+        // accounts for the state once it applies (row (b) holds until then).
+        let tlm = parent_tlm(actor, tmid);
+        let stamp = stamp(actor);
+        if let Some(t) = thread_mut(actor, rid, tmid) {
+            t.read.first_page = Some((stamp, tlm));
+            if let Some(st) = t.read.state.as_mut() {
+                st.held = None;
+                st.page_before = false;
+            }
+        }
+    }
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
     tokio::spawn(async move {
@@ -839,10 +1067,19 @@ pub(super) fn page_done(
         return;
     }
     let after = shown_replies(actor, rid, tmid);
+    let loaded = actor.ws.thread(tmid).is_some_and(|t| t.pagination.loaded);
     let Some(t) = thread_mut(actor, rid, tmid) else {
         return;
     };
     t.history_error = error.as_ref().map(ErrorInfo::from);
+    // The first page in: a read of the newest replies, as a question's
+    // answer (without the fill-ins: it starts the thread's rows).
+    if let Some((stamp, tlm)) = t.read.first_page.take()
+        && error.is_none()
+        && loaded
+    {
+        t.read.answered_read(stamp, tlm);
+    }
     if let Some(e) = error {
         let waiters = std::mem::take(&mut t.older);
         for w in waiters {
@@ -917,23 +1154,61 @@ pub(super) fn set_visible(actor: &mut Actor, handle: u64, visible: bool) {
     if was != t.visible() {
         tracing::debug!(server = %actor.sid, rid, tmid, handle, visible, "thread visibility");
     }
-    // The read rule's viewing starts here (a later change).
-    if shown && !parent_held(actor, &tmid) {
-        fetch_parent(actor, &rid, &tmid);
+    if shown {
+        // Shown again: a new viewing of the read rule (reports of hidden
+        // handles never count), and an occasion to retry.
+        occasion(actor, &rid, &tmid, true);
+        if !parent_held(actor, &tmid) {
+            fetch_parent(actor, &rid, &tmid);
+        }
     }
 }
 
-/// `Room.message_shown` on a thread handle: accepted and, until the read
-/// rule exists, unused. It never reaches the room's reading state.
+/// The position (ms) of thread row `id` that a report counts: a sent reply
+/// the thread shows (not pending, not ephemeral), or the parent. `None` for
+/// anything else.
+fn shown_position(ws: &Workspace, rid: &str, tmid: &str, id: &str) -> Option<i64> {
+    let t = ws.thread(tmid).filter(|t| t.rid() == rid)?;
+    let shown = dto::shown_filter(ws, rid);
+    if let Some(i) = t.get(id) {
+        return (!i.is_pending() && !ws.is_ephemeral(rid, id) && shown(&i.message))
+            .then(|| dto::ts_ms(&i.message));
+    }
+    t.parent()
+        .filter(|p| p.id == id && shown(p))
+        .map(dto::ts_ms)
+}
+
+/// `Room.message_shown` on a thread handle: row `id` of the thread was on
+/// screen. Counted for the read rule only while that handle is visible and
+/// for a row it counts ([`shown_position`]): it raises the newest report and
+/// settles a fill-in. It never reaches the room's reading state.
 pub(super) fn message_shown(actor: &mut Actor, handle: u64, id: &str) {
     let Some((rid, tmid)) = thread_of(actor, handle) else {
         return;
     };
     if id.len() > MAX_ID_LEN {
+        // Longer than any row's id: unknown, before any lookup.
+        tracing::trace!(server = %actor.sid, rid, tmid, handle, "thread row reported: not a row");
         return;
     }
-    // The read rule (a later change) counts the report here.
-    tracing::trace!(server = %actor.sid, rid, tmid, handle, "thread row reported");
+    let Some(at) = shown_position(&actor.ws, &rid, &tmid, id) else {
+        // The id is the host's input, not logged.
+        tracing::trace!(server = %actor.sid, rid, tmid, handle, "thread row reported: not a row");
+        return;
+    };
+    let epoch = actor.ws.thread(&tmid).map(Timeline::epoch);
+    let Some(t) = thread_mut(actor, &rid, &tmid) else {
+        return;
+    };
+    if !t.handles.get(&handle).is_some_and(|h| h.visible) {
+        tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at, "thread row reported: handle hidden");
+        return;
+    }
+    new_epoch(&mut t.read, epoch);
+    t.read.seen = t.read.seen.max(Some(at));
+    t.read.fills.remove(id);
+    tracing::trace!(server = %actor.sid, rid, tmid, handle, id, at, "thread row reported");
 }
 
 /// `Room.mark_read` on a thread handle: `chat.readThread` now, answered
@@ -964,6 +1239,8 @@ pub(super) fn explicit_read(actor: &mut Actor, handle: u64, reply: Reply<()>) {
     send_mark(actor, &rid, &tmid, vec![reply]);
 }
 
+/// Sends `chat.readThread` for thread `tmid` of `rid`, answered to
+/// `waiters` (none for the read rule's mark).
 fn send_mark(actor: &mut Actor, rid: &str, tmid: &str, waiters: Vec<Reply<()>>) {
     let Some(rest) = actor.rest.clone() else {
         for w in waiters {
@@ -971,12 +1248,18 @@ fn send_mark(actor: &mut Actor, rid: &str, tmid: &str, waiters: Vec<Reply<()>>) 
         }
         return;
     };
+    let updated = actor
+        .ws
+        .subscription(rid)
+        .and_then(|s| s.updated_at)
+        .map(|d| d.timestamp_millis());
     actor.rooms.next_read += 1;
     let read = actor.rooms.next_read;
     let Some(t) = thread_mut(actor, rid, tmid) else {
         return;
     };
     t.mark.in_flight = Some(read);
+    t.mark.sending = Some(updated);
     t.mark.waiters = waiters;
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
@@ -993,8 +1276,11 @@ fn send_mark(actor: &mut Actor, rid: &str, tmid: &str, waiters: Vec<Reply<()>>) 
 }
 
 /// A `chat.readThread` answered: its callers get the answer, a call made
-/// meanwhile sends the next one. One of a thread closed meanwhile settles
-/// nothing.
+/// meanwhile sends the next one. One that succeeded sets the guard; one
+/// that failed keeps the read rule from marking until an occasion or a
+/// newer reply (never at once: the network may be down). The rule reads
+/// itself again at the end of the batch. One of a thread closed meanwhile
+/// settles nothing.
 pub(super) fn marked(
     actor: &mut Actor,
     rid: &str,
@@ -1008,10 +1294,18 @@ pub(super) fn marked(
         tracing::debug!(server = %actor.sid, rid, tmid, kind = ?kind, "chat.readThread failed");
         error
     });
+    let n = newest(&actor.ws, rid, tmid).0;
     let Some(t) = thread_mut(actor, rid, tmid).filter(|t| t.mark.in_flight == Some(read)) else {
         return;
     };
     t.mark.in_flight = None;
+    let sending = t.mark.sending.take();
+    if result.is_ok() {
+        t.mark.guard = sending;
+        t.mark.failed = None;
+    } else {
+        t.mark.failed = Some(n);
+    }
     let waiters = std::mem::take(&mut t.mark.waiters);
     let queued = std::mem::take(&mut t.mark.queued);
     for w in waiters {
@@ -1019,6 +1313,451 @@ pub(super) fn marked(
     }
     if !queued.is_empty() {
         send_mark(actor, rid, tmid, queued);
+    }
+}
+
+// --- the read rule ------------------------------------------------------------
+
+/// What the read rule reads of the workspace for one open thread.
+struct Facts {
+    /// The room's subscription lists the thread (`tunread`, `tunreadUser`
+    /// or `tunreadGroup`).
+    listed: bool,
+    /// The subscription's `lr` and `_updatedAt` (ms).
+    lr: Option<i64>,
+    updated: Option<i64>,
+    /// The thread's first page is loaded; a page is loading.
+    loaded: bool,
+    loading: bool,
+    epoch: Option<(u64, u64)>,
+    /// N, and the newest sent reply from someone else ([`newest`]); read
+    /// only while the thread is listed.
+    n: Option<i64>,
+    others: Option<i64>,
+    /// The parent's `tlm` (ms), when the parent is known.
+    tlm: Option<i64>,
+    /// The rule may mark and ask: a visible handle, threads on, not an
+    /// omnichannel room, a REST client, not the offline cache, a
+    /// subscription.
+    can: bool,
+    /// The room catches up (row (a)).
+    catching_up: bool,
+}
+
+/// A stamp: orders the read rule's states, first pages and questions.
+fn stamp(actor: &mut Actor) -> u64 {
+    actor.rooms.stamps += 1;
+    actor.rooms.stamps
+}
+
+/// Whether subscription `s` lists thread `tmid` (at most `MAX_ID_LEN`
+/// bytes) as unread. One pass over the three lists, no copy.
+fn listed(s: &rocketchat::models::Subscription, tmid: &str) -> bool {
+    [&s.tunread, &s.tunread_user, &s.tunread_group]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|t| t == tmid)
+}
+
+/// N, the newest row of thread `tmid` the server sent (the newest reply the
+/// thread shows that is not pending, failed or ephemeral; with none, the
+/// parent when known and shown), and the newest such reply from someone
+/// other than the user. Positions in ms.
+fn newest(ws: &Workspace, rid: &str, tmid: &str) -> (Option<i64>, Option<i64>) {
+    let Some(t) = ws.thread(tmid).filter(|t| t.rid() == rid) else {
+        return (None, None);
+    };
+    let shown = dto::shown_filter(ws, rid);
+    let me = ws.user_id();
+    let mut sent = t
+        .iter()
+        .rev()
+        .filter(|i| !i.is_pending() && !ws.is_ephemeral(rid, &i.message.id) && shown(&i.message));
+    let first = sent.next();
+    let n = first
+        .map(|i| dto::ts_ms(&i.message))
+        .or_else(|| t.parent().filter(|p| shown(p)).map(dto::ts_ms));
+    let others = first
+        .into_iter()
+        .chain(sent)
+        .find(|i| Some(i.message.u.id.as_str()) != me)
+        .map(|i| dto::ts_ms(&i.message));
+    (n, others)
+}
+
+fn facts(actor: &Actor, rid: &str, tmid: &str) -> Facts {
+    let ws = &actor.ws;
+    let sub = ws.subscription(rid);
+    let t = ws.thread(tmid).filter(|t| t.rid() == rid);
+    let listed = sub.is_some_and(|s| listed(s, tmid));
+    let (n, others) = if listed {
+        newest(ws, rid, tmid)
+    } else {
+        (None, None)
+    };
+    let room = actor.rooms.rooms.get(rid);
+    let visible = room
+        .and_then(|r| r.threads.get(tmid))
+        .is_some_and(OpenThread::visible);
+    let omnichannel = ws
+        .room(rid)
+        .is_some_and(|e| matches!(e.room_type(), RoomType::Livechat | RoomType::Voip));
+    Facts {
+        listed,
+        lr: sub.and_then(|s| s.lr).map(|d| d.timestamp_millis()),
+        updated: sub.and_then(|s| s.updated_at).map(|d| d.timestamp_millis()),
+        loaded: t.is_some_and(|t| t.pagination.loaded),
+        loading: t.is_some_and(|t| t.pagination.loading_before),
+        epoch: t.map(Timeline::epoch),
+        n,
+        others,
+        tlm: t
+            .and_then(Timeline::parent)
+            .and_then(|p| p.tlm)
+            .map(|d| d.timestamp_millis()),
+        can: visible
+            && ws.settings().threads_enabled()
+            && !omnichannel
+            && actor.rest.is_some()
+            && !ws.from_cache()
+            && sub.is_some(),
+        catching_up: room.is_some_and(|r| r.read.catching_up.is_some()),
+    }
+}
+
+/// The thread's timeline was reset or reloaded: its viewing starts over.
+fn new_epoch(r: &mut ThreadRead, epoch: Option<(u64, u64)>) {
+    if r.epoch != epoch {
+        r.epoch = epoch;
+        r.seen = None;
+        r.fills.clear();
+    }
+}
+
+/// The read rule's state of thread `tmid` (design 3.1): armed when the
+/// thread is listed and has none, re-armed when the room's `lr` moved since
+/// the rule last read it, cleared when it is not listed. A state armed
+/// before the first page is loaded takes `held` when that page applied.
+fn read_state(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
+    let since = actor.rooms.stamps + 1;
+    let Some(t) = thread_mut(actor, rid, tmid) else {
+        return;
+    };
+    let r = &mut t.read;
+    new_epoch(r, f.epoch);
+    let moved = r.lr.is_some_and(|lr| lr != f.lr);
+    r.lr = Some(f.lr);
+    if !f.listed {
+        r.state = None;
+        r.fills.clear();
+        return;
+    }
+    let armed = r.state.is_none() || moved;
+    if armed {
+        r.state = Some(ThreadState {
+            since,
+            held: f.loaded.then(|| f.n.unwrap_or(i64::MIN)),
+            page_before: !f.loaded && f.loading,
+        });
+    }
+    if let Some(st) = r.state.as_mut()
+        && st.held.is_none()
+        && f.loaded
+    {
+        // The first page applied: one asked after the state saw every reply
+        // saved before its signal; one asked before it may lack it.
+        st.held = Some(if st.page_before {
+            f.n.unwrap_or(i64::MIN)
+        } else {
+            i64::MIN
+        });
+    }
+    if armed {
+        tracing::trace!(server = %actor.sid, rid, tmid, moved, "thread read state armed");
+        actor.rooms.stamps = since;
+    }
+}
+
+/// The read rule of open thread `tmid` of `rid` (design 3.2), read at the end
+/// of every batch: marks (row (d)), asks the server (row (e) once its wait
+/// is over) or waits.
+fn rule(actor: &mut Actor, rid: &str, tmid: &str) {
+    let f = facts(actor, rid, tmid);
+    read_state(actor, rid, tmid, &f);
+    let now = now(actor);
+    let grace = actor.rooms.grace.unwrap_or(UNEXPLAINED_GRACE);
+    // A fill-in that is no longer a shown, sent row of the thread (deleted,
+    // hidden) waits for no report.
+    let fills = thread_mut(actor, rid, tmid)
+        .map(|t| std::mem::take(&mut t.read.fills))
+        .unwrap_or_default();
+    let fills: BTreeSet<String> = fills
+        .into_iter()
+        .filter(|id| shown_position(&actor.ws, rid, tmid, id).is_some())
+        .collect();
+    let Some(t) = thread_mut(actor, rid, tmid) else {
+        return;
+    };
+    t.read.fills = fills;
+    // Any change of the subscription lifts the guard.
+    if t.mark.guard.is_some_and(|g| g != f.updated) {
+        t.mark.guard = None;
+    }
+    // A newer reply is an occasion to retry.
+    if t.mark.failed.is_some_and(|at| f.n > at) {
+        t.mark.failed = None;
+    }
+    if t.read.question_failed.is_some_and(|at| f.n > at) {
+        t.read.question_failed = None;
+    }
+    let ready = f.can && t.mark.in_flight.is_none() && t.mark.guard.is_none();
+    let Some(st) = t.read.state.filter(|_| ready) else {
+        t.read.grace = None;
+        return;
+    };
+    // A reply held newer than what the thread held when the state came: the
+    // announced reply has probably arrived, so the question need not wait.
+    // It never accounts for the state: a later reply can overtake an
+    // earlier one that the preview parser holds back.
+    let explained = st.held.is_some_and(|h| f.others.is_some_and(|o| o > h));
+    let row = if f.catching_up {
+        Row::CatchingUp
+    } else if !f.loaded {
+        Row::NotLoaded
+    } else {
+        let asked = t.read.asked.is_some_and(|(s, _)| s > st.since);
+        let gap = f.tlm.is_some_and(|tlm| f.n.is_none_or(|n| tlm > n))
+            && t.read.asked.is_none_or(|(_, at)| at != f.tlm);
+        if asked && !gap {
+            let reported = f.n.is_some_and(|n| t.read.seen.is_some_and(|s| s >= n));
+            if reported && t.read.fills.is_empty() {
+                Row::Marks
+            } else {
+                Row::Newest
+            }
+        } else {
+            Row::Unexplained
+        }
+    };
+    if row != Row::Unexplained {
+        t.read.grace = None;
+    }
+    match row {
+        Row::Marks if t.mark.failed.is_none() => {
+            log_thread_mark(actor, rid, tmid, row, &f, false);
+            send_mark(actor, rid, tmid, Vec::new());
+        }
+        Row::Unexplained => {
+            if t.read.asking.is_some() {
+                return;
+            }
+            if t.read.question_failed.is_some() {
+                t.read.grace = None;
+                return;
+            }
+            // A re-arm or a new gap does not restart the wait; becoming
+            // explained shortens it; the previous answer spaces it.
+            let since = t.read.grace.as_ref().map_or(now, |g| g.since);
+            let spaced = t.read.answered.map(|a| a + grace);
+            let due = if explained {
+                now.min(since + grace)
+            } else {
+                since + grace
+            };
+            let due = spaced.map_or(due, |s| due.max(s));
+            let (over, alive) = t
+                .read
+                .grace
+                .as_ref()
+                .filter(|g| g.due == due)
+                .map_or((false, false), |g| (g.over, !g.timer.is_finished()));
+            if t.read.grace.is_none() {
+                tracing::debug!(server = %actor.sid, rid, tmid, explained, "the thread waits for its reply");
+            }
+            if !over && now < due {
+                if !alive {
+                    // A new wait, a new end, or its timer went
+                    // (`Actor::timers` aborted at a suspension).
+                    arm_grace(actor, rid, tmid, since, due, due - now);
+                }
+                return;
+            }
+            ask(actor, rid, tmid, &f);
+        }
+        _ => {}
+    }
+}
+
+/// Starts (or restarts) the wait of thread `tmid`, begun at `since`, ending
+/// at `due`, with `left` of it to run.
+fn arm_grace(
+    actor: &mut Actor,
+    rid: &str,
+    tmid: &str,
+    since: Instant,
+    due: Instant,
+    left: Duration,
+) {
+    actor.rooms.next_grace += 1;
+    let seq = actor.rooms.next_grace;
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    let (r, tm) = (rid.to_owned(), tmid.to_owned());
+    let timer = actor.timers.spawn(async move {
+        tokio::time::sleep(left).await;
+        let _ = tx.send(Done::Room(RoomDone::ThreadGraceOver {
+            epoch,
+            rid: r,
+            tmid: tm,
+            seq,
+        }));
+    });
+    let grace = ThreadGrace {
+        since,
+        due,
+        seq,
+        over: false,
+        timer,
+    };
+    match thread_mut(actor, rid, tmid) {
+        Some(t) => t.read.grace = Some(grace),
+        None => drop(grace),
+    }
+}
+
+/// The grace period `seq` of thread `tmid` ended: the rule asks at the end
+/// of the batch.
+pub(super) fn grace_over(actor: &mut Actor, rid: &str, tmid: &str, seq: u64) {
+    if let Some(g) = thread_mut(actor, rid, tmid)
+        .and_then(|t| t.read.grace.as_mut())
+        .filter(|g| g.seq == seq)
+    {
+        g.over = true;
+    }
+}
+
+/// The question (row (e)): the thread's newest replies, newest first. One
+/// at a time; the next not before a grace period from its answer.
+fn ask(actor: &mut Actor, rid: &str, tmid: &str, f: &Facts) {
+    let Some(rest) = actor.rest.clone() else {
+        return;
+    };
+    let stamp = stamp(actor);
+    actor.rooms.next_question += 1;
+    let question = actor.rooms.next_question;
+    let Some(t) = thread_mut(actor, rid, tmid) else {
+        return;
+    };
+    t.read.grace = None;
+    t.read.asking = Some((question, stamp, f.tlm));
+    log_thread_mark(actor, rid, tmid, Row::Unexplained, f, true);
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    let (rid, tmid) = (rid.to_owned(), tmid.to_owned());
+    tokio::spawn(async move {
+        let result = rest.thread_messages_latest(&tmid, 0, QUESTION_SIZE).await;
+        let _ = tx.send(Done::Room(RoomDone::ThreadAsked {
+            epoch,
+            rid,
+            tmid,
+            question,
+            result,
+        }));
+    });
+}
+
+/// The server answered question `question` of thread `tmid`, taken only by
+/// the open thread that asked it. Its replies are applied as the stream's
+/// are; the state counts as asked. A reply of someone else it brought that
+/// the thread did not hold, shown and sent, at or below the newest report
+/// is a fill-in: the mark waits for its report. A failure (its kind logged)
+/// leaves the thread waiting until an occasion or a newer reply.
+pub(super) fn asked(
+    actor: &mut Actor,
+    rid: &str,
+    tmid: &str,
+    question: u64,
+    result: rocketchat::Result<Paginated<Message>>,
+) {
+    let n = newest(&actor.ws, rid, tmid).0;
+    let now = now(actor);
+    let Some(t) = thread_mut(actor, rid, tmid) else {
+        return;
+    };
+    let Some((_, stamp, tlm)) = t.read.asking.filter(|(q, _, _)| *q == question) else {
+        return;
+    };
+    t.read.asking = None;
+    t.read.answered = Some(now);
+    match result {
+        Ok(page) => {
+            t.read.answered_read(stamp, tlm);
+            let seen = t.read.seen;
+            let replies = page.items.len();
+            let me = actor.ws.user_id().map(str::to_owned);
+            let mut brought = Vec::new();
+            for m in page.items {
+                // Only the replies of this thread: a server answering
+                // anything else is not taken at its word.
+                if m.rid == rid && m.tmid.as_deref() == Some(tmid) && m.id.len() <= MAX_ID_LEN {
+                    let new = actor.ws.thread(tmid).is_none_or(|t| t.get(&m.id).is_none());
+                    if new && me.as_deref() != Some(m.u.id.as_str()) {
+                        brought.push(m.id.clone());
+                    }
+                    actor.ws.apply_message(m);
+                }
+            }
+            let fills: Vec<String> = brought
+                .into_iter()
+                .filter(|id| {
+                    shown_position(&actor.ws, rid, tmid, id)
+                        .is_some_and(|at| seen.is_some_and(|s| at <= s))
+                })
+                .collect();
+            let Some(t) = thread_mut(actor, rid, tmid) else {
+                return;
+            };
+            for id in fills {
+                if t.read.fills.len() >= QUESTION_SIZE as usize {
+                    break;
+                }
+                t.read.fills.insert(id);
+            }
+            let filled = t.read.fills.len();
+            tracing::debug!(server = %actor.sid, rid, tmid, replies, filled, "thread question answered");
+        }
+        Err(e) => {
+            t.read.question_failed = Some(n);
+            let kind = ErrorInfo::from(&FfiError::of_action(&e)).kind;
+            tracing::debug!(server = %actor.sid, rid, tmid, kind = ?kind, "thread question failed");
+        }
+    }
+}
+
+/// The debug line of an automatic thread mark (`question` false) or a
+/// question about to go out: the row, the thread's id, the positions the
+/// rule judged by (`held`, the newest reported, N, the parent's `tlm`) and
+/// the number of fill-ins. Ids, times and counts only: no text, no name, no
+/// fill-in's id.
+fn log_thread_mark(actor: &Actor, rid: &str, tmid: &str, row: Row, f: &Facts, question: bool) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let Some(t) = actor.rooms.rooms.get(rid).and_then(|r| r.threads.get(tmid)) else {
+        return;
+    };
+    let held = t.read.state.and_then(|s| s.held).filter(|h| *h != i64::MIN);
+    let row = match row {
+        Row::CatchingUp => "a",
+        Row::NotLoaded => "b",
+        Row::Newest => "c",
+        Row::Marks => "d",
+        Row::Unexplained => "e",
+    };
+    let (seen, n, tlm, filled) = (t.read.seen, f.n, f.tlm, t.read.fills.len());
+    if question {
+        tracing::debug!(server = %actor.sid, rid, tmid, row, held = ?held, newest = ?seen, n = ?n, tlm = ?tlm, filled, "thread question");
+    } else {
+        tracing::debug!(server = %actor.sid, rid, tmid, row, held = ?held, newest = ?seen, n = ?n, tlm = ?tlm, filled, "automatic thread mark");
     }
 }
 

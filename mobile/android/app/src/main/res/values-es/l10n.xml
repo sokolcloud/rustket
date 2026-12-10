@@ -189,7 +189,6 @@
     <string name="mobile_room_remove_reaction">Quitar reacción</string>
     <string name="mobile_room_sending">Enviando…</string>
     <string name="mobile_room_spoiler">Spoiler: toca para mostrarlo</string>
-    <string name="mobile_room_unread_threads">Hilos no leídos</string>
     <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
     <string name="mobile_room_kind_private_team">Equipo privado</string>
     <string name="mobile_room_mark_draft">Borrador</string>
@@ -208,6 +207,8 @@
     <string name="mobile_sync_idle">Actualizado</string>
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">Este hilo ya no existe.</string>
+    <string name="mobile_thread_follow_bell">Seguimiento del hilo</string>
+    <string name="mobile_thread_list_failed">No se pudieron cargar los hilos</string>
     <string name="preview_attachment">Adjunto</string>
     <string name="preview_audio">Audio</string>
     <string name="preview_author">%1$s: %2$s</string>
@@ -265,8 +266,20 @@
         <item quantity="many">Los mensajes pueden tener como máximo %1$d caracteres.</item>
         <item quantity="other">Los mensajes pueden tener como máximo %1$d caracteres.</item>
     </plurals>
+    <string name="room_header_threads">Hilos</string>
+    <string name="room_panel_all">Todos</string>
     <string name="room_panel_encrypted">Cifrada</string>
+    <plurals name="room_panel_followers">
+        <item quantity="one">%1$d seguidor</item>
+        <item quantity="many">%1$d seguidores</item>
+        <item quantity="other">%1$d seguidores</item>
+    </plurals>
+    <string name="room_panel_following">Siguiendo</string>
+    <string name="room_panel_last_reply">última %1$s</string>
+    <string name="room_panel_no_threads">No hay hilos</string>
+    <string name="room_panel_replies">Respuestas: %1$s</string>
     <string name="room_panel_retry">Reintentar</string>
+    <string name="room_panel_search_threads">Buscar hilos</string>
     <string name="room_panel_size_b">B</string>
     <string name="room_panel_size_gb">GB</string>
     <string name="room_panel_size_kb">KB</string>
@@ -274,11 +287,16 @@
     <string name="room_panel_status_offline">Fuera de línea</string>
     <string name="room_panel_thread">Hilo</string>
     <string name="room_panel_thread_also_send">Enviar también al canal</string>
+    <string name="room_panel_thread_follow_failed">No se pudo cambiar el seguimiento del hilo</string>
+    <string name="room_panel_thread_following">Siguiendo</string>
+    <string name="room_panel_thread_new_replies">Respuestas nuevas: %1$s</string>
+    <string name="room_panel_thread_not_following">Sin seguir</string>
     <plurals name="room_panel_thread_replies">
         <item quantity="one">%1$d respuesta</item>
         <item quantity="many">%1$d respuestas</item>
         <item quantity="other">%1$d respuestas</item>
     </plurals>
+    <string name="room_panel_unread">No leídos</string>
     <plurals name="room_render_attachments_hidden">
         <item quantity="one">%1$d adjunto más no se muestra.</item>
         <item quantity="many">%1$d adjuntos más no se muestran.</item>
@@ -356,10 +374,12 @@
     <string name="room_timeline_act_copy_text">Copiar texto</string>
     <string name="room_timeline_act_delete">Eliminar</string>
     <string name="room_timeline_act_edit">Editar</string>
+    <string name="room_timeline_act_follow">Seguir hilo</string>
     <string name="room_timeline_act_quote">Citar</string>
     <string name="room_timeline_act_react">Añadir reacción</string>
     <string name="room_timeline_act_reactions">Quién reaccionó</string>
     <string name="room_timeline_act_reply_thread">Responder en hilo</string>
+    <string name="room_timeline_act_unfollow">Dejar de seguir hilo</string>
     <string name="room_timeline_cancel">Cancelar</string>
     <string name="room_timeline_close">Cerrar</string>
     <string name="room_timeline_copied">Copiado al portapapeles</string>

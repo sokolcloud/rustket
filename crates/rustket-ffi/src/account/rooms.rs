@@ -36,12 +36,15 @@ use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::reading;
 
+mod lists;
 mod threads;
 
 use crate::dto::text::{MAX_ID_LEN, cut_at};
+use crate::dto::thread_list::ThreadFilter;
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
 use crate::error::{ErrorInfo, Refusal};
 use crate::room::{Room, RoomObserver, RoomShared};
+use crate::thread_list::ListShared;
 use crate::{FfiError, runtime};
 pub(super) use threads::HandleKind;
 use threads::{OpenThread, Opening};
@@ -77,6 +80,21 @@ pub(crate) enum RoomCmd {
         handle: u64,
         shared: Arc<RoomShared>,
         reply: Reply<()>,
+    },
+    /// `Room.thread_list` on handle `room`: list `handle`.
+    OpenList {
+        room: u64,
+        handle: u64,
+        filter: ThreadFilter,
+        /// No `Debug`: the search text is the user's.
+        text: String,
+        shared: Arc<ListShared>,
+        reply: Reply<()>,
+    },
+    /// `ThreadList.load_more`.
+    MoreThreads {
+        handle: u64,
+        reply: Reply<bool>,
     },
     Close {
         handle: u64,
@@ -217,7 +235,8 @@ pub(crate) enum RoomDone {
         fetch: u64,
         result: Box<rocketchat::Result<Message>>,
     },
-    /// The `chat.readThread` of `Room.mark_read` on a thread handle.
+    /// A `chat.readThread`, of the read rule or of `Room.mark_read` on a
+    /// thread handle.
     ThreadMarked {
         epoch: u64,
         rid: String,
@@ -225,6 +244,33 @@ pub(crate) enum RoomDone {
         /// The number of the request (`RoomsState::next_read`).
         read: u64,
         result: rocketchat::Result<()>,
+    },
+    /// The answer to the read rule's question about an open thread
+    /// (`threads::ask`).
+    ThreadAsked {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        /// The number of the question (`RoomsState::next_question`).
+        question: u64,
+        result: rocketchat::Result<Paginated<Message>>,
+    },
+    /// A page of an open thread list (`lists`).
+    ListPage {
+        epoch: u64,
+        rid: String,
+        handle: u64,
+        /// The number of the list's request (`lists::OpenList`).
+        ticket: u64,
+        result: Box<rocketchat::Result<Paginated<Message>>>,
+    },
+    /// The read rule's grace period of an open thread ended.
+    ThreadGraceOver {
+        epoch: u64,
+        rid: String,
+        tmid: String,
+        /// The number of the period (`RoomsState::next_grace`).
+        seq: u64,
     },
 }
 
@@ -239,6 +285,10 @@ pub(super) struct RoomsState {
     /// `open_thread` calls waiting for the `chat.getMessage` of an id the
     /// facade did not hold, by handle.
     opening: HashMap<u64, Opening>,
+    /// Open thread lists: handle number to its room (`OpenRoom::lists`).
+    /// Not in `handles`: no room command but `MoreThreads`, `Close` and the
+    /// follow (`ActCmd::Follow`) takes a list's handle.
+    lists: HashMap<u64, String>,
     /// Numbers `chat.getMessage` requests of `open_thread` and of parent
     /// fetches.
     next_fetch: u64,
@@ -263,15 +313,19 @@ pub(super) struct RoomsState {
     catching_up: Option<u64>,
     /// Grows at every start of a sync ([`sync_started`]).
     syncs: u64,
-    /// Numbers rule B's questions (`Question::asking`).
+    /// Numbers rule B's questions (`Question::asking`) and the thread
+    /// read rule's (`threads::ask`).
     next_question: u64,
-    /// Numbers row (e)'s grace periods (`Grace::seq`).
+    /// Numbers row (e)'s grace periods (`Grace::seq`), also of threads.
     next_grace: u64,
     /// Row (e)'s grace period; [`UNEXPLAINED_GRACE`] unless the tests set
     /// one (`RoomCmd::TestClock`).
     grace: Option<Duration>,
     /// How far the tests moved the rooms' clock ahead ([`now`]).
     clock: Duration,
+    /// Orders the thread read rule's states, first pages and questions
+    /// (`threads::stamp`).
+    stamps: u64,
 }
 
 /// What a handle number names.
@@ -315,13 +369,15 @@ struct Key {
 }
 
 /// An open room. One with no room handle is "kept": it stays open for its
-/// threads (watch, timeline, sync mark), builds no snapshot, is never
-/// visible and never marked read.
+/// threads and thread lists (watch, timeline, sync mark), builds no
+/// snapshot, is never visible and never marked read.
 #[derive(Default)]
 struct OpenRoom {
     handles: BTreeMap<u64, Handle>,
     /// Its open threads, by `tmid`.
     threads: BTreeMap<String, OpenThread>,
+    /// Its open thread lists, by handle.
+    lists: BTreeMap<u64, lists::OpenList>,
     /// The watch and the session generation it belongs to.
     watch: Option<(u64, RoomWatch)>,
     /// A watch is being obtained under this session generation.
@@ -485,6 +541,15 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             shared,
             reply,
         } => threads::open(actor, rid, id, handle, shared, reply),
+        RoomCmd::OpenList {
+            room,
+            handle,
+            filter,
+            text,
+            shared,
+            reply,
+        } => lists::open(actor, room, handle, filter, &text, shared, reply),
+        RoomCmd::MoreThreads { handle, reply } => lists::more(actor, handle, reply),
         RoomCmd::Close { handle } => close_handle(actor, handle),
         RoomCmd::Visible { handle, visible } => match actor.rooms.handles.get(&handle) {
             Some(HandleOf::Thread { .. }) => threads::set_visible(actor, handle, visible),
@@ -654,6 +719,38 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
                 threads::marked(actor, &rid, &tmid, read, result);
             }
         }
+        RoomDone::ThreadAsked {
+            epoch,
+            rid,
+            tmid,
+            question,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                threads::asked(actor, &rid, &tmid, question, result);
+            }
+        }
+        RoomDone::ListPage {
+            epoch,
+            rid,
+            handle,
+            ticket,
+            result,
+        } => {
+            if epoch == actor.epoch {
+                lists::page_done(actor, &rid, handle, ticket, *result);
+            }
+        }
+        RoomDone::ThreadGraceOver {
+            epoch,
+            rid,
+            tmid,
+            seq,
+        } => {
+            if epoch == actor.epoch {
+                threads::grace_over(actor, &rid, &tmid, seq);
+            }
+        }
         RoomDone::GraceOver { epoch, rid, seq } => {
             let waiting = actor
                 .rooms
@@ -707,7 +804,7 @@ pub(super) fn on_reconnect(actor: &mut Actor, reconnected: bool) {
         if readable(actor, &rid) && (show_due(actor, &rid) || wants_auto_read(actor, &rid)) {
             auto_read(actor, &rid, if reconnected { "reconnect" } else { "sync" });
         }
-        threads::on_reconnect(actor, &rid);
+        threads::on_reconnect(actor, &rid, reconnected);
     }
 }
 
@@ -885,6 +982,7 @@ fn room_filled(actor: &mut Actor, b: &RoomBefore) {
 /// room catches up ([`start_catch_up`]).
 pub(super) fn drop_watches(actor: &mut Actor) {
     start_catch_up(actor);
+    threads::suspended(actor);
     for rid in open_rids(actor) {
         new_viewing(actor, &rid);
         if let Some(room) = actor.rooms.rooms.get_mut(&rid) {
@@ -914,6 +1012,7 @@ pub(super) fn room_reset(actor: &mut Actor, rid: &str) {
 pub(super) fn workspace_replaced(actor: &mut Actor) {
     let rooms = std::mem::take(&mut actor.rooms.rooms);
     actor.rooms.handles.clear();
+    actor.rooms.lists.clear();
     actor.rooms.failed.clear();
     // A dropped reply would reach its caller as `AccountStopped`.
     for (_, o) in std::mem::take(&mut actor.rooms.opening) {
@@ -932,6 +1031,9 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
         }
         for (_, t) in std::mem::take(&mut room.threads) {
             threads::end(actor, t, RoomClosedReason::SignedOut, FfiError::NotSignedIn);
+        }
+        for (_, l) in std::mem::take(&mut room.lists) {
+            lists::end(actor, l, RoomClosedReason::SignedOut, FfiError::NotSignedIn);
         }
     }
 }
@@ -955,6 +1057,7 @@ pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
         room_changed(actor, &rid, changes);
         ask(actor, &rid);
         threads::changed(actor, &rid);
+        lists::changed(actor, &rid, changes);
     }
     if changes.areas.contains(Dirty::TIMELINES) || !changes.rooms.is_empty() {
         prune_failed(actor);
@@ -1053,9 +1156,14 @@ fn ensure_room(actor: &mut Actor, rid: &str, on_show: bool) {
     }
 }
 
-/// Removes `handle`; a room closes once it has no handle and no open thread
-/// (G3, G4). A handle of an `open_thread` still resolving drops it.
+/// Removes `handle`; a room closes once it has no handle, no open thread
+/// and no thread list (G3, G4). A handle of an `open_thread` still resolving drops it.
 fn close_handle(actor: &mut Actor, handle: u64) {
+    if let Some(rid) = actor.rooms.lists.remove(&handle) {
+        lists::close(actor, &rid, handle);
+        close_if_unused(actor, &rid);
+        return;
+    }
     let Some(of) = actor.rooms.handles.remove(&handle) else {
         // The caller stopped waiting: its answer, when it comes, opens
         // nothing.
@@ -1077,23 +1185,23 @@ fn close_handle(actor: &mut Actor, handle: u64) {
     close_if_unused(actor, &rid);
 }
 
-/// Closes room `rid` when it has neither a room handle nor an open thread.
+/// Closes room `rid` when it has no room handle, open thread or thread list.
 fn close_if_unused(actor: &mut Actor, rid: &str) {
     if actor
         .rooms
         .rooms
         .get(rid)
-        .is_some_and(|r| r.handles.is_empty() && r.threads.is_empty())
+        .is_some_and(|r| r.handles.is_empty() && r.threads.is_empty() && r.lists.is_empty())
     {
         close_room(actor, rid);
     }
 }
 
 /// Drops the watch and the timeline (as `RoomView::close`); pending sends
-/// stay in the workspace's outbox and still settle. Its threads are closed
-/// first (their waiters answered `UnknownRoom`), so that `forget_preview`
-/// never runs under an open thread. Returns the room with its remaining
-/// handles and its closed threads' handles.
+/// stay in the workspace's outbox and still settle. Its threads and lists
+/// are closed first (their waiters answered `UnknownRoom`), so that
+/// `forget_preview` never runs under an open thread. Returns the room with
+/// its remaining handles and its closed threads' handles and lists.
 fn close_room(actor: &mut Actor, rid: &str) -> Option<OpenRoom> {
     let mut room = actor.rooms.rooms.remove(rid)?;
     for h in room.handles.keys() {
@@ -1101,6 +1209,10 @@ fn close_room(actor: &mut Actor, rid: &str) -> Option<OpenRoom> {
     }
     for (tmid, t) in &mut room.threads {
         threads::close(actor, tmid, t);
+    }
+    for (handle, l) in &mut room.lists {
+        actor.rooms.lists.remove(handle);
+        lists::release(actor, l);
     }
     room.watch = None;
     actor.ws.close_room(rid);
@@ -1126,6 +1238,9 @@ fn end_room(actor: &mut Actor, rid: &str, reason: RoomClosedReason) {
             for h in t.handles.values() {
                 end_later(actor, &h.shared, reason);
             }
+        }
+        for l in room.lists.values() {
+            lists::end_later(actor, l, reason);
         }
     }
     threads::openings_of_room_end(actor, rid);
@@ -1351,6 +1466,41 @@ pub(super) fn handle_of(actor: &Actor, handle: u64) -> Result<(String, HandleKin
         Some(HandleOf::Thread { rid, tmid }) => Ok((rid.clone(), HandleKind::Thread(tmid.clone()))),
         None => Err(FfiError::UnknownRoom),
     }
+}
+
+/// The room of thread list `handle`, when it is one.
+pub(super) fn list_rid(actor: &Actor, handle: u64) -> Option<String> {
+    actor.rooms.lists.get(&handle).cloned()
+}
+
+/// Whether thread list `handle` of room `rid` shows thread `tmid` (at most
+/// `MAX_ID_LEN` bytes).
+pub(super) fn list_holds(actor: &Actor, rid: &str, handle: u64, tmid: &str) -> bool {
+    actor
+        .rooms
+        .rooms
+        .get(rid)
+        .and_then(|r| r.lists.get(&handle))
+        .is_some_and(|l| l.holds(tmid))
+}
+
+/// `open_thread`'s room refusals (signed in, the room, threads on, not
+/// omnichannel), for the other thread calls.
+pub(super) fn thread_checks(actor: &Actor, rid: &str) -> Result<(), FfiError> {
+    threads::room_checks(actor, rid)
+}
+
+/// A follow of thread `tmid` of `rid` that the server took: the rows of the
+/// room's lists that show it. `parent`: the newest copy the facade holds,
+/// already patched.
+pub(super) fn lists_followed(
+    actor: &mut Actor,
+    rid: &str,
+    tmid: &str,
+    follow: bool,
+    parent: Option<&Message>,
+) {
+    lists::followed(actor, rid, tmid, follow, parent);
 }
 
 /// The room of room handle `handle` (`UnknownRoom` for a thread handle).
@@ -2418,6 +2568,7 @@ fn publish(actor: &mut Actor) {
     ]
     .map(|area| actor.ws.revision(area));
     let presence = actor.ws.revision(Dirty::PRESENCE);
+    let list_names = actor.ws.use_real_names(real_names);
     let empty = HashMap::new();
     let now = Instant::now();
     let ws = &actor.ws;
@@ -2436,6 +2587,7 @@ fn publish(actor: &mut Actor) {
             now,
         };
         threads::publish(ws, &actor.url, rid, room, failed, &common);
+        lists::publish(ws, rid, room, scheme, list_names);
         if room.handles.is_empty() {
             // Kept for its threads: no snapshot; the next room handle gets a
             // fresh one.

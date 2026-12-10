@@ -13,6 +13,7 @@ use rustket_ffi::room::{Room, RoomObserver};
 use rustket_ffi::{
     Account, Delivery, FfiError, MessageRow, RoomClosedReason, Rustket, TimelineSnapshot,
 };
+use rustket_ffi::{ThreadFilter, ThreadList, ThreadListObserver, ThreadListSnapshot};
 use serde_json::{Value, json};
 
 use super::account::{Recorder, account_on, sign_in};
@@ -682,6 +683,21 @@ pub struct ThreadRoutes {
     /// Fails the next n `chat.readThread` (500).
     pub read_fail: AtomicUsize,
     pub read_gate: Mutex<Option<Gate>>,
+    /// Answers the next `chat.followMessage` / `chat.unfollowMessage` with
+    /// this instead of a success (taken once).
+    pub follow_reply: Mutex<Option<Reply>>,
+    /// Holds the next follow or unfollow until the gate opens.
+    pub follow_gate: Mutex<Option<Gate>>,
+    /// Fails the next n `chat.getThreadsList` (500).
+    pub list_fail: AtomicUsize,
+    /// Holds the next thread list page until the gate opens.
+    pub list_gate: Mutex<Option<Gate>>,
+    /// Put before the store's threads in a first page (offset 0).
+    pub list_extra: Mutex<Vec<Value>>,
+    /// The threads `type=unread` lists.
+    pub list_unread: Mutex<Vec<String>>,
+    /// Answers the next thread list page with this instead (taken once).
+    pub list_reply: Mutex<Option<Reply>>,
 }
 
 impl ThreadRoutes {
@@ -716,6 +732,30 @@ impl ThreadRoutes {
                 None => reply,
             }
         });
+        for path in ["/api/v1/chat.followMessage", "/api/v1/chat.unfollowMessage"] {
+            let s = state.clone();
+            mock.route_fn("POST", path, move |_| {
+                let reply = s
+                    .follow_reply
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| Reply::json(200, json!({"success": true})));
+                match s.follow_gate.lock().unwrap().take() {
+                    Some(g) => reply.held(&g),
+                    None => reply,
+                }
+            });
+        }
+        let s = state.clone();
+        mock.route_fn("GET", "/api/v1/chat.getThreadsList", move |r| {
+            let gate = s.list_gate.lock().unwrap().take();
+            let reply = s.threads(r);
+            match gate {
+                Some(g) => reply.held(&g),
+                None => reply,
+            }
+        });
         let s = state.clone();
         mock.route_fn("POST", "/api/v1/chat.readThread", move |_| {
             let reply = if take_one(&s.read_fail) {
@@ -741,6 +781,73 @@ impl ThreadRoutes {
             .flatten()
             .find(|(_, m)| m["_id"] == id)
             .map(|(_, m)| m.clone())
+    }
+
+    /// `chat.getThreadsList` from the store: the parents of `rid` (no
+    /// `tmid`, `tcount` above 0) by `tlm`, newest first; `type=following`
+    /// those whose `replies` hold the user, `type=unread` those of
+    /// `list_unread`; `text` a case-insensitive part of `msg`.
+    fn threads(&self, r: &super::mock_rc::Request) -> Reply {
+        if take_one(&self.list_fail) {
+            return server_error("thread lists are broken");
+        }
+        if let Some(reply) = self.list_reply.lock().unwrap().take() {
+            return reply;
+        }
+        let rid = r.query_param("rid").unwrap_or_default();
+        let kind = r.query_param("type");
+        let text = r.query_param("text").map(|t| t.to_lowercase());
+        let offset: usize = r
+            .query_param("offset")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let count: usize = r
+            .query_param("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(25);
+        let unread = self.list_unread.lock().unwrap().clone();
+        let at = |m: &Value| {
+            m["tlm"]
+                .as_str()
+                .or(m["ts"].as_str())
+                .and_then(RcDate::parse_iso)
+                .map_or(0, |d| d.timestamp_millis())
+        };
+        let mut all: Vec<Value> = self
+            .rooms
+            .history
+            .lock()
+            .unwrap()
+            .get(&rid)
+            .into_iter()
+            .flatten()
+            .map(|(_, m)| m.clone())
+            .filter(|m| m["tmid"].is_null() && m["tcount"].as_u64().unwrap_or(0) > 0)
+            .filter(|m| match kind.as_deref() {
+                Some("following") => m["replies"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|u| u == UID)),
+                Some("unread") => unread.iter().any(|t| m["_id"] == t.as_str()),
+                _ => true,
+            })
+            .filter(|m| {
+                text.as_ref().is_none_or(|t| {
+                    m["msg"]
+                        .as_str()
+                        .is_some_and(|msg| msg.to_lowercase().contains(t))
+                })
+            })
+            .collect();
+        all.sort_by_key(|m| std::cmp::Reverse(at(m)));
+        let mut listed: Vec<Value> = self.list_extra.lock().unwrap().clone();
+        listed.extend(all);
+        let total = listed.len();
+        let threads: Vec<Value> = listed.into_iter().skip(offset).take(count).collect();
+        Reply::json(
+            200,
+            json!({"threads": threads, "count": threads.len(), "offset": offset,
+                   "total": total, "success": true}),
+        )
     }
 
     fn page(&self, r: &super::mock_rc::Request) -> Reply {
@@ -813,4 +920,115 @@ pub fn reply(room: &Arc<Room>, text: &str, also_to_room: bool) -> Result<String,
         ..Default::default()
     };
     call("send", async move { r.send(text, options).await })
+}
+
+/// What a [`ListRec`] received.
+#[derive(Default)]
+pub struct ListSeen {
+    pub lists: Vec<ThreadListSnapshot>,
+    pub closed: Vec<RoomClosedReason>,
+}
+
+/// Records every callback of a thread list.
+#[derive(Default)]
+pub struct ListRec {
+    pub seen: Mutex<ListSeen>,
+    pub changed: Condvar,
+}
+
+impl ListRec {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn record(&self, f: impl FnOnce(&mut ListSeen)) {
+        f(&mut self.seen.lock().unwrap());
+        self.changed.notify_all();
+    }
+
+    /// Waits (at most [`WAIT`]) until `f` finds something in what was seen.
+    pub fn wait<R>(&self, what: &str, f: impl Fn(&ListSeen) -> Option<R>) -> R {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = self.seen.lock().unwrap();
+        loop {
+            if let Some(r) = f(&seen) {
+                return r;
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("timed out waiting for {what}"));
+            seen = self.changed.wait_timeout(seen, left).unwrap().0;
+        }
+    }
+
+    /// The newest list received, once it satisfies `pred`.
+    pub fn wait_list(
+        &self,
+        what: &str,
+        pred: impl Fn(&ThreadListSnapshot) -> bool,
+    ) -> ThreadListSnapshot {
+        self.wait(what, |s| s.lists.last().filter(|l| pred(l)).cloned())
+    }
+
+    pub fn closed(&self) -> Vec<RoomClosedReason> {
+        self.seen.lock().unwrap().closed.clone()
+    }
+
+    pub fn lists(&self) -> usize {
+        self.seen.lock().unwrap().lists.len()
+    }
+}
+
+impl ThreadListObserver for ListRec {
+    fn on_threads(&self, list: ThreadListSnapshot) -> Result<(), FfiError> {
+        self.record(|s| s.lists.push(list));
+        Ok(())
+    }
+
+    fn on_closed(&self, reason: RoomClosedReason) -> Result<(), FfiError> {
+        self.record(|s| s.closed.push(reason));
+        Ok(())
+    }
+}
+
+/// `Room.thread_list`.
+pub fn thread_list(
+    room: &Arc<Room>,
+    filter: ThreadFilter,
+    text: &str,
+    obs: &Arc<ListRec>,
+) -> Result<Arc<ThreadList>, FfiError> {
+    let (r, text, obs) = (room.clone(), text.to_owned(), obs.clone());
+    call("thread_list", async move {
+        r.thread_list(filter, text, obs).await
+    })
+}
+
+/// `ThreadList.load_more`.
+pub fn more(list: &Arc<ThreadList>) -> Result<bool, FfiError> {
+    let l = list.clone();
+    call("load_more", async move { l.load_more().await })
+}
+
+/// `Room.follow_thread`.
+pub fn follow(room: &Arc<Room>, id: &str, on: bool) -> Result<(), FfiError> {
+    let (r, id) = (room.clone(), id.to_owned());
+    call(
+        "follow_thread",
+        async move { r.follow_thread(id, on).await },
+    )
+}
+
+/// `ThreadList.follow_thread`.
+pub fn follow_listed(list: &Arc<ThreadList>, tmid: &str, on: bool) -> Result<(), FfiError> {
+    let (l, tmid) = (list.clone(), tmid.to_owned());
+    call(
+        "follow_thread",
+        async move { l.follow_thread(tmid, on).await },
+    )
+}
+
+/// The ids of a list's rows, in order.
+pub fn list_ids(l: &ThreadListSnapshot) -> Vec<&str> {
+    l.rows.iter().map(|r| r.id.as_str()).collect()
 }

@@ -70,7 +70,10 @@ class MessageActionsTest {
         // The facade's order (React, ReplyInThread, Quote, …), not the enum's.
         val all = listOf(MessageAction.REACT, MessageAction.REPLY_IN_THREAD) + MessageAction.entries.filter { it != MessageAction.REACT && it != MessageAction.REPLY_IN_THREAD }
         assertEquals(
-            listOf(MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT, MenuItem.DELETE),
+            listOf(
+                MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.REACTIONS, MenuItem.COPY_TEXT, MenuItem.COPY_LINK, MenuItem.EDIT,
+                MenuItem.DELETE, MenuItem.FOLLOW, MenuItem.UNFOLLOW,
+            ),
             MenuRules.entries(all, hasText = true),
         )
         assertTrue(MenuRules.quick(all))
