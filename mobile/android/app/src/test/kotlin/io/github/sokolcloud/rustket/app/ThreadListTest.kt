@@ -311,12 +311,15 @@ class ThreadListTest {
         val paging = s.state.await("paging") { it.paging }
         assertEquals(ListFooter.LOADING, ThreadListRules.footer(paging))
         assertFalse(ThreadListRules.wantsMore(paging, atEnd = true))
-        assertEquals(listOf("more"), list.calls.toList())
+        // The page is asked for in a coroutine of its own: it is waited for, not expected at once.
+        waitUntil("asked") { list.calls.isNotEmpty() }
         // The page failed: the list says so, and only "Retry" asks again.
         val failed = ErrorInfo(ErrorKind.Network, null)
         list.observer.onThreads(snapshot(ThreadFilter.ALL, listRow("t1"), version = 3u, more = true, error = failed))
         answer.completeExceptionally(FfiException.Network("down"))
         val shown = s.state.await("error") { !it.paging && it.list?.error != null }
+        // The second call asked for nothing.
+        assertEquals(listOf("more"), list.calls.toList())
         assertEquals(ListFooter.ERROR, ThreadListRules.footer(shown))
         assertFalse(ThreadListRules.wantsMore(shown, atEnd = true))
         assertTrue(posted.isEmpty())

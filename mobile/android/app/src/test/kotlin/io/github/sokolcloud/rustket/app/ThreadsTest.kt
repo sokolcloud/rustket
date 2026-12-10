@@ -487,12 +487,15 @@ class ThreadsTest {
         s.followThread(true)
         s.actions.following.await("in flight") { "P" in it }
         s.followThread(true)
-        assertEquals(1, handle.calls.count { it.startsWith("follow:") })
+        // The call starts in a coroutine of its own: it is waited for, not expected at once.
+        waitUntil("called") { handle.calls.any { it.startsWith("follow:") } }
         assertEquals("follow:P|true", handle.calls.first { it.startsWith("follow:") })
         // No change of the app's own: the snapshot still says not following.
         assertEquals(FollowState.NOT_FOLLOWING, s.timeline.value?.thread?.following)
         answer.complete(Unit)
         s.actions.following.await("answered") { it.isEmpty() }
+        // The second tap made no call.
+        assertEquals(1, handle.calls.count { it.startsWith("follow:") })
         assertTrue(posted.isEmpty())
         // A failure says so, and the bell takes taps again.
         handle.followAnswer = { _, _ -> throw FfiException.RateLimited(1_000u) }
