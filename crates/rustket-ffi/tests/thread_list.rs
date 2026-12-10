@@ -407,6 +407,10 @@ fn thread_list_filters_and_paging() {
     let room_obs = RoomRec::new();
     let room = open(&s.account, THREADS, &room_obs).unwrap();
     t.list_fail.store(1, Ordering::SeqCst);
+    // The first page is held while the answer's list is read: a fast failure
+    // would end the loading first.
+    let g = Gate::new();
+    *t.list_gate.lock().unwrap() = Some(g.clone());
     let obs = ListRec::new();
     let list = thread_list(&room, ThreadFilter::All, "", &obs).unwrap();
     // The answer's list: loading, no rows.
@@ -414,6 +418,7 @@ fn thread_list_filters_and_paging() {
     assert!(first.loading && first.rows.is_empty());
     assert_eq!(first.rid, THREADS);
     assert_eq!(first.filter, ThreadFilter::All);
+    g.open();
     let failed = obs.wait_list("the failed page", |l| l.error.is_some());
     assert!(!failed.loading && failed.rows.is_empty());
     assert_eq!(more(&list), Ok(true));
