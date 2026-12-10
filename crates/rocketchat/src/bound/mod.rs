@@ -60,10 +60,11 @@ pub use rules::{
     VISITOR, VISITOR_EMAIL, VISITOR_PHONE, VISITOR_REF, VISITOR_TABLE, WAITING_USER,
 };
 pub use rules::{
-    MAX_REPORT_ROOMS, MAX_REPORT_ROW_TEXT, MODERATION_REPORT, MODERATION_REPORT_TABLE, RAW_E2E,
-    RAW_USER_WITHOUT_KEY, RAW_USER_WITHOUT_KEY_TABLE, REPORT_ROOM, REPORT_USER, REPORT_USER_ENTRY,
-    REPORT_USER_TABLE, REPORTED_MESSAGE, REPORTED_MESSAGE_TABLE, REPORTED_MESSAGES_ROW,
-    REPORTED_MESSAGES_ROW_TABLE, TEAM, TEAM_TABLE, USER_REPORTS_ROW, USER_REPORTS_ROW_TABLE,
+    FILE_ITEM, FILE_ITEM_TABLE, MAX_REPORT_ROOMS, MAX_REPORT_ROW_TEXT, MODERATION_REPORT,
+    MODERATION_REPORT_TABLE, RAW_E2E, RAW_USER_WITHOUT_KEY, RAW_USER_WITHOUT_KEY_TABLE,
+    REPORT_ROOM, REPORT_USER, REPORT_USER_ENTRY, REPORT_USER_TABLE, REPORTED_MESSAGE,
+    REPORTED_MESSAGE_TABLE, REPORTED_MESSAGES_ROW, REPORTED_MESSAGES_ROW_TABLE, TEAM, TEAM_TABLE,
+    USER_REPORTS_ROW, USER_REPORTS_ROW_TABLE,
 };
 
 /// Bytes; exact, otherwise the record is refused or the field absent (per table).
@@ -1296,6 +1297,31 @@ impl Marks for ReportMarks {
 
     fn fit_to(&mut self, walked: &Value) {
         fit_message_marks(&mut self.message, walked, "message");
+    }
+}
+
+/// Marks of an uploaded file of a files list ([`crate::models::FileItem`]):
+/// whether its encrypted metadata (`content`) was over its bound and
+/// dropped. Never cached.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FileMarks {
+    #[serde(skip)]
+    pub content_dropped: bool,
+}
+
+impl Marks for FileMarks {
+    fn note(&mut self, note: &Note) {
+        if let Note::Flag(Flag::EncryptedTooLarge) = note {
+            self.content_dropped = true;
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.content_dropped |= o.content_dropped;
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.content_dropped
     }
 }
 

@@ -202,6 +202,60 @@ pub struct DirectoryEntry {
 
 gated_model!(DirectoryEntry, crate::bound::DIRECTORY_ENTRY);
 
+/// An uploaded file of a room's files list (`IUploadWithUser`), gated under
+/// `bound::FILE_ITEM`: an `_id` over 255 bytes refuses the file, a long name
+/// is cut, a long type, address or uploader is absent, and encrypted
+/// metadata over 64 KiB is dropped (`content_dropped`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
+pub struct FileItem {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    #[serde(rename = "type")]
+    pub mime: Option<String>,
+    pub type_group: Option<String>,
+    /// Server-relative download path (`/file-upload/{id}/{name}`).
+    pub path: Option<String>,
+    pub url: Option<String>,
+    #[serde(deserialize_with = "super::lenient::opt")]
+    pub uploaded_at: Option<RcDate>,
+    #[serde(deserialize_with = "super::lenient::opt")]
+    pub user: Option<super::UserRef>,
+    /// Encrypted metadata of an end-to-end encrypted upload.
+    pub content: Option<Value>,
+    /// `content` was over its bound and dropped: the file cannot be
+    /// decrypted here.
+    #[serde(skip)]
+    pub content_dropped: bool,
+}
+
+impl FileItem {
+    pub fn download_path(&self) -> Option<&str> {
+        self.path
+            .as_deref()
+            .or(self.url.as_deref())
+            .filter(|p| !p.is_empty())
+    }
+}
+
+impl Bounded for FileItem {
+    type Marks = crate::bound::FileMarks;
+
+    fn from_walked(
+        value: Value,
+        marks: crate::bound::FileMarks,
+        _weight: u32,
+    ) -> serde_json::Result<Self> {
+        let mut f = Self::deserialize(value)?;
+        f.content_dropped = marks.content_dropped;
+        Ok(f)
+    }
+}
+
+gated_serde!(FileItem, crate::bound::FILE_ITEM);
+
 /// A refused or invalid entry drops only itself.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

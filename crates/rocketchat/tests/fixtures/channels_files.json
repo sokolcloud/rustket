@@ -1,0 +1,68 @@
+{
+    "files": [
+        {
+            "_id": "6aef4cddf7fd7082521175c3",
+            "name": "notes.txt",
+            "size": 11,
+            "type": "text/plain",
+            "rid": "6aef4cdcf7fd708252117574",
+            "userId": "Er3h8XYKahaopbSA7",
+            "content": null,
+            "store": "GridFS:Uploads",
+            "_updatedAt": "2026-11-07T16:07:57.387Z",
+            "complete": true,
+            "etag": "ovp4SgMYt7dwhSS9H",
+            "path": "/file-upload/6aef4cddf7fd7082521175c3/notes.txt",
+            "progress": 1,
+            "token": "791Be8086A",
+            "uploadedAt": "2026-11-07T16:07:57.293Z",
+            "uploading": false,
+            "url": "http://localhost:3000/ufs/GridFS:Uploads/6aef4cddf7fd7082521175c3/notes.txt",
+            "typeGroup": "text",
+            "description": "a text file",
+            "user": {
+                "_id": "Er3h8XYKahaopbSA7",
+                "username": "alice",
+                "name": "Alice"
+            }
+        },
+        {
+            "_id": "6aef4cddf7fd7082521175c0",
+            "name": "red.png",
+            "size": 75,
+            "type": "image/png",
+            "rid": "6aef4cdcf7fd708252117574",
+            "userId": "Er3h8XYKahaopbSA7",
+            "content": null,
+            "store": "GridFS:Uploads",
+            "_updatedAt": "2026-11-07T16:07:57.263Z",
+            "identify": {
+                "format": "png",
+                "size": {
+                    "width": 8,
+                    "height": 8
+                },
+                "pages": null
+            },
+            "complete": true,
+            "etag": "etXMx8dcisfHSMS3w",
+            "path": "/file-upload/6aef4cddf7fd7082521175c0/red.png",
+            "progress": 1,
+            "token": "AA2B3b2958",
+            "uploadedAt": "2026-11-07T16:07:57.207Z",
+            "uploading": false,
+            "url": "http://localhost:3000/ufs/GridFS:Uploads/6aef4cddf7fd7082521175c0/red.png",
+            "typeGroup": "image",
+            "description": "red square",
+            "user": {
+                "_id": "Er3h8XYKahaopbSA7",
+                "username": "alice",
+                "name": "Alice"
+            }
+        }
+    ],
+    "count": 2,
+    "offset": 0,
+    "total": 2,
+    "success": true
+}

@@ -1705,3 +1705,72 @@ async fn directory_rows_through_records() {
             && r.topic.as_deref().unwrap().chars().count() == bound::MAX_LABEL
     }));
 }
+
+/// `im.members` and the files lists (`channels.files`, `groups.files`,
+/// `im.files`) read one record at a time: a member or a file past the cap is
+/// left out alone. The captured answers give the models of the whole-body
+/// read; a file with an over-long id is refused and a non-object dropped,
+/// each counted, and the page keeps the server's numbers; encrypted
+/// metadata over 64 KiB is dropped and marked.
+#[tokio::test]
+async fn files_and_direct_members_through_records() {
+    use rocketchat::models::{FileItem, RoomType};
+    let opts = RoomMembersOptions::default();
+    let body = format!(
+        r#"{{"members":[{},{}],"count":2,"offset":4,"total":9,"success":true}}"#,
+        padded("u1", "", HEAVY_PAD),
+        padded("u2", "", 0),
+    );
+    let m = serve_small(&body)
+        .await
+        .im_members("D", &opts)
+        .await
+        .unwrap();
+    assert_eq!(ids(&m.items, |u| &u.id), ["u2"]);
+    assert_eq!((m.count, m.offset, m.total), (2, 4, 9));
+    assert_eq!((m.raw_len, m.refused, m.dropped), (2, 1, 0));
+    let file = |id: &str| json!({"_id": id, "name": format!("{id}.txt"), "size": 3});
+    let mut heavy = file("heavy");
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"files": [file("f1"), heavy, file("f3")],
+                      "count": 3, "offset": 0, "total": 3, "success": true})
+    .to_string();
+    for t in [RoomType::Channel, RoomType::Private, RoomType::Direct] {
+        let p = serve_small(&body)
+            .await
+            .room_files(t, "R", None, None, 0, 25)
+            .await
+            .unwrap();
+        assert_eq!(ids(&p.items, |f| &f.id), ["f1", "f3"], "{t:?}");
+        assert_eq!((p.raw_len, p.refused, p.dropped), (3, 1, 0));
+    }
+
+    let body = fixture("channels_files.json");
+    let got = serve(&body)
+        .await
+        .room_files(RoomType::Channel, "R", None, None, 0, 25)
+        .await
+        .unwrap();
+    assert_eq!(got.items.len(), 2);
+    assert_eq!(got, old_paginated::<FileItem>(&body, "files"));
+    let body = fixture("channels_members.json");
+    let got = serve(&body).await.im_members("D", &opts).await.unwrap();
+    assert!(!got.items.is_empty());
+    assert_eq!(got, old_paginated::<UserSummary>(&body, "members"));
+
+    let mut big = file("f5");
+    big["content"] = json!({"algorithm": "rc.v1.aes-sha2", "ciphertext": "c".repeat(70 << 10)});
+    let body = json!({"files": [file("f1"), file(&"f".repeat(300)), json!(5), big],
+                      "count": 4, "offset": 25, "total": 60, "success": true})
+    .to_string();
+    let p = serve(&body)
+        .await
+        .room_files(RoomType::Channel, "R", None, None, 25, 25)
+        .await
+        .unwrap();
+    assert_eq!(ids(&p.items, |f| &f.id), ["f1", "f5"]);
+    assert_eq!((p.raw_len, p.refused, p.dropped), (4, 1, 1));
+    assert_eq!((p.offset, p.total), (25, 60));
+    assert!(p.has_more());
+    assert!(p.items[1].content.is_none() && p.items[1].content_dropped);
+}

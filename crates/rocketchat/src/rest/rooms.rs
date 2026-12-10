@@ -7,8 +7,8 @@ use super::{Query, RestClient};
 use crate::RcDate;
 use crate::error::{Error, Result};
 use crate::models::{
-    BINDING_PREFERENCE, Paginated, Room, RoomType, ServiceBinding, ServiceFields, Subscription,
-    UpdatedSince, UserSummary,
+    BINDING_PREFERENCE, FileItem, Paginated, Room, RoomType, ServiceBinding, ServiceFields,
+    Subscription, UpdatedSince, UserSummary,
 };
 
 /// First server version with `POST im.blockUser`.
@@ -61,6 +61,20 @@ pub struct RoomMembersOptions {
     pub filter: Option<String>,
     /// e.g. `["online", "away"]`.
     pub status: Vec<String>,
+}
+
+impl RoomMembersOptions {
+    fn query(&self, rid: &str) -> Query {
+        let mut q = Query::new()
+            .push("roomId", rid)
+            .opt("offset", self.offset)
+            .opt("count", self.count)
+            .opt("filter", self.filter.as_deref());
+        for s in &self.status {
+            q = q.push("status[]", s);
+        }
+        q
+    }
 }
 
 impl RestClient {
@@ -348,16 +362,46 @@ impl RestClient {
         rid: &str,
         opts: &RoomMembersOptions,
     ) -> Result<Paginated<UserSummary>> {
-        let mut q = Query::new()
-            .push("roomId", rid)
-            .opt("offset", opts.offset)
-            .opt("count", opts.count)
-            .opt("filter", opts.filter.as_deref());
-        for s in &opts.status {
-            q = q.push("status[]", s);
-        }
-        self.get_list("rooms.membersOrderedByRole", &q, "members")
+        self.get_list("rooms.membersOrderedByRole", &opts.query(rid), "members")
             .await
+    }
+
+    /// `im.members`: the members of a direct room, which
+    /// `rooms.membersOrderedByRole` rejects; the same query.
+    pub async fn im_members(
+        &self,
+        rid: &str,
+        opts: &RoomMembersOptions,
+    ) -> Result<Paginated<UserSummary>> {
+        self.get_list("im.members", &opts.query(rid), "members")
+            .await
+    }
+
+    /// `channels.files` / `groups.files` / `im.files`: confirmed uploads of
+    /// `rid`, newest first, optionally of one `typeGroup` and matching `name`.
+    pub async fn room_files(
+        &self,
+        room_type: RoomType,
+        rid: &str,
+        type_group: Option<&str>,
+        name: Option<&str>,
+        offset: u64,
+        count: u64,
+    ) -> Result<Paginated<FileItem>> {
+        let prefix = match room_type {
+            RoomType::Private => "groups",
+            RoomType::Direct => "im",
+            _ => "channels",
+        };
+        let q = Query::new()
+            .push("roomId", rid)
+            .push("offset", offset)
+            .push("count", count)
+            .push("sort", r#"{"uploadedAt":-1}"#)
+            .opt("name", name)
+            .opt("typeGroup", type_group)
+            .push("onlyConfirmed", true);
+        self.get_list(&format!("{prefix}.files"), &q, "files").await
     }
 
     /// Number of members of `rid` with one of `status` (`rooms.membersOrderedByRole`

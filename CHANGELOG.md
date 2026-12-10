@@ -74,6 +74,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server gives (over 255 bytes) is no longer restored from the offline
   cache or from the threads you keep, so it is never requested; the
   settings file is left as it is.
+- The room's files list bounds each file it shows: a very long file name is
+  cut (a decrypted one too), a very long type or download address is left
+  out (a file left without them may not open or download from the list), and
+  an encrypted file whose encryption data is over 64 KiB shows as a file
+  that cannot be decrypted. A file with an over-long id, and a file or
+  member too large to read on its own, is left out of its page of the files
+  or members list, which then lists fewer than the server sent.
 
 ## [0.5.0] - 2026-12-09
 

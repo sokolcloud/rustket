@@ -1074,9 +1074,107 @@ fn directory_rows_are_bounded() {
     assert_eq!(r.name.as_deref(), Some("Alice"));
 }
 
+/// An upload as `channels.files` answers it, with every field of its table
+/// set.
+fn file_item() -> Value {
+    json!({"_id": "f1", "name": "notes.txt", "size": 11, "type": "text/plain",
+           "typeGroup": "text", "path": "/file-upload/f1/notes.txt",
+           "url": "http://localhost:3000/ufs/GridFS:Uploads/f1/notes.txt", "uploadedAt": DATE,
+           "user": {"_id": "u1", "username": "alice", "name": "Alice"},
+           "content": {"algorithm": "rc.v1.aes-sha2", "ciphertext": "AAAA"}})
+}
+
+/// Each rule of an uploaded file that changes a value: a long `_id` refuses
+/// the file; a long name is cut to 1 KiB; a long type, type group, path or
+/// address is absent; the uploader with a long id is absent, a long
+/// username of theirs absent and a long name cut; encrypted metadata over
+/// 64 KiB is dropped and marked (`content_dropped`), 60 KiB is kept;
+/// encrypted metadata inside 64 KiB whose weight is over the record's budget
+/// (a thousand nulls) is dropped and marked as well, the rest of the file
+/// kept. The rest reads as the derived code reads it.
+#[test]
+fn file_item_name_and_content_bounds() {
+    use crate::models::FileItem;
+    const KIB: usize = 1024;
+    let f: FileItem = gate(file_item());
+    assert_eq!(f, FileItem::deserialize(file_item()).unwrap());
+    assert!(f.content.is_some() && !f.content_dropped);
+
+    let mut v = file_item();
+    v["_id"] = json!(long_id());
+    let e = from_value::<FileItem>(v, &FILE_ITEM).err().unwrap();
+    assert!(matches!(
+        e,
+        GateError::Refused(Refused { field: "_id", .. })
+    ));
+
+    let mut v = file_item();
+    v["name"] = json!("é".repeat(MIB));
+    v["type"] = json!("t".repeat(MAX_TOKEN + 1));
+    v["typeGroup"] = json!("g".repeat(MAX_TOKEN + 1));
+    v["path"] = json!("p".repeat(MAX_URL + 1));
+    v["url"] = json!("u".repeat(MAX_URL + 1));
+    v["user"]["username"] = json!("a".repeat(MAX_USERNAME + 1));
+    v["user"]["name"] = json!("n".repeat(MIB));
+    v["content"]["ciphertext"] = json!("c".repeat(64 * KIB));
+    let f: FileItem = gate(v.clone());
+    assert!(
+        f.name.len() <= KIB && f.name.len() > KIB - 8,
+        "{}",
+        f.name.len()
+    );
+    assert!(f.name.ends_with(text::ELLIPSIS) && f.name.starts_with("éé"));
+    assert_eq!(f.mime, None);
+    assert_eq!(f.type_group, None);
+    assert_eq!(f.path, None);
+    assert_eq!(f.url, None);
+    let u = f.user.clone().unwrap();
+    assert_eq!((u.id.as_str(), u.username.as_deref()), ("u1", None));
+    ends_cut(u.name.as_deref().unwrap(), MAX_LABEL);
+    assert_eq!(f.content, None);
+    assert!(f.content_dropped);
+    for k in ["type", "typeGroup", "path", "url", "content"] {
+        v.as_object_mut().unwrap().remove(k);
+    }
+    v["name"] = json!(f.name.clone());
+    v["user"] = json!({"_id": "u1", "name": u.name.clone().unwrap()});
+    let derived = FileItem::deserialize(v).unwrap();
+    assert_eq!(
+        f,
+        FileItem {
+            content_dropped: true,
+            ..derived
+        }
+    );
+
+    let mut v = file_item();
+    v["user"]["_id"] = json!(long_id());
+    v["content"]["ciphertext"] = json!("c".repeat(60 * KIB));
+    let f: FileItem = gate(v.clone());
+    assert_eq!(f.user, None);
+    assert_eq!(f.content.as_ref(), v.get("content"));
+    assert!(!f.content_dropped);
+
+    let mut v = file_item();
+    v["content"] = json!(vec![Value::Null; 1000]);
+    assert!(v["content"].to_string().len() < 64 * KIB);
+    let f: FileItem = gate(v.clone());
+    assert_eq!(f.content, None);
+    assert!(f.content_dropped);
+    v.as_object_mut().unwrap().remove("content");
+    assert_eq!(
+        f,
+        FileItem {
+            content_dropped: true,
+            ..FileItem::deserialize(v).unwrap()
+        }
+    );
+}
+
 /// A value of a wrong JSON type reads through the gate as through the
 /// derived code, in each table of the team, the member without a key, the
-/// moderation rows and a directory row (a room and a user). Two differences are the gate's on purpose: a
+/// moderation rows, a directory row (a room and a user) and an uploaded
+/// file (with its uploader). Two differences are the gate's on purpose: a
 /// `moderation.userReports` row without a usable user id is refused (the
 /// derived code gave a row with an empty id), and a `Class::Record` message
 /// given as an array is not read by position.
@@ -1108,8 +1206,14 @@ fn rest_records_take_wrong_types_as_their_models() {
         fn(&Value) -> bool,
     );
     let user_reports_row = || json!({"reportedUser": report_user("u1"), "count": 3, "ts": DATE});
-    let cases: [Case; 16] = [
+    let cases: [Case; 18] = [
         (&TEAM_TABLE, "", team, |v| same(v, Team::deserialize)),
+        (&FILE_ITEM_TABLE, "", file_item, |v| {
+            same(v, crate::models::FileItem::deserialize)
+        }),
+        (&USER_REF, "/user", file_item, |v| {
+            same(v, crate::models::FileItem::deserialize)
+        }),
         (&DIRECTORY_ENTRY_TABLE, "", directory_room, |v| {
             same(v, crate::models::DirectoryEntry::deserialize)
         }),
@@ -1202,13 +1306,13 @@ fn rest_records_take_wrong_types_as_their_models() {
             }
         }
     }
-    assert!(n > 880, "{n}");
+    assert!(n > 1010, "{n}");
 }
 
 /// Ordinary data: every call, read receipt, joinable call, visitor,
 /// contact, contact channel, agent, team (and team list entry), member
 /// without a room key and moderation row, report user, report and
-/// directory row of the captured fixtures (and the synthetic call of `tests/teams.rs`, the dev
+/// directory row and uploaded file of the captured fixtures (and the synthetic call of `tests/teams.rs`, the dev
 /// server having no call provider, and the synthetic records of this file)
 /// reads through the gate as through the derived code, and back from its
 /// own serialization (the members without a key have none).
@@ -1415,6 +1519,12 @@ fn member_fixtures_pass_unchanged() {
         crate::models::DirectoryEntry::deserialize,
     );
     assert_eq!(n_directory, 9);
+    let n_files = same(
+        "files",
+        [list("channels_files.json", "files"), vec![file_item()]].concat(),
+        crate::models::FileItem::deserialize,
+    );
+    assert_eq!(n_files, 3);
     assert_eq!((n_teams, n_keys), (7, 3));
     assert_eq!(n_moderation, [1, 4, 3, 1, 2]);
 }

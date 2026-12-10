@@ -1002,7 +1002,7 @@ fn unread_threads_fit_their_share() {
     assert!(marks.is_empty(), "{marks:?}");
 }
 
-fn profiles() -> [&'static Profile; 32] {
+fn profiles() -> [&'static Profile; 33] {
     [
         &MESSAGE,
         &OUTBOX,
@@ -1036,6 +1036,7 @@ fn profiles() -> [&'static Profile; 32] {
         &REPORTED_MESSAGE,
         &MODERATION_REPORT,
         &DIRECTORY_ENTRY,
+        &FILE_ITEM,
     ]
 }
 
@@ -1570,6 +1571,7 @@ fn every_field_has_a_rule() {
         (&MODERATION_REPORT, &REPORT_USER_ENTRY),
         (&MODERATION_REPORT, &REPORT_ROOM),
         (&MODERATION_REPORT, &MESSAGE_TABLE),
+        (&FILE_ITEM, &USER_REF),
     ] {
         assert!(
             p.tables().iter().any(|r| std::ptr::eq(*r, t)),
@@ -1712,6 +1714,13 @@ fn every_field_has_a_rule() {
             }),
             &DIRECTORY_ENTRY_TABLE,
         ),
+        // A room's uploaded files (commit 9d).
+        (
+            fields_by(|r| {
+                let _ = crate::models::FileItem::deserialize(r);
+            }),
+            &FILE_ITEM_TABLE,
+        ),
         (fields::<ReportRoom>(), &REPORT_ROOM),
         (
             fields_by(|r| {
@@ -1769,6 +1778,7 @@ fn every_field_has_a_rule() {
     assert!(fields::<ReportUser>().is_empty() && fields::<ReportedMessagesRow>().is_empty());
     assert!(fields::<UserReportsRow>().is_empty() && fields::<ReportedMessage>().is_empty());
     assert!(fields::<ModerationReport>().is_empty());
+    assert!(fields::<crate::models::FileItem>().is_empty());
 }
 
 /// Errors and refusals carry field names and lengths only.

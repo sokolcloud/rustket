@@ -2456,6 +2456,38 @@ pub static DIRECTORY_ENTRY: Profile = Profile {
     pruned: None,
 };
 
+/// `FileItem`: an upload of a room's files list (`IUploadWithUser`). The
+/// name is cut as a message's file name; a long type, address or uploader
+/// is absent; encrypted metadata over 64 KiB is dropped with
+/// `EncryptedTooLarge` (the file then shows as one that cannot be
+/// decrypted).
+pub static FILE_ITEM_TABLE: Table = Table {
+    name: "FILE_ITEM",
+    model: "FileItem",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("name", "name", Class::LabelBytes, KIB, Slot::Req),
+        r("size", "size", UINT, 0, Slot::Req),
+        r("type", "mime", TOKEN, MAX_TOKEN, Slot::Opt),
+        r("typeGroup", "type_group", TOKEN, MAX_TOKEN, Slot::Opt),
+        r("path", "path", URL, MAX_URL, Slot::Opt),
+        r("url", "url", URL, MAX_URL, Slot::Opt),
+        r("uploadedAt", "uploaded_at", DATE, 0, Slot::Lenient),
+        r("user", "user", Class::Object(&USER_REF), 0, Slot::Lenient),
+        r("content", "content", Class::Value, 64 * KIB, Slot::Any)
+            .mark(Mark::Flag(Flag::EncryptedTooLarge))
+            .order(2, Short::Drop(Some(Flag::EncryptedTooLarge))),
+    ],
+};
+
+pub static FILE_ITEM: Profile = Profile {
+    name: "FILE_ITEM",
+    table: &FILE_ITEM_TABLE,
+    budget: 128 << 10,
+    shares: &[],
+    pruned: None,
+};
+
 /// `UserInRole` (`roles.getUsersInRole`).
 pub static USER_IN_ROLE_TABLE: Table = Table {
     name: "USER_IN_ROLE",

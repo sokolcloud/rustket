@@ -254,6 +254,7 @@ gated_records!(
     ReportedMessage => bound::REPORTED_MESSAGE,
     ModerationReport => bound::MODERATION_REPORT,
     DirectoryEntry => bound::DIRECTORY_ENTRY,
+    crate::models::FileItem => bound::FILE_ITEM,
 );
 
 /// Refused before the walk without `reportedUser._id` ([`UserReportsRow::gate`]).
