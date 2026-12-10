@@ -280,6 +280,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   whose marker was dropped reads `Unreadable`; only a room the account bound is then taken for
   its service room (hidden, its reads fail with `Error::ServiceDataUnreadable` instead of
   creating a second room), never a room by its shape alone.
+- **Stored rows** (`bound::read_stored`): the cache reads a row of a gated kind with the record
+  transport's builder before `bound::from_cache`; a stored row whose raw weight passes
+  `bound::MAX_STORED_WEIGHT` (128 MiB) while it is read is skipped without being held, like a
+  refused one (an older build stored records whole). A skipped Later message leaves its room's
+  scan without a time, and a cache without the own user restores no Later scan, so those rooms
+  are scanned again.
 - **Event values** (`session/events.rs`, design §3.2.6): every stream event is decoded from the
   borrowed DDP frame, and each value is weighed before it is copied, except the
   `{uid}/notification` payload, whose strings and `content` are copied once (within the 16 MiB

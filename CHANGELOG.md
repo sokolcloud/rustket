@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A very large message, room or profile that an earlier version stored in
+  the offline cache is read within a fixed memory limit at start; one
+  larger still is left out of what is shown offline until the server sends
+  it again. When a saved Later message cannot be read, the starred messages
+  of its room are checked with the server again, so its Later item is no
+  longer taken for unstarred elsewhere and forgotten when Later is full.
 - A message that mentions more than about 3,800 people with long names
   could lose the mention of you; it is now found in the text.
 - A quote's link is built from the server's `Site_Url` setting only when

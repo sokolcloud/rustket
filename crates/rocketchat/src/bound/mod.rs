@@ -31,6 +31,8 @@ mod tests_members;
 #[cfg(test)]
 mod tests_records;
 #[cfg(test)]
+mod tests_stored;
+#[cfg(test)]
 mod tests_variants;
 
 use std::collections::BTreeMap;
@@ -96,6 +98,13 @@ pub const VALUE_COST: usize = 256;
 pub const ID_ENTRY_COST: usize = 48;
 /// Weight; a streamed element past it is refused (the transport's cap).
 pub const ELEMENT_HARD_CAP: usize = 512 << 20;
+/// Raw weight ([`value_weight`]) of a stored cache row, counted while it is
+/// read ([`read_stored`]); past it the row is skipped without being held.
+/// The smallest power of two at least twice the heaviest row a gated
+/// record is stored as: 39,871,075 for a message of identifier lists of
+/// empty strings and defaulted `md` nodes
+/// (`the_heaviest_stored_rows_fit_the_read_cap`).
+pub const MAX_STORED_WEIGHT: u64 = 128 << 20;
 /// Bytes the lists of one record response may keep (each element charged
 /// twice its size and its weight); past it the answer is too large. A page
 /// of 50 maximal messages keeps about 450 MiB.
@@ -811,6 +820,29 @@ pub fn from_cache<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError>
     stored.fit_to(&v);
     w.marks.merge(&stored);
     T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// A stored row read by [`read_stored`].
+#[derive(Debug, PartialEq)]
+pub enum Stored {
+    /// The row's value and its raw weight.
+    Kept(Value, u64),
+    /// Its raw weight passed [`MAX_STORED_WEIGHT`] (the weight counted when
+    /// the read stopped building): nothing of it is held.
+    Over(u64),
+}
+
+/// The cache's read of a stored row: the text is built into a `Value` by
+/// the record transport's builder, which counts its raw weight and stops
+/// building past [`MAX_STORED_WEIGHT`] (the network's cap is
+/// [`ELEMENT_HARD_CAP`]). Up to the cap it errors as
+/// `serde_json::from_str::<Value>` does; past it the rest of the row is
+/// checked for syntax only, so the row is [`Stored::Over`].
+pub fn read_stored(text: &str) -> serde_json::Result<Stored> {
+    Ok(match crate::rest::value_within(text, MAX_STORED_WEIGHT)? {
+        (Some(v), w) => Stored::Kept(v, w),
+        (None, w) => Stored::Over(w),
+    })
 }
 
 /// The last message of a room or an inquiry (`deserialize_with`): read

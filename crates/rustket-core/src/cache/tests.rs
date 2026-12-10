@@ -2103,3 +2103,540 @@ fn forged_dropped_marks_do_not_hide_a_room() {
     assert!(!ws.service_data_unreadable());
     assert!(ws.service_rooms().is_empty());
 }
+
+// ===== rows read within the stored weight cap (commit 8) =====
+
+/// `[{}, …]` of `n` empty objects, as JSON text.
+fn empty_objects(n: usize) -> String {
+    let mut s = String::with_capacity(3 * n + 2);
+    s.push('[');
+    for i in 0..n {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str("{}");
+    }
+    s.push(']');
+    s
+}
+
+/// Adds an unknown key `"pad"` of `n` empty objects to column `col` of the
+/// rows of `table` that `cond` selects.
+fn pad(db: &CacheDb, table: &str, col: &str, cond: &str, n: usize) {
+    let changed = db
+        .conn_ref()
+        .execute(
+            &format!("UPDATE {table} SET {col} = json_set({col}, '$.pad', json(?1)) WHERE {cond}"),
+            [empty_objects(n)],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{table} {cond}");
+}
+
+/// The most empty objects `pad` can add to that row while its raw weight
+/// stays within `MAX_STORED_WEIGHT`.
+fn pad_within(db: &CacheDb, table: &str, col: &str, cond: &str) -> usize {
+    use rocketchat::bound::{MAX_STORED_WEIGHT, VALUE_COST, value_weight};
+    let json: String = db
+        .conn_ref()
+        .query_row(
+            &format!("SELECT {col} FROM {table} WHERE {cond}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let w = value_weight(&serde_json::from_str(&json).unwrap());
+    let room = MAX_STORED_WEIGHT - w - "pad".len() as u64 - VALUE_COST as u64;
+    (room / VALUE_COST as u64) as usize
+}
+
+/// A cache with a row of every gated kind: a room timeline of three
+/// messages (one word each), a thread timeline with its parent, rooms `A`
+/// and `B` with their subscriptions, `me`, two sidebar thread parents, two
+/// Later messages (starred by `u1`) with their rooms' scans, two outbox
+/// rows and two scheduled messages.
+fn every_gated_kind(dir: &Path) -> CacheDb {
+    let mut db = open(dir, "u1");
+    let mut msgs = messages("A", 3);
+    for (m, word) in msgs.iter_mut().zip(["plum", "kumquat", "plum"]) {
+        m.msg = format!("{word} {}", m.id);
+    }
+    let star = |id: &str, rid: &str| {
+        let mut m = msg(id, rid, 1000, "u2");
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "u1".into() }]);
+        m
+    };
+    let entry = |id: &str| OutboxEntry {
+        message: msg(id, "A", 3000, "u1"),
+        queued: true,
+        maybe_sent: false,
+        error: None,
+        send_at: None,
+        scheduled: false,
+        reactions: Vec::new(),
+    };
+    db.write(Batch {
+        full: Some(Box::new(CachedState {
+            me: Some(me("u1", "alice")),
+            subscriptions: vec![
+                sub("A", "a", RoomType::Channel),
+                sub("B", "b", RoomType::Channel),
+            ],
+            rooms: vec![
+                room("A", "a", RoomType::Channel),
+                room("B", "b", RoomType::Channel),
+            ],
+            ..Default::default()
+        })),
+        threads: Some(CachedThreads {
+            parents: vec![
+                thread_parent("t1", "A", 4000),
+                thread_parent("t2", "A", 3000),
+            ],
+            ..Default::default()
+        }),
+        later: Some(CachedLater {
+            messages: vec![star("s1", "A"), star("s2", "B")],
+            scans: ["A", "B"]
+                .map(|rid| CachedLaterScan {
+                    rid: rid.into(),
+                    scanned_at: Some(ts(5000)),
+                    scanned_lm: Some(ts(900)),
+                })
+                .into(),
+            ..Default::default()
+        }),
+        timelines: vec![
+            timeline("A", msgs),
+            CachedTimeline {
+                key: TimelineKey::thread("A", "P"),
+                parent: Some(thread_parent("P", "A", 2000)),
+                messages: vec![msg("r1", "A", 2100, "u2")],
+            },
+        ],
+        outbox: Some(vec![
+            entry("o1"),
+            entry("o2"),
+            OutboxEntry {
+                send_at: Some(9000),
+                ..entry("q1")
+            },
+            OutboxEntry {
+                send_at: Some(9500),
+                ..entry("q2")
+            },
+        ]),
+        ..Default::default()
+    })
+    .unwrap();
+    db
+}
+
+/// Every row `pad` changes in [`oversized_rows_are_skipped_on_every_read`]
+/// and [`rows_under_the_read_cap_still_read`]: table, column, condition.
+const PADDED: [(&str, &str, &str); 10] = [
+    ("messages", "json", "id = 'A-m001'"),
+    ("timelines", "parent", "tmid = 'P'"),
+    ("docs", "json", "kind = 'room' AND id = 'A'"),
+    ("docs", "json", "kind = 'sub' AND id = 'B'"),
+    ("docs", "json", "kind = 'me'"),
+    ("docs", "json", "kind = 'thread_parent' AND id = 't1'"),
+    ("docs", "json", "kind = 'later_msg' AND id = 's1'"),
+    ("outbox", "json", "id = 'o1'"),
+    ("scheduled", "json", "id = 'q1'"),
+    ("messages", "json", "id = 'r1'"),
+];
+
+fn search_ids(db: &CacheDb, word: &str) -> Vec<String> {
+    use crate::search::{LocalMatcher, MatchCtx, SearchQuery};
+    let ctx = MatchCtx {
+        user_id: "u1".into(),
+        username: "u1".into(),
+        offset: chrono::FixedOffset::east_opt(0).unwrap(),
+    };
+    let m = LocalMatcher::new(&SearchQuery::parse(word), &ctx).unwrap();
+    let mut ids: Vec<String> = db
+        .search(&m, None, 50, &|| false)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A row whose raw weight passes `MAX_STORED_WEIGHT` (an unknown key of
+/// `MAX_STORED_WEIGHT / 256 + 1` empty objects, about 1.5 MB of JSON) is
+/// skipped by every read of its kind, and the other rows still read: a
+/// timeline message, a thread's parent, a room, a subscription, `me`, a
+/// sidebar thread parent, a Later message, an outbox row, a scheduled
+/// message, and a search hit.
+#[test]
+fn oversized_rows_are_skipped_on_every_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = every_gated_kind(tmp.path());
+    assert_eq!(search_ids(&db, "kumquat"), ["A-m001"]);
+    let n = (rocketchat::bound::MAX_STORED_WEIGHT / 256 + 1) as usize;
+    for (table, col, cond) in PADDED {
+        pad(&db, table, col, cond, n);
+    }
+    let t = db.load_timeline(&TimelineKey::room("A")).unwrap().unwrap();
+    let ids: Vec<&str> = t.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["A-m000", "A-m002"]);
+    let t = db
+        .load_timeline(&TimelineKey::thread("A", "P"))
+        .unwrap()
+        .unwrap();
+    assert!(t.parent.is_none() && t.messages.is_empty());
+    let s = db.load_state().unwrap();
+    assert!(s.me.is_none());
+    let ids = |v: Vec<&str>| v.join(",");
+    assert_eq!(ids(s.rooms.iter().map(|r| r.id.as_str()).collect()), "B");
+    assert_eq!(
+        ids(s.subscriptions.iter().map(|x| x.rid.as_str()).collect()),
+        "A"
+    );
+    assert_eq!(
+        ids(s.threads.parents.iter().map(|m| m.id.as_str()).collect()),
+        "t2"
+    );
+    assert_eq!(
+        ids(s.later.messages.iter().map(|m| m.id.as_str()).collect()),
+        "s2"
+    );
+    let outbox = db.load_outbox().unwrap();
+    assert_eq!(
+        ids(outbox.iter().map(|e| e.message.id.as_str()).collect()),
+        "o2,q2"
+    );
+    assert!(search_ids(&db, "kumquat").is_empty());
+    assert_eq!(search_ids(&db, "plum"), ["A-m000", "A-m002"]);
+}
+
+/// The same rows padded to just within `MAX_STORED_WEIGHT` (about 1.5 MB of
+/// JSON each) still read, every record as it was written (the gate drops
+/// the unknown key).
+#[test]
+fn rows_under_the_read_cap_still_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = every_gated_kind(tmp.path());
+    let before = (
+        db.load_timeline(&TimelineKey::room("A")).unwrap(),
+        db.load_timeline(&TimelineKey::thread("A", "P")).unwrap(),
+        db.load_state().unwrap(),
+        db.load_outbox().unwrap(),
+    );
+    for (table, col, cond) in PADDED {
+        let n = pad_within(&db, table, col, cond);
+        assert!(n > 500_000, "{n}");
+        pad(&db, table, col, cond, n);
+    }
+    let after = (
+        db.load_timeline(&TimelineKey::room("A")).unwrap(),
+        db.load_timeline(&TimelineKey::thread("A", "P")).unwrap(),
+        db.load_state().unwrap(),
+        db.load_outbox().unwrap(),
+    );
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1, before.1);
+    assert_eq!(after.2, before.2);
+    assert_eq!(after.3, before.3);
+    assert_eq!(after.2.later.scans.len(), 2);
+    assert!(after.2.later.scans.iter().all(|s| s.scanned_at.is_some()));
+    assert_eq!(search_ids(&db, "kumquat"), ["A-m001"]);
+}
+
+/// The Later entry of a message whose cached row is skipped at a restart is
+/// not an orphan: its room's scan comes back without a time (the room is
+/// scanned again), other rooms keep theirs. A skipped row whose room cannot
+/// be read leaves no scan with a time. Once a full Later write has replaced
+/// the rows, the scans keep their times again (no rescan at every start).
+#[test]
+fn a_later_message_skipped_at_a_restart_is_no_orphan() {
+    use crate::later::{LaterBlob, LaterEdit, LaterStatus};
+    let tmp = tempfile::tempdir().unwrap();
+    let db = every_gated_kind(tmp.path());
+    let n = (rocketchat::bound::MAX_STORED_WEIGHT / 256 + 1) as usize;
+    pad(&db, "docs", "json", "kind = 'later_msg' AND id = 's1'", n);
+    let restart = |state: CachedState| {
+        let mut ws = Workspace::new();
+        ws.apply_me(me("u1", "alice"));
+        ws.set_later_tracking(true);
+        let mut overlay = LaterBlob::default();
+        for (rid, mid) in [("A", "s1"), ("B", "s2")] {
+            let done = LaterEdit::Status {
+                rid: rid.into(),
+                mid: mid.into(),
+                ts_ms: None,
+                status: LaterStatus::Done,
+            };
+            overlay
+                .edit(&LaterBlob::default(), &done, 1000, "dev")
+                .unwrap();
+        }
+        ws.set_later_overlay(overlay);
+        assert!(ws.apply_cached(state));
+        ws
+    };
+    let scanned = |ws: &Workspace, rid: &str| ws.starred_scan(rid).and_then(|s| s.scanned_at);
+    let ws = restart(db.load_state().unwrap());
+    assert!(ws.later_orphans().is_empty(), "{:?}", ws.later_orphans());
+    assert!(scanned(&ws, "A").is_none(), "A is scanned again");
+    assert_eq!(scanned(&ws, "B"), Some(ts(5000)));
+    assert!(ws.later_index().is_starred("s2"));
+
+    // A skipped row without a readable room: no scan keeps its time.
+    db.conn_ref()
+        .execute(
+            "UPDATE docs SET json = json_set(json, '$.rid', ?1) WHERE kind = 'later_msg' AND id = 's2'",
+            ["r".repeat(300)],
+        )
+        .unwrap();
+    let ws = restart(db.load_state().unwrap());
+    assert!(ws.later_orphans().is_empty(), "{:?}", ws.later_orphans());
+    assert!(scanned(&ws, "A").is_none() && scanned(&ws, "B").is_none());
+
+    // The first full Later write online replaces the skipped rows.
+    let mut db = db;
+    let mut s2 = msg("s2", "B", 1000, "u2");
+    s2.starred = Some(vec![rocketchat::models::IdRef { id: "u1".into() }]);
+    db.write(Batch {
+        later: Some(CachedLater {
+            messages: vec![s2],
+            scans: ["A", "B"]
+                .map(|rid| CachedLaterScan {
+                    rid: rid.into(),
+                    scanned_at: Some(ts(6000)),
+                    scanned_lm: Some(ts(900)),
+                })
+                .into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    let ws = restart(db.load_state().unwrap());
+    assert_eq!(scanned(&ws, "A"), Some(ts(6000)));
+    assert_eq!(scanned(&ws, "B"), Some(ts(6000)));
+}
+
+/// A skipped `me` row restores no Later scan: no message reads as starred
+/// without the own user, so a scan kept would make its room's Later
+/// entries orphans. The rooms are scanned again.
+#[test]
+fn a_skipped_me_row_restores_no_later_scan() {
+    use crate::later::{LaterBlob, LaterEdit, LaterStatus};
+    let tmp = tempfile::tempdir().unwrap();
+    let db = every_gated_kind(tmp.path());
+    let n = (rocketchat::bound::MAX_STORED_WEIGHT / 256 + 1) as usize;
+    pad(&db, "docs", "json", "kind = 'me'", n);
+    let state = db.load_state().unwrap();
+    assert!(state.me.is_none());
+    assert!(state.later.scans.iter().all(|s| s.scanned_at.is_some()));
+    let mut ws = Workspace::new();
+    ws.set_later_tracking(true);
+    let mut overlay = LaterBlob::default();
+    let done = LaterEdit::Status {
+        rid: "A".into(),
+        mid: "s1".into(),
+        ts_ms: None,
+        status: LaterStatus::Done,
+    };
+    overlay
+        .edit(&LaterBlob::default(), &done, 1000, "dev")
+        .unwrap();
+    ws.set_later_overlay(overlay);
+    assert!(ws.apply_cached(state));
+    assert!(ws.later_orphans().is_empty(), "{:?}", ws.later_orphans());
+    assert!(ws.starred_scan("A").is_none());
+    // With the own user the scans come back as before.
+    let mut ws = Workspace::new();
+    ws.apply_me(me("u1", "alice"));
+    ws.set_later_tracking(true);
+    assert!(ws.apply_cached(db.load_state().unwrap()));
+    assert!(ws.starred_scan("A").and_then(|s| s.scanned_at).is_some());
+}
+
+/// Peak resident memory (`VmHWM`) and current (`VmRSS`) of this process, in
+/// bytes (Linux only; 0 elsewhere).
+fn rss() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |key: &str| {
+        status
+            .lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1024
+    };
+    (kb("VmHWM:"), kb("VmRSS:"))
+}
+
+/// Commit 8's measurements M1 and M2 (`RUSTKET_M_CASE`: `m1`, `m2a`,
+/// `m2b`; `RUSTKET_M_DIR`: the cache's directory): `m1` times ordinary
+/// cached reads; `m2a-write` and `m2b-write` write a cache with one old
+/// oversized row, and `m2a` and `m2b`, run as another process, give the
+/// peak memory of reading it over the baseline after opening the cache.
+/// Run in a release build.
+#[test]
+#[ignore]
+fn probe_m1_m2_stored_reads() {
+    let case = std::env::var("RUSTKET_M_CASE").unwrap_or_default();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::env::var("RUSTKET_M_DIR")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| tmp.path().to_owned(), std::path::PathBuf::from);
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let measure = |what: &str, read: &mut dyn FnMut() -> usize| {
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let (_, base) = rss();
+        let at = std::time::Instant::now();
+        let kept = read();
+        let took = at.elapsed().as_secs_f64() * 1e3;
+        let (peak, _) = rss();
+        println!(
+            "{what}: kept {kept}, {took:.1} ms, baseline {} MB, peak over baseline {} MB",
+            base / 1_000_000,
+            peak.saturating_sub(base) / 1_000_000
+        );
+    };
+    match case.as_str() {
+        "m1" | "m2a-write" | "m2b-write" => {}
+        "m2a" => {
+            let mut db = open(&dir, "u1");
+            measure("M2a load_timeline", &mut || {
+                db.load_timeline(&TimelineKey::room("A"))
+                    .unwrap()
+                    .unwrap()
+                    .messages
+                    .len()
+            });
+            return;
+        }
+        "m2b" => {
+            let db = open(&dir, "u1");
+            measure("M2b load_state", &mut || {
+                db.load_state().unwrap().subscriptions.len()
+            });
+            return;
+        }
+        _ => {
+            println!("set RUSTKET_M_CASE to m1, m2a-write, m2a, m2b-write or m2b");
+            return;
+        }
+    }
+    let mut db = open(&dir, "u1");
+    let history: Vec<Message> =
+        serde_json::from_value(fixture("channels_history.json")["messages"].clone()).unwrap();
+    let rooms: UpdatedSince<Room> = serde_json::from_value(fixture("rooms_get.json")).unwrap();
+    let subs: UpdatedSince<Subscription> =
+        serde_json::from_value(fixture("subscriptions_get.json")).unwrap();
+    let msgs: Vec<Message> = (0..100)
+        .map(|i| {
+            let mut m = history[i % history.len()].clone();
+            m.id = format!("m{i:03}");
+            m.rid = "A".into();
+            m.ts = Some(ts(1_000_000 + i as i64));
+            m
+        })
+        .collect();
+    let rooms: Vec<Room> = (0..500)
+        .map(|i| {
+            let mut r = rooms.update[i % rooms.update.len()].clone();
+            r.id = format!("R{i:03}");
+            r
+        })
+        .collect();
+    let subs: Vec<Subscription> = (0..500)
+        .map(|i| {
+            let mut s = subs.update[i % subs.update.len()].clone();
+            s.id = format!("S{i:03}");
+            s.rid = format!("R{i:03}");
+            s
+        })
+        .collect();
+    db.write(Batch {
+        full: Some(Box::new(CachedState {
+            me: Some(serde_json::from_value(fixture("me.json")).unwrap()),
+            rooms,
+            subscriptions: subs,
+            ..Default::default()
+        })),
+        timelines: vec![timeline("A", msgs)],
+        ..Default::default()
+    })
+    .unwrap();
+    match case.as_str() {
+        "m1" => {
+            let key = TimelineKey::room("A");
+            let mut t = Vec::new();
+            for _ in 0..300 {
+                let at = std::time::Instant::now();
+                let tl = db.load_timeline(&key).unwrap().unwrap();
+                t.push(at.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(tl.messages.len(), 100);
+            }
+            let mut s = Vec::new();
+            for _ in 0..60 {
+                let at = std::time::Instant::now();
+                let st = db.load_state().unwrap();
+                s.push(at.elapsed().as_secs_f64() * 1e3);
+                assert_eq!((st.rooms.len(), st.subscriptions.len()), (500, 500));
+            }
+            println!(
+                "M1: load_timeline of 100 rows {:.3} ms, load_state of 500 rooms, 500 subscriptions and me {:.3} ms (medians)",
+                median(t),
+                median(s)
+            );
+        }
+        "m2a-write" => {
+            // One old timeline row of 16 MiB of tiny objects (a DDP frame's worth).
+            pad(&db, "messages", "json", "id = 'm050'", (16 << 20) / 3);
+            let bytes: i64 = db
+                .conn_ref()
+                .query_row(
+                    "SELECT length(json) FROM messages WHERE id = 'm050'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            println!("M2a row: {bytes} bytes");
+        }
+        _ => {
+            // A subscription row of 1M small `oldRoomKeys` (about 52.9 MB).
+            let key = r#"{"e2eKeyId":"abc","ts":{"$date":1},"E2EKey":"x"}"#;
+            let n = 1_000_000;
+            let mut list = String::with_capacity(n * (key.len() + 1) + 2);
+            list.push('[');
+            for i in 0..n {
+                if i > 0 {
+                    list.push(',');
+                }
+                list.push_str(key);
+            }
+            list.push(']');
+            let changed = db
+                .conn_ref()
+                .execute(
+                    "UPDATE docs SET json = json_set(json, '$.oldRoomKeys', json(?1)) WHERE kind = 'sub' AND id = 'R000'",
+                    [list],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+            let bytes: i64 = db
+                .conn_ref()
+                .query_row(
+                    "SELECT length(json) FROM docs WHERE kind = 'sub' AND id = 'R000'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            println!("M2b row: {bytes} bytes");
+        }
+    }
+}

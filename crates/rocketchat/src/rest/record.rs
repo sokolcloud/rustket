@@ -539,6 +539,20 @@ impl<'de> Visitor<'de> for Build<'_> {
     }
 }
 
+/// One whole JSON text built by [`Build`] within `cap` of raw weight: the
+/// value and its weight, or `None` once the cap was passed (what was built
+/// is released and the rest of the text is only scanned). Up to the cap it
+/// errors as `serde_json::from_str::<Value>` does, trailing characters
+/// included; past it the rest is checked for syntax only (no depth limit,
+/// no number range), so such a text is over the cap, not an error.
+pub(crate) fn value_within(text: &str, cap: u64) -> serde_json::Result<(Option<Value>, u64)> {
+    let mut weigh = Weigh::new(cap);
+    let mut de = serde_json::Deserializer::from_str(text);
+    let v = Build(&mut weigh).deserialize(&mut de)?;
+    de.end()?;
+    Ok(((!weigh.over).then_some(v), weigh.used))
+}
+
 /// An object key, counted; `None` (nothing allocated) once the cap is passed.
 struct Key<'a>(&'a mut Weigh);
 

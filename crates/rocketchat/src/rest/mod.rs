@@ -37,6 +37,7 @@ pub use livechat::{
 pub use messages::{HistoryCursor, HistoryOptions};
 #[doc(hidden)]
 pub use record::streamed_parses;
+pub(crate) use record::value_within;
 pub use rooms::{
     CreateRoom, IM_BLOCK_USER_SINCE, RoomMembersOptions, block_user_method, im_block_user_body,
 };

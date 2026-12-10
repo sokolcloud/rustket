@@ -258,10 +258,14 @@ impl Workspace {
         }
     }
 
-    /// Later messages and scans from the offline cache.
+    /// Later messages and scans from the offline cache. Without the own
+    /// user (its cached row skipped) no message reads as starred, so no
+    /// scan is restored either: a scan without its messages would make
+    /// every Later entry of its room an orphan ([`Self::later_orphans`]);
+    /// the rooms are scanned again instead.
     pub(super) fn restore_later(&mut self, later: crate::cache::CachedLater) {
         let me = self.user_id().map(str::to_owned);
-        let scans = if self.later_tracking {
+        let scans = if self.later_tracking && me.is_some() {
             later
                 .scans
                 .into_iter()
