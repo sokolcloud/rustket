@@ -1197,7 +1197,8 @@ fn wrong_types_are_handled_as_the_models_handle_them() {
 }
 
 /// Ordinary data: every message of the captured fixtures passes the walk
-/// with empty marks and deserializes to the same `Message` as without it.
+/// with empty marks (the synthetic deep tree only with `md_dropped`) and
+/// deserializes to the same `Message` as without it.
 #[test]
 fn fixtures_pass_unchanged() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -1227,8 +1228,19 @@ fn fixtures_pass_unchanged() {
                         if is_message {
                             seen += 1;
                             let (out, marks, _) = check(x);
-                            assert!(marks.is_empty(), "{}: {marks:?}", p.display());
-                            assert!(parse(&out) == parse(x), "{}: {}", p.display(), o["_id"]);
+                            // Its tree is over the depth `md::normalize` takes.
+                            let deep = p.ends_with("synthetic_my_messages_deep_md.json");
+                            let expected = MessageMarks {
+                                md_dropped: deep,
+                                ..MessageMarks::default()
+                            };
+                            assert!(marks == expected, "{}: {marks:?}", p.display());
+                            // A walked record carries no marks of its own.
+                            let mut again = parse(&out);
+                            if let Some(m) = again.as_mut() {
+                                m.bounded.md_dropped = deep;
+                            }
+                            assert!(again == parse(x), "{}: {}", p.display(), o["_id"]);
                             assert!(parse(x).is_some(), "{}", p.display());
                         }
                         stack.extend(o.values());

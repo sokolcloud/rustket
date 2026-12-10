@@ -112,7 +112,8 @@ pub fn envelope_marks(b: &MessageMarks) -> MessageMarks {
 /// message its parts replace. From an envelope the server's marks of the
 /// replaced text and attachments are dropped first ([`envelope_marks`]); a
 /// stub keeps them. Merging is idempotent, so a message decrypted again
-/// keeps the same marks.
+/// keeps the same marks. The decrypted text gets its own tree, so
+/// `md_dropped` (the server's tree) is cleared.
 pub fn merge_payload_marks(m: &mut Message, payload: &DecryptedMessage) {
     // From an envelope the payload replaces the server's text and
     // attachments, and their marks go with them; a stub keeps the server's
@@ -121,6 +122,7 @@ pub fn merge_payload_marks(m: &mut Message, payload: &DecryptedMessage) {
         m.bounded = envelope_marks(&m.bounded);
     }
     m.bounded.merge(&payload.bounded);
+    m.bounded.md_dropped = false;
 }
 
 /// Whether `m` carries anything that looks like a marker (ours or forged).
@@ -206,9 +208,11 @@ mod tests {
 
     /// The server's marks of the text and attachments a decrypted payload
     /// replaces go with them; the envelope's and the membership lists' stay.
+    /// `md_dropped` goes in both cases: the decrypted text has its own tree.
     #[test]
     fn server_marks_of_replaced_parts_give_way() {
         let server = MessageMarks {
+            md_dropped: true,
             text_cut: Some(9),
             cut_attachments: vec![0],
             more_attachments: 3,
@@ -245,6 +249,13 @@ mod tests {
             ..Message::default()
         };
         merge_payload_marks(&mut stub, &payload);
-        assert_eq!(stub.bounded, server, "a stub keeps the server's marks");
+        let stub_kept = MessageMarks {
+            md_dropped: false,
+            ..server.clone()
+        };
+        assert_eq!(
+            stub.bounded, stub_kept,
+            "a stub keeps the server's marks but md_dropped"
+        );
     }
 }

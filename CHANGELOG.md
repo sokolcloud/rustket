@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters; only on servers that allow such messages) is refused before
   sending, and the text stays; before, it was sent and Rustket could show
   it only as too large.
+- A message whose formatting data the server sent too large or too deeply
+  nested is shown with its formatting (bold, links, code) parsed from its
+  text when the text is at most 64 KiB; a longer one stays plain text as
+  before. This is a display change, not a protection.
 
 ### Fixed
 

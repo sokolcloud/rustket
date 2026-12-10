@@ -1595,7 +1595,9 @@ fn json_error_text_holds_no_stored_content() {
 }
 
 /// Marks every field of `MessageMarks` can hold that a plain row keeps
-/// after `fit_to` (no attachment index, no reaction).
+/// after `fit_to` (no attachment index, no reaction; the totals only on a
+/// row with its lists, see [`with_lists`]; `md_dropped` not beside a cut
+/// text).
 fn stored_marks() -> rocketchat::bound::MessageMarks {
     rocketchat::bound::MessageMarks {
         text_cut: Some(5_000_000),
@@ -1608,6 +1610,13 @@ fn stored_marks() -> rocketchat::bound::MessageMarks {
         encrypted_too_large: true,
         ..Default::default()
     }
+}
+
+/// `m` with the (empty) replies and starred lists its totals count.
+fn with_lists(mut m: Message) -> Message {
+    m.replies = Some(Vec::new());
+    m.starred = Some(Vec::new());
+    m
 }
 
 /// The rows of `sql` (one text column).
@@ -1627,14 +1636,14 @@ fn marks_survive_the_cache() {
     use rocketchat::bound;
     let tmp = tempfile::tempdir().unwrap();
     let mut db = open(tmp.path(), "u1");
-    let mut marked = msg("R1-a", "R1", 1_000, "u2");
+    let mut marked = with_lists(msg("R1-a", "R1", 1_000, "u2"));
     marked.bounded = stored_marks();
     // A text the gate cut (its marks derived, not stored by hand).
     let long = serde_json::json!({"_id": "R1-b", "rid": "R1", "ts": {"$date": 2_000},
         "msg": "y".repeat((1 << 20) + 5), "u": {"_id": "u2", "username": "u2"}});
     let cut: Message = bound::from_value(long, &bound::MESSAGE).unwrap();
     assert_eq!(cut.bounded.text_cut, Some((1 << 20) + 5));
-    let mut parent = msg("P", "R1", 500, "u2");
+    let mut parent = with_lists(msg("P", "R1", 500, "u2"));
     parent.bounded = stored_marks();
     db.write(Batch {
         timelines: vec![

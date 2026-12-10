@@ -139,6 +139,9 @@ pub(crate) struct RichContext<'a> {
 
 /// The rich text of `m`: its `md` tree, or one paragraph per line of `msg`
 /// when the tree is absent, empty or has a node this version does not know.
+/// A body whose tree the gate dropped (`md_dropped`) is such plain text too:
+/// the desktop parses it for its formatting, the facade does not (it would
+/// parse every such row again on every publish).
 /// Message text is multi-line user text: bidi controls are kept (names in
 /// mentions are labels and lose them). The `[ ](permalink)` link of a quote
 /// or forward is left out: its attachment shows it. The result weighs at

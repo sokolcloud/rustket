@@ -611,7 +611,9 @@ const MESSAGE_RULES: &[Rule] = &[
     )
     .order(4, Short::Head),
     // 5: the body tree.
-    r("md", "md", Class::Md, 0, Slot::Lenient).order(5, Short::Drop(None)),
+    r("md", "md", Class::Md, 0, Slot::Lenient)
+        .mark(Mark::Flag(Flag::MdDropped))
+        .order(5, Short::Drop(Some(Flag::MdDropped))),
     // 6: attachments in order.
     r(
         "attachments",

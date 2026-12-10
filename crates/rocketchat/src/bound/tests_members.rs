@@ -798,6 +798,29 @@ fn moderation_report_description_cut() {
     assert_eq!(u.emails.len(), 1);
 }
 
+/// A reported message's marks are fitted to the walked message, as a
+/// timeline message's: a cut text whose tree also failed to normalize is
+/// not `md_dropped`; a tree that failed alone is.
+#[test]
+fn reported_message_md_dropped_fits_its_message() {
+    let tree: Vec<Value> = (0..9_000)
+        .map(|i| json!({"type": "PLAIN_TEXT", "value": format!("{i:0>100}")}))
+        .collect();
+    let tree = json!([{"type": "PARAGRAPH", "value": tree}]);
+    let mut v = moderation_report();
+    v["message"]["md"] = tree.clone();
+    v["message"]["msg"] = json!("t".repeat(MAX_TEXT + 1));
+    let r: ModerationReport = gate(v);
+    let m = r.message.unwrap();
+    assert!(m.md.is_none() && m.bounded.text_cut.is_some());
+    assert!(!m.bounded.md_dropped, "{:?}", m.bounded);
+    let mut v = moderation_report();
+    v["message"]["md"] = tree;
+    let r: ModerationReport = gate(v);
+    let m = r.message.unwrap();
+    assert!(m.md.is_none() && m.bounded.md_dropped, "{:?}", m.bounded);
+}
+
 // ===== Wrong types and the corpus =====
 
 /// A value of a wrong JSON type reads through the gate as through the

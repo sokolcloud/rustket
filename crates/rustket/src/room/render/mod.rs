@@ -386,14 +386,17 @@ fn body_part(
         return None;
     };
     let height = rc.interactive && level == 0 && fold::body_folds(msg, rc.use_real_names);
-    let (text, spent) = match root {
+    let parsed = root.is_none().then(|| dropped_md(msg, chars)).flatten();
+    let (text, spent) = match root.or(parsed.as_ref().map(|(t, _)| t.as_slice())) {
         Some(root) => {
             let shown = if height {
                 &root[..fold::folded_blocks(root, msg, rc.use_real_names)]
             } else {
                 root
             };
-            md::blocks(shown, msg, rc, chars, level == 0)
+            let (el, mut spent) = md::blocks(shown, msg, rc, chars, level == 0);
+            spent.cut |= parsed.as_ref().is_some_and(|(_, left_out)| *left_out);
+            (el, spent)
         }
         None => md::plain_paragraph(msg, rc, chars),
     };
@@ -407,6 +410,19 @@ fn body_part(
         spent.cut,
         rc,
     ))
+}
+
+/// The tree of a body whose server `md` the gate dropped (`md_dropped`):
+/// its first `chars` characters parsed as Rocket.Chat markdown, as a quote's
+/// text is, and whether characters were left out. `None` otherwise, and for
+/// a body over [`rustket_core::markdown::MAX_PARSE_BYTES`] (shown plain).
+fn dropped_md(msg: &Message, chars: usize) -> Option<(rocketchat::models::md::Root, bool)> {
+    if !msg.bounded.md_dropped || msg.msg.len() > rustket_core::markdown::MAX_PARSE_BYTES {
+        return None;
+    }
+    let shown = char_prefix(&msg.msg, chars);
+    let tree = crate::e2e::markdown::parse(shown);
+    (!tree.is_empty()).then_some((tree, shown.len() < msg.msg.len()))
 }
 
 /// `el`, a part of a row, with its "Show more" (it was cut, or `height`:

@@ -16,8 +16,9 @@ use rocketchat::models::md::{
 };
 
 /// Bytes of inline formatting parsed per message; the lines after that are
-/// plain text.
-const MAX_PARSE_BYTES: usize = 64 * 1024;
+/// plain text. Also the longest body whose dropped server tree
+/// (`md_dropped`) a reader replaces with a parse.
+pub const MAX_PARSE_BYTES: usize = 64 * 1024;
 
 /// Parses `text` into an `md` tree (empty for an empty text).
 pub fn parse(text: &str) -> Root {

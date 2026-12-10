@@ -192,8 +192,9 @@ fn marks_never_come_from_the_network() {
 }
 
 /// Every message of the crate's fixtures: the gated model equals today's
-/// derived one with empty marks (decision 8), its cache row is today's JSON
-/// byte for byte (decision 7), the copying path equals the in-place one and
+/// derived one with empty marks (decision 8; the synthetic deep tree with
+/// `md_dropped` only), its cache row is today's JSON byte for byte apart
+/// from that mark (decision 7), the copying path equals the in-place one and
 /// the cache round trip gives the same model.
 #[test]
 fn fixtures_are_unchanged_by_the_gate() {
@@ -239,12 +240,23 @@ fn same_as_today(v: &Value, at: &str) {
     // Today's model: the derived code without the gate.
     let today = Message::deserialize(v.clone()).unwrap();
     let gated: Message = serde_json::from_value(v.clone()).unwrap();
-    assert!(gated.bounded.is_empty(), "{at}: {:?}", gated.bounded);
+    // The synthetic deep tree is over the depth `md::normalize` takes: it is
+    // dropped as today, and noted.
+    let deep = at.ends_with("synthetic_my_messages_deep_md.json");
+    let expected = MessageMarks {
+        md_dropped: deep,
+        ..MessageMarks::default()
+    };
+    assert!(gated.bounded == expected, "{at}: {:?}", gated.bounded);
     assert!(gated.weight > 0, "{at}");
+    let unmarked = Message {
+        bounded: MessageMarks::default(),
+        ..gated.clone()
+    };
     // `PartialEq` leaves `weight` out (today's model has none).
-    assert_eq!(gated, today, "{at}");
+    assert_eq!(unmarked, today, "{at}");
     assert_eq!(
-        serde_json::to_string(&gated).unwrap(),
+        serde_json::to_string(&unmarked).unwrap(),
         serde_json::to_string(&today).unwrap(),
         "{at}"
     );

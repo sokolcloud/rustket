@@ -290,6 +290,9 @@ pub enum Flag {
     /// `AdminUser.emails` lost an entry (an address over its bound, or the
     /// count).
     EmailDropped,
+    /// A message's `md` was dropped by the budget or failed to normalize
+    /// (its `msg` was not cut).
+    MdDropped,
 }
 
 /// Original counts of membership lists whose tail is kept.
@@ -877,6 +880,12 @@ pub struct MessageMarks {
     /// `content` was too large to keep (wording only).
     #[serde(skip_serializing_if = "is_false")]
     pub encrypted_too_large: bool,
+    /// The server's `md` was dropped (too large or too deeply nested: over
+    /// the record's budget, or too many nodes, too deep or too much text)
+    /// while `msg` is whole: a reader may parse `msg` for its formatting. A
+    /// wrong-typed `md` is removed without this mark.
+    #[serde(skip_serializing_if = "is_false")]
+    pub md_dropped: bool,
 }
 
 impl Marks for MessageMarks {
@@ -901,6 +910,7 @@ impl Marks for MessageMarks {
             Note::Flag(Flag::PartHidden) => self.part_hidden = true,
             Note::Flag(Flag::PayloadPruned) => self.payload_pruned = true,
             Note::Flag(Flag::EncryptedTooLarge) => self.encrypted_too_large = true,
+            Note::Flag(Flag::MdDropped) => self.md_dropped = true,
             Note::Total(..) | Note::Flag(_) | Note::LastMessage(_) => {}
         }
     }
@@ -920,6 +930,7 @@ impl Marks for MessageMarks {
         self.part_hidden |= o.part_hidden;
         self.payload_pruned |= o.payload_pruned;
         self.encrypted_too_large |= o.encrypted_too_large;
+        self.md_dropped |= o.md_dropped;
     }
 
     fn is_empty(&self) -> bool {
@@ -932,22 +943,20 @@ impl Marks for MessageMarks {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         self.cut_attachments.retain(|i| (*i as usize) < atts);
-        // A total is the length of a list the gate cut, so always above the
-        // kept list's length: one that is not (a forged or stale row) would
-        // lower a shown count or make the own state unknown.
-        let listed = |v: Option<&Value>| v.and_then(Value::as_array).map_or(0, Vec::len);
+        // A total is the length of a list the gate cut, which keeps the
+        // list (maybe empty) and always shorter: one without its list or not
+        // above its length (a forged or stale row) would lower a shown count
+        // or make the own state unknown.
         let reactions = walked.get("reactions").and_then(Value::as_object);
         self.reaction_totals.retain(|k, n| {
             reactions
                 .and_then(|r| r.get(k))
-                .is_some_and(|r| *n as usize > listed(r.get("usernames")))
+                .is_some_and(|r| fit_total(Some(*n), r, "usernames").is_some())
         });
-        self.replies_total = self
-            .replies_total
-            .filter(|n| *n as usize > listed(walked.get("replies")));
-        self.starred_total = self
-            .starred_total
-            .filter(|n| *n as usize > listed(walked.get("starred")));
+        self.replies_total = fit_total(self.replies_total, walked, "replies");
+        self.starred_total = fit_total(self.starred_total, walked, "starred");
+        // A cut `msg` drops `md` and is shown plain with its note.
+        self.md_dropped &= walked.get("md").is_none() && self.text_cut.is_none();
     }
 }
 
@@ -1075,8 +1084,15 @@ fn fit_total(total: Option<u32>, walked: &Value, key: &str) -> Option<u32> {
 }
 
 /// `m` fitted to the walked record's `lastMessage` (none without one).
+/// `LAST_MESSAGE` keeps a light `md` and never drops it.
 fn fit_last_message_marks(m: &mut MessageMarks, walked: &Value) {
-    match walked.get("lastMessage") {
+    fit_message_marks(m, walked, "lastMessage");
+    m.md_dropped = false;
+}
+
+/// `m` fitted to the walked record's message under `key` (none without one).
+fn fit_message_marks(m: &mut MessageMarks, walked: &Value, key: &str) {
+    match walked.get(key) {
         Some(lm) if lm.is_object() => m.fit_to(lm),
         _ => *m = MessageMarks::default(),
     }
@@ -1276,6 +1292,10 @@ impl Marks for ReportMarks {
 
     fn is_empty(&self) -> bool {
         self.message.is_empty()
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        fit_message_marks(&mut self.message, walked, "message");
     }
 }
 

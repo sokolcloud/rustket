@@ -584,7 +584,10 @@ impl Walker {
                     Src::Own(mut v) => crate::models::md::normalize(&mut v).then_some(v),
                     Src::Ref(v) => crate::models::md::normalized(v),
                 };
-                self.lost |= kept.is_none();
+                if kept.is_none() {
+                    self.lost = true;
+                    self.note_mark(r.mark, 0);
+                }
                 kept.map_or(Out::Remove, |v| Out::Keep(v, false))
             }
             Class::MdPreview => self.md_preview(r, src),
