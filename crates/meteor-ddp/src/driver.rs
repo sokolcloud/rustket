@@ -27,7 +27,7 @@ use crate::client::{ConnectionState, DdpHandle, Routing, Shared, SubscriptionSta
 use crate::config::DdpConfig;
 use crate::error::{CallError, ConnectError, HookError, SubscribeError};
 use crate::message::{
-    ClientMessage, DDP_SUPPORT, DDP_VERSION, DataKind, DataMessage, ServerMessage,
+    ClientMessage, DDP_SUPPORT, DDP_VERSION, DataKind, DataMessage, ServerMessage, Unparsed,
 };
 
 type Ws = WebSocketStream<MaybeTlsStream<Tracked<TcpStream>>>;
@@ -794,13 +794,7 @@ impl Driver {
         hook: &mut Option<HookFuture>,
         text: &str,
     ) -> Option<Outcome> {
-        let msg: ServerMessage = match serde_json::from_str(text) {
-            Ok(m) => m,
-            Err(_) => {
-                log_unparsed(text);
-                return None;
-            }
-        };
+        let msg = parse_frame(text)?;
         let redact = match &msg {
             ServerMessage::Result { id, .. } => self.redacted_ids.remove(id),
             _ => false,
@@ -987,20 +981,32 @@ fn hook_panicked() -> HookError {
     HookError::retry("on_connected hook panicked")
 }
 
-fn log_unparsed(text: &str) {
-    match serde_json::from_str::<Value>(text) {
-        // The error of this parse, not of the `ServerMessage` one: that can
-        // fail on a value (an unknown `msg`) before it reaches the syntax
-        // error. Syntax errors only carry a position, never content.
-        Err(syntax) => warn!(error = %syntax, len = text.len(), "ignoring malformed DDP frame"),
+/// Parses a text frame once, into a `Value` read by
+/// [`ServerMessage::from_value`] (the payload is not held twice), or logs why
+/// the frame is ignored.
+fn parse_frame(text: &str) -> Option<ServerMessage> {
+    let value = match serde_json::from_str::<Value>(text) {
+        Ok(value) => value,
+        // Syntax errors only carry a position, never content.
+        Err(syntax) => {
+            warn!(error = %syntax, len = text.len(), "ignoring malformed DDP frame");
+            return None;
+        }
+    };
+    match ServerMessage::from_value(value) {
+        Ok(message) => Some(message),
         // Data errors may quote values (e.g. a result field), so no details.
-        Ok(value) => match value.get("msg").and_then(Value::as_str) {
-            None => trace!(len = text.len(), "ignoring DDP frame without msg"),
-            Some(kind) => debug!(
-                msg = %LogSafe::new(kind, LOG_FIELD_LIMIT),
+        Err(Unparsed { msg: None }) => {
+            trace!(len = text.len(), "ignoring DDP frame without msg");
+            None
+        }
+        Err(Unparsed { msg: Some(kind) }) => {
+            debug!(
+                msg = %LogSafe::new(&kind, LOG_FIELD_LIMIT),
                 "ignoring unknown or malformed DDP message"
-            ),
-        },
+            );
+            None
+        }
     }
 }
 
@@ -1249,34 +1255,94 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The log lines of [`parse_frame`] for `text`, at `level` and above.
+    fn parse_logged(text: &str, level: tracing::Level) -> String {
+        let buf = Buf::default();
+        let w = buf.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_max_level(level)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(sub, || assert!(parse_frame(text).is_none()));
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
+
     /// A frame that is not JSON but whose `ServerMessage` parse fails first
     /// on a value: the warning quotes nothing of it.
     #[test]
     fn malformed_frames_are_logged_without_their_text() {
-        #[derive(Clone, Default)]
-        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Buf {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
         for text in [r#""MARKER message body" x"#, r#"{"msg":"MARKER", "x": }"#] {
             assert!(serde_json::from_str::<ServerMessage>(text).is_err());
-            let buf = Buf::default();
-            let w = buf.clone();
-            let sub = tracing_subscriber::fmt()
-                .with_writer(move || w.clone())
-                .with_max_level(tracing::Level::WARN)
-                .with_ansi(false)
-                .finish();
-            tracing::subscriber::with_default(sub, || log_unparsed(text));
-            let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+            let out = parse_logged(text, tracing::Level::WARN);
             assert!(out.contains("ignoring malformed DDP frame"), "{out}");
             assert!(!out.contains("MARKER"), "{out}");
+        }
+    }
+
+    /// A frame the reader refuses is logged as before the single parse: at
+    /// trace without `msg`, at debug with its `msg` only, never with its
+    /// values; nothing at warn.
+    #[test]
+    fn refused_frames_are_logged_at_their_old_levels() {
+        let cases = [
+            (
+                r#"{"foo":"MARKER"}"#,
+                tracing::Level::TRACE,
+                "ignoring DDP frame without msg",
+                None,
+            ),
+            (
+                r#"["MARKER"]"#,
+                tracing::Level::TRACE,
+                "ignoring DDP frame without msg",
+                None,
+            ),
+            (
+                r#"{"msg":5,"x":"MARKER"}"#,
+                tracing::Level::TRACE,
+                "ignoring DDP frame without msg",
+                None,
+            ),
+            (
+                r#"{"msg":"weird","x":"MARKER"}"#,
+                tracing::Level::DEBUG,
+                "ignoring unknown or malformed DDP message",
+                Some("msg=weird"),
+            ),
+            (
+                r#"{"msg":"result","id":5,"result":"MARKER"}"#,
+                tracing::Level::DEBUG,
+                "ignoring unknown or malformed DDP message",
+                Some("msg=result"),
+            ),
+        ];
+        for (text, level, line, kind) in cases {
+            assert!(serde_json::from_str::<ServerMessage>(text).is_err());
+            let out = parse_logged(text, level);
+            assert!(out.contains(line), "{text}: {out}");
+            assert!(out.contains(&format!(" {level} ")), "{text}: {out}");
+            if let Some(kind) = kind {
+                assert!(out.contains(kind), "{text}: {out}");
+            }
+            assert!(!out.contains("MARKER"), "{text}: {out}");
+            let above = match level {
+                tracing::Level::TRACE => tracing::Level::DEBUG,
+                _ => tracing::Level::INFO,
+            };
+            assert_eq!(parse_logged(text, above), "", "{text}");
         }
     }
 

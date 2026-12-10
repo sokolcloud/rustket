@@ -511,7 +511,15 @@ test cannot trigger without changing global server state).
   if that takes longer than `resync_wait` (15 s) it is emitted anyway (`complete: false`) and
   again once they are (`complete: true`).
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.
-- Limits: DDP frames are capped at 16 MiB. A connection lost to a frame over that limit resets
+- Limits: DDP frames are capped at 16 MiB. A frame is parsed once, into a `Value` (`meteor-ddp`
+  `ServerMessage::from_value`): each message moves its fields out of it, so the payload
+  (`result`, `fields`) is neither copied nor held a second time as serde's buffer of an internally
+  tagged enum. A frame dense in JSON values still costs far more than its size while it is read:
+  measured in release, one of 16 MiB made of one-entry objects (`{"":0}`) takes about 1.6 to
+  1.7 GB (24 MiB: about 2.4 GB) wherever in the frame they sit (a key no message reads is built
+  too; only the server places top-level keys), one of zeros 285 MB. So the limit stays 16 MiB. The largest legitimate
+  message measured (56 quotes) is a 13.7 MB frame and fits (the server's JSON is compact and
+  keeps non-ASCII as UTF-8; the 17.08 MB once counted for it had `\u` escapes and spaces). A connection lost to a frame over that limit resets
   the reconnect backoff only when it was ready for 10 minutes
   (`BackoffConfig::oversized_stable_after`), other losses after 30 s (`stable_after`). Any user
   can submit a message with an empty `msg` and an arbitrary `md`, which the server relays

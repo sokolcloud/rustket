@@ -50,7 +50,17 @@ struct State {
     refuse: bool,
     /// `(connection index, client frame)`.
     log: Vec<(usize, Value)>,
-    conns: Vec<mpsc::UnboundedSender<Option<Value>>>,
+    conns: Vec<mpsc::UnboundedSender<Option<Out>>>,
+    /// The `result` of a `bb4probe` method call, written as raw bytes.
+    raw_result: Option<Arc<Vec<u8>>>,
+}
+
+/// A frame the mock sends.
+enum Out {
+    Json(Value),
+    /// A text frame of `prefix`, `body` and `suffix`, written to the socket
+    /// as they are (no copy of `body` on the server's side).
+    Raw(String, Arc<Vec<u8>>, String),
 }
 
 #[derive(Clone)]
@@ -81,6 +91,7 @@ impl Mock {
                 refuse: false,
                 log: Vec::new(),
                 conns: Vec::new(),
+                raw_result: None,
             })),
             notify: Arc::new(Notify::new()),
         };
@@ -156,7 +167,10 @@ impl Mock {
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
-                    Some(Some(v)) => { let _ = ws.send(send(v)).await; }
+                    Some(Some(Out::Json(v))) => { let _ = ws.send(send(v)).await; }
+                    Some(Some(Out::Raw(prefix, body, suffix))) => {
+                        let _ = write_raw(&mut ws, &prefix, &body, &suffix).await;
+                    }
                     _ => return, // kill: drop the socket
                 },
                 frame = ws.next() => {
@@ -173,26 +187,31 @@ impl Mock {
                         let mut st = self.state.lock().unwrap();
                         st.log.push((idx, v.clone()));
                         match v["msg"].as_str().unwrap_or_default() {
-                            "connect" => Some(json!({"msg": "connected", "session": format!("s{idx}")})),
-                            "ping" => Some(json!({"msg": "pong", "id": v["id"]})),
+                            "connect" => Some(Out::Json(json!({"msg": "connected", "session": format!("s{idx}")}))),
+                            "ping" => Some(Out::Json(json!({"msg": "pong", "id": v["id"]}))),
+                            "method" if v["method"] == "bb4probe" && st.raw_result.is_some() => {
+                                let body = st.raw_result.clone().unwrap();
+                                let prefix = format!(r#"{{"msg":"result","id":{},"result":["#, v["id"]);
+                                Some(Out::Raw(prefix, body, "]}".into()))
+                            }
                             "method" if v["method"] == "login" => {
                                 let mut r = (st.login)(idx);
                                 r["msg"] = json!("result");
                                 r["id"] = v["id"].clone();
-                                Some(r)
+                                Some(Out::Json(r))
                             }
                             "method" => {
                                 let mut r = (st.method)(&v).unwrap_or_else(|| json!({"result": null}));
                                 r["msg"] = json!("result");
                                 r["id"] = v["id"].clone();
-                                Some(r)
+                                Some(Out::Json(r))
                             }
                             "sub" => {
                                 let name = v["name"].as_str().unwrap_or_default();
                                 let event = v["params"][0].as_str().unwrap_or_default();
                                 match (st.sub)(idx, name, event) {
-                                    SubReply::Ready => Some(json!({"msg": "ready", "subs": [v["id"]]})),
-                                    SubReply::Nosub(e) => Some(json!({"msg": "nosub", "id": v["id"], "error": e})),
+                                    SubReply::Ready => Some(Out::Json(json!({"msg": "ready", "subs": [v["id"]]}))),
+                                    SubReply::Nosub(e) => Some(Out::Json(json!({"msg": "nosub", "id": v["id"], "error": e}))),
                                     SubReply::Hold => None,
                                 }
                             }
@@ -200,7 +219,14 @@ impl Mock {
                         }
                     };
                     self.notify.notify_waiters();
-                    if let Some(r) = reply && ws.send(send(r)).await.is_err() {
+                    let sent = match reply {
+                        Some(Out::Json(r)) => ws.send(send(r)).await.is_ok(),
+                        Some(Out::Raw(prefix, body, suffix)) => {
+                            write_raw(&mut ws, &prefix, &body, &suffix).await.is_ok()
+                        }
+                        None => true,
+                    };
+                    if !sent {
                         return;
                     }
                 }
@@ -245,7 +271,15 @@ impl Mock {
 
     fn send(&self, v: Value) {
         let st = self.state.lock().unwrap();
-        let _ = st.conns.last().unwrap().send(Some(v));
+        let _ = st.conns.last().unwrap().send(Some(Out::Json(v)));
+    }
+
+    /// Sends one text frame of `prefix`, `body` and `suffix` as raw bytes.
+    #[cfg(target_os = "linux")]
+    fn send_raw(&self, prefix: &str, body: Arc<Vec<u8>>, suffix: &str) {
+        let st = self.state.lock().unwrap();
+        let out = Out::Raw(prefix.to_owned(), body, suffix.to_owned());
+        let _ = st.conns.last().unwrap().send(Some(out));
     }
 
     fn kill(&self) {
@@ -263,6 +297,34 @@ impl Mock {
                          "fields": {"eventName": event, "args": args}}),
         );
     }
+}
+
+/// Writes one unmasked text frame straight to the socket, after the mock's
+/// earlier sends are flushed (so at a frame boundary).
+async fn write_raw(
+    ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
+    prefix: &str,
+    body: &[u8],
+    suffix: &str,
+) -> std::io::Result<()> {
+    ws.flush().await.map_err(std::io::Error::other)?;
+    let len = prefix.len() + body.len() + suffix.len();
+    let mut head = vec![0x81_u8];
+    if len < 126 {
+        head.push(len as u8);
+    } else if let Ok(short) = u16::try_from(len) {
+        head.push(126);
+        head.extend(short.to_be_bytes());
+    } else {
+        head.push(127);
+        head.extend((len as u64).to_be_bytes());
+    }
+    let s = ws.get_mut();
+    s.write_all(&head).await?;
+    s.write_all(prefix.as_bytes()).await?;
+    s.write_all(body).await?;
+    s.write_all(suffix.as_bytes()).await?;
+    s.flush().await
 }
 
 fn is_sub(event: &'static str) -> impl Fn(usize, &Value) -> bool {
@@ -1185,5 +1247,190 @@ async fn user_data_hints_refresh_me_rate_limited() {
     );
     assert!(matches!(ev, SessionEvent::MeChanged(me) if me.name.as_deref() == Some("Alice C")));
     assert_eq!(me_calls(&mock), before + 2);
+    session.close().await;
+}
+
+/// The JSON text of a message quoting `n` messages of 4,990 ⚡ each, as the
+/// server stores it (the design's legitimate maximum is 56 quotes), written
+/// as text so that no freed tree is left for the probe's parse to reuse.
+/// `escaped`: as the design counted it (17,084,873 B for 56 quotes): every ⚡
+/// as `\u26a1` and a space after each `,` and `:`; the same value.
+#[cfg(target_os = "linux")]
+fn quotes_text(n: usize, escaped: bool) -> String {
+    let (zap, c, k) = if escaped {
+        ("\\u26a1", ", ", ": ")
+    } else {
+        ("⚡", ",", ":")
+    };
+    let plain = |s: &str| format!(r#"{{"type"{k}"PLAIN_TEXT"{c}"value"{k}"{s}"}}"#);
+    let link = |i: usize| format!("http://localhost:3000/channel/x?msg=q{i}");
+    let emoji = format!(r#"{{"type"{k}"EMOJI"{c}"value"{k}null{c}"unicode"{k}"{zap}"}}"#);
+    let wall = vec![emoji; 5_000].join(c);
+    let zap_md = format!(r#"[{{"type"{k}"PARAGRAPH"{c}"value"{k}[{wall}]}}]"#);
+    let links: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#"{{"type"{k}"LINK"{c}"value"{k}{{"src"{k}{}{c}"label"{k}[{}]}}}}"#,
+                plain(&link(i)),
+                plain(" ")
+            )
+        })
+        .collect();
+    let text = zap.repeat(4_990);
+    let atts: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#"{{"text"{k}"{text}"{c}"md"{k}{zap_md}{c}"message_link"{k}"{}"{c}"author_name"{k}"bob"{c}"author_icon"{k}"/avatar/bob"{c}"ts"{k}"2026-11-20T10:00:00.000Z"{c}"attachments"{k}[]}}"#,
+                link(i)
+            )
+        })
+        .collect();
+    let msg: String = (0..n).map(|i| format!("[ ]({}) ", link(i))).collect();
+    let date = format!(r#"{{"$date"{k}1794000000000}}"#);
+    format!(
+        r#"{{"_id"{k}"quotes"{c}"rid"{k}"pub"{c}"msg"{k}"{msg}"{c}"ts"{k}{date}{c}"u"{k}{{"_id"{k}"u2"{c}"username"{k}"bob"{c}"name"{k}"Bob"}}{c}"_updatedAt"{k}{date}{c}"md"{k}[{{"type"{k}"PARAGRAPH"{c}"value"{k}[{}]}}]{c}"attachments"{k}[{}]}}"#,
+        links.join(c),
+        atts.join(c)
+    )
+}
+
+/// Resident memory now and its peak since the last reset, in bytes (Linux).
+#[cfg(target_os = "linux")]
+fn rss() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kb = |key: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap()
+            * 1024
+    };
+    (kb("VmRSS:"), kb("VmHWM:"))
+}
+
+/// The elements of a node-dense array, `n` of `shape`, comma-separated.
+#[cfg(target_os = "linux")]
+fn dense(shape: &str, n: usize) -> Vec<u8> {
+    let mix = ["0", "[0]", r#"{"":0}"#, "[]", "{}", r#""""#, "null"];
+    let one = match shape {
+        "zero" => "0",
+        "null" => "null",
+        "arr" => "[]",
+        "obj" => "{}",
+        "str" => r#""""#,
+        "arr0" => "[0]",
+        "obj0" => r#"{"":0}"#,
+        "mix" => "",
+        _ => panic!("unknown shape {shape}"),
+    };
+    let mut out = Vec::new();
+    for i in 0..n {
+        if i > 0 {
+            out.push(b',');
+        }
+        let e = if one.is_empty() {
+            mix[i % mix.len()]
+        } else {
+            one
+        };
+        out.extend_from_slice(e.as_bytes());
+    }
+    out
+}
+
+/// Probe (ignored; release build, under the memory cap, one case per
+/// process): the peak resident memory over one DDP frame handled end to end
+/// (the driver's parse and routing, then the session's decode with the
+/// borrowed gate, or the method call's caller), over the resident memory
+/// before it. The frame is built before and written raw by the mock. The case
+/// comes from `BB4_FRAME`: `quotes` (the 56-quote message on
+/// `stream-room-messages`, as the server sends it), `quotes-esc` (the same
+/// message as the design counted it, see [`quotes_text`]), or `<result|changed>:<shape>:<MiB>` (a frame of
+/// that size whose `result` or `args` is an array of `shape`, see [`dense`]).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore]
+async fn probe_frame_memory() {
+    let case = std::env::var("BB4_FRAME").unwrap_or_else(|_| "quotes".into());
+    let parts: Vec<&str> = case.split(':').collect();
+    let mock = Mock::start().await;
+    let opts = SessionOptions {
+        max_message_size: 32 << 20,
+        ..options()
+    };
+    let (session, mut events) = start_with(&mock, opts).await.unwrap();
+    expect(&mut events, |e| matches!(e, SessionEvent::Ready { .. })).await;
+    let changed = r#"{"msg":"changed","collection":"stream-room-messages","id":"id","fields":{"eventName":"__my_messages__","args":["#;
+    let (prefix, body, suffix, kind) = if parts[0].starts_with("quotes") {
+        let mut inner = quotes_text(56, parts[0] == "quotes-esc");
+        inner.push_str(r#",{"roomParticipant":true,"roomType":"c"}"#);
+        (
+            changed.to_owned(),
+            Arc::new(inner.into_bytes()),
+            "]}}".to_owned(),
+            "changed",
+        )
+    } else {
+        let size: usize = parts[2].parse::<usize>().unwrap() << 20;
+        let (prefix, suffix) = if parts[0] == "result" {
+            // `{"msg":"result","id":"N","result":[` with an id of a few digits.
+            (
+                r#"{"msg":"result","id":"123","result":["#.to_owned(),
+                "]}".to_owned(),
+            )
+        } else {
+            (changed.to_owned(), "]}}".to_owned())
+        };
+        let one = dense(parts[1], 1).len() + 1;
+        let n = (size - prefix.len() - suffix.len() + 1) / one;
+        let mut body = dense(parts[1], n);
+        while prefix.len() + body.len() + suffix.len() > size {
+            let cut = body.iter().rposition(|b| *b == b',').unwrap();
+            body.truncate(cut);
+        }
+        (prefix, Arc::new(body), suffix, parts[0])
+    };
+    let frame_len = prefix.len() + body.len() + suffix.len();
+    if kind == "result" {
+        mock.state.lock().unwrap().raw_result = Some(Arc::clone(&body));
+    }
+    // Resets the peak to the current resident memory.
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let (base, _) = rss();
+    let start = std::time::Instant::now();
+    let what = if kind == "result" {
+        let v = session.call("bb4probe", vec![]).await.unwrap();
+        format!("result of {} values", v.as_array().unwrap().len())
+    } else {
+        mock.send_raw(&prefix, body, &suffix);
+        mock.event(
+            "stream-room-messages",
+            "__my_messages__",
+            json!([{"_id": "marker", "rid": "pub", "msg": "x"}, {"roomParticipant": true, "roomType": "c"}]),
+        );
+        let mut seen = Vec::new();
+        loop {
+            let SessionEvent::Message { message, .. } =
+                expect(&mut events, |e| matches!(e, SessionEvent::Message { .. })).await
+            else {
+                unreachable!()
+            };
+            seen.push(message.id.clone());
+            if message.id == "marker" {
+                break;
+            }
+        }
+        format!("messages {seen:?}")
+    };
+    let took = start.elapsed();
+    let (now, peak) = rss();
+    println!(
+        "PROBE frame {case}: frame {frame_len} B, base {base} B, peak {peak} B, \
+         transient {} B, after {} B, {took:?}, {what}",
+        peak.saturating_sub(base),
+        now.saturating_sub(base)
+    );
     session.close().await;
 }
