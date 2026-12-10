@@ -11,6 +11,7 @@ use std::time::Duration;
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use rocketchat::RcDate;
+use rocketchat::models::DirectoryEntry;
 use rocketchat::rest::Query;
 use rust_i18n::t;
 use rustket_core::room_list::Avatar;
@@ -120,37 +121,30 @@ pub enum EntryKind {
 }
 
 impl Entry {
-    pub fn parse(tab: Tab, v: &Value) -> Option<Self> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-        let n = |k: &str| v.get(k).and_then(Value::as_u64);
-        let date = |k: &str| {
-            v.get(k)
-                .and_then(|d| serde_json::from_value::<RcDate>(d.clone()).ok())
-        };
-        let id = s("_id")?;
-        let private = s("t").as_deref() == Some("p");
+    /// The screen's row of a gated `directory` row.
+    pub fn from_row(tab: Tab, r: DirectoryEntry) -> Self {
+        let private = r.t.as_deref() == Some("p");
         let kind = match tab {
             Tab::Users => EntryKind::User,
             Tab::Teams => EntryKind::Team { private },
-            Tab::Channels if v.get("teamMain").and_then(Value::as_bool) == Some(true) => {
-                EntryKind::Team { private }
-            }
+            Tab::Channels if r.team_main == Some(true) => EntryKind::Team { private },
             Tab::Channels => EntryKind::Channel { private },
         };
-        Some(Self {
-            name: s("name")
-                .or_else(|| s("username"))
-                .unwrap_or_else(|| id.clone()),
-            id,
+        Self {
+            name: r
+                .name
+                .or_else(|| r.username.clone())
+                .unwrap_or_else(|| r.id.clone()),
+            id: r.id,
             kind,
-            fname: s("fname"),
-            username: s("username"),
-            topic: s("topic").filter(|t| !t.is_empty()),
-            users_count: n("usersCount"),
-            rooms_count: n("roomsCount"),
-            created: date("createdAt").or_else(|| date("ts")),
-            avatar_etag: s("avatarETag"),
-        })
+            fname: r.fname,
+            username: r.username,
+            topic: r.topic.filter(|t| !t.is_empty()),
+            users_count: r.users_count,
+            rooms_count: r.rooms_count,
+            created: r.created_at.or(r.ts),
+            avatar_etag: r.avatar_etag,
+        }
     }
 
     pub fn title(&self) -> &str {
@@ -171,6 +165,23 @@ impl Entry {
         match self.kind {
             EntryKind::User => self.username.clone().map(Target::User),
             _ => Some(Target::Room(self.id.clone())),
+        }
+    }
+
+    /// A user's picture by username, or by id without one (never by the
+    /// display name, which may be another user's username).
+    pub fn avatar(&self) -> Avatar {
+        match (self.kind, &self.username) {
+            (EntryKind::User, Some(username)) => Avatar::User {
+                username: username.clone(),
+            },
+            (EntryKind::User, None) => Avatar::UserId {
+                uid: self.id.clone(),
+            },
+            _ => Avatar::Room {
+                rid: self.id.clone(),
+                etag: self.avatar_etag.clone(),
+            },
         }
     }
 }
@@ -210,19 +221,15 @@ impl Request {
 }
 
 pub async fn fetch(rest: rocketchat::RestClient, req: Request) -> rocketchat::Result<Page> {
-    let v: Value = rest.get("directory", &req.query()).await?;
-    let rows = v
-        .get("result")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|r| Entry::parse(req.tab, r)).collect())
-        .unwrap_or_default();
+    let p = rest.directory(&req.query()).await?;
     Ok(Page {
-        rows,
-        offset: v
-            .get("offset")
-            .and_then(Value::as_u64)
-            .unwrap_or(req.offset),
-        total: v.get("total").and_then(Value::as_u64).unwrap_or(0),
+        rows: p
+            .items
+            .into_iter()
+            .map(|r| Entry::from_row(req.tab, r))
+            .collect(),
+        offset: p.offset,
+        total: p.total,
     })
 }
 
@@ -535,16 +542,9 @@ impl Directory {
 
     fn row_view<'a>(&'a self, e: &'a Entry, ctx: &ViewCtx<'a>) -> Element<'a, Message> {
         let ws = ctx.workspace;
-        let av = match e.kind {
-            EntryKind::User => Avatar::User {
-                username: e.username.clone().unwrap_or(e.name.clone()),
-            },
-            _ => Avatar::Room {
-                rid: e.id.clone(),
-                etag: e.avatar_etag.clone(),
-            },
-        };
-        let src = ctx.images.avatar(ctx.server_id, ctx.server, &av, e.title());
+        let src = ctx
+            .images
+            .avatar(ctx.server_id, ctx.server, &e.avatar(), e.title());
         let kind_icon = match e.kind {
             EntryKind::Channel { private: false } => Icon::Hash,
             EntryKind::Channel { private: true } => Icon::Lock,
@@ -676,11 +676,24 @@ pub(crate) use tests::overflow_shot;
 mod tests {
     use super::*;
 
+    /// A row of `v` through the gate, as `fetch` reads it.
+    fn parse(tab: Tab, v: &Value) -> Option<Entry> {
+        serde_json::from_value::<DirectoryEntry>(v.clone())
+            .ok()
+            .map(|r| Entry::from_row(tab, r))
+    }
+
+    /// A row of `v` without the gate: the view tests lay out contents
+    /// longer than the gate lets through.
+    fn ungated(tab: Tab, v: &Value) -> Entry {
+        Entry::from_row(tab, DirectoryEntry::deserialize(v.clone()).unwrap())
+    }
+
     #[test]
     fn parses_rows_of_every_type() {
         let ch = json!({"_id":"r1","fname":"rk-acct-ch","name":"rk-acct-ch","t":"c","usersCount":2,
             "ts":"2026-11-07T21:48:45.593Z","topic":"Hello topic","default":false});
-        let e = Entry::parse(Tab::Channels, &ch).unwrap();
+        let e = parse(Tab::Channels, &ch).unwrap();
         assert_eq!(e.kind, EntryKind::Channel { private: false });
         assert_eq!(e.topic.as_deref(), Some("Hello topic"));
         assert_eq!(e.users_count, Some(2));
@@ -689,16 +702,16 @@ mod tests {
 
         let team =
             json!({"_id":"r2","name":"t","t":"p","teamMain":true,"teamId":"T","roomsCount":3});
-        let e = Entry::parse(Tab::Teams, &team).unwrap();
+        let e = parse(Tab::Teams, &team).unwrap();
         assert_eq!(e.kind, EntryKind::Team { private: true });
         assert_eq!(e.rooms_count, Some(3));
 
         let user = json!({"_id":"u1","createdAt":"2026-11-07T15:55:00.509Z","name":"Rocket.Cat","username":"rocket.cat"});
-        let e = Entry::parse(Tab::Users, &user).unwrap();
+        let e = parse(Tab::Users, &user).unwrap();
         assert_eq!(e.kind, EntryKind::User);
         assert_eq!(e.title(), "Rocket.Cat");
         assert_eq!(e.target(), Some(Target::User("rocket.cat".into())));
-        assert!(Entry::parse(Tab::Users, &json!({"name": "x"})).is_none());
+        assert!(parse(Tab::Users, &json!({"name": "x"})).is_none());
     }
 
     /// A user row without a username opens nothing: the display name is not
@@ -706,7 +719,7 @@ mod tests {
     #[test]
     fn user_row_without_username_has_no_target() {
         let user = json!({"_id": "u2", "name": "Alice Example"});
-        let e = Entry::parse(Tab::Users, &user).unwrap();
+        let e = parse(Tab::Users, &user).unwrap();
         assert_eq!(e.title(), "Alice Example");
         assert_eq!(e.target(), None);
         let mut fx = ViewFx::new("joined");
@@ -723,9 +736,96 @@ mod tests {
         assert!(d.busy.is_none(), "nothing is being opened");
         // With a username the row opens (it is busy until the answer).
         let user = json!({"_id": "u3", "name": "Bob Example", "username": "bob"});
-        let e = Entry::parse(Tab::Users, &user).unwrap();
+        let e = parse(Tab::Users, &user).unwrap();
         let _ = d.update(Message::Open(e), &mut ctx);
         assert_eq!(d.busy.as_deref(), Some("u3"));
+    }
+
+    /// A user row whose username the gate left out (over 255 bytes) opens
+    /// nothing and shows the picture of its id, never of its display name
+    /// (which may be another user's username); a long title is cut and a
+    /// row with an over-long id is not read at all.
+    #[test]
+    fn user_row_with_a_dropped_username_acts_on_nobody() {
+        let user = json!({"_id": "u2", "name": "bob", "username": "b".repeat(256)});
+        let e = parse(Tab::Users, &user).unwrap();
+        assert_eq!(e.username, None);
+        assert_eq!(e.title(), "bob");
+        assert_eq!(e.target(), None);
+        assert_eq!(e.avatar(), Avatar::UserId { uid: "u2".into() });
+        let user = json!({"_id": "u3", "name": "Bob", "username": "bob"});
+        let e = parse(Tab::Users, &user).unwrap();
+        assert_eq!(
+            e.avatar(),
+            Avatar::User {
+                username: "bob".into()
+            }
+        );
+        let long = "x".repeat(1 << 20);
+        let room = json!({"_id": "r1", "name": "dev", "fname": long, "t": "c", "topic": long});
+        let e = parse(Tab::Channels, &room).unwrap();
+        assert_eq!(e.title().chars().count(), rocketchat::bound::MAX_LABEL);
+        assert_eq!(
+            e.topic.as_deref().map(|t| t.chars().count()),
+            Some(rocketchat::bound::MAX_LABEL)
+        );
+        let room = json!({"_id": "r".repeat(256), "name": "dev", "t": "c"});
+        assert!(parse(Tab::Channels, &room).is_none());
+    }
+
+    /// `fetch` reads through the record transport: a row past the element
+    /// cap is left out of the page alone (a whole-body read would keep it),
+    /// and the request is `directory` with the screen's query.
+    #[tokio::test]
+    async fn fetch_reads_rows_one_at_a_time() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let row = |id: &str| json!({"_id": id, "t": "c", "name": id, "usersCount": 2});
+        let mut heavy = row("heavy");
+        heavy["pad"] = json!("p".repeat(20_000));
+        let body = json!({"result": [row("r1"), heavy, row("r3")],
+                          "count": 3, "offset": 0, "total": 3, "success": true})
+        .to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                head.extend_from_slice(&chunk[..n]);
+            }
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(answer.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let url = rocketchat::ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let config = rocketchat::rest::RestConfig {
+            element_weight_cap: 16 << 10,
+            ..Default::default()
+        };
+        let rest = rocketchat::RestClient::with_config(url, &tls, config).unwrap();
+        let req = Request {
+            tab: Tab::Channels,
+            text: String::new(),
+            sort: Sort::Name,
+            ascending: true,
+            offset: 0,
+        };
+        let page = fetch(rest, req).await.unwrap();
+        let ids: Vec<&str> = page.rows.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["r1", "r3"]);
+        assert_eq!(page.total, 3);
+        let head = server.await.unwrap();
+        assert!(
+            head.starts_with("GET /api/v1/directory?type=channels"),
+            "{head}"
+        );
     }
 
     #[test]
@@ -809,7 +909,7 @@ mod tests {
     fn channel(id: &str, fname: &str, topic: &str) -> Entry {
         let v = json!({"_id": id, "name": "dev", "fname": fname, "t": "c", "usersCount": 42,
             "ts": "2026-11-07T21:48:45.593Z", "topic": topic});
-        Entry::parse(Tab::Channels, &v).unwrap()
+        ungated(Tab::Channels, &v)
     }
 
     /// Every row kind whose topic, title or login is `c`, with the widths
@@ -825,8 +925,8 @@ mod tests {
             (channel("N", "dev", c), ALL),
             (channel("J", c, "Hello topic"), ALL),
             (channel("N", c, "Hello topic"), ALL),
-            (Entry::parse(Tab::Users, &user).unwrap(), ALL),
-            (Entry::parse(Tab::Teams, &team).unwrap(), TEAM),
+            (ungated(Tab::Users, &user), ALL),
+            (ungated(Tab::Teams, &team), TEAM),
         ]
     }
 

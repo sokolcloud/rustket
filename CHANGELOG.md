@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first 1,000 characters of a reported text.
 - The call details list the first 20 participants and the number of the
   others.
+- The directory bounds each row it shows: a very long room title or topic is
+  cut, a very long name is left out (the row shows the username or the id),
+  and a row with an over-long id is left out of its page, which then lists
+  fewer rows than the server sent. A user whose username is left out opens
+  nothing and shows the picture of their account, never one looked up by
+  their display name.
 
 ## [0.5.0] - 2026-12-09
 

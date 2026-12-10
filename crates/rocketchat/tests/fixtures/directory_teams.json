@@ -1,0 +1,21 @@
+{
+  "result": [
+    {
+      "_id": "6aef9cbdff2338a3f2a2e9ea",
+      "fname": "rk-acct-team2-probe",
+      "topic": "Team topic",
+      "name": "rk-acct-team2-probe",
+      "t": "p",
+      "usersCount": 1,
+      "ts": "2026-11-07T21:48:45.679Z",
+      "default": false,
+      "teamId": "6aef9cbdff2338a3f2a2e9ed",
+      "teamMain": true,
+      "roomsCount": 0
+    }
+  ],
+  "count": 1,
+  "offset": 0,
+  "total": 1,
+  "success": true
+}

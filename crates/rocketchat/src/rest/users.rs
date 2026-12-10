@@ -6,7 +6,10 @@ use super::record::{self, ListSlot, OneSlot};
 use super::{Query, RestClient};
 use crate::RcDate;
 use crate::error::Result;
-use crate::models::{Presence, RoomSummary, SpotlightResult, User, UserStatus, UserSummary};
+use crate::models::{
+    DirectoryEntry, Paginated, Presence, RoomSummary, SpotlightResult, User, UserStatus,
+    UserSummary,
+};
 
 /// How to look a user up.
 #[derive(Debug, Clone, Copy)]
@@ -151,6 +154,14 @@ impl RestClient {
             users: users.or_empty().items,
             rooms: rooms.or_empty().items,
         })
+    }
+
+    /// `directory`: a page of channels, teams or users (`query` carries
+    /// `type`, `text`, `sort`, `count` and `offset`). Each row is read on its
+    /// own through [`crate::bound::DIRECTORY_ENTRY`]: a refused row drops
+    /// only itself.
+    pub async fn directory(&self, query: &Query) -> Result<Paginated<DirectoryEntry>> {
+        self.get_list("directory", query, "result").await
     }
 
     /// `@` autocomplete.

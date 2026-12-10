@@ -1019,9 +1019,64 @@ fn omnichannel_records_take_wrong_types_as_their_models() {
     assert!(n > 500, "{n}");
 }
 
+// ===== 6b-3: the directory's rows =====
+
+fn directory_room() -> Value {
+    json!({"_id": "r1", "t": "p", "name": "dev", "fname": "Dev", "topic": "Hello topic",
+           "usersCount": 2, "roomsCount": 3, "teamMain": true, "ts": DATE,
+           "avatarETag": "aB3dE5fG7hJ9kL1mN"})
+}
+
+fn directory_user() -> Value {
+    json!({"_id": "u1", "username": "alice", "name": "Alice", "createdAt": DATE,
+           "avatarETag": "aB3dE5fG7hJ9kL1mN"})
+}
+
+/// Each rule of a directory row: a long `_id` refuses the row; a long name,
+/// username, type or avatar tag is absent; a long title or topic is cut to
+/// [`MAX_LABEL`] characters. The rest reads as the derived code reads it.
+#[test]
+fn directory_rows_are_bounded() {
+    use crate::models::DirectoryEntry;
+    let mut v = directory_room();
+    v["_id"] = json!(long_id());
+    let e = from_value::<DirectoryEntry>(v, &DIRECTORY_ENTRY)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        e,
+        GateError::Refused(Refused { field: "_id", .. })
+    ));
+
+    let mut v = directory_room();
+    v["name"] = json!("n".repeat(MAX_NAME_LIST + 1));
+    v["fname"] = json!("f".repeat(MIB));
+    v["topic"] = json!("t".repeat(MIB));
+    v["t"] = json!("p".repeat(MAX_TOKEN + 1));
+    v["avatarETag"] = json!("a".repeat(MAX_TOKEN + 1));
+    let r: DirectoryEntry = gate(v.clone());
+    assert_eq!(r.name, None);
+    ends_cut(r.fname.as_deref().unwrap(), MAX_LABEL);
+    ends_cut(r.topic.as_deref().unwrap(), MAX_LABEL);
+    assert_eq!(r.t, None);
+    assert_eq!(r.avatar_etag, None);
+    for k in ["name", "t", "avatarETag"] {
+        v.as_object_mut().unwrap().remove(k);
+    }
+    v["fname"] = json!(r.fname.clone().unwrap());
+    v["topic"] = json!(r.topic.clone().unwrap());
+    assert_eq!(r, DirectoryEntry::deserialize(v).unwrap());
+
+    let mut v = directory_user();
+    v["username"] = json!("u".repeat(MAX_USERNAME + 1));
+    let r: DirectoryEntry = gate(v);
+    assert_eq!((r.id.as_str(), r.username), ("u1", None));
+    assert_eq!(r.name.as_deref(), Some("Alice"));
+}
+
 /// A value of a wrong JSON type reads through the gate as through the
-/// derived code, in each table of the team, the member without a key and
-/// the moderation rows. Two differences are the gate's on purpose: a
+/// derived code, in each table of the team, the member without a key, the
+/// moderation rows and a directory row (a room and a user). Two differences are the gate's on purpose: a
 /// `moderation.userReports` row without a usable user id is refused (the
 /// derived code gave a row with an empty id), and a `Class::Record` message
 /// given as an array is not read by position.
@@ -1053,8 +1108,14 @@ fn rest_records_take_wrong_types_as_their_models() {
         fn(&Value) -> bool,
     );
     let user_reports_row = || json!({"reportedUser": report_user("u1"), "count": 3, "ts": DATE});
-    let cases: [Case; 14] = [
+    let cases: [Case; 16] = [
         (&TEAM_TABLE, "", team, |v| same(v, Team::deserialize)),
+        (&DIRECTORY_ENTRY_TABLE, "", directory_room, |v| {
+            same(v, crate::models::DirectoryEntry::deserialize)
+        }),
+        (&DIRECTORY_ENTRY_TABLE, "", directory_user, |v| {
+            same(v, crate::models::DirectoryEntry::deserialize)
+        }),
         (&USER_REF, "/createdBy", team, |v| {
             same(v, Team::deserialize)
         }),
@@ -1141,13 +1202,13 @@ fn rest_records_take_wrong_types_as_their_models() {
             }
         }
     }
-    assert!(n > 450, "{n}");
+    assert!(n > 880, "{n}");
 }
 
 /// Ordinary data: every call, read receipt, joinable call, visitor,
 /// contact, contact channel, agent, team (and team list entry), member
-/// without a room key and moderation row, report user and report of the
-/// captured fixtures (and the synthetic call of `tests/teams.rs`, the dev
+/// without a room key and moderation row, report user, report and
+/// directory row of the captured fixtures (and the synthetic call of `tests/teams.rs`, the dev
 /// server having no call provider, and the synthetic records of this file)
 /// reads through the gate as through the derived code, and back from its
 /// own serialization (the members without a key have none).
@@ -1342,6 +1403,18 @@ fn member_fixtures_pass_unchanged() {
             ModerationReport::deserialize,
         ),
     ];
+    let n_directory = same(
+        "directory",
+        [
+            list("directory_channels.json", "result"),
+            list("directory_users.json", "result"),
+            list("directory_teams.json", "result"),
+            vec![directory_room(), directory_user()],
+        ]
+        .concat(),
+        crate::models::DirectoryEntry::deserialize,
+    );
+    assert_eq!(n_directory, 9);
     assert_eq!((n_teams, n_keys), (7, 3));
     assert_eq!(n_moderation, [1, 4, 3, 1, 2]);
 }

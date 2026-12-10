@@ -43,10 +43,10 @@ use crate::models::admin::{
 };
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
-    Contact, ContactChannel, History, Inquiry, JoinableCall, LivechatAgent, Message, Paginated,
-    ReadReceipt, Removed, Room, RoomParent, RoomSummary, Subscription, SyncMessages, Team,
-    TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser, UpdatedSince, User,
-    UserSummary, UserTeam, VideoConference,
+    Contact, ContactChannel, DirectoryEntry, History, Inquiry, JoinableCall, LivechatAgent,
+    Message, Paginated, ReadReceipt, Removed, Room, RoomParent, RoomSummary, Subscription,
+    SyncMessages, Team, TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser,
+    UpdatedSince, User, UserSummary, UserTeam, VideoConference,
 };
 
 /// A record response of at most this many bytes is parsed from the collected
@@ -220,8 +220,8 @@ impl Record for Inquiry {
     }
 }
 
-/// The display variants (commit 6b) and the member-written records of
-/// commit 6d: each through its own profile.
+/// The display variants (commit 6b), the member-written records of
+/// commit 6d and the directory's rows: each through its own profile.
 macro_rules! gated_records {
     ($($t:ty => $p:expr),+ $(,)?) => {
         $(impl Record for $t {
@@ -253,6 +253,7 @@ gated_records!(
     ReportedMessagesRow => bound::REPORTED_MESSAGES_ROW,
     ReportedMessage => bound::REPORTED_MESSAGE,
     ModerationReport => bound::MODERATION_REPORT,
+    DirectoryEntry => bound::DIRECTORY_ENTRY,
 );
 
 /// Refused before the walk without `reportedUser._id` ([`UserReportsRow::gate`]).

@@ -2413,6 +2413,49 @@ pub static TEAM_AUTOCOMPLETE: Profile = Profile {
     pruned: None,
 };
 
+/// `DirectoryEntry`: a row of `directory`, a room (channels, teams) or a
+/// user. Every field but `_id` is lenient, as the screen read them by hand:
+/// a long name is absent (the row shows the username or the id), a long
+/// title or topic is cut, a long username is absent (the row opens nothing).
+pub static DIRECTORY_ENTRY_TABLE: Table = Table {
+    name: "DIRECTORY_ENTRY",
+    model: "DirectoryEntry",
+    rules: &[
+        r("_id", "id", ID, MAX_ID, Slot::Req).over(Over::Refuse),
+        r("t", "t", TOKEN, MAX_TOKEN, Slot::Lenient),
+        r(
+            "name",
+            "name",
+            Class::NameList,
+            MAX_NAME_LIST,
+            Slot::Lenient,
+        ),
+        r("fname", "fname", LABEL, MAX_LABEL, Slot::Lenient),
+        r(
+            "username",
+            "username",
+            Class::Username,
+            MAX_USERNAME,
+            Slot::Lenient,
+        ),
+        r("topic", "topic", LABEL, MAX_LABEL, Slot::Lenient),
+        r("usersCount", "users_count", UINT, 0, Slot::Lenient),
+        r("roomsCount", "rooms_count", UINT, 0, Slot::Lenient),
+        r("teamMain", "team_main", BOOL, 0, Slot::Lenient),
+        r("createdAt", "created_at", DATE, 0, Slot::Lenient),
+        r("ts", "ts", DATE, 0, Slot::Lenient),
+        r("avatarETag", "avatar_etag", TOKEN, MAX_TOKEN, Slot::Lenient),
+    ],
+};
+
+pub static DIRECTORY_ENTRY: Profile = Profile {
+    name: "DIRECTORY_ENTRY",
+    table: &DIRECTORY_ENTRY_TABLE,
+    budget: 32 << 10,
+    shares: &[],
+    pruned: None,
+};
+
 /// `UserInRole` (`roles.getUsersInRole`).
 pub static USER_IN_ROLE_TABLE: Table = Table {
     name: "USER_IN_ROLE",

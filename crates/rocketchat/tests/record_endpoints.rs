@@ -1641,3 +1641,67 @@ async fn user_reports_drop_only_the_row_without_a_user_id() {
         })
     );
 }
+
+/// `directory` (commit 6b-3): a row past the element cap is left out (only
+/// the record transport weighs a row against its cap), a row with an
+/// over-long id is refused and one that is not a row is dropped, each
+/// alone; the fixtures read as through `serde_json`; a body past 8 MiB is
+/// streamed and its long titles and topics are cut.
+#[tokio::test]
+async fn directory_rows_through_records() {
+    use rocketchat::models::DirectoryEntry;
+    use rocketchat::rest::Query;
+    let q = Query::new().push("type", "channels");
+    let row = |id: &str, text: &str| {
+        json!({"_id": id, "t": "c", "name": id, "fname": text, "topic": text, "usersCount": 2,
+               "ts": "2026-11-07T21:48:45.593Z"})
+    };
+    let mut heavy = row("heavy", "h");
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"result": [row("r1", "a"), heavy, row("r3", "b")],
+                      "count": 3, "offset": 0, "total": 3, "success": true})
+    .to_string();
+    let page = serve_small(&body).await.directory(&q).await.unwrap();
+    assert_eq!(ids(&page.items, |r| &r.id), ["r1", "r3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+
+    for name in [
+        "directory_channels.json",
+        "directory_users.json",
+        "directory_teams.json",
+    ] {
+        let body = fixture(name);
+        let got = serve(&body).await.directory(&q).await.unwrap();
+        assert_eq!(
+            got,
+            old_paginated::<DirectoryEntry>(&body, "result"),
+            "{name}"
+        );
+        assert!(!got.items.is_empty() && got.total > 0, "{name}");
+    }
+
+    let body = json!({"result": [row("r1", "a"), row(&"r".repeat(300), "x"), json!(5),
+                                 json!({"name": "no id"}), row("r5", "b")],
+                      "count": 5, "offset": 25, "total": 60, "success": true})
+    .to_string();
+    let page = serve(&body).await.directory(&q).await.unwrap();
+    assert_eq!(ids(&page.items, |r| &r.id), ["r1", "r5"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (5, 1, 2));
+    assert_eq!((page.offset, page.total), (25, 60));
+
+    let rows: Vec<Value> = (0..10)
+        .map(|i| row(&format!("r{i}"), &"t".repeat(1 << 20)))
+        .collect();
+    let body =
+        json!({"result": rows, "count": 10, "offset": 0, "total": 10, "success": true}).to_string();
+    assert!(body.len() > 9 << 20);
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let page = c.directory(&q).await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(page.items.len(), 10);
+    assert!(page.items.iter().all(|r| {
+        r.fname.as_deref().unwrap().chars().count() == bound::MAX_LABEL
+            && r.topic.as_deref().unwrap().chars().count() == bound::MAX_LABEL
+    }));
+}

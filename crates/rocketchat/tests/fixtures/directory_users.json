@@ -1,0 +1,27 @@
+{
+  "result": [
+    {
+      "_id": "6aef49d4f7fd7082521174fb",
+      "createdAt": "2026-11-07T15:55:00.643Z",
+      "name": "Admin",
+      "username": "admin"
+    },
+    {
+      "_id": "tjYRARCZcrYjmEXGM",
+      "createdAt": "2026-12-03T10:56:50.635Z",
+      "username": "aiko",
+      "name": "Aiko Tanaka",
+      "avatarETag": "eHyku9qQeqeyZvi4n"
+    },
+    {
+      "_id": "Er3h8XYKahaopbSA7",
+      "createdAt": "2026-11-07T15:59:47.239Z",
+      "username": "alice",
+      "name": "Alice"
+    }
+  ],
+  "count": 3,
+  "offset": 0,
+  "total": 23,
+  "success": true
+}

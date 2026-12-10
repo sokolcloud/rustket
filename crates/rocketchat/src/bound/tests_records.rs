@@ -1002,7 +1002,7 @@ fn unread_threads_fit_their_share() {
     assert!(marks.is_empty(), "{marks:?}");
 }
 
-fn profiles() -> [&'static Profile; 31] {
+fn profiles() -> [&'static Profile; 32] {
     [
         &MESSAGE,
         &OUTBOX,
@@ -1035,6 +1035,7 @@ fn profiles() -> [&'static Profile; 31] {
         &USER_REPORTS_ROW,
         &REPORTED_MESSAGE,
         &MODERATION_REPORT,
+        &DIRECTORY_ENTRY,
     ]
 }
 
@@ -1704,6 +1705,13 @@ fn every_field_has_a_rule() {
             &RAW_USER_WITHOUT_KEY_TABLE,
         ),
         (fields::<crate::rest::RawE2e>(), &RAW_E2E),
+        // The directory's rows (commit 6b-3).
+        (
+            fields_by(|r| {
+                let _ = crate::models::DirectoryEntry::deserialize(r);
+            }),
+            &DIRECTORY_ENTRY_TABLE,
+        ),
         (fields::<ReportRoom>(), &REPORT_ROOM),
         (
             fields_by(|r| {

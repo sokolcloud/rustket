@@ -164,6 +164,44 @@ impl Bounded for RoomSummary {
 
 gated_serde!(RoomSummary, crate::bound::ROOM_SUMMARY);
 
+/// A row of `directory`: a room (channels, teams) or a user, gated under
+/// `bound::DIRECTORY_ENTRY`. A value of the wrong type is absent; a row
+/// without a string `_id` is invalid.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase")]
+pub struct DirectoryEntry {
+    #[serde(rename = "_id")]
+    pub id: String,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub t: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub fname: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub username: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub topic: Option<String>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub users_count: Option<u64>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub rooms_count: Option<u64>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub team_main: Option<bool>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub created_at: Option<RcDate>,
+    #[serde(default, deserialize_with = "super::lenient::opt")]
+    pub ts: Option<RcDate>,
+    #[serde(
+        rename = "avatarETag",
+        default,
+        deserialize_with = "super::lenient::opt"
+    )]
+    pub avatar_etag: Option<String>,
+}
+
+gated_model!(DirectoryEntry, crate::bound::DIRECTORY_ENTRY);
+
 /// A refused or invalid entry drops only itself.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
