@@ -9,14 +9,15 @@
 mod common;
 
 use common::{Chunks, chunk, serve_stream};
+use rocketchat::bound;
 use rocketchat::models::admin::{
     AdminRoom, AdminUser, ModerationReport, ReportedMessagesRow, UserInRole, UserReportedMessages,
     UserReportsByUser, UsersFilter,
 };
 use rocketchat::models::{
-    Inquiry, LivechatAgent, Message, Paginated, Presence, ReadReceipt, Room, RoomInfoExtended,
-    RoomSummary, SpotlightResult, Subscription, TeamMember, TeamRoomOfUser, UpdatedSince, User,
-    UserSummary, VideoConference, lenient,
+    Contact, ContactChannel, Inquiry, JoinableCall, LivechatAgent, Message, Paginated, Presence,
+    ReadReceipt, Room, RoomInfoExtended, RoomSummary, SpotlightResult, Subscription, TeamMember,
+    TeamRoomOfUser, UpdatedSince, User, UserSummary, VideoConference, Visitor, lenient,
 };
 use rocketchat::rest::admin::{ModerationFilter, Page as AdminPage};
 use rocketchat::rest::{
@@ -1002,4 +1003,774 @@ async fn team_room_of_user_keeps_is_last_owner() {
         [true, false]
     );
     assert!(rooms[0].room.bounded.topic_cut);
+}
+
+// ===== commit 6d: member-written records outside the main ones =====
+
+/// `video-conference.list`: a call whose id is over 255 bytes is refused
+/// and counted, the others kept.
+#[tokio::test]
+async fn videoconf_list_counts_a_refused_call() {
+    let call = |id: &str| json!({"_id": id, "type": "videoconference", "rid": "R", "status": 1});
+    let body = json!({
+        "data": [call("c1"), call(&"c".repeat(300)), call("c3")],
+        "count": 3, "offset": 0, "total": 3, "success": true,
+    })
+    .to_string();
+    let page = serve(&body)
+        .await
+        .videoconf_list("R", Page::new(0, 10))
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.items, |c| &c.id), ["c1", "c3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+}
+
+/// A client signed in as `uid` (`None`: signed out) of a server that
+/// answers every request with `body`.
+async fn serve_as(body: &str, uid: Option<&str>) -> RestClient {
+    let c = serve(body).await;
+    c.set_credentials(uid.map(|u| Credentials::new(u, "SECRET-AUTH-TOKEN")));
+    c
+}
+
+/// A `video-conference.info` body of `n` members, `me` first and then
+/// `m1`..; `heavy` sets every field of a member, its strings at their
+/// bounds.
+fn call_info(n: usize, heavy: bool) -> String {
+    let users: Vec<Value> = (0..n)
+        .map(|i| {
+            let mut u = json!({"_id": call_member_id(i), "username": format!("user{i}"),
+                               "ts": "2026-11-08T00:00:00.000Z", "joined": true});
+            if heavy {
+                u["name"] = json!("😀".repeat(bound::MAX_LABEL));
+                u["username"] = json!(format!("{i:0>255}"));
+                u["avatarETag"] = json!("e".repeat(bound::MAX_TOKEN));
+                for k in ["joinedAt", "declinedAt", "leftAt", "ringingAt"] {
+                    u[k] = json!("2026-11-08T00:00:00.000Z");
+                }
+                u["declined"] = json!(false);
+            }
+            u
+        })
+        .collect();
+    json!({"_id": "c1", "type": "videoconference", "rid": "R", "status": 1,
+           "providerName": "jitsi", "users": users, "success": true})
+    .to_string()
+}
+
+fn call_member_id(i: usize) -> String {
+    if i == 0 {
+        "me".to_owned()
+    } else {
+        format!("m{i}")
+    }
+}
+
+/// The member ids of [`call_info`] at the server's places `r`, in order.
+fn server_order(r: std::ops::Range<usize>) -> Vec<String> {
+    r.map(call_member_id).collect()
+}
+
+/// `video-conference.info` of a call past [`bound::MAX_CALL_MEMBERS`]
+/// keeps the signed-in user's own entry, moved last, before it the
+/// server's last 999 in their order; a client not in the call or signed
+/// out gets the server's last 1,000; a call of exactly 1,000 keeps the
+/// server's order; when the members' share keeps fewer than 1,000, the own
+/// entry is still kept, last, after the server's last members.
+#[tokio::test]
+async fn videoconf_info_keeps_the_signed_in_member() {
+    let body = call_info(1_500, false);
+    let got = serve_as(&body, Some("me")).await.videoconf_info("c1").await;
+    let mut want = server_order(501..1_500);
+    want.push("me".into());
+    assert_eq!(ids(&got.unwrap().users, |u| &u.id), want);
+    for uid in [Some("UID123"), None] {
+        let got = serve_as(&body, uid).await.videoconf_info("c1").await;
+        let got = ids(&got.unwrap().users, |u| &u.id);
+        assert_eq!(got, server_order(500..1_500), "{uid:?}");
+    }
+    let body = call_info(bound::MAX_CALL_MEMBERS, false);
+    let got = serve_as(&body, Some("me")).await.videoconf_info("c1").await;
+    let got = ids(&got.unwrap().users, |u| &u.id);
+    assert_eq!(got, server_order(0..bound::MAX_CALL_MEMBERS));
+    let body = call_info(1_500, true);
+    let got = serve_as(&body, Some("me")).await.videoconf_info("c1").await;
+    let got = ids(&got.unwrap().users, |u| &u.id);
+    assert!(got.len() < bound::MAX_CALL_MEMBERS, "{}", got.len());
+    let (last, rest) = got.split_last().unwrap();
+    assert_eq!(last, "me");
+    assert_eq!(rest, server_order(1_500 - rest.len()..1_500));
+}
+
+/// `video-conference.info` reads what the whole-body read gave (the gate's
+/// `Deserialize` on the body), signed in or not: an API error envelope is
+/// [`Error::Api`]; a call whose `_id` is over 255 bytes and a body that is
+/// not an object are [`Error::Json`] with the gate's fixed texts; an object
+/// without the call's keys, `users` that is not an array and non-object
+/// entries in a long list read as before.
+#[tokio::test]
+async fn videoconf_info_errors_as_before() {
+    for uid in [Some("me"), None] {
+        let r = serve_as(r#"{"success":false,"error":"not-found"}"#, uid)
+            .await
+            .videoconf_info("c1")
+            .await;
+        assert!(
+            matches!(&r, Err(Error::Api { error: Some(e), .. }) if e == "not-found"),
+            "{uid:?} {r:?}"
+        );
+    }
+    let mut long = value(&call_info(1_500, false));
+    long["_id"] = json!("c".repeat(300));
+    let mut odd = value(&call_info(1_500, false));
+    odd["users"][1_497] = json!("me");
+    odd["users"][1_498] = json!(null);
+    odd["users"][1_499] = json!({"_id": 5});
+    for (body, text) in [
+        (long.to_string(), Some(bound::REFUSED_TEXT)),
+        ("[1,2]".to_owned(), Some(bound::INVALID_TEXT)),
+        (r#""me""#.to_owned(), Some(bound::INVALID_TEXT)),
+        (r#"{"success":true}"#.to_owned(), None),
+        (r#"{"_id":"c1","rid":"R","users":"me"}"#.to_owned(), None),
+        (odd.to_string(), None),
+    ] {
+        let old = serde_json::from_value::<VideoConference>(value(&body));
+        assert_eq!(old.as_ref().err().map(ToString::to_string).as_deref(), text);
+        for uid in [Some("me"), None] {
+            let r = serve_as(&body, uid).await.videoconf_info("c1").await;
+            match (&r, &old) {
+                (Err(Error::Json(e)), Err(o)) => assert_eq!(e.to_string(), o.to_string()),
+                (Ok(new), Ok(o)) if uid.is_none() || o.users.len() < 1_000 => assert_eq!(new, o),
+                (Ok(new), Ok(o)) => {
+                    // Signed in as `me`: the same call, `me` moved last.
+                    let mut want = o.clone();
+                    want.users = o.users[1..].to_vec();
+                    want.users.push(new.users.last().unwrap().clone());
+                    assert_eq!(new.users.last().unwrap().id, "me");
+                    assert_eq!(new, &want);
+                }
+                _ => panic!("{r:?} {old:?}"),
+            }
+        }
+    }
+}
+
+/// `chat.getMessageReadReceipts`: a receipt whose `userId` is over 255
+/// bytes is left out, never kept as a reader with an empty id.
+#[tokio::test]
+async fn read_receipts_drop_only_the_refused_reader() {
+    let fixture = value(&fixture("synthetic_chat_get_message_read_receipts.json"));
+    let mut body = fixture.clone();
+    body["receipts"].as_array_mut().unwrap().push(json!({
+        "_id": "x", "roomId": "R", "userId": "u".repeat(300), "messageId": "M",
+        "user": {"_id": "u", "username": "mallory"},
+    }));
+    let new = serve(&body.to_string())
+        .await
+        .message_read_receipts("M")
+        .await
+        .unwrap();
+    let old = lenient::counted::<ReadReceipt>(fixture["receipts"].clone()).items;
+    assert_eq!(old.len(), 4);
+    assert_eq!(new, old);
+}
+
+/// `video-conference.joinable` through the record transport: the fixture
+/// reads as before, a long name is cut, participants are capped, a call
+/// with an over-long id is left out, a body past 8 MiB is streamed, and a
+/// call past the element cap is left out (only the record transport weighs
+/// an element against its cap).
+#[tokio::test]
+async fn joinable_calls_through_records() {
+    let body = fixture("teams/vc_joinable.json");
+    let c = serve(&body).await;
+    assert_eq!(
+        c.videoconf_joinable().await.unwrap(),
+        old_items::<JoinableCall>(&body, "calls")
+    );
+    let call = |id: &str, name: String, participants: usize| {
+        json!({
+            "callId": id, "name": name, "usersCount": participants, "joined": false,
+            "declined": false,
+            "participants": (0..participants)
+                .map(|i| json!({"_id": format!("p{i}"), "username": format!("p{i}")}))
+                .collect::<Vec<_>>(),
+        })
+    };
+    let mut heavy = call("heavy", "h".into(), 1);
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"calls": [heavy, call("c1", "n".into(), 1)], "success": true}).to_string();
+    let got = serve_small(&body).await.videoconf_joinable().await.unwrap();
+    assert_eq!(ids(&got, |c| &c.call_id), ["c1"]);
+    let mut calls = vec![
+        call("c0", "Weekly".into(), 50),
+        call(&"c".repeat(300), "x".into(), 1),
+    ];
+    calls.extend((1..10).map(|i| call(&format!("c{i}"), "n".repeat(1 << 20), 2)));
+    let body = json!({"calls": calls, "success": true}).to_string();
+    assert!(body.len() > 9 << 20);
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let got = c.videoconf_joinable().await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    let want: Vec<String> = (0..10).map(|i| format!("c{i}")).collect();
+    assert_eq!(ids(&got, |c| &c.call_id), want);
+    assert_eq!(got[0].participants.len(), bound::MAX_JOINABLE_PARTICIPANTS);
+    assert!(
+        got[1..]
+            .iter()
+            .all(|c| c.name.chars().count() == bound::MAX_LABEL)
+    );
+}
+
+/// `livechat/visitors.info` through the record transport: the fixture reads
+/// as before, a visitor whose id is over 255 bytes is [`Error::Refused`]
+/// (before: a JSON error), a missing `visitor` is a protocol error.
+#[tokio::test]
+async fn visitor_info_through_records() {
+    let body = fixture("omnichannel/visitors_info.json");
+    let got = serve(&body).await.livechat_visitor_info("V").await.unwrap();
+    assert_eq!(got, old_field::<Visitor>(&body, "visitor"));
+    assert_eq!(got.email(), Some("omnicap-v-1794094719964@example.com"));
+    let mut v = value(&body);
+    v["visitor"]["_id"] = json!("v".repeat(300));
+    let r = serve(&v.to_string()).await.livechat_visitor_info("V").await;
+    assert!(matches!(r, Err(Error::Refused)), "{r:?}");
+    let r = serve(r#"{"success":true}"#)
+        .await
+        .livechat_visitor_info("V")
+        .await;
+    assert!(matches!(r, Err(Error::Protocol(_))), "{r:?}");
+}
+
+/// The three contact readers read their fixtures as before; `contacts.get`
+/// gives `None` for a missing, `null`, refused contact and a 404; the
+/// search and the channels are read from a stream past 8 MiB. Only the
+/// record transport weighs an element against its cap: past it a contact
+/// is `None` from `contacts.get` and a channel is dropped from the channels.
+#[tokio::test]
+async fn contacts_keep_their_fixtures() {
+    let body = fixture("omnichannel/contacts_get.json");
+    let got = serve(&body).await.omnichannel_contact("C").await.unwrap();
+    let old = value(&body)
+        .get("contact")
+        .cloned()
+        .and_then(lenient::try_convert::<Contact>);
+    assert!(got.is_some());
+    assert_eq!(got, old);
+    let mut v = value(&body);
+    v["contact"]["_id"] = json!("c".repeat(300));
+    for body in [
+        v.to_string(),
+        r#"{"contact":null,"success":true}"#.to_owned(),
+        r#"{"success":true}"#.to_owned(),
+    ] {
+        let got = serve(&body).await.omnichannel_contact("C").await.unwrap();
+        assert_eq!(got, None);
+    }
+    let (port, _) = serve_stream(|_| {
+        (
+            "404 Not Found".into(),
+            Vec::new(),
+            chunk(r#"{"success":false,"error":"error-contact-not-found"}"#),
+        )
+    })
+    .await;
+    let got = client_with(port, bound::ELEMENT_HARD_CAP)
+        .omnichannel_contact("C")
+        .await
+        .unwrap();
+    assert_eq!(got, None);
+    let mut v = value(&fixture("omnichannel/contacts_get.json"));
+    v["contact"]["pad"] = json!("p".repeat(HEAVY_PAD));
+    let got = serve_small(&v.to_string())
+        .await
+        .omnichannel_contact("C")
+        .await
+        .unwrap();
+    assert_eq!(got, None);
+    // Past 8 MiB: streamed, the long name cut.
+    let mut v = value(&fixture("omnichannel/contacts_get.json"));
+    v["contact"]["name"] = json!("n".repeat(9 << 20));
+    let c = serve(&v.to_string()).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let got = c.omnichannel_contact("C").await.unwrap().unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(got.name.unwrap().chars().count(), bound::MAX_LABEL);
+
+    let body = fixture("omnichannel/contacts_search.json");
+    let got = serve(&body)
+        .await
+        .omnichannel_contacts_search(None, None, LivechatPage::default())
+        .await
+        .unwrap();
+    assert_eq!(got, old_paginated::<Contact>(&body, "contacts"));
+    let body = fixture("omnichannel/contacts_channels.json");
+    let got = serve(&body)
+        .await
+        .omnichannel_contact_channels("C")
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got, old_items::<ContactChannel>(&body, "channels"));
+
+    let channel = |i: usize, label: usize| {
+        json!({"name": "api", "visitor": {"visitorId": format!("v{i}")},
+               "details": {"type": "app", "label": "l".repeat(label)}})
+    };
+    let mut heavy = channel(0, 1);
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"channels": [heavy, channel(1, 1)], "success": true}).to_string();
+    let got = serve_small(&body)
+        .await
+        .omnichannel_contact_channels("C")
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].visitor.visitor_id, "v1");
+    // Past 8 MiB: streamed, each long label cut.
+    let channels: Vec<Value> = (0..10).map(|i| channel(i, 1 << 20)).collect();
+    let body = json!({"channels": channels, "success": true}).to_string();
+    assert!(body.len() > 9 << 20);
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let got = c.omnichannel_contact_channels("C").await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(got.len(), 10);
+    assert!(got.iter().all(|ch| {
+        ch.details
+            .as_ref()
+            .unwrap()
+            .label
+            .as_deref()
+            .unwrap()
+            .chars()
+            .count()
+            == bound::MAX_LABEL
+    }));
+}
+
+/// `omnichannel/contacts.search`: a contact whose id is over 255 bytes is
+/// refused and counted, the others kept; the page is read from a stream
+/// past 8 MiB; a contact past the element cap is refused and counted (only
+/// the record transport weighs an element against its cap).
+#[tokio::test]
+async fn contact_search_drops_only_the_refused_contact() {
+    let contact = |id: &str, name: String| json!({"_id": id, "name": name, "unknown": false});
+    let mut heavy = contact("heavy", "h".into());
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({
+        "contacts": [heavy, contact("c2", "n".into())],
+        "count": 2, "offset": 0, "total": 2, "success": true,
+    })
+    .to_string();
+    let page = serve_small(&body)
+        .await
+        .omnichannel_contacts_search(None, None, LivechatPage::new(0, 2))
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.items, |c| &c.id), ["c2"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (2, 1, 0));
+    let body = json!({
+        "contacts": [
+            contact("c1", "n".repeat(5 << 20)),
+            contact(&"c".repeat(300), "x".into()),
+            contact("c3", "n".repeat(5 << 20)),
+        ],
+        "count": 3, "offset": 0, "total": 3, "success": true,
+    })
+    .to_string();
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let page = c
+        .omnichannel_contacts_search(Some("x"), None, LivechatPage::new(0, 3))
+        .await
+        .unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(ids(&page.items, |c| &c.id), ["c1", "c3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+    assert_eq!(page.total, 3);
+    assert!(
+        page.items
+            .iter()
+            .all(|c| c.name.as_deref().unwrap().chars().count() == bound::MAX_LABEL)
+    );
+}
+
+/// `livechat/users/agent`: an agent whose id (the forward's target) is over
+/// 255 bytes is refused and counted, never offered with an empty id.
+#[tokio::test]
+async fn livechat_agents_drop_only_the_refused_agent() {
+    let agent = |id: &str| json!({"_id": id, "username": id.get(..8).unwrap_or(id), "name": "A"});
+    let body = json!({
+        "users": [agent("a1"), agent(&"a".repeat(300)), agent("a3")],
+        "count": 3, "offset": 0, "total": 3, "success": true,
+    })
+    .to_string();
+    let page = serve(&body)
+        .await
+        .livechat_agents(&AgentQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.items, |a| &a.id), ["a1", "a3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+}
+
+// ===== commit 6d, writer 3: teams, members without a key, moderation =====
+
+/// The team readers read their fixtures as before, now through the record
+/// transport (a body past 8 MiB is streamed); a missing `teamInfo` or
+/// `team` is the protocol error `field` gave, a missing `teams` list of
+/// `users.listTeams` an empty list.
+#[tokio::test]
+async fn team_readers_keep_their_fixtures() {
+    use rocketchat::models::{Team, TeamListItem, UserTeam};
+    use rocketchat::rest::CreateTeam;
+    let body = fixture("teams/teams_info.json");
+    let got = serve(&body)
+        .await
+        .teams_info(TeamRef::Id("T"))
+        .await
+        .unwrap();
+    assert_eq!(got, old_field::<Team>(&body, "teamInfo"));
+    let body = fixture("teams/teams_create.json");
+    let c = serve(&body).await;
+    let old = old_field::<Team>(&body, "team");
+    let create = CreateTeam {
+        name: "t".into(),
+        ..CreateTeam::default()
+    };
+    assert_eq!(c.teams_create(&create).await.unwrap(), old);
+    assert_eq!(c.channels_convert_to_team("R").await.unwrap(), old);
+    assert_eq!(c.groups_convert_to_team("R").await.unwrap(), old);
+    let body = fixture("teams/teams_list.json");
+    let c = serve(&body).await;
+    let got = c.teams_list(Page::default()).await.unwrap();
+    assert_eq!(got.items.len(), 1);
+    assert_eq!(got, old_paginated::<TeamListItem>(&body, "teams"));
+    assert_eq!(c.teams_list_all(Page::default()).await.unwrap(), got);
+    let body = fixture("teams/users_list_teams.json");
+    let got = serve(&body).await.users_list_teams("U").await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got, old_items::<UserTeam>(&body, "teams"));
+
+    let c = serve(r#"{"success":true}"#).await;
+    assert!(matches!(
+        c.teams_info(TeamRef::Id("T")).await,
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(
+        c.channels_convert_to_team("R").await,
+        Err(Error::Protocol(_))
+    ));
+    assert!(matches!(
+        c.teams_list(Page::default()).await,
+        Err(Error::Protocol(_))
+    ));
+    assert_eq!(c.users_list_teams("U").await.unwrap(), Vec::new());
+
+    // Past 8 MiB: streamed; the name over its bound is empty, the team kept.
+    let mut v = value(&fixture("teams/teams_info.json"));
+    v["teamInfo"]["name"] = json!("n".repeat(9 << 20));
+    let c = serve(&v.to_string()).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let got = c.teams_info(TeamRef::Id("T")).await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(got.name, "");
+    assert_eq!(got.room_id, "6aefd8abff2338a3f2a2fab0");
+
+    // Only the record transport weighs an element against its cap (the
+    // streamed-parse counter is shared by the tests running beside this one).
+    let mut v = value(&fixture("teams/teams_info.json"));
+    v["teamInfo"]["pad"] = json!("p".repeat(HEAVY_PAD));
+    v["team"] = v["teamInfo"].clone();
+    v["teams"] = json!([v["teamInfo"].clone(), {"_id": "t2", "roomId": "r2"}]);
+    let c = serve_small(&v.to_string()).await;
+    assert!(matches!(
+        c.teams_info(TeamRef::Id("T")).await,
+        Err(Error::Refused)
+    ));
+    assert!(matches!(c.teams_create(&create).await, Err(Error::Refused)));
+    assert!(matches!(
+        c.channels_convert_to_team("R").await,
+        Err(Error::Refused)
+    ));
+    assert!(matches!(
+        c.groups_convert_to_team("R").await,
+        Err(Error::Refused)
+    ));
+    let mine = c.users_list_teams("U").await.unwrap();
+    assert_eq!(ids(&mine, |t| &t.team.id), ["t2"]);
+}
+
+/// A team list entry whose `_id` or `roomId` is over 255 bytes is refused
+/// and counted, never listed with an empty id; the others are kept.
+#[tokio::test]
+async fn team_lists_drop_only_the_entry_with_a_long_id() {
+    let team = |id: &str, rid: &str| json!({"_id": id, "name": "t", "type": 0, "roomId": rid, "rooms": 1, "isOwner": true});
+    let body = json!({
+        "teams": [team("t1", "r1"), team(&"t".repeat(300), "r2"), team("t3", &"r".repeat(300)),
+                  team("t4", "r4")],
+        "count": 4, "offset": 0, "total": 4, "success": true,
+    })
+    .to_string();
+    let c = serve(&body).await;
+    let page = c.teams_list(Page::default()).await.unwrap();
+    assert_eq!(ids(&page.items, |t| &t.team.id), ["t1", "t4"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (4, 2, 0));
+    let page = c.teams_list_all(Page::default()).await.unwrap();
+    assert_eq!(ids(&page.items, |t| &t.team.id), ["t1", "t4"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (4, 2, 0));
+    let mine = c.users_list_teams("U").await.unwrap();
+    assert_eq!(ids(&mine, |t| &t.team.id), ["t1", "t4"]);
+}
+
+/// `e2e.getUsersOfRoomWithoutKey` reads its fixture as before, through the
+/// record transport (a body past 8 MiB is streamed); a member whose id is
+/// over 255 bytes is refused and a member whose public key is over 16 KiB
+/// is skipped as one without a key.
+#[tokio::test]
+async fn users_without_key_through_records() {
+    let body = fixture("e2e/get_users_of_room_without_key.json");
+    let got = serve(&body)
+        .await
+        .e2e_users_of_room_without_key("R")
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].user_id, "ebGaj7x9sYuAAaKZC");
+    let key = value(&body)["users"][0]["e2e"]["public_key"].clone();
+    assert_eq!(got[0].public_key, key.as_str().unwrap());
+    let user = |id: &str, key: &str| json!({"_id": id, "e2e": {"public_key": key}});
+    let long_key = "k".repeat(1 << 20);
+    let mut users: Vec<Value> = (0..10).map(|i| user(&format!("l{i}"), &long_key)).collect();
+    users.push(user(&"u".repeat(300), "jwk"));
+    users.push(user("good", "jwk"));
+    let body = json!({"users": users, "success": true}).to_string();
+    assert!(body.len() > 9 << 20);
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let got = c.e2e_users_of_room_without_key("R").await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(ids(&got, |u| &u.user_id), ["good"]);
+    assert_eq!(got[0].public_key, "jwk");
+    // Only the record transport weighs an element against its cap.
+    let mut heavy = user("heavy", "jwk");
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"users": [heavy, user("good", "jwk")], "success": true}).to_string();
+    let got = serve_small(&body)
+        .await
+        .e2e_users_of_room_without_key("R")
+        .await
+        .unwrap();
+    assert_eq!(ids(&got, |u| &u.user_id), ["good"]);
+    let got = serve(r#"{"success":true}"#)
+        .await
+        .e2e_users_of_room_without_key("R")
+        .await
+        .unwrap();
+    assert!(got.is_empty());
+}
+
+/// `e2e.fetchUsersWaitingForGroupKey` gates each entry of each room: an
+/// over-long key or id skips that member only.
+#[tokio::test]
+async fn waiting_users_are_gated_per_entry() {
+    let body = json!({
+        "usersWaitingForE2EKeys": {
+            "r1": [
+                {"_id": "long-key", "public_key": "k".repeat(1 << 20)},
+                {"_id": "good", "public_key": "jwk"},
+                {"_id": "u".repeat(300), "public_key": "jwk"},
+                7,
+            ],
+            "r2": [{"_id": "good2", "public_key": "jwk2"}],
+        },
+        "success": true,
+    })
+    .to_string();
+    let got = serve(&body)
+        .await
+        .e2e_users_waiting_for_group_key(&["r1", "r2"])
+        .await
+        .unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(ids(&got["r1"], |u| &u.user_id), ["good"]);
+    assert_eq!(got["r1"][0].public_key, "jwk");
+    assert_eq!(ids(&got["r2"], |u| &u.user_id), ["good2"]);
+}
+
+/// `moderation.userReports`: a row whose reported user has no usable id
+/// (absent, or over 255 bytes) is refused and counted, never listed with
+/// an empty id; `moderation.reportsByUsers` refuses a row whose `userId`
+/// is over 255 bytes the same way.
+#[tokio::test]
+async fn user_reports_drop_only_the_row_without_a_user_id() {
+    let row = |user: Value| json!({"reportedUser": user, "count": 1});
+    let body = json!({
+        "reports": [row(json!({"_id": "u1"})), row(json!({"username": "x"})),
+                    row(json!({"_id": "u".repeat(300)})), row(json!({"_id": "u4"}))],
+        "count": 4, "offset": 0, "total": 4, "success": true,
+    })
+    .to_string();
+    let page = serve(&body)
+        .await
+        .moderation_user_reports(&ModerationFilter::default(), &AdminPage::new(0, 4))
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.items, |r| &r.reported_user.id), ["u1", "u4"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (4, 2, 0));
+
+    let row = |id: &str| json!({"userId": id, "count": 1, "message": "m".repeat(5000)});
+    let body = json!({
+        "reports": [row("a1"), row(&"a".repeat(300)), row("a3")],
+        "count": 3, "offset": 0, "total": 3, "success": true,
+    })
+    .to_string();
+    let page = serve(&body)
+        .await
+        .moderation_reports_by_users(&ModerationFilter::default(), &AdminPage::new(0, 3))
+        .await
+        .unwrap();
+    assert_eq!(ids(&page.items, |r| &r.user_id), ["a1", "a3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+    assert!(
+        page.items.iter().all(|r| {
+            r.message.as_deref().unwrap().chars().count() == bound::MAX_REPORT_ROW_TEXT
+        })
+    );
+}
+
+/// `directory` (commit 6b-3): a row past the element cap is left out (only
+/// the record transport weighs a row against its cap), a row with an
+/// over-long id is refused and one that is not a row is dropped, each
+/// alone; the fixtures read as through `serde_json`; a body past 8 MiB is
+/// streamed and its long titles and topics are cut.
+#[tokio::test]
+async fn directory_rows_through_records() {
+    use rocketchat::models::DirectoryEntry;
+    use rocketchat::rest::Query;
+    let q = Query::new().push("type", "channels");
+    let row = |id: &str, text: &str| {
+        json!({"_id": id, "t": "c", "name": id, "fname": text, "topic": text, "usersCount": 2,
+               "ts": "2026-11-07T21:48:45.593Z"})
+    };
+    let mut heavy = row("heavy", "h");
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"result": [row("r1", "a"), heavy, row("r3", "b")],
+                      "count": 3, "offset": 0, "total": 3, "success": true})
+    .to_string();
+    let page = serve_small(&body).await.directory(&q).await.unwrap();
+    assert_eq!(ids(&page.items, |r| &r.id), ["r1", "r3"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (3, 1, 0));
+
+    for name in [
+        "directory_channels.json",
+        "directory_users.json",
+        "directory_teams.json",
+    ] {
+        let body = fixture(name);
+        let got = serve(&body).await.directory(&q).await.unwrap();
+        assert_eq!(
+            got,
+            old_paginated::<DirectoryEntry>(&body, "result"),
+            "{name}"
+        );
+        assert!(!got.items.is_empty() && got.total > 0, "{name}");
+    }
+
+    let body = json!({"result": [row("r1", "a"), row(&"r".repeat(300), "x"), json!(5),
+                                 json!({"name": "no id"}), row("r5", "b")],
+                      "count": 5, "offset": 25, "total": 60, "success": true})
+    .to_string();
+    let page = serve(&body).await.directory(&q).await.unwrap();
+    assert_eq!(ids(&page.items, |r| &r.id), ["r1", "r5"]);
+    assert_eq!((page.raw_len, page.refused, page.dropped), (5, 1, 2));
+    assert_eq!((page.offset, page.total), (25, 60));
+
+    let rows: Vec<Value> = (0..10)
+        .map(|i| row(&format!("r{i}"), &"t".repeat(1 << 20)))
+        .collect();
+    let body =
+        json!({"result": rows, "count": 10, "offset": 0, "total": 10, "success": true}).to_string();
+    assert!(body.len() > 9 << 20);
+    let c = serve(&body).await;
+    let (started, _) = rocketchat::rest::streamed_parses();
+    let page = c.directory(&q).await.unwrap();
+    assert!(rocketchat::rest::streamed_parses().0 > started);
+    assert_eq!(page.items.len(), 10);
+    assert!(page.items.iter().all(|r| {
+        r.fname.as_deref().unwrap().chars().count() == bound::MAX_LABEL
+            && r.topic.as_deref().unwrap().chars().count() == bound::MAX_LABEL
+    }));
+}
+
+/// `im.members` and the files lists (`channels.files`, `groups.files`,
+/// `im.files`) read one record at a time: a member or a file past the cap is
+/// left out alone. The captured answers give the models of the whole-body
+/// read; a file with an over-long id is refused and a non-object dropped,
+/// each counted, and the page keeps the server's numbers; encrypted
+/// metadata over 64 KiB is dropped and marked.
+#[tokio::test]
+async fn files_and_direct_members_through_records() {
+    use rocketchat::models::{FileItem, RoomType};
+    let opts = RoomMembersOptions::default();
+    let body = format!(
+        r#"{{"members":[{},{}],"count":2,"offset":4,"total":9,"success":true}}"#,
+        padded("u1", "", HEAVY_PAD),
+        padded("u2", "", 0),
+    );
+    let m = serve_small(&body)
+        .await
+        .im_members("D", &opts)
+        .await
+        .unwrap();
+    assert_eq!(ids(&m.items, |u| &u.id), ["u2"]);
+    assert_eq!((m.count, m.offset, m.total), (2, 4, 9));
+    assert_eq!((m.raw_len, m.refused, m.dropped), (2, 1, 0));
+    let file = |id: &str| json!({"_id": id, "name": format!("{id}.txt"), "size": 3});
+    let mut heavy = file("heavy");
+    heavy["pad"] = json!("p".repeat(HEAVY_PAD));
+    let body = json!({"files": [file("f1"), heavy, file("f3")],
+                      "count": 3, "offset": 0, "total": 3, "success": true})
+    .to_string();
+    for t in [RoomType::Channel, RoomType::Private, RoomType::Direct] {
+        let p = serve_small(&body)
+            .await
+            .room_files(t, "R", None, None, 0, 25)
+            .await
+            .unwrap();
+        assert_eq!(ids(&p.items, |f| &f.id), ["f1", "f3"], "{t:?}");
+        assert_eq!((p.raw_len, p.refused, p.dropped), (3, 1, 0));
+    }
+
+    let body = fixture("channels_files.json");
+    let got = serve(&body)
+        .await
+        .room_files(RoomType::Channel, "R", None, None, 0, 25)
+        .await
+        .unwrap();
+    assert_eq!(got.items.len(), 2);
+    assert_eq!(got, old_paginated::<FileItem>(&body, "files"));
+    let body = fixture("channels_members.json");
+    let got = serve(&body).await.im_members("D", &opts).await.unwrap();
+    assert!(!got.items.is_empty());
+    assert_eq!(got, old_paginated::<UserSummary>(&body, "members"));
+
+    let mut big = file("f5");
+    big["content"] = json!({"algorithm": "rc.v1.aes-sha2", "ciphertext": "c".repeat(70 << 10)});
+    let body = json!({"files": [file("f1"), file(&"f".repeat(300)), json!(5), big],
+                      "count": 4, "offset": 25, "total": 60, "success": true})
+    .to_string();
+    let p = serve(&body)
+        .await
+        .room_files(RoomType::Channel, "R", None, None, 25, 25)
+        .await
+        .unwrap();
+    assert_eq!(ids(&p.items, |f| &f.id), ["f1", "f5"]);
+    assert_eq!((p.raw_len, p.refused, p.dropped), (4, 1, 1));
+    assert_eq!((p.offset, p.total), (25, 60));
+    assert!(p.has_more());
+    assert!(p.items[1].content.is_none() && p.items[1].content_dropped);
 }

@@ -486,9 +486,8 @@ pub trait ServiceKey: std::fmt::Debug + Default + Send + 'static {
     const DIRTY: Dirty;
     /// Name in log lines.
     const LOG: &'static str;
-    /// Edits growing the synced keys past [`core::BUDGET_BYTES`] are
-    /// refused.
-    const BUDGETED: bool = true;
+    /// Edits growing all synced keys together past this are refused.
+    const BUDGET: usize = core::BUDGET_BYTES;
     /// The blob as the subscriptions last showed it.
     fn stored(ws: &Workspace) -> &Self::Blob;
     /// The pending edits the workspace shows.
@@ -501,8 +500,8 @@ pub trait ServiceKey: std::fmt::Debug + Default + Send + 'static {
         false
     }
     /// Edits the budget lets through (Later's seed: one small entry that
-    /// must not be refused and retried on every update when unbudgeted
-    /// keys fill the budget).
+    /// must not be refused and retried on every update when the flags fill
+    /// the budget; a removal of a flag).
     fn unbudgeted(_edit: &<Self::Blob as EditBlob>::Edit) -> bool {
         false
     }
@@ -643,7 +642,7 @@ impl<K: ServiceKey> BlobSync<K> {
     /// Records a user's edit: shown at once, pushed after [`COALESCE`].
     /// Returns whether anything changed (`false` also while signed out).
     /// Refused when it would grow the synced keys past
-    /// [`core::BUDGET_BYTES`] ([`ServiceKey::BUDGETED`]).
+    /// [`ServiceKey::BUDGET`].
     pub fn edit(
         &mut self,
         ws: &mut Workspace,
@@ -659,7 +658,7 @@ impl<K: ServiceKey> BlobSync<K> {
         if !next.apply_edit(K::stored(ws), edit, now_ms, device)? {
             return Ok(false);
         }
-        if K::BUDGETED && !K::unbudgeted(edit) {
+        if !K::unbudgeted(edit) {
             let key = <K::Blob as SyncBlob>::KEY;
             let others: usize = charged(ws, now_ms)
                 .iter()
@@ -668,7 +667,7 @@ impl<K: ServiceKey> BlobSync<K> {
                 .sum();
             let before = others + blob_bytes::<K>(ws, &self.overlay, now_ms);
             let after = others + blob_bytes::<K>(ws, &next, now_ms);
-            if !core::fits_budget(before, after) {
+            if !core::fits_budget(before, after, K::BUDGET) {
                 tracing::debug!(
                     key = K::LOG,
                     bytes = after,
@@ -1427,47 +1426,165 @@ mod tests {
         assert_eq!(s.edit(&mut ws, &gone, "dev", t0), Ok(true));
     }
 
+    const DAY_MS: i64 = 24 * 3600 * 1000;
+
+    /// Removed thread flags of DMs (real-shaped: 17-character ids, a
+    /// 34-character room id, a 17-character device id) stamped `age_ms` ago:
+    /// 116 bytes each as written.
+    fn removed_flags(count: usize, age_ms: i64) -> FlagBlob {
+        let t = now_ms() - age_ms;
+        let threads: serde_json::Map<String, Value> = (0..count)
+            .map(|n| {
+                let rid = format!("u{n:0>16}v{n:0>16}");
+                let entry =
+                    serde_json::json!({"c": null, "rid": rid, "t": t, "d": "Zx9Yw8Vu7Ts6Rq5Po"});
+                (format!("T{n:0>16}"), entry)
+            })
+            .collect();
+        FlagBlob::from_value_at(
+            Some(&serde_json::json!({"v": 1, "threads": threads})),
+            now_ms(),
+        )
+    }
+
+    fn flags_with(ws: &mut Workspace, blob: &FlagBlob) -> FlagSync {
+        let mut s = FlagSync::default();
+        s.follow_account(Some("me"), |_| blob.clone());
+        s.apply(ws);
+        s
+    }
+
+    fn dm_thread(n: usize, color: Option<FlagColor>) -> FlagEdit {
+        FlagEdit::Thread {
+            rid: format!("a{n:0>16}b{n:0>16}"),
+            tmid: format!("N{n:0>16}"),
+            color,
+        }
+    }
+
+    /// Flags removed in the last 30 days count: past
+    /// [`core::FLAGS_BUDGET_BYTES`] a new flag is refused with
+    /// [`FlagError::Budget`] (not `Full`: far fewer than 1,000 are flagged),
+    /// and once those removals are 30 days old it passes.
     #[test]
-    fn flags_are_not_refused_by_the_budget_but_their_live_entries_count() {
+    fn flag_edits_past_their_budget_are_refused_and_heal_after_expiry() {
         let mut ws = ws();
-        let mut flags = synced();
+        let mut flags = flags_with(&mut ws, &removed_flags(1680, DAY_MS));
         let t0 = Instant::now();
-        // Flagged and cleared over time: the tombstones alone are far over
-        // the budget.
-        for n in 0..500 {
-            let rid = long_id(n);
-            assert_eq!(flags.edit(&mut ws, &room(&rid), "dev", t0), Ok(true));
-            let off = FlagEdit::Room { rid, color: None };
-            assert_eq!(flags.edit(&mut ws, &off, "dev", t0), Ok(true));
-        }
-        let full = core::key_bytes(FLAGS_KEY, &flags.overlay().to_value());
-        assert!(full > core::BUDGET_BYTES, "{full}");
-        assert!(service_bytes(&ws, now_ms()) < 1024, "tombstones are free");
-        assert_eq!(
-            flags.edit(&mut ws, &room("new"), "dev", t0),
-            Ok(true),
-            "a new flag is still accepted"
-        );
-        let mut toy = toy_synced();
-        assert_eq!(toy.edit(&mut ws, &room("t0"), "dev", t0), Ok(true));
-        // Live flags past the budget: accepted (flags keep their own cap),
-        // but the budgeted keys cannot grow any more.
-        let mut m = 0;
-        while service_bytes(&ws, now_ms()) <= core::BUDGET_BYTES {
-            let rid = format!("x{m:0>119}");
-            assert_eq!(flags.edit(&mut ws, &room(&rid), "dev", t0), Ok(true));
-            m += 1;
-        }
-        assert!(m < rustket_core::flags::MAX_FLAGGED_ITEMS);
-        assert_eq!(
-            toy.edit(&mut ws, &room("t1"), "dev", t0),
-            Err(Toy::too_large())
-        );
-        let gone = FlagEdit::Room {
-            rid: "t0".into(),
-            color: None,
+        let mut n = 0;
+        let refused = loop {
+            match flags.edit(&mut ws, &dm_thread(n, Some(FlagColor::Blue)), "dev", t0) {
+                Ok(true) => n += 1,
+                Ok(false) => unreachable!(),
+                Err(e) => break e,
+            }
+            assert!(n < 100, "never refused");
         };
-        assert_eq!(toy.edit(&mut ws, &gone, "dev", t0), Ok(true));
+        assert_eq!(refused, FlagError::Budget);
+        assert!(n > 0, "room for some");
+        assert_eq!(ws.flags().len(), n);
+        let shown = service_bytes(&ws, now_ms());
+        assert!(shown <= core::FLAGS_BUDGET_BYTES, "{shown}");
+        assert!(shown > core::FLAGS_BUDGET_BYTES - 120, "{shown}");
+        // A month on: the removals were 31 days ago.
+        let mut later = flags.overlay().clone();
+        for m in later.threads.values_mut().filter(|m| m.color.is_none()) {
+            m.stamp.t -= 30 * DAY_MS;
+        }
+        let mut flags = flags_with(&mut ws, &later);
+        assert_eq!(ws.flags().len(), n);
+        assert_eq!(
+            flags.edit(&mut ws, &dm_thread(n, Some(FlagColor::Blue)), "dev", t0),
+            Ok(true)
+        );
+        assert!(service_bytes(&ws, now_ms()) < 64 * 1024);
+    }
+
+    /// Removing always passes, also over the budget (written by an older
+    /// build) and when the removal makes the stored form longer: an entry
+    /// without a stamp (a bare color) becomes a stamped removal.
+    #[test]
+    fn a_flag_removal_always_passes_over_the_budget() {
+        let mut ws = ws();
+        let mut over = removed_flags(1700, DAY_MS);
+        let stamped = |c: &str, d: &str| serde_json::json!({"c": c, "rid": "u0000000000000001v0000000000000002", "t": now_ms() - DAY_MS, "d": d});
+        over.merge(&FlagBlob::from_value_at(
+            Some(&serde_json::json!({
+                "rooms": {"Rbare": "red", "Rgreen": {"c": "green", "t": 5, "d": "x"}},
+                "threads": {"Tother": stamped("purple", "x"), "Tmine": stamped("orange", "dev")},
+                "names": {"blue": {"n": "Срочно", "t": 5, "d": "x"}},
+            })),
+            now_ms(),
+        ));
+        let mut flags = flags_with(&mut ws, &over);
+        assert!(service_bytes(&ws, now_ms()) > core::FLAGS_BUDGET_BYTES);
+        let t0 = Instant::now();
+        assert_eq!(
+            flags.edit(&mut ws, &dm_thread(0, Some(FlagColor::Red)), "dev", t0),
+            Err(FlagError::Budget)
+        );
+        let removals = [
+            room_off("Rbare"),
+            FlagEdit::Thread {
+                rid: "u0000000000000001v0000000000000002".into(),
+                tmid: "Tother".into(),
+                color: None,
+            },
+            FlagEdit::Thread {
+                rid: "u0000000000000001v0000000000000002".into(),
+                tmid: "Tmine".into(),
+                color: None,
+            },
+            FlagEdit::ClearColor(FlagColor::Green),
+            FlagEdit::Rename {
+                color: FlagColor::Blue,
+                name: None,
+            },
+        ];
+        let mut grew = false;
+        for e in &removals {
+            let before = service_bytes(&ws, now_ms());
+            assert_eq!(
+                flags.edit(&mut ws, e, "dev-of-a-longer-id", t0),
+                Ok(true),
+                "{e:?}"
+            );
+            grew |= service_bytes(&ws, now_ms()) > before;
+        }
+        assert!(grew, "a removal that grows the stored form passed too");
+        assert!(ws.flags().is_empty());
+        assert_eq!(ws.flags().name(FlagColor::Blue), None);
+    }
+
+    fn room_off(rid: &str) -> FlagEdit {
+        FlagEdit::Room {
+            rid: rid.into(),
+            color: None,
+        }
+    }
+
+    /// Later's edits (64 KiB of all keys) count the flags' removals of the
+    /// last 30 days, and no longer once they expired.
+    #[test]
+    fn later_edits_count_flag_tombstones() {
+        use rustket_core::later::{LaterBlob, LaterEdit, LaterStatus};
+        let done = LaterEdit::Status {
+            rid: "r1".into(),
+            mid: "m1".into(),
+            ts_ms: None,
+            status: LaterStatus::Done,
+        };
+        let t0 = Instant::now();
+        // 600 removals (about 68 KiB), no flag left.
+        for (age, fits) in [(DAY_MS, false), (31 * DAY_MS, true)] {
+            let mut ws = ws();
+            let _flags = flags_with(&mut ws, &removed_flags(600, age));
+            assert!(ws.flags().is_empty());
+            let mut later = super::super::later_sync::LaterSync::default();
+            later.follow_account(Some("me"), |_| LaterBlob::default());
+            let res = later.edit(&mut ws, &done, "dev", t0);
+            assert_eq!(res.is_ok(), fits, "{age}: {res:?}");
+        }
     }
 
     #[test]

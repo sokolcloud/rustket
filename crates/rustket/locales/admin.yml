@@ -2567,6 +2567,12 @@ admin.users.email:
   es: "Correo electrónico"
   th: "อีเมล"
   zh: "电子邮件"
+admin.users.email_too_long:
+  en: "An e-mail address of this user is too long to show here. Type a new one to replace it; until then “E-mail verified” can't be changed."
+  ru: "Один из адресов почты этого пользователя слишком длинный, чтобы показать его здесь. Введите новый, чтобы заменить его; до тех пор «Почта подтверждена» изменить нельзя."
+  es: "Una dirección de correo electrónico de este usuario es demasiado larga para mostrarla aquí. Escribe una nueva para reemplazarla; hasta entonces no se puede cambiar «Correo electrónico verificado»."
+  th: "ที่อยู่อีเมลของผู้ใช้นี้ยาวเกินกว่าจะแสดงที่นี่ได้ พิมพ์ที่อยู่ใหม่เพื่อแทนที่ ก่อนหน้านั้นจะเปลี่ยน “ยืนยันอีเมลแล้ว” ไม่ได้"
+  zh: "该用户的某个电子邮件地址过长，无法在此显示。请输入新地址以替换它；在此之前无法更改“电子邮件已验证”。"
 admin.users.empty:
   en: "No users found."
   ru: "Пользователи не найдены."
@@ -2717,6 +2723,12 @@ admin.users.roles:
   es: "Roles"
   th: "บทบาท"
   zh: "角色"
+admin.users.roles_too_many:
+  en: "This user has more roles than are shown here, so roles can't be changed in this dialog."
+  ru: "У этого пользователя больше ролей, чем показано здесь, поэтому роли нельзя изменить в этом окне."
+  es: "Este usuario tiene más roles de los que se muestran aquí, por lo que no se pueden cambiar los roles en este diálogo."
+  th: "ผู้ใช้นี้มีบทบาทมากกว่าที่แสดงที่นี่ จึงไม่สามารถเปลี่ยนบทบาทในหน้าต่างนี้ได้"
+  zh: "该用户的角色多于此处显示的数量，因此无法在此对话框中更改角色。"
 admin.users.roles_updated:
   en: "Roles updated"
   ru: "Роли обновлены"
@@ -2729,6 +2741,12 @@ admin.users.rooms:
   es: "Salas"
   th: "ห้อง"
   zh: "聊天室"
+admin.users.rooms_more:
+  en: "Rooms not shown: %{count}"
+  ru: "Не показано комнат: %{count}"
+  es: "Salas no mostradas: %{count}"
+  th: "ห้องที่ไม่ได้แสดง: %{count}"
+  zh: "未显示的聊天室：%{count}"
 admin.users.rooms_removed:
   en: "These rooms will be deleted: %{rooms}"
   ru: "Эти комнаты будут удалены: %{rooms}"

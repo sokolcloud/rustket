@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use rocketchat::ServerUrl;
+use rocketchat::bound::text;
 use rocketchat::e2e::{FileCipher, FileKey, Sha256Hasher};
 use rocketchat::models::MessageAttachment;
 use rust_i18n::t;
@@ -26,6 +27,10 @@ pub const FRAGMENT: &str = "#rustket-e2e-";
 
 /// Most files remembered (oldest dropped first).
 const MAX_FILES: usize = 4096;
+
+/// A decrypted file name is cut to this many bytes, as the gate cuts a
+/// file name the server sends (`FILE_INFO`, `FILE_ITEM`).
+const FILE_NAME_BYTES: usize = 1024;
 
 #[derive(Clone)]
 struct Entry {
@@ -170,20 +175,23 @@ fn missing_key() {
 
 /// Decrypts the metadata (`content`) of the encrypted uploads in a files
 /// list (§7.7): name, type and type group are replaced and the download URL
-/// is marked for decryption. Files that cannot be decrypted get a
-/// placeholder name and no URL (nothing to download).
+/// is marked for decryption; a decrypted name is cut as the gate cuts a
+/// file name (1 KiB). Files that cannot be decrypted, and those whose
+/// metadata the gate dropped as too large, get a placeholder name and no
+/// URL (nothing to download).
 pub fn process_file_items(
     ws: &Workspace,
     server: &ServerUrl,
     rid: &str,
-    items: &mut [crate::room::panel::api::FileItem],
+    items: &mut [rocketchat::models::FileItem],
 ) {
     let mgr = ws.e2e();
     for f in items.iter_mut() {
-        let Some(content) = f.content.take() else {
+        let content = f.content.take();
+        if content.is_none() && !f.content_dropped {
             continue;
-        };
-        let meta = mgr.and_then(|m| m.decrypt_file_metadata(rid, &content).ok());
+        }
+        let meta = content.and_then(|c| mgr.and_then(|m| m.decrypt_file_metadata(rid, &c).ok()));
         let url = f.download_path().map(str::to_owned);
         match (meta, url) {
             (Some(meta), Some(url)) if meta.encryption.is_some() => {
@@ -208,6 +216,9 @@ pub fn process_file_items(
                 ));
                 f.url = None;
                 f.name = meta.name;
+                if let Some(at) = text::label_cut_bytes(&f.name, FILE_NAME_BYTES) {
+                    text::cut_owned(&mut f.name, at, Some(text::ELLIPSIS));
+                }
                 f.mime = Some(meta.type_).filter(|t| !t.is_empty());
                 f.type_group = Some(meta.type_group).filter(|t| !t.is_empty());
             }
@@ -459,5 +470,66 @@ mod tests {
         };
         mark_attachment(&mut a, &server, "r", "m", 0);
         assert_eq!(a.image_url.as_deref(), Some("/file-upload/x/y.png"));
+    }
+
+    /// Encrypted uploads of a files list, read through the gate: a decrypted
+    /// name over 1 KiB is cut; a file whose metadata was over 64 KiB (the gate
+    /// dropped it) is a file that cannot be decrypted, with nothing to
+    /// download, as one whose metadata does not decrypt; a plain file is left
+    /// as the server sent it.
+    #[tokio::test]
+    async fn file_items_cut_names_and_treat_dropped_content_as_undecryptable() {
+        use rocketchat::e2e::FileMetadata;
+        use rocketchat::models::FileItem;
+        use serde_json::{Value, json};
+        let rid = "r-files";
+        let (mgr, key, server) = super::super::shown::tests::manager_with_key(rid).await;
+        let mut ws = Workspace::new();
+        ws.set_e2e(Some(mgr));
+        let fk = FileKey::generate();
+        let content = |name: &str| {
+            let meta = FileMetadata::new(name, "text/plain", fk.to_attachment(), "00".into());
+            key.encrypt_json(&serde_json::to_value(meta).unwrap())
+                .unwrap()
+                .to_json()
+        };
+        let item = |id: &str, content: Value| -> FileItem {
+            serde_json::from_value(json!({"_id": id, "name": "upload", "size": 3,
+                "path": format!("/file-upload/{id}/upload"), "content": content}))
+            .unwrap()
+        };
+        let long = "é".repeat(3000);
+        let mut items = vec![
+            item("f1", content("notes.txt")),
+            item("f2", content(&long)),
+            item("f3", content(&"n".repeat(70 << 10))),
+            item(
+                "f4",
+                json!({"algorithm": "rc.v1.aes-sha2", "ciphertext": "AAAA"}),
+            ),
+            item("f5", Value::Null),
+        ];
+        assert!(items[2].content.is_none() && items[2].content_dropped);
+        process_file_items(&ws, &server, rid, &mut items);
+
+        assert_eq!(items[0].name, "notes.txt");
+        assert!(items[0].path.as_deref().is_some_and(is_marked));
+        assert_eq!(items[0].type_group.as_deref(), Some("text"));
+
+        let cut = &items[1].name;
+        assert!(cut.len() <= FILE_NAME_BYTES && cut.len() > FILE_NAME_BYTES - 8);
+        assert!(cut.ends_with(text::ELLIPSIS) && long.starts_with(cut.trim_end_matches('…')));
+        assert!(items[1].path.as_deref().is_some_and(is_marked));
+
+        let undecryptable = t!("e2e.encrypted_file");
+        for f in &items[2..4] {
+            assert_eq!(f.name, undecryptable, "{}", f.id);
+            assert_eq!((f.path.as_deref(), f.url.as_deref()), (None, None));
+            assert_eq!((f.mime.as_deref(), f.type_group.as_deref()), (None, None));
+            assert_eq!(f.download_path(), None);
+        }
+
+        assert_eq!(items[4].name, "upload");
+        assert_eq!(items[4].download_path(), Some("/file-upload/f5/upload"));
     }
 }

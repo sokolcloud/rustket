@@ -407,9 +407,15 @@ impl Uploads {
                 // Mention groups expand first, as in the composer: the
                 // `@all` check and the upload see the same text.
                 let text = caption(ctx.workspace, ctx.server_id, ctx.rid, &d.message);
-                // Both texts stay in the dialog.
+                // Both texts stay in the dialog. An encrypted upload's
+                // caption must also fit once encrypted (the upload checks
+                // the whole message again before the file goes out).
                 if super::composer::text::too_many_bytes(&text)
                     || super::composer::text::too_many_bytes(d.description.trim())
+                    || (matches!(
+                        crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid),
+                        crate::e2e::outgoing::UploadMode::Encrypt(_)
+                    ) && crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, &text))
                 {
                     return Action::effect(super::composer::too_many_bytes());
                 }

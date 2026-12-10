@@ -220,9 +220,16 @@ pub fn apply_event_for(
             username,
             status,
             status_text,
+            status_text_cut,
             status_expires_at,
         } => {
-            ws.apply_user_status(uid, Some(username), *status, status_text.as_deref());
+            ws.apply_user_status_marked(
+                uid,
+                Some(username),
+                *status,
+                status_text.as_deref(),
+                *status_text_cut,
+            );
             ws.apply_status_expiry(uid, *status_expires_at);
             Followup::None
         }
@@ -801,6 +808,7 @@ mod tests {
                 username: "bob".into(),
                 status: UserStatus::Busy,
                 status_text: None,
+                status_text_cut: false,
                 status_expires_at: None,
             },
         );
@@ -856,6 +864,7 @@ mod tests {
                 username: "x".into(),
                 status: UserStatus::Busy,
                 status_text: Some(text.into()),
+                status_text_cut: false,
                 status_expires_at: expires,
             };
         // Set from another client.

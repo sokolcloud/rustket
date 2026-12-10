@@ -1,0 +1,99 @@
+{
+  "result": [
+    {
+      "_id": "6b07ebf5941c9f15775d3633",
+      "fname": "core-in-1795681269256-zna7",
+      "name": "core-in-1795681269256-zna7",
+      "t": "c",
+      "usersCount": 0,
+      "ts": "2026-11-26T08:21:09.295Z",
+      "default": false,
+      "lastMessage": {
+        "_id": "DQRHtxMaYnDkumdXL",
+        "msg": "@all heads up",
+        "rid": "6b07ebf5941c9f15775d3633",
+        "ts": "2026-11-26T08:21:11.727Z",
+        "u": {
+          "_id": "rPtrpnTDwryHfekQf",
+          "username": "core-inb-1795681267878-qjju",
+          "name": "Name core-inb-1795681267878-qjju"
+        },
+        "_updatedAt": "2026-11-26T08:21:11.950Z",
+        "md": [
+          {
+            "type": "PARAGRAPH",
+            "value": [
+              {
+                "type": "MENTION_USER",
+                "value": {
+                  "type": "PLAIN_TEXT",
+                  "value": "all"
+                }
+              },
+              {
+                "type": "PLAIN_TEXT",
+                "value": " heads up"
+              }
+            ]
+          }
+        ],
+        "mentions": [
+          {
+            "_id": "all",
+            "username": "all"
+          }
+        ],
+        "channels": [],
+        "urls": []
+      }
+    },
+    {
+      "_id": "6af68c5ed8438713876e971c",
+      "fname": "design",
+      "name": "design",
+      "t": "c",
+      "usersCount": 6,
+      "ts": "2026-11-13T04:04:46.885Z",
+      "default": false,
+      "lastMessage": {
+        "rid": "6af68c5ed8438713876e971c",
+        "msg": "On it",
+        "ts": "2026-11-13T04:04:51.462Z",
+        "u": {
+          "_id": "ZedCqshJg54xQekjG",
+          "username": "priya",
+          "name": "Priya Raman"
+        },
+        "_id": "Y926xqCbKYw3nsLxQ",
+        "_updatedAt": "2026-11-13T04:04:51.466Z",
+        "md": [
+          {
+            "type": "PARAGRAPH",
+            "value": [
+              {
+                "type": "PLAIN_TEXT",
+                "value": "On it"
+              }
+            ]
+          }
+        ],
+        "mentions": [],
+        "channels": [],
+        "urls": []
+      }
+    },
+    {
+      "_id": "6aef4adcf7fd70825211750c",
+      "fname": "dev-private",
+      "name": "dev-private",
+      "t": "p",
+      "usersCount": 3,
+      "ts": "2026-11-07T15:59:24.666Z",
+      "default": false
+    }
+  ],
+  "count": 3,
+  "offset": 0,
+  "total": 98,
+  "success": true
+}

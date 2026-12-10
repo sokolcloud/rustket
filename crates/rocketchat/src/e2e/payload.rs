@@ -16,7 +16,7 @@ use crate::models::{FileInfo, MessageAttachment, lenient};
 /// (`payload_pruned`, and `text_cut` / `cut_attachments` / `more_attachments`
 /// / `part_hidden` for the parts it describes), to be merged into the marks
 /// of the message the payload is merged into (`Marks::merge`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct DecryptedMessage {
     /// `msg`, or the legacy `text` when there is no `msg`.
     pub msg: Option<String>,
@@ -25,6 +25,30 @@ pub struct DecryptedMessage {
     pub file: Option<FileInfo>,
     /// What the gate cut of the plaintext; `payload_pruned` when anything was.
     pub bounded: MessageMarks,
+    /// Weight of the walked plaintext (design §3.3.3), set by the gate; 0
+    /// for a payload built in code.
+    pub weight: u32,
+}
+
+/// Field by field, without `weight`: it measures the JSON the payload was
+/// read from, not the payload (as `Message`'s). The destructuring names
+/// every field, so a new one cannot be left out.
+impl PartialEq for DecryptedMessage {
+    fn eq(&self, o: &Self) -> bool {
+        let Self {
+            msg,
+            attachments,
+            files,
+            file,
+            bounded,
+            weight: _,
+        } = self;
+        *msg == o.msg
+            && *attachments == o.attachments
+            && *files == o.files
+            && *file == o.file
+            && *bounded == o.bounded
+    }
 }
 
 impl Bounded for DecryptedMessage {
@@ -32,7 +56,7 @@ impl Bounded for DecryptedMessage {
 
     /// Reads the walked plaintext (never fails on an object: invalid entries
     /// are skipped).
-    fn from_walked(v: Value, marks: MessageMarks, _weight: u32) -> serde_json::Result<Self> {
+    fn from_walked(v: Value, marks: MessageMarks, weight: u32) -> serde_json::Result<Self> {
         let o = v
             .as_object()
             .ok_or_else(|| serde::de::Error::custom("expected an object"))?;
@@ -49,6 +73,7 @@ impl Bounded for DecryptedMessage {
                 .get("file")
                 .and_then(|v| serde_json::from_value(v.clone()).ok()),
             bounded: marks,
+            weight,
         })
     }
 }

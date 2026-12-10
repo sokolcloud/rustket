@@ -189,6 +189,10 @@ pub enum E2eManagerError {
     /// The room has no key id yet (nothing to reset).
     #[error("the room has no encryption key yet")]
     NoRoomKeyId,
+    /// The encrypted message would be over what a client keeps of one (the
+    /// message gate would remove its `content`).
+    #[error("the encrypted message is too large")]
+    TooLarge,
     #[error(transparent)]
     Crypto(#[from] E2eError),
     #[error(transparent)]

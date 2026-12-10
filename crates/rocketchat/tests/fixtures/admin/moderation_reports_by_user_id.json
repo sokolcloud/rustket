@@ -1,0 +1,32 @@
+{
+  "user": null,
+  "reports": [
+    {
+      "_id": "6b18b1069e868253c32bd8c0",
+      "description": "rustket live test",
+      "reportedBy": {
+        "_id": "toBHj2LrKNEoDXWuE",
+        "name": "rkrepa-1796780293047-xdqw",
+        "username": "rkrepa-1796780293047-xdqw",
+        "createdAt": null
+      },
+      "reportedUser": {
+        "_id": "BL3wQZDJCWb7dZJTL",
+        "createdAt": "2026-12-09T01:38:14.052Z",
+        "username": "rkrepb-1796780293993-j2wy",
+        "emails": [
+          {
+            "address": "rkrepb-1796780293993-j2wy@rustket.local",
+            "verified": true
+          }
+        ],
+        "name": "rkrepb-1796780293993-j2wy"
+      },
+      "ts": "2026-12-09T01:38:14.515Z"
+    }
+  ],
+  "count": 1,
+  "total": 1,
+  "offset": 0,
+  "success": true
+}

@@ -192,8 +192,6 @@ impl User {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<Value>,
     /// Preferences map (`sendOnEnter`, `desktopNotifications`, `sidebarSortby`, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferences: Option<serde_json::Map<String, Value>>,

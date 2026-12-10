@@ -179,6 +179,12 @@ sidebar.flags_full:
   es: "Demasiados elementos marcados"
   th: "รายการที่ติดธงมีมากเกินไป"
   zh: "带旗标的项目过多"
+sidebar.flags_full_recent:
+  en: "Too many flags were changed recently. Remove a flag or try again later."
+  ru: "За последнее время изменено слишком много флажков. Снимите один из флажков или повторите попытку позже."
+  es: "Se han cambiado demasiadas marcas recientemente. Quita una marca o inténtalo más tarde."
+  th: "มีการเปลี่ยนธงมากเกินไปในช่วงที่ผ่านมา เอาธงออกหนึ่งรายการหรือลองใหม่ภายหลัง"
+  zh: "近期更改的旗标过多。请移除一个旗标或稍后再试。"
 sidebar.flag_failed:
   en: "Couldn't set the flag"
   ru: "Не удалось поставить флажок"

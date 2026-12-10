@@ -803,3 +803,266 @@ async fn fixtures_parse_as_before() {
     assert_eq!(new, old);
     assert_eq!(new.raw_oldest_ts, old.raw_oldest_ts);
 }
+
+// ===== the bound of kept bytes per answer (commit 7) =====
+
+/// A client whose answers may keep at most `kept` bytes.
+fn kept_client(port: u16, kept: usize) -> RestClient {
+    client_with(
+        port,
+        RestConfig {
+            answer_kept_cap: kept,
+            ..RestConfig::default()
+        },
+    )
+}
+
+/// What one kept message of `json` is charged: twice the model and its
+/// gate weight.
+fn charge_of(json: &str) -> usize {
+    let m: Message = serde_json::from_str(json).unwrap();
+    2 * std::mem::size_of::<Message>() + m.weight as usize
+}
+
+/// `n` minimal messages (`{"_id","rid"}`), comma-separated.
+fn minimal(n: usize, id: impl Fn(usize) -> String) -> String {
+    (0..n)
+        .map(|i| format!(r#"{{"_id":"{}","rid":"R"}}"#, id(i)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// 10,000 minimal messages on `rooms.history` keep more than a bound of
+/// 4 MiB: the answer is too large, in place and streamed (9 MiB of padding
+/// first), with nothing of the body in the error; under a bound that holds
+/// them the same answer is read whole. The same on `chat.syncMessages`
+/// (its lists nested in `result`).
+#[tokio::test]
+async fn an_answer_past_its_kept_bound_is_too_large() {
+    let items = minimal(10_000, |i| format!("m{i}"));
+    let total = 10_000 * charge_of(r#"{"_id":"m9999","rid":"R"}"#);
+    assert!(total > 4 << 20, "{total}");
+    for pad in [0usize, 9 << 20] {
+        let body = format!(
+            r#"{{"pad":"{}","messages":[{items}],"success":true}}"#,
+            "p".repeat(pad)
+        );
+        let (port, _) = serve_bodies(vec![body.clone(), body]).await;
+        let e = kept_client(port, 4 << 20)
+            .load_history("R", None, 10_000, None)
+            .await
+            .unwrap_err();
+        assert_too_large(&e);
+        let h = kept_client(port, total + (1 << 20))
+            .load_history("R", None, 10_000, None)
+            .await
+            .unwrap();
+        assert_eq!(h.messages.len(), 10_000, "pad {pad}");
+    }
+    let body = format!(r#"{{"result":{{"updated":[{items}],"deleted":[]}},"success":true}}"#);
+    let (port, _) = serve_bodies(vec![body]).await;
+    let e = kept_client(port, 4 << 20)
+        .chat_sync_messages("R", RcDate::from_millis(1).unwrap())
+        .await
+        .unwrap_err();
+    assert_too_large(&e);
+}
+
+/// Elements the client refuses cost nothing kept: 10,000 messages with
+/// 300-byte ids under a bound of 4 MiB (which 10,000 kept ones pass) are
+/// read, every one counted as refused.
+#[tokio::test]
+async fn refused_elements_cost_nothing_kept() {
+    let long = "l".repeat(300);
+    let items = minimal(10_000, |i| format!("{i:05}{long}"));
+    let body = format!(r#"{{"messages":[{items}],"success":true}}"#);
+    let (port, _) = serve_bodies(vec![body]).await;
+    let h = kept_client(port, 4 << 20)
+        .load_history("R", None, 10_000, None)
+        .await
+        .unwrap();
+    assert!(h.messages.is_empty());
+    assert_eq!((h.raw_len, h.refused, h.dropped), (10_000, 10_000, 0));
+}
+
+/// A history page past the bound is asked for again in halves: with
+/// `count` 50 and a bound that holds 30 messages, the first page has 25
+/// (requests of 50, then 25), and paging goes on. Under a bound that holds
+/// none, the halving ends at a page of 1 with the error. Each page is
+/// waited for at most 10 s (a halving that never ends fails, not hangs).
+#[tokio::test]
+async fn a_history_page_past_the_bound_is_halved() {
+    let within = Duration::from_secs(10);
+    let msgs: Vec<(String, i64, usize)> = (0..100)
+        .map(|i| (format!("m{i:03}"), 1_000 + i * 10, 0))
+        .collect();
+    let one = charge_of(&message("m099", 1_990, 0));
+    let (port, stats) = serve_stream(history_server(msgs.clone(), false)).await;
+    let c = kept_client(port, 30 * one + one / 2);
+    let mut cursor = HistoryCursor::new("R", 50);
+    let page = tokio::time::timeout(within, cursor.next_page(&c))
+        .await
+        .expect("the first page within 10 s")
+        .unwrap();
+    assert_eq!(page.len(), 25);
+    let counts: Vec<String> = stats
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|r| param(r, "count"))
+        .collect();
+    assert_eq!(counts, ["50", "25"]);
+    assert!(!cursor.is_done());
+    // Again 25 asked for, the boundary message among them (known: dropped).
+    let next = tokio::time::timeout(within, cursor.next_page(&c))
+        .await
+        .expect("the second page within 10 s")
+        .unwrap();
+    assert_eq!(next.len(), 24);
+    assert!(next.iter().all(|m| !page.iter().any(|p| p.id == m.id)));
+
+    let (port, stats) = serve_stream(history_server(msgs, false)).await;
+    let c = kept_client(port, one / 2);
+    let e = tokio::time::timeout(within, HistoryCursor::new("R", 50).next_page(&c))
+        .await
+        .expect("the halving ends within 10 s")
+        .unwrap_err();
+    assert_too_large(&e);
+    // 50, 25, 12, 6, 3, 1.
+    assert_eq!(stats.requests(), 6);
+}
+
+/// The `loadHistory` method (`rooms.history` answers 404) has the same
+/// bound: 10,000 minimal messages in its `result` are too large.
+#[tokio::test]
+async fn the_method_call_path_has_the_same_bound() {
+    let items = minimal(10_000, |i| format!("m{i}"));
+    let frame = format!(r#"{{"msg":"result","id":"1","result":{{"messages":[{items}]}}}}"#);
+    let answer = serde_json::to_string(&json!({"success": true, "message": frame})).unwrap();
+    let (port, _) = serve_stream(move |req| {
+        if req.starts_with("GET /api/v1/rooms.history?") {
+            return (
+                "404 Not Found".into(),
+                vec![("Content-Length".into(), "13".into())],
+                chunk("404 Not Found"),
+            );
+        }
+        ok_json(answer.clone())
+    })
+    .await;
+    let e = kept_client(port, 4 << 20)
+        .load_history("R", None, 10_000, None)
+        .await
+        .unwrap_err();
+    assert_too_large(&e);
+}
+
+/// Probe P1 (commit 7; run alone under the 8 GiB cap, `--ignored`):
+/// `PROBE_P1` = `hist` (endless minimal elements, `rooms.history`
+/// streamed), `subs` (the same on `subscriptions.get`), `method` (a
+/// `loadHistory` answer of 250 MiB of minimal elements), `legit` (a page of
+/// 50 copies of the legitimate 48-quote message at `PROBE_P1_LEGIT`). At the
+/// default bound. Prints the outcome, the time and the peak RSS.
+#[tokio::test]
+#[ignore = "probe"]
+async fn probe_p1_kept_bound() {
+    let mode = std::env::var("PROBE_P1").unwrap_or_default();
+    fn endless(head: &'static str) -> Chunks {
+        let blocks = (0u64..).map(move |b| {
+            (0..1_000u64)
+                .flat_map(|i| format!(r#"{{"_id":"a{}","rid":"R"}},"#, b * 1_000 + i).into_bytes())
+                .collect::<Vec<u8>>()
+        });
+        Box::new(std::iter::once(head.as_bytes().to_vec()).chain(blocks))
+    }
+    let t = std::time::Instant::now();
+    let outcome = match mode.as_str() {
+        "hist" => {
+            let (port, _) =
+                serve_stream(move |_| ("200 OK".into(), Vec::new(), endless(r#"{"messages":["#)))
+                    .await;
+            format!(
+                "{:?}",
+                client(port).load_history("R", None, 50, None).await.err()
+            )
+        }
+        "subs" => {
+            let (port, _) =
+                serve_stream(move |_| ("200 OK".into(), Vec::new(), endless(r#"{"update":["#)))
+                    .await;
+            format!("{:?}", client(port).subscriptions_get(None).await.err())
+        }
+        "method" => {
+            let (port, _) = serve_stream(move |req| {
+                if req.starts_with("GET ") {
+                    return (
+                        "404 Not Found".into(),
+                        vec![("Content-Length".into(), "13".into())],
+                        chunk("404 Not Found"),
+                    );
+                }
+                // 250 MiB of escaped frame: under the 256 MiB body cap.
+                let per = br#"{\"_id\":\"a0000000\",\"rid\":\"R\"},"#.len();
+                let n = (250usize << 20) / per;
+                let head = br#"{"success":true,"message":"{\"msg\":\"result\",\"id\":\"1\",\"result\":{\"messages\":["#.to_vec();
+                let blocks = (0..n.div_ceil(1_000)).map(move |b| {
+                    (0..1_000usize)
+                        .filter(|i| b * 1_000 + i < n)
+                        .flat_map(|i| {
+                            format!(r#"{{\"_id\":\"a{:07}\",\"rid\":\"R\"}},"#, b * 1_000 + i)
+                                .into_bytes()
+                        })
+                        .collect::<Vec<u8>>()
+                });
+                let tail = br#"{}]}}"}"#.to_vec();
+                let chunks: Chunks = Box::new(
+                    std::iter::once(head)
+                        .chain(blocks)
+                        .chain(std::iter::once(tail)),
+                );
+                ("200 OK".into(), Vec::new(), chunks)
+            })
+            .await;
+            format!(
+                "{:?}",
+                client(port).load_history("R", None, 50, None).await.err()
+            )
+        }
+        "legit" => {
+            let path = std::env::var("PROBE_P1_LEGIT").unwrap();
+            let one: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let copies: Vec<String> = (0..50)
+                .map(|i| {
+                    let mut m = one.clone();
+                    m["_id"] = json!(format!("legit{i:02}"));
+                    serde_json::to_string(&m).unwrap()
+                })
+                .collect();
+            let body = format!(r#"{{"messages":[{}],"success":true}}"#, copies.join(","));
+            drop(copies);
+            let (port, _) = serve_bodies(vec![body]).await;
+            let h = client(port)
+                .load_history("R", None, 50, None)
+                .await
+                .unwrap();
+            let kept: usize = h
+                .messages
+                .iter()
+                .map(|m| 2 * std::mem::size_of::<Message>() + m.weight as usize)
+                .sum();
+            format!("Ok: {} messages, kept charge {kept} B", h.messages.len())
+        }
+        other => panic!("PROBE_P1={other:?}"),
+    };
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let peak = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM"))
+        .unwrap_or_default()
+        .to_owned();
+    println!(
+        "P1 {mode}: {outcome} in {:.1} s, {peak}",
+        t.elapsed().as_secs_f64()
+    );
+}

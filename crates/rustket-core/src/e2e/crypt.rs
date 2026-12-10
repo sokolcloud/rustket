@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use rocketchat::RcDate;
+use rocketchat::bound::{self, MessageMarks};
 use rocketchat::e2e::{
     DecryptedMessage, EncryptedContent, FileMetadata, RoomKey, e2e_mentions_with_groups,
 };
@@ -16,6 +17,19 @@ use super::{
     OutgoingEncrypted, PreparedUpload, Result, RoomE2eState, RoomKeySet, blocking, lock, read,
     upload_payload,
 };
+
+/// `content` when the message gate keeps it whole, else
+/// [`E2eManagerError::TooLarge`]. The envelope is walked in place inside a
+/// minimal message (no copy) and taken back out.
+fn kept_by_the_gate(content: Value) -> Result<Value> {
+    let mut probe = serde_json::json!({ "_id": "x", "rid": "x", "t": "e2e", "content": content });
+    let walked = bound::walk::<MessageMarks>(&mut probe, &bound::MESSAGE);
+    let content = probe.as_object_mut().and_then(|o| o.remove("content"));
+    match (walked, content) {
+        (Ok(w), Some(content)) if !w.marks.encrypted_too_large => Ok(content),
+        _ => Err(E2eManagerError::TooLarge),
+    }
+}
 
 impl<A: E2eApi> E2eManager<A> {
     // ----- encryption -----------------------------------------------------------
@@ -39,10 +53,14 @@ impl<A: E2eApi> E2eManager<A> {
             .ok_or(E2eManagerError::RoomNotReady)
     }
 
-    /// Encrypts any payload with the room's current key.
+    /// Encrypts any payload with the room's current key. An envelope the
+    /// message gate would remove (over 1 MiB of JSON or of weight: a payload
+    /// of about 786 KiB of JSON) is refused with
+    /// [`E2eManagerError::TooLarge`]: the message would come back to every
+    /// client as "too large".
     pub fn encrypt_payload(&self, rid: &str, payload: &DecryptedMessage) -> Result<Value> {
         let key = self.current_key(rid)?;
-        Ok(key.encrypt_json(&payload.to_value())?.to_json())
+        kept_by_the_gate(key.encrypt_json(&payload.to_value())?.to_json())
     }
 
     /// Encrypts any JSON object with the room's current key (e.g. edited

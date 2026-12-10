@@ -661,6 +661,57 @@ fn edit_intent_and_up_edit_the_last_own_message() {
     assert_eq!(a.effects.len(), 1);
 }
 
+/// An own file message whose first attachment has a description `d`.
+fn captioned(id: &str, text: &str, d: &str) -> RcMessage {
+    let mut m = msg(id, "me", text);
+    m.attachments = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "type": "file", "title": "a.txt", "description": d,
+        }))
+        .unwrap(),
+    ]);
+    m
+}
+
+/// The server's edit of a file message with a description replaces the
+/// description, so the editor starts from it; saving unchanged sends
+/// nothing, a change goes out as `chat.update`.
+#[test]
+fn editing_a_file_with_a_description_starts_from_it() {
+    let mut env = Env::new("t-edit-caption");
+    env.ws
+        .apply_message(captioned("M1", "the message", "the description"));
+    let mut c = Composer::new("R1");
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), "the description");
+    // Unchanged: the edit ends with no request.
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(!c.is_editing());
+    assert!(!names(&outputs(a.task)).contains(&"Updated".to_owned()));
+
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    assert_eq!(c.text(), "the description");
+    type_text(&mut c, &mut env, " new");
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(!c.is_editing());
+    assert_eq!(names(&outputs(a.task)), ["Updated"]);
+    assert!(env.ws.pending_messages("R1").is_empty());
+}
+
+/// A file with only a description (an empty `msg`, as the web's uploads)
+/// opens with that description, not an empty editor.
+#[test]
+fn editing_a_file_with_only_a_description_starts_from_it() {
+    let mut env = Env::new("t-edit-caption-only");
+    env.ws
+        .apply_message(captioned("M1", "", "only the description"));
+    let mut c = Composer::new("R1");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert_eq!(c.editing_mid(), Some("M1"));
+    assert_eq!(c.text(), "only the description");
+}
+
 #[test]
 fn quotes_prepend_permalinks() {
     let mut env = Env::new("t-quote");
@@ -2543,6 +2594,108 @@ fn an_upload_caption_past_the_byte_limit_stays_in_the_dialog() {
         "not the not-connected toast"
     );
     assert_eq!(c.uploads.dialog.as_ref().unwrap().message, big);
+}
+
+/// In an encrypted room a text whose encrypted form the gate would remove
+/// (about 800,000 characters, under the byte limit) is refused with the
+/// byte limit's toast before anything is cleared: a new message, a poll and
+/// an upload caption. A short text goes out.
+#[test]
+fn too_large_encrypted_text_stays_in_the_editor() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mgr, _, _) = rt.block_on(crate::e2e::shown::tests::ready_manager_with_key("R1"));
+    let mut env = big_limit_env("t-e2e-too-large");
+    env.ws.apply_setting(
+        rustket_core::Change::Updated,
+        rocketchat::models::Setting {
+            id: "E2E_Enable".into(),
+            value: serde_json::json!(true),
+            ..Default::default()
+        },
+    );
+    let mut r = room("R1", "general", RoomType::Private);
+    r.encrypted = Some(true);
+    env.ws.apply_room(rustket_core::Change::Updated, r);
+    env.ws.set_e2e(Some(mgr));
+    assert!(matches!(
+        crate::e2e::outgoing::mode(&env.ws, "R1"),
+        crate::e2e::outgoing::Mode::Encrypt(_)
+    ));
+    let refused = t!("room_composer.cannot_send_too_long").into_owned();
+    let big = "a".repeat(800_000);
+    assert!(!text::too_many_bytes(&big));
+    let mut c = Composer::new("R1");
+
+    set_text(&mut c, &big);
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert_eq!(c.text(), big);
+    assert!(env.ws.pending_messages("R1").is_empty());
+
+    let a = c.send_poll(big.clone(), Vec::new(), &mut env.ctx());
+    assert_eq!(error_body(&a), refused);
+    assert!(env.ws.pending_messages("R1").is_empty());
+
+    set_text(&mut c, "short");
+    let a = c.update(Message::Send, &mut env.ctx());
+    assert!(a.effects.is_empty(), "{:?}", a.effects);
+    assert_eq!(env.ws.pending_messages("R1")[0].message.msg, "short");
+    drop(rt);
+}
+
+/// An encrypted upload's caption whose encrypted form would be too large
+/// stays in the dialog, refused before the connection check.
+#[test]
+fn too_large_encrypted_upload_caption_stays_in_the_dialog() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mgr, _, _) = rt.block_on(crate::e2e::shown::tests::ready_manager_with_key("R1"));
+    let mut env = big_limit_env("t-e2e-too-large-upload");
+    for (id, v) in [("E2E_Enable", true), ("E2E_Enable_Encrypt_Files", true)] {
+        env.ws.apply_setting(
+            rustket_core::Change::Updated,
+            rocketchat::models::Setting {
+                id: id.into(),
+                value: serde_json::json!(v),
+                ..Default::default()
+            },
+        );
+    }
+    let mut r = room("R1", "general", RoomType::Private);
+    r.encrypted = Some(true);
+    env.ws.apply_room(rustket_core::Change::Updated, r);
+    env.ws.set_e2e(Some(mgr));
+    assert!(matches!(
+        crate::e2e::outgoing::upload_mode(&env.ws, "R1"),
+        crate::e2e::outgoing::UploadMode::Encrypt(_)
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, b"hello").unwrap();
+    let mut c = Composer::new("R1");
+    let a = c.update(Message::FilesDropped(vec![path]), &mut env.ctx());
+    for m in outputs(a.task) {
+        let _ = c.update(m, &mut env.ctx());
+    }
+    let big = "a".repeat(800_000);
+    let _ = c.update(
+        Message::Upload(upload::Message::Text(big.clone())),
+        &mut env.ctx(),
+    );
+    let a = c.update(Message::Upload(upload::Message::Send), &mut env.ctx());
+    assert_eq!(
+        error_body(&a),
+        t!("room_composer.cannot_send_too_long"),
+        "not the not-connected toast"
+    );
+    assert_eq!(c.uploads.dialog.as_ref().unwrap().message, big);
+    // A short caption passes this check (and stops at the connection).
+    let _ = c.update(
+        Message::Upload(upload::Message::Text("short".into())),
+        &mut env.ctx(),
+    );
+    let a = c.update(Message::Upload(upload::Message::Send), &mut env.ctx());
+    assert_eq!(error_body(&a), t!("room_composer.upload.not_connected"));
+    drop(rt);
 }
 
 mod upload_keys;

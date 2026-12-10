@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Batch, CacheError, CachedLater, CachedState, CachedThreads, CachedTimeline,
+    Batch, CacheError, CachedLater, CachedLaterScan, CachedState, CachedThreads, CachedTimeline,
     DEFAULT_MAX_MESSAGE_BYTES, FILE_NAME, MAX_TIMELINES, MESSAGES_PER_TIMELINE, OutboxEntry,
     Result, TimelineKey, sanitize,
 };
@@ -159,16 +159,18 @@ fn to_json<T: Serialize>(v: &T) -> Result<String> {
 struct Skipped {
     refused: usize,
     unreadable: usize,
+    oversized: usize,
 }
 
 impl Skipped {
     /// One debug line with the counts, when anything was skipped.
     fn log(&self, kind: &str) {
-        if self.refused + self.unreadable > 0 {
+        if self.refused + self.unreadable + self.oversized > 0 {
             tracing::debug!(
                 kind,
                 refused = self.refused,
                 unreadable = self.unreadable,
+                oversized = self.oversized,
                 "skipped cache rows"
             );
         }
@@ -183,10 +185,17 @@ impl Skipped {
 /// has any (as [`Message`]'s does), or through [`rocketchat::bound::store_marks`];
 /// a record without marks is stored exactly as before the gate. A row the
 /// gate refuses (an over-long id) or that does not parse is skipped and
-/// counted in `skipped`.
+/// counted in `skipped`; so is a row whose raw weight passes
+/// [`bound::MAX_STORED_WEIGHT`] while it is read ([`bound::read_stored`]:
+/// an older build stored records whole), without being held.
 fn gated<T: Bounded>(json: &str, profile: &Profile, skipped: &mut Skipped) -> Option<T> {
-    let v = match serde_json::from_str::<serde_json::Value>(json) {
-        Ok(v) => v,
+    let v = match bound::read_stored(json) {
+        Ok(bound::Stored::Kept(v, _)) => v,
+        Ok(bound::Stored::Over(weight)) => {
+            tracing::debug!(bytes = json.len(), weight, "oversized cache row");
+            skipped.oversized += 1;
+            return None;
+        }
         Err(e) => {
             tracing::debug!(error = %rocketchat::SafeJsonError(&e), "unreadable cache row");
             skipped.unreadable += 1;
@@ -205,6 +214,21 @@ fn gated<T: Bounded>(json: &str, profile: &Profile, skipped: &mut Skipped) -> Op
             None
         }
     }
+}
+
+/// The `rid` of a stored message row, read without building the rest of
+/// it; `None` when the row does not parse or has no `rid` of at most
+/// [`bound::MAX_ID`] bytes.
+fn stored_rid(json: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Rid<'a> {
+        #[serde(borrow, default)]
+        rid: Option<std::borrow::Cow<'a, str>>,
+    }
+    let r: Rid<'_> = serde_json::from_str(json).ok()?;
+    r.rid
+        .filter(|r| r.len() <= bound::MAX_ID)
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// [`gated`] for one row, logging what it skipped.
@@ -620,11 +644,59 @@ impl CacheDb {
                 parents_synced: self.docs(KIND_THREAD_SYNCED)?,
                 starred: self.docs(KIND_THREAD_STARRED)?,
             },
-            later: CachedLater {
-                messages: self.gated_docs(KIND_LATER_MSG, &bound::MESSAGE)?,
-                scans: self.docs(KIND_LATER_SCAN)?,
-                ..Default::default()
-            },
+            later: self.load_later()?,
+        })
+    }
+
+    /// Later's messages and scans. A message row [`gated`] skips leaves its
+    /// room's scan without a time, so the room is scanned again (as a room
+    /// with a stand-in, `cached_later_scans` on the desktop): with the time
+    /// kept, the message's Later entries would read as unstarred elsewhere
+    /// (`Workspace::later_orphans`) and could be forgotten on the server.
+    /// When a skipped row's room cannot be read, no scan keeps its time.
+    /// The skipped row goes at the next full Later write (once online).
+    fn load_later(&self) -> Result<CachedLater> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT json FROM docs WHERE kind = ?1")?;
+        let rows = st.query_map([KIND_LATER_MSG], |r| r.get::<_, String>(0))?;
+        let mut messages = Vec::new();
+        let mut skipped = Skipped::default();
+        let mut rooms: HashSet<String> = HashSet::new();
+        let mut every_room = false;
+        for json in rows {
+            let json = json?;
+            match gated::<Message>(&json, &bound::MESSAGE, &mut skipped) {
+                Some(m) => messages.push(m),
+                None => match stored_rid(&json) {
+                    Some(rid) => {
+                        rooms.insert(rid);
+                    }
+                    None => every_room = true,
+                },
+            }
+        }
+        skipped.log(KIND_LATER_MSG);
+        let mut scans: Vec<CachedLaterScan> = self.docs(KIND_LATER_SCAN)?;
+        let mut unscanned = 0usize;
+        for s in scans
+            .iter_mut()
+            .filter(|s| every_room || rooms.contains(&s.rid))
+        {
+            s.scanned_at = None;
+            s.scanned_lm = None;
+            unscanned += 1;
+        }
+        if unscanned > 0 {
+            tracing::debug!(
+                rooms = unscanned,
+                "Later rooms to scan again for skipped rows"
+            );
+        }
+        Ok(CachedLater {
+            messages,
+            scans,
+            ..Default::default()
         })
     }
 
@@ -1251,6 +1323,43 @@ mod log_tests {
             logged.contains("skipping unreadable cache entry"),
             "{logged}"
         );
+        assert!(!logged.contains("SECRETMARK"), "{logged}");
+    }
+
+    /// A row skipped past the stored weight cap is logged with its kind, its
+    /// size and the counts, never with its content (a key or a text).
+    #[test]
+    fn an_oversized_row_is_logged_without_its_content() {
+        let n = (rocketchat::bound::MAX_STORED_WEIGHT / 256 + 1) as usize;
+        let pad = vec!["{}"; n].join(",");
+        let row = format!(r#"{{"_id":"m","rid":"r","msg":"SECRETMARK","SECRETMARK":[{pad}]}}"#);
+        let out = Arc::new(Mutex::new(String::new()));
+        let read = || {
+            super::gated_one::<rocketchat::models::Message>(
+                "message",
+                &row,
+                &rocketchat::bound::MESSAGE,
+            )
+        };
+        tracing::subscriber::with_default(Capture(out.clone()), || {
+            // A test on another thread may register these call sites first,
+            // with no subscriber of its own: with one subscriber alive,
+            // tracing caches "never" for them. Registered, then rebuilt.
+            assert!(read().is_none());
+            tracing::callsite::rebuild_interest_cache();
+            if let Ok(mut o) = out.lock() {
+                o.clear();
+            }
+            assert!(read().is_none());
+        });
+        let logged = out.lock().map(|s| s.clone()).unwrap_or_default();
+        assert!(logged.contains("oversized cache row"), "{logged}");
+        assert!(logged.contains(&format!("bytes={}", row.len())), "{logged}");
+        assert!(logged.contains("weight="), "{logged}");
+        assert!(logged.contains("skipped cache rows"), "{logged}");
+        assert!(logged.contains(r#"kind="message""#), "{logged}");
+        assert!(logged.contains("oversized=1"), "{logged}");
+        assert!(logged.contains("refused=0 unreadable=0"), "{logged}");
         assert!(!logged.contains("SECRETMARK"), "{logged}");
     }
 }

@@ -34,6 +34,7 @@ pub mod e2e;
 pub mod emoji;
 pub mod files;
 pub mod flags;
+mod held;
 pub mod highlight;
 pub mod inbox;
 pub mod indicators;

@@ -7,9 +7,12 @@
 use rocketchat::bound::Marks;
 use rocketchat::models::{Inquiry, Room};
 use rocketchat::session::{
-    ChangeKind, MAX_BULK_ENTRIES, OmnichannelEvent, ReplaceBy, SessionEvent, decode_stream, streams,
+    ChangeKind, DataKind, DataMessage, DesktopNotification, MAX_BULK_ENTRIES, MAX_EVENT_NAME,
+    OmnichannelEvent, ReplaceBy, SessionEvent, decode_event, decode_omnichannel, decode_stream,
+    streams,
 };
 use rocketchat::uikit::ServerInteraction;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 const RID: &str = "CS2PFviwDBkDoQDWP";
@@ -566,6 +569,13 @@ fn notification_sender_long_username_dropped() {
     assert_eq!(sender.name.unwrap().chars().count(), 300);
     assert_eq!(d.payload.conference_id, None);
     assert_eq!(d.payload.audio_notification_value, None);
+    n["payload"]["sender"]["_id"] = json!(long(255));
+    let Some(SessionEvent::Notification(d)) =
+        decode_stream(streams::NOTIFY_USER, "u1/notification", json!([n.clone()]))
+    else {
+        panic!()
+    };
+    assert_eq!(d.payload.sender.unwrap().id, long(255));
     n["payload"]["sender"]["_id"] = json!(long(256));
     let Some(SessionEvent::Notification(d)) =
         decode_stream(streams::NOTIFY_USER, "u1/notification", json!([n]))
@@ -606,5 +616,369 @@ fn stream_apps_over_1mib_keep_their_key() {
             event_name: "apps".into(),
             args: small,
         })
+    );
+}
+
+/// A data message as the session's feed hands it over: the name is not
+/// checked by [`decode_stream`] first, so [`decode_event`]'s own check is
+/// what decides.
+fn frame(collection: &str, event_name: &str, args: Value) -> DataMessage {
+    let mut fields = serde_json::Map::new();
+    fields.insert("eventName".into(), json!(event_name));
+    fields.insert("args".into(), args);
+    DataMessage {
+        kind: DataKind::Changed,
+        collection: collection.into(),
+        id: "id".into(),
+        fields: Some(fields),
+        cleared: Vec::new(),
+        before: None,
+    }
+}
+
+/// An event name of [`MAX_EVENT_NAME`] (319) bytes decodes as before on
+/// `stream-room-messages`, `stream-apps`, the inquiry queue (its key is the
+/// name), `stream-notify-room` (an unmodelled `{rid}/…` event of a short room
+/// id) and an unknown collection; one byte more gives no event, through
+/// [`decode_event`], [`decode_stream`] and [`decode_omnichannel`].
+#[test]
+fn event_name_over_its_bound_gives_no_event() {
+    assert_eq!(MAX_EVENT_NAME, 319);
+    let message = json!([{"_id": "m1", "rid": "r1", "msg": "hi", "ts": {"$date": 1}}]);
+    let inquiry = fixture("omnichannel/ddp/inquiry_changed_queued")["fields"]["args"].take();
+    let apps = json!([["app/added", ["a"]]]);
+    let cases: [(&str, &str, &Value); 5] = [
+        (streams::ROOM_MESSAGES, "", &message),
+        (streams::APPS, "", &apps),
+        (streams::INQUIRY_QUEUE, "", &inquiry),
+        (streams::NOTIFY_ROOM, "r1/x", &json!([{}])),
+        ("stream-x", "", &json!([{}])),
+    ];
+    for (collection, prefix, args) in cases {
+        let named = |len: usize| {
+            if prefix.is_empty() {
+                long(len)
+            } else {
+                format!("{prefix}{}", long(len - prefix.len()))
+            }
+        };
+        let within = named(MAX_EVENT_NAME);
+        let over = named(MAX_EVENT_NAME + 1);
+        let ev = decode_event(&frame(collection, &within, (*args).clone()));
+        match &ev {
+            Some(SessionEvent::Message { message, .. }) => {
+                assert_eq!(collection, streams::ROOM_MESSAGES);
+                assert_eq!(message.id, "m1");
+            }
+            Some(SessionEvent::Omnichannel(OmnichannelEvent::InquiryQueue { key, .. })) => {
+                assert_eq!(collection, streams::INQUIRY_QUEUE);
+                assert_eq!(key, &within);
+            }
+            Some(SessionEvent::Unknown {
+                collection: c,
+                event_name,
+                args: a,
+            }) => {
+                assert_eq!((c.as_str(), event_name), (collection, &within));
+                assert_eq!(a, args);
+            }
+            other => panic!("{collection}: {other:?}"),
+        }
+        assert_eq!(
+            decode_stream(collection, &within, (*args).clone()),
+            ev,
+            "{collection}"
+        );
+        assert_eq!(
+            decode_event(&frame(collection, &over, (*args).clone())),
+            None,
+            "{collection}"
+        );
+        assert_eq!(
+            decode_stream(collection, &over, (*args).clone()),
+            None,
+            "{collection}"
+        );
+    }
+    let args = inquiry.as_array().unwrap();
+    let Some(OmnichannelEvent::InquiryQueue { key, .. }) =
+        decode_omnichannel(streams::INQUIRY_QUEUE, &long(MAX_EVENT_NAME), args)
+    else {
+        panic!("no inquiry event")
+    };
+    assert_eq!(key.len(), MAX_EVENT_NAME);
+    assert_eq!(
+        decode_omnichannel(streams::INQUIRY_QUEUE, &long(MAX_EVENT_NAME + 1), args),
+        None
+    );
+}
+
+/// Guard (green before and after the bound): every captured and synthetic
+/// stream fixture still decodes to an event, and the longest names the
+/// server passes decode with an id of 255 bytes: `{uid}/subscriptions-changed`
+/// (the longest suffix, 21 bytes), `department/{id}` of the inquiry queue,
+/// a room's `{rid}/messagesImported` and the bare `omnichannel.priority-changed`.
+#[test]
+fn ordinary_event_names_decode_as_before() {
+    let mut seen = 0;
+    for dir in ["ddp", "omnichannel/ddp"] {
+        let path = format!("{}/tests/fixtures/{dir}", env!("CARGO_MANIFEST_DIR"));
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let v = fixture(&format!("{dir}/{stem}"));
+            let ev = decode_event(&frame(
+                v["collection"].as_str().unwrap(),
+                v["fields"]["eventName"].as_str().unwrap(),
+                v["fields"]["args"].clone(),
+            ));
+            assert!(ev.is_some(), "{dir}/{stem}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 80, "{seen}");
+    let id = long(255);
+    let sub = fixture("ddp/subscriptions_changed_inserted")["fields"]["args"].take();
+    let longest = format!("{id}/subscriptions-changed");
+    assert_eq!(longest.len(), 255 + 22);
+    assert!(matches!(
+        decode_event(&frame(streams::NOTIFY_USER, &longest, sub)),
+        Some(SessionEvent::SubscriptionChanged { .. })
+    ));
+    let inquiry = fixture("omnichannel/ddp/inquiry_changed_queued")["fields"]["args"].take();
+    let department = format!("department/{id}");
+    let Some(SessionEvent::Omnichannel(OmnichannelEvent::InquiryQueue { key, .. })) =
+        decode_event(&frame(streams::INQUIRY_QUEUE, &department, inquiry))
+    else {
+        panic!("no inquiry event")
+    };
+    assert_eq!(key, department);
+    assert_eq!(
+        decode_event(&frame(
+            streams::NOTIFY_ROOM,
+            &format!("{id}/messagesImported"),
+            json!([])
+        )),
+        Some(SessionEvent::MessagesImported { rid: id.clone() })
+    );
+    assert!(matches!(
+        decode_event(&frame(
+            streams::NOTIFY_LOGGED,
+            "omnichannel.priority-changed",
+            json!([{"id": "p1", "clientAction": true, "name": "High"}])
+        )),
+        Some(SessionEvent::Omnichannel(
+            OmnichannelEvent::PriorityChanged { .. }
+        ))
+    ));
+}
+
+fn notify(n: &Value) -> Option<SessionEvent> {
+    decode_stream(streams::NOTIFY_USER, "u1/notification", json!([n]))
+}
+
+/// A notification with every field the server sends, of ordinary sizes.
+fn full_notification() -> Value {
+    json!({
+        "title": "#room", "text": "bob: hi", "icon": "/avatar/bob",
+        "duration": 5, "requireInteraction": true,
+        "actions": [{"action": "reply", "title": "Reply"}, {"action": "open"}],
+        "payload": {
+            "_id": "m1", "rid": "r1", "tmid": "t1",
+            "sender": {"_id": "u2", "username": "bob", "name": "Bob"},
+            "type": "p", "name": "room", "conferenceId": "c1",
+            "message": {"msg": "hi", "t": "e2e",
+                "content": {"algorithm": "rc.v1.aes-sha2", "ciphertext": "abc"}},
+            "audioNotificationValue": "chime",
+            "unknownKey": [1, 2]
+        }
+    })
+}
+
+/// Guard half: the notification fixtures and ordinary variants (every
+/// field; a float duration; an unknown room type; a sender that is not a
+/// user reference; a `null` content and sender; the structs as arrays of
+/// their fields) decode equal to the derived [`DesktopNotification`] of the
+/// same payload, and payloads the derive refuses (a wrong-typed field, a
+/// `null` payload, an action that is not an action) are still `Unknown`.
+/// Bound half: a payload id over 255 bytes in sequence form drops it; of
+/// 100 actions the first 8 whose `action` is within 255 bytes are kept, an
+/// action's title is cut as a label; an `icon` over 8 KiB is `None` (8 KiB
+/// is kept); a message type over 255 bytes is cut to 64 characters and "…";
+/// the text and `msg` are cut to 4 KiB.
+#[test]
+fn notification_bounds_hold_and_ordinary_ones_are_equal() {
+    let derived = |n: &Value| DesktopNotification::deserialize(n);
+    let mut ordinary = vec![
+        fixture("ddp/notification")["fields"]["args"][0].take(),
+        fixture("omnichannel/ddp/notification_livechat")["fields"]["args"][0].take(),
+        fixture("omnichannel/ddp/synthetic_notification_queued_inquiry")["fields"]["args"][0]
+            .take(),
+        full_notification(),
+    ];
+    let mut n = full_notification();
+    n["duration"] = json!(2.5);
+    n["payload"]["type"] = json!("x");
+    n["payload"]["sender"] = json!("bob");
+    ordinary.push(n);
+    let mut n = full_notification();
+    n["payload"]["sender"] = json!({"_id": 5});
+    n["payload"]["message"]["content"] = Value::Null;
+    n["actions"] = Value::Null;
+    ordinary.push(n);
+    let mut n = full_notification();
+    n["payload"]["sender"] = Value::Null;
+    ordinary.push(n);
+    // Sequence forms: the payload and its message as arrays of their fields,
+    // then the whole notification.
+    let mut n = full_notification();
+    let p = n["payload"].clone();
+    let m = &p["message"];
+    n["payload"] = json!([
+        p["_id"],
+        p["rid"],
+        p["tmid"],
+        p["sender"],
+        p["type"],
+        p["name"],
+        p["conferenceId"],
+        [m["msg"], m["t"], m["content"]],
+        p["audioNotificationValue"]
+    ]);
+    ordinary.push(n.clone());
+    ordinary.push(json!([
+        n["title"],
+        n["text"],
+        n["icon"],
+        n["duration"],
+        n["requireInteraction"],
+        [["reply", "Reply"]],
+        n["payload"]
+    ]));
+    for (i, n) in ordinary.iter().enumerate() {
+        let today = derived(n).unwrap();
+        assert_eq!(
+            notify(n),
+            Some(SessionEvent::Notification(Box::new(today))),
+            "{i}"
+        );
+    }
+    let mut refused = Vec::new();
+    for (path, bad) in [
+        ("/title", json!(5)),
+        ("/duration", json!("x")),
+        ("/actions", json!({})),
+        ("/actions", json!([5])),
+        ("/actions", json!([{"action": 5}])),
+        ("/payload", Value::Null),
+        ("/payload/message/msg", Value::Null),
+        ("/payload/tmid", json!(1)),
+        ("/payload/type", json!(1)),
+    ] {
+        let mut n = full_notification();
+        *n.pointer_mut(path).unwrap() = bad;
+        refused.push((path, n));
+    }
+    for (path, n) in refused {
+        assert!(derived(&n).is_err(), "{path}");
+        assert!(
+            matches!(notify(&n), Some(SessionEvent::Unknown { .. })),
+            "{path}"
+        );
+    }
+    // A payload id over its bound drops the notification in sequence form too.
+    for at in 0..3 {
+        let mut n = full_notification();
+        let mut p = json!(["m1", "r1", "t1"]);
+        p[at] = json!(long(256));
+        n["payload"] = p;
+        assert_eq!(notify(&n), None, "{at}");
+    }
+
+    let mut n = full_notification();
+    let mut actions: Vec<Value> = (0..100)
+        .map(|i| json!({"action": format!("a{i}"), "title": format!("t{i}")}))
+        .collect();
+    actions[1] = json!({"action": long(256), "title": "skipped"});
+    actions[2] = json!({"action": long(255), "title": long(1000)});
+    n["actions"] = json!(actions);
+    n["icon"] = json!(long(8 * 1024 + 1));
+    n["text"] = json!(long(5000));
+    n["payload"]["message"]["msg"] = json!(long(5000));
+    n["payload"]["message"]["t"] = json!("é".repeat(128));
+    let Some(SessionEvent::Notification(d)) = notify(&n) else {
+        panic!("no notification")
+    };
+    let actions = d.actions.unwrap();
+    let kept: Vec<&str> = actions.iter().map(|a| a.action.as_str()).collect();
+    let mut expected = vec!["a0".to_owned(), long(255)];
+    expected.extend((3..9).map(|i| format!("a{i}")));
+    assert_eq!(kept, expected);
+    assert_eq!(actions[1].title.chars().count(), 300);
+    assert!(actions[1].title.ends_with('…'));
+    assert_eq!(actions[7].title, "t8");
+    assert_eq!(d.icon, None);
+    assert_eq!((d.text.len(), d.payload.message.msg.len()), (4096, 4096));
+    let t = d.payload.message.t.unwrap();
+    assert_eq!(t, format!("{}…", "é".repeat(64)));
+    n["icon"] = json!(long(8 * 1024));
+    n["payload"]["message"]["t"] = json!("é".repeat(127));
+    let Some(SessionEvent::Notification(d)) = notify(&n) else {
+        panic!("no notification")
+    };
+    assert_eq!(d.icon.unwrap().len(), 8 * 1024);
+    assert_eq!(d.payload.message.t.unwrap(), "é".repeat(127));
+}
+
+/// Resident memory now and its peak since the last reset, in bytes (Linux).
+#[cfg(target_os = "linux")]
+fn rss() -> (u64, u64) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kb = |key: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap()
+            * 1024
+    };
+    (kb("VmRSS:"), kb("VmHWM:"))
+}
+
+/// Probe (ignored; run it under the memory cap in a release build): the
+/// peak resident memory over 100 decodes of a notification frame with a
+/// 15 MiB `text` and a 15 MiB encrypted `content`, over the resident memory
+/// before them (the frame is built first and stays).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn probe_notification_decode_memory() {
+    let n = json!({
+        "title": "t",
+        "text": long(15 << 20),
+        "payload": {"_id": "m1", "rid": "r1", "type": "d",
+            "message": {"msg": "x", "t": "e2e",
+                "content": {"algorithm": "rc.v1.aes-sha2", "ciphertext": long(15 << 20)}}},
+    });
+    let frame = frame(streams::NOTIFY_USER, "u1/notification", json!([n]));
+    let frame_bytes = serde_json::to_string(&frame.fields).unwrap().len();
+    // Resets the peak to the current resident memory.
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    let (base, _) = rss();
+    let start = std::time::Instant::now();
+    let mut kept = (0, false);
+    for _ in 0..100 {
+        let Some(SessionEvent::Notification(d)) = decode_event(&frame) else {
+            panic!("no notification")
+        };
+        kept = (d.text.len(), d.payload.message.content.is_some());
+    }
+    let took = start.elapsed() / 100;
+    let (_, peak) = rss();
+    println!(
+        "PROBE notification: frame {frame_bytes} B, base {base} B, peak {peak} B, \
+         transient {} B, {took:?} a decode, (text bytes, content kept) {kept:?}",
+        peak.saturating_sub(base)
     );
 }

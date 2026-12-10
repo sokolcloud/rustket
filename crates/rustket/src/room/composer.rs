@@ -1357,16 +1357,18 @@ impl Composer {
             Some(e) => e.stash,
             None => self.content.text(),
         };
+        // What the server replaces: a file's description when it has one.
+        let source = rustket_core::actions::edit_source(m).to_owned();
         self.editing = Some(Editing {
             mid: m.id.clone(),
-            original: m.msg.clone(),
+            original: source.clone(),
             stash,
             message: Box::new(m.clone()),
         });
         self.popup = None;
         self.picker = None;
-        let end = m.msg.len();
-        self.reset_text(&m.msg.clone(), end..end);
+        let end = source.len();
+        self.reset_text(&source, end..end);
         Action::task(self.focus())
     }
 

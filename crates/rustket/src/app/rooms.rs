@@ -160,6 +160,7 @@ impl App {
                 tracing::warn!(server = %sid, error = %e, "flag edit refused");
                 let title = match e {
                     rustket_core::flags::FlagError::Full => t!("sidebar.flags_full"),
+                    rustket_core::flags::FlagError::Budget => t!("sidebar.flags_full_recent"),
                     rustket_core::flags::FlagError::InvalidId => t!("sidebar.flag_failed"),
                 };
                 Task::batch([save, self.toast(BannerKind::Error, title, String::new())])
@@ -631,7 +632,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
     use rocketchat::RcDate;
     use rocketchat::models::{IdRef, Room, RoomType, Subscription as Sub, User, UserRef};
@@ -660,7 +661,7 @@ mod tests {
     /// An app showing server "One" with room R1 (not open): thread H of R1
     /// is starred (Favorites), thread T is not; R1's messages are loaded
     /// (no session: the room's own first page fails at once).
-    fn app() -> (App, ServerId) {
+    pub(in crate::app) fn app() -> (App, ServerId) {
         let (mut app, _) = App::new(Flags {
             ephemeral: true,
             secrets: SecretsMode::Memory,
@@ -965,5 +966,49 @@ mod tests {
         );
         assert_eq!(rv.timeline.selected(), Some("H"));
         assert!(!rv.timeline.at_bottom());
+    }
+
+    /// A new flag refused because the synced data is full of recent
+    /// removals says so (not "too many flagged items"); removing one passes.
+    #[tokio::test]
+    async fn a_flag_refused_for_recent_removals_says_so() {
+        use rustket_core::flags::{FlagBlob, FlagColor, FlagEdit};
+        let (mut app, sid) = app();
+        let t = chrono::Utc::now().timestamp_millis() - 3_600_000;
+        let threads: serde_json::Map<String, serde_json::Value> = (0..1700)
+            .map(|n| {
+                let e = serde_json::json!({"c": null, "rid": format!("u{n:0>16}v{n:0>16}"), "t": t, "d": "Zx9Yw8Vu7Ts6Rq5Po"});
+                (format!("T{n:0>16}"), e)
+            })
+            .collect();
+        let mut blob = FlagBlob::from_value_at(Some(&serde_json::json!({ "threads": threads })), t);
+        blob.merge(&FlagBlob::from_value_at(
+            Some(&serde_json::json!({ "rooms": { "R1": { "c": "red", "t": t, "d": "x" } } })),
+            t,
+        ));
+        let s = app.servers.get_mut(&sid).unwrap();
+        s.flags.reset();
+        s.flags.follow_account(Some("me"), |_| blob.clone());
+        let toasts = app.toasts.len();
+        let flag = |color| FlagEdit::Thread {
+            rid: "R1".into(),
+            tmid: "T".into(),
+            color,
+        };
+        let _ = app.set_flag(&sid, flag(Some(FlagColor::Blue)));
+        assert_eq!(app.toasts.len(), toasts + 1);
+        assert_eq!(
+            app.toasts.last().unwrap().title,
+            t!("sidebar.flags_full_recent")
+        );
+        let ws = &app.servers[&sid].workspace;
+        assert_eq!(ws.flags().thread("T"), None);
+        let off = FlagEdit::Room {
+            rid: "R1".into(),
+            color: None,
+        };
+        let _ = app.set_flag(&sid, off);
+        assert_eq!(app.toasts.len(), toasts + 1, "removing passes");
+        assert_eq!(app.servers[&sid].workspace.flags().room("R1"), None);
     }
 }

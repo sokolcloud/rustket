@@ -27,7 +27,13 @@ mod tests;
 #[cfg(test)]
 mod tests_gates;
 #[cfg(test)]
+mod tests_members;
+#[cfg(test)]
 mod tests_records;
+#[cfg(test)]
+mod tests_stored;
+#[cfg(test)]
+mod tests_variants;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -37,13 +43,30 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use rules::{
-    ATTACHMENT, ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, DEPARTMENT_REF, DIMENSIONS, E2E_MENTIONS,
-    EMAIL, ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE, LAST_MESSAGE, LAST_MESSAGE_TABLE,
-    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, MENTION, MESSAGE, MESSAGE_TABLE,
-    MESSAGE_URL, OLD_ROOM_KEY, OUTBOX, OUTBOX_TABLE, PLAINTEXT, PLAINTEXT_TABLE, REACTION,
-    RESPONSE_BY, ROOM, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION, SUBSCRIPTION_TABLE,
-    TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_REF, USER_SERVICES, USER_SETTINGS,
-    USER_TABLE, VISITOR_REF, WAITING_USER,
+    ADMIN_ROOM, ADMIN_ROOM_TABLE, ADMIN_USER, ADMIN_USER_ROOM, ADMIN_USER_TABLE, ATTACHMENT,
+    ATTACHMENT_FIELD, AUTHOR, CHANNEL_REF, CONTACT, CONTACT_CHANNEL, CONTACT_CHANNEL_TABLE,
+    CONTACT_TABLE, CONTACT_VISITOR, DEPARTMENT_REF, DIMENSIONS, DIRECTORY_ENTRY,
+    DIRECTORY_ENTRY_TABLE, E2E_MENTIONS, EMAIL, ENABLED, FILE_INFO, ID_REF, INQUIRY, INQUIRY_TABLE,
+    JOINABLE_CALL, JOINABLE_CALL_TABLE, LAST_CHAT, LAST_MESSAGE, LAST_MESSAGE_TABLE,
+    LIGHT_ATTACHMENT, LIGHT_FILE, LIGHT_MD_CHARS, LIGHT_MENTION, LIVECHAT_AGENT,
+    LIVECHAT_AGENT_TABLE, MAX_ADMIN_USER_ROOMS, MAX_CALL_MEMBERS, MAX_CONTACT_ADDRESSES,
+    MAX_CONTACT_CHANNELS, MAX_JOINABLE_PARTICIPANTS, MEMBER_SUBSCRIPTION, MENTION, MESSAGE,
+    MESSAGE_TABLE, MESSAGE_URL, OLD_ROOM_KEY, OMNICHANNEL_SOURCE, OUTBOX, OUTBOX_TABLE, PLAINTEXT,
+    PLAINTEXT_TABLE, REACTION, READ_RECEIPT, READ_RECEIPT_TABLE, RESPONSE_BY, ROOM, ROOM_PARENT,
+    ROOM_PARENT_TABLE, ROOM_SUMMARY, ROOM_SUMMARY_TABLE, ROOM_TABLE, SELECTED_AGENT, SUBSCRIPTION,
+    SUBSCRIPTION_TABLE, TEAM_AUTOCOMPLETE, TEAM_AUTOCOMPLETE_TABLE, TEAM_MEMBER, TEAM_MEMBER_TABLE,
+    TEAM_MEMBER_USER, TRANSFER_ACTOR, TRANSFER_DATA, URL_HEADERS, USER, USER_IN_ROLE,
+    USER_IN_ROLE_TABLE, USER_REF, USER_SERVICES, USER_SETTINGS, USER_SUMMARY, USER_SUMMARY_TABLE,
+    USER_TABLE, VIDEO_CONF_CAPABILITIES, VIDEO_CONF_MESSAGES, VIDEO_CONF_USER,
+    VIDEO_CONF_USER_ENTRY, VIDEO_CONF_USER_TABLE, VIDEO_CONFERENCE, VIDEO_CONFERENCE_TABLE,
+    VISITOR, VISITOR_EMAIL, VISITOR_PHONE, VISITOR_REF, VISITOR_TABLE, WAITING_USER,
+};
+pub use rules::{
+    FILE_ITEM, FILE_ITEM_TABLE, MAX_REPORT_ROOMS, MAX_REPORT_ROW_TEXT, MODERATION_REPORT,
+    MODERATION_REPORT_TABLE, RAW_E2E, RAW_USER_WITHOUT_KEY, RAW_USER_WITHOUT_KEY_TABLE,
+    REPORT_ROOM, REPORT_USER, REPORT_USER_ENTRY, REPORT_USER_TABLE, REPORTED_MESSAGE,
+    REPORTED_MESSAGE_TABLE, REPORTED_MESSAGES_ROW, REPORTED_MESSAGES_ROW_TABLE, TEAM, TEAM_TABLE,
+    USER_REPORTS_ROW, USER_REPORTS_ROW_TABLE,
 };
 
 /// Bytes; exact, otherwise the record is refused or the field absent (per table).
@@ -69,10 +92,23 @@ pub const VALUE_COST: usize = 256;
 /// Weight overhead of one entry of an identifier list: the entry weighs its
 /// string bytes plus this. It tracks the typed model of ids and usernames to
 /// about 15 %; an object entry (a mention, a channel) holds more typed bytes
-/// than it weighs, up to about 5.3× for a forged one of short strings.
+/// than it weighs: measured for 4,096 mentions (`probe_p2_mention_bytes`),
+/// 2.4× requested and 5.3× with the allocator's chunks for forged ones of
+/// one-byte strings, 1.8× and 2.6× for the server's shape.
 pub const ID_ENTRY_COST: usize = 48;
 /// Weight; a streamed element past it is refused (the transport's cap).
 pub const ELEMENT_HARD_CAP: usize = 512 << 20;
+/// Raw weight ([`value_weight`]) of a stored cache row, counted while it is
+/// read ([`read_stored`]); past it the row is skipped without being held.
+/// The smallest power of two at least twice the heaviest row a gated
+/// record is stored as: 39,871,075 for a message of identifier lists of
+/// empty strings and defaulted `md` nodes
+/// (`the_heaviest_stored_rows_fit_the_read_cap`).
+pub const MAX_STORED_WEIGHT: u64 = 128 << 20;
+/// Bytes the lists of one record response may keep (each element charged
+/// twice its size and its weight); past it the answer is too large. A page
+/// of 50 maximal messages keeps about 450 MiB.
+pub const ANSWER_KEPT_CAP: usize = 1 << 30;
 
 /// Deepest raw `Value` field kept (VALUE and EXEMPT classes).
 pub const MAX_VALUE_DEPTH: usize = 16;
@@ -263,6 +299,19 @@ pub enum Flag {
     UsernameOver,
     StatusTextCut,
     BioCut,
+    /// `AdminUser.reason` was cut.
+    ReasonCut,
+    /// `AdminUser.roles` lost an entry (by the count or an entry's bound).
+    RolesCut,
+    /// `AdminUser.emails` lost an entry (an address over its bound, or the
+    /// count).
+    EmailDropped,
+    /// A message's `md` was dropped by the budget or failed to normalize
+    /// (its `msg` was not cut).
+    MdDropped,
+    /// A message's `mentions` lost an entry: an over-long one, or past the
+    /// count or the share.
+    MentionsCut,
 }
 
 /// Original counts of membership lists whose tail is kept.
@@ -272,6 +321,8 @@ pub enum Total {
     Starred,
     Muted,
     Unmuted,
+    /// `AdminUser.rooms`.
+    Rooms,
 }
 
 /// What the walk records about a cut; folded into the marks by [`Marks::note`].
@@ -347,9 +398,11 @@ pub enum Short {
     Head,
     /// Kept if it fits, else removed, with the mark.
     Drop(Option<Flag>),
-    /// Kept whole up to this weight and counted like `Keep`; past it removed
-    /// with the rule's mark. For a value whose JSON bound does not bound its
-    /// weight and whose fate the budget must not decide.
+    /// Kept whole up to this weight, apart from the budget (it leaves the
+    /// remaining weight to the later parts); past it removed with the rule's
+    /// mark. For a value whose JSON bound does not bound its weight and whose
+    /// fate the budget must not decide. A record's weight is at most its
+    /// budget plus the caps of its capped parts.
     Capped(u64),
     /// A list keeps the head that fits, anything else is removed; with the mark.
     Fit(Option<Flag>),
@@ -431,6 +484,13 @@ impl Rule {
     pub const fn order(mut self, order: u8, short: Short) -> Self {
         self.order = order;
         self.short = short;
+        self
+    }
+
+    /// The rule for a model that takes a wrong-typed value in another way
+    /// (a display variant's lenient field).
+    pub const fn slot(mut self, slot: Slot) -> Self {
+        self.slot = slot;
         self
     }
 }
@@ -706,15 +766,16 @@ pub fn weight_of(v: &Value, p: &Profile) -> u32 {
     walk::weigh_record(v, p.table)
 }
 
-/// The weight of a raw value (§3.3.3 without identifier lists): what the
-/// transport counts against [`ELEMENT_HARD_CAP`] while it reads, through
-/// [`raw_node_weight`] and [`raw_key_weight`].
-#[cfg(test)]
-pub(crate) fn raw_weight(v: &Value) -> u64 {
+/// The weight of a raw value (§3.3.3 without identifier lists): string and
+/// key bytes plus [`VALUE_COST`] per value. What the transport counts against
+/// [`ELEMENT_HARD_CAP`] while it reads (through [`raw_node_weight`] and
+/// [`raw_key_weight`]), and the measure of a raw value a collection keeps.
+/// It reads the whole value once.
+pub fn value_weight(v: &Value) -> u64 {
     walk::weight(v)
 }
 
-/// [`raw_weight`] counted while a value is read: a value adds
+/// [`value_weight`] counted while a value is read: a value adds
 /// `raw_node_weight(string bytes or 0)`, an object key `raw_key_weight(bytes)`.
 pub(crate) use walk::{key_weight as raw_key_weight, node_weight as raw_node_weight};
 
@@ -725,16 +786,28 @@ pub(crate) fn raw_json_size(v: &Value, limit: usize, max_depth: usize) -> Option
 }
 
 /// The model of a network record (REST): walked in place, marks derived only.
-pub fn from_value<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError> {
+pub fn from_value<T: Bounded>(v: Value, p: &Profile) -> Result<T, GateError> {
+    from_value_weighed(v, p).map(|(t, _)| t)
+}
+
+/// [`from_value`], and the walked record's weight.
+pub fn from_value_weighed<T: Bounded>(mut v: Value, p: &Profile) -> Result<(T, u32), GateError> {
     let w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
-    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
+    Ok((t, w.weight))
 }
 
 /// The model of a borrowed network record (the DDP pump). It copies as
 /// [`walk_ref`] does: a caller that owns the value should use [`from_value`].
 pub fn from_ref<T: Bounded>(v: &Value, p: &Profile) -> Result<T, GateError> {
+    from_ref_weighed(v, p).map(|(t, _)| t)
+}
+
+/// [`from_ref`], and the walked record's weight.
+pub fn from_ref_weighed<T: Bounded>(v: &Value, p: &Profile) -> Result<(T, u32), GateError> {
     let (v, w) = walk_ref::<T::Marks>(v, p).inspect_err(|r| log_refused(p, r))?;
-    T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
+    Ok((t, w.weight))
 }
 
 /// The model of a cached record: the stored marks are taken out, the record
@@ -747,6 +820,29 @@ pub fn from_cache<T: Bounded>(mut v: Value, p: &Profile) -> Result<T, GateError>
     stored.fit_to(&v);
     w.marks.merge(&stored);
     T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)
+}
+
+/// A stored row read by [`read_stored`].
+#[derive(Debug, PartialEq)]
+pub enum Stored {
+    /// The row's value and its raw weight.
+    Kept(Value, u64),
+    /// Its raw weight passed [`MAX_STORED_WEIGHT`] (the weight counted when
+    /// the read stopped building): nothing of it is held.
+    Over(u64),
+}
+
+/// The cache's read of a stored row: the text is built into a `Value` by
+/// the record transport's builder, which counts its raw weight and stops
+/// building past [`MAX_STORED_WEIGHT`] (the network's cap is
+/// [`ELEMENT_HARD_CAP`]). Up to the cap it errors as
+/// `serde_json::from_str::<Value>` does; past it the rest of the row is
+/// checked for syntax only, so the row is [`Stored::Over`].
+pub fn read_stored(text: &str) -> serde_json::Result<Stored> {
+    Ok(match crate::rest::value_within(text, MAX_STORED_WEIGHT)? {
+        (Some(v), w) => Stored::Kept(v, w),
+        (None, w) => Stored::Over(w),
+    })
 }
 
 /// The last message of a room or an inquiry (`deserialize_with`): read
@@ -841,6 +937,17 @@ pub struct MessageMarks {
     /// `content` was too large to keep (wording only).
     #[serde(skip_serializing_if = "is_false")]
     pub encrypted_too_large: bool,
+    /// The server's `md` was dropped (too large or too deeply nested: over
+    /// the record's budget, or too many nodes, too deep or too much text)
+    /// while `msg` is whole: a reader may parse `msg` for its formatting. A
+    /// wrong-typed `md` is removed without this mark.
+    #[serde(skip_serializing_if = "is_false")]
+    pub md_dropped: bool,
+    /// `mentions` lost entries (an over-long one, past the count, or past
+    /// their share of the weight): a user missing from the list may still be
+    /// mentioned in `msg`. Kept only beside a `mentions` list.
+    #[serde(skip_serializing_if = "is_false")]
+    pub mentions_cut: bool,
 }
 
 impl Marks for MessageMarks {
@@ -865,6 +972,8 @@ impl Marks for MessageMarks {
             Note::Flag(Flag::PartHidden) => self.part_hidden = true,
             Note::Flag(Flag::PayloadPruned) => self.payload_pruned = true,
             Note::Flag(Flag::EncryptedTooLarge) => self.encrypted_too_large = true,
+            Note::Flag(Flag::MdDropped) => self.md_dropped = true,
+            Note::Flag(Flag::MentionsCut) => self.mentions_cut = true,
             Note::Total(..) | Note::Flag(_) | Note::LastMessage(_) => {}
         }
     }
@@ -884,6 +993,8 @@ impl Marks for MessageMarks {
         self.part_hidden |= o.part_hidden;
         self.payload_pruned |= o.payload_pruned;
         self.encrypted_too_large |= o.encrypted_too_large;
+        self.md_dropped |= o.md_dropped;
+        self.mentions_cut |= o.mentions_cut;
     }
 
     fn is_empty(&self) -> bool {
@@ -896,22 +1007,22 @@ impl Marks for MessageMarks {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         self.cut_attachments.retain(|i| (*i as usize) < atts);
-        // A total is the length of a list the gate cut, so always above the
-        // kept list's length: one that is not (a forged or stale row) would
-        // lower a shown count or make the own state unknown.
-        let listed = |v: Option<&Value>| v.and_then(Value::as_array).map_or(0, Vec::len);
+        // A total is the length of a list the gate cut, which keeps the
+        // list (maybe empty) and always shorter: one without its list or not
+        // above its length (a forged or stale row) would lower a shown count
+        // or make the own state unknown.
         let reactions = walked.get("reactions").and_then(Value::as_object);
         self.reaction_totals.retain(|k, n| {
             reactions
                 .and_then(|r| r.get(k))
-                .is_some_and(|r| *n as usize > listed(r.get("usernames")))
+                .is_some_and(|r| fit_total(Some(*n), r, "usernames").is_some())
         });
-        self.replies_total = self
-            .replies_total
-            .filter(|n| *n as usize > listed(walked.get("replies")));
-        self.starred_total = self
-            .starred_total
-            .filter(|n| *n as usize > listed(walked.get("starred")));
+        self.replies_total = fit_total(self.replies_total, walked, "replies");
+        self.starred_total = fit_total(self.starred_total, walked, "starred");
+        // A cut `msg` drops `md` and is shown plain with its note.
+        self.md_dropped &= walked.get("md").is_none() && self.text_cut.is_none();
+        // A cut list is kept (maybe empty); without one nothing was cut.
+        self.mentions_cut &= walked.get("mentions").is_some_and(Value::is_array);
     }
 }
 
@@ -1039,8 +1150,15 @@ fn fit_total(total: Option<u32>, walked: &Value, key: &str) -> Option<u32> {
 }
 
 /// `m` fitted to the walked record's `lastMessage` (none without one).
+/// `LAST_MESSAGE` keeps a light `md` and never drops it.
 fn fit_last_message_marks(m: &mut MessageMarks, walked: &Value) {
-    match walked.get("lastMessage") {
+    fit_message_marks(m, walked, "lastMessage");
+    m.md_dropped = false;
+}
+
+/// `m` fitted to the walked record's message under `key` (none without one).
+fn fit_message_marks(m: &mut MessageMarks, walked: &Value, key: &str) {
+    match walked.get(key) {
         Some(lm) if lm.is_object() => m.fit_to(lm),
         _ => *m = MessageMarks::default(),
     }
@@ -1149,6 +1267,126 @@ impl Marks for UserMarks {
     fn fit_to(&mut self, walked: &Value) {
         self.username_over &= walked.get("username").is_none();
         self.custom_fields_dropped &= walked.get("customFields").is_none();
+    }
+}
+
+/// Marks of a [`crate::models::admin::AdminUser`]: a user's, the cut
+/// registration reason, a cut roles or e-mail list, and the count of rooms
+/// past those kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdminUserMarks {
+    #[serde(flatten)]
+    pub user: UserMarks,
+    #[serde(skip_serializing_if = "is_false")]
+    pub reason_cut: bool,
+    /// Not every role the server listed is kept: the roles must not be sent
+    /// back (the server replaces the list).
+    #[serde(skip_serializing_if = "is_false")]
+    pub roles_cut: bool,
+    /// An e-mail entry was dropped: the shown address may not be the first.
+    #[serde(skip_serializing_if = "is_false")]
+    pub email_dropped: bool,
+    /// The user's rooms as the server listed them, when not all are kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rooms_total: Option<u32>,
+}
+
+impl Marks for AdminUserMarks {
+    fn note(&mut self, note: &Note) {
+        match note {
+            Note::Flag(Flag::ReasonCut) => self.reason_cut = true,
+            Note::Flag(Flag::RolesCut) => self.roles_cut = true,
+            Note::Flag(Flag::EmailDropped) => self.email_dropped = true,
+            Note::Total(Total::Rooms, n) => max_opt(&mut self.rooms_total, Some(*n)),
+            n => self.user.note(n),
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.user.merge(&o.user);
+        self.reason_cut |= o.reason_cut;
+        self.roles_cut |= o.roles_cut;
+        self.email_dropped |= o.email_dropped;
+        max_opt(&mut self.rooms_total, o.rooms_total);
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        self.user.fit_to(walked);
+        self.rooms_total = fit_total(self.rooms_total, walked, "rooms");
+    }
+}
+
+/// No marks: a record none of whose cuts a consumer reads (the
+/// member-written records of commit 6d, `gated_model!`).
+impl Marks for () {
+    fn note(&mut self, _: &Note) {}
+
+    fn merge(&mut self, _: &Self) {}
+
+    fn is_empty(&self) -> bool {
+        true
+    }
+}
+
+/// Marks of a moderation report or a reported message: only those of its
+/// `message` (a `Class::Record` of `MESSAGE`), which the model's
+/// [`Bounded::from_walked`] moves into `message.bounded` (the moderation
+/// card reads them). These records are never cached.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReportMarks {
+    #[serde(skip)]
+    pub message: MessageMarks,
+}
+
+impl Marks for ReportMarks {
+    fn note(&mut self, note: &Note) {
+        if let Note::LastMessage(notes) = note {
+            for n in notes {
+                self.message.note(n);
+            }
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.message.merge(&o.message);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.message.is_empty()
+    }
+
+    fn fit_to(&mut self, walked: &Value) {
+        fit_message_marks(&mut self.message, walked, "message");
+    }
+}
+
+/// Marks of an uploaded file of a files list ([`crate::models::FileItem`]):
+/// whether its encrypted metadata (`content`) was over its bound and
+/// dropped. Never cached.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FileMarks {
+    #[serde(skip)]
+    pub content_dropped: bool,
+}
+
+impl Marks for FileMarks {
+    fn note(&mut self, note: &Note) {
+        if let Note::Flag(Flag::EncryptedTooLarge) = note {
+            self.content_dropped = true;
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.content_dropped |= o.content_dropped;
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.content_dropped
     }
 }
 

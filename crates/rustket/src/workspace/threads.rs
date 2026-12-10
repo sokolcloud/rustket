@@ -1563,8 +1563,12 @@ impl SidebarThreads {
                 match res {
                     Ok(m) => {
                         ws.apply_thread_parents(vec![*m]);
-                        // Not a thread parent, or hidden / deleted since.
-                        if ws.thread_index().parent(&tmid).is_none() {
+                        // Not a thread parent, or hidden / deleted since. A
+                        // parent dropped for its weight is not gone: it stays
+                        // starred and followed.
+                        if ws.thread_index().parent(&tmid).is_none()
+                            && ws.thread_index().dropped(&tmid).is_none()
+                        {
                             ws.thread_gone(&tmid);
                         }
                     }
@@ -2684,6 +2688,35 @@ mod tests {
             }]
         );
         assert!(fx.ws.thread_index().is_gone("k1"));
+    }
+
+    /// A fetched parent too heavy for the index ([`MAX_PARENT_BYTES`]) is
+    /// dropped, not gone: no Unkeep, still kept, and the planner does not
+    /// fetch it again, not even after a Refresh (which forgets what it
+    /// settled).
+    #[test]
+    fn a_parent_dropped_for_weight_is_not_fetched_again() {
+        let mut fx = Fx::new(ThreadsMode::UnreadKept);
+        add(&mut fx.ws, "a", None, &[]);
+        fx.ws
+            .set_thread_config(ThreadsMode::UnreadKept, [("a", "k1")]);
+        assert_eq!(fx.start(0), Next::Fetch(get("a", "k1")));
+        let mut heavy = parent("k1", "a", 10);
+        heavy.weight = u32::try_from(rustket_core::thread_index::MAX_PARENT_BYTES).unwrap();
+        let out = fx.done(
+            100,
+            Done::Parent {
+                rid: "a".into(),
+                tmid: "k1".into(),
+                res: Ok(Box::new(heavy)),
+            },
+        );
+        assert!(out.is_empty());
+        let idx = fx.ws.thread_index();
+        assert!(idx.parent("k1").is_none() && idx.dropped("k1").is_some());
+        assert!(idx.is_gone("k1") && idx.is_kept("k1"));
+        fx.st.refresh(&fx.ws);
+        assert_eq!(fx.plan(60_000), Next::Idle);
     }
 
     #[test]
@@ -4204,5 +4237,114 @@ mod tests {
         // With the Threads section off and pins off: nothing.
         fx.ws.set_starred_threads(false);
         assert!(cached_threads(&fx.ws, &fx.st).is_empty());
+    }
+
+    /// A starred message Later dropped for its byte budget survives a
+    /// restart through the desktop's Later write: its room is written as
+    /// never scanned, so after the restart none of its Later entries is an
+    /// orphan (before, during and after the rescan) and the room is scanned
+    /// at once, which lists the item again; once per start, not in a loop.
+    #[test]
+    fn a_later_item_dropped_for_its_weight_survives_a_restart() {
+        use rustket_core::later::{LaterBlob, LaterEdit, LaterStatus};
+        use rustket_core::workspace::LaterTab;
+        let heavy = |id: &str, t: i64| {
+            let mut m = star(Message {
+                tcount: None,
+                ts: Some(ts(t)),
+                ..parent(id, "a", t)
+            });
+            m.weight = 30 * 1024 * 1024;
+            m
+        };
+        let stars = || vec![heavy("s1", 1), heavy("s2", 2), heavy("s3", 3)];
+        let room = || rocketchat::models::Room {
+            id: "a".into(),
+            t: RoomType::Channel,
+            lm: Some(ts(100)),
+            ..Default::default()
+        };
+        let me = User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        };
+        let mut overlay = LaterBlob::default();
+        let done = LaterEdit::Status {
+            rid: "a".into(),
+            mid: "s1".into(),
+            ts_ms: Some(1),
+            status: LaterStatus::Done,
+        };
+        overlay
+            .edit(&LaterBlob::default(), &done, 1000, "dev")
+            .unwrap();
+        let done_rows = |ws: &Workspace| -> Vec<String> {
+            ws.later_rows(LaterTab::Done)
+                .into_iter()
+                .map(|r| r.mid)
+                .collect()
+        };
+
+        let mut fx = Fx::new(ThreadsMode::Off);
+        fx.ws.set_later_tracking(true);
+        add_lm(&mut fx.ws, "a", 100);
+        fx.ws.set_later_overlay(overlay.clone());
+        assert_eq!(fx.start(0), Next::Fetch(scan("a", 0, Some(100))));
+        scan_done(&mut fx, 100, "a", 0, starred_page(stars(), 0, 3, 3));
+        assert!(fx.ws.later_index().dropped_star("s1").is_some());
+        assert_eq!(done_rows(&fx.ws), ["s1"]);
+        assert!(fx.ws.later_orphans().is_empty());
+        let later = crate::cache::cached_later(&fx.ws);
+        assert_eq!(
+            later.messages.iter().filter(|m| m.id == "s1").count(),
+            0,
+            "the dropped message is not written"
+        );
+
+        // The restart: the offline cache first, then the initial load.
+        fx.ws = Workspace::new();
+        fx.st = SidebarThreads::default();
+        fx.ws.set_thread_config(fx.mode, []);
+        fx.ws.set_later_tracking(true);
+        fx.ws.apply_connection(ConnectionState::Connecting);
+        fx.plan(0);
+        assert!(fx.ws.apply_cached(rustket_core::cache::CachedState {
+            me: Some(me.clone()),
+            subscriptions: vec![sub("a", None, &[])],
+            rooms: vec![room()],
+            later,
+            ..Default::default()
+        }));
+        fx.ws.set_later_overlay(overlay);
+        assert!(!fx.ws.later_index().is_starred("s1"));
+        assert!(fx.ws.later_orphans().is_empty(), "no orphan from the cache");
+        fx.ws.apply_connection(ConnectionState::Connected);
+        assert_eq!(fx.plan(100), Next::Idle, "nothing while the cache is shown");
+        fx.st.sync_started(&fx.ws);
+        fx.ws.apply_initial(rustket_core::sync::InitialData {
+            me,
+            subscriptions: vec![sub("a", None, &[])],
+            rooms: vec![room()],
+            next_since: Some(ts(1)),
+            ..Default::default()
+        });
+        assert!(fx.ws.later_orphans().is_empty(), "no orphan once live");
+        // No message since the scan, within the TTL: due all the same.
+        assert_eq!(fx.start(1000), Next::Fetch(scan("a", 0, Some(100))));
+        assert!(fx.ws.later_orphans().is_empty(), "no orphan while it runs");
+        scan_done(&mut fx, 1100, "a", 0, starred_page(stars(), 0, 3, 3));
+        assert!(fx.ws.later_index().dropped_star("s1").is_some());
+        assert_eq!(done_rows(&fx.ws), ["s1"]);
+        assert!(fx.ws.later_orphans().is_empty(), "no orphan after it");
+        assert_eq!(fx.plan(60_000), Next::Idle, "one rescan per start");
+        let again = crate::cache::cached_later(&fx.ws);
+        assert!(
+            again
+                .scans
+                .iter()
+                .any(|s| s.rid == "a" && s.scanned_at.is_none() && s.scanned_lm.is_none()),
+            "still written as never scanned"
+        );
     }
 }

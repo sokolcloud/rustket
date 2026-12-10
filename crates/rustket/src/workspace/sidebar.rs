@@ -1942,7 +1942,9 @@ fn thread_menu(
                 .into(),
         );
     }
-    if loaded && t.following {
+    // A parent dropped for its weight shows as unavailable and can still
+    // be unfollowed (`following` comes from what it was).
+    if t.following && (loaded || t.title == room_list::ThreadTitle::Unavailable) {
         entries.push(
             MenuItem::new(t!("room_timeline.act_unfollow"), act(ThreadAct::Unfollow))
                 .icon(Icon::BellOff)
@@ -3299,6 +3301,14 @@ mod tests {
             );
             // `chat.readThread` fails without the parent: the room is read.
             assert_eq!(labels(&gone, true), ["Open room", "Mark room as read"]);
+            // A parent dropped for its weight that the user follows: still
+            // unfollowed from its row.
+            let mut dropped = gone.clone();
+            dropped.following = true;
+            assert_eq!(
+                labels(&dropped, true),
+                ["Open room", "Mark room as read", "Unfollow thread"]
+            );
             let mut kept = followed.clone();
             kept.kept = true;
             kept.unread = None;

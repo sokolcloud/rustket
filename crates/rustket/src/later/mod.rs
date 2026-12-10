@@ -425,7 +425,11 @@ impl LaterView {
                 if let Some(at_ms) =
                     at_ms.filter(|at| also_remind && *at > c.now.timestamp_millis())
                 {
-                    let tmid = c.workspace.later_message(&mid).and_then(|m| m.tmid.clone());
+                    // A message dropped for its weight: its row keeps the thread.
+                    let tmid = match c.workspace.later_message(&mid) {
+                        Some(m) => m.tmid.clone(),
+                        None => c.workspace.later_row_of(&mid).and_then(|r| r.tmid),
+                    };
                     outs.push(Out::Reminder(ReminderEdit::Set {
                         rid,
                         tmid,
@@ -492,8 +496,11 @@ impl LaterView {
             self.selected = None;
         }
         let gone = match &self.dialog {
+            // A starred message dropped for its weight keeps its row.
             Some(Dialog::Remind { mid, .. } | Dialog::Due { mid, .. }) => {
-                ws.later_message(mid).is_none() && ws.reminders().get(mid).is_none()
+                ws.later_message(mid).is_none()
+                    && ws.reminders().get(mid).is_none()
+                    && ws.later_row_of(mid).is_none()
             }
             _ => false,
         };

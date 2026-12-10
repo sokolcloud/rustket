@@ -168,7 +168,10 @@ impl Composer {
             Err(max) => return Action::effect(too_long(max)),
         };
         // Refused before anything is cleared: the text stays in the editor.
-        if text::too_many_bytes(&full) {
+        // In an encrypted room the encrypted form must fit as well.
+        if text::too_many_bytes(&full)
+            || crate::e2e::outgoing::too_large(ctx.workspace, &self.rid, &full)
+        {
             return Action::effect(too_many_bytes());
         }
         self.quotes.clear();
@@ -251,7 +254,9 @@ impl Composer {
         if text::too_long(&text, max) {
             return Action::effect(too_long(max));
         }
-        if text::too_many_bytes(&text) {
+        if text::too_many_bytes(&text)
+            || crate::e2e::outgoing::too_large(ctx.workspace, &self.rid, &text)
+        {
             return Action::effect(too_many_bytes());
         }
         if let Some(ask) = self.ask_broad(&text, ctx) {

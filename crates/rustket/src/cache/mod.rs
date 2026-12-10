@@ -51,8 +51,8 @@ use rocketchat::models::{Message as RcMessage, OutgoingMessage, Permission, Sett
 use rocketchat::{RcDate, RestClient};
 use rust_i18n::t;
 use rustket_core::cache::{
-    Batch, CacheHandle, CachedState, CachedTimeline, MESSAGES_PER_TIMELINE, Opened, OutboxEntry,
-    TimelineKey, server_dir,
+    Batch, CacheHandle, CachedState, CachedTimeline, FLUSH_BYTES_PER_TIMELINE,
+    MESSAGES_PER_TIMELINE, Opened, OutboxEntry, TimelineKey, server_dir,
 };
 use rustket_core::e2e::OutgoingEncrypted;
 use rustket_core::timeline::{DeliveryState, Timeline};
@@ -506,16 +506,24 @@ fn later_write(
     l
 }
 
-/// The rooms' Later scans, no messages.
+/// The rooms' Later scans, no messages. A room with a starred message
+/// dropped for the index's byte budget is written as never scanned: the
+/// stand-ins are not stored, so after a restart that room is scanned again
+/// at once (which rebuilds them) and none of its Later entries reads as an
+/// orphan before that.
 fn cached_later_scans(ws: &Workspace) -> rustket_core::cache::CachedLater {
+    let idx = ws.later_index();
+    let dropped: HashSet<&str> = idx.dropped().map(|(_, d)| d.rid.as_str()).collect();
     rustket_core::cache::CachedLater {
-        scans: ws
-            .later_index()
+        scans: idx
             .scans()
-            .map(|(rid, s)| rustket_core::cache::CachedLaterScan {
-                rid: rid.to_owned(),
-                scanned_at: s.scanned_at,
-                scanned_lm: s.lm,
+            .map(|(rid, s)| {
+                let kept = !dropped.contains(rid);
+                rustket_core::cache::CachedLaterScan {
+                    rid: rid.to_owned(),
+                    scanned_at: s.scanned_at.filter(|_| kept),
+                    scanned_lm: s.lm.filter(|_| kept),
+                }
             })
             .collect(),
         ..Default::default()
@@ -621,13 +629,20 @@ fn settings(ws: &Workspace) -> Vec<Setting> {
         .collect()
 }
 
-/// The newest messages of a loaded timeline (oldest first).
+/// The newest messages of a loaded timeline (oldest first): at most
+/// [`MESSAGES_PER_TIMELINE`] and [`FLUSH_BYTES_PER_TIMELINE`], at least one.
 fn newest(t: &Timeline) -> Vec<RcMessage> {
+    let mut bytes = 0;
     let mut out: Vec<RcMessage> = t
         .iter()
         .rev()
         .filter(|i| !i.is_pending())
         .take(MESSAGES_PER_TIMELINE)
+        .take_while(|i| {
+            let first = bytes == 0;
+            bytes += i.message.held_bytes();
+            first || bytes <= FLUSH_BYTES_PER_TIMELINE
+        })
         .map(|i| i.message.clone())
         .collect();
     out.reverse();
@@ -1423,6 +1438,31 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// A timeline write takes the newest messages up to
+    /// [`FLUSH_BYTES_PER_TIMELINE`] (at least the newest one), not all of
+    /// [`MESSAGES_PER_TIMELINE`] whatever they weigh; pending ones stay out.
+    #[test]
+    fn newest_stops_at_the_byte_budget_and_keeps_one() {
+        let at = |id: &str, ms: i64, mib: u32| RcMessage {
+            id: id.into(),
+            rid: "r".into(),
+            ts: rocketchat::RcDate::from_millis(ms),
+            weight: mib * 1024 * 1024,
+            ..Default::default()
+        };
+        let mut t = Timeline::new_room("r");
+        t.extend((0..10).map(|n| at(&format!("m{n}"), 1000 + n, 3)));
+        t.insert_pending(at("p", 5000, 30));
+        let ids: Vec<String> = newest(&t).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["m5", "m6", "m7", "m8", "m9"]);
+        t.extend([at("big", 2000, 40)]);
+        let ids: Vec<String> = newest(&t).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["big"]);
+        let mut light = Timeline::new_room("r");
+        light.extend((0..150).map(|n| at(&format!("l{n}"), 1000 + n, 0)));
+        assert_eq!(newest(&light).len(), MESSAGES_PER_TIMELINE);
+    }
 
     /// A blip at the due time of an unattended message (scheduled, written
     /// offline) is tried again with a growing wait; a refusal is not.

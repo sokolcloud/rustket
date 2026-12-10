@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -40,46 +41,49 @@ pub(crate) enum ClientMessage<'a> {
     },
 }
 
-/// A message received from the server.
-#[derive(Debug, Deserialize)]
-#[serde(tag = "msg", rename_all = "camelCase")]
+/// A message received from the server. Read from a frame parsed once into a
+/// `Value` ([`ServerMessage::from_value`]); the derived parse is kept in tests
+/// only, as the oracle the reader is compared with.
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize, PartialEq))]
+#[cfg_attr(test, serde(tag = "msg", rename_all = "camelCase"))]
 pub(crate) enum ServerMessage {
     Connected {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         session: String,
     },
     Failed {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         version: Option<String>,
     },
     Ping {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         id: Option<String>,
     },
     Pong {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         #[allow(dead_code)]
         id: Option<String>,
     },
     Result {
         id: String,
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         result: Option<Value>,
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         error: Option<MeteorError>,
     },
     Updated {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         #[allow(dead_code)]
         methods: Vec<String>,
     },
     Ready {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         subs: Vec<String>,
     },
     Nosub {
         id: String,
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         error: Option<MeteorError>,
     },
     Added(RawData),
@@ -88,24 +92,129 @@ pub(crate) enum ServerMessage {
     AddedBefore(RawData),
     MovedBefore(RawData),
     Error {
-        #[serde(default)]
+        #[cfg_attr(test, serde(default))]
         reason: Option<String>,
     },
 }
 
-#[derive(Debug, Deserialize)]
+/// A frame that is not a server message. `msg`: the frame's `msg` when it is
+/// a string (an unknown kind, or a known one with a field of the wrong type
+/// or a required field missing).
+#[derive(Debug, PartialEq)]
+pub(crate) struct Unparsed {
+    pub(crate) msg: Option<String>,
+}
+
+impl ServerMessage {
+    /// Reads a frame parsed into a `Value`. Each variant moves its fields out
+    /// of the frame's map: `result` and `fields` (the payload) are neither
+    /// copied nor parsed again; the small typed fields go through
+    /// `from_value`. The result equals the derived (internally tagged)
+    /// parse of the frame's text, with two exceptions: a key given twice
+    /// (the derive refuses a repeated `msg` or field, here the last one
+    /// counts, as in any `Value`), and a frame given as an array (the derive
+    /// reads `["ping"]` as the fields in order, tag first; here it is not a
+    /// message).
+    pub(crate) fn from_value(value: Value) -> Result<Self, Unparsed> {
+        let Value::Object(mut map) = value else {
+            return Err(Unparsed { msg: None });
+        };
+        let Some(Value::String(kind)) = map.remove("msg") else {
+            return Err(Unparsed { msg: None });
+        };
+        match Self::from_fields(&kind, map) {
+            Some(message) => Ok(message),
+            None => Err(Unparsed { msg: Some(kind) }),
+        }
+    }
+
+    fn from_fields(kind: &str, mut map: Map<String, Value>) -> Option<Self> {
+        let m = &mut map;
+        Some(match kind {
+            "connected" => Self::Connected {
+                session: or_default(m, "session")?,
+            },
+            "failed" => Self::Failed {
+                version: or_default(m, "version")?,
+            },
+            "ping" => Self::Ping {
+                id: or_default(m, "id")?,
+            },
+            "pong" => Self::Pong {
+                id: or_default(m, "id")?,
+            },
+            "result" => Self::Result {
+                id: required(m, "id")?,
+                result: m.remove("result").filter(|v| !v.is_null()),
+                error: or_default(m, "error")?,
+            },
+            "updated" => Self::Updated {
+                methods: or_default(m, "methods")?,
+            },
+            "ready" => Self::Ready {
+                subs: or_default(m, "subs")?,
+            },
+            "nosub" => Self::Nosub {
+                id: required(m, "id")?,
+                error: or_default(m, "error")?,
+            },
+            "added" => Self::Added(RawData::from_map(map)?),
+            "changed" => Self::Changed(RawData::from_map(map)?),
+            "removed" => Self::Removed(RawData::from_map(map)?),
+            "addedBefore" => Self::AddedBefore(RawData::from_map(map)?),
+            "movedBefore" => Self::MovedBefore(RawData::from_map(map)?),
+            "error" => Self::Error {
+                reason: or_default(m, "reason")?,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// A field with a default (`#[serde(default)]` in the derive): absent is the
+/// default, present is read as its type (`null` is `None` for an `Option`).
+fn or_default<T: DeserializeOwned + Default>(map: &mut Map<String, Value>, key: &str) -> Option<T> {
+    match map.remove(key) {
+        None => Some(T::default()),
+        Some(v) => serde_json::from_value(v).ok(),
+    }
+}
+
+/// A field without a default: absent is a refusal.
+fn required<T: DeserializeOwned>(map: &mut Map<String, Value>, key: &str) -> Option<T> {
+    serde_json::from_value(map.remove(key)?).ok()
+}
+
+#[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize, PartialEq))]
 pub(crate) struct RawData {
     collection: String,
     id: String,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     fields: Option<Map<String, Value>>,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     cleared: Vec<String>,
-    #[serde(default)]
+    #[cfg_attr(test, serde(default))]
     before: Option<String>,
 }
 
 impl RawData {
+    /// The data fields of a frame's map; `fields` is moved, not copied.
+    fn from_map(mut map: Map<String, Value>) -> Option<Self> {
+        let m = &mut map;
+        Some(Self {
+            collection: required(m, "collection")?,
+            id: required(m, "id")?,
+            fields: match m.remove("fields") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(fields)) => Some(fields),
+                Some(_) => return None,
+            },
+            cleared: or_default(m, "cleared")?,
+            before: or_default(m, "before")?,
+        })
+    }
+
     pub(crate) fn into_data(self, kind: DataKind) -> DataMessage {
         DataMessage {
             kind,
@@ -250,7 +359,7 @@ mod tests {
 
     #[test]
     fn parses_server_messages() {
-        let m: ServerMessage = serde_json::from_value(json!({"msg":"result","id":"1"})).unwrap();
+        let m = ServerMessage::from_value(json!({"msg":"result","id":"1"})).unwrap();
         assert!(matches!(
             m,
             ServerMessage::Result {
@@ -260,7 +369,7 @@ mod tests {
             }
         ));
 
-        let m: ServerMessage = serde_json::from_value(json!({
+        let m = ServerMessage::from_value(json!({
             "msg":"result","id":"2",
             "error":{"isClientSafe":true,"error":403,"reason":"User not found","message":"User not found [403]","errorType":"Meteor.Error"}
         }))
@@ -272,7 +381,7 @@ mod tests {
         assert!(e.is("403"));
         assert_eq!(e.to_string(), "User not found [403]");
 
-        let m: ServerMessage = serde_json::from_value(json!({
+        let m = ServerMessage::from_value(json!({
             "msg":"changed","collection":"stream-room-messages","id":"id",
             "fields":{"eventName":"GENERAL","args":[{"msg":"hi"}]}
         }))
@@ -284,6 +393,295 @@ mod tests {
         assert_eq!(data.event_name(), Some("GENERAL"));
         assert_eq!(data.args().unwrap()[0]["msg"], "hi");
 
-        assert!(serde_json::from_value::<ServerMessage>(json!({"msg":"weird"})).is_err());
+        assert!(ServerMessage::from_value(json!({"msg":"weird"})).is_err());
+    }
+
+    /// How a frame is taken: a message, or the log line of a refusal (a
+    /// syntax warning, the trace line without `msg`, the debug line naming it).
+    #[derive(Debug, PartialEq)]
+    enum Taken {
+        Message(String),
+        Syntax,
+        NoMsg,
+        Kind(String),
+    }
+
+    /// The old path: the derived parse of the text, and on a refusal what
+    /// the driver's log line was made of (a second parse into a `Value`).
+    fn oracle(text: &str) -> Taken {
+        match serde_json::from_str::<ServerMessage>(text) {
+            Ok(m) => Taken::Message(format!("{m:?}")),
+            Err(_) => match serde_json::from_str::<Value>(text) {
+                Err(_) => Taken::Syntax,
+                Ok(v) => match v.get("msg").and_then(Value::as_str) {
+                    None => Taken::NoMsg,
+                    Some(k) => Taken::Kind(k.to_owned()),
+                },
+            },
+        }
+    }
+
+    /// The new path: one parse into a `Value`, then [`ServerMessage::from_value`].
+    fn single(text: &str) -> Taken {
+        match serde_json::from_str::<Value>(text) {
+            Err(_) => Taken::Syntax,
+            Ok(v) => match ServerMessage::from_value(v) {
+                Ok(m) => Taken::Message(format!("{m:?}")),
+                Err(Unparsed { msg: None }) => Taken::NoMsg,
+                Err(Unparsed { msg: Some(k) }) => Taken::Kind(k),
+            },
+        }
+    }
+
+    /// Every JSON file under `dir`, and each element of a file that is an
+    /// array of frames.
+    fn fixture_texts(dir: &std::path::Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                fixture_texts(&path, out);
+            } else if path.extension().is_some_and(|e| e == "json") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) {
+                    out.extend(items.iter().map(Value::to_string));
+                }
+                out.push(text);
+            }
+        }
+    }
+
+    /// One frame of each variant, every frame the driver's tests send, and
+    /// the edge cases of the reader.
+    fn edge_frames() -> Vec<String> {
+        let deep = |k: usize| format!("{}{}", "[".repeat(k), "]".repeat(k));
+        let mut frames: Vec<String> = [
+            // One frame per variant.
+            r#"{"msg":"connected","session":"s1"}"#,
+            r#"{"msg":"failed","version":"1"}"#,
+            r#"{"msg":"ping","id":"7"}"#,
+            r#"{"msg":"pong","id":"7"}"#,
+            r#"{"msg":"result","id":"1","result":{"token":"t","n":[1,2.5,null]}}"#,
+            r#"{"msg":"updated","methods":["1","2"]}"#,
+            r#"{"msg":"ready","subs":["a","b"]}"#,
+            r#"{"msg":"nosub","id":"3","error":{"error":"not-allowed","reason":"No","message":"No [not-allowed]","errorType":"Meteor.Error","details":{"timeToReset":1234}}}"#,
+            r#"{"msg":"added","collection":"users","id":"u1","fields":{"username":"bob"}}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","fields":{"eventName":"e","args":[{"a":1}]},"cleared":["x","y"]}"#,
+            r#"{"msg":"removed","collection":"users","id":"u1"}"#,
+            r#"{"msg":"addedBefore","collection":"c","id":"2","fields":{"a":1},"before":"3"}"#,
+            r#"{"msg":"addedBefore","collection":"c","id":"2","before":null}"#,
+            r#"{"msg":"movedBefore","collection":"c","id":"2","before":"1"}"#,
+            r#"{"msg":"error","reason":"Bad request","offendingMessage":{"msg":"x"}}"#,
+            // The driver's tests (`tests/mock.rs`, `tests/redaction.rs`).
+            r#"{"server_id":"0"}"#,
+            r#"{"msg":"connected","session":"s1"}"#,
+            r#"[1,2,3]"#,
+            r#"{"foo":"bar"}"#,
+            r#"{"msg":"weird","id":"1"}"#,
+            r#"{"msg":"result"}"#,
+            r#"{"msg":"result","id":"999","result":1}"#,
+            r#"{"msg":"added","id":"x"}"#,
+            r#"{"msg":"ready","subs":["nope"]}"#,
+            r#"{"msg":"nosub","id":"nope"}"#,
+            r#"{"msg":"error","reason":"Bad request"}"#,
+            r#"{"msg":"result","id":"5","error":{"isClientSafe":true,"error":403,"reason":"User not found","message":"User not found [403]","errorType":"Meteor.Error"}}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","fields":{"pad":"xx"}}"#,
+            r#""MARKER message body" x"#,
+            r#"{"msg":"MARKER", "x": }"#,
+            // `msg` last, missing or of another type; unknown and near names.
+            r#"{"id":"1","result":2,"msg":"result"}"#,
+            r#"{"id":"1"}"#,
+            r#"{"msg":null,"id":"1"}"#,
+            r#"{"msg":4,"id":"1"}"#,
+            r#"{"msg":["result"],"id":"1"}"#,
+            r#"{"msg":"RESULT","id":"1"}"#,
+            r#"{"msg":"added_before","collection":"c","id":"1"}"#,
+            r#"{"msg":"res\u0075lt","id":"1"}"#,
+            r#"{"m\u0073g":"ping"}"#,
+            r#"{"msg":""}"#,
+            // Not an object, not JSON, trailing text.
+            r#"{}"#,
+            r#"[]"#,
+            r#""ping""#,
+            r#"5"#,
+            r#"null"#,
+            r#"true"#,
+            r#""#,
+            r#"not json {"#,
+            r#"{"msg":"ping"} x"#,
+            r#"{"msg":"ping"}{"msg":"ping"}"#,
+            // Missing optional fields and `null` ones.
+            r#"{"msg":"connected"}"#,
+            r#"{"msg":"failed"}"#,
+            r#"{"msg":"ping"}"#,
+            r#"{"msg":"ping","id":null}"#,
+            r#"{"msg":"pong"}"#,
+            r#"{"msg":"updated"}"#,
+            r#"{"msg":"ready"}"#,
+            r#"{"msg":"error"}"#,
+            r#"{"msg":"result","id":"1","result":null}"#,
+            r#"{"msg":"result","id":"1","error":null}"#,
+            r#"{"msg":"nosub","id":"1","error":null}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","fields":{}}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","fields":null,"cleared":[]}"#,
+            r#"{"msg":"result","id":"1","result":[],"error":{"error":"e"}}"#,
+            r#"{"msg":"result","id":"1","result":{"a":1},"error":{"error":500,"reason":"r"}}"#,
+            // Wrong types of every field.
+            r#"{"msg":"connected","session":null}"#,
+            r#"{"msg":"connected","session":5}"#,
+            r#"{"msg":"failed","version":5}"#,
+            r#"{"msg":"ping","id":7}"#,
+            r#"{"msg":"pong","id":[]}"#,
+            r#"{"msg":"result","id":1}"#,
+            r#"{"msg":"result","id":null}"#,
+            r#"{"msg":"result","id":"1","error":"oops"}"#,
+            r#"{"msg":"result","id":"1","error":[]}"#,
+            r#"{"msg":"result","id":"1","error":["e","r","m","t",{"d":1}]}"#,
+            r#"{"msg":"result","id":"1","error":["e","r","m","t",{"d":1},6]}"#,
+            r#"{"msg":"result","id":"1","error":{"reason":5}}"#,
+            r#"{"msg":"updated","methods":null}"#,
+            r#"{"msg":"updated","methods":"1"}"#,
+            r#"{"msg":"ready","subs":[1]}"#,
+            r#"{"msg":"ready","subs":{"a":"b"}}"#,
+            r#"{"msg":"nosub","error":{}}"#,
+            r#"{"msg":"nosub","id":"1","error":5}"#,
+            r#"{"msg":"added","collection":5,"id":"1"}"#,
+            r#"{"msg":"added","collection":"c"}"#,
+            r#"{"msg":"added","collection":"c","id":"1","fields":[]}"#,
+            r#"{"msg":"added","collection":"c","id":"1","fields":"x"}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","cleared":null}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","cleared":[1]}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","cleared":"x"}"#,
+            r#"{"msg":"movedBefore","collection":"c","id":"1","before":5}"#,
+            r#"{"msg":"error","reason":{}}"#,
+            // Numbers, strings and depth.
+            r#"{"msg":"result","id":"1","result":[0,-0,-0.0,0.0,1.5,1e2,1E-2,0.1,18446744073709551615,18446744073709551616,-9223372036854775808,-9223372036854775809,1.7976931348623157e308,5e-324,123456789012345678901234567890]}"#,
+            r#"{"msg":"result","id":"1","result":1e400}"#,
+            r#"{"msg":"result","id":"1","result":-1e400}"#,
+            r#"{"msg":"result","id":"1","result":["\ud83d\ude00","\u0000\n\"\\/","é⚡"]}"#,
+            r#"{"msg":"result","id":"1","result":"\ud800"}"#,
+            r#"{"msg":"result","id":"1","result":"\x"}"#,
+            r#"{"msg":"changed","collection":"c","id":"1","fields":{"a":1,"a":2}}"#,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for k in [125, 126, 127, 128, 129] {
+            frames.push(format!(
+                r#"{{"msg":"result","id":"1","result":{}}}"#,
+                deep(k)
+            ));
+            frames.push(format!(
+                r#"{{"msg":"changed","collection":"c","id":"1","fields":{{"a":{}}}}}"#,
+                deep(k)
+            ));
+        }
+        frames
+    }
+
+    /// The single parse gives what the derived parse gave, for every frame of
+    /// the fixtures (the session's recorded frames and every other recorded
+    /// body, which the old parse refused) and every edge case: the same
+    /// message (compared in full by `Debug`, so numbers keep their kind and
+    /// sign), and for a refusal the same log line.
+    #[test]
+    fn single_parse_equals_the_derived_parse() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut texts = Vec::new();
+        fixture_texts(&root.join("rocketchat/tests/fixtures"), &mut texts);
+        fixture_texts(&root.join("rustket-ffi/tests/fixtures"), &mut texts);
+        let fixtures = texts.len();
+        texts.extend(edge_frames());
+        let mut messages = std::collections::BTreeMap::<String, usize>::new();
+        for text in &texts {
+            let old = oracle(text);
+            assert_eq!(single(text), old, "{}", &text[..text.len().min(300)]);
+            if let Taken::Message(m) = old {
+                let kind = m.split([' ', '(', '{']).next().unwrap().to_owned();
+                *messages.entry(kind).or_default() += 1;
+            }
+        }
+        // The corpus reaches every variant and the fixtures' frames.
+        assert!(fixtures > 400, "{fixtures}");
+        assert_eq!(messages.len(), 14, "{messages:?}");
+        assert!(messages["Changed"] > 100, "{messages:?}");
+    }
+
+    /// The stated differences from the derived parse: a repeated key (the
+    /// derive refuses it, a `Value` keeps the last), and an array frame (the
+    /// derive reads it as the fields in order, tag first).
+    #[test]
+    fn single_parse_differs_only_as_stated() {
+        let read = |text: &str| ServerMessage::from_value(serde_json::from_str(text).unwrap());
+        let derived = |text: &str| serde_json::from_str::<ServerMessage>(text);
+
+        let text = r#"{"msg":"result","id":"1","id":"2","result":3}"#;
+        assert!(derived(text).is_err());
+        assert_eq!(
+            read(text).unwrap(),
+            ServerMessage::Result {
+                id: "2".into(),
+                result: Some(json!(3)),
+                error: None
+            }
+        );
+        let text = r#"{"msg":"ping","msg":"pong","id":"1"}"#;
+        assert!(derived(text).is_err());
+        assert_eq!(
+            read(text).unwrap(),
+            ServerMessage::Pong {
+                id: Some("1".into())
+            }
+        );
+        let text = r#"{"msg":"nosub","id":"1","error":{"reason":"a","reason":"b"}}"#;
+        assert!(derived(text).is_err());
+        let ServerMessage::Nosub { error: Some(e), .. } = read(text).unwrap() else {
+            panic!("expected nosub")
+        };
+        assert_eq!(e.reason.as_deref(), Some("b"));
+
+        for text in [r#"["ping"]"#, r#"["result","1"]"#] {
+            assert!(derived(text).is_ok(), "{text}");
+            assert_eq!(read(text).unwrap_err(), Unparsed { msg: None });
+        }
+        assert_eq!(
+            derived(r#"["result","1",[5]]"#).unwrap(),
+            ServerMessage::Result {
+                id: "1".into(),
+                result: Some(json!([5])),
+                error: None
+            }
+        );
+    }
+
+    /// The payload is moved out of the frame, not copied: `result` and
+    /// `fields` keep the very allocations the frame's `Value` made.
+    #[test]
+    fn the_payload_is_moved_not_copied() {
+        let frame: Value =
+            serde_json::from_str(r#"{"msg":"result","id":"1","result":["a long enough string"]}"#)
+                .unwrap();
+        let at = frame["result"][0].as_str().unwrap().as_ptr();
+        let ServerMessage::Result {
+            result: Some(result),
+            ..
+        } = ServerMessage::from_value(frame).unwrap()
+        else {
+            panic!("expected result")
+        };
+        assert_eq!(result[0].as_str().unwrap().as_ptr(), at);
+
+        let frame: Value = serde_json::from_str(
+            r#"{"msg":"changed","collection":"c","id":"1","fields":{"args":["a long enough string"]}}"#,
+        )
+        .unwrap();
+        let at = frame["fields"]["args"][0].as_str().unwrap().as_ptr();
+        let ServerMessage::Changed(raw) = ServerMessage::from_value(frame).unwrap() else {
+            panic!("expected changed")
+        };
+        let data = raw.into_data(DataKind::Changed);
+        assert_eq!(data.args().unwrap()[0].as_str().unwrap().as_ptr(), at);
     }
 }

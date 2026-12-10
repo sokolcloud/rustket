@@ -56,10 +56,7 @@ pub fn run(ctx: &Ctx<'_>, op: Op, code: Option<TwoFactorCode>) -> Task<Message> 
                     id,
                     data,
                     relinquish,
-                } => rest
-                    .admin_user_update(&id, &data, relinquish, c)
-                    .await
-                    .map(|u| Done::User(Box::new(u))),
+                } => user_saved(rest.admin_user_update(&id, &data, relinquish, c).await),
                 Op::ResetTotp(id) => rest.admin_reset_totp(&id, c).await.map(|()| Done::Ok),
                 Op::ResetE2e(id) => rest.admin_reset_e2e_key(&id, c).await.map(|()| Done::Ok),
                 Op::LdapSync => rest.ldap_sync_now(c).await.map(Done::Text),
@@ -79,6 +76,19 @@ pub fn run(ctx: &Ctx<'_>, op: Op, code: Option<TwoFactorCode>) -> Task<Message> 
         },
         move |r| Message::Guarded(tag, r),
     )
+}
+
+/// The answer of `users.update`: saved also when only the answer's record
+/// was refused (`error::acted`).
+fn user_saved(r: Result<AdminUser, RcError>) -> Result<Done, RcError> {
+    match r {
+        Ok(u) => Ok(Done::User(Box::new(u))),
+        Err(RcError::Refused) => {
+            tracing::debug!("user saved; its answer's record was refused");
+            Ok(Done::Ok)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +208,20 @@ pub fn view(p: &Prompt) -> Element<'_, Message> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_answer_record_reads_as_saved() {
+        assert!(matches!(user_saved(Err(RcError::Refused)), Ok(Done::Ok)));
+        assert!(matches!(
+            user_saved(Err(RcError::Protocol("x".into()))),
+            Err(RcError::Protocol(_))
+        ));
+        let u = AdminUser {
+            id: "u1".into(),
+            ..AdminUser::default()
+        };
+        assert!(matches!(user_saved(Ok(u)), Ok(Done::User(u)) if u.id == "u1"));
+    }
 
     fn challenge(method: &str) -> TwoFactorChallenge {
         TwoFactorChallenge::from_details(Some(&serde_json::json!({

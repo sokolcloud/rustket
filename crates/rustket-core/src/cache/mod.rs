@@ -44,6 +44,9 @@ use crate::ServerId;
 
 /// Messages kept per room or thread timeline.
 pub const MESSAGES_PER_TIMELINE: usize = 100;
+/// [`Message::held_bytes`] of the messages a timeline write takes (newest
+/// first, at least one): what the UI thread copies per changed timeline.
+pub const FLUSH_BYTES_PER_TIMELINE: u64 = 16 * 1024 * 1024;
 /// Total size of cached messages before least recently used timelines are
 /// evicted.
 pub const DEFAULT_MAX_MESSAGE_BYTES: u64 = 50 * 1024 * 1024;

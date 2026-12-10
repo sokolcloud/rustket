@@ -98,14 +98,19 @@ impl StarKept {
 
 impl App {
     /// Kept threads of signed-in account `sid` whose parent is not starred
-    /// (as far as the sidebar knows: the starred-threads switch is on).
+    /// (as far as the sidebar knows: the starred-threads switch is on). A
+    /// kept thread whose rid or tmid is over [`rocketchat::bound::MAX_ID`]
+    /// bytes (stored by an older build) is left out, as the thread index
+    /// leaves it out: it is never counted, queued or requested.
     pub(super) fn kept_unstarred(&self, sid: &ServerId) -> Vec<(String, String)> {
         let (Some(s), Some(entry)) = (self.servers.get(sid), self.config.server(sid)) else {
             return Vec::new();
         };
         let idx = s.workspace.thread_index();
+        let id = |s: &str| s.len() <= rocketchat::bound::MAX_ID;
         entry
             .kept_threads()
+            .filter(|k| id(&k.rid) && id(&k.tmid))
             .filter(|k| !idx.is_starred(&k.tmid) && s.workspace.subscription(&k.rid).is_some())
             .map(|k| (k.rid.clone(), k.tmid.clone()))
             .collect()
@@ -190,18 +195,10 @@ impl App {
                 StarJob::ClearDone => {
                     let m = match q.shown {
                         Some(m) => *m,
-                        None => {
-                            let Some(m) = s
-                                .workspace
-                                .later_index()
-                                .starred()
-                                .find(|m| m.id == q.mid)
-                                .cloned()
-                            else {
-                                continue;
-                            };
-                            m
-                        }
+                        None => match unstar_target(&s.workspace, &q.mid) {
+                            Some(m) => m,
+                            None => continue,
+                        },
                     };
                     self.star_message_call(&q.sid, m, false, Some(q.job))
                 }
@@ -282,6 +279,11 @@ impl App {
         match result {
             Ok(()) => {
                 if !on {
+                    if let Some(s) = self.servers.get_mut(&sid)
+                        && s.is_current(epoch)
+                    {
+                        s.workspace.later_unstarred(&m.id);
+                    }
                     return self.set_later(&sid, LaterEdit::Forget { mid: m.id });
                 }
                 Task::none()
@@ -370,6 +372,22 @@ impl App {
     }
 }
 
+/// The message "Remove from Later" unstars: the Later index's copy, or for
+/// a starred message dropped from memory for its weight a stand-in with its
+/// ids (its row goes with the server's unstarred copy).
+fn unstar_target(ws: &rustket_core::Workspace, mid: &str) -> Option<RcMessage> {
+    let idx = ws.later_index();
+    if let Some(m) = idx.starred().find(|m| m.id == mid) {
+        return Some(m.clone());
+    }
+    idx.dropped_star(mid).map(|d| RcMessage {
+        id: mid.to_owned(),
+        rid: d.rid.clone(),
+        tmid: d.tmid.clone(),
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +400,134 @@ mod tests {
             job,
             shown: None,
         }
+    }
+
+    /// "Remove from Later" of a starred message the Later index dropped for
+    /// its weight still unstars it, by its ids.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_later_item_dropped_for_weight_can_still_be_removed() {
+        use rustket_core::workspace::{Change, Workspace};
+        let mut ws = Workspace::new();
+        ws.apply_me(rocketchat::models::User {
+            id: "me".into(),
+            username: Some("me".into()),
+            ..Default::default()
+        });
+        ws.apply_subscription(
+            Change::Inserted,
+            rocketchat::models::Subscription {
+                rid: "r".into(),
+                open: true,
+                ..Default::default()
+            },
+        );
+        ws.set_later_tracking(true);
+        let star = |id: &str, ms: i64| {
+            let mut m = RcMessage {
+                id: id.into(),
+                rid: "r".into(),
+                tmid: Some("T".into()),
+                ts: rocketchat::RcDate::from_millis(ms),
+                weight: 40 * 1024 * 1024,
+                ..Default::default()
+            };
+            m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+            m
+        };
+        ws.apply_later_messages(vec![star("old", 1), star("new", 2)]);
+        assert!(ws.later_message("old").is_none());
+        let m = unstar_target(&ws, "old").unwrap();
+        assert_eq!(
+            (m.id.as_str(), m.rid.as_str(), m.tmid.as_deref()),
+            ("old", "r", Some("T"))
+        );
+        assert_eq!(unstar_target(&ws, "new").unwrap().weight, 40 * 1024 * 1024);
+        assert!(unstar_target(&ws, "none").is_none());
+    }
+
+    /// The user's own unstar of a Later item dropped for its weight, once
+    /// stored, removes its row from every tab at once, before any echo of
+    /// the server; a failed unstar leaves the row as it was.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn an_unstarred_later_item_dropped_for_weight_leaves_at_once() {
+        use rustket_core::workspace::LaterTab;
+        let (mut app, sid) = super::super::rooms::tests::app();
+        let star = |id: &str, ms: i64| {
+            let mut m = RcMessage {
+                id: id.into(),
+                rid: "R1".into(),
+                ts: rocketchat::RcDate::from_millis(ms),
+                weight: 40 * 1024 * 1024,
+                ..Default::default()
+            };
+            m.starred = Some(vec![rocketchat::models::IdRef { id: "me".into() }]);
+            m
+        };
+        let rows = |app: &App| -> Vec<(LaterTab, String)> {
+            let ws = &app.servers[&sid].workspace;
+            LaterTab::ALL
+                .iter()
+                .flat_map(|t| ws.later_rows(*t).into_iter().map(move |r| (*t, r.mid)))
+                .filter(|(_, mid)| mid == "old")
+                .collect()
+        };
+        let epoch = {
+            let s = app.servers.get_mut(&sid).unwrap();
+            s.workspace.set_later_tracking(true);
+            s.workspace
+                .apply_later_messages(vec![star("old", 1), star("new", 2)]);
+            assert!(s.workspace.later_index().dropped_star("old").is_some());
+            s.generation
+        };
+        // Later's sync follows the signed-in account after an update.
+        app.config.server_mut(&sid).unwrap().user_id = Some("me".into());
+        let _ = app.update(Message::Noop);
+        let _ = app.set_later(
+            &sid,
+            LaterEdit::Status {
+                rid: "R1".into(),
+                mid: "old".into(),
+                ts_ms: Some(1),
+                status: LaterStatus::Done,
+            },
+        );
+        assert_eq!(rows(&app), [(LaterTab::Done, "old".to_owned())]);
+        let m = unstar_target(&app.servers[&sid].workspace, "old").unwrap();
+        // What `star_message_call` does before the request.
+        app.servers
+            .get_mut(&sid)
+            .unwrap()
+            .workspace
+            .set_message_starred(&m, false);
+        assert_eq!(rows(&app), [(LaterTab::Done, "old".to_owned())]);
+        let starred = |result: Result<(), Failure>| Message::MessageStarred {
+            sid: sid.clone(),
+            epoch,
+            m: Box::new(m.clone()),
+            on: false,
+            job: None,
+            result,
+        };
+        let failed = Failure::from(rocketchat::Error::Api {
+            status: 500,
+            error: None,
+            error_type: None,
+            message: None,
+            details: None,
+        });
+        let _ = app.update(starred(Err(failed)));
+        assert_eq!(
+            rows(&app),
+            [(LaterTab::Done, "old".to_owned())],
+            "a failed unstar leaves the row"
+        );
+        let _ = app.update(starred(Ok(())));
+        assert!(rows(&app).is_empty(), "no row in any tab: {:?}", rows(&app));
+        let ws = &app.servers[&sid].workspace;
+        assert!(ws.later_index().dropped_star("old").is_none());
+        assert!(ws.later_message("new").is_some(), "the other item stays");
     }
 
     /// Later removals go before the kept threads' bulk job (in their own
@@ -398,5 +544,66 @@ mod tests {
         let order: Vec<&str> = k.queue.iter().map(|q| q.mid.as_str()).collect();
         assert_eq!(order, ["t1", "t2", "k1", "k2"]);
         assert!(k.has_job(StarJob::KeptThread));
+    }
+
+    /// A kept thread whose tmid or rid is over the id bound (a settings file
+    /// of an older build), in a subscribed room, is neither counted for
+    /// Settings nor queued (`kept_unstarred`), and the thread index holds
+    /// neither id; an ordinary kept thread, and one whose tmid is exactly at
+    /// the bound, still are.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn kept_threads_over_the_id_bound_are_not_starred() {
+        use rocketchat::bound::MAX_ID;
+        use rocketchat::models::{RoomType, Subscription};
+        let (mut app, sid) = super::super::rooms::tests::app();
+        let long_rid = "r".repeat(MAX_ID + 1);
+        let long_tmid = "k".repeat(MAX_ID + 1);
+        let at_bound = "b".repeat(MAX_ID);
+        {
+            let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+            ws.apply_subscription(
+                rustket_core::workspace::Change::Inserted,
+                Subscription {
+                    id: "sub-long".into(),
+                    rid: long_rid.clone(),
+                    name: "long".into(),
+                    t: RoomType::Channel,
+                    open: true,
+                    ..Default::default()
+                },
+            );
+            assert!(ws.subscription(&long_rid).is_some());
+        }
+        {
+            let e = app.config.server_mut(&sid).unwrap();
+            e.user_id = Some("me".into());
+            assert!(e.set_thread_kept("R1", &long_tmid, true));
+            assert!(e.set_thread_kept(&long_rid, "K2", true));
+            assert!(e.set_thread_kept("R1", "T", true));
+            assert!(e.set_thread_kept("R1", &at_bound, true));
+            assert_eq!(e.kept_threads().count(), 4, "the settings file keeps them");
+        }
+        // The config is mirrored into the index after an update.
+        let _ = app.update(Message::Noop);
+        let idx = app.servers[&sid].workspace.thread_index();
+        let mut kept: Vec<(&str, &str)> = idx.kept().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [("R1", "T"), ("R1", at_bound.as_str())]);
+        assert!(
+            idx.starred()
+                .all(|(r, t)| r.len() <= MAX_ID && t.len() <= MAX_ID)
+        );
+        assert!(!idx.is_starred(&long_tmid) && !idx.is_starred("K2"));
+        let mut unstarred = app.kept_unstarred(&sid);
+        unstarred.sort_unstable();
+        assert_eq!(
+            unstarred,
+            [
+                ("R1".to_owned(), "T".to_owned()),
+                ("R1".to_owned(), at_bound.clone())
+            ],
+            "the Settings count is 2"
+        );
     }
 }

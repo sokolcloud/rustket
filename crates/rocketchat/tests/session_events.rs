@@ -243,6 +243,7 @@ fn user_status() {
             username: "cap-b-1794072787233".into(),
             status: UserStatus::Online,
             status_text: Some(String::new()),
+            status_text_cut: false,
             status_expires_at: None,
         }
     );
@@ -253,6 +254,7 @@ fn user_status() {
             username: "cap-a-1794072787233".into(),
             status: UserStatus::Away,
             status_text: None,
+            status_text_cut: false,
             status_expires_at: None,
         }
     );
@@ -272,6 +274,7 @@ fn user_status_expiry() {
             username: "alice".into(),
             status: UserStatus::Away,
             status_text: Some("short".into()),
+            status_text_cut: false,
             status_expires_at: rocketchat::RcDate::from_millis(1_795_664_970_000),
         }
     );
@@ -283,6 +286,7 @@ fn user_status_expiry() {
             username: "alice".into(),
             status: UserStatus::Online,
             status_text: Some(String::new()),
+            status_text_cut: false,
             status_expires_at: None,
         }
     );
@@ -542,6 +546,7 @@ fn user_status_uses_username_not_real_name() {
             username: "bob".into(),
             status: UserStatus::Busy,
             status_text: Some("on a call".into()),
+            status_text_cut: false,
             status_expires_at: None,
         }
     );

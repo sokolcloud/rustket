@@ -1,0 +1,56 @@
+{
+  "reports": [
+    {
+      "count": 1,
+      "reportedUser": {
+        "_id": "BL3wQZDJCWb7dZJTL",
+        "createdAt": "2026-12-09T01:38:14.052Z",
+        "username": "rkrepb-1796780293993-j2wy",
+        "emails": [
+          {
+            "address": "rkrepb-1796780293993-j2wy@rustket.local",
+            "verified": true
+          }
+        ],
+        "name": "rkrepb-1796780293993-j2wy"
+      },
+      "ts": "2026-12-09T01:38:14.515Z"
+    },
+    {
+      "count": 1,
+      "reportedUser": {
+        "_id": "Eeqvbib4mBne25uGj",
+        "createdAt": "2026-12-08T20:47:11.294Z",
+        "username": "rkrepb-1796762831236-ict6",
+        "emails": [
+          {
+            "address": "rkrepb-1796762831236-ict6@rustket.local",
+            "verified": true
+          }
+        ],
+        "name": "rkrepb-1796762831236-ict6"
+      },
+      "ts": "2026-12-08T20:47:12.169Z"
+    },
+    {
+      "count": 1,
+      "reportedUser": {
+        "_id": "iPGEGvNkcvCEX4xwY",
+        "createdAt": "2026-12-08T20:25:09.200Z",
+        "username": "rkrepb-1796761509144-wj4u",
+        "emails": [
+          {
+            "address": "rkrepb-1796761509144-wj4u@rustket.local",
+            "verified": true
+          }
+        ],
+        "name": "rkrepb-1796761509144-wj4u"
+      },
+      "ts": "2026-12-08T20:25:10.075Z"
+    }
+  ],
+  "count": 3,
+  "offset": 0,
+  "total": 27,
+  "success": true
+}

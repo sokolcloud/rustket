@@ -521,6 +521,16 @@ async fn stalled_upload_times_out() {
 /// Fake history: messages `(id, ts_ms)`, `end` exclusive, newest first. Serves
 /// `rooms.history`, or only the `loadHistory` method when `legacy`.
 fn history_server(msgs: Vec<(String, i64)>, legacy: bool) -> impl Fn(&str) -> Option<String> {
+    history_server_capped(msgs, legacy, usize::MAX)
+}
+
+/// [`history_server`] whose `rooms.history` answers at most `cap` messages a
+/// page, as the server's `API_Upper_Count_Limit` (`loadHistory` has no cap).
+fn history_server_capped(
+    msgs: Vec<(String, i64)>,
+    legacy: bool,
+    cap: usize,
+) -> impl Fn(&str) -> Option<String> {
     move |req| {
         let page = |end: i64, limit: usize| -> Vec<Value> {
             let mut page: Vec<&(String, i64)> = msgs.iter().filter(|(_, ts)| *ts < end).collect();
@@ -543,7 +553,7 @@ fn history_server(msgs: Vec<(String, i64)>, legacy: bool) -> impl Fn(&str) -> Op
             };
             let out = page(
                 param("previous").unwrap_or(i64::MAX),
-                param("count").unwrap() as usize,
+                (param("count").unwrap() as usize).min(cap),
             );
             return Some(json_ok(
                 &json!({"messages": out, "success": true}).to_string(),
@@ -606,6 +616,27 @@ async fn history_cursor_steps_past_huge_same_millisecond_runs() {
         let ids = collect_all(&c, 20).await;
         assert!(ids.iter().any(|i| i == "old0"), "reached older messages");
         assert!(ids.len() >= 403, "{}", ids.len());
+    }
+}
+
+/// More than a page of messages in one millisecond on a server that clamps
+/// `rooms.history` pages to 100: a doubled request answered with 100 is a
+/// full page, not the start of the room, so the cursor steps past the
+/// millisecond and reaches the older messages. The 50 of the 150 the cap
+/// never returns are lost (as for the web); `loadHistory` has no cap.
+#[tokio::test]
+async fn history_cursor_reaches_older_messages_past_a_server_page_cap() {
+    let mut msgs: Vec<(String, i64)> = (0..150).map(|i| (format!("same{i:03}"), 5_000)).collect();
+    msgs.extend((0..10).map(|i| (format!("old{i}"), 1_000 + i)));
+    for legacy in [false, true] {
+        let (pa, _) = serve(history_server_capped(msgs.clone(), legacy, 100)).await;
+        let c = client(&format!("http://127.0.0.1:{pa}"));
+        let ids = collect_all(&c, 50).await;
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "no duplicates (legacy {legacy})");
+        assert_eq!(ids.last().unwrap(), "old0", "legacy {legacy}");
+        let want = if legacy { msgs.len() } else { 110 };
+        assert!(ids.len() >= want, "legacy {legacy}: {}", ids.len());
     }
 }
 

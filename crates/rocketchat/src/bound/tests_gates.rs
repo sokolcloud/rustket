@@ -457,4 +457,158 @@ fn cached_drop_marks_fit_the_walked_record() {
     let marks = json!({"usernameOver": true, "customFieldsDropped": true, "nameCut": true});
     let u: User = from_cache(with(user, MARKS_KEY, marks), &USER).unwrap();
     assert!(!u.bounded.username_over && !u.bounded.custom_fields_dropped && u.bounded.name_cut);
+    // Without the key, the user's mark stays.
+    assert!(base_user().get("customFields").is_none());
+    let u: User = from_cache(
+        with(base_user(), MARKS_KEY, json!({"customFieldsDropped": true})),
+        &USER,
+    )
+    .unwrap();
+    assert!(u.bounded.custom_fields_dropped);
+}
+
+// ===== 6b-2: totals need their list (B5), `md_dropped` (B6) =====
+
+/// A paragraph of `n` plain texts of 100 bytes: `3n + 2` values.
+fn plain_md(n: usize) -> Value {
+    let value: Vec<Value> = (0..n)
+        .map(|i| json!({"type": "PLAIN_TEXT", "value": format!("{i:0>100}")}))
+        .collect();
+    json!([{"type": "PARAGRAPH", "value": value}])
+}
+
+/// A stored replies or starred total whose list the walked message does not
+/// have is not the row's: it is dropped. With the list present (even empty)
+/// and shorter, it stays.
+#[test]
+fn cached_total_without_its_list_is_dropped() {
+    let marks = json!({"repliesTotal": 9, "starredTotal": 4});
+    let m: Message = from_cache(with(base_msg(), MARKS_KEY, marks.clone()), &MESSAGE).unwrap();
+    assert_eq!(
+        (m.bounded.replies_total, m.bounded.starred_total),
+        (None, None)
+    );
+    let mut v = with(base_msg(), MARKS_KEY, marks);
+    v["replies"] = json!([]);
+    v["starred"] = json!([{"_id": "u1"}]);
+    let m: Message = from_cache(v, &MESSAGE).unwrap();
+    assert_eq!(
+        (m.bounded.replies_total, m.bounded.starred_total),
+        (Some(9), Some(4))
+    );
+}
+
+/// A stored reaction total stays only when the walked reaction has its
+/// `usernames` and they are fewer than the total.
+#[test]
+fn cached_reaction_total_needs_usernames() {
+    let marks = json!({"reactionTotals": {":x:": 7, ":y:": 7}});
+    let mut v = with(base_msg(), MARKS_KEY, marks);
+    v["reactions"] = json!({":x:": {"names": []}, ":y:": {"usernames": []}});
+    let m: Message = from_cache(v, &MESSAGE).unwrap();
+    assert_eq!(
+        m.bounded.reaction_totals,
+        [(":y:".to_owned(), 7)].into(),
+        "{:?}",
+        m.bounded
+    );
+}
+
+/// The budget can cut a membership list to `[]`: the list stays, so its
+/// total does, on every path and through the cache. Here one reaction of
+/// 10,000 long user names takes the shared 2 MiB, and no reply id fits in
+/// what it leaves.
+#[test]
+fn walked_empty_list_keeps_total() {
+    let users: Vec<String> = (0..10_000).map(|i| format!("{i:0>250}")).collect();
+    let mut v = base_msg();
+    v["reactions"] = json!({":x:": {"usernames": users}});
+    v["replies"] = json!((0..3).map(|i| format!("{i:0>255}")).collect::<Vec<_>>());
+    let m: Message = same_on_every_path(&v, &MESSAGE);
+    assert_eq!(m.replies.as_deref(), Some(&[][..]));
+    assert_eq!(m.bounded.replies_total, Some(3));
+    assert!(m.bounded.reaction_totals.get(":x:") == Some(&10_000));
+}
+
+/// The budget drops a body tree past what the message has left: the
+/// message notes it (`md_dropped`), on every path and through the cache.
+/// The text and a reaction of 10,000 long names take 3 MiB of the budget
+/// (the capped `content` takes none of it).
+#[test]
+fn md_dropped_by_budget_is_marked() {
+    let mut v = with(base_msg(), "msg", json!("a".repeat(MAX_TEXT)));
+    v["content"] = json!({"algorithm": "rc.v1.aes-sha2", "ciphertext": "c".repeat(MAX_TEXT - 64)});
+    let users: Vec<String> = (0..10_000).map(|i| format!("{i:0>250}")).collect();
+    v["reactions"] = json!({":x:": {"usernames": users}});
+    v["md"] = plain_md(8_000);
+    assert!(crate::models::md::within_limits(&v["md"]));
+    let m: Message = same_on_every_path(&v, &MESSAGE);
+    assert!(m.md.is_none());
+    assert_eq!(m.msg.len(), MAX_TEXT);
+    assert!(m.content.is_some());
+    assert!(m.bounded.md_dropped, "{:?}", m.bounded);
+    assert_eq!(m.bounded.text_cut, None);
+    // With room left the tree stays and nothing is noted.
+    v.as_object_mut().unwrap().remove("reactions");
+    let m: Message = same_on_every_path(&v, &MESSAGE);
+    assert!(m.md.is_some() && !m.bounded.md_dropped);
+}
+
+/// A body tree that fails to normalize (over its node count) is dropped and
+/// noted; an attachment's tree that fails is dropped without the note.
+#[test]
+fn md_failed_normalize_is_marked() {
+    let v = with(base_msg(), "md", plain_md(9_000));
+    assert!(!crate::models::md::within_limits(&v["md"]));
+    let m: Message = same_on_every_path(&v, &MESSAGE);
+    assert!(m.md.is_none());
+    assert!(m.bounded.md_dropped, "{:?}", m.bounded);
+    let v = with(
+        base_msg(),
+        "attachments",
+        json!([{"text": "a", "md": plain_md(9_000)}]),
+    );
+    let m: Message = same_on_every_path(&v, &MESSAGE);
+    assert!(m.attachments.unwrap()[0].md.is_none());
+    assert!(!m.bounded.md_dropped, "{:?}", m.bounded);
+}
+
+/// A cut `msg` drops `md` and shows plain with its note: no `md_dropped`,
+/// also when the tree failed to normalize first.
+#[test]
+fn md_dropped_not_set_on_text_cut() {
+    let long = with(base_msg(), "msg", json!("a".repeat(MAX_TEXT + 1)));
+    for md in [plain_md(1), plain_md(9_000)] {
+        let v = with(long.clone(), "md", md);
+        let m: Message = same_on_every_path(&v, &MESSAGE);
+        assert!(m.md.is_none());
+        assert!(m.bounded.text_cut.is_some());
+        assert!(!m.bounded.md_dropped, "{:?}", m.bounded);
+    }
+}
+
+/// A stored `md_dropped` beside a tree, or beside a cut text, is not the
+/// row's; without either it stays. A room's light last message never has
+/// it.
+#[test]
+fn cached_md_dropped_with_md_present_is_cleared() {
+    let marks = json!({"mdDropped": true});
+    let tree = json!([{"type": "PARAGRAPH", "value": [{"type": "PLAIN_TEXT", "value": "hello"}]}]);
+    let v = with(with(base_msg(), "md", tree), MARKS_KEY, marks.clone());
+    let m: Message = from_cache(v, &MESSAGE).unwrap();
+    assert!(!m.bounded.md_dropped);
+    let v = with(
+        base_msg(),
+        MARKS_KEY,
+        json!({"mdDropped": true, "textCut": 5_000_000}),
+    );
+    let m: Message = from_cache(v, &MESSAGE).unwrap();
+    assert!(!m.bounded.md_dropped && m.bounded.text_cut == Some(5_000_000));
+    let m: Message = from_cache(with(base_msg(), MARKS_KEY, marks.clone()), &MESSAGE).unwrap();
+    assert!(m.bounded.md_dropped);
+    let mut room = base_room();
+    room["lastMessage"] = with(base_msg(), MARKS_KEY, marks);
+    let r: Room = from_cache(room, &ROOM).unwrap();
+    let light = r.last_message.as_deref().unwrap();
+    assert!(light.md.is_none() && !light.bounded.md_dropped);
 }

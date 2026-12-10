@@ -4,11 +4,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::RcDate;
+use crate::bound::{Bounded, RoomMarks};
 use crate::models::{RoomType, UserRef, lenient};
 
 /// A room with the admin projection (`rooms.adminRooms`, `rooms.adminRooms.getRoom`).
+///
+/// A display variant of a room: its `Deserialize` is the gate under
+/// `bound::ADMIN_ROOM`, its marks in `bounded` (an editor locks a cut text);
+/// the inherent `AdminRoom::deserialize` is the derived code without it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct AdminRoom {
     #[serde(rename = "_id")]
     pub id: String,
@@ -57,7 +62,22 @@ pub struct AdminRoom {
     pub avatar_etag: Option<String>,
     #[serde(deserialize_with = "lenient::vec")]
     pub muted: Vec<String>,
+    /// What the gate cut; set by the gate only.
+    #[serde(skip)]
+    pub bounded: RoomMarks,
 }
+
+impl Bounded for AdminRoom {
+    type Marks = RoomMarks;
+
+    fn from_walked(value: Value, marks: RoomMarks, _weight: u32) -> serde_json::Result<Self> {
+        let mut r = Self::deserialize(value)?;
+        r.bounded = marks;
+        Ok(r)
+    }
+}
+
+gated_serde!(AdminRoom, crate::bound::ADMIN_ROOM);
 
 impl AdminRoom {
     /// Display name: `fname`, `name`, or the DM usernames joined with " x " (like the web).

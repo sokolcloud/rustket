@@ -381,6 +381,40 @@ fn send_refused_when_too_long_or_empty() {
     );
 }
 
+/// Past 1 MiB of UTF-8 a send is refused even where the server allows more
+/// characters (the text would come back cut and could not be edited),
+/// named as the client's limit of 349,525 units; exactly 1 MiB goes out.
+#[test]
+fn send_refused_past_one_mib_of_text() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("too-many-bytes", |m| {
+        m.set_setting("Message_MaxAllowedSize", json!(2_000_000));
+    });
+    let obs = RoomRec::new();
+    let room = open(&s.account, QUIET, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    let mib = 1 << 20;
+    assert_eq!(
+        send(&room, &"x".repeat(mib + 1)),
+        Err(FfiError::MessageTooLong { max: 349_525 })
+    );
+    assert!(
+        room.snapshot()
+            .rows
+            .iter()
+            .all(|r| r.delivery == Delivery::Sent)
+    );
+    assert!(
+        s.mock
+            .requests_to("POST", "/api/v1/chat.sendMessage")
+            .is_empty()
+    );
+    let id = send(&room, &"x".repeat(mib)).unwrap();
+    obs.wait_timeline("sent", |t| is_sent(t, &id));
+}
+
 #[test]
 fn send_refused_in_a_read_only_room() {
     if proxied() {

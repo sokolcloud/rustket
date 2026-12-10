@@ -14,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::events::{Gated, NotificationPayload, Over, SessionEvent, gate, id, label, streams};
+use super::events::{
+    Gated, NotificationPayload, Over, SessionEvent, gate, id, label, name_within, streams,
+};
 use super::supervisor::{Registry, StreamSpec, StreamStatus};
 use super::{Session, stream_error};
 use crate::bound;
@@ -114,8 +116,15 @@ fn parse<T: DeserializeOwned>(v: &Value) -> Option<T> {
 /// [`Gated::Other`] for another stream or a payload that does not decode
 /// (then `Unknown`, as before), [`Gated::Refused`] for a record the gate
 /// refused or an id over its bound (no event).
-pub(super) fn decode_typed(collection: &str, event_name: &str, args: &[Value]) -> Gated {
-    match decode(collection, event_name, args) {
+///
+/// `weight` gains the gate's weight of the record kept.
+pub(super) fn decode_typed(
+    collection: &str,
+    event_name: &str,
+    args: &[Value],
+    weight: &mut u64,
+) -> Gated {
+    match decode(collection, event_name, args, weight) {
         Ok(Some(e)) => Gated::Event(SessionEvent::Omnichannel(e)),
         Ok(None) => Gated::Other,
         Err(Over) => Gated::Refused,
@@ -123,18 +132,27 @@ pub(super) fn decode_typed(collection: &str, event_name: &str, args: &[Value]) -
 }
 
 /// Decodes the stream data of an omnichannel event as the pump does;
-/// `None` for a refused record too.
+/// `None` for a refused record or a name over
+/// [`MAX_EVENT_NAME`](super::events::MAX_EVENT_NAME) too.
 pub fn decode_omnichannel(
     collection: &str,
     event_name: &str,
     args: &[Value],
 ) -> Option<OmnichannelEvent> {
-    decode(collection, event_name, args).ok().flatten()
+    if !name_within(event_name) {
+        return None;
+    }
+    decode(collection, event_name, args, &mut 0).ok().flatten()
 }
 
-/// A record of an omnichannel stream through its gate.
-fn gated<T: bound::Bounded>(v: &Value, p: &bound::Profile) -> Result<Option<T>, Over> {
-    match gate::<T>(v, p) {
+/// A record of an omnichannel stream through its gate, its weight added to
+/// `weight`.
+fn gated<T: bound::Bounded>(
+    v: &Value,
+    p: &bound::Profile,
+    weight: &mut u64,
+) -> Result<Option<T>, Over> {
+    match gate::<T>(v, p, weight) {
         Ok(t) => Ok(Some(t)),
         Err(Gated::Refused) => Err(Over),
         Err(_) => Ok(None),
@@ -159,6 +177,7 @@ fn decode(
     collection: &str,
     event_name: &str,
     args: &[Value],
+    weight: &mut u64,
 ) -> Result<Option<OmnichannelEvent>, Over> {
     let Some(first) = args.first() else {
         return Ok(None);
@@ -169,7 +188,7 @@ fn decode(
             let Some(kind) = ty.and_then(InquiryEventKind::parse) else {
                 return Ok(None);
             };
-            gated::<Inquiry>(first, &bound::INQUIRY)?
+            gated::<Inquiry>(first, &bound::INQUIRY, weight)?
                 .filter(|i| !i.id.is_empty())
                 .map(|inquiry| OmnichannelEvent::InquiryQueue {
                     key: event_name.to_owned(),
@@ -195,7 +214,7 @@ fn decode(
                 _ => None,
             }
         }
-        streams::ROOM_DATA => gated::<Room>(first, &bound::ROOM)?
+        streams::ROOM_DATA => gated::<Room>(first, &bound::ROOM, weight)?
             .filter(|r| !r.id.is_empty())
             .map(|r| OmnichannelEvent::RoomData(Box::new(r))),
         streams::NOTIFY_USER => {

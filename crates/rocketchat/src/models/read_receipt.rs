@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use super::{UserRef, lenient};
 use crate::RcDate;
 
-/// `IReadReceiptWithUser` (`chat.getMessageReadReceipts`).
+/// `IReadReceiptWithUser` (`chat.getMessageReadReceipts`), gated under
+/// `bound::READ_RECEIPT`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(remote = "Self", default, rename_all = "camelCase")]
 pub struct ReadReceipt {
     #[serde(rename = "_id")]
     pub id: String,
@@ -23,3 +24,5 @@ pub struct ReadReceipt {
     )]
     pub user: Option<UserRef>,
 }
+
+gated_model!(ReadReceipt, crate::bound::READ_RECEIPT);

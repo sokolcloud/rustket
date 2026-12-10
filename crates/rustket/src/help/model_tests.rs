@@ -978,15 +978,29 @@ fn feed_rules() {
         ),
         ..Default::default()
     };
-    assert!(highlights_row(Some("me"), false, &[], &msg("bob", &["me"])));
     assert!(highlights_row(
+        Some("me"),
+        Some("me"),
+        false,
+        &[],
+        &msg("bob", &["me"])
+    ));
+    assert!(highlights_row(
+        Some("me"),
         Some("me"),
         false,
         &[],
         &msg("bob", &["here"])
     ));
-    assert!(!highlights_row(Some("me"), false, &[], &msg("me", &["me"])));
     assert!(!highlights_row(
+        Some("me"),
+        Some("me"),
+        false,
+        &[],
+        &msg("me", &["me"])
+    ));
+    assert!(!highlights_row(
+        Some("me"),
         Some("me"),
         false,
         &[],
@@ -995,11 +1009,13 @@ fn feed_rules() {
     // R4: @all / @here no longer highlight; a direct mention still does.
     assert!(!highlights_row(
         Some("me"),
+        Some("me"),
         true,
         &[],
         &msg("bob", &["all"])
     ));
     assert!(highlights_row(
+        Some("me"),
         Some("me"),
         true,
         &[],

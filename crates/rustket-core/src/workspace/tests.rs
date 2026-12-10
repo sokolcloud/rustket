@@ -316,6 +316,33 @@ fn realtime_config_survives_snapshots() {
     assert_eq!(ws.settings().str("Site_Name"), Some("Fresh"));
 }
 
+/// A status text the stream cut after a `me` snapshot started is kept with
+/// its mark when that stale snapshot lands: the text and its lock go
+/// together.
+#[test]
+fn snapshot_me_keeps_stream_cut() {
+    let mut ws = Workspace::new();
+    ws.apply_initial(InitialData {
+        me: me("me", "me"),
+        next_since: Some(ts(1)),
+        ..Default::default()
+    });
+    let started = Instant::now();
+    ws.apply_user_status_marked("me", Some("me"), UserStatus::Busy, Some("kept…"), true);
+    let mut stale = me("me", "me");
+    stale.status = Some(UserStatus::Online);
+    stale.status_text = Some("before".into());
+    ws.apply_delta(DeltaData {
+        me: Some(stale),
+        next_since: Some(ts(2)),
+        started_at: Some(started),
+        ..Default::default()
+    });
+    let m = ws.me().unwrap();
+    assert_eq!(m.status_text.as_deref(), Some("kept…"));
+    assert!(m.bounded.status_text_cut);
+}
+
 #[test]
 fn delta_removes_by_subscription_id() {
     let mut ws = Workspace::new();
@@ -720,6 +747,27 @@ fn pages_and_cached_parents_do_not_change_followed_sets() {
     assert!(followed(&ws, "r").is_empty());
     ws.apply_followed("r", Vec::new(), None, started);
     assert!(followed(&ws, "r").is_empty(), "no live mark recorded");
+}
+
+/// A kept thread of the config whose rid or tmid is over the id bound (an
+/// older build stored what a server sent) is ignored; the others are kept.
+#[test]
+fn kept_threads_over_the_id_bound_are_ignored() {
+    let mut ws = threads_ws(ThreadsMode::UnreadKept);
+    let long = "k".repeat(rocketchat::bound::MAX_ID + 1);
+    let edge = "e".repeat(rocketchat::bound::MAX_ID);
+    ws.set_thread_config(
+        ThreadsMode::UnreadKept,
+        [
+            ("r", "k"),
+            ("r", long.as_str()),
+            (long.as_str(), "k2"),
+            ("r", edge.as_str()),
+        ],
+    );
+    let mut kept: Vec<(&str, &str)> = ws.thread_index().kept().collect();
+    kept.sort();
+    assert_eq!(kept, [("r", edge.as_str()), ("r", "k")]);
 }
 
 #[test]
@@ -1263,6 +1311,92 @@ fn later_orphans_need_a_newer_scan_without_the_star() {
     assert!(ws.later_orphans().is_empty());
 }
 
+/// Thread parents restored from the offline cache past the index's byte
+/// budget are evicted at once (heaviest referenced ones dropped).
+#[test]
+fn restored_thread_parents_are_bounded_by_bytes() {
+    let mut ws = Workspace::new();
+    ws.apply_me(me("u1", "alice"));
+    let mut s = sub("A", "a", RoomType::Channel);
+    s.tunread = Some(vec!["p1".into(), "p2".into()]);
+    ws.apply_subscription(Change::Inserted, s);
+    ws.apply_room(Change::Inserted, room("A", "a", RoomType::Channel));
+    ws.set_thread_config(crate::sidebar_layout::ThreadsMode::Unread, []);
+    let heavy = |id: &str| {
+        let mut m = msg(id, "A", 1, "u2");
+        m.tcount = Some(1);
+        m.weight = 40 * 1024 * 1024;
+        m
+    };
+    ws.restore_threads(crate::cache::CachedThreads {
+        parents: vec![heavy("p1"), heavy("p2")],
+        ..Default::default()
+    });
+    let idx = ws.thread_index();
+    assert_eq!(idx.len(), 1);
+    assert!(idx.dropped("p1").is_some() || idx.dropped("p2").is_some());
+}
+
+/// A starred message dropped from memory for the Later index's byte budget
+/// keeps its row in every tab count and row list (so it can still be
+/// removed from Later), and no Later entry is an orphan while messages were
+/// dropped (nothing is forgotten on the server because of a drop).
+#[test]
+fn later_rows_keep_messages_dropped_for_weight() {
+    use crate::later::{LaterBlob, LaterEdit, LaterStatus};
+    use crate::workspace::LaterTab;
+    let mut ws = Workspace::new();
+    ws.apply_me(me("u1", "alice"));
+    ws.apply_subscription(Change::Inserted, sub("A", "a", RoomType::Channel));
+    ws.apply_room(Change::Inserted, room("A", "a", RoomType::Channel));
+    ws.set_later_tracking(true);
+    let star = |id: &str, t: i64| {
+        let mut m = msg(id, "A", t, "u2");
+        m.starred = Some(vec![rocketchat::models::IdRef { id: "u1".into() }]);
+        m.weight = 30 * 1024 * 1024;
+        m
+    };
+    let started = Instant::now();
+    ws.apply_starred_page(
+        "A",
+        vec![star("s1", 1), star("s2", 2), star("s3", 3)],
+        started,
+    );
+    ws.finish_starred_scan("A", Vec::<String>::new(), started, None);
+    assert!(ws.later_message("s1").is_none() && ws.later_message("s3").is_some());
+    let mut overlay = LaterBlob::default();
+    let done = LaterEdit::Status {
+        rid: "A".into(),
+        mid: "s1".into(),
+        ts_ms: None,
+        status: LaterStatus::Done,
+    };
+    overlay
+        .edit(&LaterBlob::default(), &done, 1000, "dev")
+        .unwrap();
+    let gone = LaterEdit::Status {
+        rid: "A".into(),
+        mid: "x".into(),
+        ts_ms: None,
+        status: LaterStatus::Done,
+    };
+    overlay
+        .edit(&LaterBlob::default(), &gone, 1000, "dev")
+        .unwrap();
+    ws.set_later_overlay(overlay);
+    let done_rows = ws.later_rows(LaterTab::Done);
+    assert_eq!(done_rows.len(), 1);
+    assert_eq!(
+        (done_rows[0].mid.as_str(), done_rows[0].starred),
+        ("s1", true)
+    );
+    assert_eq!(done_rows[0].ts_ms, Some(1));
+    assert_eq!(ws.later_rows(LaterTab::InProgress).len(), 2);
+    assert_eq!(ws.later_counts(), [2, 0, 1, 0]);
+    assert!(ws.later_row_of("s1").is_some_and(|r| r.starred));
+    assert!(ws.later_orphans().is_empty(), "x may be one of the dropped");
+}
+
 /// Reminders of rooms the user is not in stay synced but are not active:
 /// they neither fire nor count as overdue.
 #[test]
@@ -1436,7 +1570,14 @@ fn unreadable_room_is_a_service_room_only_when_bound() {
     assert_eq!(ws.room_flag("A"), Some(FlagColor::Red));
 
     // Bound as well: hidden, first in the service rooms, the blobs kept.
+    // The room list is told (the binding alone moved it).
+    ws.take_changes();
+    let rev = ws.revision(Dirty::ROOMS);
     ws.apply_me(bound(&["SVC", "N"]));
+    let c = ws.take_changes();
+    assert!(c.areas.contains(Dirty::ROOMS));
+    assert!(ws.revision(Dirty::ROOMS) > rev);
+    assert!(c.rooms.contains("N"), "{:?}", c.rooms);
     assert!(ws.is_service_room("N"));
     assert!(ws.service_data_unreadable());
     assert_eq!(ws.service_rooms(), ["N", "SVC"]);

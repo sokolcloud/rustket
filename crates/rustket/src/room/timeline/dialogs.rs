@@ -1481,4 +1481,37 @@ mod tests {
         assert!(texts.contains(&"12000".to_owned()), "{texts:?}");
         assert!(!texts.contains(&"450".to_owned()), "{texts:?}");
     }
+
+    /// A cut list's total that changes while the kept lists and
+    /// `updated_at` stay the same still recomputes the dialog: its change
+    /// key counts reactions by their totals.
+    #[test]
+    fn reaction_dialog_follows_a_changed_total() {
+        let users: Vec<String> = (0..450).map(|i| format!("u{i}")).collect();
+        let mut m = rocketchat::models::Message {
+            id: "m1".into(),
+            rid: "r".into(),
+            updated_at: rocketchat::RcDate::from_millis(1_000),
+            ..Default::default()
+        };
+        m.reactions = Some(
+            serde_json::from_value(serde_json::json!({
+                ":tada:": {"usernames": users},
+                ":eyes:": {"usernames": ["u1", "solo"]},
+            }))
+            .unwrap(),
+        );
+        m.bounded.reaction_totals.insert(":tada:".into(), 12_000);
+        let mut reacted = Reacted::default();
+        reacted.follow(Some(&m));
+        assert_eq!(reacted.total, 12_002);
+        m.bounded.reaction_totals.insert(":tada:".into(), 13_000);
+        reacted.follow(Some(&m));
+        assert_eq!(reacted.computed(), 2);
+        assert_eq!(reacted.total, 13_002);
+        let parts = Parts::new(false);
+        let texts = crate::tree_probe::texts(reactions(&reacted, None, &parts.ctx()));
+        assert!(texts.contains(&"13000".to_owned()), "{texts:?}");
+        assert!(!texts.contains(&"12000".to_owned()), "{texts:?}");
+    }
 }

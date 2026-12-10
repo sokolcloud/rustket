@@ -192,6 +192,68 @@ fn reminder_and_due_dialogs_emit_edits() {
     assert!(v.dialog.is_none());
 }
 
+/// A starred message dropped for the index's byte budget keeps its row:
+/// its Remind and Due dialogs stay open through `prune`, "also remind"
+/// takes the thread from the row, and the dialogs close once the row is
+/// gone (unstarred elsewhere).
+#[test]
+fn dialogs_of_a_later_item_dropped_for_its_weight_stay_open() {
+    let mut ws = ws();
+    let heavy = |id: &str, ts: i64| {
+        let mut m = starred(id, ts);
+        m.tmid = Some("t1".into());
+        m.weight = 40 * 1024 * 1024;
+        m
+    };
+    ws.apply_later_messages(vec![
+        heavy("old", 1_700_000_000_000),
+        heavy("new", 1_800_000_000_000),
+    ]);
+    assert!(ws.later_message("old").is_none());
+    assert!(ws.later_index().dropped_star("old").is_some());
+    let mut v = LaterView::new(LaterTab::InProgress);
+    v.update(Msg::Remind("old".into()), &ctx(&ws, true));
+    v.prune(&ws);
+    assert!(matches!(&v.dialog, Some(Dialog::Remind { mid, .. }) if mid == "old"));
+    v.dialog = None;
+    v.update(Msg::Due("old".into()), &ctx(&ws, true));
+    v.prune(&ws);
+    assert!(matches!(&v.dialog, Some(Dialog::Due { mid, .. }) if mid == "old"));
+    v.update(Msg::AlsoRemind(true), &ctx(&ws, true));
+    let outs = v.update(
+        Msg::Picker(when::Msg::Due(when::DuePreset::Tomorrow)),
+        &ctx(&ws, true),
+    );
+    assert!(matches!(
+        &outs[..],
+        [
+            Out::Later(LaterEdit::Due { mid, at_ms: Some(_), .. }),
+            Out::Reminder(ReminderEdit::Set { tmid: Some(t), .. })
+        ] if mid == "old" && t == "t1"
+    ));
+    // The stand-in gone: both dialogs close.
+    let mut gone = starred("old", 1_700_000_000_000);
+    gone.starred = Some(Vec::new());
+    ws.apply_message(gone);
+    assert!(ws.later_row_of("old").is_none());
+    v.dialog = Some(Dialog::Remind {
+        picker: WhenPicker::new(Kind::Reminder, None),
+        mid: "old".into(),
+        rid: "r1".into(),
+        tmid: None,
+    });
+    v.prune(&ws);
+    assert!(v.dialog.is_none(), "Remind closes");
+    v.dialog = Some(Dialog::Due {
+        picker: WhenPicker::new(Kind::Due, None),
+        mid: "old".into(),
+        rid: "r1".into(),
+        also_remind: false,
+    });
+    v.prune(&ws);
+    assert!(v.dialog.is_none(), "Due closes");
+}
+
 /// E is the key's Latin letter: the Russian layout's "у" on that key works.
 #[test]
 fn e_works_on_other_layouts() {

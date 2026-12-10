@@ -204,6 +204,43 @@ fn my_status_stale_after_delta_me() {
     );
 }
 
+/// A status text the stream cut locks the own profile's status text (saving
+/// it back would replace the whole text with the kept part); a later whole
+/// text clears the lock.
+#[test]
+fn stream_status_cut_locks_own_status() {
+    use rocketchat::SessionEvent;
+    use rustket_core::permissions::own_profile_locks;
+    let mut ws = Workspace::new();
+    ws.apply_initial(InitialData {
+        me: me(UserStatus::Online),
+        next_since: Some(ts(1)),
+        ..Default::default()
+    });
+    let status = |text: &str, cut: bool| SessionEvent::UserStatus {
+        uid: "me".into(),
+        username: "me".into(),
+        status: UserStatus::Busy,
+        status_text: Some(text.into()),
+        status_text_cut: cut,
+        status_expires_at: None,
+    };
+    assert!(!own_profile_locks(ws.me().unwrap()).status_text);
+    rustket_core::session::apply_event(&mut ws, &status("kept part…", true));
+    assert_eq!(ws.me().unwrap().status_text.as_deref(), Some("kept part…"));
+    assert!(own_profile_locks(ws.me().unwrap()).status_text);
+    rustket_core::session::apply_event(&mut ws, &status("short", false));
+    assert_eq!(ws.me().unwrap().status_text.as_deref(), Some("short"));
+    assert!(!own_profile_locks(ws.me().unwrap()).status_text);
+    // Another user's cut text locks nothing of the own profile.
+    let mut other = status("theirs…", true);
+    if let SessionEvent::UserStatus { uid, .. } = &mut other {
+        *uid = "bob".into();
+    }
+    rustket_core::session::apply_event(&mut ws, &other);
+    assert!(!own_profile_locks(ws.me().unwrap()).status_text);
+}
+
 /// After a reset (sync with dropped entries) the timeline holds only the synced
 /// (possibly old) messages; the next page resumes *below the oldest of them*.
 #[test]

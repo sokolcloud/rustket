@@ -1,33 +1,18 @@
 //! REST calls and payloads of the right panel, verified against Rocket.Chat
 //! 8.9.1. Payload builders are plain functions so they can be unit-tested.
 
+pub use rocketchat::models::FileItem;
+pub use rocketchat::models::admin::CustomSound;
 use rocketchat::models::{
     Message, Paginated, Room, RoomType, Subscription, UserRef, UserSummary, lenient,
 };
-use rocketchat::rest::Query;
+use rocketchat::rest::{Query, RoomMembersOptions};
 use rocketchat::{RcDate, RestClient, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Page size of every list in the panel.
 pub const PAGE: u64 = 25;
-
-/// Parses `{key: [...], count, offset, total}`, skipping invalid elements.
-pub fn paginated<T: serde::de::DeserializeOwned>(mut v: Value, key: &str) -> Paginated<T> {
-    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let (count, offset, total) = (num(&v, "count"), num(&v, "offset"), num(&v, "total"));
-    let items = v.get_mut(key).map(Value::take).unwrap_or(Value::Null);
-    let c = lenient::counted(items);
-    Paginated {
-        items: c.items,
-        count,
-        offset,
-        total,
-        raw_len: c.raw_len,
-        refused: c.refused,
-        dropped: c.dropped,
-    }
-}
 
 /// Type-specific endpoint prefix (`channels`, `groups`, `im`).
 pub fn prefix(t: RoomType) -> &'static str {
@@ -40,34 +25,9 @@ pub fn prefix(t: RoomType) -> &'static str {
 
 // ---- lists ---------------------------------------------------------------
 
-/// Members endpoint and query: `rooms.membersOrderedByRole` (owners,
-/// moderators, then the rest) rejects direct rooms, which use `im.members`
-/// (the web's `useMembersList`). The online filter is `status=online` only,
-/// like the web.
-pub fn members_request(
-    t: RoomType,
-    rid: &str,
-    filter: &str,
-    online_only: bool,
-    offset: u64,
-) -> (&'static str, Query) {
-    let path = if t == RoomType::Direct {
-        "im.members"
-    } else {
-        "rooms.membersOrderedByRole"
-    };
-    let filter = filter.trim();
-    let mut q = Query::new()
-        .push("roomId", rid)
-        .push("offset", offset)
-        .push("count", PAGE)
-        .opt("filter", (!filter.is_empty()).then_some(filter));
-    if online_only {
-        q = q.push("status[]", "online");
-    }
-    (path, q)
-}
-
+/// `rooms.membersOrderedByRole` (owners, moderators, then the rest) rejects
+/// direct rooms, which use `im.members` (the web's `useMembersList`). The
+/// online filter is `status=online` only, like the web.
 pub async fn members(
     rest: RestClient,
     t: RoomType,
@@ -76,9 +36,22 @@ pub async fn members(
     online_only: bool,
     offset: u64,
 ) -> Result<Paginated<UserSummary>> {
-    let (path, q) = members_request(t, &rid, &filter, online_only, offset);
-    let v: Value = rest.get(path, &q).await?;
-    Ok(paginated(v, "members"))
+    let filter = filter.trim();
+    let opts = RoomMembersOptions {
+        offset: Some(offset),
+        count: Some(PAGE),
+        filter: (!filter.is_empty()).then(|| filter.to_owned()),
+        status: if online_only {
+            vec!["online".into()]
+        } else {
+            Vec::new()
+        },
+    };
+    if t == RoomType::Direct {
+        rest.im_members(&rid, &opts).await
+    } else {
+        rest.room_members(&rid, &opts).await
+    }
 }
 
 /// Filter of `chat.getThreadsList`.
@@ -118,48 +91,6 @@ pub async fn threads(
         PAGE,
     )
     .await
-}
-
-pub async fn discussions(
-    rest: RestClient,
-    rid: String,
-    text: String,
-    offset: u64,
-) -> Result<Paginated<Room>> {
-    let text = text.trim();
-    let v: Value = rest
-        .get(
-            "rooms.getDiscussions",
-            &Query::new()
-                .push("roomId", &rid)
-                .opt("text", (!text.is_empty()).then_some(text))
-                .push("offset", offset)
-                .push("count", PAGE)
-                .push("sort", r#"{"ts":-1}"#),
-        )
-        .await?;
-    Ok(paginated(v, "discussions"))
-}
-
-/// `teams.listRooms` of a team main room.
-pub async fn team_rooms(
-    rest: RestClient,
-    team_id: String,
-    text: String,
-    offset: u64,
-) -> Result<Paginated<Room>> {
-    let text = text.trim();
-    let v: Value = rest
-        .get(
-            "teams.listRooms",
-            &Query::new()
-                .push("teamId", &team_id)
-                .opt("filter", (!text.is_empty()).then_some(text))
-                .push("offset", offset)
-                .push("count", PAGE),
-        )
-        .await?;
-    Ok(paginated(v, "rooms"))
 }
 
 /// Which message list (`chat.get*Messages`).
@@ -215,38 +146,6 @@ fn search_page(page: Paginated<Message>, offset: u64) -> Paginated<Message> {
     }
 }
 
-/// An uploaded file (`IUploadWithUser`).
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FileItem {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub name: String,
-    pub size: u64,
-    #[serde(rename = "type")]
-    pub mime: Option<String>,
-    pub type_group: Option<String>,
-    /// Server-relative download path (`/file-upload/{id}/{name}`).
-    pub path: Option<String>,
-    pub url: Option<String>,
-    #[serde(deserialize_with = "lenient::opt")]
-    pub uploaded_at: Option<RcDate>,
-    #[serde(deserialize_with = "lenient::opt")]
-    pub user: Option<UserRef>,
-    /// Encrypted metadata of an end-to-end encrypted upload (decrypted by
-    /// `e2e::files::process_file_items`).
-    pub content: Option<serde_json::Value>,
-}
-
-impl FileItem {
-    pub fn download_path(&self) -> Option<&str> {
-        self.path
-            .as_deref()
-            .or(self.url.as_deref())
-            .filter(|p| !p.is_empty())
-    }
-}
-
 /// `typeGroup` filter values of the files list (`None` = all).
 pub const FILE_TYPES: [Option<&str>; 6] = [
     None,
@@ -257,18 +156,6 @@ pub const FILE_TYPES: [Option<&str>; 6] = [
     Some("application"),
 ];
 
-pub fn files_query(rid: &str, type_group: Option<&str>, name: &str, offset: u64) -> Query {
-    let name = name.trim();
-    Query::new()
-        .push("roomId", rid)
-        .push("offset", offset)
-        .push("count", PAGE)
-        .push("sort", r#"{"uploadedAt":-1}"#)
-        .opt("name", (!name.is_empty()).then_some(name))
-        .opt("typeGroup", type_group)
-        .push("onlyConfirmed", true)
-}
-
 /// `channels.files` / `groups.files` / `im.files`.
 pub async fn files(
     rest: RestClient,
@@ -278,13 +165,16 @@ pub async fn files(
     name: String,
     offset: u64,
 ) -> Result<Paginated<FileItem>> {
-    let v: Value = rest
-        .get(
-            &format!("{}.files", prefix(t)),
-            &files_query(&rid, type_group, &name, offset),
-        )
-        .await?;
-    Ok(paginated(v, "files"))
+    let name = name.trim();
+    rest.room_files(
+        t,
+        &rid,
+        type_group,
+        (!name.is_empty()).then_some(name),
+        offset,
+        PAGE,
+    )
+    .await
 }
 
 // ---- notification preferences ----------------------------------------------
@@ -386,25 +276,14 @@ impl NotificationPrefs {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(default)]
-pub struct CustomSound {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub name: String,
-}
-
+/// The server's custom sounds (administrator data), at most about 1,000.
 pub async fn custom_sounds(rest: RestClient) -> Result<Vec<CustomSound>> {
     let mut out = Vec::new();
     let mut offset = 0;
     loop {
-        let v: Value = rest
-            .get(
-                "custom-sounds.list",
-                &Query::new().push("offset", offset).push("count", 100),
-            )
+        let page = rest
+            .custom_sounds_list("", &rocketchat::rest::admin::Page::new(offset, 100))
             .await?;
-        let page: Paginated<CustomSound> = paginated(v, "sounds");
         let more = page.has_more() && page.raw_len > 0;
         offset += page.raw_len as u64;
         out.extend(page.items);
@@ -852,13 +731,193 @@ mod tests {
         assert_eq!(p.items.len(), PAGE as usize - 2);
     }
 
-    #[test]
-    fn paginated_skips_invalid() {
-        let v = json!({"files": [{"_id": "a", "name": "x.txt", "size": 3}, 5], "total": 9, "offset": 0, "count": 2});
-        let p: Paginated<FileItem> = paginated(v, "files");
-        assert_eq!(p.items.len(), 1);
-        assert_eq!(p.raw_len, 2);
+    /// A client whose server answers `bodies` in turn, one per connection,
+    /// and the request lines it was sent. An element past 16 KiB is refused
+    /// by the record transport.
+    async fn serve(bodies: Vec<String>) -> (RestClient, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            for body in bodies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = sock.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                lines.push(head.lines().next().unwrap().to_owned());
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(answer.as_bytes()).await.unwrap();
+            }
+            lines
+        });
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let url = rocketchat::ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let config = rocketchat::rest::RestConfig {
+            element_weight_cap: 16 << 10,
+            ..Default::default()
+        };
+        let rest = RestClient::with_config(url, &tls, config).unwrap();
+        (rest, server)
+    }
+
+    /// The page the panel read before the record transport: the whole body,
+    /// then each element of the list under `key` on its own.
+    fn whole_body<T: serde::de::DeserializeOwned>(body: &str, key: &str) -> Paginated<T> {
+        let v: Value = serde_json::from_str(body).unwrap();
+        let num = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let c = lenient::counted::<T>(v[key].clone());
+        Paginated {
+            items: c.items,
+            count: num("count"),
+            offset: num("offset"),
+            total: num("total"),
+            raw_len: c.raw_len,
+            refused: c.refused,
+            dropped: c.dropped,
+        }
+    }
+
+    const ROOM_MEMBERS: &str =
+        include_str!("../../../../rocketchat/tests/fixtures/room_members.json");
+    const CHANNELS_MEMBERS: &str =
+        include_str!("../../../../rocketchat/tests/fixtures/channels_members.json");
+    const CHANNELS_FILES: &str =
+        include_str!("../../../../rocketchat/tests/fixtures/channels_files.json");
+
+    /// The members, files and custom sounds readers send the requests the
+    /// panel has always sent (path, every parameter, in order) and show the
+    /// rows and numbers of an ordinary answer as the whole-body read did.
+    #[tokio::test]
+    async fn panel_lists_send_the_same_requests() {
+        let sounds = json!({"sounds": [{"_id": "s1", "name": "ding", "extension": "mp3"}],
+                            "count": 1, "offset": 0, "total": 1, "success": true})
+        .to_string();
+        let bodies = [
+            ROOM_MEMBERS,
+            CHANNELS_MEMBERS,
+            CHANNELS_FILES,
+            CHANNELS_FILES,
+        ];
+        let (rest, server) = serve(
+            bodies
+                .iter()
+                .map(|b| (*b).to_owned())
+                .chain([sounds])
+                .collect(),
+        )
+        .await;
+        let m = members(
+            rest.clone(),
+            RoomType::Channel,
+            "R".into(),
+            " bo ".into(),
+            true,
+            25,
+        )
+        .await
+        .unwrap();
+        assert!(!m.items.is_empty());
+        assert_eq!(m, whole_body(ROOM_MEMBERS, "members"));
+        let m = members(
+            rest.clone(),
+            RoomType::Direct,
+            "D".into(),
+            String::new(),
+            false,
+            0,
+        )
+        .await
+        .unwrap();
+        assert!(!m.items.is_empty());
+        assert_eq!(m, whole_body(CHANNELS_MEMBERS, "members"));
+        let f = files(
+            rest.clone(),
+            RoomType::Channel,
+            "R".into(),
+            Some("image"),
+            " cat ".into(),
+            25,
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.items.len(), 2);
+        assert_eq!(f, whole_body(CHANNELS_FILES, "files"));
+        let f = files(
+            rest.clone(),
+            RoomType::Private,
+            "G".into(),
+            None,
+            String::new(),
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(f, whole_body(CHANNELS_FILES, "files"));
+        let s = custom_sounds(rest).await.unwrap();
+        assert_eq!(
+            s.iter()
+                .map(|s| (s.id.as_str(), s.name.as_str()))
+                .collect::<Vec<_>>(),
+            [("s1", "ding")]
+        );
+        // The lines the whole-body readers sent; custom sounds now name
+        // `count` before `offset` (`admin::Page`), the same parameters.
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                "GET /api/v1/rooms.membersOrderedByRole?roomId=R&offset=25&count=25&filter=bo&status%5B%5D=online HTTP/1.1",
+                "GET /api/v1/im.members?roomId=D&offset=0&count=25 HTTP/1.1",
+                "GET /api/v1/channels.files?roomId=R&offset=25&count=25&sort=%7B%22uploadedAt%22%3A-1%7D&name=cat&typeGroup=image&onlyConfirmed=true HTTP/1.1",
+                "GET /api/v1/groups.files?roomId=G&offset=0&count=25&sort=%7B%22uploadedAt%22%3A-1%7D&onlyConfirmed=true HTTP/1.1",
+                "GET /api/v1/custom-sounds.list?count=100&offset=0 HTTP/1.1",
+            ]
+        );
+    }
+
+    /// Members and files are read one record at a time: a member or a file
+    /// past the element cap is left out of its page alone (a whole-body
+    /// read keeps it), and the page keeps the server's numbers.
+    #[tokio::test]
+    async fn panel_lists_read_one_record_at_a_time() {
+        let pad = "p".repeat(20_000);
+        let user = |id: &str| json!({"_id": id, "username": id, "name": id, "status": "online"});
+        let mut heavy = user("heavy");
+        heavy["pad"] = json!(pad);
+        let m = json!({"members": [user("u1"), heavy, user("u3")],
+                       "count": 3, "offset": 0, "total": 7, "success": true})
+        .to_string();
+        let file = |id: &str| json!({"_id": id, "name": format!("{id}.txt"), "size": 3});
+        let mut heavy = file("heavy");
+        heavy["pad"] = json!(pad);
+        let f = json!({"files": [file("f1"), heavy, json!(5), file("f4")],
+                       "count": 4, "offset": 0, "total": 9, "success": true})
+        .to_string();
+        let (rest, server) = serve(vec![m.clone(), m, f]).await;
+        for t in [RoomType::Channel, RoomType::Direct] {
+            let p = members(rest.clone(), t, "R".into(), String::new(), false, 0)
+                .await
+                .unwrap();
+            let ids: Vec<&str> = p.items.iter().map(|u| u.id.as_str()).collect();
+            assert_eq!(ids, ["u1", "u3"], "{t:?}");
+            assert_eq!((p.raw_len, p.refused, p.total), (3, 1, 7));
+        }
+        let p = files(rest, RoomType::Channel, "R".into(), None, String::new(), 0)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = p.items.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["f1", "f4"]);
+        assert_eq!((p.raw_len, p.refused, p.dropped), (4, 1, 1));
         assert!(p.has_more());
+        server.await.unwrap();
     }
 
     #[test]
@@ -1129,33 +1188,6 @@ mod tests {
         assert!(
             matches!(c, Call::Get(p, q) if p == "chat.ignoreUser" && q.contains(&("ignore".into(), "false".into())))
         );
-    }
-
-    #[test]
-    fn members_endpoint_by_room_type() {
-        let (p, q) = members_request(RoomType::Direct, "r", " bo ", true, 25);
-        assert_eq!(p, "im.members");
-        let s = q.apply(p);
-        assert!(s.contains("roomId=r") && s.contains("filter=bo") && s.contains("offset=25"));
-        assert!(s.contains("online"));
-        assert!(!s.contains("away"));
-        let (p, q) = members_request(RoomType::Private, "r", "", false, 0);
-        assert_eq!(p, "rooms.membersOrderedByRole");
-        assert!(!q.apply(p).contains("status"));
-    }
-
-    #[test]
-    fn files_query_params() {
-        let q = files_query("r", Some("image"), " cat ", 25);
-        let s = q.apply("channels.files");
-        assert!(s.contains("roomId=r"));
-        assert!(s.contains("typeGroup=image"));
-        assert!(s.contains("name=cat"));
-        assert!(s.contains("offset=25"));
-        assert!(s.contains("onlyConfirmed=true"));
-        let q = files_query("r", None, "", 0);
-        assert!(!q.apply("x").contains("typeGroup"));
-        assert!(!q.apply("x").contains("name="));
     }
 
     #[test]

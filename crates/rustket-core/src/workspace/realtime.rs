@@ -238,12 +238,29 @@ impl Workspace {
         self.mark(Dirty::CUSTOM_STATUSES);
     }
 
+    /// A status whose text (if any) is whole: the user's own, or one
+    /// already checked. See [`Self::apply_user_status_marked`].
     pub fn apply_user_status(
         &mut self,
         uid: &str,
         username: Option<&str>,
         status: UserStatus,
         status_text: Option<&str>,
+    ) {
+        self.apply_user_status_marked(uid, username, status, status_text, false);
+    }
+
+    /// A status from the stream; `status_text_cut`: its text was cut to its
+    /// bound. For the own user a text sets the profile's lock on the status
+    /// text (`bounded.status_text_cut`) to that mark, so a whole text clears
+    /// what a cut one set.
+    pub fn apply_user_status_marked(
+        &mut self,
+        uid: &str,
+        username: Option<&str>,
+        status: UserStatus,
+        status_text: Option<&str>,
+        status_text_cut: bool,
     ) {
         let m = self.realtime.next();
         self.realtime.presence.insert(uid.to_owned(), m);
@@ -254,6 +271,7 @@ impl Workspace {
                     me.status = Some(status);
                     if let Some(t) = status_text {
                         me.status_text = (!t.is_empty()).then(|| t.to_owned());
+                        me.bounded.status_text_cut = status_text_cut;
                     }
                 }
                 self.mark(Dirty::ME);

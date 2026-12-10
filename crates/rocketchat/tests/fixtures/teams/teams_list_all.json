@@ -1,0 +1,22 @@
+{
+  "teams": [
+    {
+      "_id": "6aef9cbdff2338a3f2a2e9ed",
+      "name": "rk-acct-team2-probe",
+      "type": 1,
+      "createdAt": "2026-11-07T21:48:45.679Z",
+      "createdBy": {
+        "_id": "2PWdEnL9JYRuMXyCF",
+        "username": "rk-acct-probe1"
+      },
+      "_updatedAt": "2026-11-07T21:48:45.797Z",
+      "roomId": "6aef9cbdff2338a3f2a2e9ea",
+      "rooms": 0,
+      "numberOfUsers": 2
+    }
+  ],
+  "total": 1,
+  "count": 1,
+  "offset": 0,
+  "success": true
+}

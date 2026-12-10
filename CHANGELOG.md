@@ -17,14 +17,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needs the new keys `room_composer.too_long_one`, `_few` and `_many` (with
   `%{count}`) in place of `room_composer.too_long`; until then that notice
   shows the bundled text.
+- In an encrypted room, a message whose encrypted form is over 1 MiB (about
+  770,000 Latin letters, 390,000 Cyrillic ones or 260,000 Chinese or Thai
+  characters; only on servers that allow such messages) is refused before
+  sending, and the text stays; before, it was sent and Rustket could show
+  it only as too large.
+- A message whose formatting data the server sent too large or too deeply
+  nested is shown with its formatting (bold, links, code) parsed from its
+  text when the text is at most 64 KiB; a longer one stays plain text as
+  before. This is a display change, not a protection.
+- Thread lists, Later, All unreads, the decrypted-message cache, the offline
+  cache writes, the message blocks of apps and the incoming event queue are
+  now limited by size, not only by count, so a few very large messages take
+  far less memory than before. Past the limit a thread whose first message
+  is very large shows as "Message unavailable" in the sidebar (it stays
+  kept, starred, flagged and followed), and the oldest starred messages stay
+  in Later without their text, where they can still be removed. Activity
+  still loads every room that mentions you, each within its own limit.
+- A server answer whose records would take more than 1 GiB of memory is
+  refused as too large (a history page is then asked for in smaller pages).
+- Flags that were removed in the last 30 days now count toward the space of
+  synced data, and a new flag is refused (with a message) when that space is
+  full; removed flags free it after 30 days. Removing a flag always works.
 
 ### Fixed
 
+- A very large message, room or profile that an earlier version stored in
+  the offline cache is read within a fixed memory limit at start; one
+  larger still is left out of what is shown offline until the server sends
+  it again. When a saved Later message cannot be read, the starred messages
+  of its room are checked with the server again, so its Later item is no
+  longer taken for unstarred elsewhere and forgotten when Later is full.
+- A desktop notification whose text, picture address, buttons or encrypted
+  content the server sent very large is cut without a full copy being made
+  first, and a live update whose event name is far longer than any the
+  server uses is ignored.
+- A message that mentions more than about 3,800 people with long names
+  could lose the mention of you; it is now found in the text.
 - A quote's link is built from the server's `Site_Url` setting only when
   that setting is an http(s) address, and from the address you connected to
   otherwise, as "Copy link" already did.
 - A thread takes its parent message only from its own room: a message of
   another room that carries the same id no longer replaces it.
+- Editing a file message that has a description starts from that
+  description, which is what the server changes; before, the editor showed
+  the message's text and saving replaced the description with it.
+- Scrolling up through a room's history no longer stops early where a
+  hundred or more messages share one millisecond (an import, a bot), on
+  servers whose page limit is the default 100 or higher.
+- Member names, status texts and room names in search, mention completion,
+  member lists, video call cards and the administration screens are bounded
+  as in the room list: a very long one is cut instead of being kept whole.
+  The details of a user in administration show the first 12 of their rooms
+  and say how many more there are.
+- The administration editors of a room and of a user no longer save a text
+  the client had to shorten: such a field is read-only with a note, as in
+  room settings and your profile.
+- Your status text past its limit that arrives as a live status change is
+  shown by its beginning and never saved back from the status menu or your
+  profile, as one loaded at sign-in already was; a whole text that arrives
+  later makes it editable again.
+- The moderation console shows the first 16,384 characters of a very long
+  reported message instead of laying out all of it.
+- A user in the directory who has no username no longer opens a direct
+  message addressed to their display name.
+- Video call details, read receipts, omnichannel visitors, contacts and
+  agents, teams, the members an encrypted room's key is sent to and the
+  moderation console bound what other people wrote, as the room list does:
+  a very long call title, name, address, report or reason is cut or left
+  out instead of being kept whole, a call lists at most its last 1,000
+  members and a contact at most 64 channels. A visitor's e-mail address
+  over 255 bytes is never used as a transcript recipient, a member whose
+  public key is over 16 KiB gets no room key, and the moderation list shows
+  the first 1,000 characters of a reported text.
+- The call details list the first 20 participants and the number of the
+  others.
+- The directory bounds each row it shows: a very long room title or topic is
+  cut, a very long name is left out (the row shows the username or the id),
+  and a row with an over-long id is left out of its page, which then lists
+  fewer rows than the server sent. A user whose username is left out opens
+  nothing and shows the picture of their account, never one looked up by
+  their display name.
+- A thread in the sidebar whose id an earlier version stored at a length no
+  server gives (over 255 bytes) is no longer restored from the offline
+  cache or from the threads you keep, so it is never requested; the
+  settings file is left as it is.
+- The room's files list bounds each file it shows: a very long file name is
+  cut (a decrypted one too), a very long type or download address is left
+  out (a file left without them may not open or download from the list), and
+  an encrypted file whose encryption data is over 64 KiB shows as a file
+  that cannot be decrypted. A file with an over-long id, and a file or
+  member too large to read on its own, is left out of its page of the files
+  or members list, which then lists fewer than the server sent.
 
 ## [0.5.0] - 2026-12-09
 

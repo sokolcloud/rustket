@@ -27,6 +27,9 @@ pub use e2e::{
     ENCRYPTED_UPLOAD_MIME, EncryptedMediaConfirm, MyKeys, SetKeyIdOutcome, SuggestedKey,
     SuggestedOldKey, UserPublicKeyEntry,
 };
+/// The gated entry of the members without a room key, for the bound tests.
+#[cfg(test)]
+pub(crate) use e2e::{RawE2e, RawUserWithoutKey};
 pub use files::{Download, ProgressFn, UploadRequest, UploadSource};
 pub use livechat::{
     AgentQuery, CannedResponseQuery, DepartmentQuery, LivechatPage, LivechatRoomsQuery,
@@ -34,6 +37,7 @@ pub use livechat::{
 pub use messages::{HistoryCursor, HistoryOptions};
 #[doc(hidden)]
 pub use record::streamed_parses;
+pub(crate) use record::value_within;
 pub use rooms::{
     CreateRoom, IM_BLOCK_USER_SINCE, RoomMembersOptions, block_user_method, im_block_user_body,
 };
@@ -121,6 +125,11 @@ pub struct RestConfig {
     /// Weight past which one element of a record response is refused while
     /// it is read ([`crate::bound::ELEMENT_HARD_CAP`]; smaller only in tests).
     pub element_weight_cap: usize,
+    /// Bytes past which the lists of one record response keep too much: each
+    /// kept element is charged twice its size and its weight, and the answer
+    /// is [`Error::BodyTooLarge`] past it ([`crate::bound::ANSWER_KEPT_CAP`];
+    /// smaller only in tests).
+    pub answer_kept_cap: usize,
 }
 
 impl Default for RestConfig {
@@ -132,6 +141,7 @@ impl Default for RestConfig {
             upload_response_timeout: Duration::from_secs(120),
             max_foreign_redirects: 5,
             element_weight_cap: crate::bound::ELEMENT_HARD_CAP,
+            answer_kept_cap: crate::bound::ANSWER_KEPT_CAP,
         }
     }
 }

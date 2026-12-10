@@ -147,8 +147,8 @@ mod tests {
         assert_eq!(s.edit(&mut ws, &seed, "dev", Instant::now()), Ok(false));
     }
 
-    /// Live flags (not budgeted) past the budget: the seed still goes in,
-    /// so it is not refused and retried on every update.
+    /// Live flags past Later's budget (the flags have a larger one): the
+    /// seed still goes in, so it is not refused and retried on every update.
     #[test]
     fn the_seed_passes_a_full_budget() {
         use rustket_core::flags::{FlagColor, FlagEdit};

@@ -6,11 +6,13 @@
 //! every other unknown key without building it, and hands the keys that hold
 //! records to their slots: a list ([`ListSlot`]), a single record
 //! ([`OneSlot`]) or an object of more slots ([`NestedSlot`]). Each element is
-//! built as a `Value` while its weight (`bound::raw_weight`, §3.3.3) is
+//! built as a `Value` while its weight (`bound::value_weight`, §3.3.3) is
 //! counted; once the weight passes the cap the element stops being built,
 //! the rest of it is skipped and it is refused. Its raw `ts` and `_updatedAt`
 //! are taken whatever its fate. Its type's [`Record::from_element`] then
-//! makes the model.
+//! makes the model. Each element a list keeps is charged against the
+//! answer's bound of kept bytes ([`super::RestConfig::answer_kept_cap`]):
+//! past it the answer is [`Error::BodyTooLarge`].
 //!
 //! A body of at most [`PARSE_IN_PLACE_MAX`] bytes is parsed from the collected
 //! bytes. A longer one is parsed on a blocking thread that reads the bytes
@@ -43,9 +45,10 @@ use crate::models::admin::{
 };
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
-    History, Inquiry, LivechatAgent, Message, Paginated, ReadReceipt, Removed, Room, RoomParent,
-    RoomSummary, Subscription, SyncMessages, Team, TeamMember, TeamRoomOfUser, UpdatedSince, User,
-    UserSummary, VideoConference,
+    Contact, ContactChannel, DirectoryEntry, History, Inquiry, JoinableCall, LivechatAgent,
+    Message, Paginated, ReadReceipt, Removed, Room, RoomParent, RoomSummary, Subscription,
+    SyncMessages, Team, TeamAutocompleteItem, TeamListItem, TeamMember, TeamRoomOfUser,
+    UpdatedSince, User, UserSummary, UserTeam, VideoConference,
 };
 
 /// A record response of at most this many bytes is parsed from the collected
@@ -136,7 +139,9 @@ fn looks_like_html(body: &[u8]) -> bool {
 
 /// What one element of a record response became.
 pub(crate) enum Element<T> {
-    Kept(T),
+    /// The model, and the gate's weight of the record when a gate made it
+    /// (otherwise the list charges the weight it read).
+    Kept(T, Option<u32>),
     /// Kept out by the client's bounds; nothing to reset for it.
     Refused,
     /// Failed to parse (counted as `dropped`, with today's consequences).
@@ -153,7 +158,7 @@ pub(crate) trait Record: Sized + Send + 'static {
 /// gated record outside a lenient slot was refused ([`bound::is_refusal`]).
 pub(crate) fn typed<T: DeserializeOwned>(v: Value) -> Element<T> {
     match serde_json::from_value(v) {
-        Ok(t) => Element::Kept(t),
+        Ok(t) => Element::Kept(t, None),
         Err(e) if bound::is_refusal(&e) => Element::Refused,
         Err(e) => Element::Invalid(e),
     }
@@ -161,8 +166,8 @@ pub(crate) fn typed<T: DeserializeOwned>(v: Value) -> Element<T> {
 
 /// The gate under `p`, in place on the element's own value.
 fn gated<T: bound::Bounded>(v: Value, p: &bound::Profile) -> Element<T> {
-    match bound::from_value::<T>(v, p) {
-        Ok(t) => Element::Kept(t),
+    match bound::from_value_weighed::<T>(v, p) {
+        Ok((t, w)) => Element::Kept(t, Some(w)),
         Err(GateError::Refused(_)) => Element::Refused,
         Err(GateError::Invalid(e)) => Element::Invalid(e),
     }
@@ -219,15 +224,104 @@ impl Record for Inquiry {
     }
 }
 
+/// The display variants (commit 6b), the member-written records of
+/// commit 6d and the directory's rows: each through its own profile.
+macro_rules! gated_records {
+    ($($t:ty => $p:expr),+ $(,)?) => {
+        $(impl Record for $t {
+            fn from_element(v: Value) -> Element<Self> {
+                gated(v, &$p)
+            }
+        })+
+    };
+}
+
+gated_records!(
+    UserSummary => bound::USER_SUMMARY,
+    RoomSummary => bound::ROOM_SUMMARY,
+    RoomParent => bound::ROOM_PARENT,
+    TeamAutocompleteItem => bound::TEAM_AUTOCOMPLETE,
+    AdminUser => bound::ADMIN_USER,
+    AdminRoom => bound::ADMIN_ROOM,
+    UserInRole => bound::USER_IN_ROLE,
+    VideoConference => bound::VIDEO_CONFERENCE,
+    ReadReceipt => bound::READ_RECEIPT,
+    JoinableCall => bound::JOINABLE_CALL,
+    crate::models::Visitor => bound::VISITOR,
+    Contact => bound::CONTACT,
+    ContactChannel => bound::CONTACT_CHANNEL,
+    LivechatAgent => bound::LIVECHAT_AGENT,
+    Team => bound::TEAM,
+    super::e2e::RawUserWithoutKey => bound::RAW_USER_WITHOUT_KEY,
+    ReportUser => bound::REPORT_USER,
+    ReportedMessagesRow => bound::REPORTED_MESSAGES_ROW,
+    ReportedMessage => bound::REPORTED_MESSAGE,
+    ModerationReport => bound::MODERATION_REPORT,
+    DirectoryEntry => bound::DIRECTORY_ENTRY,
+    crate::models::FileItem => bound::FILE_ITEM,
+);
+
+/// Refused before the walk without `reportedUser._id` ([`UserReportsRow::gate`]).
+impl Record for UserReportsRow {
+    fn from_element(v: Value) -> Element<Self> {
+        match UserReportsRow::gate(v) {
+            Ok(t) => Element::Kept(t, None),
+            Err(GateError::Refused(_)) => Element::Refused,
+            Err(GateError::Invalid(e)) => Element::Invalid(e),
+        }
+    }
+}
+
+/// A list entry of a team (`flatten` of the gated [`Team`]): refused when
+/// its `_id` or `roomId` is a string over [`bound::MAX_ID`] bytes (the
+/// gate of a team would leave the entry with an empty id); else the
+/// derived code, whose `team` passes the gate.
+fn team_entry<T: DeserializeOwned>(v: Value) -> Element<T> {
+    let over = |key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::len)
+            .filter(|n| *n > bound::MAX_ID)
+    };
+    if let Some(len) = over("_id").or_else(|| over("roomId")) {
+        tracing::debug!(len, "team entry refused");
+        return Element::Refused;
+    }
+    typed(v)
+}
+
+impl Record for TeamListItem {
+    fn from_element(v: Value) -> Element<Self> {
+        team_entry(v)
+    }
+}
+
+impl Record for UserTeam {
+    fn from_element(v: Value) -> Element<Self> {
+        team_entry(v)
+    }
+}
+
+/// Refused before the walk without `user._id` ([`TeamMember::gate`]).
+impl Record for TeamMember {
+    fn from_element(v: Value) -> Element<Self> {
+        match TeamMember::gate(v) {
+            Ok(t) => Element::Kept(t, None),
+            Err(GateError::Refused(_)) => Element::Refused,
+            Err(GateError::Invalid(e)) => Element::Invalid(e),
+        }
+    }
+}
+
 /// `null` is `None`, as serde reads an `Option` (`subscriptions.getOne` of a
 /// room the user left).
 impl<T: Record> Record for Option<T> {
     fn from_element(v: Value) -> Element<Self> {
         if v.is_null() {
-            return Element::Kept(None);
+            return Element::Kept(None, None);
         }
         match T::from_element(v) {
-            Element::Kept(t) => Element::Kept(Some(t)),
+            Element::Kept(t, w) => Element::Kept(Some(t), w),
             Element::Refused => Element::Refused,
             Element::Invalid(e) => Element::Invalid(e),
         }
@@ -247,26 +341,7 @@ macro_rules! typed_records {
     };
 }
 
-typed_records!(
-    bool,
-    UserSummary,
-    RoomSummary,
-    TeamRoomOfUser,
-    TeamMember,
-    Team,
-    RoomParent,
-    ReadReceipt,
-    LivechatAgent,
-    VideoConference,
-    AdminUser,
-    AdminRoom,
-    UserInRole,
-    ReportUser,
-    ReportedMessagesRow,
-    UserReportsRow,
-    ReportedMessage,
-    ModerationReport,
-);
+typed_records!(bool, TeamRoomOfUser);
 
 fn log_refused<T>() {
     let ty = std::any::type_name::<T>();
@@ -300,6 +375,41 @@ impl Weigh {
         !self.over
     }
 }
+
+/// The kept bytes of one answer, against
+/// [`super::RestConfig::answer_kept_cap`]: every list of the answer charges
+/// each element it keeps (a repeated key does not give its charge back).
+pub(crate) struct Kept {
+    used: u64,
+    cap: u64,
+    /// The bound was passed: the parse stopped with [`KEPT_OVER_TEXT`].
+    over: bool,
+}
+
+impl Kept {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            used: 0,
+            cap: cap as u64,
+            over: false,
+        }
+    }
+
+    /// Charges one kept element of type `T` whose weight is `weight`: the
+    /// element and the growth of its list (whose capacity doubles), and its
+    /// weight. `false` once the total has passed the cap.
+    fn charge<T>(&mut self, weight: u64) -> bool {
+        let size = 2 * std::mem::size_of::<T>() as u64;
+        self.used = self.used.saturating_add(size).saturating_add(weight);
+        self.over |= self.used > self.cap;
+        !self.over
+    }
+}
+
+/// The error a list gives when its answer passed its bound of kept bytes;
+/// the parse maps it to [`Error::BodyTooLarge`] (by [`Kept::over`], not by
+/// the text).
+const KEPT_OVER_TEXT: &str = "answer past its bound of kept bytes";
 
 fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> std::result::Result<(), A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
@@ -427,6 +537,20 @@ impl<'de> Visitor<'de> for Build<'_> {
         }
         Ok(Value::Object(out))
     }
+}
+
+/// One whole JSON text built by [`Build`] within `cap` of raw weight: the
+/// value and its weight, or `None` once the cap was passed (what was built
+/// is released and the rest of the text is only scanned). Up to the cap it
+/// errors as `serde_json::from_str::<Value>` does, trailing characters
+/// included; past it the rest is checked for syntax only (no depth limit,
+/// no number range), so such a text is over the cap, not an error.
+pub(crate) fn value_within(text: &str, cap: u64) -> serde_json::Result<(Option<Value>, u64)> {
+    let mut weigh = Weigh::new(cap);
+    let mut de = serde_json::Deserializer::from_str(text);
+    let v = Build(&mut weigh).deserialize(&mut de)?;
+    de.end()?;
+    Ok(((!weigh.over).then_some(v), weigh.used))
 }
 
 /// An object key, counted; `None` (nothing allocated) once the cap is passed.
@@ -664,6 +788,7 @@ macro_rules! accept_other_values {
 struct ListSeed<'a, T> {
     cap: u64,
     out: &'a mut Counted<T>,
+    kept: &'a mut Kept,
 }
 
 impl<'de, T: Record> DeserializeSeed<'de> for ListSeed<'_, T> {
@@ -700,32 +825,48 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
                 log.finish::<T>(self.out.refused, self.out.dropped);
                 return Ok(());
             };
-            take_element(self.out, &mut log, v, st.over, times);
+            if !take_element(self.out, &mut log, v, &st, times, self.kept) {
+                tracing::warn!(
+                    ty = std::any::type_name::<T>(),
+                    kept = self.out.items.len(),
+                    "answer past its bound of kept bytes"
+                );
+                return Err(de::Error::custom(KEPT_OVER_TEXT));
+            }
         }
     }
 }
 
-/// Counts one element read into `out` and keeps its model if it has one.
-/// A refusal by the gate is logged by the gate (debug, lengths only).
+/// Counts one element read into `out` and keeps its model if it has one,
+/// charged to `kept` (the gate's weight, else the weight read); a refused or
+/// invalid element costs nothing. `false` when the charge passed the
+/// answer's bound (the element is not kept). A refusal by the gate is logged
+/// by the gate (debug, lengths only).
 fn take_element<T: Record>(
     out: &mut Counted<T>,
     log: &mut DropLog,
     v: Value,
-    over: bool,
+    st: &Weigh,
     times: Times,
-) {
+    kept: &mut Kept,
+) -> bool {
     out.raw_len += 1;
     out.note_times(times.ts, times.updated);
-    if over {
+    if st.over {
         out.refused += 1;
         if log.take_line() {
             log_refused::<T>();
         }
-        return;
+        return true;
     }
     let id = LoggedId::of(&v);
     match T::from_element(v) {
-        Element::Kept(t) => out.items.push(t),
+        Element::Kept(t, w) => {
+            if !kept.charge::<T>(w.map_or(st.used, u64::from)) {
+                return false;
+            }
+            out.items.push(t);
+        }
         Element::Refused => out.refused += 1,
         Element::Invalid(e) => {
             out.dropped += 1;
@@ -734,6 +875,7 @@ fn take_element<T: Record>(
             }
         }
     }
+    true
 }
 
 // ===== the envelope =====
@@ -744,7 +886,12 @@ pub(crate) trait Slot: Send + 'static {
     /// Forgets an earlier value of the key: when a key repeats, the last one
     /// wins, as in a `Value`, and what the earlier one held is released first.
     fn reset(&mut self);
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error>;
+    /// Reads the key's value; a list charges what it keeps to `kept`.
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error>;
 }
 
 /// The slots of one envelope (a tuple of [`Slot`]s).
@@ -755,17 +902,18 @@ pub(crate) trait Slots: Send + 'static {
         &mut self,
         i: usize,
         map: &mut A,
+        kept: &mut Kept,
     ) -> std::result::Result<(), A::Error>;
 }
 
-struct SlotSeed<'a, S>(&'a mut S);
+struct SlotSeed<'a, S>(&'a mut S, &'a mut Kept);
 
 impl<'de, S: Slot> DeserializeSeed<'de> for SlotSeed<'_, S> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
         self.0.reset();
-        self.0.read(d)
+        self.0.read(d, self.1)
     }
 }
 
@@ -787,9 +935,10 @@ macro_rules! slots_tuple {
                 &mut self,
                 i: usize,
                 map: &mut M,
+                kept: &mut Kept,
             ) -> std::result::Result<(), M::Error> {
                 match i {
-                    $($n => map.next_value_seed(SlotSeed(&mut self.$n)),)+
+                    $($n => map.next_value_seed(SlotSeed(&mut self.$n, kept)),)+
                     _ => map.next_value::<IgnoredAny>().map(drop),
                 }
             }
@@ -910,6 +1059,7 @@ fn read_map<'de, A: MapAccess<'de>, S: Slots>(
     mut map: A,
     slots: &mut S,
     mut scalars: Option<&mut Scalars>,
+    kept: &mut Kept,
 ) -> std::result::Result<(), A::Error> {
     loop {
         let seed = EnvKeySeed {
@@ -920,7 +1070,7 @@ fn read_map<'de, A: MapAccess<'de>, S: Slots>(
             return Ok(());
         };
         match (key, scalars.as_deref_mut()) {
-            (EnvKey::Slot(i), _) => slots.read(i, &mut map)?,
+            (EnvKey::Slot(i), _) => slots.read(i, &mut map, kept)?,
             (EnvKey::Scalar(j), Some(sc)) => sc.read(j, &mut map)?,
             _ => {
                 map.next_value::<IgnoredAny>()?;
@@ -934,6 +1084,7 @@ fn read_map<'de, A: MapAccess<'de>, S: Slots>(
 struct Envelope<'a, S> {
     slots: &'a mut S,
     scalars: &'a mut Scalars,
+    kept: &'a mut Kept,
 }
 
 impl<'de, S: Slots> DeserializeSeed<'de> for Envelope<'_, S> {
@@ -959,7 +1110,7 @@ impl<'de, S: Slots> Visitor<'de> for Envelope<'_, S> {
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<(), A::Error> {
         self.scalars.object = true;
-        read_map(map, self.slots, Some(self.scalars))
+        read_map(map, self.slots, Some(self.scalars), self.kept)
     }
 }
 
@@ -1005,11 +1156,16 @@ impl<T: Record> Slot for ListSlot<T> {
         self.found = None;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
         let mut c = Counted::default();
         ListSeed {
             cap: self.cap,
             out: &mut c,
+            kept,
         }
         .deserialize(d)?;
         self.found = Some(c);
@@ -1038,7 +1194,7 @@ impl<T: Record> OneSlot<T> {
     pub(crate) fn into_result(self) -> Result<T> {
         match self.found {
             None => Err(missing(self.key)),
-            Some(Element::Kept(t)) => Ok(t),
+            Some(Element::Kept(t, _)) => Ok(t),
             Some(Element::Refused) => Err(Error::Refused),
             Some(Element::Invalid(e)) => Err(Error::Json(e)),
         }
@@ -1049,7 +1205,7 @@ impl<T: Record> OneSlot<T> {
     pub(crate) fn into_option(self) -> Result<Option<T>> {
         match self.found {
             None => Ok(None),
-            Some(Element::Kept(t)) => Ok(Some(t)),
+            Some(Element::Kept(t, _)) => Ok(Some(t)),
             Some(Element::Refused) => Err(Error::Refused),
             Some(Element::Invalid(e)) => Err(Error::Json(e)),
         }
@@ -1058,7 +1214,7 @@ impl<T: Record> OneSlot<T> {
     /// The model if the record is kept; `None` otherwise (lenient fields).
     pub(crate) fn kept(self) -> Option<T> {
         match self.found {
-            Some(Element::Kept(t)) => Some(t),
+            Some(Element::Kept(t, _)) => Some(t),
             _ => None,
         }
     }
@@ -1073,7 +1229,12 @@ impl<T: Record> Slot for OneSlot<T> {
         self.found = None;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
+    /// One element, bounded by the element cap: not charged to `kept`.
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        _kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
         let mut st = Weigh::new(self.cap);
         let v = Build(&mut st).deserialize(d)?;
         self.found = Some(if st.over {
@@ -1109,7 +1270,11 @@ impl Slot for ValueSlot {
         self.found = None;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        _kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
         self.found = Some(serde::Deserialize::deserialize(d)?);
         Ok(())
     }
@@ -1132,7 +1297,11 @@ impl Slot for TextSlot {
         self.found = None;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        _kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
         d.deserialize_any(TextVisitor(&mut self.found))
     }
 }
@@ -1231,12 +1400,16 @@ impl<S: Slots> Slot for NestedSlot<S> {
         self.found = Found::Missing;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
-        d.deserialize_any(NestedVisitor(self))
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
+        d.deserialize_any(NestedVisitor(self, kept))
     }
 }
 
-struct NestedVisitor<'a, S>(&'a mut NestedSlot<S>);
+struct NestedVisitor<'a, S>(&'a mut NestedSlot<S>, &'a mut Kept);
 
 impl<'de, S: Slots> Visitor<'de> for NestedVisitor<'_, S> {
     type Value = ();
@@ -1281,7 +1454,7 @@ impl<'de, S: Slots> Visitor<'de> for NestedVisitor<'_, S> {
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<(), A::Error> {
         self.0.found = Found::Object;
-        read_map(map, &mut self.0.inner, None)
+        read_map(map, &mut self.0.inner, None, self.1)
     }
 }
 
@@ -1317,12 +1490,16 @@ impl Slot for HistoryResult {
         self.found = HistoryFound::Null;
     }
 
-    fn read<'de, D: Deserializer<'de>>(&mut self, d: D) -> std::result::Result<(), D::Error> {
-        d.deserialize_any(HistoryVisitor(self))
+    fn read<'de, D: Deserializer<'de>>(
+        &mut self,
+        d: D,
+        kept: &mut Kept,
+    ) -> std::result::Result<(), D::Error> {
+        d.deserialize_any(HistoryVisitor(self, kept))
     }
 }
 
-struct HistoryVisitor<'a>(&'a mut HistoryResult);
+struct HistoryVisitor<'a>(&'a mut HistoryResult, &'a mut Kept);
 
 impl<'de> Visitor<'de> for HistoryVisitor<'_> {
     type Value = ();
@@ -1372,7 +1549,7 @@ impl<'de> Visitor<'de> for HistoryVisitor<'_> {
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<(), A::Error> {
         let mut slots = history_slots(self.0.cap);
         let mut scalars = Scalars::default();
-        read_map(map, &mut slots, Some(&mut scalars))?;
+        read_map(map, &mut slots, Some(&mut scalars), self.1)?;
         self.0.found = HistoryFound::Object(history_from(slots, &scalars));
         Ok(())
     }
@@ -1435,28 +1612,51 @@ pub(crate) struct Parsed<S> {
     pub(crate) scalars: Scalars,
 }
 
-fn parse_slice<S: Slots>(body: &[u8], mut slots: S) -> serde_json::Result<Parsed<S>> {
-    let mut scalars = Scalars::default();
-    let mut de = serde_json::Deserializer::from_slice(body);
-    Envelope {
-        slots: &mut slots,
-        scalars: &mut scalars,
-    }
-    .deserialize(&mut de)?;
-    de.end()?;
-    Ok(Parsed { slots, scalars })
+/// Why a record parse failed.
+#[derive(Debug)]
+pub(crate) enum ParseError {
+    Json(serde_json::Error),
+    /// The answer passed its bound of kept bytes: [`Error::BodyTooLarge`].
+    TooLarge,
 }
 
-fn parse_reader<S: Slots, R: Read>(r: R, mut slots: S) -> serde_json::Result<Parsed<S>> {
+/// The envelope of `de` into `slots`, every list charged to one bound of
+/// `kept_cap` bytes.
+fn parse_with<'de, S: Slots, R: serde_json::de::Read<'de>>(
+    mut de: serde_json::Deserializer<R>,
+    mut slots: S,
+    kept_cap: usize,
+) -> std::result::Result<Parsed<S>, ParseError> {
     let mut scalars = Scalars::default();
-    let mut de = serde_json::Deserializer::from_reader(r);
-    Envelope {
+    let mut kept = Kept::new(kept_cap);
+    let parsed = Envelope {
         slots: &mut slots,
         scalars: &mut scalars,
+        kept: &mut kept,
     }
-    .deserialize(&mut de)?;
-    de.end()?;
-    Ok(Parsed { slots, scalars })
+    .deserialize(&mut de)
+    .and_then(|()| de.end());
+    match parsed {
+        Ok(()) => Ok(Parsed { slots, scalars }),
+        Err(_) if kept.over => Err(ParseError::TooLarge),
+        Err(e) => Err(ParseError::Json(e)),
+    }
+}
+
+fn parse_slice<S: Slots>(
+    body: &[u8],
+    slots: S,
+    kept_cap: usize,
+) -> std::result::Result<Parsed<S>, ParseError> {
+    parse_with(serde_json::Deserializer::from_slice(body), slots, kept_cap)
+}
+
+fn parse_reader<S: Slots, R: Read>(
+    r: R,
+    slots: S,
+    kept_cap: usize,
+) -> std::result::Result<Parsed<S>, ParseError> {
+    parse_with(serde_json::Deserializer::from_reader(r), slots, kept_cap)
 }
 
 /// A whole body already collected: an empty one reads as `{}` (as before),
@@ -1466,14 +1666,17 @@ fn finish_in_place<S: Slots>(
     slots: S,
     status: u16,
     reset: Option<i64>,
+    kept_cap: usize,
 ) -> Result<Parsed<S>> {
     let text: &[u8] = if body.iter().all(u8::is_ascii_whitespace) {
         b"{}"
     } else {
         body
     };
-    let parsed = parse_slice(text, slots)
-        .map_err(|e| invalid_json(&e, body.len(), looks_like_html(body)))?;
+    let parsed = parse_slice(text, slots, kept_cap).map_err(|e| match e {
+        ParseError::TooLarge => Error::BodyTooLarge,
+        ParseError::Json(e) => invalid_json(&e, body.len(), looks_like_html(body)),
+    })?;
     if parsed.scalars.failed() {
         return Err(Error::from_response(status, reset, body));
     }
@@ -1728,6 +1931,8 @@ async fn pump(mut resp: reqwest::Response, tx: mpsc::Sender<Bytes>) -> reqwest::
 /// first, the response is dropped on return. `deadline` is the call's own
 /// time limit, which also bounds a parse slower than the network. `cap` is
 /// the slots' element cap: the [`Guard`] cuts no string a cap would keep.
+/// `kept_cap` is the answer's bound of kept bytes.
+#[allow(clippy::too_many_arguments)]
 async fn streamed<S: Slots>(
     resp: reqwest::Response,
     head: Vec<u8>,
@@ -1735,6 +1940,7 @@ async fn streamed<S: Slots>(
     status: u16,
     reset: Option<i64>,
     cap: usize,
+    kept_cap: usize,
     deadline: tokio::time::Instant,
 ) -> Result<Parsed<S>> {
     let html = looks_like_html(&head);
@@ -1748,7 +1954,7 @@ async fn streamed<S: Slots>(
     let mut parse = tokio::task::spawn_blocking(move || {
         let _running = Running::enter();
         let buffered = io::BufReader::with_capacity(STREAM_BUFFER, &mut reader);
-        let parsed = parse_reader(buffered, slots);
+        let parsed = parse_reader(buffered, slots, kept_cap);
         (parsed, reader.read)
     });
     let pump = pump(resp, tx);
@@ -1778,16 +1984,16 @@ async fn streamed<S: Slots>(
     if let Some(e) = body_error {
         return Err(e.into());
     }
-    let parsed = parsed.map_err(|e| {
-        if e.is_io() {
+    let parsed = parsed.map_err(|e| match e {
+        ParseError::TooLarge => Error::BodyTooLarge,
+        ParseError::Json(e) if e.is_io() => {
             // Only the guard fails a read.
             Error::Protocol(format!(
                 "invalid JSON: nested deeper than {MAX_DEPTH} levels; {read} bytes{}",
                 if html { ", an HTML page?" } else { "" }
             ))
-        } else {
-            invalid_json(&e, read, html)
         }
+        ParseError::Json(e) => invalid_json(&e, read, html),
     })?;
     if parsed.scalars.failed() {
         return Err(Error::from_response(
@@ -1807,23 +2013,26 @@ impl RestClient {
 
     /// Sends `rb` and reads its record response into `slots`. Errors as
     /// [`RestClient::send`]: a redirect, a non-2xx answer, a body that is not
-    /// JSON, `success: false` or `status: "error"`.
+    /// JSON, `success: false` or `status: "error"`; and
+    /// [`Error::BodyTooLarge`] when the lists of the answer keep more than
+    /// [`super::RestConfig::answer_kept_cap`] bytes.
     pub(crate) async fn records<S: Slots>(
         &self,
         rb: RequestBuilder,
         slots: S,
     ) -> Result<Parsed<S>> {
         let deadline = tokio::time::Instant::now() + self.config().api_timeout.min(FAR_FUTURE);
+        let kept_cap = self.config().answer_kept_cap;
         let (mut resp, status, reset) = self.respond(rb).await?;
         let mut head = Vec::new();
         while head.len() <= PARSE_IN_PLACE_MAX {
             match resp.chunk().await? {
                 Some(chunk) => head.extend_from_slice(&chunk),
-                None => return finish_in_place(&head, slots, status, reset),
+                None => return finish_in_place(&head, slots, status, reset, kept_cap),
             }
         }
         let cap = self.element_cap();
-        streamed(resp, head, slots, status, reset, cap, deadline).await
+        streamed(resp, head, slots, status, reset, cap, kept_cap, deadline).await
     }
 
     /// A paginated list of records under `key` (`count`, `offset` and
@@ -1952,7 +2161,9 @@ impl RestClient {
     /// read to [`METHOD_BODY_MAX`] and its DDP frame (a JSON string inside
     /// the body) parsed once, its `result` into `result`. Errors as before:
     /// a frame's `error` is a method error; a body without a frame is the
-    /// error its status and body make.
+    /// error its status and body make; lists of `result` that keep more than
+    /// [`super::RestConfig::answer_kept_cap`] bytes are
+    /// [`Error::BodyTooLarge`].
     pub(crate) async fn method_call_into<R: Slot>(
         &self,
         name: &str,
@@ -1994,12 +2205,14 @@ impl RestClient {
         // The DDP frame is stringified into `message`; a body without it is
         // an HTTP error. A 2xx frame that is not a JSON object is an invalid
         // answer whose error quotes nothing of it.
+        let kept_cap = self.config().answer_kept_cap;
         let text = parse_slice(
             &bytes,
             (TextSlot {
                 key: "message",
                 found: None,
             },),
+            kept_cap,
         )
         .ok()
         .and_then(|p| p.slots.0.found);
@@ -2010,11 +2223,14 @@ impl RestClient {
                 &bytes,
             ));
         };
-        let (error, result) = match parse_slice(text.as_bytes(), (ValueSlot::new("error"), result))
-        {
+        let parsed = parse_slice(text.as_bytes(), (ValueSlot::new("error"), result), kept_cap);
+        let (error, result) = match parsed {
             Ok(p) if p.scalars.object => p.slots,
             Ok(_) if ok_status => return Err(not_an_object()),
-            Err(e) if ok_status => return Err(invalid_json(&e, text.len(), false)),
+            Err(ParseError::TooLarge) => return Err(Error::BodyTooLarge),
+            Err(ParseError::Json(e)) if ok_status => {
+                return Err(invalid_json(&e, text.len(), false));
+            }
             _ => return Err(Error::from_response(status, None, &bytes)),
         };
         if let Some(err) = error.found {
@@ -2053,13 +2269,13 @@ mod tests {
         let (out, st) = build(&v, u64::MAX);
         assert_eq!(out, v);
         assert!(!st.over);
-        assert_eq!(st.used, crate::bound::raw_weight(&v));
+        assert_eq!(st.used, crate::bound::value_weight(&v));
     }
 
     #[test]
     fn past_the_cap_nothing_is_kept() {
         let v = json!({"a": "x".repeat(1000), "b": [1, 2, 3]});
-        let w = crate::bound::raw_weight(&v);
+        let w = crate::bound::value_weight(&v);
         let (out, st) = build(&v, w);
         assert!(!st.over);
         assert_eq!(out, v);
@@ -2272,7 +2488,12 @@ mod tests {
     #[test]
     fn envelope_scalars_and_repeated_lists() {
         let body = br#"{"count":1,"messages":[{"_id":"a"}],"x":{"deep":[1,2]},"messages":[{"_id":"b"},{"_id":"c"}],"total":3,"count":2}"#;
-        let p = parse_slice(body, (ListSlot::<Removed>::new("messages", 1 << 20),)).unwrap();
+        let p = parse_slice(
+            body,
+            (ListSlot::<Removed>::new("messages", 1 << 20),),
+            usize::MAX,
+        )
+        .unwrap();
         let c = p.slots.0.found.unwrap();
         let ids: Vec<_> = c.items.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["b", "c"]);
@@ -2298,6 +2519,7 @@ mod tests {
             let p = parse_slice(
                 body.as_bytes(),
                 (ListSlot::<Message>::new("messages", 1 << 20),),
+                usize::MAX,
             )
             .unwrap();
             c = p.slots.0.found;

@@ -230,7 +230,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     bytes, wherever it stands) are kept as raw times: `History::raw_oldest_ts`,
     `raw_newest_updated` of `History`, `SyncMessages` and `UpdatedSince`. `HistoryCursor` takes
     its next page from the raw oldest `ts`, so a page of refused messages still moves it;
-    it halves its `count` when a `loadHistory` answer is too large.
+    it halves its `count` when an answer is too large (down to 1, then the error).
+  - Every answer has a bound of kept bytes (`RestConfig::answer_kept_cap`, 1 GiB, the same for
+    every endpoint): each kept element is charged twice its model's size plus its gate weight
+    (refused and dropped elements cost nothing), and past the bound the read stops with
+    `Error::BodyTooLarge`, in place, streamed and in a `method.call` frame alike. A page of 50
+    legitimate 48-quote messages is charged about 314 MB.
   - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB (its DDP frame is
     parsed once); past it, or when the decoded length is known to be larger, `Error::BodyTooLarge`.
     Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
@@ -244,17 +249,20 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   or not a string is refused: it is not in the model (`refused` in a list, `Error::Refused` for
   a single record, no event on a stream, `None` where it is nested). Otherwise unknown keys are
   removed, `msg` is cut to 1 MiB at a character boundary (its `md` dropped), `content` over
-  1 MiB is removed, membership lists keep their tails, and the parts are weighed against
-  8 MiB in a fixed order; what was cut is noted in `Message::bounded` (stored in the cache under
+  1 MiB is removed, membership lists keep their tails, `mentions` that lose an entry set
+  `mentions_cut`, and the parts are weighed against 8 MiB in a fixed order (a capped part
+  such as `content` apart); what was cut is noted in `Message::bounded` (stored in the cache under
   `_rustketBounded` only when not empty; never read from the network) and the weight in
   `Message::weight`. A room's and an inquiry's `lastMessage` is the light `LAST_MESSAGE` (what
   previews and notifications read: `msg` to 4 KiB, a one-paragraph `md` of 512 characters,
   `content` to 64 KiB). A decrypted E2E payload passes `PLAINTEXT` (`payload_pruned` when
   anything was cut). Ordinary messages come out as before, with empty marks. The
-  `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title and room
-  name are cut to 300 characters, its text and message to 4 KiB, a `content` over 64 KiB is
-  `None`; its sender's id over 255 bytes drops the sender, a username over 255 bytes is
-  `None`, the name is cut to 300 characters.
+  `{uid}/notification` event is dropped when a payload id is over 255 bytes; its title, room
+  name and an action's title are cut to 300 characters, its text and message to 4 KiB, a
+  message type over 255 bytes to 64 characters, an `icon` over 8 KiB and a `content` over
+  64 KiB are `None`, the first 8 actions whose `action` is at most 255 bytes are kept; its
+  sender's id over 255 bytes drops the sender, a username over 255 bytes is `None`, the name is
+  cut to 300 characters.
 - **Record gates** (`bound`, `ROOM`, `SUBSCRIPTION`, `USER`, `INQUIRY`): every `Room`,
   `Subscription`, `User` and `Inquiry` built from JSON (REST, the DDP streams, login, the cache
   through `bound::from_cache`) is walked like a message. A record whose `_id` (or a
@@ -274,11 +282,22 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   whose marker was dropped reads `Unreadable`; only a room the account bound is then taken for
   its service room (hidden, its reads fail with `Error::ServiceDataUnreadable` instead of
   creating a second room), never a room by its shape alone.
+- **Stored rows** (`bound::read_stored`): the cache reads a row of a gated kind with the record
+  transport's builder before `bound::from_cache`; a stored row whose raw weight passes
+  `bound::MAX_STORED_WEIGHT` (128 MiB) while it is read is skipped without being held, like a
+  refused one (an older build stored records whole). A skipped Later message leaves its room's
+  scan without a time, and a cache without the own user restores no Later scan, so those rooms
+  are scanned again.
 - **Event values** (`session/events.rs`, design §3.2.6): every stream event is decoded from the
-  borrowed DDP frame, and each value is weighed before it is copied, except the
-  `{uid}/notification` payload, whose strings and `content` are copied once (within the 16 MiB
-  frame limit) and then cut, and the event name, which is copied whole into `Unknown` and
-  `InquiryQueue`.
+  borrowed DDP frame, and each value is weighed before it is copied. The `{uid}/notification`
+  payload is built field by field from the frame (the derived `DesktopNotification` keys,
+  defaults and types; an ordinary one decodes equal to it), each string cut before it is
+  copied, `content` copied only within 64 KiB.
+  - An event name over `MAX_EVENT_NAME` (255 + 64 bytes) gives no event before anything of it
+    is read or copied (a debug line with its length only): on every stream, `stream-apps`,
+    the omnichannel decode and `Unknown` included; the event queue charges it nothing. The
+    longest name the server passes is an id and a suffix of 21 bytes
+    (`subscriptions-changed`); its bare names reach 28 bytes (`omnichannel.priority-changed`).
   - Rooms and subscriptions of `{uid}/rooms-changed` and `{uid}/subscriptions-changed` go
     through their gates (`ROOM`, `SUBSCRIPTION`): a refused one (an id over 255 bytes) gives no
     event, a cut one carries its marks.
@@ -308,6 +327,17 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `stream-apps` arguments over 1 MiB keep only `[[key]]` (the refetch still happens); a
     `uiInteraction` over 4 MiB is `ServerInteraction::Unknown(Null)` (ignored, an open view
     stays). Each drop or `Null` writes a debug line with sizes only.
+  - The event queue has a weight gauge besides its 10,000 events
+    (`SessionOptions::event_weight_capacity`, 256 MiB): a stream event is charged its record's
+    gate weight, or 1 KiB plus the weight of the raw value it keeps (a notification: its
+    strings and `content` as kept), when it is queued, and
+    given back when it is read, sent back by a full queue or dropped with the consumer. Past
+    the limit a stream event is dropped like one past the count (one `Resync { Overflow }` covers
+    every drop until it is read); one event alone passes whatever its weight, and control events
+    (connection, `Degraded`, resyncs) are never dropped. The gauge bounds the session's own
+    queue only: the core runner hands the events it read on through a channel of 16
+    (`runner::EVENT_BUFFER`), and on the desktop iced's own queue (about 200 messages) comes
+    after it; both count events, not weight.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the
@@ -481,7 +511,15 @@ test cannot trigger without changing global server state).
   if that takes longer than `resync_wait` (15 s) it is emitted anyway (`complete: false`) and
   again once they are (`complete: true`).
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.
-- Limits: DDP frames are capped at 16 MiB. A connection lost to a frame over that limit resets
+- Limits: DDP frames are capped at 16 MiB. A frame is parsed once, into a `Value` (`meteor-ddp`
+  `ServerMessage::from_value`): each message moves its fields out of it, so the payload
+  (`result`, `fields`) is neither copied nor held a second time as serde's buffer of an internally
+  tagged enum. A frame dense in JSON values still costs far more than its size while it is read:
+  measured in release, one of 16 MiB made of one-entry objects (`{"":0}`) takes about 1.6 to
+  1.7 GB (24 MiB: about 2.4 GB) wherever in the frame they sit (a key no message reads is built
+  too; only the server places top-level keys), one of zeros 285 MB. So the limit stays 16 MiB. The largest legitimate
+  message measured (56 quotes) is a 13.7 MB frame and fits (the server's JSON is compact and
+  keeps non-ASCII as UTF-8; the 17.08 MB once counted for it had `\u` escapes and spaces). A connection lost to a frame over that limit resets
   the reconnect backoff only when it was ready for 10 minutes
   (`BackoffConfig::oversized_stable_after`), other losses after 30 s (`stable_after`). Any user
   can submit a message with an empty `msg` and an arbitrary `md`, which the server relays

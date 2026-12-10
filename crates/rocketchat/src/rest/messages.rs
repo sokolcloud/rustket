@@ -441,6 +441,10 @@ pub struct HistoryCursor {
     last_raw_newest_updated: Option<RcDate>,
 }
 
+/// The server's default page cap (`API_Upper_Count_Limit`), which every
+/// `rooms.history` answer is clamped to.
+const ROOMS_HISTORY_COUNT_MAX: usize = 100;
+
 impl HistoryCursor {
     /// Starts at the newest message.
     pub fn new(rid: impl Into<String>, limit: u32) -> Self {
@@ -508,8 +512,9 @@ impl HistoryCursor {
                 )
                 .await;
             let page = match page {
-                // Only the `loadHistory` fallback has a size bound: a smaller
-                // page fits (at 1 it always does for a real server).
+                // The answer kept too much (both paths) or its body was too
+                // long (`loadHistory`): a smaller page fits (at 1 it always
+                // does for a real server).
                 Err(crate::Error::BodyTooLarge) if limit > 1 => {
                     limit /= 2;
                     ceiling = limit;
@@ -519,7 +524,11 @@ impl HistoryCursor {
             };
             self.last_raw_newest_updated =
                 self.last_raw_newest_updated.max(page.raw_newest_updated);
-            let full = page.raw_len >= limit as usize;
+            // The server clamps every `rooms.history` page to its
+            // `API_Upper_Count_Limit` (100 by default): a page of that many
+            // is full too, or a doubled request would read as the start of
+            // the room.
+            let full = page.raw_len >= (limit as usize).min(ROOMS_HISTORY_COUNT_MAX);
             // The raw oldest covers every message sent; a kept `ts` it does
             // not cover (a bare number) still counts.
             let kept_oldest = page.messages.iter().filter_map(|m| m.ts).min();

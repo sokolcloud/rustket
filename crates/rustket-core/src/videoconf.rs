@@ -696,6 +696,7 @@ impl CallManager {
                             && v.status == VideoConfStatus::Calling
                             && v.creator_id() == Some(c.uid.as_str())
                     }
+                    // A cut list still holds `me`: `videoconf_info` moves it last.
                     IncomingKind::Ring => v.users.iter().any(|u| u.id == me),
                 }
         });
@@ -1190,6 +1191,39 @@ mod tests {
         assert_eq!(m.incoming().count(), 1);
         let out = m.on_signal(sig(VideoConfAction::Canceled, "c6", "bob"), true, t0);
         assert!(has(&out, &CallCommand::StopRinger));
+    }
+
+    /// A group ring is verified by the rung user's membership: past the
+    /// gate's member cap the newest members are kept, so a user just added
+    /// to a call of 1,500 members is still found. An early member rung again
+    /// in place is the reader's case (`videoconf_info` moves the signed-in
+    /// user's entry last; tested in `rocketchat`'s `record_endpoints`).
+    #[test]
+    fn video_conference_ring_member_survives_the_cut() {
+        let t0 = Instant::now();
+        let users: Vec<serde_json::Value> = (0..1_500)
+            .map(|i| {
+                let id = if i == 1_499 {
+                    "me".to_owned()
+                } else {
+                    format!("u{i}")
+                };
+                serde_json::json!({"_id": id, "username": id, "ts": "2026-11-08T00:00:00.000Z"})
+            })
+            .collect();
+        let v: VideoConference = serde_json::from_value(serde_json::json!({
+            "_id": "c1", "type": "videoconference", "rid": "R", "status": 1,
+            "createdBy": {"_id": "bob", "username": "bob"}, "providerName": "jitsi",
+            "users": users,
+        }))
+        .unwrap();
+        assert!(v.users.len() < 1_500, "the gate keeps a part");
+        let mut m = CallManager::new("me");
+        m.honour_ring = true;
+        let out = m.on_signal(sig(VideoConfAction::Ring, "c1", "bob"), true, t0);
+        assert_eq!(out, vec![CallCommand::FetchInfo("c1".into())]);
+        let out = m.on_verified("c1", Ok(&v), t0);
+        assert!(has(&out, &CallCommand::ShowIncoming("c1".into())));
     }
 
     /// An unverified spoof claiming the real caller neither evicts the

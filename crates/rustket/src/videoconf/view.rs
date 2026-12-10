@@ -312,15 +312,8 @@ fn dialog_view<'a>(app: &'a App, sid: &'a ServerId, d: &'a Dialog) -> Element<'a
                             by.name.clone().or(by.username.clone()).unwrap_or_default(),
                         ));
                     }
-                    let joined: Vec<String> = v
-                        .joined_users()
-                        .filter_map(|u| u.name.clone().or(u.username.clone()))
-                        .collect();
-                    if !joined.is_empty() {
-                        c = c.push(line(
-                            t!("videoconf.info_participants").into_owned(),
-                            joined.join(", "),
-                        ));
+                    if let Some(joined) = block::participants_line(v) {
+                        c = c.push(line(t!("videoconf.info_participants").into_owned(), joined));
                     }
                     if let Some(url) = v.url.clone().filter(|u| !u.is_empty()) {
                         c = c.push(line(t!("videoconf.info_url").into_owned(), url));
