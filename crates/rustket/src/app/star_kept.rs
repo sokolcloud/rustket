@@ -98,14 +98,19 @@ impl StarKept {
 
 impl App {
     /// Kept threads of signed-in account `sid` whose parent is not starred
-    /// (as far as the sidebar knows: the starred-threads switch is on).
+    /// (as far as the sidebar knows: the starred-threads switch is on). A
+    /// kept thread whose rid or tmid is over [`rocketchat::bound::MAX_ID`]
+    /// bytes (stored by an older build) is left out, as the thread index
+    /// leaves it out: it is never counted, queued or requested.
     pub(super) fn kept_unstarred(&self, sid: &ServerId) -> Vec<(String, String)> {
         let (Some(s), Some(entry)) = (self.servers.get(sid), self.config.server(sid)) else {
             return Vec::new();
         };
         let idx = s.workspace.thread_index();
+        let id = |s: &str| s.len() <= rocketchat::bound::MAX_ID;
         entry
             .kept_threads()
+            .filter(|k| id(&k.rid) && id(&k.tmid))
             .filter(|k| !idx.is_starred(&k.tmid) && s.workspace.subscription(&k.rid).is_some())
             .map(|k| (k.rid.clone(), k.tmid.clone()))
             .collect()
@@ -398,5 +403,66 @@ mod tests {
         let order: Vec<&str> = k.queue.iter().map(|q| q.mid.as_str()).collect();
         assert_eq!(order, ["t1", "t2", "k1", "k2"]);
         assert!(k.has_job(StarJob::KeptThread));
+    }
+
+    /// A kept thread whose tmid or rid is over the id bound (a settings file
+    /// of an older build), in a subscribed room, is neither counted for
+    /// Settings nor queued (`kept_unstarred`), and the thread index holds
+    /// neither id; an ordinary kept thread, and one whose tmid is exactly at
+    /// the bound, still are.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn kept_threads_over_the_id_bound_are_not_starred() {
+        use rocketchat::bound::MAX_ID;
+        use rocketchat::models::{RoomType, Subscription};
+        let (mut app, sid) = super::super::rooms::tests::app();
+        let long_rid = "r".repeat(MAX_ID + 1);
+        let long_tmid = "k".repeat(MAX_ID + 1);
+        let at_bound = "b".repeat(MAX_ID);
+        {
+            let ws = &mut app.servers.get_mut(&sid).unwrap().workspace;
+            ws.apply_subscription(
+                rustket_core::workspace::Change::Inserted,
+                Subscription {
+                    id: "sub-long".into(),
+                    rid: long_rid.clone(),
+                    name: "long".into(),
+                    t: RoomType::Channel,
+                    open: true,
+                    ..Default::default()
+                },
+            );
+            assert!(ws.subscription(&long_rid).is_some());
+        }
+        {
+            let e = app.config.server_mut(&sid).unwrap();
+            e.user_id = Some("me".into());
+            assert!(e.set_thread_kept("R1", &long_tmid, true));
+            assert!(e.set_thread_kept(&long_rid, "K2", true));
+            assert!(e.set_thread_kept("R1", "T", true));
+            assert!(e.set_thread_kept("R1", &at_bound, true));
+            assert_eq!(e.kept_threads().count(), 4, "the settings file keeps them");
+        }
+        // The config is mirrored into the index after an update.
+        let _ = app.update(Message::Noop);
+        let idx = app.servers[&sid].workspace.thread_index();
+        let mut kept: Vec<(&str, &str)> = idx.kept().collect();
+        kept.sort_unstable();
+        assert_eq!(kept, [("R1", "T"), ("R1", at_bound.as_str())]);
+        assert!(
+            idx.starred()
+                .all(|(r, t)| r.len() <= MAX_ID && t.len() <= MAX_ID)
+        );
+        assert!(!idx.is_starred(&long_tmid) && !idx.is_starred("K2"));
+        let mut unstarred = app.kept_unstarred(&sid);
+        unstarred.sort_unstable();
+        assert_eq!(
+            unstarred,
+            [
+                ("R1".to_owned(), "T".to_owned()),
+                ("R1".to_owned(), at_bound.clone())
+            ],
+            "the Settings count is 2"
+        );
     }
 }

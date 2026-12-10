@@ -631,7 +631,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
     use rocketchat::RcDate;
     use rocketchat::models::{IdRef, Room, RoomType, Subscription as Sub, User, UserRef};
@@ -660,7 +660,7 @@ mod tests {
     /// An app showing server "One" with room R1 (not open): thread H of R1
     /// is starred (Favorites), thread T is not; R1's messages are loaded
     /// (no session: the room's own first page fails at once).
-    fn app() -> (App, ServerId) {
+    pub(in crate::app) fn app() -> (App, ServerId) {
         let (mut app, _) = App::new(Flags {
             ephemeral: true,
             secrets: SecretsMode::Memory,

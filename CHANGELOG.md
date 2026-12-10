@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fewer rows than the server sent. A user whose username is left out opens
   nothing and shows the picture of their account, never one looked up by
   their display name.
+- A thread in the sidebar whose id an earlier version stored at a length no
+  server gives (over 255 bytes) is no longer restored from the offline
+  cache or from the threads you keep, so it is never requested; the
+  settings file is left as it is.
 
 ## [0.5.0] - 2026-12-09
 

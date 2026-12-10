@@ -749,6 +749,27 @@ fn pages_and_cached_parents_do_not_change_followed_sets() {
     assert!(followed(&ws, "r").is_empty(), "no live mark recorded");
 }
 
+/// A kept thread of the config whose rid or tmid is over the id bound (an
+/// older build stored what a server sent) is ignored; the others are kept.
+#[test]
+fn kept_threads_over_the_id_bound_are_ignored() {
+    let mut ws = threads_ws(ThreadsMode::UnreadKept);
+    let long = "k".repeat(rocketchat::bound::MAX_ID + 1);
+    let edge = "e".repeat(rocketchat::bound::MAX_ID);
+    ws.set_thread_config(
+        ThreadsMode::UnreadKept,
+        [
+            ("r", "k"),
+            ("r", long.as_str()),
+            (long.as_str(), "k2"),
+            ("r", edge.as_str()),
+        ],
+    );
+    let mut kept: Vec<(&str, &str)> = ws.thread_index().kept().collect();
+    kept.sort();
+    assert_eq!(kept, [("r", edge.as_str()), ("r", "k")]);
+}
+
 #[test]
 fn unread_and_kept_parents_are_indexed_from_pages_and_threads() {
     let mut ws = threads_ws(ThreadsMode::UnreadKept);

@@ -1127,6 +1127,54 @@ fn restored_thread_data_is_confirmed_by_the_initial_load() {
     assert!(!ws.thread_index().is_stale("t1"));
 }
 
+/// Cached thread ids over the id bound (an older build stored what a
+/// server sent) are dropped on read-back, from followed and starred sets
+/// alike, and a room keeps at most 3,000 starred ones (the first stored).
+#[test]
+fn cached_followed_tmids_over_the_id_bound_are_dropped() {
+    use crate::sidebar_layout::ThreadsMode;
+    let long = "t".repeat(rocketchat::bound::MAX_ID + 1);
+    let mut ws = Workspace::new();
+    ws.set_thread_config(ThreadsMode::Following, []);
+    ws.set_starred_threads(true);
+    let mut threads = threads_fixture();
+    threads.followed[0].tmids.push(long.clone());
+    threads.starred[0].tmids.push(long.clone());
+    let many: Vec<String> = (0..3_100).map(|i| format!("s{i:04}")).collect();
+    threads.starred.push(CachedStarred {
+        rid: "B".into(),
+        tmids: many.clone(),
+        scanned_at: None,
+        scanned_lm: None,
+    });
+    assert!(ws.apply_cached(CachedState {
+        me: Some(me("u1", "alice")),
+        subscriptions: vec![
+            sub("A", "a", RoomType::Channel),
+            sub("B", "b", RoomType::Channel),
+        ],
+        threads,
+        ..Default::default()
+    }));
+    let idx = ws.thread_index();
+    let a = idx.followed("A").unwrap();
+    assert_eq!(a.tmids.iter().collect::<Vec<_>>(), ["t1", "t2"]);
+    let starred: Vec<(&str, &str)> = idx.starred().collect();
+    assert!(starred.contains(&("A", "t1")));
+    assert!(
+        starred
+            .iter()
+            .all(|(_, t)| t.len() <= rocketchat::bound::MAX_ID)
+    );
+    let b: Vec<&str> = starred
+        .iter()
+        .filter(|(r, _)| *r == "B")
+        .map(|(_, t)| *t)
+        .collect();
+    assert_eq!(b.len(), 3_000);
+    assert!(b.iter().all(|t| many[..3_000].iter().any(|m| m == t)));
+}
+
 #[test]
 fn restored_followed_sets_need_following_mode() {
     use crate::sidebar_layout::ThreadsMode;

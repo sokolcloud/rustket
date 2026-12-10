@@ -10,6 +10,20 @@ use crate::thread_index::{ThreadIndex, follows};
 
 use super::{Dirty, ParentSource, RoomEntry, Workspace, starred_parent};
 
+/// Thread ids of one room read back from the offline cache, at most.
+const MAX_CACHED_TMIDS: usize = 3_000;
+
+/// A cached room's thread ids as read back: an id over
+/// [`rocketchat::bound::MAX_ID`] bytes (an older build stored what the
+/// server sent) is dropped, and at most [`MAX_CACHED_TMIDS`] are kept.
+fn cached_tmids(tmids: Vec<String>) -> std::collections::BTreeSet<String> {
+    tmids
+        .into_iter()
+        .filter(|t| t.len() <= rocketchat::bound::MAX_ID)
+        .take(MAX_CACHED_TMIDS)
+        .collect()
+}
+
 impl Workspace {
     // --- flags -------------------------------------------------------------------------
 
@@ -172,15 +186,18 @@ impl Workspace {
     }
 
     /// Mirrors the Threads mode and the signed-in account's kept threads
-    /// (`(rid, tmid)`) from the config. Cheap when nothing changed; call it on
-    /// every update.
+    /// (`(rid, tmid)`) from the config. A kept thread whose rid or tmid is
+    /// over [`rocketchat::bound::MAX_ID`] bytes is ignored (the config keeps
+    /// it). Cheap when nothing changed; call it on every update.
     pub fn set_thread_config<'k>(
         &mut self,
         mode: ThreadsMode,
         kept: impl IntoIterator<Item = (&'k str, &'k str)>,
     ) {
+        let id = |s: &str| s.len() <= rocketchat::bound::MAX_ID;
         let kept = kept
             .into_iter()
+            .filter(|(rid, tmid)| id(rid) && id(tmid))
             .map(|(rid, tmid)| (tmid.to_owned(), rid.to_owned()))
             .collect();
         let mut changed = self.thread_index.set_mode(mode);
@@ -384,7 +401,8 @@ impl Workspace {
     }
 
     /// Thread data of the offline cache, for subscribed rooms (see
-    /// `ThreadIndex::restore`).
+    /// `ThreadIndex::restore`); the thread ids of each room through
+    /// [`cached_tmids`].
     pub(super) fn restore_threads(&mut self, t: crate::cache::CachedThreads) {
         let subscribed = |rid: &str| self.rooms.get(rid).is_some_and(|e| e.sub.is_some());
         let parents: Vec<Message> = t
@@ -398,7 +416,7 @@ impl Workspace {
             .filter(|f| subscribed(&f.rid))
             .map(|f| crate::thread_index::RestoredFollowed {
                 rid: f.rid,
-                tmids: f.tmids.into_iter().collect(),
+                tmids: cached_tmids(f.tmids),
                 synced_activity: f.synced_activity,
                 short: f.short,
             })
@@ -413,7 +431,7 @@ impl Workspace {
                     lm: s.scanned_lm,
                 }),
                 rid: s.rid,
-                tmids: s.tmids.into_iter().collect(),
+                tmids: cached_tmids(s.tmids),
             })
             .collect();
         let synced: HashMap<String, Option<RcDate>> = t
