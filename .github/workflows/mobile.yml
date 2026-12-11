@@ -76,6 +76,19 @@ jobs:
           ndk-version: ${{ env.NDK_VERSION }}
           cargo-ndk-version: ${{ env.CARGO_NDK_VERSION }}
           rust-components: clippy
+      # Gradle's downloaded plugins and libraries, kept between runs: without them every run
+      # asks Maven Central for all of them, and it now and then answers 429 to the runners'
+      # shared addresses (the job then fails before any test). Only modules-2, not the whole
+      # of ~/.gradle/caches: the build cache there (org.gradle.caching) would hand a run the
+      # task outputs of an earlier one. Saved when the job succeeds; after a dependency change
+      # the newest older cache is the start. android-release.yml has no such step: a release
+      # starts from nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-modules-${{ runner.os }}-${{ hashFiles('mobile/android/gradle/verification-metadata.xml', 'mobile/android/gradle/libs.versions.toml', 'mobile/android/gradle/wrapper/gradle-wrapper.properties', 'mobile/android/**/*.gradle.kts') }}
+          restore-keys: |
+            gradle-modules-${{ runner.os }}-
       # The release workflow's scripts (android-release.yml runs the same tests before it
       # builds): the Play upload against a fake server, the key script with a throwaway key
       # (and shellcheck, which the runner image has).

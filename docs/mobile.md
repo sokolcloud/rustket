@@ -2388,6 +2388,12 @@ Android release's scripts and workflow):
   the debug APK (14 days). The toolchain steps (Rust, rust-cache, JDK, the
   wrapper check, the NDK, cargo-ndk) are the composite action
   `.github/actions/android-toolchain`, shared with `android-release.yml`.
+  Gradle's downloaded plugins and libraries (`~/.gradle/caches/modules-2`)
+  are kept between runs of this job with `actions/cache`, saved when the job
+  succeeds: without them every run asks Maven Central for all of them, which
+  now and then answers 429 to the runners and fails the job before any test.
+  Gradle's build cache is not kept (it would hand a run the task outputs of an
+  earlier one), and the release workflow keeps nothing.
 - `ios` (macos-26, Xcode 26.6 pinned as in `release.yml` and
   `app-store.yml`): checks that `MARKETING_VERSION` in `project.yml` equals
   the Cargo version; XcodeGen 2.49.0 from its release zip, verified by
