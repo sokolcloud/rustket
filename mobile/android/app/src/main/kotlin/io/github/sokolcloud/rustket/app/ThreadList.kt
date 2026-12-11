@@ -225,6 +225,9 @@ class ThreadListSession(
     /** Rows whose follow or unfollow has not answered (their bell is off). */
     val following: StateFlow<Set<String>> = followingFlow.asStateFlow()
 
+    /** Whether the list shown has its handle: its open answered and was taken (for tests). */
+    internal val attached: Boolean get() = synchronized(lock) { handle != null }
+
     /** Opens the first list. */
     fun start() {
         synchronized(lock) { openList(stateFlow.value.query) }

@@ -419,6 +419,8 @@ class ThreadsTest {
         assertFalse(s.focusing)
         assertNull("no jump", s.scroll.value)
         assertTrue("no page past the start", "older" !in handle.calls)
+        // The focus ends by the timeline itself; the view the list is laid out from comes on its own.
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
         s.layout(listOf(OnScreen("r1", false)), 1u)
         assertEquals(1, shown("r1"))
         s.close()
@@ -434,6 +436,7 @@ class ThreadsTest {
         waitUntil("focus ended") { !s.focusing }
         assertEquals(1, handle.calls.count { it == "older" })
         assertNull(s.scroll.value)
+        s.view.await("rows") { it.snapshot?.rows?.size == 1 }
         s.layout(listOf(OnScreen("r1", false)), 1u)
         assertEquals(1, shown("r1"))
         // A list that could not go to a reply it was asked for also ends the focus.
@@ -445,6 +448,7 @@ class ThreadsTest {
         assertTrue(t.focusing)
         t.scrolled(request, reached = false)
         assertFalse(t.focusing)
+        t.view.await("rows") { it.snapshot?.rows?.size == 2 }
         t.layout(listOf(OnScreen("r2", false)), 1u)
         assertEquals(1, shown("r2"))
         s.close()

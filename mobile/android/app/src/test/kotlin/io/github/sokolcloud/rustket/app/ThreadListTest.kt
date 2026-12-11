@@ -125,6 +125,12 @@ class ThreadListTest {
             pauseMs = pauseMs,
         ).also { it.start() }
 
+    /**
+     * List [n] is opened and the session has taken its handle. The fake records a list before
+     * its open returns, so the record alone does not say that a tap, a page or a close reaches it.
+     */
+    private fun waitOpened(s: ThreadListSession, n: Int = 1) = waitUntil("list $n") { lists.opened.size == n && s.attached }
+
     // The button
 
     @Test
@@ -150,7 +156,7 @@ class ThreadListTest {
     @Test
     fun aListOpensWithItsQueryAndShowsItsSnapshots() = runBlocking<Unit> {
         val s = session(ThreadQuery(ThreadFilter.UNREAD, "  hello "))
-        waitUntil("opened") { lists.opened.size == 1 }
+        waitOpened(s)
         val list = lists.opened[0]
         // The facade gets the trimmed text; the field keeps what was typed.
         assertEquals(ThreadFilter.UNREAD to "hello", list.filter to list.text)
@@ -168,7 +174,7 @@ class ThreadListTest {
     @Test
     fun aNewPillIsANewListAndTheOldOnesLateWordsAreDropped() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val first = lists.opened[0]
         first.observer.onThreads(snapshot(ThreadFilter.ALL, listRow("old"), version = 2u))
         s.state.await("old rows") { it.list?.rows?.size == 1 }
@@ -239,7 +245,7 @@ class ThreadListTest {
     fun nothingIsOpenedWhileTypingGoesOn() = runBlocking<Unit> {
         // A pause no test waits out: a fixed wait then only bounds a window in which nothing may happen.
         val s = session(pauseMs = 60_000)
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val first = lists.opened[0]
         s.type("h")
         Thread.sleep(150)
@@ -258,14 +264,15 @@ class ThreadListTest {
     @Test
     fun typingIsANewListOnceItPauses() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val first = lists.opened[0]
         // One keystroke: a slow test thread cannot make a pause between two of them.
         s.type("hel")
         assertEquals("hel", s.state.value.query.text)
         waitUntil("searched") { lists.opened.size == 2 }
         assertEquals("hel", lists.opened[1].text)
-        assertTrue(first.detached)
+        // The list left is detached by the coroutine that asked for the new one, right after it.
+        waitUntil("the first list detached") { first.detached }
         assertEquals("hel", s.state.value.listed.text)
         // White space the facade trims asks for the same list: none is made.
         s.type("hel ")
@@ -280,7 +287,7 @@ class ThreadListTest {
     @Test
     fun aPillWhileASearchWaitsIsOneNewListWithTheTextTypedSoFar() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         s.type("hello")
         s.setFilter(ThreadFilter.UNREAD)
         // On a slow machine the pause may end before the pill: the text's list then comes first
@@ -298,7 +305,7 @@ class ThreadListTest {
     @Test
     fun theNextPageIsAskedForAtTheEndOneAtATimeAndAFailedOneWaitsForRetry() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val list = lists.opened[0]
         val answer = CompletableDeferred<Boolean>()
         list.moreAnswer = { answer.await() }
@@ -354,7 +361,7 @@ class ThreadListTest {
     @Test
     fun theFacadeEndingTheListMakesTheScreenLeaveAndCloseDetaches() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val list = lists.opened[0]
         list.observer.onClosed(RoomClosedReason.SIGNED_OUT)
         assertEquals(text("mobile.room.closed_signed_out"), s.closedWhy.await("closed") { it != null })
@@ -374,7 +381,7 @@ class ThreadListTest {
     @Test
     fun theBellOfARowCallsOnceAtATimeAndSaysAFailureOfTheListShown() = runBlocking<Unit> {
         val s = session()
-        waitUntil("first") { lists.opened.size == 1 }
+        waitOpened(s)
         val list = lists.opened[0]
         val answer = CompletableDeferred<Unit>()
         list.followAnswer = { _, _ -> answer.await() }
