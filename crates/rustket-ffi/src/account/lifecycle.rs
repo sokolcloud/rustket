@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rustket_core::cache::CacheHandle;
 use rustket_core::workspace::ConnectionState;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Done};
@@ -41,11 +41,14 @@ const APP_DEBOUNCE: Duration = Duration::from_secs(2);
 /// at its end, once.
 const ACCOUNT_DEBOUNCE: Duration = Duration::from_secs(10);
 /// How long `suspend` waits for the accounts to take the command and then
-/// for their sessions to close. Each close ends within
-/// `session::CLOSE_TIMEOUT` of the account taking the command, so the close
-/// of an account that takes it within the difference is always awaited.
+/// for their sessions to close and their token writes to end. Each close
+/// ends within `session::CLOSE_TIMEOUT` of the account taking the command, so
+/// the close of an account that takes it within the difference is always
+/// awaited.
 const SUSPEND_LIMIT: Duration = Duration::from_millis(2_700);
-/// How long `suspend` waits for the config to reach the disk.
+/// How long `suspend` waits for the config to reach the disk, from the
+/// accounts' answers (never past [`SUSPEND_LIMIT`]: the answers are waited
+/// for that much shorter).
 const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 /// How long `suspend` waits for an account's saved data to reach the disk
 /// (never past [`SUSPEND_LIMIT`]).
@@ -591,61 +594,87 @@ fn warm_resume(synced: bool, suspended_at: SystemTime, now: SystemTime) -> bool 
 
 /// `Rustket.suspend`: marks the app suspended, tells every account, then
 /// waits, all in parallel and until one deadline, for each account to take
-/// the command, for its close and its saved data's flush ([`save`]), and
-/// for the config's flush.
+/// the command, for its close, its saved data's flush ([`save`]) and its
+/// token writes under way (`login::TokenWrites`), and for the config's
+/// flush, asked for once the accounts have answered.
 async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
     if !app.config.is_loaded() {
         return Err(FfiError::not_initialized("call Rustket.start first"));
     }
     app.net.suspended.store(true, Ordering::SeqCst);
     app.net.cancel_deferred();
+    // Closed once every account has answered, or its answer is given up.
+    let (answering, mut answered) = mpsc::channel::<()>(1);
     let acks: Vec<_> = app
         .account_handles()
         .into_iter()
-        .filter_map(|a| {
+        .map(|a| {
+            let answering = answering.clone();
             let (reply, ack) = oneshot::channel();
-            a.shared
-                .send_life(LifeCmd::Suspend { reply })
-                .then(|| (a.server_id.clone(), ack))
+            // Not taken by an actor that ended: the answer fails at once, and
+            // a token write it left is awaited all the same.
+            a.shared.send_life(LifeCmd::Suspend { reply });
+            let written = a.shared.token_writes.ended();
+            (a.server_id.clone(), ack, answering, written)
         })
         .collect();
+    drop(answering);
     let deadline = tokio::time::Instant::now() + SUSPEND_LIMIT;
     let config = app.clone();
-    let flush = tokio::task::spawn_blocking(move || config.config.flush(FLUSH_LIMIT));
+    // After the answers: an edit of a login an actor was handling when the
+    // command came is queued by then. An account that does not answer leaves
+    // the flush its whole limit; the writer saves by itself meanwhile.
+    let flush = async {
+        let _ = tokio::time::timeout_at(deadline - FLUSH_LIMIT, answered.recv()).await;
+        tokio::task::spawn_blocking(move || config.config.flush(FLUSH_LIMIT)).await
+    };
     // Whether each account took the command and its close ended in time.
-    let closed = futures::future::join_all(acks.into_iter().map(|(sid, ack)| async move {
-        let closed = match tokio::time::timeout_at(deadline, ack).await {
-            Ok(Ok(SuspendAck { closing, cache })) => {
-                let close = async {
-                    match closing {
-                        Some(c) => tokio::time::timeout_at(deadline, c.wait()).await.is_ok(),
-                        None => true,
+    let closed = futures::future::join_all(acks.into_iter().map(
+        |(sid, ack, answering, written)| async move {
+            let answer = tokio::time::timeout_at(deadline, ack).await;
+            drop(answering);
+            let closed = match answer {
+                Ok(Ok(SuspendAck { closing, cache })) => {
+                    let close = async {
+                        match closing {
+                            Some(c) => tokio::time::timeout_at(deadline, c.wait()).await.is_ok(),
+                            None => true,
+                        }
+                    };
+                    let (closed, saved) = tokio::join!(close, save(cache, deadline));
+                    if !saved {
+                        tracing::debug!(
+                            server = %sid,
+                            "the offline data may not be saved before the app is suspended"
+                        );
                     }
-                };
-                let (closed, saved) = tokio::join!(close, save(cache, deadline));
-                if !saved {
+                    closed
+                }
+                // The actor ended.
+                Ok(Err(_)) => true,
+                // No answer by the deadline (busy, or its cache still opening):
+                // the account is suspended all the same, its close is not
+                // awaited and nothing of its saved data is flushed here.
+                Err(_) => {
                     tracing::debug!(
                         server = %sid,
                         "the offline data may not be saved before the app is suspended"
                     );
+                    false
                 }
-                closed
-            }
-            // The actor ended.
-            Ok(Err(_)) => true,
-            // No answer by the deadline (busy, or its cache still opening):
-            // the account is suspended all the same, its close is not
-            // awaited and nothing of its saved data is flushed here.
-            Err(_) => {
+            };
+            // Looked at only after the answer: every login the actor took before
+            // the command has counted its write by then. The write runs meanwhile
+            // by itself, so waiting for it last takes no longer.
+            if tokio::time::timeout_at(deadline, written).await.is_err() {
                 tracing::debug!(
                     server = %sid,
-                    "the offline data may not be saved before the app is suspended"
+                    "the sign-in may not be saved before the app is suspended"
                 );
-                false
             }
-        };
-        (sid, closed)
-    }));
+            (sid, closed)
+        },
+    ));
     let (flushed, closed) = tokio::join!(flush, closed);
     if !matches!(flushed, Ok(true)) {
         tracing::warn!("the config may not be saved before the app is suspended");
@@ -683,15 +712,20 @@ impl Rustket {
     /// Every account's session closes (each within 2 s, in parallel), what
     /// each account's offline cache has collected is written to disk
     /// (within 1 s each, in parallel; an account whose cache is still being
-    /// opened waits for the open first) and the config is written to disk
+    /// opened waits for the open first), the token of a sign-in just made
+    /// reaches the secret store and the config is written to disk
     /// (within 1 s); the call returns within about 3 s whatever the network
-    /// does, and runs to completion even when the caller stops waiting.
+    /// or the secret store does, and runs to completion even when the caller
+    /// stops waiting.
     /// Not promised to be on disk when it returns: what an account holds
     /// back in the pause after a failed write, a thread timeline that a
     /// failed write carried (saved again only at that thread's next
-    /// change), and the data of an account whose answer or flush passed the
+    /// change), the data of an account whose answer or flush passed the
     /// bound (a debug line "the offline data may not be saved before the
-    /// app is suspended" names its server). A signed-in account's state then says
+    /// app is suspended" names its server), a token whose write passed it
+    /// (the same with "the sign-in may not be saved before the app is
+    /// suspended"; the write goes on), and the token of a login whose answer
+    /// the account takes only after the suspension. A signed-in account's state then says
     /// `Suspended` (connection `Offline`, sync `Idle`); other accounts keep
     /// their phase. While suspended no account connects: a login, a stored
     /// token read or `Account.reconnect` that completes meanwhile leaves the
@@ -1358,6 +1392,146 @@ mod tests {
             .unwrap();
         assert_eq!(result, Ok(()));
         assert!(was_closed, "suspend returned before the close");
+    }
+
+    /// `suspend` on a paused clock, which only the runtime's waits move, with
+    /// the test playing the account's actor: `during` runs once the account
+    /// has answered. Returns how long `suspend` took on that clock.
+    fn paused_suspend(
+        app: &Arc<AppShared>,
+        actor: &mut Actor,
+        during: impl AsyncFnOnce(&tokio::task::JoinHandle<Duration>),
+    ) -> Duration {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        actor.shared.link().tx = Some(tx);
+        let account = Arc::new(Account {
+            server_id: actor.sid.clone(),
+            app: Arc::downgrade(app),
+            shared: actor.shared.clone(),
+        });
+        app.accounts_lock().insert(actor.sid.clone(), account);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let app = app.clone();
+        rt.block_on(async {
+            let suspending = tokio::spawn(async move {
+                let started = tokio::time::Instant::now();
+                assert_eq!(suspend_all(app).await, Ok(()));
+                started.elapsed()
+            });
+            let Some(Cmd::Life(cmd)) = rx.recv().await else {
+                panic!("not a lifecycle command");
+            };
+            assert!(handle(actor, cmd).is_continue());
+            during(&suspending).await;
+            tokio::time::timeout(WAIT, suspending)
+                .await
+                .unwrap()
+                .unwrap()
+        })
+    }
+
+    /// The config's flush is asked for only once the account has answered:
+    /// what a login it was handling changed is queued before it. An account
+    /// that does not answer leaves the flush its whole limit inside the bound.
+    #[test]
+    fn suspend_flushes_the_config_after_the_answers() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        actor.shared.link().tx = Some(tx);
+        let account = Arc::new(Account {
+            server_id: actor.sid.clone(),
+            app: Arc::downgrade(&app),
+            shared: actor.shared.clone(),
+        });
+        app.accounts_lock().insert(actor.sid.clone(), account);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let flushes = || app.config.flushes.load(Ordering::SeqCst);
+        let before = flushes();
+        rt.block_on(async {
+            let suspending = tokio::spawn(suspend_all(app.clone()));
+            let Some(Cmd::Life(cmd)) = rx.recv().await else {
+                panic!("not a lifecycle command");
+            };
+            // The clock moves only when nothing else can run: a flush asked
+            // for before the answer has been counted by then.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(flushes(), before, "flushed before the answer");
+            assert!(handle(&mut actor, cmd).is_continue());
+            assert_eq!(suspending.await.unwrap(), Ok(()));
+            assert_eq!(flushes(), before + 1);
+
+            let started = tokio::time::Instant::now();
+            let suspending = tokio::spawn(suspend_all(app.clone()));
+            let _unanswered = rx.recv().await.unwrap();
+            let limit = SUSPEND_LIMIT - FLUSH_LIMIT;
+            tokio::time::sleep(limit - Duration::from_millis(100)).await;
+            assert_eq!(flushes(), before + 1, "the answer was not waited for");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(flushes(), before + 2, "the flush lost its limit");
+            assert_eq!(suspending.await.unwrap(), Ok(()));
+            assert!(started.elapsed() <= SUSPEND_LIMIT + Duration::from_millis(5));
+        });
+    }
+
+    /// `suspend` returns only once every token write under way has ended:
+    /// the older of two counts too. Without one it waits for nothing.
+    #[test]
+    fn suspend_waits_for_the_token_writes_under_way() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let idle = paused_suspend(&app, &mut actor, async |_| {});
+        assert_eq!(idle, Duration::ZERO, "suspend waited for nothing");
+
+        let first = actor.shared.token_writes.begin();
+        let second = actor.shared.token_writes.begin();
+        let took = paused_suspend(&app, &mut actor, async |suspending| {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(!suspending.is_finished(), "returned before the writes");
+            drop(second);
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(!suspending.is_finished(), "returned before the older write");
+            drop(first);
+        });
+        assert!(took >= Duration::from_millis(1_400), "{took:?}");
+        assert!(took < SUSPEND_LIMIT, "{took:?}: held past the writes");
+    }
+
+    /// A token write that never ends costs `suspend` its bound and no more,
+    /// also when the account has signed out meanwhile or its actor is gone.
+    #[test]
+    fn a_hung_token_write_costs_suspend_only_its_bound() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let _hung = actor.shared.token_writes.begin();
+        // The timer's own step is a millisecond.
+        let bound = SUSPEND_LIMIT..=SUSPEND_LIMIT + Duration::from_millis(5);
+        let took = paused_suspend(&app, &mut actor, async |_| {});
+        assert!(bound.contains(&took), "{took:?}");
+
+        actor.credentials = None;
+        actor.phase = AccountPhase::SignedOut { reason: None };
+        let took = paused_suspend(&app, &mut actor, async |_| {});
+        assert!(bound.contains(&took), "signed out: {took:?}");
+
+        // The command channel of `paused_suspend` is closed by now.
+        assert!(!actor.shared.send_life(LifeCmd::Resume));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let took = rt.block_on(async {
+            let started = tokio::time::Instant::now();
+            assert_eq!(suspend_all(app.clone()).await, Ok(()));
+            started.elapsed()
+        });
+        assert!(bound.contains(&took), "no actor: {took:?}");
     }
 
     /// Only the first ready session after a resume skips rule B's restart:

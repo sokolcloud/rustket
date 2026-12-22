@@ -558,6 +558,80 @@ fn login_finishing_while_suspended_starts_no_session() {
     assert_eq!(mock.ddp_connections(), 1);
 }
 
+/// The line `suspend` logs when it stops waiting for a token write.
+const TOKEN_GIVEN_UP: &str = "the sign-in may not be saved before the app is suspended";
+
+/// A person signs in and leaves the app while the secret store still writes
+/// the token: `suspend` returns with the token stored, so that a process
+/// killed right after it finds the account signed in. Decided by cause: a
+/// token missing at the return must be a wait that ran out of time, which
+/// `suspend` logs. Seen red without the wait: it returns at once.
+#[test]
+fn suspend_waits_for_the_token_of_a_sign_in() {
+    if proxied() {
+        return;
+    }
+    let logs = logs();
+    let mock = MockRc::start();
+    let store = Arc::new(HostStore::default());
+    let (rk, account, _dirs) = account_with_store(&mock, "life-token-write", &store);
+    let sid = account.server_id();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    *store.set_gate.lock().unwrap() = Some((entered_tx, release_rx));
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    entered.recv_timeout(WAIT).unwrap();
+    let (r, s, entry) = (rk.clone(), store.clone(), token_entry(&sid));
+    let suspending = std::thread::spawn(move || {
+        let result = suspend(&r);
+        (result, s.entries().contains_key(&entry))
+    });
+    rec.wait_state("suspended", suspended);
+    // A window for a `suspend` that does not wait to return in.
+    std::thread::sleep(Duration::from_millis(300));
+    release.send(()).unwrap();
+    let (result, stored) = join_within(suspending);
+    assert_eq!(result, Ok(()));
+    if !stored {
+        assert_eq!(
+            log_count(&logs, &sid, TOKEN_GIVEN_UP),
+            1,
+            "suspend returned before the token was stored"
+        );
+    }
+}
+
+/// A store that hangs (a locked keychain) holds `suspend` up to its bound
+/// only, and the account answers meanwhile; the write lands once the store
+/// goes on.
+#[test]
+fn a_hung_token_write_ends_after_suspend_returned() {
+    if proxied() {
+        return;
+    }
+    let logs = logs();
+    let mock = MockRc::start();
+    let store = Arc::new(HostStore::default());
+    let (rk, account, _dirs) = account_with_store(&mock, "life-token-hung", &store);
+    let sid = account.server_id();
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    *store.set_gate.lock().unwrap() = Some((entered_tx, release_rx));
+    assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    entered.recv_timeout(WAIT).unwrap();
+    // Returns while the store still hangs.
+    assert_eq!(suspend(&rk), Ok(()));
+    assert!(suspended(&account.state()));
+    assert!(!store.entries().contains_key(&token_entry(&sid)));
+    assert_eq!(log_count(&logs, &sid, TOKEN_GIVEN_UP), 1);
+    release.send(()).unwrap();
+    wait_until("the stored token", || {
+        store.entries().contains_key(&token_entry(&sid))
+    });
+}
+
 #[test]
 fn reconnect_and_network_change_do_nothing_while_suspended() {
     if proxied() {

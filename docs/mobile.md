@@ -458,7 +458,8 @@ the notice.
 - A successful login records the user on the server entry (token kind
   `Login`), writes the token to the secret store on a blocking thread and
   starts the session. A failed write raises `TokenNotSaved`; the account
-  stays signed in.
+  stays signed in. A `suspend` right after the sign-in waits for the write
+  (Lifecycle).
 
 #### Browser login and links
 
@@ -5499,7 +5500,9 @@ encrypted with a key that never leaves the device.
   command in time (2.7 s) shows `Suspended`, and what its offline cache had
   collected is on disk unless a debug line says the data may not be saved
   (the 1 s flush ran out, or the account answered too late; the pause
-  after a failed write and threads: Offline cache).
+  after a failed write and threads: Offline cache). The token of a sign-in
+  it shows is then in the secret store too, or its write failed
+  (`TokenNotSaved`) or passed the bound (Lifecycle).
 - **Snapshots are whole; the newest wins.** `on_state`, `on_room_list` and
   `on_timeline` carry complete snapshots, coalesced per target: a slow
   observer gets only the newest and misses the ones in between. Notices and
@@ -5751,7 +5754,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
 | `thread_list.rs` | Following and the thread list (F4 part 2): `follow_thread` from a room, a thread and a list handle (one request, no read-back, the new state in every copy when it returns, also with the server's re-broadcast first; a reply's id; a removed parent, refused on a room or thread handle and followed from a list row whether the room holds its copy or not; an unlisted or over-long id, a rate limit; an open thread whose parent the room's page lacks shows the new state), a parent with its followers cut (`Unknown`: follow and unfollow), `Follow`/`Unfollow` in the message actions by state, the list's filters, search text, pages, end and its 500-row cap (a message of another room, a hidden type and a 300-byte id in an answer left out; a page that crosses 500 cut; a thread bumped between two pages listed once; a page that adds no row answered `true` with `has_more`; `load_more` with threads off refused before a request), rows kept live by parent changes, the subscription's marks and the real-names setting with no insertion, a listed thread opened with no request before the answer, the search text, a parent's text and its author's name never in a log line or an error (over 1,000 characters `InvalidArgument`), lists ended by detach, the room's end, a sign-out and a held page, the dev server's payloads (`tests/fixtures/f4b/`) |
 | `cleartext.rs` | `http://` refused except loopback unless allowed: the probe, configured and restored accounts, the switch turned off during a session (the client dropped by a suspension or a refused start, a sign-out's revoke; `Room.search`, `Room.locate`, the people's writes, the settings' writes and the video calls sending nothing), a download's redirect |
-| `lifecycle.rs` | Suspend, resume with a delta, re-watching, late results, network changes; the away said before a suspension's close (online only, not for a chosen status, a session not ready, a reconnect, a sign-out or the end; none while the socket reconnects, also when the account has not seen it leave yet; an unanswered away within its bound; each account its own); `live.rs` `live_suspend_says_away` (a throwaway user's `statusConnection` turns `away` after `suspend`, `online` after `resume`) |
+| `lifecycle.rs` | Suspend, a sign-in's token stored before it returns (a store that hangs costs its bound only), resume with a delta, re-watching, late results, network changes; the away said before a suspension's close (online only, not for a chosen status, a session not ready, a reconnect, a sign-out or the end; none while the socket reconnects, also when the account has not seen it leave yet; an unanswered away within its bound; each account its own); `live.rs` `live_suspend_says_away` (a throwaway user's `statusConnection` turns `away` after `suspend`, `online` after `resume`) |
 | `log_helper.rs` | The tests' log helper: a reading after the sink dropped lines fails and says so (a binary of its own: it drops lines on purpose) |
 | `stuck_writer.rs` | Suspend and resume with a close that hangs behind a DDP writer blocked on a full socket (8 MiB frames: a binary of its own, so that they do not slow the others) |
 | `signout.rs` | Logout and revoking, the purge with a failing store, removing a server |
@@ -6819,7 +6822,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   after the app left the screen was pushed two minutes late. Away changes only the connection's status, which the new
   session of the resume replaces (it starts online). A signed-in account becomes
   `Suspended` (connection `Offline`, sync `Idle`); other accounts keep their
-  phase. The call waits up to 1 s for the config to reach the disk and up to
+  phase. The call waits up to 1 s for the config to reach the disk, counted
+  from the accounts' answers (given up for this after 1.7 s), so that what a
+  login handled just before the suspension changed is in it, and up to
   1 s for each account's offline cache (in parallel, never past its bound):
   an account with its cache open answers at the end of the batch that
   handles the suspension, once that batch's changes and the "Later" list are
@@ -6831,8 +6836,20 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   answered too late; what is held back after a failed write and a thread
   timeline that write carried are not in it: Offline cache); one killed
   without a suspension can lose the batches still queued, the last moments'
-  changes (Offline cache). The call goes on regardless. It returns within
-  about 3 s whatever the network does and runs to completion;
+  changes (Offline cache). A sign-in's token still on its way to the secret
+  store is waited for too, inside the same bound: every write of the account
+  under way, also one that a sign-out meanwhile makes store nothing. A store
+  that hangs (a locked keychain) costs the bound and no more: the debug line
+  "the sign-in may not be saved before the app is suspended" names the server
+  and the write goes on by itself. Not covered: a login whose answer the
+  account takes only after the suspension (its token is written then, and a
+  process killed before that asks for the sign-in again). The wait helps
+  only a host that keeps its process alive until the call returns (iOS,
+  inside a background task). The Android app does not: nothing there holds
+  the process while `suspend` runs, so one killed before the token is
+  written still loses the sign-in (open). The call goes on
+  regardless. It returns within about 3 s whatever the network or the
+  secret store does and runs to completion;
   `NotInitialized` before `start`; again while suspended it changes nothing.
 - **While suspended** no account has, starts or restarts a session: a
   login, a token read or `reconnect()` that completes meanwhile leaves the

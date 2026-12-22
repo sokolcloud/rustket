@@ -17,7 +17,7 @@ use rustket_core::config::TokenKind;
 use rustket_core::login::{LoginMeta, fetch_meta};
 use rustket_core::secrets::{SecretStore as _, secret_key};
 use rustket_core::workspace::ConnectionState;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
 use super::actor::{Actor, Cmd, Done, Reply};
@@ -968,11 +968,15 @@ pub(super) fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -
         signouts: actor.shared.signouts.clone(),
         signouts_seen: actor.shared.signouts.load(Ordering::SeqCst),
     };
+    // Counted before the actor takes its next command: a `Suspend` answered
+    // after this login finds the write.
+    let writing = actor.shared.token_writes.begin();
     tokio::spawn(async move {
         let result = match secrets {
             Some((secrets, writes)) => store_token(&secrets, &app, &writes, write).await,
             None => Err("the app is closing".to_owned()),
         };
+        drop(writing);
         let _ = tx.send(Done::Login(LoginDone::TokenStored { epoch, result }));
     });
     session::start(actor);
@@ -987,6 +991,40 @@ struct TokenWrite {
     /// The account's sign-out count, and its value at the login.
     signouts: Arc<AtomicU64>,
     signouts_seen: u64,
+}
+
+/// How many token writes of an account are under way. Counted, not only the
+/// newest one: two sign-ins in a row have two writes, and the newer one may
+/// take `secret_writes` first.
+#[derive(Default)]
+pub(crate) struct TokenWrites(Arc<watch::Sender<usize>>);
+
+impl TokenWrites {
+    /// A write begins; it is under way until the returned guard is dropped.
+    pub(super) fn begin(&self) -> TokenWriting {
+        self.0.send_modify(|n| *n += 1);
+        TokenWriting(self.0.clone())
+    }
+
+    /// Ends once no write is under way (at once when none is). Holds nothing
+    /// of the account.
+    pub(super) fn ended(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut writes = self.0.subscribe();
+        async move {
+            // An error means the account and its writes are gone.
+            let _ = writes.wait_for(|n| *n == 0).await;
+        }
+    }
+}
+
+/// A token write under way, however it ends (stored, skipped, failed, its
+/// task gone).
+pub(super) struct TokenWriting(Arc<watch::Sender<usize>>);
+
+impl Drop for TokenWriting {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// Writes the token on a blocking thread (the host store may block). The

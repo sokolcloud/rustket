@@ -146,6 +146,9 @@ pub(crate) struct AccountShared {
     /// Grows with every sign-out (by the host or the server). A token write
     /// started before a sign-out is skipped (`login::store_token`).
     pub(crate) signouts: Arc<AtomicU64>,
+    /// The token writes under way, also those of an actor that ended;
+    /// `suspend` waits for them (`lifecycle`).
+    pub(crate) token_writes: login::TokenWrites,
     /// Rooms visited by the passes that decrypt shown messages (`e2e`), for
     /// the facade's tests of the work per publish.
     pub(crate) e2e_room_visits: AtomicU64,
@@ -192,6 +195,7 @@ impl AccountShared {
             password_policy: Mutex::default(),
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
+            token_writes: login::TokenWrites::default(),
             e2e_room_visits: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             downloads: download::Downloads::new(),
