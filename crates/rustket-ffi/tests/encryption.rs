@@ -2073,7 +2073,7 @@ fn the_quote_queue_is_bounded() {
     wait_until("six fetches", || all() >= 6);
     assert_eq!(all(), 6);
     gate.open();
-    wait_until("the queue drained", || all() >= 518);
+    support::rooms::Steps::new(518, all).wait_until("the queue drained", || all() >= 518);
     // A fixed wait only bounds the window in which no dropped id may be
     // asked.
     std::thread::sleep(Duration::from_millis(500));

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -569,15 +569,13 @@ impl RoomObserver for RoomRec {
     }
 }
 
-/// How long [`call`] waits for a sign-out or a server's removal: the facade
-/// itself may take about [`WAIT`] (it revokes the token and deletes the saved
-/// data side by side, each within that), so the limit is clearly above it.
-const SIGN_OUT_WAIT: Duration = Duration::from_secs(30);
-
-/// Polls `fut` as a foreign executor would (see `block_on_foreign`), and
-/// fails naming `what` when it does not finish within [`WAIT`] (a `logout`
-/// or a `remove_server`: [`SIGN_OUT_WAIT`]).
-pub fn call<F>(what: &str, fut: F) -> F::Output
+/// Runs `fut` as a foreign executor would (see `block_on_foreign`);
+/// `answer` waits for its result, or panics when it gives up.
+fn call_with<F>(
+    what: &str,
+    fut: F,
+    answer: impl FnOnce(&Receiver<F::Output>) -> Result<F::Output, RecvTimeoutError>,
+) -> F::Output
 where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
@@ -590,25 +588,135 @@ where
             .block_on(fut);
         let _ = tx.send(out);
     });
-    let limit = match what {
-        "logout" | "remove_server" => SIGN_OUT_WAIT,
-        _ => WAIT,
-    };
-    match rx.recv_timeout(limit) {
+    match answer(&rx) {
         Ok(out) => {
             thread.join().unwrap();
             out
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        Err(RecvTimeoutError::Timeout) => {
             panic!("timed out waiting for {what}")
         }
         // The future panicked: its thread dropped the sender.
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+        Err(RecvTimeoutError::Disconnected) => match thread.join() {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(()) => panic!("{what} ended without a result"),
         },
     }
 }
+
+/// How long [`call`] waits for a sign-out or a server's removal: the facade
+/// itself may take about [`WAIT`] (it revokes the token and deletes the saved
+/// data side by side, each within that), so the limit is clearly above it.
+const SIGN_OUT_WAIT: Duration = Duration::from_secs(30);
+
+/// Polls `fut` as a foreign executor would, and fails naming `what` when it
+/// does not finish within [`WAIT`] (a `logout` or a `remove_server`:
+/// [`SIGN_OUT_WAIT`]).
+pub fn call<F>(what: &str, fut: F) -> F::Output
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let limit = match what {
+        "logout" | "remove_server" => SIGN_OUT_WAIT,
+        _ => WAIT,
+    };
+    call_with(what, fut, |rx| rx.recv_timeout(limit))
+}
+
+/// The limit of a wait for a chain of requests: [`WAIT`] without a further
+/// one, not for the whole chain, whose time depends on the machine. More
+/// than `most` requests (`made` counts them) fail at once, so a chain
+/// without an end fails too, however fast or slow it is.
+pub struct Steps<F> {
+    most: usize,
+    made: F,
+    seen: usize,
+    deadline: Instant,
+}
+
+impl<F: Fn() -> usize> Steps<F> {
+    pub fn new(most: usize, made: F) -> Self {
+        Self {
+            most,
+            seen: made(),
+            made,
+            deadline: Instant::now() + WAIT,
+        }
+    }
+
+    fn check(&mut self, what: &str) {
+        let made = (self.made)();
+        assert!(
+            made <= self.most,
+            "{what}: {made} requests, at most {} expected",
+            self.most
+        );
+        if made != self.seen {
+            self.seen = made;
+            self.deadline = Instant::now() + WAIT;
+        }
+        assert!(
+            Instant::now() < self.deadline,
+            "timed out waiting for {what}: no request after {made}"
+        );
+    }
+
+    /// [`wait_until`](super::account::wait_until), as long as requests come.
+    pub fn wait_until(mut self, what: &str, cond: impl Fn() -> bool) {
+        while !cond() {
+            self.check(what);
+            std::thread::sleep(STEP);
+        }
+    }
+
+    /// The answer on `rx`, waited for as long as requests come.
+    pub fn answer<T>(mut self, what: &str, rx: &Receiver<T>) -> Result<T, RecvTimeoutError> {
+        loop {
+            match rx.recv_timeout(STEP) {
+                Err(RecvTimeoutError::Timeout) => self.check(what),
+                other => return other,
+            }
+        }
+    }
+
+    /// [`call`], as long as requests come.
+    pub fn call<Fut>(self, what: &str, fut: Fut) -> Fut::Output
+    where
+        Fut: std::future::Future + Send + 'static,
+        Fut::Output: Send + 'static,
+    {
+        call_with(what, fut, |rx| self.answer(what, rx))
+    }
+
+    /// [`older`], as long as requests come.
+    pub fn older(self, room: &Arc<Room>) -> Result<bool, FfiError> {
+        let r = room.clone();
+        self.call("load_older", async move { r.load_older().await })
+    }
+
+    /// [`RoomRec::wait_timeline`], as long as requests come.
+    pub fn wait_timeline(
+        self,
+        obs: &RoomRec,
+        what: &str,
+        pred: impl Fn(&TimelineSnapshot) -> bool,
+    ) -> TimelineSnapshot {
+        let newest = || {
+            let seen = obs.seen.lock().unwrap();
+            seen.timelines.last().filter(|t| pred(t)).cloned()
+        };
+        let found = std::cell::RefCell::new(None);
+        self.wait_until(what, || {
+            *found.borrow_mut() = newest();
+            found.borrow().is_some()
+        });
+        found.into_inner().unwrap()
+    }
+}
+
+/// How often [`Steps`] looks.
+const STEP: Duration = Duration::from_millis(20);
 
 pub fn open(account: &Arc<Account>, rid: &str, obs: &Arc<RoomRec>) -> Result<Arc<Room>, FfiError> {
     let (a, rid, obs) = (account.clone(), rid.to_owned(), obs.clone());

@@ -1606,14 +1606,19 @@ fn pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
     obs.wait_timeline("the first page", first_page);
     let first = history_requests(&s.mock, THREADS);
     endless_hidden_history(&s.mock);
-    assert_eq!(older(&room), Ok(true));
+    let steps = |chains| {
+        Steps::new(first + chains * (CHAIN + 1), || {
+            history_requests(&s.mock, THREADS)
+        })
+    };
+    assert_eq!(steps(1).older(&room), Ok(true));
     assert_eq!(history_requests(&s.mock, THREADS) - first, CHAIN + 1);
     let t = obs.wait_timeline("the chain's end", |t| !t.loading_before);
     assert!(t.has_more_before);
     // A bounded window in which no further page may start.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(history_requests(&s.mock, THREADS) - first, CHAIN + 1);
-    assert_eq!(older(&room), Ok(true));
+    assert_eq!(steps(2).older(&room), Ok(true));
     assert_eq!(history_requests(&s.mock, THREADS) - first, 2 * (CHAIN + 1));
 }
 
@@ -1628,14 +1633,15 @@ fn a_first_page_that_shows_nothing() {
     endless_hidden_history(&s.mock);
     let obs = RoomRec::new();
     let room = open(&s.account, THREADS, &obs).unwrap();
-    let t = obs.wait_timeline("the chain's end", |t| {
+    let steps = |chains| Steps::new(chains * (CHAIN + 1), || history_requests(&s.mock, THREADS));
+    let t = steps(1).wait_timeline(&obs, "the chain's end", |t| {
         t.first_page_loaded && !t.loading_before
     });
     assert!(t.has_more_before && t.rows.is_empty());
     assert_eq!(history_requests(&s.mock, THREADS), CHAIN + 1);
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(history_requests(&s.mock, THREADS), CHAIN + 1);
-    assert_eq!(older(&room), Ok(true));
+    assert_eq!(steps(2).older(&room), Ok(true));
     assert_eq!(history_requests(&s.mock, THREADS), 2 * (CHAIN + 1));
 }
 
@@ -1667,7 +1673,8 @@ fn a_room_under_sixty_hidden_pages_opens_with_rows() {
     hidden_on_top(&s, 3000);
     let obs = RoomRec::new();
     let _room = open(&s.account, THREADS, &obs).unwrap();
-    let t = obs.wait_timeline("the first page", |t| {
+    let steps = Steps::new(62, || history_requests(&s.mock, THREADS));
+    let t = steps.wait_timeline(&obs, "the first page", |t| {
         t.first_page_loaded && !t.loading_before
     });
     assert!(!t.rows.is_empty(), "the room opened empty");
@@ -1703,7 +1710,8 @@ fn one_load_older_passes_sixty_hidden_pages() {
     assert_eq!(t.rows.len(), 10);
     let oldest = t.rows.first().map(|r| r.id.clone());
     let before = history_requests(&s.mock, THREADS);
-    assert_eq!(older(&room), Ok(true));
+    let steps = Steps::new(before + 61, || history_requests(&s.mock, THREADS));
+    assert_eq!(steps.older(&room), Ok(true));
     let t = room.snapshot();
     assert!(t.rows.len() > 10);
     assert_ne!(t.rows.first().map(|r| r.id.clone()), oldest);

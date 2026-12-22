@@ -747,11 +747,20 @@ fn fifty_unfinished_at_most() {
         plain(&room, &path).unwrap();
     }
     assert_eq!(plain(&room, &path), refused(Refusal::TooManyUploads));
-    let rows = obs.wait_uploads("fifty failed", |u| {
+    let failed = |u: &[UploadRow]| {
         u.len() == 50
             && u.iter()
                 .all(|r| matches!(r.state, UploadState::Failed { .. }))
+    };
+    Steps::new(50, || medias(&s, MAIN)).wait_until("fifty failed", || {
+        obs.seen
+            .lock()
+            .unwrap()
+            .uploads
+            .last()
+            .is_some_and(|u| failed(u))
     });
+    let rows = obs.wait_uploads("the failed rows", failed);
     room.discard_upload(rows[0].id.clone());
     obs.wait_uploads("one discarded", |u| u.len() == 49);
     up.media_fails.lock().unwrap().clear();

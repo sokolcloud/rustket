@@ -24,6 +24,9 @@ use support::rooms::*;
 const HISTORY: &str = "/api/v1/rooms.history";
 const THREAD_PAGES: &str = "/api/v1/chat.getThreadMessages";
 
+/// Requests a seek waits for at most (the first page is not the seek's).
+const SEEK: usize = 100;
+
 /// The history requests of room `rid` so far.
 fn pages(s: &Setup, rid: &str) -> usize {
     s.mock
@@ -75,6 +78,18 @@ fn start(room: &Arc<Room>, id: &str, ts: Option<i64>) -> Receiver<Result<Reveal,
 fn reveal(room: &Arc<Room>, id: &str, ts: Option<i64>) -> Result<Reveal, FfiError> {
     let (r, id) = (room.clone(), id.to_owned());
     call("reveal", async move { r.reveal(id, ts).await })
+}
+
+/// [`reveal`] of a message behind many pages, waited for as long as `steps`
+/// allows.
+fn reveal_far(
+    steps: Steps<impl Fn() -> usize>,
+    room: &Arc<Room>,
+    id: &str,
+    ts: Option<i64>,
+) -> Result<Reveal, FfiError> {
+    let (r, id) = (room.clone(), id.to_owned());
+    steps.call("reveal", async move { r.reveal(id, ts).await })
 }
 
 /// A command after the ones sent before it: once it answered, the actor has
@@ -296,7 +311,8 @@ fn pages_that_show_nothing_do_not_count() {
     let gate = walk(gate, || hold(&s), || pages(&s, THREADS), 2, 40, &rx);
     // The rest goes at once.
     gate.open();
-    assert_eq!(answer(&rx), Ok(Reveal::NotLoaded));
+    let steps = Steps::new(1 + SEEK, || pages(&s, THREADS));
+    assert_eq!(steps.answer("reveal", &rx), Ok(Ok(Reveal::NotLoaded)));
     assert!(!room.snapshot().has_more_before);
 }
 
@@ -311,7 +327,11 @@ fn a_message_behind_forty_pages_of_thread_replies() {
     let s = setup("reveal-forty");
     hidden_history(&s, 2000, true);
     let (room, _obs) = opened(&s, THREADS);
-    assert_eq!(reveal(&room, "f7-old", Some(T0 - 1000)), Ok(Reveal::Shown));
+    let steps = Steps::new(1 + SEEK, || pages(&s, THREADS));
+    assert_eq!(
+        reveal_far(steps, &room, "f7-old", Some(T0 - 1000)),
+        Ok(Reveal::Shown)
+    );
     assert!(row(&room.snapshot(), "f7-old").is_some());
     assert!(pages(&s, THREADS) > 21);
 }
@@ -890,10 +910,14 @@ fn a_seek_through_an_endless_hidden_history() {
             .collect();
         support::mock_rc::Reply::json(200, json!({"messages": ms, "success": true}))
     });
-    assert_eq!(reveal(&room, "f7-none", None), Ok(Reveal::NotLoaded));
     // The seek's own page and 200 more: the 101st request ends the seek,
     // its chain goes on to its 200th.
-    wait_until("the chain's end", || pages(&s, THREADS) == 1 + 1 + CHAIN);
+    let steps = || Steps::new(1 + 1 + CHAIN, || pages(&s, THREADS));
+    assert_eq!(
+        reveal_far(steps(), &room, "f7-none", None),
+        Ok(Reveal::NotLoaded)
+    );
+    steps().wait_until("the chain's end", || pages(&s, THREADS) == 1 + 1 + CHAIN);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(pages(&s, THREADS), 1 + 1 + CHAIN);
     assert!(!room.snapshot().loading_before);
@@ -945,7 +969,8 @@ fn a_seek_goes_over_the_end_of_a_chain() {
     });
     let obs = RoomRec::new();
     let room = open(&s.account, THREADS, &obs).unwrap();
-    obs.wait_timeline("the first chain's end", |t| {
+    let steps = |most| Steps::new(most, || pages(&s, THREADS));
+    steps(1 + CHAIN).wait_timeline(&obs, "the first chain's end", |t| {
         t.first_page_loaded && !t.loading_before
     });
     assert_eq!(pages(&s, THREADS), 1 + CHAIN);
@@ -966,8 +991,8 @@ fn a_seek_goes_over_the_end_of_a_chain() {
     let rx = start(&room, "f7-deep", Some(wanted));
     sync(&room);
     gate.open();
-    assert_eq!(answer(&parked), Ok(true));
-    assert_eq!(answer(&rx), Ok(Reveal::Shown));
+    assert_eq!(steps(421).answer("load_older", &parked), Ok(Ok(true)));
+    assert_eq!(steps(421).answer("reveal", &rx), Ok(Ok(Reveal::Shown)));
     assert!(row(&room.snapshot(), "f7-deep").is_some());
     assert_eq!(pages(&s, THREADS), 421);
 }

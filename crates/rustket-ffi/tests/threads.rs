@@ -2976,12 +2976,13 @@ fn thread_pages_that_show_nothing_are_asked_two_hundred_in_a_row() {
     let th = open_thread(&s.account, THREADS, &parent, &obs).unwrap();
     obs.wait_timeline("the first page", loaded);
     let first = thread_pages(&s);
-    assert_eq!(older(&th), Ok(true));
+    let steps = |chains| Steps::new(first + chains * (CHAIN + 1), || thread_pages(&s));
+    assert_eq!(steps(1).older(&th), Ok(true));
     assert_eq!(thread_pages(&s) - first, CHAIN + 1);
     assert!(th.snapshot().has_more_before);
     std::thread::sleep(QUIET);
     assert_eq!(thread_pages(&s) - first, CHAIN + 1);
-    assert_eq!(older(&th), Ok(true));
+    assert_eq!(steps(2).older(&th), Ok(true));
     assert_eq!(thread_pages(&s) - first, 2 * (CHAIN + 1));
 }
 
