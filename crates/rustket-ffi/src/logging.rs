@@ -261,7 +261,7 @@ impl<S: Subscriber> Layer<S> for SinkLayer {
         let line = Line {
             level: (*metadata.level()).into(),
             target: metadata.target().to_owned(),
-            message: redact_urls(&message).into_owned(),
+            message: escape_controls(&redact_urls(&message)).into_owned(),
             dropped_before: self.dropped.load(Ordering::SeqCst),
         };
         // Never waits: a full queue drops the line (counted), a sink thread
@@ -325,6 +325,33 @@ pub(crate) fn redact_urls(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
+/// `text` with what could break the line, colour a terminal or reorder the
+/// text around it written out (`\n`, `\u{1b}`, `\u{202e}`): control characters
+/// except tab, line and paragraph separators, bidi controls. Ids, names and
+/// server errors are other people's texts, and a plain or `%` field keeps
+/// them as they are; done here once, for every line and also for the crates
+/// that log through `log`. The desktop's log file has its own
+/// (`escape_controls` of `crates/rustket/src/logging.rs`).
+fn escape_controls(text: &str) -> Cow<'_, str> {
+    let escaped = |c: char| {
+        (c.is_control() && c != '\t')
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}')
+    };
+    if !text.contains(escaped) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        if escaped(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
     Cow::Owned(out)
 }
 
@@ -759,6 +786,36 @@ mod tests {
         let records = recorder.records.lock().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].2, "failed error=for url (<url>)");
+    }
+
+    /// Control characters in a text someone else chose (a message id, a
+    /// server's error) reach the sink written out, however the line carries
+    /// them; ordinary text, tabs included, stays as it is. Seen to catch: a
+    /// line passed as it is (`row reported` with a member's id).
+    #[test]
+    fn control_characters_are_escaped() {
+        let recorder = Arc::new(Recorder::default());
+        with_layer(&recorder, LogLevel::Trace, || {
+            let id = "m1\nError forged\r\u{1b}[31m\u{9b}2J\u{202e}x\u{2028}";
+            tracing::trace!(target: "t", id, at = 5, "row reported");
+            tracing::debug!(target: "t", rid = %id, "display");
+            tracing::debug!(target: "t", id = ?id, "debug");
+            tracing::warn!(target: "t", "in the text: {id}");
+            tracing::warn!(target: "t", error = "at http://x.example/a\nb", "url");
+            tracing::info!(target: "t", name = "Zoë \\ \"Привет\"\t👩\u{200d}💻 ไทย", "plain");
+        });
+        let id = r"m1\nError forged\r\u{1b}[31m\u{9b}2J\u{202e}x\u{2028}";
+        assert_eq!(
+            recorder.messages(),
+            [
+                format!("row reported id={id} at=5"),
+                format!("display rid={id}"),
+                format!("debug id=\"{id}\""),
+                format!("in the text: {id}"),
+                r"url error=at <url>\nb".to_owned(),
+                "plain name=Zoë \\ \"Привет\"\t👩\u{200d}💻 ไทย".to_owned(),
+            ]
+        );
     }
 
     #[test]

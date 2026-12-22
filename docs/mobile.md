@@ -5621,6 +5621,9 @@ own target and the same filter. Every line has its addresses (`scheme://…`)
 replaced by `<url>` before it is queued, whatever logged it (reqwest's errors
 quote the request's URL, and the core logs server addresses); host names
 without a scheme remain where a line names one (a certificate pin warning).
+Control characters except tab, line separators and bidi controls are written
+out (`\n`, `\u{1b}`), so a message id or a server's error text stays on its
+line: a log line needs no `?` for that.
 The reasons of network and internal errors (`ErrorInfo.reason`) are cleaned
 the same way.
 
