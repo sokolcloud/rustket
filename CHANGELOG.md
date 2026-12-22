@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Android app: the back gesture over an open menu (the workspace's menu, a
+  file's "File actions") no longer closes the app with an error on Android 16.
 - The room list says "Video call" for a room whose last message is a started
   call, where it said "System message".
 - Android app: "Change password" is no longer offered to a person who signed

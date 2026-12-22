@@ -462,6 +462,11 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)
+    // The reason stands beside navigationevent in libs.versions.toml.
+    constraints {
+        implementation(libs.navigationevent)
+        implementation(libs.navigationevent.compose)
+    }
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.core.ktx)
