@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The room list says "Video call" for a room whose last message is a started
+  call, where it said "System message".
 - Android app: "Change password" is no longer offered to a person who signed
   in only through another service and has no password on the server; the
   profile screen says so instead.

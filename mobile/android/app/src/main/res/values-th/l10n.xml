@@ -748,6 +748,7 @@
     <string name="preview_system_ult">%1$s ออกจากทีมแล้ว</string>
     <string name="preview_system_user_muted">%1$s ถูกปิดเสียง</string>
     <string name="preview_system_user_unmuted">%1$s ถูกเลิกปิดเสียง</string>
+    <string name="preview_system_videoconf">วิดีโอคอล</string>
     <string name="preview_text">ข้อความ</string>
     <string name="preview_video">วิดีโอ</string>
     <string name="preview_you">คุณ: %1$s</string>

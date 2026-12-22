@@ -167,3 +167,9 @@ preview.system.subscription-role-removed:
   es: "Rol eliminado"
   th: "นำบทบาทออกแล้ว"
   zh: "已移除角色"
+preview.system.videoconf:
+  en: "Video call"
+  ru: "Видеозвонок"
+  es: "Videollamada"
+  th: "วิดีโอคอล"
+  zh: "视频通话"

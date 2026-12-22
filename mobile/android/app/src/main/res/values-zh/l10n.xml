@@ -748,6 +748,7 @@
     <string name="preview_system_ult">%1$s 已离开团队</string>
     <string name="preview_system_user_muted">%1$s 已被禁言</string>
     <string name="preview_system_user_unmuted">%1$s 已被解除禁言</string>
+    <string name="preview_system_videoconf">视频通话</string>
     <string name="preview_text">消息</string>
     <string name="preview_video">视频</string>
     <string name="preview_you">你：%1$s</string>

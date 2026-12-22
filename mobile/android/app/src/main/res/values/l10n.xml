@@ -760,6 +760,7 @@
     <string name="preview_system_ult">%1$s left the team</string>
     <string name="preview_system_user_muted">%1$s was muted</string>
     <string name="preview_system_user_unmuted">%1$s was unmuted</string>
+    <string name="preview_system_videoconf">Video call</string>
     <string name="preview_text">Message</string>
     <string name="preview_video">Video</string>
     <string name="preview_you">You: %1$s</string>

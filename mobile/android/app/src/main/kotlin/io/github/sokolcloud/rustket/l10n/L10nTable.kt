@@ -731,6 +731,7 @@ object L10nTable {
         "preview.system.ult" to L10nEntry(R.string.preview_system_ult, false, listOf("text")),
         "preview.system.user-muted" to L10nEntry(R.string.preview_system_user_muted, false, listOf("text")),
         "preview.system.user-unmuted" to L10nEntry(R.string.preview_system_user_unmuted, false, listOf("text")),
+        "preview.system.videoconf" to L10nEntry(R.string.preview_system_videoconf, false, listOf()),
         "preview.text" to L10nEntry(R.string.preview_text, false, listOf()),
         "preview.video" to L10nEntry(R.string.preview_video, false, listOf()),
         "preview.you" to L10nEntry(R.string.preview_you, false, listOf("text")),

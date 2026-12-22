@@ -784,6 +784,7 @@
     <string name="preview_system_ult">%1$s покинул(а) команду</string>
     <string name="preview_system_user_muted">%1$s без права голоса</string>
     <string name="preview_system_user_unmuted">%1$s снова может писать</string>
+    <string name="preview_system_videoconf">Видеозвонок</string>
     <string name="preview_text">Сообщение</string>
     <string name="preview_video">Видео</string>
     <string name="preview_you">Вы: %1$s</string>

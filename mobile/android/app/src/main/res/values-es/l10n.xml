@@ -772,6 +772,7 @@
     <string name="preview_system_ult">%1$s salió del equipo</string>
     <string name="preview_system_user_muted">%1$s fue silenciado</string>
     <string name="preview_system_user_unmuted">%1$s ya no está silenciado</string>
+    <string name="preview_system_videoconf">Videollamada</string>
     <string name="preview_text">Mensaje</string>
     <string name="preview_video">Vídeo</string>
     <string name="preview_you">Tú: %1$s</string>

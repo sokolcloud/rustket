@@ -43,6 +43,7 @@ pub const SYSTEM_PREVIEW_TYPES: &[&str] = &[
     "room-unarchived",
     "subscription-role-added",
     "subscription-role-removed",
+    "videoconf",
 ];
 
 /// The preview i18n key of system message type `t`.
