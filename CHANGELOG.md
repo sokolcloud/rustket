@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Rocket.Chat's own apps, and the settings say so; such a server is asked to
   forget a token registered earlier. When a notification starts the app in
   the background, a server you are not signed in to is no longer contacted.
+- Android app: a room or thread with a long loaded history uses less memory.
 
 ### Fixed
 

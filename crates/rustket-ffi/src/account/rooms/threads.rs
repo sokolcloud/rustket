@@ -115,7 +115,8 @@ pub(in crate::account) struct OpenThread {
     /// The title and the parent's `_updatedAt` (ms) it was made from.
     title: Option<(Option<i64>, LocalizedText)>,
     key: Option<ThreadKey>,
-    last: Option<TimelineSnapshot>,
+    /// The last published snapshot, shared with the handles' slots.
+    last: Option<Arc<TimelineSnapshot>>,
     mark: Mark,
     read: ThreadRead,
 }
@@ -1900,8 +1901,9 @@ pub(super) fn publish(
             });
             t.key = Some(key);
             if let Some(s) = snapshot
-                && t.last.as_ref() != Some(&s)
+                && t.last.as_deref() != Some(&s)
             {
+                let s = Arc::new(s);
                 for h in t.handles.values_mut() {
                     h.fresh = false;
                     h.shared.timeline.put(s.clone());
@@ -1966,6 +1968,59 @@ mod tests {
         m.tmid = Some("p1".into());
         m.ts = rocketchat::RcDate::from_millis(ts);
         m
+    }
+
+    /// The published rows of a thread exist once: its handles' slots and
+    /// the actor's last snapshot share them, also for a handle opened later;
+    /// an unchanged snapshot is not published again. Seen to catch: a copy
+    /// per handle, and a publish of an equal snapshot.
+    #[test]
+    fn the_handles_of_a_thread_share_the_published_rows() {
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "thread-rows-shared");
+        actor.ws.open_room("r1");
+        let cursor = actor.ws.begin_load_older("r1").unwrap();
+        actor
+            .ws
+            .finish_load_older("r1", cursor, Ok(vec![message("p1")]));
+        let _rt = runtime::runtime().unwrap().enter();
+        let handle = |actor: &mut Actor, n| {
+            let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            open(actor, "r1".into(), "p1".into(), n, shared.clone(), tx);
+            super::super::publish(actor);
+            shared
+        };
+        let first = handle(&mut actor, 1);
+        let second = handle(&mut actor, 2);
+        // A change of the thread: its page.
+        actor.ws.begin_load_thread("p1").unwrap();
+        actor.ws.finish_load_thread(
+            "p1",
+            Ok(Paginated {
+                items: vec![reply("p1-r1", 2_000)],
+                count: 1,
+                offset: 0,
+                total: 1,
+                raw_len: 1,
+                refused: 0,
+                dropped: 0,
+            }),
+        );
+        super::super::publish(&mut actor);
+        let third = handle(&mut actor, 3);
+        let shared = |actor: &Actor| {
+            let last = actor.rooms.rooms["r1"].threads["p1"].last.clone().unwrap();
+            for h in [&first, &second, &third] {
+                assert!(Arc::ptr_eq(&last, &h.timeline.get().unwrap()), "a copy");
+            }
+            last
+        };
+        let last = shared(&actor);
+        assert_eq!(last.rows.len(), 1);
+        actor.rooms.rooms.get_mut("r1").unwrap().room_rev += 1;
+        super::super::publish(&mut actor);
+        assert!(Arc::ptr_eq(&last, &shared(&actor)), "published unchanged");
     }
 
     /// While thread `p1` shows

@@ -228,19 +228,22 @@ where
         })
     }
 
-    /// The latest value put, delivered or not (the sync getters).
+    /// The latest value put, delivered or not (the sync getters). Cloned
+    /// under the lock: a slot of a large value holds it in an `Arc`, and the
+    /// caller copies it afterwards (`room::TimelineSlot`).
     pub(crate) fn get(&self) -> Option<T> {
         self.lock().value.clone()
     }
 
     /// Replaces the value and queues a delivery unless one is queued already.
-    /// Never blocks on the host.
+    /// Never blocks on the host. The old value is dropped after the lock.
     pub(crate) fn put(self: &Arc<Self>, value: T) {
-        {
+        let old = {
             let mut st = self.lock();
-            st.value = Some(value);
             st.seq += 1;
-        }
+            st.value.replace(value)
+        };
+        drop(old);
         self.queue();
     }
 
@@ -249,14 +252,15 @@ where
     where
         T: PartialEq,
     {
-        {
+        let old = {
             let mut st = self.lock();
             if st.value.as_ref() == Some(&value) {
                 return;
             }
-            st.value = Some(value);
             st.seq += 1;
-        }
+            st.value.replace(value)
+        };
+        drop(old);
         self.queue();
     }
 
@@ -464,6 +468,66 @@ mod tests {
         s.put_changed(2);
         drain(&n);
         assert_eq!(received(&rx), ["value 1", "value 2"]);
+    }
+
+    /// A value whose drop reads the slot it was in.
+    struct Reads(
+        u32,
+        Arc<Mutex<Option<Weak<ReadsSlot>>>>,
+        Sender<Option<u32>>,
+    );
+
+    type ReadsSlot = Slot<Arc<Reads>, dyn Watch>;
+
+    impl PartialEq for Reads {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+
+    impl Drop for Reads {
+        fn drop(&mut self) {
+            let slot = self.1.lock().unwrap().as_ref().and_then(Weak::upgrade);
+            if let Some(slot) = slot {
+                let _ = self.2.send(slot.get().map(|v| v.0));
+            }
+        }
+    }
+
+    /// A replaced value is dropped with the slot's lock released. Seen to
+    /// catch: the value replaced by an assignment under the lock.
+    #[test]
+    fn a_replaced_value_is_dropped_after_the_lock() {
+        let n = Notifier::new().unwrap();
+        let cell = ObserverCell::<dyn Watch>::new();
+        let s: Arc<ReadsSlot> = Slot::new(n.handle(), cell, "on_value", |_, _| Ok(()));
+        let link = Arc::new(Mutex::new(Some(Arc::downgrade(&s))));
+        let (tx, rx) = channel();
+        let value = |v| Arc::new(Reads(v, link.clone(), tx.clone()));
+        let (first, second, third) = (value(1), value(2), value(3));
+        // On another thread, so a deadlock fails the test instead of hanging
+        // it. The callback thread's copy is gone before each replacement.
+        let (n2, s2) = (n.handle(), s.clone());
+        std::thread::spawn(move || {
+            let drained = |n: &NotifyHandle| {
+                let (tx, rx) = channel();
+                assert!(n.run(move || tx.send(()).unwrap()));
+                rx.recv_timeout(WAIT).unwrap();
+            };
+            s2.put(first);
+            drained(&n2);
+            s2.put(second);
+            drained(&n2);
+            s2.put_changed(third);
+        });
+        for now in [2, 3] {
+            assert_eq!(
+                rx.recv_timeout(WAIT).expect("dropped under the lock"),
+                Some(now)
+            );
+        }
+        // The last value goes with the slot: its drop finds no slot.
+        *link.lock().unwrap() = None;
     }
 
     #[test]

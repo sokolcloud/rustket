@@ -867,7 +867,7 @@ the notice.
     may exceed its 8 MiB). `width`/`height` are the size of `url`
     (`image_dimensions`) when the server gives it, sides 1 to 10000: draw a
     placeholder of that shape until the picture is loaded (the server's tiny
-    inline preview is not in the snapshot: every publish copies every row).
+    inline preview is not in the snapshot: every callback copies every row).
     `mime` is the type of `url` (with a thumbnail, the original may be of
     another type: an SVG behind a PNG thumbnail). Decode by
     `Asset.content_type`, not by `mime`: never hand `image/svg+xml` to a
@@ -920,7 +920,9 @@ the notice.
   (`rustket_core::markdown`, the desktop's parser), so its `**bold**` and
   spoilers show as on the desktop; a card's text is not.
 
-  Sizes of a row. Every publish copies every row, and a text can be small on
+  Sizes of a row. Every publish builds every row and every callback copies
+  them (the handles of a room or thread share one published snapshot inside
+  the facade; a host gets its own copy), and a text can be small on
   the wire and large as spans (a link's target goes into every span of its
   label, a timestamp shows its fallback, an inline picture without a label
   shows its address), so the facade bounds what it renders, in the bytes

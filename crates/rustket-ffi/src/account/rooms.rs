@@ -571,7 +571,8 @@ struct OpenRoom {
     /// The `in_thread` excerpts of the room's `tshow` rows.
     excerpts: dto::Excerpts,
     key: Option<Key>,
-    last: Option<TimelineSnapshot>,
+    /// The last published snapshot, shared with the handles' slots.
+    last: Option<Arc<TimelineSnapshot>>,
     /// The timeline epoch at the first open: history loaded under it counts
     /// as seen by the read mark of the open.
     open_epoch: Option<(u64, u64)>,
@@ -3176,8 +3177,9 @@ fn publish(actor: &mut Actor) {
             );
             room.key = Some(key);
             if let Some(s) = snapshot
-                && room.last.as_ref() != Some(&s)
+                && room.last.as_deref() != Some(&s)
             {
+                let s = Arc::new(s);
                 for h in room.handles.values_mut() {
                     h.fresh = false;
                     h.shared.timeline.put(s.clone());
@@ -3875,6 +3877,48 @@ mod tests {
         assert!(readable(&actor, "r1"));
         message_shown(&mut actor, 1, "m2");
         assert_ne!(seen(&actor), before, "a report after the page was ignored");
+    }
+
+    /// The published rows of a room exist once: its handles' slots and
+    /// the actor's last snapshot share them, also for a handle opened later;
+    /// an unchanged snapshot is not published again. Seen to catch: a copy
+    /// per handle, and a publish of an equal snapshot.
+    #[test]
+    fn the_handles_of_a_room_share_the_published_rows() {
+        use crate::account::actor::tests::app;
+        use crate::account::cache::tests::{live_actor, message};
+
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "rows-shared");
+        let _rt = runtime::runtime().unwrap().enter();
+        let handle = |actor: &mut Actor, n| {
+            let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+            assert_eq!(open(actor, "r1".into(), n, shared.clone()), Ok(()));
+            publish(actor);
+            shared
+        };
+        let first = handle(&mut actor, 1);
+        let second = handle(&mut actor, 2);
+        let cursor = actor.ws.begin_load_older("r1").unwrap();
+        actor
+            .ws
+            .finish_load_older("r1", cursor, Ok(vec![message("m1"), message("m2")]));
+        publish(&mut actor);
+        let third = handle(&mut actor, 3);
+        let shared = |actor: &Actor| {
+            let last = actor.rooms.rooms["r1"].last.clone().unwrap();
+            for h in [&first, &second, &third] {
+                assert!(Arc::ptr_eq(&last, &h.timeline.get().unwrap()), "a copy");
+            }
+            last
+        };
+        let last = shared(&actor);
+        assert_eq!(last.rows.len(), 2);
+
+        // Made again under a new key, equal: not published.
+        actor.rooms.rooms.get_mut("r1").unwrap().room_rev += 1;
+        publish(&mut actor);
+        assert!(Arc::ptr_eq(&last, &shared(&actor)), "published unchanged");
     }
 
     #[test]

@@ -54,7 +54,10 @@ pub trait RoomObserver: Send + Sync {
     fn on_uploads(&self, uploads: Vec<UploadRow>) -> Result<(), FfiError>;
 }
 
-pub(crate) type TimelineSlot = Slot<TimelineSnapshot, dyn RoomObserver>;
+/// Shared with the room's or thread's other handles and with the actor's
+/// last published snapshot (`account::rooms`): the rows are copied only when
+/// the host takes them (a callback, `Room.snapshot`), with no lock held.
+pub(crate) type TimelineSlot = Slot<Arc<TimelineSnapshot>, dyn RoomObserver>;
 pub(crate) type UploadsSlot = Slot<Vec<UploadRow>, dyn RoomObserver>;
 
 /// Handle numbers, unique in the process (thread lists take theirs here
@@ -86,7 +89,7 @@ impl RoomShared {
         cell.set(Some(observer));
         Arc::new(Self {
             timeline: Slot::new(notify.clone(), cell.clone(), "on_timeline", |o, t| {
-                o.on_timeline(t)
+                o.on_timeline(Arc::unwrap_or_clone(t))
             }),
             uploads: Slot::new(notify.clone(), cell.clone(), "on_uploads", |o, u| {
                 o.on_uploads(u)
@@ -294,7 +297,7 @@ impl Room {
         self.shared
             .timeline
             .get()
-            .unwrap_or_else(|| self.placeholder())
+            .map_or_else(|| self.placeholder(), Arc::unwrap_or_clone)
     }
 
     /// Whether the room is on screen with the app in the foreground; handles
