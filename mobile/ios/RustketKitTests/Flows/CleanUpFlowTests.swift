@@ -13,8 +13,7 @@ final class CleanUpFlowTests: FlowTestCase {
 
     private func assertSignedOut(_ mock: MockServer) async throws {
         try await phone.remove()
-        let logouts = try await mock.count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
+        try await mock.heard(1, "POST", "/api/v1/logout")
     }
 
     func testASignedInAccountIsSignedOut() async throws {

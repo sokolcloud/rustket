@@ -65,8 +65,7 @@ final class SignInFlowTests: FlowTestCase {
         let after = try await mock.count("POST", "/api/v1/login")
         XCTAssertEqual(after, logins)
         try await phone.signOut(account)
-        let logouts = try await mock.count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
+        try await mock.heard(1, "POST", "/api/v1/logout")
         phone.expectedLog = ["sign-in failed: unauthorized", "sign-in failed: unauthorized"]
     }
 

@@ -26,8 +26,7 @@ final class LeavingFlowTests: FlowTestCase {
         phone.app.leave.goOn()
         try await waitUntil("signed out") { phone.app.screen == .login(id: account.id) && !account.signingOut }
         XCTAssertNil(phone.app.messages.current?.text.key)
-        let logouts = try await mock.count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
+        try await mock.heard(1, "POST", "/api/v1/logout")
         try await waitUntil("nothing left on the device") { phone.store.secrets.isEmpty }
     }
 
@@ -41,8 +40,7 @@ final class LeavingFlowTests: FlowTestCase {
         try await waitUntil("removed", timeout: 30) { phone.app.accounts.isEmpty }
         XCTAssertEqual(phone.app.screen, .addServer(cancellable: false))
         XCTAssertNil(phone.app.messages.current?.text.key)
-        let logouts = try await mock.count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
+        try await mock.heard(1, "POST", "/api/v1/logout")
         try await waitUntil("nothing left on the device") { phone.store.secrets.isEmpty }
     }
 
@@ -63,9 +61,8 @@ final class LeavingFlowTests: FlowTestCase {
         XCTAssertEqual(app.screen, .home(id: first.id))
         XCTAssertEqual(app.label(first), first.info.name)
         XCTAssertEqual(app.removing, [])
-        var logouts = try await mocks[1].count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
-        logouts = try await mocks[0].count("POST", "/api/v1/logout")
+        try await mocks[1].heard(1, "POST", "/api/v1/logout")
+        let logouts = try await mocks[0].count("POST", "/api/v1/logout")
         XCTAssertEqual(logouts, 0)
         // The sign-out asks nothing.
         app.leave.ask(.signOut, serverId: first.id)

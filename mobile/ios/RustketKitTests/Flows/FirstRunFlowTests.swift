@@ -16,8 +16,7 @@ final class FirstRunFlowTests: FlowTestCase {
         let mock = try await MockServer.start(scene: "demo")
         let names = try await freshInstall(mock.url, rooms: Self.demo)
         XCTAssertEqual(names.sorted(), Self.demo.sorted())
-        let logouts = try await mock.count("POST", "/api/v1/logout")
-        XCTAssertEqual(logouts, 1)
+        try await mock.heard(1, "POST", "/api/v1/logout")
     }
 
     /// `dev/seed.sh` gives alice the room; the other tests change her rooms, so nothing is counted.

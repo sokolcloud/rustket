@@ -64,6 +64,18 @@ final class MockServer: Sendable {
         try await requests().filter { $0.method == method && $0.path == path }.count
     }
 
+    /// Waits for the request, then counts: a sign-out shows on the phone before the server has heard of it.
+    func heard(
+        _ times: Int, _ method: String, _ path: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let end = Date().addingTimeInterval(30)
+        while try await count(method, path) < times, Date() < end {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let all = try await count(method, path)
+        XCTAssertEqual(all, times, "\(method) \(path)", file: file, line: line)
+    }
+
     func sockets() async throws -> Sockets { try await ask("GET", "sockets") }
 
     /// Drops the live sockets; the mock notes their end a moment later.
