@@ -38,7 +38,11 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
     GET  /__mock/requests?id=1         its REST requests: [{\"method\",\"path\",\"query\"}]
     GET  /__mock/sockets?id=1          its WebSockets: {\"opened\":1,\"live\":1}
     POST /__mock/kill?id=1             drop the live WebSockets
-    POST /__mock/refuse?id=1&on=true   drop every new connection (on=false: accept again)
+    POST /__mock/refuse?id=1&on=true   drop every new connection (on=false: accept again);
+                                       to the app each reads as a lost answer
+    POST /__mock/port?id=1&open=0      close the port and drop the live WebSockets: no
+                                       connection can be made. open=1: the same port again.
+                                       A request that is held goes on
     POST /__mock/revoke?id=1           no token of the user is valid any more
     POST /__mock/force-logout?id=1     the same, and the live sessions are told that the
                                        server ended them: once the app is online
@@ -58,25 +62,49 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                         unread state is not explained by the messages the app has
              info       rooms.info
              message    chat.getMessage
-        how  ok         as the scene does; also lets go what is held
+             send       chat.sendMessage
+        how  ok         as the scene does; also lets go what is held. For send, cut and
+                        lost end what is held too: its connection breaks off, and the
+                        message stays in the room
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
-                        sockets); the app gives up after 60 seconds, so let it go before
+                        sockets, a held send is in the room, and echo says when the
+                        sockets hear); the app gives up after 60 seconds, so let it go
+                        before
              cut        the connection breaks off without an answer
-             not-found  a 404 that is not the API's; refused for history, where the
-                        client then asks an older method
+             not-found  a 404 that is not the API's; refused for send, and for history,
+                        where the client then asks an older method
              error      a 500
              limit      the next request only: a 429 that asks for 2 seconds (by the
                         machine's clock); then ok
+             lost       for send only: the server does what it is asked, and the
+                        connection breaks off without an answer
+             refused    for send only: a 400 with error-not-allowed
+                   A send that comes in under cut, error, limit or refused leaves
+                   nothing in the room.
     GET  /__mock/reads?id=1            the subscriptions.read that the server handled, in
                                        order: {\"reads\":[{\"rid\",\"readThreads\",\"newest\",
                                        \"atMs\"}]}. newest: the id of the room's newest
                                        message then; atMs: when it came, by the machine's
                                        clock. Not those cut, failed or limited
+    GET  /__mock/sent?id=1             every chat.sendMessage that came in whole, in order:
+                                       {\"sent\":[{\"rid\",\"id\",\"text\",\"stored\",\"atMs\"}]}.
+                                       stored: whether this request put the message into
+                                       the room: false for one cut, failed, limited or
+                                       refused, and for an id that is there already
+    POST /__mock/echo?id=1&how=<how>   when the sockets hear of a message the user sent:
+        how  after      once its answer is written, let go or lost, as from the start
+             before     at once; the answer comes 300 ms later, or when it is let go
+             never      not at all; it is in rooms.history, chat.syncMessages and
+                        chat.getMessage all the same
+                   What holds when the message comes in counts for it.
+    POST /__mock/setting?id=1&key=Message_MaxAllowedSize&value=<n>
+                                       the longest message in UTF-16 units, told to the
+                                       sockets; no other key
 
-The next three change what the server holds and tell the live sockets. They work in the
-scenes with rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode
-the values.
+The next three change what the server holds and tell the live sockets. They, reads, sent
+and echo work in the scenes with rows of their own: all but \"fixtures\" and
+\"wrong-password\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -101,6 +129,14 @@ the values.
                                        it by itself after 15 seconds
     POST /__mock/rooms?id=1&do=read&rid=<rid>
                                        the user read the room and its threads elsewhere
+    POST /__mock/rooms?id=1&do=state&rid=<rid>&<state>=1|0
+                                       who may write into the room, one state at a time:
+                                       ro, archived, muted (the user), encrypted (with a
+                                       key nobody has); in a direct message of two blocked
+                                       (by the partner) and blocker (the user blocked the
+                                       partner), but not archived or muted. An archived
+                                       room leaves the room list. No line about it appears
+                                       in the room, unlike the real server
     POST /__mock/rooms?id=1&do=remove&rid=<rid>
                                        the user is removed from a channel or group, which
                                        lives on

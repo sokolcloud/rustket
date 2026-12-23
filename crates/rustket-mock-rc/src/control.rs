@@ -19,6 +19,7 @@ struct Server {
     world: Option<World>,
 }
 
+type List = fn(&World) -> Value;
 type Change = fn(&World, &Request) -> Result<Value, &'static str>;
 
 /// The servers started so far; a server's id is its place, counted from 1.
@@ -43,7 +44,7 @@ pub fn start() -> MockRc {
             return Reply::json(400, json!({"error": error, "scenes": names}));
         };
         let (url, user, token) = (mock.url(), mock.user(), mock.new_token());
-        let answers = Answers::install(&mock);
+        let answers = Answers::install(&mock, world.clone());
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
         all.push(Server {
             mock,
@@ -98,18 +99,45 @@ pub fn start() -> MockRc {
         let param = |name| r.query_param(name).unwrap_or_default();
         let on = On::named(&param("on")).ok_or(
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
-             info or message",
+             info, message or send",
         )?;
-        let how = How::named(&param("how"))
-            .ok_or("how must be ok, hold, cut, not-found, error or limit")?;
+        let how = How::named(&param("how")).ok_or(
+            "how must be ok, hold, cut, not-found, error or limit, for send lost or refused too",
+        )?;
         s.answers.set(on, how)?;
         Ok(json!({}))
     });
-    on_server(&control, &servers, "GET", "reads", |s, _| {
-        let world = s.world.as_ref();
-        Ok(world.ok_or("this scene has no rows of its own")?.reads())
+    on_server(&control, &servers, "POST", "port", |s, r| {
+        match r.query_param("open").as_deref() {
+            Some("0") => s.mock.shut(),
+            Some("1") => s.mock.reopen(),
+            _ => return Err("open must be 0 or 1"),
+        }
+        Ok(json!({}))
     });
-    let changes: [(&str, Change); 3] = [
+    on_server(&control, &servers, "POST", "setting", |s, r| {
+        let key = r.query_param("key").unwrap_or_default();
+        if key != "Message_MaxAllowedSize" {
+            return Err("key must be Message_MaxAllowedSize");
+        }
+        let value = r.query_param("value").and_then(|v| v.parse::<u32>().ok());
+        let value = value.filter(|v| *v > 0);
+        let value = value.ok_or("value must be a whole number from 1")?;
+        s.mock.set_setting(&key, json!(value));
+        let args = json!(["updated", {"_id": key, "value": value}]);
+        s.mock
+            .stream("stream-notify-all", "public-settings-changed", args);
+        Ok(json!({}))
+    });
+    let lists: [(&str, List); 2] = [("reads", World::reads), ("sent", World::sent)];
+    for (name, list) in lists {
+        on_server(&control, &servers, "GET", name, move |s, _| {
+            let world = s.world.as_ref();
+            Ok(list(world.ok_or("this scene has no rows of its own")?))
+        });
+    }
+    let changes: [(&str, Change); 4] = [
+        ("echo", World::set_echo),
         ("rooms", World::change_room),
         ("presence", World::change_presence),
         ("avatar", World::change_avatar),

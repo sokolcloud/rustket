@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 
 use crate::rows::{
-    INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User, What, encrypted, iso, merge, message,
+    INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User, What, encrypted, iso, merge, message, quote,
 };
 
 /// When these scenes begin.
@@ -575,17 +575,16 @@ impl Blocks {
         self.add(word, from, &What::Text(""), &all);
     }
 
-    /// A reply of the room `room` or another one to its message `m`
-    /// (`lib/createQuoteAttachment.ts`).
+    /// A reply of the room `room` or another one to its message `m`.
     fn quote(&mut self, word: &str, from: &User, room: &str, m: &Value) {
         let id = m["_id"].as_str().unwrap_or_default();
         let link = format!("{HERE}/channel/{room}?msg={id}");
-        let who = m["u"]["username"].as_str().unwrap_or_default();
-        let quote = json!({"text": m["msg"], "md": m["md"], "message_link": link,
-                           "author_name": m["u"]["name"], "author_icon": format!("/avatar/{who}"),
-                           "attachments": [], "ts": m["ts"]});
         let urls = json!([{"url": link, "meta": {}, "ignoreParse": true}]);
-        self.parsed(word, from, &json!({"attachments": [quote], "urls": urls}));
+        self.parsed(
+            word,
+            from,
+            &json!({"attachments": [quote(m, &link)], "urls": urls}),
+        );
     }
 }
 

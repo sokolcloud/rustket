@@ -198,7 +198,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 
 ## Messages
 
-- `chat.sendMessage {message: {_id, rid, msg, tmid?, tshow?}}` keeps the client `_id`.
+- `chat.sendMessage {message: {_id, rid, msg, tmid?, tshow?}}` keeps the client `_id`. A second
+  one with an `_id` that is stored already changes nothing and answers a 400 without an
+  `errorType` (`Cannot read properties of undefined (reading 'starred')` on 8.9.1).
 - An edit removes mentions that are no longer in the text (`chat.getMentionedMessages` drops the message).
 - Reactions: `{":thumbsup:": {"usernames": [...]}}`, without `names` unless real-name display is on.
 - A quote is a message whose text starts with `[ ](<permalink>)`. The server adds an attachment

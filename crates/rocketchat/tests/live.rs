@@ -499,6 +499,70 @@ async fn message_lifecycle() {
     a.rooms_delete(&room.id).await.unwrap();
 }
 
+/// `chat.sendMessage` a second time with the same `_id`: refused with a 400
+/// that has no code, whatever the text, and the first message stays the only
+/// one; `chat.getMessage` tells a stored id from a missing one. What a retry
+/// of a message whose answer was lost relies on.
+#[tokio::test]
+async fn live_same_id_twice() {
+    let Some(s) = server() else { return };
+    let a = login(&s, "alice").await;
+    let room = a
+        .channels_create(&CreateRoom::new(unique("twice")))
+        .await
+        .unwrap();
+    let out = OutgoingMessage::new(&room.id, "first text");
+    let sent = a.send_message(&out).await.unwrap();
+    let other = OutgoingMessage {
+        msg: "second text".into(),
+        ..out.clone()
+    };
+    let again = [a.send_message(&out).await, a.send_message(&other).await];
+    let found = a.get_message(&sent.id).await;
+    let missing = a.get_message(&rocketchat::ids::random_id()).await;
+    let page = a.load_history(&room.id, None, 50, None).await;
+    a.rooms_delete(&room.id).await.unwrap();
+
+    for refused in again {
+        match refused.unwrap_err() {
+            Error::Api {
+                status: 400,
+                error: Some(text),
+                error_type: None,
+                message: None,
+                ..
+            } => assert_eq!(
+                text,
+                "Cannot read properties of undefined (reading 'starred')"
+            ),
+            e => panic!("{e:?}"),
+        }
+    }
+    let found = found.unwrap();
+    assert_eq!(
+        (&found.id, &found.rid, &found.u.id, found.msg.as_str()),
+        (&sent.id, &room.id, &sent.u.id, "first text")
+    );
+    match missing.unwrap_err() {
+        Error::Api {
+            status: 400,
+            error: None,
+            error_type: None,
+            message: None,
+            ..
+        } => {}
+        e => panic!("{e:?}"),
+    }
+    let page = page.unwrap();
+    let texts: Vec<&str> = page
+        .messages
+        .iter()
+        .filter(|m| m.t.is_none())
+        .map(|m| m.msg.as_str())
+        .collect();
+    assert_eq!(texts, ["first text"]);
+}
+
 /// The automatic read mark (`subscriptions.read {rid}`, like the web's
 /// `ReadStateManager`) leaves unread threads and their alert; only the
 /// explicit "Mark as read" (`readThreads`) clears them.

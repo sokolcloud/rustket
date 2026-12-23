@@ -122,7 +122,9 @@
 //! | with an older `from` or none | everybody who is not offline; `full` true |
 //! | People | Maya is online. `demo` and the scenes on top of it: Priya online, Leo away. `rooms`: as above. The others are offline. In `empty` the user is `alice`; the people are there and can write into a room that a control added |
 //! | `/api/v1/me`, the answer of a login | the user's status is the one of now |
-//! | `chat.sendMessage` | the message as sent, with its mention when it begins with `@maya`; the rows do not change. In a scene with a clock its time is that of the clock |
+//! | `chat.sendMessage` | keeps the message under the client's id as the room's last one, with its mention when it begins with `@maya`; the room is read for the user up to it. Its time is that of the scene's clock; without one the 21st 10:00:00, a second later with each message, so it can stand above older rows of a room. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/sent`. A line `[ ](<address of the server>/…?msg=<id>)` at the start becomes the quote of a message Maya can read. Other markup stays text. A reply in a thread is counted at its parent |
+//! | what it refuses, in the server's order | longer than `Message_MaxAllowedSize` in UTF-16 units (5,000 when it is not set): `error-message-size-exceeded`; an unknown room: `error-invalid-room`; `room_is_archived`; a private room Maya is not in: `error-not-allowed`; `room_is_blocked`; "You can't send messages because the room is readonly."; `You_have_been_muted`; a plain text in an encrypted room while `E2E_Enable` is on (`new-keys`): `error-not-allowed`. All but the first also put a private notice of `rocket.cat` into the room, which nothing stores |
+//! | an `_id` that is there already | nothing is stored or told: 400 "Cannot read properties of undefined (reading 'starred')", without a code |
 //! | `/avatar/<username>`, `/avatar/uid/<id>`, `/avatar/room/<rid>` | the server's SVG with one letter, a discussion's that of its parent. Leo has a PNG, Sam a 404 (but not in `empty`). Unlike the real server's they need no credentials |
 //! | The messages of a room | in the scenes without a history its last one, and those of the controls |
 //! | `rooms.history` | the server's pages: `count` (20 without, at most 100), `previous` or `next` in milliseconds, without the message of that time; `cursor`; `firstUnread` and `unreadNotLoaded` after `lastSeen`; no replies that the room does not show with `showThreadMessages=false`; never a type that the room hides. 404 for an unknown room, 403 for a private one Maya is not in. `aroundId` is refused |
@@ -184,7 +186,6 @@
 //! | `/__mock/answer` with `on=login` | holds and cuts these logins and polls too |
 //! | `localStorage` | belongs to the address with its port: a new server has a browser that never signed in, also on the port of an earlier one, whose sessions it refuses |
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
@@ -192,12 +193,9 @@ use serde_json::{Value, json};
 
 use crate::avatars::Look;
 use crate::login::{self, Factor, OldMail};
-use crate::mock_rc::{MockRc, Reply, Request, TOKEN, UID, fixture};
+use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
-use crate::rows::{
-    self, INES, LEO, MAYA, Mention, PRIYA, Row, SAM, TOMAS, User, What, mention_before, merge,
-    message,
-};
+use crate::rows::{self, INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User};
 use crate::services;
 use crate::world::{Start, Status, World};
 
@@ -470,26 +468,7 @@ fn workspace(
         accept(&server.new_token(), &state)
     });
 
-    // The default would answer another workspace's messages.
-    // A second apart: the app orders messages of one time by their random ids.
-    let (count, state) = (AtomicU32::new(0), world.clone());
-    mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r: &Request| {
-        let n = count.fetch_add(1, Ordering::Relaxed);
-        let at = format!("2026-12-21T10:{:02}:{:02}.000Z", n / 60 % 60, n % 60);
-        let at = state.clock().unwrap_or(at);
-        let sent = &r.json()["message"];
-        let text = sent["msg"].as_str().unwrap_or_default();
-        let rid = sent["rid"].as_str().unwrap_or_default();
-        let mut m = message("", rid, &MAYA, &at, &What::Text(text));
-        if let Some(rest) = text.strip_prefix("@maya")
-            && !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            mention_before(&mut m, Mention::Me, &MAYA, rest);
-        }
-        merge(&mut m, sent);
-        Reply::json(200, json!({"message": m, "success": true}))
-    });
-    // And its sign-in buttons.
+    // The default would answer another workspace's sign-in buttons.
     let none = json!({"services": [], "success": true});
     mock.route("GET", "/api/v1/settings.oauth", Reply::json(200, none));
     world

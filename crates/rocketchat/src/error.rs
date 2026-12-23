@@ -126,6 +126,36 @@ pub struct LastOwnerRooms {
     pub should_be_removed: Vec<String>,
 }
 
+/// What failed in TLS ([`Error::Tls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFailure {
+    text: String,
+    connecting: bool,
+}
+
+impl TlsFailure {
+    /// It ended a REST request's connection while that was made: the request
+    /// itself was never written. `false` when that is not known.
+    pub fn is_connect(&self) -> bool {
+        self.connecting
+    }
+}
+
+impl<T: Into<String>> From<T> for TlsFailure {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            connecting: false,
+        }
+    }
+}
+
+impl std::fmt::Display for TlsFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("HTTP request failed: {0}")]
@@ -175,7 +205,7 @@ pub enum Error {
     #[error("invalid URL: {0}")]
     Url(String),
     #[error("TLS error: {0}")]
-    Tls(String),
+    Tls(TlsFailure),
     /// The server certificate was rejected. The presented chain is available from
     /// [`crate::TlsContext::take_rejected_chain`] for `host`.
     #[error("certificate not trusted{}: {reason}", .host.as_deref().map(|h| format!(" for {h}")).unwrap_or_default())]
@@ -224,7 +254,10 @@ impl From<reqwest::Error> for Error {
                     host: e.url().and_then(|u| u.host_str()).map(str::to_owned),
                     reason: format!("{c:?}"),
                 },
-                other => Error::Tls(other.to_string()),
+                other => Error::Tls(TlsFailure {
+                    text: other.to_string(),
+                    connecting: e.is_connect(),
+                }),
             };
         }
         Error::Http(e)

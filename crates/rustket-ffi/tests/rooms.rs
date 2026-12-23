@@ -1,5 +1,6 @@
 //! Open rooms (`Account.open_room` and the `Room` object): the first page and
-//! the watch, live messages, paging, sending, reading, the end of a room and
+//! the watch, live messages, paging, sending (and what a failed send may have
+//! done), reading, the end of a room and
 //! authenticated assets, against the mock server of `support/mock_rc.rs` with
 //! the rooms of `support/rooms.rs`.
 
@@ -11,8 +12,8 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use rustket_ffi::{
-    AccountPhase, Connection, Delivery, ErrorKind, FfiError, MessageBody, Room, RoomClosedReason,
-    SendAvailability, SignedOutReason, SyncStatus,
+    AccountPhase, Connection, Delivery, ErrorInfo, ErrorKind, FfiError, MessageBody, Refusal, Room,
+    RoomClosedReason, SendAvailability, SignedOutReason, SyncStatus,
 };
 use serde_json::json;
 use support::account::*;
@@ -568,6 +569,628 @@ fn send_settles_after_the_room_is_closed() {
     };
     assert_eq!(error.kind, ErrorKind::Server);
     assert!(is_sent(&t, &sent_id));
+}
+
+/// The answers of `chat.sendMessage` in order; when none is left the server
+/// answers as Rocket.Chat 8.9.1 does (`live_same_id_twice` of the protocol
+/// crate): a new message is stored, an id that is stored already is a 400
+/// without a code.
+type Script = Arc<std::sync::Mutex<std::collections::VecDeque<End>>>;
+
+/// How an attempt ends.
+enum End {
+    /// Stored, and the answer lost.
+    Lost,
+    /// This answer; nothing stored.
+    Not(Reply),
+}
+
+const SEND: &str = "/api/v1/chat.sendMessage";
+const LOOK: &str = "/api/v1/chat.getMessage";
+
+/// A user's room with the first page there, a scripted `chat.sendMessage`,
+/// and `chat.getMessage` over what is stored.
+struct Sends {
+    s: Setup,
+    script: Script,
+    obs: Arc<RoomRec>,
+    room: Arc<Room>,
+}
+
+fn stored(rooms: &RoomsMock, id: &str) -> Option<serde_json::Value> {
+    let history = rooms.history.lock().unwrap();
+    history
+        .values()
+        .flatten()
+        .find(|(_, m)| m["_id"] == id)
+        .map(|(_, m)| m.clone())
+}
+
+fn sends(name: &str) -> Sends {
+    let s = setup(name);
+    let script = Script::default();
+    let (rooms, next) = (s.rooms.clone(), script.clone());
+    s.mock.route_fn("POST", SEND, move |r| {
+        let end = next.lock().unwrap().pop_front();
+        if let Some(End::Not(reply)) = end {
+            return reply;
+        }
+        let m = r.json()["message"].clone();
+        let id = m["_id"].as_str().unwrap();
+        let reply = if stored(&rooms, id).is_some() {
+            already_stored()
+        } else {
+            rooms.send_reply(r)
+        };
+        match end {
+            Some(End::Lost) => Reply::cut(),
+            _ => reply,
+        }
+    });
+    let rooms = s.rooms.clone();
+    s.mock.route_fn("GET", LOOK, move |r| {
+        match stored(&rooms, &r.query_param("msgId").unwrap()) {
+            Some(m) => Reply::json(200, json!({"message": m, "success": true})),
+            None => no_such_message(),
+        }
+    });
+    let obs = RoomRec::new();
+    let room = open(&s.account, QUIET, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    Sends {
+        s,
+        script,
+        obs,
+        room,
+    }
+}
+
+fn already_stored() -> Reply {
+    Reply::json(
+        400,
+        json!({
+            "success": false,
+            "error": "Cannot read properties of undefined (reading 'starred')",
+        }),
+    )
+}
+
+fn no_such_message() -> Reply {
+    Reply::json(400, json!({"success": false}))
+}
+
+const LIMITED: ErrorKind = ErrorKind::RateLimited {
+    retry_after_ms: None,
+};
+/// The server's answer to an id that is stored already.
+const REFUSED: ErrorKind = ErrorKind::Refused {
+    refusal: Refusal::Other,
+};
+
+/// The error's kind, a rate limit without its time.
+fn kind(error: &ErrorInfo) -> ErrorKind {
+    match &error.kind {
+        ErrorKind::RateLimited { .. } => LIMITED,
+        kind => kind.clone(),
+    }
+}
+
+/// `(kind, maybe_sent)` of a failed row.
+fn failure(t: &rustket_ffi::TimelineSnapshot, id: &str) -> Option<(ErrorKind, bool)> {
+    let r = row(t, id)?;
+    match &r.delivery {
+        Delivery::Failed { error } => Some((kind(error), r.maybe_sent)),
+        _ => {
+            assert!(!r.maybe_sent, "maybe_sent beside {:?}", r.delivery);
+            None
+        }
+    }
+}
+
+impl Sends {
+    fn then(&self, end: End) {
+        self.script.lock().unwrap().push_back(end);
+    }
+
+    /// The row has failed since the last call of `send` or `retry`.
+    fn failed(&self, what: &str, id: &str) -> (ErrorKind, bool) {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if let Some(f) = failure(&self.room.snapshot(), id) {
+                return f;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: not failed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A message the server stored and whose answer was lost.
+    fn lost(&self, text: &str) -> String {
+        self.then(End::Lost);
+        let id = send(&self.room, text).unwrap();
+        assert_eq!(self.failed(text, &id), (ErrorKind::Network, true));
+        id
+    }
+
+    fn count(&self, method: &str, path: &str) -> usize {
+        self.s.mock.requests_to(method, path).len()
+    }
+
+    fn attempts(&self, id: &str) -> usize {
+        let all = self.s.mock.requests_to("POST", SEND);
+        all.iter()
+            .filter(|r| r.json()["message"]["_id"] == id)
+            .count()
+    }
+
+    fn sent_once(&self, id: &str) {
+        let t = self.obs.wait_timeline("sent", |t| is_sent(t, id));
+        assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
+        assert!(!row(&t, id).unwrap().maybe_sent);
+    }
+
+    /// The message is gone for good: from the room, also opened again, and
+    /// nothing is left to send.
+    fn gone(&self, what: &str, id: &str) {
+        wait_until(what, || row(&self.room.snapshot(), id).is_none());
+        let sends = self.count("POST", SEND);
+        let obs = RoomRec::new();
+        let room = open(&self.s.account, QUIET, &obs).unwrap();
+        self.room.detach();
+        let t = obs.wait_timeline("opened again", first_page);
+        assert!(row(&t, id).is_none(), "{what}: back");
+        assert!(
+            matches!(retry(&room, id), Err(FfiError::InvalidArgument { .. })),
+            "{what}"
+        );
+        assert_eq!(self.count("POST", SEND), sends, "{what}");
+    }
+
+    /// The server deletes the message: no request finds it any more.
+    fn forget(&self, id: &str) {
+        let mut history = self.s.rooms.history.lock().unwrap();
+        history
+            .get_mut(QUIET)
+            .unwrap()
+            .retain(|(_, m)| m["_id"] != id);
+    }
+}
+
+/// Which ends of a first attempt leave open whether the message arrived.
+/// Nothing is asked of the server then. Seen red with `outcome_unknown`
+/// always false, and always true.
+#[test]
+fn a_failed_send_says_whether_it_may_have_arrived() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-ends");
+    let api = |status, body| Reply::json(status, body);
+    let elsewhere = Reply::raw(307, "text/plain", "").header("location", "http://127.0.0.2:9/");
+    let cases = [
+        ("no answer", Reply::cut(), true),
+        ("HTTP 500", api(500, json!({"success": false})), true),
+        ("a proxy's 502", Reply::raw(502, "text/html", "<p>"), true),
+        ("a proxy's 403", Reply::raw(403, "text/html", "<p>"), true),
+        ("a redirect", elsewhere, true),
+        ("no JSON", Reply::raw(200, "text/html", "<p>"), true),
+        ("no message", api(200, json!({"success": true})), true),
+        (
+            "refused",
+            api(400, json!({"success": false, "error": "error-not-allowed"})),
+            false,
+        ),
+        ("a bare 400", no_such_message(), false),
+        ("a 401", api(401, json!({"error": "unauthorized"})), false),
+        ("a rate limit", Reply::rate_limited(1_000), false),
+    ];
+    for (what, reply, maybe) in cases {
+        s.then(End::Not(reply));
+        let id = send(&s.room, what).unwrap();
+        assert_eq!(s.failed(what, &id).1, maybe, "{what}");
+    }
+    s.s.mock.close();
+    let id = send(&s.room, "no connection").unwrap();
+    assert_eq!(s.failed("no connection", &id), (ErrorKind::Network, false));
+    assert_eq!(s.count("GET", LOOK), 0);
+}
+
+/// The stream brings the message whose answer was lost: sent, one row.
+#[test]
+fn a_lost_answer_then_the_streams_copy() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-stream");
+    let id = s.lost("read by others");
+    push_message(&s.s.mock, stored(&s.s.rooms, &id).unwrap());
+    s.sent_once(&id);
+    assert_eq!((s.attempts(&id), s.count("GET", LOOK)), (1, 0));
+}
+
+/// The retry of a message that did arrive is refused by the server; the one
+/// question finds it. Seen red without the question: "not sent".
+#[test]
+fn a_refused_retry_finds_the_message() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-found");
+    let id = s.lost("stored the first time");
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.sent_once(&id);
+    assert_eq!((s.attempts(&id), s.count("GET", LOOK)), (2, 1));
+    let of_id = |(_, m): &(i64, serde_json::Value)| m["_id"] == id.as_str();
+    let history = s.s.rooms.history.lock().unwrap();
+    assert_eq!(history[QUIET].iter().filter(|m| of_id(m)).count(), 1);
+}
+
+/// The server refuses the retry and has no such message: not sent, for sure,
+/// also after the next refusal, which asks nothing any more. Seen red with
+/// the id kept as unsure.
+#[test]
+fn a_refused_retry_of_a_missing_message_is_certain() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-missing");
+    let refused = || {
+        End::Not(Reply::json(
+            400,
+            json!({"success": false, "error": "error-not-allowed"}),
+        ))
+    };
+    s.then(End::Not(Reply::cut()));
+    let id = send(&s.room, "never stored").unwrap();
+    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    for _ in 0..2 {
+        s.then(refused());
+        assert_eq!(retry(&s.room, &id), Ok(()));
+        let not_allowed = ErrorKind::Refused {
+            refusal: Refusal::NotAllowed,
+        };
+        assert_eq!(s.failed("refused", &id), (not_allowed, false));
+        assert_eq!(s.count("GET", LOOK), 1);
+    }
+    // Unsure again once an attempt is.
+    s.then(End::Not(Reply::cut()));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    assert_eq!(s.failed("cut again", &id), (ErrorKind::Network, true));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.sent_once(&id);
+}
+
+/// The message arrived and was deleted since, on a server that keeps deleted
+/// messages hidden: it goes, as it does when the deletion is heard. Seen red
+/// with the hidden copy taken as sent: `Sending` for ever.
+#[test]
+fn a_refused_retry_of_a_message_deleted_since_lets_it_go() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-hidden");
+    let id = s.lost("deleted by a moderator");
+    let mut hidden = stored(&s.s.rooms, &id).unwrap();
+    hidden["_hidden"] = json!(true);
+    s.forget(&id);
+    s.then(End::Not(already_stored()));
+    let found = Reply::json(200, json!({"message": hidden, "success": true}));
+    s.s.mock.route("GET", LOOK, found);
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.gone("hidden", &id);
+    assert_eq!((s.attempts(&id), s.count("GET", LOOK)), (2, 1));
+}
+
+/// The server tells that the message was deleted, so it had arrived: it does
+/// not come back as one that may be sent again. Seen red without each way.
+#[test]
+fn a_deletion_heard_settles_an_unsure_message() {
+    if proxied() {
+        return;
+    }
+    let event = |s: &Sends, name: &str, args: serde_json::Value| {
+        let event = format!("{QUIET}/{name}");
+        s.s.mock
+            .wait_ddp(|_, f| f["msg"] == "sub" && f["params"][0] == event);
+        s.s.mock.stream("stream-notify-room", &event, args);
+    };
+    let bulk = |ids: serde_json::Value, files: bool| {
+        json!([{"rid": QUIET, "excludePinned": false, "ignoreDiscussion": false,
+                "ts": {"$gt": {"$date": 0}, "$lt": {"$date": 1}}, "users": [], "ids": ids,
+                "filesOnly": files}])
+    };
+
+    let s = sends("maybe-deleted");
+    let id = s.lost("deleted");
+    s.forget(&id);
+    event(&s, "deleteMessage", json!([{"_id": id}]));
+    s.gone("the event", &id);
+
+    let s = sends("maybe-bulk");
+    // Only its files went, or a range that names no message: nothing is
+    // settled.
+    s.then(End::Not(Reply::cut()));
+    let id = send(&s.room, "pruned").unwrap();
+    assert_eq!(s.failed("cut", &id), (ErrorKind::Network, true));
+    event(&s, "deleteMessageBulk", bulk(json!([id]), true));
+    event(&s, "deleteMessageBulk", bulk(json!(null), false));
+    push_message(
+        &s.s.mock,
+        live_message(QUIET, "m-one", T0 + 300_000, "later"),
+    );
+    let t = s
+        .obs
+        .wait_timeline("a later message", |t| row(t, "m-one").is_some());
+    assert_eq!(failure(&t, &id), Some((ErrorKind::Network, true)));
+    event(&s, "deleteMessageBulk", bulk(json!([id]), false));
+    s.gone("the list", &id);
+
+    let s = sends("maybe-sync");
+    let trash = Arc::new(std::sync::Mutex::new(Vec::new()));
+    sync_route_with_trash(&s.s, trash.clone());
+    let id = s.lost("deleted while away");
+    s.forget(&id);
+    trash
+        .lock()
+        .unwrap()
+        .push((id.clone(), rocketchat::RcDate::now().timestamp_millis()));
+    s.s.mock.kill();
+    s.gone("the sync", &id);
+}
+
+/// The page of a filter in front of the server refuses the retry: the server
+/// is asked all the same. A proxy's time-out is no refusal. Seen red with
+/// only Rocket.Chat's own answers taken for one.
+#[test]
+fn a_retry_refused_by_a_page_is_looked_into() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-page");
+    let page = |status| End::Not(Reply::raw(status, "text/html", "<p>"));
+    s.then(page(403));
+    let id = send(&s.room, "filtered").unwrap();
+    assert!(s.failed("a first page", &id).1);
+    s.then(page(408));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    assert!(s.failed("a time-out", &id).1);
+    assert_eq!(s.count("GET", LOOK), 0);
+    s.then(page(403));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    assert!(!s.failed("none there", &id).1);
+    assert_eq!(s.count("GET", LOOK), 1);
+
+    let id = s.lost("arrived");
+    s.then(page(403));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.sent_once(&id);
+}
+
+/// Answers to the question that settle nothing: the refusal is shown and the
+/// message may have been sent.
+#[test]
+fn an_unclear_answer_about_a_refused_retry_leaves_it_open() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-unclear");
+    let id = s.lost("who knows");
+    let mine = stored(&s.s.rooms, &id).unwrap();
+    let with = |key: &str, value: serde_json::Value| {
+        let mut m = mine.clone();
+        m[key] = value;
+        Reply::json(200, json!({"message": m, "success": true}))
+    };
+    let not_allowed = json!({"success": false, "error": "error-not-allowed"});
+    let answers = [
+        ("another room", with("rid", json!(MAIN))),
+        ("another user", with("u", json!({"_id": "bob-id"}))),
+        ("another id", with("_id", json!("other"))),
+        ("not allowed", Reply::json(400, not_allowed)),
+        ("a rate limit", Reply::rate_limited(1_000)),
+        ("a gateway", Reply::json(400, json!({"message": "Bad"}))),
+        ("HTTP 500", Reply::json(500, json!({"success": false}))),
+        ("no answer", Reply::cut()),
+    ];
+    for (i, (what, answer)) in answers.into_iter().enumerate() {
+        s.s.mock.route("GET", LOOK, answer);
+        assert_eq!(retry(&s.room, &id), Ok(()));
+        assert_eq!(s.failed(what, &id), (REFUSED, true), "{what}");
+        assert_eq!(s.count("GET", LOOK), i + 1, "{what}");
+    }
+}
+
+/// A question nobody answers ends after 10 s; the row is `Sending` until
+/// then. Seen red without the bound.
+#[test]
+fn an_unanswered_question_about_a_refused_retry_ends() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-held");
+    let id = s.lost("held");
+    s.s.mock.route("GET", LOOK, Reply::hang());
+    // Before the question starts, however slow the machine is.
+    let start = std::time::Instant::now();
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    let asked = s.s.mock.wait_request(|r| r.is("GET", LOOK)).at;
+    let end = asked + std::time::Duration::from_secs(40);
+    loop {
+        let row = row(&s.room.snapshot(), &id).unwrap().clone();
+        let waited = start.elapsed();
+        if let Delivery::Failed { error } = row.delivery {
+            assert_eq!((kind(&error), row.maybe_sent), (REFUSED, true));
+            assert!(waited >= std::time::Duration::from_secs(10), "{waited:?}");
+            break;
+        }
+        assert_eq!(row.delivery, Delivery::Sending);
+        assert!(std::time::Instant::now() < end, "still sending");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A certain failure after an uncertain one settles nothing: no question
+/// after a rate limit, a failed server or a connection never made.
+#[test]
+fn a_certain_failure_after_a_lost_answer_stays_open() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-certain");
+    let id = s.lost("twice");
+    for (reply, kind) in [
+        (Reply::rate_limited(1_000), LIMITED),
+        (Reply::json(500, json!({})), ErrorKind::Server),
+    ] {
+        s.then(End::Not(reply));
+        assert_eq!(retry(&s.room, &id), Ok(()));
+        assert_eq!(s.failed("again", &id), (kind, true));
+    }
+    s.s.mock.close();
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    assert_eq!(s.failed("no connection", &id), (ErrorKind::Network, true));
+    assert_eq!(s.count("GET", LOOK), 0);
+}
+
+/// Other rows are published while the retry of an unsure message runs: what
+/// is known of it stays. Seen red with the unsure ids pruned like the
+/// failed ones.
+#[test]
+fn rows_published_during_a_retry_forget_nothing() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-prune");
+    let id = s.lost("on its way again");
+    let gate = Gate::new();
+    s.then(End::Not(Reply::rate_limited(1_000).held(&gate)));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    for n in ["m-one", "m-two"] {
+        push_message(&s.s.mock, live_message(QUIET, n, T0 + 300_000, "meanwhile"));
+        s.obs.wait_timeline(n, |t| row(t, n).is_some());
+    }
+    assert_eq!(failure(&s.room.snapshot(), &id), None, "still on its way");
+    gate.open();
+    assert_eq!(s.failed("limited", &id), (LIMITED, true));
+}
+
+/// Discarded while it may have been sent, on its way, and while the server
+/// is asked: the row goes at once; only the server's copy brings it back.
+#[test]
+fn discard_of_an_unsure_message() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-discard");
+    let gone = |id: &str| {
+        s.obs.wait("discarded", |seen| {
+            let last = seen.timelines.last()?;
+            row(last, id).is_none().then_some(())
+        });
+    };
+    // A message of bob's published after whatever came before it.
+    let settle = |n: &str| {
+        push_message(&s.s.mock, live_message(QUIET, n, T0 + 300_000, "later"));
+        s.obs.wait_timeline(n, |t| row(t, n).is_some())
+    };
+
+    let failed = s.lost("failed");
+    s.room.discard(failed.clone());
+    gone(&failed);
+    assert!(matches!(
+        retry(&s.room, &failed),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+
+    let gate = Gate::new();
+    s.then(End::Not(Reply::cut().held(&gate)));
+    let sending = send(&s.room, "sending").unwrap();
+    s.s.mock
+        .wait_request(|r| r.is("POST", SEND) && r.json()["message"]["_id"] == sending.as_str());
+    s.room.discard(sending.clone());
+    gone(&sending);
+    gate.open();
+    assert!(row(&settle("m-one"), &sending).is_none());
+
+    // The question's answer: none there, then found.
+    for found in [false, true] {
+        let text = if found { "found" } else { "missing" };
+        let id = s.lost(text);
+        let mine = stored(&s.s.rooms, &id).unwrap();
+        let gate = Gate::new();
+        let answer = if found {
+            Reply::json(200, json!({"message": mine, "success": true}))
+        } else {
+            no_such_message()
+        };
+        s.s.mock.route("GET", LOOK, answer.held(&gate));
+        assert_eq!(retry(&s.room, &id), Ok(()));
+        let asks = id.clone();
+        s.s.mock.wait_request(move |r| {
+            r.is("GET", LOOK) && r.query_param("msgId").as_deref() == Some(&asks)
+        });
+        s.room.discard(id.clone());
+        gone(&id);
+        gate.open();
+        if found {
+            s.sent_once(&id);
+        } else {
+            assert!(row(&settle("m-two"), &id).is_none());
+        }
+    }
+    assert!(row(&s.room.snapshot(), &failed).is_none());
+}
+
+/// The session ends while the server is asked about an unsure message: the
+/// answer changes nothing afterwards, and the new session knows of no
+/// failed message.
+#[test]
+fn a_sign_out_while_a_refused_retry_is_looked_into() {
+    if proxied() {
+        return;
+    }
+    let s = sends("maybe-sign-out");
+    let id = s.lost("before the end");
+    let gate = Gate::new();
+    s.s.mock.route("GET", LOOK, no_such_message().held(&gate));
+    assert_eq!(retry(&s.room, &id), Ok(()));
+    s.s.mock.wait_request(|r| r.is("GET", LOOK));
+    s.s.mock.accept_token(false);
+    s.s.mock.kill();
+    s.s.rec
+        .wait_state("signed out", signed_out(SignedOutReason::SessionExpired));
+    s.obs.wait("on_closed", |s| s.closed.first().copied());
+    s.s.mock.accept_token(true);
+    sign_in(&s.s.account, &s.s.rec);
+    gate.open();
+    let obs = RoomRec::new();
+    let room = open(&s.s.account, QUIET, &obs).unwrap();
+    // The server holds it: a sent row like any other.
+    obs.wait_timeline("from the history", |t| is_sent(t, &id));
+    assert!(matches!(
+        retry(&room, &id),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+}
+
+/// A reply says the same in its thread and, shown in the room too, there.
+#[test]
+fn an_unsure_reply_says_so_in_its_thread_and_in_the_room() {
+    if proxied() {
+        return;
+    }
+    let (s, _threads) = thread_setup("maybe-thread");
+    let (obs, tobs) = (RoomRec::new(), RoomRec::new());
+    let _room = open(&s.account, MAIN, &obs).unwrap();
+    let t = obs.wait_timeline("the first page", first_page);
+    let parent = &t.rows.last().unwrap().id;
+    let thread = open_thread(&s.account, MAIN, parent, &tobs).unwrap();
+    s.mock.route("POST", SEND, Reply::cut());
+    let id = reply(&thread, "both places", true).unwrap();
+    let unsure =
+        |t: &rustket_ffi::TimelineSnapshot| failure(t, &id) == Some((ErrorKind::Network, true));
+    tobs.wait_timeline("in the thread", unsure);
+    obs.wait_timeline("in the room", unsure);
 }
 
 #[test]

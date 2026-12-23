@@ -1261,9 +1261,9 @@ fn map_ws_error(e: tokio_tungstenite::tungstenite::Error) -> Error {
                 host: None,
                 reason: format!("{c:?}"),
             },
-            other => Error::Tls(other.to_string()),
+            other => Error::Tls(other.to_string().into()),
         },
-        W::Tls(t) => Error::Tls(t.to_string()),
+        W::Tls(t) => Error::Tls(t.to_string().into()),
         W::Http(response) => Error::Status {
             status: response.status().as_u16(),
             body: String::new(),

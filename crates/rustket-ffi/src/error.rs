@@ -671,6 +671,40 @@ pub(crate) fn never_sent(e: &rocketchat::Error) -> bool {
     matches!(e, rocketchat::Error::Http(h) if h.is_connect() && !h.is_timeout())
 }
 
+/// Whether a send that ended in `e` may have reached the server and been
+/// stored: whatever is neither the server's own answer nor a request that
+/// never left (`MessageRow::maybe_sent`). A connection that timed out or
+/// failed in TLS while it was made sent nothing, unlike [`never_sent`], which
+/// leaves that open.
+/// In doubt `true`; no wildcard, so that a new error is judged here.
+pub(crate) fn outcome_unknown(e: &rocketchat::Error) -> bool {
+    use rocketchat::Error as E;
+    match e {
+        E::Http(h) => !h.is_connect(),
+        E::Tls(t) => !t.is_connect(),
+        E::Api { status, .. } => *status >= 500,
+        E::Unauthorized { .. }
+        | E::RateLimited { .. }
+        | E::TwoFactorRequired(_)
+        | E::TwoFactorInvalid(_)
+        | E::Method(_)
+        | E::Url(_)
+        | E::Certificate { .. } => false,
+        // A proxy's page, a redirect not followed, an answer that broke off
+        // or could not be read; `Refused` is the client's own bound on an
+        // answer, no refusal of the server.
+        E::Status { .. }
+        | E::Redirect { .. }
+        | E::Timeout(_)
+        | E::Json(_)
+        | E::Io(_)
+        | E::Protocol(_)
+        | E::Refused
+        | E::ServiceDataUnreadable
+        | E::BodyTooLarge => true,
+    }
+}
+
 /// Rocket.Chat's failure without a reason: status 400 with neither
 /// `errorType`, `error` nor `message` (the bare `{"success":false}` of
 /// `API.v1.failure()`). Never a proxy's page or JSON body.
@@ -925,6 +959,152 @@ mod tests {
         let e = E::from(e);
         assert!(!never_sent(&e));
         assert_eq!(FfiError::of_deletion(&e), FfiError::NotConnected);
+    }
+
+    /// The error a request to a server that does `serve` with its connection
+    /// ends in.
+    async fn http_error(serve: impl FnOnce(std::net::TcpStream) + Send + 'static) -> E {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || serve(server.accept().unwrap().0));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sent = client
+            .post(url)
+            .timeout(std::time::Duration::from_millis(500))
+            .send()
+            .await;
+        E::from(match sent {
+            Ok(r) => r.bytes().await.unwrap_err(),
+            Err(e) => e,
+        })
+    }
+
+    /// Every kind of error: only the server's own answer and a request that
+    /// never left say that a message was not stored.
+    #[tokio::test]
+    async fn which_errors_leave_a_send_open() {
+        use std::io::{Read as _, Write as _};
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_millis(100))
+            .build()
+            .unwrap();
+        // A port nobody listens on, and a TLS handshake nobody answers.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let refused = client.post(format!("http://{port}/")).send().await;
+        let refused = E::from(refused.unwrap_err());
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/", silent.local_addr().unwrap());
+        let connecting = E::from(client.post(url).send().await.unwrap_err());
+        // Plain HTTP where TLS was expected (a network's login page).
+        let plain = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/", plain.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut s = plain.accept().unwrap().0;
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+            let _ = s.read_to_end(&mut Vec::new());
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let handshake = E::from(client.post(url).send().await.unwrap_err());
+        assert!(matches!(handshake, E::Tls(_)), "{handshake:?}");
+        // The request arrives: no answer, in time or at all, or half of one.
+        let slow = http_error(|mut s| {
+            let _ = s.read_to_end(&mut Vec::new());
+        })
+        .await;
+        let cut = http_error(|mut s| {
+            let _ = s.read(&mut [0; 4096]);
+        })
+        .await;
+        let half = http_error(|mut s| {
+            let _ = s.read(&mut [0; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{");
+        })
+        .await;
+        for e in [&refused, &connecting, &slow, &cut, &half] {
+            assert!(matches!(e, E::Http(_)), "{e:?}");
+        }
+        let status = |status| E::Api {
+            status,
+            error: None,
+            error_type: None,
+            message: None,
+            details: None,
+        };
+        let page = |status| E::Status {
+            status,
+            body: String::new(),
+        };
+        let method = rocketchat::MethodError {
+            error: Some(serde_json::json!("error-not-allowed")),
+            reason: None,
+            message: None,
+            error_type: None,
+            details: None,
+        };
+        let table = [
+            (refused, false),
+            (connecting, false),
+            (handshake, false),
+            (slow, true),
+            (cut, true),
+            (half, true),
+            (status(400), false),
+            (status(403), false),
+            (status(499), false),
+            (status(500), true),
+            (status(503), true),
+            (page(400), true),
+            (page(404), true),
+            (page(502), true),
+            (E::TwoFactorRequired(challenge()), false),
+            (E::TwoFactorInvalid(challenge()), false),
+            (
+                E::Unauthorized {
+                    message: None,
+                    code: None,
+                },
+                false,
+            ),
+            (
+                E::RateLimited {
+                    retry_after: None,
+                    message: None,
+                },
+                false,
+            ),
+            (E::Method(Box::new(method)), false),
+            (E::Url("x".into()), false),
+            (
+                E::Certificate {
+                    host: None,
+                    reason: String::new(),
+                },
+                false,
+            ),
+            (
+                E::Redirect {
+                    location: String::new(),
+                    cross_origin: true,
+                },
+                true,
+            ),
+            (E::Timeout("x"), true),
+            (E::Json(serde_json::from_str::<u8>("{").unwrap_err()), true),
+            (E::Tls("".into()), true),
+            (E::Io(std::io::ErrorKind::ConnectionRefused.into()), true),
+            (E::Protocol(String::new()), true),
+            (E::Refused, true),
+            (E::ServiceDataUnreadable, true),
+            (E::BodyTooLarge, true),
+        ];
+        for (e, open) in table {
+            assert_eq!(outcome_unknown(&e), open, "{e:?}");
+        }
     }
 
     fn challenge() -> TwoFactorChallenge {

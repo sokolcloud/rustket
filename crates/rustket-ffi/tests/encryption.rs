@@ -2389,6 +2389,49 @@ fn a_retry_encrypts_again() {
     w.room.detach();
 }
 
+/// The answer to an encrypted message is lost and its retry refused: the
+/// stored envelope is found, and shown decrypted once.
+#[test]
+fn a_refused_retry_of_an_encrypted_message_finds_it() {
+    use support::rooms::{retry, send};
+
+    if proxied() {
+        return;
+    }
+    let w = writer("e2e-write-lost", |_| {});
+    let rooms = w.rooms.clone();
+    w.mock
+        .route_fn("POST", "/api/v1/chat.sendMessage", move |r| {
+            rooms.send_reply(r);
+            Reply::cut()
+        });
+    let marker = "tarnwillow-6184";
+    let id = send(&w.room, marker).unwrap();
+    let failed = w.obs.wait_timeline("failed", |t| failed_row(t, &id));
+    assert!(enc_row(&failed, &id).unwrap().maybe_sent);
+    let stored = |id: &str| {
+        let history = w.rooms.history.lock().unwrap();
+        let found = history[ENC].iter().find(|(_, m)| m["_id"] == id);
+        found.unwrap().1.clone()
+    };
+    let copy = json!({"message": stored(&id), "success": true});
+    w.mock
+        .route("GET", "/api/v1/chat.getMessage", Reply::json(200, copy));
+    w.mock.route(
+        "POST",
+        "/api/v1/chat.sendMessage",
+        Reply::json(400, json!({"success": false, "error": "Cannot read"})),
+    );
+    assert_eq!(retry(&w.room, &id), Ok(()));
+    let t = w.obs.wait_timeline("sent and decrypted", |t| {
+        delivery(t, &id) == Some(rustket_ffi::Delivery::Sent) && shows_decrypted(t, &id, marker)
+    });
+    assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
+    assert_eq!(sent_messages(&w.mock).len(), 2);
+    assert!(!all_traffic(&w.mock).contains(marker));
+    w.room.detach();
+}
+
 /// The keys stop while a send is on its way (a suspension): the row fails,
 /// nothing plain goes out, a retry while suspended is refused, and after
 /// `resume` a retry sends it encrypted. Seen red with `send_how` falling

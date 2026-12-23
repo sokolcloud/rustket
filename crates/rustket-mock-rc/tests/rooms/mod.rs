@@ -12,6 +12,7 @@ use rustket_ffi::{
 use super::*;
 
 mod reading;
+mod sending;
 
 /// Room lists come only while somebody observes.
 #[derive(Default)]
@@ -641,13 +642,15 @@ fn a_sent_message_keeps_its_mention() {
     let headers = [(who[0].0, who[0].1.as_str()), (who[1].0, who[1].1.as_str())];
     let plain = |s: &str| json!({"type": "PLAIN_TEXT", "value": s});
     let user = json!({"type": "MENTION_USER", "value": plain("maya")});
-    for (text, line) in [
+    let cases = [
         ("@maya hi", vec![user.clone(), plain(" hi")]),
         ("@maya", vec![user]),
         ("@mayall hi", vec![plain("@mayall hi")]),
         ("hi", vec![plain("hi")]),
-    ] {
-        let sent = json!({"message": {"_id": "m1", "rid": "demo-design", "msg": text}});
+    ];
+    for (n, (text, line)) in cases.into_iter().enumerate() {
+        let id = format!("m{n}");
+        let sent = json!({"message": {"_id": id, "rid": "demo-design", "msg": text}});
         let path = "/api/v1/chat.sendMessage";
         let (_, answer) = http(&url, "POST", path, &headers, &sent.to_string()).unwrap();
         let answer: Value = serde_json::from_str(&answer).unwrap();

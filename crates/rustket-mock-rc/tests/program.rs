@@ -255,6 +255,10 @@ fn unknown_scenes_ids_and_values_are_refused() {
         ("GET", "requests"),
         ("GET", "sockets"),
         ("GET", "reads"),
+        ("GET", "sent"),
+        ("POST", "echo"),
+        ("POST", "port"),
+        ("POST", "setting"),
         ("POST", "kill"),
         ("POST", "refuse"),
         ("POST", "revoke"),
@@ -505,7 +509,8 @@ fn the_demo_is_mayas_invented_workspace() {
         assert_eq!(m[field], sent["message"][field], "{field}");
     }
     // The next one is later, so that the two keep their order.
-    let (_, next) = http(&url, "POST", path, &headers, &sent.to_string()).unwrap();
+    let next = json!({"message": {"_id": "m2", "rid": "demo-design", "msg": "On it"}});
+    let (_, next) = http(&url, "POST", path, &headers, &next.to_string()).unwrap();
     let next: Value = serde_json::from_str(&next).unwrap();
     assert_eq!(m["ts"], "2026-12-21T10:00:00.000Z");
     assert_eq!(next["message"]["ts"], "2026-12-21T10:00:01.000Z");

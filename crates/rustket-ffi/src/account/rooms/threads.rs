@@ -1837,7 +1837,7 @@ pub(super) fn publish(
     url: &ServerUrl,
     rid: &str,
     room: &mut OpenRoom,
-    failed: &HashMap<String, ErrorInfo>,
+    failed: &HashMap<String, FailedSend>,
     c: &Common<'_>,
 ) {
     let (room_rev, failed_rev) = (room.room_rev, room.failed_rev);

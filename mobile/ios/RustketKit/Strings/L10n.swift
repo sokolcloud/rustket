@@ -1137,6 +1137,12 @@ public enum L10n {
     /// This user does not exist or is deactivated.
     public static let mobile_card_unknown_user = LocalizedText(key: "mobile.card.unknown_user", args: [])
 
+    /// This message is not in the room. Its text is back in the field.
+    public static let mobile_composer_came_back = LocalizedText(key: "mobile.composer.came_back", args: [])
+
+    /// This message may have been sent. Look in the room before you send it again.
+    public static let mobile_composer_came_back_unsure = LocalizedText(key: "mobile.composer.came_back_unsure", args: [])
+
     /// Cancel editing
     public static let mobile_composer_cancel_edit = LocalizedText(key: "mobile.composer.cancel_edit", args: [])
 
@@ -1152,8 +1158,17 @@ public enum L10n {
     /// Commands cannot be sent with quotes. Remove the quotes to run it.
     public static let mobile_composer_command_with_quotes = LocalizedText(key: "mobile.composer.command_with_quotes", args: [])
 
+    /// Hide the keyboard
+    public static let mobile_composer_hide_keyboard = LocalizedText(key: "mobile.composer.hide_keyboard", args: [])
+
     /// Keep editing
     public static let mobile_composer_keep_editing = LocalizedText(key: "mobile.composer.keep_editing", args: [])
+
+    /// This room is encrypted now. This text stays only until the app is closed.
+    public static let mobile_composer_kept_memory = LocalizedText(key: "mobile.composer.kept_memory", args: [])
+
+    /// Not connected to the server: the message was not sent.
+    public static let mobile_composer_not_connected = LocalizedText(key: "mobile.composer.not_connected", args: [])
 
     /// one: A reply can quote at most %{count} message.
     /// many: A reply can quote at most %{count} messages.
@@ -1182,6 +1197,12 @@ public enum L10n {
 
     /// The message you are editing has unsaved changes. Discard them?
     public static let mobile_composer_unsaved_edit = LocalizedText(key: "mobile.composer.unsaved_edit", args: [])
+
+    /// A message from before is not confirmed yet. It is checked once the server answers.
+    public static let mobile_composer_unsent_waiting = LocalizedText(key: "mobile.composer.unsent_waiting", args: [])
+
+    /// The message before this one is still on its way.
+    public static let mobile_composer_waits = LocalizedText(key: "mobile.composer.waits", args: [])
 
     /// Server: %{server}
     public static func mobile_confirm_server(server: some TextArgument) -> LocalizedText {
@@ -1563,6 +1584,12 @@ public enum L10n {
 
     /// Join this room to read its messages.
     public static let mobile_join_to_read = LocalizedText(key: "mobile.join.to_read", args: [])
+
+    /// Drafts and unsent messages of this workspace will be deleted from this phone.
+    public static let mobile_leave_unsent = LocalizedText(key: "mobile.leave.unsent", args: [])
+
+    /// Delete drafts and unsent messages?
+    public static let mobile_leave_unsent_title = LocalizedText(key: "mobile.leave.unsent_title", args: [])
 
     /// The browser reported a sign-in error: “%{error}”
     public static func mobile_link_auth_error(error: some TextArgument) -> LocalizedText {
@@ -2008,6 +2035,19 @@ public enum L10n {
     /// The picture did not load. Tap to try again.
     public static let mobile_room_image_failed = LocalizedText(key: "mobile.room.image_failed", args: [])
 
+    /// This message is in a thread. This test version cannot open threads yet.
+    public static let mobile_room_in_thread_later = LocalizedText(key: "mobile.room.in_thread_later", args: [])
+
+    /// %{room}: your message may have been sent. Open the room to look.
+    public static func mobile_room_left_maybe_sent(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.left_maybe_sent", args: [TextArg(name: "room", value: room.textValue)])
+    }
+
+    /// %{room}: your message was not sent. Open the room to try again.
+    public static func mobile_room_left_not_sent(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.left_not_sent", args: [TextArg(name: "room", value: room.textValue)])
+    }
+
     /// Load older messages
     public static let mobile_room_load_older = LocalizedText(key: "mobile.room.load_older", args: [])
 
@@ -2019,6 +2059,12 @@ public enum L10n {
     /// Marked as read
     public static let mobile_room_marked_read = LocalizedText(key: "mobile.room.marked_read", args: [])
 
+    /// This message may have been sent
+    public static let mobile_room_maybe_sent = LocalizedText(key: "mobile.room.maybe_sent", args: [])
+
+    /// The server did not confirm it. Retry does not send it twice.
+    public static let mobile_room_maybe_sent_why = LocalizedText(key: "mobile.room.maybe_sent_why", args: [])
+
     /// +%{count}
     public static func mobile_room_more_reactions(count: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.more_reactions", args: [TextArg(name: "count", value: count.textValue)])
@@ -2026,6 +2072,9 @@ public enum L10n {
 
     /// No app can open this link.
     public static let mobile_room_no_app_for_link = LocalizedText(key: "mobile.room.no_app_for_link", args: [])
+
+    /// This test version cannot write in encrypted rooms yet.
+    public static let mobile_room_no_encrypted_writing = LocalizedText(key: "mobile.room.no_encrypted_writing", args: [])
 
     /// Messages not sent: %{count}
     public static func mobile_room_not_sent_count(count: some TextArgument) -> LocalizedText {
@@ -2035,7 +2084,7 @@ public enum L10n {
     /// This test version cannot show messages yet. Nothing is marked as read.
     public static let mobile_room_not_yet = LocalizedText(key: "mobile.room.not_yet", args: [])
 
-    /// This test version only shows messages. Writing, joining, threads, files and calls come later.
+    /// This test version cannot join rooms, open threads, send files or call yet.
     public static let mobile_room_only_reading = LocalizedText(key: "mobile.room.only_reading", args: [])
 
     /// Couldn't open the room: %{error}

@@ -4,6 +4,7 @@
 //! controls that edit and delete one or say who is typing.
 
 use super::*;
+use crate::answers::failure;
 use crate::mock_rc::fixture;
 
 /// `API_Upper_Count_Limit`.
@@ -28,22 +29,18 @@ fn refused(kind: &str, text: &str) -> Reply {
     )
 }
 
-fn failure(status: u16, error: &str) -> Reply {
-    Reply::json(status, json!({"success": false, "error": error}))
-}
-
 fn not_allowed() -> Reply {
     refused("error-not-allowed", "Not allowed")
 }
 
 /// Whether the user may read the room: a member, or it is a channel.
-fn readable(row: &Row) -> bool {
+pub(super) fn readable(row: &Row) -> bool {
     row.sub.is_some() || row.room["t"] == "c"
 }
 
 /// The requests.
 impl State {
-    fn room(&self, rid: &str) -> Option<&Row> {
+    pub(super) fn room(&self, rid: &str) -> Option<&Row> {
         self.rows.iter().find(|row| row.rid() == rid)
     }
 
@@ -274,7 +271,7 @@ impl State {
             let room = &mut self.rows[row].room;
             merge(room, &json!({"lastMessage": m, "_updatedAt": iso(now)}));
         }
-        self.tell_message(&self.rows[row].room, &m);
+        self.tell_message(row, &m);
         if last {
             self.tell_room("updated", &self.rows[row].room);
         }

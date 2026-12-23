@@ -369,6 +369,17 @@ pub struct MessageRow {
     /// server's period changes: its `revision` changes with it.
     #[uniffi(default = false)]
     pub follows_previous: bool,
+    /// Beside `Delivery::Failed` only: an attempt to send the message ended
+    /// without the server's own word on it (the answer was lost, a time-out,
+    /// a proxy's page), and nothing has settled it since. Others may read it
+    /// already: say "This message may have been sent", never "not sent".
+    /// `Room.retry_send` does not send it twice (the server keeps one message
+    /// per id), and the server's copy turns the row `Sent` whenever it comes.
+    /// `false`: as far as is known the message is not on the server, by its
+    /// own answer or because the request never left the device; the server's
+    /// copy may still turn the row `Sent`.
+    #[uniffi(default = false)]
+    pub maybe_sent: bool,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -438,7 +449,8 @@ pub enum Delivery {
     Sent,
     /// On its way: draw it dimmed.
     Sending,
-    /// Sending failed: offer `Room.retry_send` and `Room.discard`.
+    /// Sending failed: offer `Room.retry_send` and `Room.discard`. The message
+    /// may be on the server all the same: `MessageRow.maybe_sent`.
     Failed {
         error: ErrorInfo,
     },
@@ -621,13 +633,21 @@ impl fmt::Debug for Asset {
     }
 }
 
+/// What the account knows of a failed send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FailedSend {
+    pub error: ErrorInfo,
+    /// [`MessageRow::maybe_sent`].
+    pub maybe_sent: bool,
+}
+
 /// What a timeline snapshot is built from besides the workspace.
 pub(crate) struct TimelineInput<'a> {
     pub ws: &'a Workspace,
     pub url: &'a ServerUrl,
     pub rid: &'a str,
-    /// Failed sends of this room: message id to the error.
-    pub failed: &'a HashMap<String, ErrorInfo>,
+    /// Failed sends of this room by message id.
+    pub failed: &'a HashMap<String, FailedSend>,
     /// The error of the last history page, if it failed. Shown only while
     /// the timeline records that page as failed (`Pagination::error`); without
     /// it, the timeline's text becomes an `Internal` error.
@@ -777,7 +797,7 @@ pub(crate) struct ThreadInput<'a> {
     pub rid: &'a str,
     pub tmid: &'a str,
     /// Failed sends of the room (replies included).
-    pub failed: &'a HashMap<String, ErrorInfo>,
+    pub failed: &'a HashMap<String, FailedSend>,
     /// The error of the thread's last page (as `TimelineInput`).
     pub history_error: Option<&'a ErrorInfo>,
     pub parent_error: Option<ErrorInfo>,
@@ -1166,7 +1186,7 @@ pub(crate) fn dm_partner<'e>(ws: &Workspace, e: &'e RoomEntry) -> Option<&'e str
 struct RowContext<'a> {
     ws: &'a Workspace,
     url: &'a ServerUrl,
-    failed: &'a HashMap<String, ErrorInfo>,
+    failed: &'a HashMap<String, FailedSend>,
     real_names: bool,
     /// The room subscription's unread threads, built once per snapshot.
     marks: Option<ThreadMarks<'a>>,
@@ -1268,6 +1288,9 @@ fn row_of(
     let in_thread = tmid
         .filter(|_| cx.room_view && cx.threads_on && m.tshow == Some(true))
         .map(|t| cx.excerpts.get(t).map(|e| e.1.clone()).unwrap_or_default());
+    let failed = matches!(state, DeliveryState::Failed { .. })
+        .then(|| cx.failed.get(&m.id))
+        .flatten();
     let mut row = MessageRow {
         id: m.id.clone(),
         revision: 0,
@@ -1298,13 +1321,10 @@ fn row_of(
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
             DeliveryState::Failed { error, .. } => Delivery::Failed {
-                error: cx
-                    .failed
-                    .get(&m.id)
-                    .cloned()
-                    .unwrap_or_else(|| generic_error(error)),
+                error: failed.map_or_else(|| generic_error(error), |f| f.error.clone()),
             },
         },
+        maybe_sent: failed.is_some_and(|f| f.maybe_sent),
         body,
     };
     let used = limit - budget.get();
@@ -1749,7 +1769,7 @@ mod tests {
     }
 
     struct Snap<'a> {
-        failed: HashMap<String, ErrorInfo>,
+        failed: HashMap<String, FailedSend>,
         history_error: Option<ErrorInfo>,
         real_names: Option<bool>,
         scheme: IndicatorScheme,
@@ -2361,8 +2381,20 @@ mod tests {
             kind: ErrorKind::Network,
             reason: Some("connection reset".into()),
         };
-        input.failed.insert(failed.id.clone(), error.clone());
+        let record = |maybe_sent| FailedSend {
+            error: error.clone(),
+            maybe_sent,
+        };
+        input.failed.insert(failed.id.clone(), record(false));
+        // Of no failed row: nothing is said beside `Sending`.
+        input.failed.insert(sending.id.clone(), record(true));
+        let certain = row(&input.take().unwrap(), &failed.id).clone();
+        input.failed.insert(failed.id.clone(), record(true));
         let s = input.take().unwrap();
+        assert!(!certain.maybe_sent && row(&s, &failed.id).maybe_sent);
+        assert_ne!(certain.revision, row(&s, &failed.id).revision);
+        assert!(!row(&s, &sending.id).maybe_sent);
+        assert!(!row(&s, &restored.id).maybe_sent);
         assert_eq!(row(&s, &sending.id).delivery, Delivery::Sending);
         assert_eq!(row(&s, &failed.id).delivery, Delivery::Failed { error });
         assert_eq!(

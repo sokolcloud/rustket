@@ -37,7 +37,8 @@ pub fn parse_fingerprint(s: &str) -> Result<Fingerprint> {
         .chars()
         .filter(|c| !matches!(c, ':' | ' ' | '-'))
         .collect();
-    let bytes = hex::decode(&clean).map_err(|e| Error::Tls(format!("bad fingerprint: {e}")))?;
+    let bytes =
+        hex::decode(&clean).map_err(|e| Error::Tls(format!("bad fingerprint: {e}").into()))?;
     bytes
         .try_into()
         .map_err(|_| Error::Tls("fingerprint must be 32 bytes".into()))
@@ -117,7 +118,7 @@ impl TlsConfig {
         let rejected: RejectedChains = Arc::new(Mutex::new(HashMap::new()));
         let verifier = PinningVerifier {
             inner: rustls_platform_verifier::Verifier::new(provider.clone())
-                .map_err(|e| Error::Tls(e.to_string()))?,
+                .map_err(|e| Error::Tls(e.to_string().into()))?,
             pinned: self.pinned.clone(),
             rejected: rejected.clone(),
         };
@@ -135,7 +136,7 @@ fn client_config_with(
 ) -> Result<ClientConfig> {
     Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|e| Error::Tls(e.to_string()))?
+        .map_err(|e| Error::Tls(e.to_string().into()))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth())

@@ -883,6 +883,8 @@ the notice.
   is part of `revision`: the oldest row can turn `true` when the page above
   arrives, and rows turn when the server's setting changes. Android does not
   read it yet: `GroupingRules` groups with Rocket.Chat's default, 300 s.
+  `MessageRow.maybe_sent`, beside `Failed` only: the message may be on the
+  server all the same (Whether a failed message may have arrived, below).
   A text too large for the row is cut (Sizes of a row, below). System types
   hidden by the server's or the room's settings, `command` messages, and
   messages whose id is longer than 255 bytes are not in `rows`; a sender
@@ -1187,6 +1189,52 @@ the notice.
   `Failed` message again under the same id with the same whole text (the
   room checks apply first); `discard(id)` removes a `Failed` or `Sending`
   row (one on its way may still arrive).
+- Whether a failed message may have arrived is `MessageRow.maybe_sent`, and
+  only that: the kind of the error does not tell (a connection never made
+  and a lost answer are both `Network`). `true` beside `Failed` when an
+  attempt ended without the server's own word on it and nothing has settled
+  it since: say that the message may have been sent, never that it was not.
+  The rule is `error::outcome_unknown`, a `match` over every
+  `rocketchat::Error`. Certain: a connection that could not be made, also
+  one that timed out or failed in TLS while it was made (a network's login
+  page on the server's port); Rocket.Chat's JSON answers below
+  500, a rate limit, a rejected session and a two-factor question among
+  them; an address or a certificate refused; a text that could not be
+  encrypted. Uncertain: any other transport failure, an answer from 500, a
+  page that is not Rocket.Chat's (a proxy's, but for 401 and 429, which are
+  certain whoever says them), a redirect not followed, and an answer that
+  could not be read.
+  - A certain failure after an uncertain one leaves the flag `true`: the
+    earlier attempt may have arrived. The ids are kept beside the errors
+    (`RoomsState::unsure`), also while a retry runs, as long as the message
+    is pending. The server's copy, from the stream, a page or a sync, turns
+    the row `Sent` at any time; `discard`, the end of the room and of the
+    session forget it.
+  - A deletion the account hears of (`deleteMessage`, the ids of a
+    `deleteMessageBulk`, the `deleted` of a room sync) settles a message
+    that waits here under that id: it had arrived, so its row goes and does
+    not come back (`rooms::deleted`). These come only for open rooms. A
+    prune told as a time range alone takes the row out of the open room; it
+    is back, still unsure, once the room is opened again. A message deleted while its room was closed still says "may have been
+    sent", and where the server removed it a retry posts it again: the id
+    is free.
+  - A retry sends the same id, and the server keeps one message per id: it
+    refuses the second one with a 400 that has no code (`Cannot read
+    properties of undefined (reading 'starred')` on 8.9.1), also with another
+    text. So when a retry of a message that may have arrived is refused (HTTP
+    4xx in its JSON, not 401 or 429, or a filter's page with a 4xx, not a
+    proxy's 408), the send's task asks `chat.getMessage` once, for at most 10
+    s; the row is `Sending` until then. Found with this id, in this room, by
+    this user: the row is `Sent`, or it goes when the message is `_hidden`
+    (deleted since, on a server that keeps deleted messages). No such message
+    (a bare `{"success": false}`): the refusal stands and `maybe_sent` is
+    `false` from then on. Any other answer, or none: the refusal stands and
+    `maybe_sent` stays `true`. Nothing is asked after a first attempt.
+  - Not told apart: a message the server stored and then refused because one
+    of its own later steps failed. Its row says "not sent" until the copy
+    arrives. Uploads have no such flag.
+  - Android does not read the field yet; it has the question after a refused
+    retry without a change of its own.
 - Acting on a message: `message_actions(id)` lists what the user may do
   with row `id` now, as `MessageAction` in menu order: `React`, `Quote`,
   `Reactions` (who reacted), `CopyLink`, `Edit`, `Delete`. A screen shows
@@ -5953,11 +6001,15 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   server's `id` and `url`, and `user` and `token` for a token link of a test
   (the token is good until a session made from it signs out: a test that
   needs it after that starts a new server);
-  `requests`, `sockets`, `kill`, `refuse`; `revoke` ends every token,
+  `requests`, `sockets`, `kill`, `refuse`; `port?open=0` closes the port and
+  ends the live sockets, so that a connection cannot be made (`refuse` takes it
+  and drops it, which reads as a lost answer), `open=1` opens the same port
+  again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message`
-  with `&how=ok|hold|cut|not-found|error|limit` sets how these requests are
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|send`
+  with `&how=ok|hold|cut|not-found|error|limit` (for `send` also `lost` and
+  `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
   answer with `ok`; let it go within 60 seconds, then the app gives up and the call fails. One that is cut or not
   found changes nothing on the server (no code is counted, no mail goes out).
@@ -5965,13 +6017,40 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `login` covers the login of a browser's return and the polls as well.
   `rooms` are `rooms.get` and `subscriptions.get`, of the first load and of every
   catch-up; `avatars` everything below `/avatar/`, `history` `rooms.history`,
-  `read` `subscriptions.read`, `sync` `chat.syncMessages`, `info` `rooms.info` and
-  `message` `chat.getMessage`. `limit` refuses the next request only, for 2
-  seconds; `not-found` is refused for `history`, since the client then asks an
-  older method. A held `read` marks the room at once, only its answer waits.
+  `read` `subscriptions.read`, `sync` `chat.syncMessages`, `info` `rooms.info`,
+  `message` `chat.getMessage` and `send` `chat.sendMessage`. `limit` refuses the
+  next request only, for 2 seconds; `not-found` is refused for `history`, since
+  the client then asks an older method, and for `send`. A held `read` marks the
+  room at once, only its answer waits.
   `reads` lists the `subscriptions.read` that reached the server, with the
   newest message of the room then and the machine's time. What is held is
   answered as it was when it was asked for.
+- **Sending against the mock** (`world/sending.rs`). In every scene with rows
+  `chat.sendMessage` keeps the message under the client's id, reads the room for
+  the user and refuses in the order and words of the server's `canSendMessage`,
+  each time with the private notice of `rocket.cat` (none for a text that is
+  too long, which is refused first of all). An id that is there already gets
+  the server's 400 with the "starred" text, and nothing changes. A line
+  `[ ](<address of a message>)` at the start becomes a quote; other markup stays
+  text. A thread reply shown in the room too (`tshow`) does not read the room.
+  The real server takes five messages a second, the mock any number.
+  - `echo?how=after|before|never`: when the sockets hear of a sent message. The
+    app takes their copy as the server's word, so with `before` a held send is
+    `Sent` at once; `after` (the default) tells once the answer is written or
+    broken off, so a held one stays `Sending`. What is told late is told as it
+    is by then. A reconnect meanwhile syncs the room and brings the message.
+  - `answer?on=send`: `hold` and `lost` keep the message, `cut`, `error`,
+    `limit` and `refused` do not. `lost` with `echo=never` is the case of
+    `maybe_sent` that only a retry or a sync settles. Set while a send is
+    held, `lost` and `cut` break that one off too: a row that was `Sending`
+    for as long as the test wanted then fails with `maybe_sent`.
+  - `sent` lists every request that came in whole, with `stored` for the one
+    that put the message into the room.
+  - `rooms?do=state&rid=…` with one of `ro`, `archived`, `muted`, `blocked`,
+    `blocker` and `encrypted` as `=1` or `=0` changes who may write (`blocked`:
+    the partner blocked the user, `blocker`: the user the partner), without the
+    system line a real server writes. `setting?key=Message_MaxAllowedSize&value=…`
+    changes that setting alone.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -5988,7 +6067,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|edit|delete|typing|read|remove|add|rename`,
+  `rooms?do=message|edit|delete|typing|read|state|remove|add|rename`,
   `presence?user=…&status=…`,
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
@@ -6034,7 +6113,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read, no login options asked for while suspended, two running fetches of the options with one losing its connection halfway |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
-| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
+| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, `maybe_sent` (which ends of a send leave it open; a lost answer and then the stream's copy, a refused retry that finds the message, finds it deleted, finds none, gets an unclear answer or none within 10 s, a retry refused by a filter's page, a deletion heard by an event, a list of ids or a sync, a certain failure, other rows published during the retry, a discard in each state, a sign-out; in a thread), reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
@@ -7206,6 +7285,7 @@ rule changes, change the table and both rules.
 |---|---|---|
 | `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`; written for the iPhone's Kit tests as well |
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
+| `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -7331,6 +7411,58 @@ member is null.
   control characters as JSON escapes; one of them anywhere means false. Meant
   are Unicode's categories Zs, Zl, Zp and Cc. Format characters (Cf), such as
   U+200B and U+2060, do not count: such an address opens.
+
+`composer.json` has five lists. Ids are message ids.
+
+`back`, the text in the field after a refused send (`Composer.refused`):
+
+- `taken`: the field when it was sent, white space included, never blank;
+  `typed`: the field when the refusal came.
+- `text`: `taken`, and below it, after one line break, `typed` unless that is
+  empty. Nothing is trimmed.
+
+`excerpt`, the text on the bar above the field that names a quoted message
+(`ReplyRules.draft`):
+
+- `line`: the message's first line that is not blank, as drawn. It holds no
+  line break and of the control characters only the tab.
+- `shown`: without the white space at its ends (Unicode's categories Zs, Zl and
+  Zp and the tab; format characters such as U+200B stay), then at most 80
+  UTF-16 units and `…` when something is missing. A surrogate pair is never
+  halved, so it may be 79; a letter and its accent or the parts of a joined
+  emoji may be parted.
+
+`quotes`, what is quoted after a refused send:
+
+- `sent`: the quotes the send took; `since`: those chosen after it, at most 20
+  different ones with the first.
+- `quotes`: both in this order, each id once, at its first place.
+
+`older`, a quote that is not among the loaded rows (`QuoteRules`), in a room
+whose first page is loaded and where no page is loading, not in a thread:
+
+- `ids`: the quoted ids; `rows`: the loaded ones; `hasMoreBefore`; `failed`:
+  there is a `history_error`.
+- `needsOlder`: the send asks for an older page first; `notLoaded`: a refusal
+  says that the message is not loaded, not that it is gone.
+
+`failure`, the sentence for a send that was refused or failed
+(`SendText.failure`):
+
+- `kind`: an `ErrorKind`, its first letter small, without further detail: no
+  host, no reason and no time, of `unauthorized` and `storage` the reason
+  `Other`. Only `server` has a reason, which is not shown. `refusal`: a
+  `Refusal` beside `"refused"`, else null.
+- `send`: the header's `SendAvailability`, `{"encryptionRequired": block}` with
+  an `EncryptionBlock`, or null without a header.
+- `quoting`: the message quotes; `notLoaded`: as in `older`.
+- `key`: the sentence's key, without its arguments.
+- Not in the table, because the two apps say something else there:
+  `notConnected`, `notSignedIn`, `unknownRoom`, and `commandNotSent` with a
+  quote.
+- `ComposerRulesTest` demands every other kind and every refusal, every `send`
+  for `encryptionRequired` and `roomNotWritable`, and the four combinations of
+  a quote for `invalidArgument`.
 
 `letter-avatar.json` has one member, `letter`:
 
@@ -7903,8 +8035,11 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   how long the server keeps the deletion records a delta after a long
   suspension relies on is not verified (the facade loads in full after
   24 h).
-- `retry_send` sends the same message id again; how the server answers a
-  duplicate id when the first send did arrive is not verified.
+- `retry_send` sends the same message id again. When the first send did
+  arrive, Rocket.Chat 8.9.1 stores nothing and answers a 400 without a code
+  (`live_same_id_twice` in `crates/rocketchat/tests/live.rs`); the facade
+  then looks for the message (`MessageRow.maybe_sent`, above). Other server
+  versions were not tried.
 - Browser logins: OAuth (legacy and modern flow) and SAML (modern flow on
   and off) run against Keycloak in the live tests (SAML after
   `dev/setup-saml.sh`, the modern flow after `dev/setup-modern-flow.sh`; the

@@ -30,8 +30,8 @@
 //!   and answer with [`Reply::method_result`] or [`Reply::method_error`];
 //!   [`Request::method_frame`] reads the method's parameters.
 //! - **Held replies**: [`Reply::held`] keeps a reply back until its [`Gate`]
-//!   opens (the request is logged at once); [`Reply::hang`] never answers,
-//!   and [`MockRc::abandoned`] counts those whose client closed the
+//!   opens or is cut (the request is logged at once); [`Reply::hang`] never
+//!   answers, and [`MockRc::abandoned`] counts those whose client closed the
 //!   connection.
 //! - **Public settings** come from a map ([`MockRc::set_setting`]), filtered by
 //!   the `_id` query like the server does.
@@ -46,8 +46,9 @@
 //!   [`MockRc::stream`] send frames to every live DDP socket.
 //! - **Faults**: [`MockRc::kill`] drops the live DDP sockets;
 //!   [`MockRc::close`] closes the listening port (no new connection can be
-//!   made, the live sockets stay); [`Reply::cut`] closes a REST connection
-//!   once its request is read;
+//!   made, the live sockets stay), [`MockRc::shut`] ends those too, and
+//!   [`MockRc::reopen`] opens the same port again; [`Reply::cut`] closes a
+//!   REST connection once its request is read;
 //!   [`MockRc::refuse`] drops every new connection (REST and DDP: the server is
 //!   unreachable); [`MockRc::refuse_websocket`] answers the WebSocket with a
 //!   404 (a proxy that passes only REST); [`MockRc::stall`] accepts new DDP sockets and never reads
@@ -57,7 +58,9 @@
 //! - **Sockets over time**: when each DDP socket was accepted and when the
 //!   mock saw it end ([`MockRc::ddp_spans`], [`MockRc::ddp_overlap`]).
 //! - **Interception**: [`MockRc::intercept`] sees every REST request before
-//!   its route and may answer in its place or hold the route's answer.
+//!   its route and may answer in its place, or hold or lose the route's answer.
+//! - **After an answer**: [`Reply::then`] runs once the answer is written or
+//!   broken off.
 //! - **Log**: every REST request ([`MockRc::requests`]) and every client DDP
 //!   frame ([`MockRc::ddp_frames`]), with bounded waits that fail the test
 //!   instead of hanging.
@@ -66,6 +69,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -99,7 +103,15 @@ pub fn fixture(name: &str) -> String {
 
 /// Holds back the replies it was given to ([`Reply::held`]) until opened.
 #[derive(Clone, Debug)]
-pub struct Gate(Arc<watch::Sender<bool>>);
+pub struct Gate(Arc<watch::Sender<Held>>);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Held {
+    Back,
+    Go,
+    /// The connection breaks off in place of the answer.
+    Cut,
+}
 
 impl Default for Gate {
     fn default() -> Self {
@@ -109,17 +121,35 @@ impl Default for Gate {
 
 impl Gate {
     pub fn new() -> Self {
-        Self(Arc::new(watch::Sender::new(false)))
+        Self(Arc::new(watch::Sender::new(Held::Back)))
     }
 
     /// Lets every held reply go, now and later.
     pub fn open(&self) {
-        self.0.send_replace(true);
+        self.0.send_replace(Held::Go);
     }
 
-    async fn wait(&self) {
+    /// Breaks off the connection of every held reply.
+    pub fn cut(&self) {
+        self.0.send_replace(Held::Cut);
+    }
+
+    /// Waits until the gate opens (`true`) or is cut.
+    async fn wait(&self) -> bool {
         let mut rx = self.0.subscribe();
-        let _ = rx.wait_for(|open| *open).await;
+        rx.wait_for(|held| *held != Held::Back)
+            .await
+            .is_ok_and(|held| *held == Held::Go)
+    }
+}
+
+/// What runs after an answer ([`Reply::then`]).
+#[derive(Clone)]
+pub struct After(Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for After {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("After")
     }
 }
 
@@ -135,6 +165,10 @@ pub struct Reply {
     pub cut: bool,
     /// Answer only once this gate opens.
     pub gate: Option<Gate>,
+    /// Answer no sooner than this.
+    pub not_before: Option<Instant>,
+    /// Runs once the answer is written or the connection broke off.
+    pub after: Option<After>,
     /// Send no `content-length`: the body ends when the connection closes.
     pub unsized_body: bool,
     /// Send the head and this many bytes of the body, then the rest once
@@ -161,6 +195,8 @@ impl Reply {
             hang: false,
             cut: false,
             gate: None,
+            not_before: None,
+            after: None,
             unsized_body: false,
             body_gate: None,
             bytes: None,
@@ -185,6 +221,20 @@ impl Reply {
     /// The same reply, sent once `gate` opens.
     pub fn held(mut self, gate: &Gate) -> Self {
         self.gate = Some(gate.clone());
+        self
+    }
+
+    /// The same reply, sent at `at` or later; a held one once its gate is
+    /// open too.
+    pub fn no_sooner(mut self, at: Instant) -> Self {
+        self.not_before = Some(at);
+        self
+    }
+
+    /// The same reply; `f` runs once it is written, or once the connection
+    /// broke off without it.
+    pub fn then(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        self.after = Some(After(Arc::new(f)));
         self
     }
 
@@ -321,6 +371,9 @@ pub enum Take {
     Instead(Reply),
     /// Its route answers, and the answer is sent once the gate opens.
     Hold(Gate),
+    /// Its route does its work, and the connection breaks off where the
+    /// answer would be sent.
+    Lose,
 }
 
 type MethodHandler = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
@@ -336,6 +389,8 @@ struct State {
     /// DDP methods that are logged and never answered.
     unanswered: Vec<String>,
     refuse: bool,
+    /// [`MockRc::shut`]: a DDP socket that was still being made is dropped.
+    shut: bool,
     /// WebSocket upgrades are answered as REST (a 404): a proxy that passes
     /// only REST.
     no_websocket: bool,
@@ -407,8 +462,8 @@ enum Ctl {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
-    /// [`MockRc::close`]: the listening socket goes.
-    close: tokio::sync::Notify,
+    /// Whether the port listens ([`MockRc::close`], [`MockRc::reopen`]).
+    listening: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -451,6 +506,7 @@ impl MockRc {
                 methods: HashMap::new(),
                 unanswered: Vec::new(),
                 refuse: false,
+                shut: false,
                 no_websocket: false,
                 stall: false,
                 token_ok: true,
@@ -471,7 +527,7 @@ impl MockRc {
                 unread: HashMap::new(),
             }),
             changed: Condvar::new(),
-            close: tokio::sync::Notify::new(),
+            listening: watch::Sender::new(true),
         });
         let tls = cert.is_some();
         let (port_tx, port_rx) = std::sync::mpsc::channel();
@@ -484,8 +540,10 @@ impl MockRc {
                     .build()
                     .unwrap();
                 rt.block_on(async move {
-                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                    let mut listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap();
+                    port_tx.send(address.port()).unwrap();
+                    let mut listening = server.listening.subscribe();
                     let acceptor = cert.map(|(c, k)| tls_acceptor(c, k));
                     loop {
                         let stream = tokio::select! {
@@ -493,11 +551,16 @@ impl MockRc {
                                 Ok((stream, _)) => stream,
                                 Err(_) => return,
                             },
-                            () = server.close.notified() => {
+                            _ = async { listening.wait_for(|on| !on).await.is_ok() } => {
                                 // New connections are refused by the system;
                                 // the live ones (the DDP sockets) go on.
+                                // The port is not kept bound meanwhile:
+                                // macOS drops a connection to a bound port
+                                // that does not listen, and answers nothing.
                                 drop(listener);
-                                return std::future::pending().await;
+                                let _ = listening.wait_for(|on| *on).await;
+                                listener = bind(address).await;
+                                continue;
                             }
                         };
                         let server = server.clone();
@@ -662,6 +725,11 @@ impl MockRc {
         self.shared.lock().settings.insert(id.to_owned(), value);
     }
 
+    /// A public setting's value, `None` when it is not set.
+    pub fn setting(&self, id: &str) -> Option<Value> {
+        self.shared.lock().settings.get(id).cloned()
+    }
+
     /// The `result` of the DDP method `name` (`f` gets the method frame).
     pub fn method_result(&self, name: &str, f: impl Fn(&Value) -> Value + Send + Sync + 'static) {
         self.shared
@@ -761,20 +829,40 @@ impl MockRc {
         }
     }
 
-    /// Closes the listening port for good: a new connection (REST or DDP)
-    /// cannot be made, the live DDP sockets stay. Returns once a connection
-    /// to the port is refused (the listener goes in the mock's own task: a
-    /// connection made before would be reset after it was made, which reads
-    /// as a lost answer); panics when the port is still open after 10 s.
+    /// Closes the listening port until [`Self::reopen`]: a new connection
+    /// (REST or DDP) cannot be made, the live DDP sockets stay. Returns once
+    /// a connection to the port is refused (the listener goes in the mock's
+    /// own task: a connection made before would be reset after it was made,
+    /// which reads as a lost answer); panics when the port is still open after 10 s.
     pub fn close(&self) {
-        self.shared.close.notify_one();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+        self.listen(false);
+    }
+
+    /// [`Self::close`], and the live DDP sockets end. A REST request that is
+    /// under way (a held one) goes on.
+    pub fn shut(&self) {
+        self.shared.lock().shut = true;
+        self.listen(false);
+        self.kill();
+    }
+
+    /// Opens the port that [`Self::close`] or [`Self::shut`] closed. Returns
+    /// once a connection can be made.
+    pub fn reopen(&self) {
+        self.shared.lock().shut = false;
+        self.listen(true);
+    }
+
+    fn listen(&self, on: bool) {
+        self.shared.listening.send_replace(on);
+        let deadline = Instant::now() + WAIT;
+        while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok() != on {
+            let is = if on { "closed" } else { "open" };
             assert!(
-                std::time::Instant::now() < deadline,
-                "the mock's port is still open 10 s after close"
+                Instant::now() < deadline,
+                "the mock's port is still {is} after {WAIT:?}"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -970,6 +1058,18 @@ fn tls_acceptor(cert: Vec<u8>, key: Vec<u8>) -> tokio_rustls::TlsAcceptor {
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
+/// Listens on `address`, which an earlier listener has left.
+async fn bind(address: SocketAddr) -> TcpListener {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match TcpListener::bind(address).await {
+            Ok(listener) => return listener,
+            Err(e) => assert!(Instant::now() < deadline, "the mock's port is taken: {e}"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// A plain connection: a WebSocket upgrade becomes DDP, anything else REST.
 async fn serve_plain(server: Arc<Shared>, stream: TcpStream) {
     let mut head = [0u8; 2048];
@@ -1004,14 +1104,31 @@ async fn serve_http<S: AsyncRead + AsyncWrite + Unpin>(server: &Arc<Shared>, mut
         Take::Route => route(),
         Take::Instead(reply) => reply,
         Take::Hold(gate) => route().held(&gate),
+        Take::Lose => Reply {
+            cut: true,
+            ..route()
+        },
     };
     {
         let mut st = server.lock();
         st.requests.push(req);
     }
     server.changed.notify_all();
-    if let Some(gate) = &reply.gate {
-        gate.wait().await;
+    // The connection is over when this returns.
+    answer(server, s, &reply).await;
+    if let Some(After(f)) = &reply.after {
+        f();
+    }
+}
+
+async fn answer<S: AsyncRead + AsyncWrite + Unpin>(server: &Shared, mut s: S, reply: &Reply) {
+    if let Some(gate) = &reply.gate
+        && !gate.wait().await
+    {
+        return;
+    }
+    if let Some(at) = reply.not_before {
+        tokio::time::sleep_until(at.into()).await;
     }
     if reply.cut {
         return;
@@ -1160,6 +1277,9 @@ async fn serve_ddp(server: Arc<Shared>, stream: TcpStream) {
     let own = tx.clone();
     let (idx, stall) = {
         let mut st = server.lock();
+        if st.shut {
+            return;
+        }
         st.ddp_connections += 1;
         st.conns.push(tx);
         st.spans.push((Instant::now(), None));

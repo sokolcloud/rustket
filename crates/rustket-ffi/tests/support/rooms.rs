@@ -379,7 +379,9 @@ impl RoomsMock {
         }
     }
 
-    fn send_reply(&self, r: &super::mock_rc::Request) -> Reply {
+    /// Stores the message of a `chat.sendMessage` and answers its copy, as
+    /// `send_fail` and `send_gate` say.
+    pub fn send_reply(&self, r: &super::mock_rc::Request) -> Reply {
         let gate = self.send_gate.lock().unwrap().take();
         let reply = if take_one(&self.send_fail) {
             server_error("sending is broken")

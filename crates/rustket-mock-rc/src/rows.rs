@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 /// When a room was made, unless its row says otherwise.
 const CREATED: &str = "2026-12-01T08:00:00.000Z";
 /// The key of the encrypted room.
-const NOBODYS_KEY: &str = "00000000-0000-4000-8000-000000000000";
+pub const NOBODYS_KEY: &str = "00000000-0000-4000-8000-000000000000";
 
 #[derive(Clone)]
 pub struct User {
@@ -161,6 +161,37 @@ pub fn paragraphs(text: &str) -> Value {
         }
     };
     text.lines().map(line).collect()
+}
+
+/// The attachment that quotes `m` (`lib/createQuoteAttachment.ts`). What `m`
+/// itself quotes is in it, what those quote is not (`Message_QuoteChainLimit`
+/// is 2).
+pub fn quote(m: &Value, link: &str) -> Value {
+    let who = m["u"]["username"].as_str().unwrap_or_default();
+    let name = if m["alias"].is_string() {
+        &m["alias"]
+    } else {
+        &m["u"]["name"]
+    };
+    let is_quote = |a: &Value| a["message_link"].is_string();
+    let mut kept = m["attachments"].as_array().cloned().unwrap_or_default();
+    for a in kept.iter_mut().filter(|a| is_quote(a)) {
+        if let Some(deeper) = a["attachments"].as_array_mut() {
+            deeper.retain(|a| !is_quote(a));
+        }
+    }
+    json!({"text": m["msg"], "md": m["md"], "message_link": link, "author_name": name,
+           "author_icon": format!("/avatar/{who}"), "attachments": kept, "ts": m["ts"]})
+}
+
+/// The tree of a line `[ ](<url>)` with `rest` right after it.
+pub fn quote_line(url: &str, rest: &str) -> Value {
+    let mut line =
+        vec![json!({"type": "LINK", "value": {"src": plain(url), "label": [plain(" ")]}})];
+    if !rest.is_empty() {
+        line.push(plain(rest));
+    }
+    json!({"type": "PARAGRAPH", "value": line})
 }
 
 fn plain(text: &str) -> Value {

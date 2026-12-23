@@ -357,12 +357,17 @@
     <string name="mobile_card_local_time">เวลาท้องถิ่น %1$s</string>
     <string name="mobile_card_message">ส่งข้อความ</string>
     <string name="mobile_card_unknown_user">ไม่มีผู้ใช้นี้หรือถูกปิดใช้งานแล้ว</string>
+    <string name="mobile_composer_came_back">ข้อความนี้ไม่อยู่ในห้อง เนื้อหาของข้อความกลับมาอยู่ในช่องพิมพ์แล้ว</string>
+    <string name="mobile_composer_came_back_unsure">ข้อความนี้อาจถูกส่งไปแล้ว โปรดตรวจสอบในห้องก่อนส่งอีกครั้ง</string>
     <string name="mobile_composer_cancel_edit">ยกเลิกการแก้ไข</string>
     <string name="mobile_composer_command_bad_params">คำสั่งไม่ยอมรับพารามิเตอร์เหล่านี้ รายการคำสั่งแสดงสิ่งที่คำสั่งรับได้</string>
     <string name="mobile_composer_command_may_have_run">คำสั่งอาจทำงานไปแล้ว โปรดตรวจสอบก่อนส่งอีกครั้ง</string>
     <string name="mobile_composer_command_not_connected">ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ คำสั่งยังไม่ถูกส่ง โปรดส่งอีกครั้งเมื่อการเชื่อมต่อกลับมา</string>
     <string name="mobile_composer_command_with_quotes">ไม่สามารถส่งคำสั่งพร้อมข้อความอ้างอิงได้ นำข้อความอ้างอิงออกเพื่อเรียกใช้คำสั่ง</string>
+    <string name="mobile_composer_hide_keyboard">ซ่อนแป้นพิมพ์</string>
     <string name="mobile_composer_keep_editing">แก้ไขต่อ</string>
+    <string name="mobile_composer_kept_memory">ห้องนี้เข้ารหัสแล้ว ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น</string>
+    <string name="mobile_composer_not_connected">ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ ข้อความยังไม่ถูกส่ง</string>
     <plurals name="mobile_composer_quote_limit">
         <item quantity="other">คำตอบหนึ่งรายการอ้างอิงข้อความได้สูงสุด %1$d ข้อความ</item>
     </plurals>
@@ -372,6 +377,8 @@
     <string name="mobile_composer_remove_quote">นำการอ้างอิงข้อความของ %1$s ออก</string>
     <string name="mobile_composer_suggested">%2$s: %1$s</string>
     <string name="mobile_composer_unsaved_edit">ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่</string>
+    <string name="mobile_composer_unsent_waiting">ข้อความก่อนหน้านี้ยังไม่ได้รับการยืนยัน ระบบจะตรวจสอบเมื่อเซิร์ฟเวอร์ตอบกลับ</string>
+    <string name="mobile_composer_waits">ข้อความก่อนหน้านี้ยังกำลังส่งอยู่</string>
     <string name="mobile_confirm_server">เซิร์ฟเวอร์: %1$s</string>
     <string name="mobile_confirm_username">ชื่อผู้ใช้: %1$s</string>
     <string name="mobile_confirm_warning">ดำเนินการต่อเฉพาะเมื่อคุณเพิ่งลงชื่อเข้าใช้ในเบราว์เซอร์เท่านั้น</string>
@@ -490,6 +497,8 @@
     <string name="mobile_join_busy">กำลังเข้าร่วม…</string>
     <string name="mobile_join_cannot_read">เฉพาะสมาชิกเท่านั้นที่อ่านห้องนี้ได้</string>
     <string name="mobile_join_to_read">เข้าร่วมห้องนี้เพื่ออ่านข้อความ</string>
+    <string name="mobile_leave_unsent">ฉบับร่างและข้อความที่ยังไม่ได้ส่งของเวิร์กสเปซนี้จะถูกลบออกจากโทรศัพท์นี้</string>
+    <string name="mobile_leave_unsent_title">ลบฉบับร่างและข้อความที่ยังไม่ได้ส่งหรือไม่</string>
     <string name="mobile_link_auth_error">เบราว์เซอร์แจ้งข้อผิดพลาดในการลงชื่อเข้าใช้: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">ไม่สามารถลงชื่อเข้าใช้จากเบราว์เซอร์ให้เสร็จได้: %1$s โปรดเริ่มใหม่</string>
     <string name="mobile_link_room_not_found">ห้องนี้ไม่อยู่ในรายการของคุณ: คุณอาจไม่ได้เป็นสมาชิก</string>
@@ -626,14 +635,20 @@
     <string name="mobile_room_discarded">ทิ้งข้อความแล้ว</string>
     <string name="mobile_room_encryption_later">เวอร์ชันทดสอบนี้ยังปลดล็อกข้อความที่เข้ารหัสไม่ได้</string>
     <string name="mobile_room_image_failed">โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
+    <string name="mobile_room_in_thread_later">ข้อความนี้อยู่ในเธรด เวอร์ชันทดสอบนี้ยังเปิดเธรดไม่ได้</string>
+    <string name="mobile_room_left_maybe_sent">%1$s: ข้อความของคุณอาจถูกส่งไปแล้ว เปิดห้องเพื่อตรวจสอบ</string>
+    <string name="mobile_room_left_not_sent">%1$s: ข้อความของคุณยังไม่ถูกส่ง เปิดห้องเพื่อลองอีกครั้ง</string>
     <string name="mobile_room_load_older">โหลดข้อความก่อนหน้า</string>
     <string name="mobile_room_mark_read_failed">บนเซิร์ฟเวอร์ ห้องนี้ยังอยู่ในสถานะยังไม่ได้อ่าน: %1$s</string>
     <string name="mobile_room_marked_read">ทำเครื่องหมายว่าอ่านแล้วเรียบร้อย</string>
+    <string name="mobile_room_maybe_sent">ข้อความนี้อาจถูกส่งไปแล้ว</string>
+    <string name="mobile_room_maybe_sent_why">เซิร์ฟเวอร์ไม่ได้ยืนยัน การลองอีกครั้งจะไม่ส่งข้อความซ้ำ</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
+    <string name="mobile_room_no_encrypted_writing">เวอร์ชันทดสอบนี้ยังเขียนข้อความในห้องที่เข้ารหัสไม่ได้</string>
     <string name="mobile_room_not_sent_count">ข้อความที่ส่งไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_not_yet">เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว</string>
-    <string name="mobile_room_only_reading">เวอร์ชันทดสอบนี้แสดงได้เฉพาะข้อความ การเขียนข้อความ การเข้าร่วมห้อง เธรด ไฟล์ และการโทรจะมาภายหลัง</string>
+    <string name="mobile_room_only_reading">เวอร์ชันทดสอบนี้ยังเข้าร่วมห้อง เปิดเธรด ส่งไฟล์ หรือโทรไม่ได้</string>
     <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_quick_reaction">แสดงความรู้สึกด้วย %1$s</string>
     <string name="mobile_room_quick_reaction_given">นำความรู้สึก %1$s ของคุณออก</string>

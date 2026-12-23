@@ -438,6 +438,14 @@ fn on_event(actor: &mut Actor, ev: &SessionEvent) {
     // A room key request goes to the manager (the workspace keeps none).
     super::e2e::key_request(actor, ev);
     super::calls::on_event(actor, ev);
+    match ev {
+        SessionEvent::MessageDeleted { rid, id } => rooms::deleted(actor, rid, [id]),
+        // A time range names no message, and of files the messages stay.
+        SessionEvent::MessagesDeletedBulk(b) if b.files_only != Some(true) => {
+            rooms::deleted(actor, &b.rid, b.ids.iter().flatten());
+        }
+        _ => {}
+    }
     let own = actor
         .session
         .handle
@@ -617,6 +625,9 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
                 return;
             }
             let before = rooms::before_sync(actor, &synced, &rooms, started);
+            for rs in rooms.iter().flatten() {
+                rooms::deleted(actor, &rs.rid, &rs.deleted);
+            }
             let error = driver::apply_resync(&mut actor.ws, *delta, rooms);
             rooms::sync_filled(actor, before);
             sync_done(actor, error.as_ref());

@@ -56,8 +56,10 @@ mod uploads;
 use crate::dto::letter_avatar::LetterAvatar;
 use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::thread_list::ThreadFilter;
-use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
-use crate::error::{ErrorInfo, Refusal};
+use crate::dto::timeline::{
+    self as dto, Asset, FailedSend, RoomClosedReason, TimelineInput, TimelineSnapshot,
+};
+use crate::error::{ErrorInfo, Refusal, is_message_gone, outcome_unknown};
 use crate::room::{Room, RoomObserver, RoomShared};
 use crate::thread_list::ListShared;
 use crate::{FfiError, runtime};
@@ -429,6 +431,9 @@ pub(crate) enum RoomDone {
 
 type Answer = Box<dyn FnOnce() + Send>;
 
+/// Ids of pending messages by room ([`mark`], [`unmark`], [`is_marked`]).
+type Marks = HashMap<String, HashSet<String>>;
+
 /// The open rooms, their watches and the failed sends.
 #[derive(Default)]
 pub(super) struct RoomsState {
@@ -447,11 +452,16 @@ pub(super) struct RoomsState {
     next_fetch: u64,
     /// Failed sends by room, then message id; kept after a room closes (its
     /// pending messages stay in the workspace) while the message is failed.
-    failed: HashMap<String, HashMap<String, ErrorInfo>>,
+    failed: HashMap<String, HashMap<String, FailedSend>>,
     /// Pending messages accepted for encryption, by room then id: sent only
     /// encrypted ([`retry`] refuses them while the room's mode is not
     /// `Encrypt`). Kept while the message is pending.
-    sealed: HashMap<String, HashSet<String>>,
+    sealed: Marks,
+    /// Pending messages an attempt of which ended without the server's word
+    /// on it ([`outcome_unknown`]), by room then id: they may have arrived
+    /// (`MessageRow::maybe_sent`). Kept while the message is pending, also
+    /// through a retry, until the server says that it has no such message.
+    unsure: Marks,
     /// Orders handles by opening (`kept_unread`).
     next_seq: u64,
     /// Numbers read requests (`ReadState::in_flight`).
@@ -1309,6 +1319,7 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.lists.clear();
     actor.rooms.failed.clear();
     actor.rooms.sealed.clear();
+    actor.rooms.unsure.clear();
     uploads::clear(actor);
     targets::workspace_replaced(actor);
     room_actions::workspace_replaced(actor);
@@ -1563,6 +1574,7 @@ fn end_room(actor: &mut Actor, rid: &str, reason: RoomClosedReason) {
     }
     threads::openings_of_room_end(actor, rid);
     actor.rooms.failed.remove(rid);
+    actor.rooms.unsure.remove(rid);
 }
 
 /// Ends a handle with `on_closed(reason)` once the batch is published.
@@ -2049,30 +2061,34 @@ pub(super) fn send_how(actor: &Actor, rid: &str) -> Result<SendHow, FfiError> {
 /// no retry ever sends it as plain text.
 fn seal(actor: &mut Actor, rid: &str, id: &str, how: &SendHow) {
     if matches!(how, SendHow::Encrypt(_)) {
-        actor
-            .rooms
-            .sealed
-            .entry(rid.to_owned())
-            .or_default()
-            .insert(id.to_owned());
+        mark(&mut actor.rooms.sealed, rid, id);
     }
 }
 
-fn unseal(actor: &mut Actor, rid: &str, id: &str) {
-    let sealed = &mut actor.rooms.sealed;
-    if sealed.get_mut(rid).is_some_and(|ids| ids.remove(id))
-        && sealed.get(rid).is_some_and(HashSet::is_empty)
+fn mark(marks: &mut Marks, rid: &str, id: &str) {
+    marks
+        .entry(rid.to_owned())
+        .or_default()
+        .insert(id.to_owned());
+}
+
+fn unmark(marks: &mut Marks, rid: &str, id: &str) {
+    if marks.get_mut(rid).is_some_and(|ids| ids.remove(id))
+        && marks.get(rid).is_some_and(HashSet::is_empty)
     {
-        sealed.remove(rid);
+        marks.remove(rid);
     }
 }
 
-fn is_sealed(actor: &Actor, rid: &str, id: &str) -> bool {
-    actor
-        .rooms
-        .sealed
-        .get(rid)
-        .is_some_and(|ids| ids.contains(id))
+fn is_marked(marks: &Marks, rid: &str, id: &str) -> bool {
+    marks.get(rid).is_some_and(|ids| ids.contains(id))
+}
+
+/// Message `id` of `rid` is settled: nothing is kept of its sends.
+fn forget_send(actor: &mut Actor, rid: &str, id: &str) {
+    set_failed(actor, rid, id, None);
+    unmark(&mut actor.rooms.sealed, rid, id);
+    unmark(&mut actor.rooms.unsure, rid, id);
 }
 
 /// `EncryptedTooLarge` when `text`, encrypted for `rid` now, would be
@@ -2091,6 +2107,9 @@ fn fits_encrypted(actor: &Actor, rid: &str, how: &SendHow, text: &str) -> Result
 pub(crate) enum SendError {
     /// The request failed (the server's refusal, the network).
     Server(rocketchat::Error),
+    /// The server refused a message that may have arrived before, and
+    /// answered that it has none with this id ([`look_up`]).
+    NotStored(rocketchat::Error),
     /// The text could not be encrypted when its turn came (the keys went
     /// away: a suspension, a sign-out, a new session; the room's key
     /// changed): nothing was sent.
@@ -2115,7 +2134,8 @@ enum Job {
 /// encrypted room (`SendHow::Encrypt`) the task encrypts the text with the
 /// room's key when it runs and sends `t: 'e2e'` with `content` only (no
 /// `msg`, no `md`); when it cannot encrypt, nothing goes out and the row
-/// fails.
+/// fails. A refusal of a message that may have arrived before is looked into
+/// ([`look_up`]).
 fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
     let job = match how {
         SendHow::Plain => Job::Plain(OutgoingMessage {
@@ -2136,8 +2156,10 @@ fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
     };
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let (rid, id) = (m.rid.clone(), m.id.clone());
+    let me = m.u.id.clone();
+    let unsure = is_marked(&actor.rooms.unsure, &rid, &id);
     tokio::spawn(async move {
-        let result = match job {
+        let mut result = match job {
             Job::Plain(out) => rest.send_message(&out).await.map_err(SendError::Server),
             Job::Encrypt {
                 mgr,
@@ -2164,6 +2186,14 @@ fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
                 }
             }
         };
+        if unsure {
+            result = match result {
+                Err(SendError::Server(e)) if is_refusal(&e) => {
+                    look_up(&rest, &rid, &id, &me, e).await
+                }
+                other => other,
+            };
+        }
         let _ = tx.send(Done::Room(RoomDone::Sent {
             epoch,
             rid,
@@ -2171,6 +2201,42 @@ fn spawn_send(actor: &Actor, rest: RestClient, m: &Message, how: SendHow) {
             result: Box::new(result),
         }));
     });
+}
+
+/// How long [`look_up`] waits for its answer: the row stays `Sending`
+/// meanwhile.
+const LOOK_UP_WAIT: Duration = Duration::from_secs(10);
+
+/// A refusal of a message (HTTP 4xx, neither a rate limit nor a rejected
+/// session): Rocket.Chat's own, which is also its answer to an id that is
+/// stored already, without a code of its own, or the page of a filter in
+/// front of it. Not a proxy's 408: the server may still be at work.
+fn is_refusal(e: &rocketchat::Error) -> bool {
+    use rocketchat::Error as E;
+    match e {
+        E::Api { status, .. } => (400..500).contains(status) && !matches!(status, 401 | 429),
+        E::Status { status, .. } => (400..500).contains(status) && *status != 408,
+        _ => false,
+    }
+}
+
+/// Whether message `id`, an earlier send of which may have arrived, is on the
+/// server although it answered this one with `refusal`: the stored message
+/// when it is this user's in this room (hidden when it was deleted since on a
+/// server that keeps deleted messages), `NotStored` when the server has none,
+/// else (no answer in time, not allowed, a rate limit) the refusal alone.
+async fn look_up(
+    rest: &RestClient,
+    rid: &str,
+    id: &str,
+    me: &str,
+    refusal: rocketchat::Error,
+) -> Result<Message, SendError> {
+    match tokio::time::timeout(LOOK_UP_WAIT, rest.get_message(id)).await {
+        Ok(Ok(m)) if m.id == id && m.rid == rid && m.u.id == me => Ok(m),
+        Ok(Err(e)) if is_message_gone(&e) => Err(SendError::NotStored(refusal)),
+        _ => Err(SendError::Server(refusal)),
+    }
 }
 
 /// The pending (sending or failed) message `id` of `rid`.
@@ -2193,15 +2259,15 @@ fn pending(actor: &Actor, rid: &str, id: &str) -> Option<Pending> {
         })
 }
 
-/// Records (`Some`) or forgets the error of a failed send.
-fn set_failed(actor: &mut Actor, rid: &str, id: &str, error: Option<ErrorInfo>) {
+/// Records (`Some`) or forgets a failed send.
+fn set_failed(actor: &mut Actor, rid: &str, id: &str, record: Option<FailedSend>) {
     let failed = &mut actor.rooms.failed;
-    let changed = match error {
-        Some(e) => {
+    let changed = match record {
+        Some(f) => {
             failed
                 .entry(rid.to_owned())
                 .or_default()
-                .insert(id.to_owned(), e);
+                .insert(id.to_owned(), f);
             true
         }
         None => {
@@ -2219,11 +2285,11 @@ fn set_failed(actor: &mut Actor, rid: &str, id: &str, error: Option<ErrorInfo>) 
 
 /// Keeps only the failed-send records whose message is still failed (one
 /// confirmed by a page or the stream, or dropped with its room, goes), and
-/// the sealed ids whose message is still pending.
+/// the sealed and the unsure ids whose message is still pending.
 fn prune_failed(actor: &mut Actor) {
-    if !actor.rooms.sealed.is_empty() {
-        let ws = &actor.ws;
-        actor.rooms.sealed.retain(|rid, ids| {
+    let ws = &actor.ws;
+    for marks in [&mut actor.rooms.sealed, &mut actor.rooms.unsure] {
+        marks.retain(|rid, ids| {
             let pending: HashSet<&str> = ws
                 .pending_messages(rid)
                 .into_iter()
@@ -2236,7 +2302,6 @@ fn prune_failed(actor: &mut Actor) {
     if actor.rooms.failed.is_empty() {
         return;
     }
-    let ws = &actor.ws;
     let rs = &mut actor.rooms;
     rs.failed.retain(|rid, records| {
         let failed: Vec<&str> = ws
@@ -2258,9 +2323,10 @@ fn prune_failed(actor: &mut Actor) {
 
 fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendError>) {
     match result {
+        // It arrived and was deleted since.
+        Ok(echo) if echo.hidden == Some(true) => discard(actor, rid, id),
         Ok(echo) => {
-            set_failed(actor, rid, id, None);
-            unseal(actor, rid, id);
+            forget_send(actor, rid, id);
             // An encrypted echo replaces the pending row and is decrypted
             // by the batch's pass before anything is published.
             actor.ws.apply_message(echo);
@@ -2268,8 +2334,8 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
         Err(e) => {
             // Neither the server's text nor the message's: the server's
             // refusal may repeat what the user typed.
-            let info = ErrorInfo::from(&match e {
-                SendError::Server(e) => FfiError::of_action(&e),
+            let info = ErrorInfo::from(&match &e {
+                SendError::Server(e) | SendError::NotStored(e) => FfiError::of_action(e),
                 SendError::NotEncrypted => FfiError::EncryptionRequired,
             });
             tracing::warn!(server = %actor.sid, rid, kind = ?info.kind, "sending a message failed");
@@ -2278,7 +2344,18 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
                 actor
                     .ws
                     .mark_pending_failed(rid, p.tmid.as_deref(), id, "sending failed");
-                set_failed(actor, rid, id, Some(info));
+                let unsure = &mut actor.rooms.unsure;
+                match &e {
+                    SendError::Server(e) if outcome_unknown(e) => mark(unsure, rid, id),
+                    SendError::NotStored(_) => unmark(unsure, rid, id),
+                    // An earlier attempt may have arrived all the same.
+                    SendError::Server(_) | SendError::NotEncrypted => {}
+                }
+                let record = FailedSend {
+                    error: info,
+                    maybe_sent: is_marked(unsure, rid, id),
+                };
+                set_failed(actor, rid, id, Some(record));
             }
         }
     }
@@ -2317,7 +2394,7 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     let how = send_how(actor, &rid)?;
     // Accepted for encryption once: never as plain text, also where the
     // server allows unencrypted messages and the key is now missing.
-    if matches!(how, SendHow::Plain) && is_sealed(actor, &rid, id) {
+    if matches!(how, SendHow::Plain) && is_marked(&actor.rooms.sealed, &rid, id) {
         return Err(FfiError::EncryptionRequired);
     }
     fits_encrypted(actor, &rid, &how, &p.message.msg)?;
@@ -2331,6 +2408,16 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
+/// The server deleted messages `ids` of `rid`, told by an event or a sync that
+/// is about to be applied. One that still waits here had arrived: it goes with
+/// the others, or it would be offered for another send when the room is opened
+/// again.
+pub(super) fn deleted<'a>(actor: &mut Actor, rid: &str, ids: impl IntoIterator<Item = &'a String>) {
+    for id in ids {
+        discard(actor, rid, id);
+    }
+}
+
 fn discard(actor: &mut Actor, rid: &str, id: &str) {
     if id.len() > MAX_ID_LEN {
         return;
@@ -2339,8 +2426,7 @@ fn discard(actor: &mut Actor, rid: &str, id: &str) {
         return;
     };
     actor.ws.discard_pending(rid, p.tmid.as_deref(), id);
-    set_failed(actor, rid, id, None);
-    unseal(actor, rid, id);
+    forget_send(actor, rid, id);
 }
 
 // --- reading ----------------------------------------------------------------
@@ -2613,6 +2699,7 @@ fn answered(actor: &mut Actor, rid: &str, question: u64, result: rocketchat::Res
         "the unread state was checked"
     );
     let b = room_before(actor, rid.to_owned(), [&rs]);
+    deleted(actor, rid, &rs.deleted);
     actor.ws.apply_room_sync(rs);
     if actor.ws.timeline(rid).map(|t| t.epoch()) != b.epoch {
         // The sync replaced the timeline: its first page again.
@@ -3578,6 +3665,60 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// What is known of a pending message over its attempts: a text that
+    /// cannot be encrypted any more leaves an earlier uncertain attempt open,
+    /// and nothing is kept once the message is settled.
+    #[test]
+    fn an_unsure_message_stays_unsure_until_it_is_settled() {
+        use crate::account::actor::tests::{app, bare_actor};
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        let refused = || rocketchat::Error::from_response(400, None, br#"{"success":false}"#);
+        let maybe = |actor: &Actor, id: &str| actor.rooms.failed["r1"][id].maybe_sent;
+        let new = |actor: &mut Actor| {
+            let m = actor.ws.new_local_message("r1", "text", None, false);
+            actor.ws.add_pending(m.clone());
+            m
+        };
+        let m = new(&mut actor);
+        let id = m.id.clone();
+        sent(&mut actor, "r1", &id, Err(SendError::NotEncrypted));
+        assert!(!maybe(&actor, &id));
+        let lost = || SendError::Server(rocketchat::Error::Timeout("send"));
+        sent(&mut actor, "r1", &id, Err(lost()));
+        assert!(maybe(&actor, &id));
+        sent(&mut actor, "r1", &id, Err(SendError::NotEncrypted));
+        assert!(maybe(&actor, &id));
+        sent(&mut actor, "r1", &id, Err(SendError::Server(refused())));
+        assert!(maybe(&actor, &id));
+        // On its way again: the error goes, the mark does not.
+        actor.ws.mark_pending_sending("r1", None, &id);
+        set_failed(&mut actor, "r1", &id, None);
+        prune_failed(&mut actor);
+        assert!(is_marked(&actor.rooms.unsure, "r1", &id));
+        sent(&mut actor, "r1", &id, Err(SendError::NotStored(refused())));
+        assert!(!maybe(&actor, &id));
+        assert!(actor.rooms.unsure.is_empty());
+
+        // Settled by its copy, by a copy that came another way, discarded.
+        sent(&mut actor, "r1", &id, Err(lost()));
+        sent(&mut actor, "r1", &id, Ok(m));
+        assert!(actor.rooms.unsure.is_empty() && actor.rooms.failed.is_empty());
+        let m = new(&mut actor);
+        sent(&mut actor, "r1", &m.id, Err(lost()));
+        actor.ws.apply_message(m.clone());
+        prune_failed(&mut actor);
+        assert!(actor.rooms.unsure.is_empty() && actor.rooms.failed.is_empty());
+        let m = new(&mut actor);
+        sent(&mut actor, "r1", &m.id, Err(lost()));
+        discard(&mut actor, "r1", &m.id);
+        assert!(actor.rooms.unsure.is_empty() && actor.rooms.failed.is_empty());
+        // An answer after the discard marks nothing.
+        sent(&mut actor, "r1", &m.id, Err(lost()));
+        assert!(actor.rooms.unsure.is_empty() && actor.rooms.failed.is_empty());
     }
 
     #[test]

@@ -3,17 +3,21 @@
 //! change it and tell the live sockets, as Rocket.Chat 8.9.1 does
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
-//! `lib/rooms`). The requests and controls of single messages: `messages`.
+//! `lib/rooms`). The requests and controls of single messages: `messages`;
+//! what the user sends: `sending`.
 
 mod messages;
+mod sending;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
 use serde_json::{Value, json};
 use url::form_urlencoded;
 
+use self::sending::Echo;
 use crate::avatars::{self, Look};
 use crate::mock_rc::{MockRc, Reply, Request};
 use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
@@ -84,6 +88,11 @@ struct State {
     deleted: Vec<(String, Value, DateTime<Utc>)>,
     /// The answer of [`World::reads`].
     reads: Vec<Value>,
+    /// The answer of [`World::sent`], each with its request's arrival.
+    sent: Vec<(Instant, Value)>,
+    echo: Echo,
+    /// How many sent messages were kept.
+    kept: u32,
     special_names: bool,
     /// How far the scene's clock is from the machine's; `None`: it has none.
     shift: Option<TimeDelta>,
@@ -127,6 +136,9 @@ impl World {
             gone: vec![],
             deleted: vec![],
             reads: vec![],
+            sent: vec![],
+            echo: Echo::default(),
+            kept: 0,
             special_names: start.special_names,
             shift: start.clock.map(|clock| clock - Utc::now()),
             stamp: DateTime::UNIX_EPOCH,
@@ -150,6 +162,8 @@ impl World {
         mock.route_fn("POST", "/api/v1/subscriptions.read", move |r| {
             reader.lock().subscriptions_read(r)
         });
+        let sender = world.clone();
+        mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r| sender.send(r));
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -162,13 +176,6 @@ impl World {
     /// The signed-in user as they are now, for the answer of a login.
     pub fn me(&self) -> Value {
         self.lock().me()
-    }
-
-    /// The time of a message sent now, where the scene has a clock.
-    pub fn clock(&self) -> Option<String> {
-        let mut state = self.lock();
-        state.shift?;
-        Some(iso(state.now()))
     }
 
     /// `GET /__mock/reads`: the `subscriptions.read` that came in, in order.
@@ -186,10 +193,12 @@ impl World {
                 let rid = state.add(&name()?)?;
                 return Ok(json!({"rid": rid}));
             }
-            Some("message" | "edit" | "delete" | "typing" | "read" | "remove" | "rename") => {}
+            Some(
+                "message" | "edit" | "delete" | "typing" | "read" | "state" | "remove" | "rename",
+            ) => {}
             _ => {
                 return Err(
-                    "do must be message, edit, delete, typing, read, remove, add or rename",
+                    "do must be message, edit, delete, typing, read, state, remove, add or rename",
                 );
             }
         }
@@ -222,6 +231,7 @@ impl World {
                 state.typing(row, &from, on);
             }
             Some("read") => state.read(row, true),
+            Some("state") => state.set(row, r)?,
             Some("remove") => state.remove(row)?,
             Some("rename") => state.rename(row, &name()?)?,
             _ => {
@@ -486,9 +496,11 @@ impl State {
         self.tell("rooms-changed", json!([action, in_event(room)]));
     }
 
-    fn tell_message(&self, room: &Value, m: &Value) {
-        let about =
-            json!({"roomParticipant": true, "roomType": room["t"], "roomName": room["name"]});
+    fn tell_message(&self, row: usize, m: &Value) {
+        let Row { room, sub, .. } = &self.rows[row];
+        let there = sub.is_some();
+        let about = json!({"roomParticipant": there, "roomType": room["t"],
+                           "roomName": room["name"]});
         let args = json!([in_event(m), about]);
         self.mock
             .stream("stream-room-messages", "__my_messages__", args);
@@ -546,17 +558,22 @@ impl State {
             self.tell_sub("updated", &told);
         }
 
+        self.keep(row, m.clone());
+        self.tell_message(row, &m);
+        self.tell_room("updated", &self.rows[row].room);
+        id
+    }
+
+    /// `m` is the room's newest message from now on.
+    fn keep(&mut self, row: usize, m: Value) {
         let now = iso(self.now());
         let r = &mut self.rows[row];
-        r.messages.push(m.clone());
         let msgs = r.room["msgs"].as_u64().unwrap_or(0) + 1;
         merge(
             &mut r.room,
             &json!({"lastMessage": m, "lm": m["ts"], "msgs": msgs, "_updatedAt": now}),
         );
-        self.tell_message(&self.rows[row].room, &m);
-        self.tell_room("updated", &self.rows[row].room);
-        id
+        r.messages.push(m);
     }
 
     /// Read to its end. Without `threads` its unread ones stay, and with them
@@ -646,7 +663,7 @@ impl State {
         merge(&mut r.room, &change);
         r.room["msgs"] = json!(r.room["msgs"].as_u64().unwrap_or(0) + 1);
         r.room["_updatedAt"] = json!(now);
-        self.tell_message(&self.rows[row].room, &m);
+        self.tell_message(row, &m);
         self.tell_room("updated", &self.rows[row].room);
         Ok(())
     }

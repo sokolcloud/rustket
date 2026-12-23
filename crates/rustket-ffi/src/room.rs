@@ -444,6 +444,11 @@ impl Room {
     /// became encrypted, `Refused { CommandNotSent }` for a command text;
     /// the message then stays `Failed`. The same whole text goes out again
     /// (a quote reply with its links).
+    ///
+    /// When the server refuses the retry of a message that may have arrived
+    /// before (`MessageRow.maybe_sent`), it is asked for the message: the row
+    /// stays `Sending` for up to 10 seconds more and becomes `Sent` when it is
+    /// there, or goes when it was deleted there since.
     pub async fn retry_send(&self, message_id: String) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Retry {

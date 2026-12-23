@@ -19,7 +19,9 @@ pub mod uikit;
 
 pub use connect_failure::{ConnectFailure, ConnectFailureKind};
 pub use date::RcDate;
-pub use error::{Error, LastOwnerRooms, MethodError, Result, TwoFactorChallenge, TwoFactorMethod};
+pub use error::{
+    Error, LastOwnerRooms, MethodError, Result, TlsFailure, TwoFactorChallenge, TwoFactorMethod,
+};
 pub use json_error::SafeJsonError;
 pub use rest::{Credentials, RestClient};
 pub use server_url::ServerUrl;

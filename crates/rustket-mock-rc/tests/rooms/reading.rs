@@ -11,13 +11,13 @@ use super::*;
 type Who = [(&'static str, String); 2];
 
 /// A signed-in client without the facade.
-struct Raw {
-    url: String,
-    who: Who,
+pub struct Raw {
+    pub url: String,
+    pub who: Who,
 }
 
 impl Raw {
-    fn new(url: &str) -> Self {
+    pub fn new(url: &str) -> Self {
         let (status, who) = sign_in(url);
         assert_eq!(status, 200);
         Self {
@@ -26,17 +26,17 @@ impl Raw {
         }
     }
 
-    fn get(&self, path: &str) -> (u16, Value) {
+    pub fn get(&self, path: &str) -> (u16, Value) {
         get(&self.url, &format!("/api/v1/{path}"), &self.who)
     }
 
-    fn ok(&self, path: &str) -> Value {
+    pub fn ok(&self, path: &str) -> Value {
         let (status, body) = self.get(path);
         assert_eq!((status, &body["success"]), (200, &json!(true)), "{path}");
         body
     }
 
-    fn post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
+    pub fn post(&self, path: &str, body: &Value) -> Option<(u16, Value)> {
         let [id, token] = &self.who;
         let headers = [(id.0, id.1.as_str()), (token.0, token.1.as_str())];
         let path = format!("/api/v1/{path}");
@@ -53,17 +53,17 @@ impl Raw {
     }
 
     /// The newest hundred, oldest first.
-    fn messages(&self, rid: &str) -> Vec<Value> {
+    pub fn messages(&self, rid: &str) -> Vec<Value> {
         let mut all = list(&self.history(&format!("{rid}&count=100"))["messages"]);
         all.reverse();
         all
     }
 
-    fn sub(&self, rid: &str) -> Value {
+    pub fn sub(&self, rid: &str) -> Value {
         self.ok(&format!("subscriptions.getOne?roomId={rid}"))["subscription"].clone()
     }
 
-    fn sync(&self, rid: &str, since: i64) -> Value {
+    pub fn sync(&self, rid: &str, since: i64) -> Value {
         let since = iso(since);
         self.ok(&format!(
             "chat.syncMessages?roomId={rid}&lastUpdate={since}"
@@ -72,11 +72,11 @@ impl Raw {
     }
 }
 
-fn list(v: &Value) -> Vec<Value> {
+pub fn list(v: &Value) -> Vec<Value> {
     v.as_array().unwrap().clone()
 }
 
-fn ids(messages: &[Value]) -> Vec<String> {
+pub fn ids(messages: &[Value]) -> Vec<String> {
     let id = |m: &Value| m["_id"].as_str().unwrap().to_owned();
     messages.iter().map(id).collect()
 }
@@ -87,7 +87,7 @@ fn number(m: &Value) -> usize {
     id.rsplit_once("-h").unwrap().1.parse().unwrap()
 }
 
-fn date(m: &Value) -> i64 {
+pub fn date(m: &Value) -> i64 {
     ms(m["ts"].as_str().unwrap())
 }
 
@@ -101,7 +101,7 @@ fn lines(m: &Value) -> usize {
 }
 
 /// The clock of the scenes when their server starts.
-const NOON: &str = "2026-12-21T12:00:00Z";
+pub const NOON: &str = "2026-12-21T12:00:00Z";
 
 /// Asks as the app does, from the newest message to the first: a page
 /// repeats the oldest message of the one before.
@@ -889,7 +889,7 @@ impl App {
     }
 
     /// The room with its first page.
-    fn open(&self, rid: &str) -> Arc<Room> {
+    pub fn open(&self, rid: &str) -> Arc<Room> {
         let rid = rid.to_owned();
         let room = self.target(RoomTarget::Room { rid }).unwrap();
         wait("the first page", || room.snapshot().first_page_loaded);
