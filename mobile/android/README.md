@@ -609,7 +609,8 @@ message's link, where a message lives and whether it is shown are the facade's a
 A room or thread screen asked to show a message (`RoomSession.show`) calls `Room.reveal` on its
 handle; meanwhile a loading line runs at the top and the screen stays usable. Only on `Shown` the
 list goes to the row, once (a rotation does not scroll again), and marks it with a tint that fades
-after three seconds; TalkBack reads the row once, without moving its focus. The row is put a
+after three seconds; TalkBack reads the row once
+(`SpokenRules.shownRow`: never a hidden spoiler; a picture by its caption or name), without moving its focus. The row is put a
 quarter of the list's height below its top, so that what precedes it is in view; for a taller row
 the gap shrinks as far as the whole row needs, to none, and the row's start is always on screen,
 also for a row taller than the list. The unread divider right above the row is part of that gap
@@ -744,8 +745,9 @@ stay, dimmed, while a newer text waits for its call and then for as long as its 
 group and it has not ended (also offline, where a run can stay at zero rooms); the status, the
 progress and the counters are the newer one's meanwhile. Its first group replaces them, its end
 clears them. A stale line still opens its message, "More in this room" searches the room for the
-lines' own text, and "Show all" / "Show less" do nothing. The lines are dimmed too while a refusal
-is shown (they are not the field's text's). The observer is called on the
+lines' own text, and "Show all" / "Show less" do nothing. Under a refusal
+the old lines are drawn whole again (nothing newer comes) and otherwise behave as dimmed ones. In
+both cases the status adds "Below: the results of the previous search" (`listAlpha`, 75 %). The observer is called on the
 facade's callback thread: it builds the list's lines from the snapshot (`SearchAllRules.items`,
 once per accepted snapshot or expanded group, never per frame) and sets one `StateFlow` that
 Compose collects on the main thread; a newer snapshot replaces it, nothing queues. An exception
@@ -831,8 +833,9 @@ list over the details (the message lists, the files, the members) asks only once
 paging (`Pager`, `ui/MessageSearch` `HitsList`): asked at once, paged by `next_offset` once per
 reach, "Nothing here yet" (the desktop's per-kind sentences), Retry on a failure; a tap shows the
 message as a search hit does, with the list behind the room and Back to it as it was. Files
-(`RoomFiles`: `Room.files`): type chips (All, Images, Videos, Audio, Texts, Other) that scroll
-sideways and a name field (after the search's pause, at most 256 characters), each replacing the
+(`RoomFiles`: `Room.files`): a name field (after the search's pause, at most 256 characters) and
+type chips (All, Images, Videos, Audio, Texts, Other) that scroll sideways, both the first items of
+the list, so that a large font or a landscape screen shows files, each replacing the
 rows (the field is not in the saved state: after a process death it is empty, as the list). A row
 has a thumbnail for a picture of at most 512 KiB (`FilesRules.MAX_THUMBNAIL_BYTES`: the facade
 gives no smaller preview of a listed file, so the list loads the picture's own file, and a page of
@@ -840,7 +843,8 @@ large photos would cost tens of megabytes), else an icon by shape, its name, siz
 uploader. A tap does what the same file's card does in the timeline (`FilesRules.tap`: the viewer,
 the video's screen, open); a sound plays in the timeline's own player (its card: play, pause, the
 position) on a sheet over the files, which stops it when it closes; leaving the files stops it too
-(`MediaPlace.files`). A long press offers Save and Share; a row with an empty `url` is disabled:
+(`MediaPlace.files`). While a file is downloaded a ring stands in its icon's place; why a download
+failed stands under its row. A long press offers Save and Share; a row with an empty `url` is disabled:
 an encrypted one not readable here (`FileRow.encrypted`, no name) is titled with the desktop's
 "Encrypted file", any other (an encrypted one with its name included) says "This file cannot be
 opened here". A readable encrypted row shows
@@ -882,8 +886,9 @@ on the reset is "not ready on this device", `ENCRYPTION_ROOM_NO_KEY` "no key yet
 offered.
 
 The members (`app/People` `Members`, a `Pager` of `Room.members`; `ui/People` `MembersScreen`), over
-the details: a search field (after the search's pause, at most 256 characters) and an "Online only"
-chip, each replacing the rows (a newer query cancels the call under way; an answer is only shown
+the details, one list that scrolls whole: a search field (after the search's pause, at most 256
+characters), an "Online only" chip, "Add users" and "Invite link" where offered while the field is
+empty, then the members; the field and the chip each replace the rows (a newer query cancels the call under way; an answer is only shown
 under the text and filter it was asked for), the total in the title ("Members (128)", the server's
 count of the members that match), and rows with the avatar and its presence mark, the name,
 `@username` and the room's roles as small chips; paged by `next_offset` once per reach;
@@ -943,7 +948,7 @@ once the room's record lists its members; a block the card would not offer is re
 the partner's card with this row only). Muting and removing ask first, naming the person and the
 room; blocking asks with the desktop's question naming the person, unblocking does not (as the
 desktop); the question's text scrolls (`DialogText`). One action at a time on a card: its row shows a busy mark (read out as busy), the others are
-disabled, and every row stays disabled until the card has been read again after it (a second tap
+read out as disabled, and no row takes a tap until the card has been read again after it (a second tap
 in between would send the action twice). When the call returns the card is read again and shows
 the change; the outcome is a line inside the sheet (a notice would be drawn under it), right above
 the member's actions and brought into view (in landscape or at a large font the card scrolls): the
@@ -957,7 +962,8 @@ member's state." after a rate limit, the network, a time-out, the server's or an
 new room (`PeoplePicker`: the find screen's pause and stale-answer rules, at most 50 people as
 chips; people already in the room are not hidden, the server answers for them as added) and Add,
 sent once; "Adding… It goes on even if you leave this screen." while it runs (Back leaves without
-a question). The outcome (`InviteReport`): who was added; each name not added with its refusal's
+a question). The outcome (`InviteReport`) comes into view: one sentence (`InviteRules.summary`),
+then who was added; each name not added with its refusal's
 sentence; when the call stopped, why, the name that "may have been added" and the names not tried
 with "Try again" (exactly those, once, enabled only after a rate limit's wait, counted down).
 During that wait Add is disabled too, and an outcome that comes while names not tried are shown
@@ -1051,7 +1057,7 @@ the reason. Both, and a card's "Call again" and "Call back", open a sheet: what 
 "Microphone" and "Camera" where the provider takes them, "Start call"; nothing is started before
 that button. The switches are kept for the next sheet in memory only. The start is sent once, and
 never again by itself: when it is not known whether the call was started, the sheet says so. After a
-start that failed "Start call" works again only a second later (`ConfirmGate`; each touch on the
+start that failed "Start call" takes a tap again only a second later (`ConfirmGate`; each touch on the
 buttons' row meanwhile starts the wait again), so that quick taps do not start a call each before
 that line can be read; after "Retry", whose place it takes, it waits too.
 Started: the call is joined with the sheet's switches, and the sheet stays, busy, until that has
@@ -1111,7 +1117,7 @@ notice on the details; after a refusal, `NotConnected` or an outcome not known e
 had changed keeps the user's value and the others show what the room holds now (a refused save of
 several fields may have saved some), and "differs" is computed against the new record. A refusal of
 the name (`NameTaken`, `NameInvalid`, the facade's `InvalidArgument` for a name) is said under the
-name field, other sentences above Save: a refusal's, "Not connected to the server: nothing was
+name field and above Save (`SettingsRules.aboveSave`), other sentences above Save: a refusal's, "Not connected to the server: nothing was
 changed.", or "The changes may have been saved…" after a rate limit, the network, a time-out, the
 server's or an internal error; never a retry by the app. A refusal after which the record read
 again shows that a field the user had changed no longer differs (the server saved the fields
@@ -1177,7 +1183,7 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   a stream, so a file that went is the app's own sentence with a new download, never a platform
   log line with its path; a decode that ends after its screen was left is recycled
   (`Decoding.keepOrFree`). Pinch zoom up to 8×, pan inside the edges, a double tap between
-  fitted and 2.5× (`ZoomRules`); a tap hides and shows the bar (name, Save, Share, "Open with");
+  fitted and 2.5× (`ZoomRules`); a tap hides and shows the bar (name, pause of an animation, Save, Share, "Open with");
   the status-bar and navigation-bar icons are light over the black screen (the video's too) and
   given back as they were on leaving; Back closes it; the bitmap is freed when it is left. Not
   restored after a process death (the room is).
@@ -1189,7 +1195,7 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   the row (its menu: reply, react, delete), also for TalkBack; the file's own menu is on the
   three-dot button: "Save to phone" (the system's create-document picker, then a copy off the
   main thread; when there is nothing to copy into the document it made, after a process death or
-  a download that went, or the copy fails, the document is deleted and the user told; a file
+  a download that went, or the copy fails, the document is deleted and the user told, as after a copy that worked ("File saved"); a file
   the user chose to overwrite that nothing was written into is left as it was, and an overwrite
   cuts the old file first: `SaveRules`),
   "Share" (an `ACTION_SEND` chooser), "Open with" (a chooser); the viewer and the player have the
@@ -1232,7 +1238,9 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   only while it is copied without one, a neutral "File" when none is known).
 - The "Send files" sheet (`SendSheet`, kept by the room's session, so a rotation keeps its files
   and text; full height): each file with a small picture (a raster image decoded sampled down,
-  never an SVG) or its kind's mark, its name, size and remove button; one message field, whose
+  never an SVG) or its kind's mark, its name, size and remove button, and one message field, all in
+  one scroll with "Cancel" and "Send" below it (in a low window with the keyboard up the two are the
+  last thing in the scroll); the field's
   text goes with the first file the facade takes (there is no "Also send to channel" for
   files); Send calls `send_file` once per file, in order, one at a time. A refused file stays
   with its sentence and the others go; a refusal of the text (too long, a slash command) stops
@@ -1240,7 +1248,8 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   under way; after a process death it is gone (its copies are swept, below).
 - The uploads strip above the composer and its bars (a bounded place that scrolls), also where the
   user may not write now: per `UploadRow` its name, a progress bar (turning while `Waiting`) and
-  Cancel; a failed one its sentence with Retry and Discard. It draws what `on_uploads` says and
+  Cancel; a failed one its sentence with Retry and Discard (under the text from font scale 1.3 on,
+  but not in a low window). It draws what `on_uploads` says and
   changes nothing before (`UploadStrip`).
 - The copies (`StagedFiles`, one per account in `AppCore`): a copy the facade took is deleted once
   its row has left the list of its room or thread (sent, cancelled, discarded, or gone with the
@@ -1275,7 +1284,8 @@ without a change `suggest(text, cursor, true)` replaces it; its `NotConnected`,
 and `NotSignedIn` end it; nothing is said for a failure. The app decides nothing about the text:
 what a trigger is, what is replaced and what goes in are the facade's. A tap applies the item
 with `apply_suggestion` on the text and range the list was answered for and puts the result
-through the composer's `edit` (a list that is no longer the field's does nothing). Back hides
+through the composer's `edit` (a list that is no longer the field's does nothing). On a hardware
+keyboard Down and Up choose a row and Enter or Tab picks it (Accessibility). Back hides
 the list until the text or the cursor changes. While a message is edited or the next send quotes
 messages, no list of commands is shown. A command's hint and description sent as i18n keys show
 the desktop's `room_composer.cmd.*` strings, or nothing for a key the app does not have. A tap
@@ -1377,8 +1387,8 @@ its snapshots say and decides nothing of it (`app/Encryption.kt`: `EncryptionRul
   only way back is to reset your encryption keys. …", naming no other app; where it does not (the
   account's state does not take the reset now), the reset "in the web or desktop app"
   (`EncryptionRules.lostHint`); another failure keeps the value with "could not be unlocked" and the error's
-  sentence; `NotConnected` and `NotSignedIn` keep it and say so; success closes the sheet. The
-  insecure-server line when `insecure`.
+  sentence; `NotConnected` and `NotSignedIn` keep it and say so; success closes the sheet, and a
+  notice says "End-to-end encryption enabled". The insecure-server line when `insecure`.
 - What a hidden secret field gives accessibility: the sign-in password (and the password as
   second factor, `SecretField` in `ui/LoginScreen.kt`), the passphrase fields (`PassphraseField`
   in `ui/Encryption.kt`: the passphrase sheet, the change's new passphrase and its confirmation)
@@ -1754,6 +1764,156 @@ A new screen: put its scrolling list in `BoundedRows(Widths.List)` (or its form 
 and decide in `LayoutRules.besideList` whether it belongs beside the list (then `twoPanes`,
 `listVisible`, `selectedRoom` and their tests cover it).
 
+## Accessibility
+
+For TalkBack, large fonts, a hardware keyboard and switches. The decisions are pure
+(`app/Accessibility.kt`: `SpokenRules`, `FocusKeys`, `SubmitRules`; `AccessibilityTest`), what only
+a composable shows is pinned by guards over the sources (`AccessibilityGuardTest`). The shared
+helpers are in `ui/Common.kt`:
+
+- One way per announcement, never both for the same thing. A text that is on screen and changes
+  is a polite live region on the text itself (`ErrorLine`; its `spoken` is read in place of a line
+  that does not say what it is about). What happens once and has no text of its own is said by
+  `rememberSay()`, the only place that announces; `CredentialSheet.kt` and `Encryption.kt` may not
+  use it. A live region inside a merging node (a field's `supportingText`, a clickable) is silent:
+  a field's error is said by `error(...)` on the field. Nothing spoken is logged.
+- A text field is named by its `label`; one that has only a placeholder gets
+  `fieldHint(text, placeholder)`, which keeps the name once something is typed. Never a
+  `contentDescription`: it would be read in place of the text.
+- A field of several lines has `tabLeaves()`: Tab and Shift+Tab move the focus and never type a
+  tab character. Ctrl+Tab is left to the field.
+- `SubmitButton` keeps its place and the focus while its work runs: it stays enabled (Compose
+  takes the focus from a disabled button), takes no tap, and says what runs.
+- `keyScroll` scrolls a text with the arrow and page keys and lets the focus go on at the ends;
+  `DialogText` has it, so every dialog's text can be read to its end by keyboard. It takes the
+  keyboard's focus only, never a touch's, and only while there is something to scroll.
+- The keyboard's focus is drawn as a ring (`RustketTheme`). A chosen `FilterChip` shows a check
+  (`chosenCheck`). `LoadingRing` and `LoadingBar` have words, for one that stands alone. The letter in an
+  avatar is not read; the name beside it is, and the presence dot's words.
+- A message's row is one stop (`MessageLine`): its description is the author, in a grouped row
+  with the time (`SpokenRules.rowLabel`), then its texts are read. Stops of their own inside: the
+  author's name, links, pictures, file cards, a quote that leads somewhere, reaction chips, the
+  thread's lines, Retry and Discard. The avatar is none: the name does the same. A collapsed row
+  is not merged; its line is the stop. A block with a hidden spoiler is a button that says
+  "Spoiler" in the spoiler's place and shows it.
+- The row takes the keyboard's focus in the keyboard's input mode only (`messageKeys`), so that a
+  touch leaves the focus in the composer. Enter opens the message's menu while the row itself has
+  the focus, the menu key also from a link inside (`MenuKeys`). Left and Right scroll a wide code
+  block.
+- What takes its own button away is said, and the keyboard goes on to the row: "Show message",
+  Retry, a hidden spoiler (what it hid is said); after Discard to the composer, or to the next stop
+  where there is none. A reaction given in the menu or the picker is said once the server took it.
+- A card's download or sound that fails while it is on screen is said once (`SayFailure`,
+  `FailureWatch`); an old failure that scrolls into view is not. Only for a try made on a card, and
+  by that card alone when several show the file (`FailureVoices`: a message and its quote). What a
+  tap does is `TapRules.label`; without an answer the card has no clickable: a disabled one still
+  takes the press, and the row's long press would be lost. A sound's button stays while it
+  downloads, with the ring in it.
+- A bottom sheet without a visible title sets `paneTitle` (the message's menu, the "new" and attach buttons'). The reaction picker opens whole
+  with a screen reader or the keyboard (`rememberWholeSheet`), half otherwise.
+- A list's search says how it ended (`OutcomeSay`: `SpokenRules.outcome`, `OutcomeWatch`): the
+  screen's own "nothing found", how many were found, or that the first ones are shown; once for
+  each text or filter the person changed, not when the list opens, for a further page or a pull.
+  The room list's search, the directory and the thread list too (`OutcomeSayBy` where the rows are
+  not always composed). The search of every room has its own live status line instead, which also says when the lines
+  under it are the previous search's.
+- A field, a row or a button whose work runs is not disabled, or the keyboard loses its place: a
+  button is a `SubmitButton`, a row takes no tap, a field is `readOnly` (or refuses the edit) and
+  `fieldEnabled`: at a touch it is disabled, since a field that keeps the focus opens the soft
+  keyboard again when the answer comes.
+- Where a pressed button must go or be turned off, `focusGoesOn` on what stays around it gives the
+  keyboard its next place: the composer's field after cancelling an edit or a quote, an upload's
+  Retry, Discard or Cancel, "Mark as read" and "Jump to first unread" (a room without a field has no
+  such place: there the focus is lost); the emptied password, code or passphrase after a refusal.
+- An action's row keeps its key when the opposite action takes its place (`DetailsRules.rowKey`).
+- What a tap further down answers comes into view (`intoViewWhen`): the outcome of "Add users", a
+  failure in a room's sheet. A refused room name stands under its field, said by `error(...)`, and
+  above Save (`SettingsRules.aboveSave`), its one live line.
+- What a long press offers is also among the row's actions for a screen reader (a file's Save and
+  Share).
+- Tab in a room's timeline goes to the composer's field (where there is none, on past the list),
+  Shift+Tab to what stands above the list (`timelineKeys`, `FocusGap`): from message to message
+  the end would never come, since each edge loads older ones. Up and Down go between messages,
+  Right into a message's parts and on, Left back.
+- Ctrl+Enter sends from the composer and from the "Send files" sheet, and saves an edit
+  (`ctrlEnter`); Enter alone is a new line. After a send or a save by the button's key the field
+  has the focus (`ComposerFocus`).
+- With suggestions on screen Down and Up choose a row (`SuggestRules.move`), Enter or Tab picks it;
+  without a chosen row both keep their meaning. The list never takes the focus. Its title is read
+  with the number of rows once the list stood still for a second.
+- What happens in an open room is said (`rememberSay`): how many messages arrived, never whose or
+  what, at most every five seconds (`ArrivalsSaid`, kept by `ListMemory`); a message that was not
+  sent, with the reason, or how many (`FailedSaid`, kept by the session; one that fails while the
+  room is not visible is said on return); that older messages are
+  loaded for a jump that takes over a second; the row a jump went to, the oldest one too; "Quote
+  of …" when the menu's Quote closed; "Marked as read" when the bar goes after that tap.
+- `FailedSaid` counts what is failed and not known as failed, since a send that fails offline may
+  never be seen on its way. A retry that fails at once has the same content as before: the
+  timeline's version at the retry's answer tells the new failure from the old.
+- Every screen has a name, said when it opens: `paneTitle` on the pane (`Modifier.pane` in the
+  shell, the terms' own window), from one table, `SpokenRules.paneTitle`. It is what the bar shows,
+  or the screen's own sentence where the bar shows only the workspace (sign-in, account, restoring,
+  failed). Two screens that can follow each other must not have the same one, or the second is silent; a
+  name not known yet sets none. An error that is the title is not live too (`ErrorLine(live =
+  false)`). The bars' titles are headings.
+- Two panes are read one after the other (`isTraversalGroup`), and "New" before the room list, whose
+  rows load without end (`traversalIndex`). Tab still comes to "New" after the rows: Shift+Tab from
+  the first room goes round to it.
+- The connection has one voice, `ConnectionSay` in the shell: "Connecting…", "Connection lost", a
+  failure's sentence, and "Connected" only after one of them; each once it held as long as the strip
+  waits (`ListRules.stripDelayMs`), never an attempt or a second. What was said is kept with the
+  account (`ConnectionSaid`): a rotation, the background and automatic attempts repeat nothing. "Retry
+  now" (`RetryButton`) says "Connecting…" at once and its outcome after two seconds, also when the
+  state never changed. The strip and the account screen have no live region.
+- Back from a room by a key returns the focus to the room's row (`LastRoom`, `backRow`): one pane,
+  the keyboard's input mode, a row on screen, once.
+- A folded section's number and dot say how much is unread and what the colour means
+  (`RowRules.badgeKindText`); a section says whether it is expanded.
+- `Progress` is silent; `live` only where it takes the place of the button just tapped and no title
+  says it (opening a room again, "Retry" of the sign-in's options). A live region over several texts
+  merges them (`mergeDescendants`), or what are stops of their own inside it is not said. Two steps
+  that follow each other quickly are two lines (`key`): TalkBack leaves out a live line that changes
+  again within some seconds. "Log out" keeps its place and says "Signing out…".
+- A notice with an action stays until it is dismissed for a screen reader or the keyboard's input mode
+  (`SheetRules.noticeStays`).
+- Sign-in: why a try failed stands directly above the button of the form it is about and comes into view
+  (`LoginRules.errorAt`); the emptied password or code field has it too when it was what the server
+  refused (`refusesField`). The two-factor panel and the browser one set a pane title. Each field has its
+  autofill hint; a code is a one-time code, never a password (`codeHint`). The keyboard's Done and Go say what
+  starts, since the focus is not on the button. "Add server": the site's name is said when it is found.
+- A secret's show button is a plain button whose name says what a tap does. When the background emptied
+  secret fields, a line above the first one says so until the next letter (`ClearedLine`; `cleared` in the three states).
+  A new password with an e-mailed code asks for the code first (`CredentialRules.codeFirst`), so that
+  fetching it from the mail app empties nothing typed. Only the last field's keyboard says Done; where
+  the button is off for a rule not met, Done says so at the field.
+- The status sheet says how a write ended under the control it was about (`StatusRules.saidAt`), above everything only
+  when that is not on screen. A text that was set closes the sheet, and is then said (`OwnStatusModel.textSet`). A
+  custom status shows its presence in words. "End-to-end encryption enabled" is a notice.
+- A call's card is one stop: the state, how many joined and the names of the faces
+  (`SpokenRules.callCard`). Its button is another and says which call, by who started it and when
+  ("Join, Alice, 12:30"); the menu key on it opens the row's menu, and when it goes the keyboard goes to
+  the row. The sheet that starts a call says "Loading…" only after "Retry", each step of a start once,
+  and why there is no call as one text; "Start call" keeps the focus while it runs and in the second after a
+  start that failed.
+- The deletion's sheet: the texts above the field are one stop for the arrow keys (`keyScroll`). The
+  last owner's warning is said once, whole. The keyboard goes from the field to these texts when they
+  scroll, else to "Cancel", never to "Delete anyway", and back to the field. "Delete anyway" is read as
+  disabled for its second, and its waking is not said. A screen reader's exploring is no touch; a
+  double tap in the wait may arrive as one and starts the second again, once. While
+  the sheet is open only the sheet says "Deleting your account…"; once it is closed the profile's
+  line comes, is said and brought into view with its button (`intoViewWhen(settled = true)`: after the
+  window has the focus back, which moves the screen).
+- Two buttons side by side at the end of a form are `TwoButtons` (halves at scale 1, wrapped above) or a `FlowRow`.
+- The viewer's picture says its zoom and has actions for the zoom and for each side with more of the
+  picture (`ZoomRules.move`); with a keyboard + and − zoom, the arrows move a zoomed picture (they leave it
+  otherwise), Enter shows and hides the bar. The original replaces the thumbnail in the same node, which
+  keeps the focus. An animation starts by itself only while the system's
+  animations are on, and the bar has a pause button for it. The video says the file's name.
+- At a font scale above 1 names get two lines (`nameLines`) and a line's parts wrap
+  (`WrappingLine`); at 1 nothing moves (`LargeFont`). From 1.5 on a room's name has two lines in the
+  list and its time stands beside the preview; the strip's button goes under its sentence. A small sign beside a text is sized in sp
+  (`fontDp`). No text has the `outline` colour.
+
 ## App structure
 
 - `RustketApp` calls `NativeBridge.initTls(applicationContext)` (plain JNI, needed by
@@ -1915,7 +2075,7 @@ and decide in `LayoutRules.besideList` whether it belongs beside the list (then 
   workspace's administrators. "Delete my account…" opens a sheet (`ui/DeleteAccountSheet`,
   `app/DeleteAccount`: `DeleteRules`, `DeleteModel`) by the credentials sheet's rules for a secret: a secure window, the
   typed text in the model only (kept over a rotation, gone with the sheet or the process), a
-  password emptied and hidden again in the background. One field: the current password, or the
+  password emptied (a line says so) and hidden again in the background. One field: the current password, or the
   user name of a person without a password; only the buttons delete, the keyboard's "Done" closes
   the keyboard. One call per tap, in the profile screen's one write slot
   (`ProfileWrite.DELETE`), never repeated by the app. Under its title the sheet names the server
@@ -1939,7 +2099,7 @@ and decide in `LayoutRules.besideList` whether it belongs beside the list (then 
   signed out shortly if the account was deleted; a server that stopped allowing it says so and the profile is read
   again. Closing the sheet does not stop the call: a failure is then a notice, which
   names the workspace (another may be on screen), and the profile screen says "Deleting your
-  account…" above its button meanwhile. After a deletion the
+  account…" above its button meanwhile, in view, and the button takes no tap. After a deletion the
   account is signed out, its screens and drafts are gone, the server stays in the list, and its
   login screen says "Your account was deleted" in place of any sign-out reason until somebody
   signs in (`AccountEntry.deleted`); a notice says it only where that screen is not in front. While
@@ -1973,7 +2133,7 @@ and decide in `LayoutRules.besideList` whether it belongs beside the list (then 
   `CompositionLocal`, `LocalIs24` (`ui/Theme.kt`, `ProvideClock`): `ClockRules.is24` of the
   setting and the device's switch, which is watched while the app runs; every time on screen
   takes it (the room's and the list's formats, the user card's local time, the login code's
-  expiry, the invite link's date, the status sheet's time picker). The accent is the brand blue, a shade darker so that it reads as text (`#1366E8`; `#ADC6FF`
+  expiry, the invite link's date, the status sheet's time picker). The accent is the brand blue, a shade darker so that it reads as text (`#1059CB`; `#ADC6FF`
   on `#002E69` in the dark scheme). A room archived while open stays
   on screen with its composer's line.
 - Saved data (`docs/mobile.md`, Offline cache): the facade shows the room list and a room's

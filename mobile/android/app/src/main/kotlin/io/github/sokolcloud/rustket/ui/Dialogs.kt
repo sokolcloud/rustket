@@ -38,12 +38,17 @@ import kotlinx.coroutines.delay
 
 /**
  * A dialog's text that scrolls where it does not fit (landscape, a large font): all of it can be
- * read before a button is tapped, and the buttons stay on screen (the `text` slot of
+ * read before a button is tapped, by touch or with the arrow and page keys, and the buttons stay on screen (the `text` slot of
  * `AlertDialog` takes what is left over them).
  */
 @Composable
 fun DialogText(spacing: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    val scroll = rememberScrollState()
+    Column(
+        Modifier.keyScroll(scroll) { scroll.viewportSize }.verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+        content = content,
+    )
 }
 
 /**
@@ -130,7 +135,7 @@ fun RemoveServerDialog(label: String, onConfirm: () -> Unit, onDismiss: () -> Un
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(str(R.string.app_remove_title)) },
-        text = { Text(str(R.string.app_remove_body, label)) },
+        text = { DialogText { Text(str(R.string.app_remove_body, label)) } },
         confirmButton = { TextButton(onClick = onConfirm) { Text(str(R.string.app_remove_confirm)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.app_cancel)) } },
     )

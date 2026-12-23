@@ -132,7 +132,7 @@ object KeyRules {
  * The passphrase change's sheet: [open] and its [visit]; the new passphrase ([typed]) and its
  * confirmation ([confirm]), only here, in memory; the facade's [rules] for [typed]; [busy] while
  * the change runs; [waiting] while the state is `Loading`; what a failed change said ([said],
- * [detail]).
+ * [detail]); [cleared]: what was typed went with a trip to the background (until the next letter).
  */
 data class ChangeState(
     val open: Boolean = false,
@@ -144,11 +144,12 @@ data class ChangeState(
     val waiting: Boolean = false,
     val said: LocalizedText? = null,
     val detail: LocalizedText? = null,
+    val cleared: Boolean = false,
 ) {
     // Never a typed value; the rules say only which are met.
     override fun toString(): String =
         "ChangeState(open=$open, visit=$visit, typed=$typed, confirm=$confirm, allMet=${rules?.allMet}, busy=$busy, " +
-            "waiting=$waiting, said=${said?.key}, detail=${detail?.key})"
+            "waiting=$waiting, said=${said?.key}, detail=${detail?.key}, cleared=$cleared)"
 }
 
 /**
@@ -221,7 +222,7 @@ class KeysModel(
         val c = changeFlow.value
         if (!c.open || c.busy) return false
         val fitted = ProfileRules.fit(c.typed.value, value, EncryptionRules.MAX_PASSPHRASE)
-        changeFlow.value = c.copy(typed = Secret.of(fitted), rules = calls.rules(fitted), said = null, detail = null)
+        changeFlow.value = c.copy(typed = Secret.of(fitted), rules = calls.rules(fitted), said = null, detail = null, cleared = false)
         true
     }
 
@@ -230,7 +231,7 @@ class KeysModel(
         val c = changeFlow.value
         if (!c.open || c.busy) return false
         val fitted = ProfileRules.fit(c.confirm.value, value, EncryptionRules.MAX_PASSPHRASE)
-        changeFlow.value = c.copy(confirm = Secret.of(fitted), said = null, detail = null)
+        changeFlow.value = c.copy(confirm = Secret.of(fitted), said = null, detail = null, cleared = false)
         true
     }
 
@@ -279,7 +280,7 @@ class KeysModel(
     fun background(): Unit = synchronized(lock) {
         val c = changeFlow.value
         if (c.open && (!c.typed.isEmpty || !c.confirm.isEmpty)) {
-            changeFlow.value = c.copy(typed = Secret.EMPTY, confirm = Secret.EMPTY, rules = calls.rules(""))
+            changeFlow.value = c.copy(typed = Secret.EMPTY, confirm = Secret.EMPTY, rules = calls.rules(""), cleared = true)
         }
     }
 

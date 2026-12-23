@@ -116,17 +116,14 @@ object ThreadRules {
     fun inThread(excerpt: String): LocalizedText =
         if (excerpt.isEmpty()) text("room_timeline.in_thread") else text("room_timeline.in_thread_of", "text" to excerpt)
 
-    /** The label of a filled thread mark; null for an unlabelled dot. */
-    fun markLabel(mark: ThreadMark): LocalizedText? {
-        if (!mark.filled) return null
-        return text(
-            when (mark.variant) {
-                BadgeVariant.MENTION -> "room_timeline.rc_thread_dot_mention"
-                BadgeVariant.GROUP_MENTION -> "room_timeline.rc_thread_dot_all"
-                else -> "room_timeline.rc_thread_dot_unread"
-            },
-        )
-    }
+    /** The label of a thread's mark: a filled one by its kind, a plain dot "Unread". */
+    fun markLabel(mark: ThreadMark): LocalizedText = text(
+        when (mark.variant.takeIf { mark.filled }) {
+            BadgeVariant.MENTION -> "room_timeline.rc_thread_dot_mention"
+            BadgeVariant.GROUP_MENTION -> "room_timeline.rc_thread_dot_all"
+            else -> "room_timeline.rc_thread_dot_unread"
+        },
+    )
 
     /** The faces of a thread's summary: its first participants, at most [FACES] (as the desktop's). */
     fun faces(summary: ThreadSummary): List<Participant> = summary.participants.take(FACES)

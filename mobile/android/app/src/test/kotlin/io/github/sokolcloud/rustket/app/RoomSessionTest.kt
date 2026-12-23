@@ -783,6 +783,133 @@ class RoomSessionTest {
         Thread.sleep(2_500)
         assertEquals(1, room.calls.count { it == "older" })
         assertNull(s.scroll.value)
+        // It says so, and the loading line goes.
+        waitUntil("said") { posted.toList() == listOf(text("room_timeline.history_failed")) }
+        s.revealing.await("ended") { !it }
+    }
+
+    @Test
+    fun aJumpShowsThatItLoadsAndSaysWhyItGoesNowhere() = runBlocking<Unit> {
+        val s = opened()
+        val waiting = timeline(message("u", 3), more = true, reading = RoomReading.OLDER_MESSAGES)
+        room.publish(waiting)
+        s.view.await("view") { it.messages == 1 }
+        // A page that fails.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        room.older = {
+            gate.await()
+            throw FfiException.NotConnected()
+        }
+        s.jumpToFirstUnread()
+        s.revealing.await("the loading line") { it }
+        gate.countDown()
+        waitUntil("said") { posted.toList() == listOf(text("room_timeline.history_failed")) }
+        s.revealing.await("ended") { !it }
+        // Every page allowed, and still none with the row.
+        posted.clear()
+        room.older = {}
+        s.jumpToFirstUnread()
+        waitUntil("the limit") { posted.toList() == listOf(text("room_timeline.jump_not_loaded")) }
+        assertEquals(1 + JumpRules.MAX_PAGES, room.calls.count { it == "older" })
+        s.revealing.await("ended") { !it }
+        // The user takes the list: it stops in silence, and the line goes at once.
+        posted.clear()
+        val held = java.util.concurrent.CountDownLatch(1)
+        room.older = { held.await() }
+        s.jumpToFirstUnread()
+        s.revealing.await("again") { it }
+        s.hidden()
+        assertFalse(s.revealing.value)
+        waitUntil("asked") { room.calls.count { it == "older" } == 2 + JumpRules.MAX_PAGES }
+        // The page comes all the same, or fails: no further one is asked for, and nothing is said.
+        held.countDown()
+        Thread.sleep(200)
+        assertEquals(2 + JumpRules.MAX_PAGES, room.calls.count { it == "older" })
+        assertNull(s.scroll.value)
+        assertTrue(posted.isEmpty())
+        val failing = java.util.concurrent.CountDownLatch(1)
+        room.older = {
+            failing.await()
+            throw FfiException.NotConnected()
+        }
+        s.jumpToFirstUnread()
+        waitUntil("asked again") { room.calls.count { it == "older" } == 3 + JumpRules.MAX_PAGES }
+        s.hidden()
+        failing.countDown()
+        Thread.sleep(200)
+        assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun aJumpsFailedPageIsNotSaidBesideTheListsOwnLine() = runBlocking<Unit> {
+        val s = opened()
+        val waiting = timeline(message("u", 3), more = true, reading = RoomReading.OLDER_MESSAGES)
+        room.publish(waiting)
+        s.view.await("view") { it.messages == 1 }
+        val failed = waiting.copy(historyError = ErrorInfo(ErrorKind.NotConnected, null))
+        room.older = {
+            room.published = failed
+            throw FfiException.NotConnected()
+        }
+        // The list's top line, which will show the failure, is on screen.
+        s.pageIfNeeded(topVisible = true, drawn = null)
+        s.jumpToFirstUnread()
+        waitUntil("asked") { room.calls.count { it == "older" } == 1 }
+        s.revealing.await("ended") { !it }
+        assertTrue(posted.toString(), posted.isEmpty())
+        // On screen, but it shows no failure (none was published).
+        room.older = {
+            room.published = waiting
+            throw FfiException.NotConnected()
+        }
+        s.jumpToFirstUnread()
+        waitUntil("said") { posted.toList() == listOf(text("room_timeline.history_failed")) }
+        s.revealing.await("ended") { !it }
+        // Scrolled away, then a list that is gone.
+        for (away in listOf({ s.pageIfNeeded(topVisible = false, drawn = null) }, { s.pageIfNeeded(topVisible = true, drawn = null); s.layoutGone() })) {
+            posted.clear()
+            room.older = {
+                room.published = failed
+                throw FfiException.NotConnected()
+            }
+            away()
+            s.jumpToFirstUnread()
+            waitUntil("said") { posted.toList() == listOf(text("room_timeline.history_failed")) }
+            s.revealing.await("ended") { !it }
+        }
+    }
+
+    @Test
+    fun theOldestRowAJumpWentToIsReadOutButNotMarked() = runBlocking<Unit> {
+        val s = opened()
+        room.publish(timeline(message("a", 1), message("b", 2), reading = RoomReading.OLDER_MESSAGES))
+        s.view.await("view") { it.messages == 2 }
+        s.jumpToFirstUnread()
+        val request = s.scroll.await("scroll") { it != null }!!
+        assertEquals(ScrollTarget.Oldest, request.target)
+        s.scrolled(request)
+        assertEquals("a", s.reached.value)
+        assertNull(s.highlight.value)
+        assertTrue(s.takeAnnouncement("a"))
+        assertFalse(s.takeAnnouncement("a"))
+        s.reached.await("over") { it == null }
+    }
+
+    @Test
+    fun aRetryTheFacadeTookTellsFromWhenAFailureIsNew() = runBlocking<Unit> {
+        val s = opened()
+        fun t(version: ULong, delivery: Delivery) = timeline(message("m", 1, me = true, delivery = delivery)).copy(version = version)
+        val failed = Delivery.Failed(ErrorInfo(ErrorKind.Network, null))
+        room.publish(t(4u, failed))
+        val answer = CompletableDeferred<Unit>()
+        room.retryAnswer = answer
+        s.retrySend("m")
+        waitUntil("asked") { "retry:m" in room.calls }
+        assertTrue(s.failures.retries.value.isEmpty())
+        room.publish(t(5u, Delivery.Sending))
+        answer.complete(Unit)
+        val retry = s.failures.retries.await("told") { it.isNotEmpty() }
+        assertEquals(mapOf("m" to FailedSaid.Retry(FailedSaid.At(1u, 4u), FailedSaid.At(1u, 5u))), retry)
     }
 
     @Test

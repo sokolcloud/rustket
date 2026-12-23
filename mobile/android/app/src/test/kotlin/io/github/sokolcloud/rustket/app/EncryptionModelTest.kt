@@ -4,6 +4,7 @@ import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Encryption
 import io.github.sokolcloud.rustket.ffi.EncryptionFailure
 import io.github.sokolcloud.rustket.ffi.FfiException
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.CopyOnWriteArrayList
@@ -54,6 +55,7 @@ class EncryptionModelTest {
     @Volatile private var saveGate: CompletableDeferred<Unit>? = null
     @Volatile private var saveError: Exception? = null
     @Volatile private var retryGate: CompletableDeferred<Unit>? = null
+    private val posted = CopyOnWriteArrayList<LocalizedText>()
 
     @After
     fun stop() {
@@ -108,7 +110,7 @@ class EncryptionModelTest {
     }
 
     private fun model(state: Encryption, holdMs: Long = EncryptionRules.SAVE_HOLD_MS): EncryptionModel =
-        EncryptionModel(calls, scope, appScope, { logs += it }, holdMs).also { it.stateChanged(state) }
+        EncryptionModel(calls, scope, appScope, { logs += it }, holdMs, { posted += it }).also { it.stateChanged(state) }
 
     private fun noSecretLogged() {
         for (line in logs) {
@@ -224,6 +226,8 @@ class EncryptionModelTest {
         gate.complete(Unit)
         m.unlock.await("closed") { !it.open }
         assertEquals(1, unlocksAnswered.get())
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("e2e.enabled_toast")), posted.toList())
         assertEquals(listOf(TYPED), unlocks.toList())
         assertTrue(m.unlock.value.typed.isEmpty)
         noSecretLogged()
@@ -309,6 +313,24 @@ class EncryptionModelTest {
         assertTrue(s.open)
         assertNull(s.said)
         assertFalse(s.busy)
+        assertTrue(posted.isEmpty())
+    }
+
+    @Test
+    fun anUnlockIsSaidAlsoWhenTheStateClosedTheSheetFirst() = runBlocking<Unit> {
+        val m = model(Encryption.PassphraseNeeded(false))
+        m.openUnlock()
+        m.type(TYPED)
+        val gate = CompletableDeferred<Unit>().also { unlockGate = it }
+        m.submit()
+        waitUntil("the call") { unlocks.size == 1 }
+        m.stateChanged(Encryption.Ready)
+        assertFalse(m.unlock.value.open)
+        assertTrue(posted.isEmpty())
+        gate.complete(Unit)
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("e2e.enabled_toast")), posted.toList())
+        assertFalse(m.unlock.value.open)
     }
 
     @Test
@@ -331,6 +353,17 @@ class EncryptionModelTest {
         assertTrue(m.unlock.value.typed.isEmpty)
         m.foreground()
         assertTrue(m.unlock.value.typed.isEmpty)
+        // Said until the next letter.
+        assertTrue(m.unlock.value.cleared)
+        m.background()
+        assertTrue(m.unlock.value.cleared)
+        assertTrue(m.type("x"))
+        assertFalse(m.unlock.value.cleared)
+        m.closeUnlock()
+        // An empty field had nothing to lose.
+        m.openUnlock()
+        m.background()
+        assertFalse(m.unlock.value.cleared)
     }
 
     @Test

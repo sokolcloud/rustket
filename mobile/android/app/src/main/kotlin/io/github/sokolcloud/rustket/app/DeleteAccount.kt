@@ -236,6 +236,7 @@ object DeleteRules {
     fun hidden(s: DeletionState): DeletionState = s.copy(
         hidden = s.hidden + 1,
         secret = if (secure(s.confirm)) "" else s.secret,
+        cleared = s.cleared || secure(s.confirm) && s.secret.isNotEmpty(),
         owner = null,
         said = if (s.owner != null && !s.sending) text("legal.delete_last_owner") else s.said,
     )
@@ -340,7 +341,7 @@ class DeleteModel(
         val s = stateFlow.value
         if (drawn != null && drawn != s.confirm) return false
         if (!s.open || s.sending || s.owner != null) return false
-        stateFlow.value = s.copy(secret = DeleteRules.fit(s.secret, text), error = null, said = null)
+        stateFlow.value = s.copy(secret = DeleteRules.fit(s.secret, text), error = null, said = null, cleared = false)
         true
     }
 
@@ -414,7 +415,8 @@ class DeleteModel(
  * The deletion's sheet: [open] and its [visit]; what the field asks for ([confirm]) and what was
  * typed ([secret]); [sending] the call; [owner]: the rooms of a last owner, whose warning
  * replaces the field; how the call ended: [error] at the field or [said], the sheet's own line;
- * [hidden]: how many times the app's screens went to the background (the field starts again).
+ * [hidden]: how many times the app's screens went to the background (the field starts again);
+ * [cleared]: that emptied a password, until the next letter.
  */
 data class DeletionState(
     val open: Boolean = false,
@@ -426,9 +428,10 @@ data class DeletionState(
     val error: LocalizedText? = null,
     val said: LocalizedText? = null,
     val hidden: Long = 0,
+    val cleared: Boolean = false,
 ) {
     // What was typed and the rooms' names are never written out.
     override fun toString(): String =
         "DeletionState(open=$open, visit=$visit, confirm=$confirm, filled=${secret.isNotEmpty()}, sending=$sending, owner=$owner, " +
-            "error=${error?.key}, said=${said?.key}, hidden=$hidden)"
+            "error=${error?.key}, said=${said?.key}, hidden=$hidden, cleared=$cleared)"
 }

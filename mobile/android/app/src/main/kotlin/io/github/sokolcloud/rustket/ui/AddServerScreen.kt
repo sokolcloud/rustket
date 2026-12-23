@@ -3,8 +3,8 @@ package io.github.sokolcloud.rustket.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
@@ -19,6 +19,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,6 +35,7 @@ import io.github.sokolcloud.rustket.app.AddServerPhase
 import io.github.sokolcloud.rustket.app.AddServerRequest
 import io.github.sokolcloud.rustket.app.AddServerViewModel
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.SubmitRules
 
 @Composable
 fun AddServerScreen(
@@ -60,12 +66,15 @@ fun AddServerScreen(
         when (val p = phase) {
             is AddServerPhase.Edit, AddServerPhase.Probing -> {
                 val editing = p is AddServerPhase.Edit
-                val error = (p as? AddServerPhase.Edit)?.error
+                val error = (p as? AddServerPhase.Edit)?.error?.let { tr(it) }
+                val probing = str(R.string.mobile_add_server_probing)
+                val say = rememberSay()
                 OutlinedTextField(
                     value = address,
                     onValueChange = model::setAddress,
-                    modifier = Modifier.fillMaxWidth().wholeInView(),
-                    enabled = editing,
+                    modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (error != null) error(error) },
+                    enabled = fieldEnabled(!editing),
+                    readOnly = !editing,
                     singleLine = true,
                     label = { Text(str(R.string.add_server_url_label)) },
                     placeholder = { Text(str(R.string.add_server_url_placeholder)) },
@@ -77,28 +86,36 @@ fun AddServerScreen(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Go,
                     ),
-                    keyboardActions = KeyboardActions(onGo = { model.probe() }),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            // The button is not the one with the focus: its busy state would not be read.
+                            if (SubmitRules.takesTap(!editing, address.isNotBlank())) say(probing)
+                            model.probe()
+                        },
+                    ),
                 )
-                error?.let { ErrorLine(tr(it)) }
-                if (editing) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = model::probe, enabled = address.isNotBlank()) {
-                            Text(str(R.string.add_server_connect))
-                        }
-                        if (cancellable) {
-                            TextButton(onClick = leave) { Text(str(R.string.add_server_cancel)) }
-                        }
+                error?.let { ErrorLine(it) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SubmitButton(str(R.string.add_server_connect), probing, busy = !editing, enabled = address.isNotBlank(), onClick = model::probe)
+                    if (cancellable || !editing) {
+                        // While the server is checked: back to the address.
+                        TextButton(onClick = { if (editing) leave() else model.back() }) { Text(str(R.string.add_server_cancel)) }
                     }
-                } else {
-                    Progress(str(R.string.mobile_add_server_probing))
-                    TextButton(onClick = { model.back() }) { Text(str(R.string.add_server_cancel)) }
                 }
             }
             is AddServerPhase.Found -> {
                 val info = p.info
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(info.siteName, style = MaterialTheme.typography.titleLarge)
+                        // The answer to "Connect", which is gone: said when it appears.
+                        Text(
+                            info.siteName,
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.semantics {
+                                heading()
+                                liveRegion = LiveRegionMode.Polite
+                            },
+                        )
                         Text(info.url, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             info.version?.let { str(R.string.mobile_add_server_version, it) }
@@ -111,7 +128,7 @@ fun AddServerScreen(
                 val existing = info.existingServerId
                 if (existing != null) {
                     ErrorLine(str(R.string.add_server_duplicate))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             model.clear()
                             core.select(existing)
@@ -120,12 +137,11 @@ fun AddServerScreen(
                         }
                         TextButton(onClick = { model.back() }) { Text(str(R.string.login_back)) }
                     }
-                } else if (p.adding) {
-                    Progress(str(R.string.deeplink_add_server_confirm))
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = model::add) { Text(str(R.string.deeplink_add_server_confirm)) }
-                        TextButton(onClick = { model.back() }) { Text(str(R.string.login_back)) }
+                    val add = str(R.string.deeplink_add_server_confirm)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SubmitButton(add, str(R.string.mobile_settings_saving), busy = p.adding, enabled = true, onClick = model::add)
+                        if (!p.adding) TextButton(onClick = { model.back() }) { Text(str(R.string.login_back)) }
                     }
                 }
             }

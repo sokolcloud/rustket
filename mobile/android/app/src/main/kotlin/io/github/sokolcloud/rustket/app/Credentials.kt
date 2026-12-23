@@ -262,6 +262,25 @@ object CredentialRules {
     fun codeStepError(s: CredentialState): LocalizedText? =
         if (asksForCode(s.factor) && !showsProof(s.factor, s.code)) error(s, CredentialField.PROOF) else null
 
+    /**
+     * Whether the second factor stands before the new password's fields: the e-mailed code, for
+     * which the person leaves the app, and what was typed is emptied then ([CredentialModel.background]).
+     */
+    fun codeFirst(kind: CredentialKind, factor: CredentialFactor?): Boolean = kind == CredentialKind.PASSWORD && factor == CredentialFactor.EMAIL
+
+    /** The sheet's last field, whose keyboard says Done. */
+    fun lastField(kind: CredentialKind, factor: CredentialFactor?): CredentialField = when {
+        kind == CredentialKind.PASSWORD && (codeFirst(kind, factor) || factor == CredentialFactor.NONE) -> CredentialField.CONFIRM
+        kind == CredentialKind.EMAIL && factor == CredentialFactor.NONE -> CredentialField.ADDRESS
+        else -> CredentialField.PROOF
+    }
+
+    /** Whether Done must say that the new password does not meet the rules (the button alone is just off). */
+    fun saysUnmet(s: CredentialState): Boolean {
+        val c = s.check ?: return false
+        return s.kind == CredentialKind.PASSWORD && !s.sending && !c.empty && c.policyKnown && c.unmet.isNotEmpty()
+    }
+
     /** The proof field's label. */
     fun proofLabel(factor: CredentialFactor): LocalizedText = when (factor) {
         CredentialFactor.PASSWORD -> text("account.current_password")
@@ -326,9 +345,17 @@ object CredentialRules {
         }
     }
 
-    /** The error shown at [field]: the last answer's, else the check's. */
+    /** Whether the new address is the one the account has (compared trimmed). */
+    private fun sameAddress(s: CredentialState): Boolean {
+        val a = s.form.address.trim()
+        return s.kind == CredentialKind.EMAIL && a.isNotEmpty() && a == s.profile?.email?.address?.trim()
+    }
+
+    /** The error shown at [field]: the last answer's, else the check's; for the address, that it is the current one. */
     fun error(s: CredentialState, field: CredentialField): LocalizedText? =
-        s.fieldError?.takeIf { it.first == field }?.second ?: checkError(s, field)
+        s.fieldError?.takeIf { it.first == field }?.second
+            ?: checkError(s, field)
+            ?: if (field == CredentialField.ADDRESS && sameAddress(s)) text("mobile.profile.same_email") else null
 
     /**
      * Whether the change takes a tap: the sheet's profile read and [kind][CredentialState.kind]
@@ -349,7 +376,7 @@ object CredentialRules {
             }
             CredentialKind.EMAIL -> {
                 val a = s.form.address.trim()
-                a.isNotEmpty() && a != p.email?.address?.trim()
+                a.isNotEmpty() && !sameAddress(s)
             }
             // Nothing to type: the warning was confirmed before the sheet opened.
             CredentialKind.ENCRYPTION_RESET -> true
@@ -551,6 +578,7 @@ class CredentialModel(
             form = s.form.copy(newPassword = "", confirm = "", proof = ""),
             typed = s.typed - setOf(CredentialField.NEW_PASSWORD, CredentialField.CONFIRM, CredentialField.PROOF),
             hidden = s.hidden + 1,
+            cleared = s.cleared || s.form.newPassword.isNotEmpty() || s.form.confirm.isNotEmpty() || s.form.proof.isNotEmpty(),
         )
         stateFlow.value = next.copy(check = check(next))
     }
@@ -578,6 +606,7 @@ class CredentialModel(
             form = s.form.with(field, fitted),
             typed = s.typed + field,
             fieldError = s.fieldError?.takeIf { it.first != field },
+            cleared = false,
         )
         stateFlow.value = next.copy(check = check(next))
         true
@@ -619,6 +648,12 @@ class CredentialModel(
                 }
             }
         }
+    }
+
+    /** The keyboard's Done where the change takes no tap: says why at the new password when a rule is not met. */
+    fun sayUnmet(): Unit = synchronized(lock) {
+        val s = stateFlow.value
+        if (CredentialRules.saysUnmet(s)) stateFlow.value = s.copy(fieldError = CredentialField.NEW_PASSWORD to text("account.err_password_policy"))
     }
 
     /** The change: one `change_password` or `change_email` with the shown prompt's factor and its proof, only when [canSubmit]. */
@@ -789,7 +824,7 @@ class CredentialModel(
  * at a field ([fieldError]) or the sheet's own line ([said]), [maybe] the "may have been changed"
  * line, [again] "Confirm the change again." (the factor changed); [hidden]: how many times the app's
  * screens went to the background while the sheet was open (its fields start again from the model,
- * hidden).
+ * hidden); [cleared]: that emptied something, until the next letter.
  */
 data class CredentialState(
     val kind: CredentialKind? = null,
@@ -811,6 +846,7 @@ data class CredentialState(
     val maybe: LocalizedText? = null,
     val again: Boolean = false,
     val hidden: Long = 0,
+    val cleared: Boolean = false,
 ) {
     // What was typed and the profile's values are never written out.
     override fun toString(): String =
@@ -818,5 +854,5 @@ data class CredentialState(
             "factor=$factor, policy=${policy?.rules?.size}, policyReading=$policyReading, form=$form, typed=$typed, " +
             "check=${check?.let { "known=${it.policyKnown}, unmet=${it.unmet.size}, mismatch=${it.mismatch}, empty=${it.empty}, tooLong=${it.tooLong}" }}, " +
             "code=$code, codeSaid=${codeSaid?.key}, sending=$sending, fieldError=${fieldError?.let { it.first to it.second.key }}, " +
-            "said=${said?.key}, maybe=${maybe?.key}, again=$again, hidden=$hidden)"
+            "said=${said?.key}, maybe=${maybe?.key}, again=$again, hidden=$hidden, cleared=$cleared)"
 }

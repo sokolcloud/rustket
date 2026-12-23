@@ -20,7 +20,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,8 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -61,10 +60,13 @@ import io.github.sokolcloud.rustket.app.ProfileRules
 import io.github.sokolcloud.rustket.app.ProfileSaid
 import io.github.sokolcloud.rustket.app.ProfileState
 import io.github.sokolcloud.rustket.app.ProfileWrite
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.FieldState
 import io.github.sokolcloud.rustket.ffi.Me
 import io.github.sokolcloud.rustket.ffi.OwnProfile
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * The own profile ([ProfileModel]): the avatar with "Choose a picture" (the system's photo
@@ -90,19 +92,19 @@ fun ProfileScreen(core: AppCore, entry: AccountEntry, me: Me?, padding: PaddingV
     ScreenColumn(padding, rememberScrollState()) {
         val profile = state.profile
         when {
-            profile != null -> Body(core, entry.serverId, model, state, profile, me) {
+            profile != null -> Body(core, entry, model, state, profile, me) {
                 launchOr(core) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
             }
             // Signed out, or the own record not there yet: said, nothing to edit.
             state.readFailure != null -> Quiet(tr(state.readFailure!!))
-            else -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+            else -> LoadingBar(Modifier.fillMaxWidth().padding(vertical = 16.dp))
         }
     }
     if (state.asking) {
         AlertDialog(
             onDismissRequest = { core.answerProfileDiscard(entry.serverId, false) },
             title = { Text(str(R.string.admin_unsaved_title)) },
-            text = { Text(str(R.string.mobile_profile_unsaved)) },
+            text = { DialogText { Text(str(R.string.mobile_profile_unsaved)) } },
             confirmButton = {
                 TextButton(onClick = { core.answerProfileDiscard(entry.serverId, true) }) {
                     Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error)
@@ -150,7 +152,8 @@ private fun KeyResetWarning(core: AppCore, entry: AccountEntry) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Body(core: AppCore, serverId: String, model: ProfileModel, state: ProfileState, profile: OwnProfile, me: Me?, choose: () -> Unit) {
+private fun Body(core: AppCore, entry: AccountEntry, model: ProfileModel, state: ProfileState, profile: OwnProfile, me: Me?, choose: () -> Unit) {
+    val serverId = entry.serverId
     // Writes need the connection; typing and opening the sheets do not.
     val enabled = model.takesATap(state)
     val editable = model.editable(state)
@@ -178,7 +181,7 @@ private fun Body(core: AppCore, serverId: String, model: ProfileModel, state: Pr
         ) { Text(str(R.string.account_save)) }
     }
     HorizontalDivider(Modifier.padding(vertical = 4.dp))
-    DeletePart(core, serverId, state, profile, editable)
+    DeletePart(core, entry, state, profile, editable)
 }
 
 /** The avatar at a larger size, "Choose a picture" and "Use default" (absent, with the "locked" line, where changing it is off). */
@@ -194,11 +197,8 @@ private fun AvatarPart(
     enabled: Boolean,
     choose: () -> Unit,
 ) {
-    val avatarLabel = str(R.string.account_avatar)
-    Caption(avatarLabel)
-    Box(Modifier.semantics { contentDescription = avatarLabel }) {
-        Avatar(serverId, me?.avatarUrl, me?.name ?: me?.username ?: profile.username.orEmpty(), KindIcon.DIRECT, 96.dp, core.clock)
-    }
+    Caption(str(R.string.account_avatar))
+    Avatar(serverId, me?.avatarUrl, me?.name ?: me?.username ?: profile.username.orEmpty(), KindIcon.DIRECT, 96.dp, core.clock)
     if (profile.avatar.change) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = choose, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -266,7 +266,7 @@ private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProf
                 supportingText = if (error != null || ProfileRules.counted(field)) {
                     {
                         Column {
-                            error?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                            error?.let { Text(it) }
                             if (ProfileRules.counted(field)) Text(tr(text("mobile.status.counter", "n" to value.text.length, "max" to max)))
                         }
                     }
@@ -280,7 +280,7 @@ private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProf
                     imeAction = if (single) ImeAction.Next else ImeAction.Default,
                 ),
                 // The error is read with its field; the typing place stays above the keyboard.
-                modifier = Modifier.fillMaxWidth().cursorInView(value).semantics { if (error != null) error(error) },
+                modifier = Modifier.fillMaxWidth().cursorInView(value).tabLeaves().semantics { if (error != null) error(error) },
             )
         }
         FieldState.LOCKED -> {
@@ -315,7 +315,7 @@ private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProf
 @Composable
 private fun ReadOnlyPart(profile: OwnProfile) {
     profile.username?.let { name ->
-        Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+        Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }) {
             Caption(str(R.string.account_username))
             Text(name, style = MaterialTheme.typography.bodyLarge)
             Quiet(str(R.string.mobile_profile_username_elsewhere))
@@ -326,7 +326,7 @@ private fun ReadOnlyPart(profile: OwnProfile) {
 /** The e-mail with whether it is verified, and "Change e-mail" where the server allows it (else the "locked" line). */
 @Composable
 private fun EmailPart(core: AppCore, serverId: String, state: ProfileState, profile: OwnProfile, enabled: Boolean) {
-    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }) {
         Caption(str(R.string.account_email))
         profile.email?.let { email ->
             Text(email.address, style = MaterialTheme.typography.bodyLarge)
@@ -358,22 +358,31 @@ private fun PasswordPart(core: AppCore, serverId: String, state: ProfileState, p
 
 /** "Delete my account…" where the server allows it, else who can do it: a person looking for it finds the way either way. */
 @Composable
-private fun DeletePart(core: AppCore, serverId: String, state: ProfileState, profile: OwnProfile, enabled: Boolean) {
+private fun DeletePart(core: AppCore, entry: AccountEntry, state: ProfileState, profile: OwnProfile, enabled: Boolean) {
     Caption(str(R.string.legal_delete_title))
     Quiet(str(R.string.legal_delete_help))
-    // Above the button: the part is the screen's last, a line under it would be past the edge.
-    if (state.busy == ProfileWrite.DELETE) Busy(str(R.string.mobile_delete_running))
-    if (profile.deletion.allowed) {
-        OutlinedButton(
-            onClick = { core.openDeletion(serverId) },
-            enabled = enabled,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) {
-            Text(str(R.string.legal_delete_open))
+    val running = state.busy == ProfileWrite.DELETE
+    val sheet by remember(entry) { entry.deletion.state.map { it.open }.distinctUntilChanged() }.collectAsStateWithLifecycle(initialValue = true)
+    // The sheet says it itself. Once it is closed the line comes here, is said and brought into view with
+    // the button: only when this window has the focus back, since the screen moves then by itself.
+    val shown = running && !sheet
+    val front = LocalWindowInfo.current.isWindowFocused
+    Column(Modifier.intoViewWhen(true.takeIf { shown && front }, settled = true), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Above the button: the part is the screen's last, a line under it would be past the edge.
+        if (shown) Progress(str(R.string.mobile_delete_running), live = true)
+        if (profile.deletion.allowed) {
+            // Enabled while the deletion runs: the keyboard comes back to it from the sheet.
+            OutlinedButton(
+                onClick = { if (SubmitRules.takesTap(running, enabled)) core.openDeletion(entry.serverId) },
+                enabled = SubmitRules.enabled(running, enabled),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(str(R.string.legal_delete_open))
+            }
+        } else {
+            Quiet(str(R.string.legal_delete_not_allowed))
         }
-    } else {
-        Quiet(str(R.string.legal_delete_not_allowed))
     }
 }
 

@@ -20,12 +20,20 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.text.style.TextAlign
+import io.github.sokolcloud.rustket.app.LastRoom
 import io.github.sokolcloud.rustket.app.LayoutRules
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,7 +76,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import io.github.sokolcloud.rustket.app.PaneNames
+import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.SheetRules
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Me
 import androidx.compose.ui.semantics.heading
@@ -92,6 +104,10 @@ import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ScreenRules
 import io.github.sokolcloud.rustket.app.StartState
 import io.github.sokolcloud.rustket.app.TimedSnapshot
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * The app's frame: decides the screen from the core's state ([ScreenRules]), the top bar with
@@ -187,8 +203,13 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
             derivedStateOf { LayoutRules.topBarShown(screen, window.heightDp, keyboardDp(), listSearch = search != null) }
         }
 
+        val names = paneNames(core, screen, entry, timed, roomState)
+        val texts = LocalTexts.current
+        // The keyboard goes back to the room's row in the list ([LastRoom]).
+        val lastRoom = remember { LastRoom() }
+        SideEffect { lastRoom.seen(screen, twoPanes) }
         CompositionLocalProvider(LocalWindowLayout provides window) {
-            Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalLastRoom provides lastRoom) { Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     // The list pane's place is always here, empty in one pane, so that the
                     // screen's pane keeps its place (and its state) when the panes change.
@@ -211,7 +232,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                                     modifier = Modifier
                                         .width(LayoutRules.listPaneDp(window.widthDp).dp)
                                         .fillMaxHeight()
-                                        .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)),
+                                        .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                                        .pane(SpokenRules.paneTitle(Screen.Home(entry.serverId), names, resolve = texts::resolve)),
                                 )
                                 VerticalDivider()
                             }
@@ -221,7 +243,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                         // Beside the list, the start inset is the list's.
                         modifier = Modifier
                             .weight(1f)
-                            .then(if (twoPanes) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier),
+                            .then(if (twoPanes) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)
+                            .pane(SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)),
                         topBar = {
                             when {
                                 !barShown -> Unit
@@ -254,7 +277,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                         }
                     }
                 }
-            }
+            } }
         }
         val prefs by core.prefs.collectAsStateWithLifecycle()
         val shownPrefs = prefs
@@ -271,6 +294,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         if (entry != null) key(entry) { ReportSheetHost(entry) }
         // The sheet that starts a video call, as the report sheet.
         if (entry != null) key(entry) { CallSheetHost(entry, core.clock) }
+        // The account's connection, said when it is lost and when it is back (not over "add server", which is no screen of it).
+        if (entry != null && timed != null && screen !is Screen.AddServer) key(entry) { ConnectionSay(entry, timed) }
         // The invite link over a room's members (a change of the navigation closes it, the link with it).
         InviteLinkHost(core)
         if (prefsOpen && shownPrefs != null && listVisible) {
@@ -303,6 +328,37 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
     }
 }
 
+/** A pane: read to its end before the next one, and [title] is said when its screen opens ([SpokenRules.paneTitle]). */
+private fun Modifier.pane(title: String?): Modifier = semantics {
+    isTraversalGroup = true
+    if (title != null) paneTitle = title
+}
+
+/** The names the titles of [screen] and of the list are made of. */
+@Composable
+private fun paneNames(core: AppCore, screen: Screen, entry: AccountEntry?, timed: TimedSnapshot?, roomState: RoomScreenState?): PaneNames {
+    val session by core.session.collectAsStateWithLifecycle()
+    val threadSession by core.threadSession.collectAsStateWithLifecycle()
+    val row = (roomState as? RoomScreenState.Shown)?.row
+    val room = if (roomState is RoomScreenState.Shown) session?.takeIf { it.key == LastRoom.of(screen) } else null
+    val thread = threadSession?.takeIf { screen is Screen.Thread && it.thread == screen.key }
+    return PaneNames(
+        workspace = entry?.let(core::label),
+        site = timed?.snapshot?.login?.siteName,
+        // The name as the room's bar shows it: the header's once it is there.
+        room = timelineText(room) { RoomScreenRules.header(it)?.name } ?: row?.name,
+        thread = timelineText(thread) { it?.thread?.title },
+    )
+}
+
+/** What [of] reads in the timeline of [session]; only a change of it recomposes, not each timeline. */
+@Composable
+private fun <T> timelineText(session: RoomSession?, of: (TimelineSnapshot?) -> T?): T? = key(session) {
+    val flow = remember { session?.timeline?.map { of(it) }?.distinctUntilChanged() ?: flowOf(null) }
+    val first = remember { of(session?.timeline?.value) }
+    flow.collectAsStateWithLifecycle(first).value
+}
+
 /**
  * The workspace switcher of the bars (the title): its menu once the app has started, the
  * workspace's or the app's name otherwise.
@@ -325,7 +381,7 @@ private fun Switcher(core: AppCore, screen: Screen, start: StartState, accounts:
         }
         WorkspaceMenu(core, title, accounts, entry, removable, onRemove = { core.askRemove(it.serverId) })
     } else {
-        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
     }
 }
 
@@ -446,7 +502,7 @@ private fun ScreenBar(
         screen is Screen.Panel -> PanelBar(core, screen)
         screen is Screen.Opening -> TopAppBar(
             navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
-            title = { Text(screen.opening.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(screen.opening.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() }) },
         )
         screen is Screen.Directory -> TopAppBar(
             navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
@@ -574,6 +630,7 @@ private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState, b
     // The field's own state, so that typing never waits for a flow; the core gets each change.
     var value by remember(entry) { mutableStateOf(TextFieldValue(search.query, TextRange(search.query.length))) }
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     // The keyboard comes up when the search opens, not again after a rotation or a room visit.
     LaunchedEffect(entry) {
         if (core.takeSearchFocus(entry.serverId)) focus.requestFocus()
@@ -590,13 +647,15 @@ private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState, b
                 placeholder = { Text(str(R.string.sidebar_search)) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                // The list follows the typing: the key only shows more of it.
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).fieldHint(value.text, str(R.string.sidebar_search)),
             )
         },
         actions = {
@@ -673,7 +732,7 @@ private fun Screens(
     when (screen) {
         Screen.Starting -> ScreenColumn(padding) { Progress(str(R.string.mobile_app_starting)) }
         is Screen.StartFailed -> ScreenColumn(padding) {
-            ErrorLine(tr(screen.error))
+            ErrorLine(tr(screen.error), live = false)
             Button(onClick = core.lifecycle::retryStart) { Text(str(R.string.login_retry)) }
         }
         is Screen.AddServer -> AddServerScreen(
@@ -729,7 +788,7 @@ private fun WorkspaceMenu(
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable(onClickLabel = menuLabel, role = Role.Button) { open = true },
+            modifier = Modifier.clickable(onClickLabel = menuLabel, role = Role.Button) { open = true }.semantics { heading() },
         ) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             ExposedDropdownMenuDefaults.TrailingIcon(expanded = open)
@@ -755,11 +814,11 @@ private fun WorkspaceItems(
                 modifier = Modifier.semantics { this.selected = account === selected },
                 text = {
                     Column {
-                        Text(account.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(account.label, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                         Text(
                             account.info.url,
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
+                            maxLines = nameLines(),
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -813,12 +872,14 @@ private fun WorkspaceItems(
     }
 }
 
-/** Shows the core's messages one at a time; each is removed once it has been shown, one cut off by [hold] is shown again after it. */
+/** Shows the core's messages one at a time; each is removed once it has been shown ([SheetRules.noticeStays]: or dismissed), one cut off by [hold] is shown again after it. */
 @Composable
 private fun Messages(core: AppCore, snackbar: SnackbarHostState, hold: Boolean = false) {
     val messages by core.messages.collectAsStateWithLifecycle()
     val first = messages.firstOrNull()
     val resolver = LocalTexts.current
+    val reader = rememberTouchExploration()
+    val input = LocalInputModeManager.current
     LaunchedEffect(first?.id, hold) {
         if (first == null || hold) return@LaunchedEffect
         val action = first.action
@@ -826,7 +887,7 @@ private fun Messages(core: AppCore, snackbar: SnackbarHostState, hold: Boolean =
             resolver.resolve(first.text),
             actionLabel = if (action != null) first.label?.let { resolver.resolve(it) } else null,
             withDismissAction = true,
-            duration = SnackbarDuration.Long,
+            duration = if (SheetRules.noticeStays(action != null, reader(), input.inputMode == InputMode.Keyboard)) SnackbarDuration.Indefinite else SnackbarDuration.Long,
         )
         core.consumeMessage(first.id)
         if (result == SnackbarResult.ActionPerformed && action != null) core.act(action)

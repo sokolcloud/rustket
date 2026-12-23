@@ -1192,7 +1192,7 @@ class CallsTest {
     /** The card in the row, the button first in the room's bar alone, the entry, the sheet's host. */
     @Test
     fun theCardTheButtonTheEntryAndTheSheetAreWired() {
-        assertTrue(source("ui/MessageRow.kt").contains("if (call != null && calls != null) CallCardView(serverId, call, calls, openMenu, menuLabel, core.clock)"))
+        assertTrue(source("ui/MessageRow.kt").contains("CallCardView(serverId, call, calls, which, openMenu, menuLabel, toRow, core.clock, Modifier.menuKey(openMenu))"))
         val room = source("ui/RoomScreen.kt")
         assertTrue(room.contains("rememberCallContext(core, entry, session.key, StatusText.online(timed.snapshot))"))
         assertTrue(room.contains("                        calls = calls,\n"))
@@ -1209,17 +1209,17 @@ class CallsTest {
             "confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },",
             // It would not cancel the call that is being joined.
             "SheetButton.CANCEL -> TextButton(onClick = model::dismiss, enabled = !busy,",
-            // The wait after a start that failed, asked again at the tap.
-            "onClick = { if (CallRules.waited(model.sheet.value, gate, clock())) model.start() },",
-            "enabled = shown.canStart && CallRules.waited(state, gate, now),",
-            "modifier = Modifier.fillMaxWidth().touchesRestart(gate, clock),",
+            // The wait after a start that failed, asked at the tap; the button keeps the focus meanwhile.
+            "if (SubmitRules.takesTap(busy, shown.canStart) && CallRules.waited(model.sheet.value, gate, clock())) model.start()",
+            "enabled = SubmitRules.enabled(busy, shown.canStart),",
+            "gateClock(gate, state.waits.toULong(), clock)",
+            "modifier = Modifier.fillMaxWidth().touchesRestart(gate, clock).focusGoesOn(shown.buttons)",
             "if (!CallRules.inBar(header?.videoCall) || !LayoutRules.callInBar(pane, LocalDensity.current.fontScale)) return",
             "CallButton.JOIN -> cx.join(call.callId)",
             "CallButton.AGAIN, CallButton.BACK -> cx.start()",
             "if (card.busy) stateDescription = joining",
-            "contentDescription = listOfNotNull(title, second).joinToString(\", \")",
+            "contentDescription = spoken",
             "onLongClick(label = menuLabel)",
-            "contentDescription = names",
             "if (open.embedded && core.takeCallHint()) Toast.makeText(",
         )) assertTrue(part, calls.contains(part))
         // A notice waits until the sheet that would cover it is closed.

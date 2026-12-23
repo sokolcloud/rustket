@@ -7,12 +7,11 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,11 +54,13 @@ fun NoticesScreen(padding: PaddingValues) {
     ) {
         val column = Modifier.widthIn(max = Widths.Form).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)
         when (val s = state) {
-            NoticesState.Loading -> Box(column) { CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp) }
+            NoticesState.Loading -> Box(column) { LoadingRing(size = 24.dp, strokeWidth = 2.dp) }
             NoticesState.Failed -> Box(column) { ErrorLine(str(R.string.app_error)) }
             is NoticesState.Shown -> SelectionContainer {
+                val list = rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.widthIn(max = Widths.Form).fillMaxWidth(),
+                    state = list,
+                    modifier = Modifier.widthIn(max = Widths.Form).fillMaxWidth().keyScroll(list) { list.layoutInfo.viewportSize.height },
                     contentPadding = PaddingValues(vertical = 16.dp),
                 ) {
                     itemsIndexed(s.blocks) { i, block ->

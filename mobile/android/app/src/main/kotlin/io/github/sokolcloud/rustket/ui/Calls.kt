@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,12 +37,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -78,8 +79,9 @@ import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.SheetButton
 import io.github.sokolcloud.rustket.app.SheetModel
+import io.github.sokolcloud.rustket.app.SpokenRules
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.text
-import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.VideoCallCard
 import io.github.sokolcloud.rustket.ffi.VideoCallFace
 
@@ -105,16 +107,28 @@ fun rememberCallContext(core: AppCore, entry: AccountEntry, room: OpenRoom, onli
 /**
  * The card of a video call under its system line ([CallRules.card]): the head of one height in
  * every state, and a footer only where there is a button. A long press opens the row's menu
- * ([openMenu], read out as [menuLabel]).
+ * ([openMenu], read out as [menuLabel]). [which]: who started the call and when, for the button's
+ * name; [toRow] gives the keyboard's focus to the row when the button it was in goes.
  */
 @Composable
-fun CallCardView(serverId: String, call: VideoCallCard, cx: CallContext, openMenu: (() -> Unit)?, menuLabel: String, clock: () -> Long) {
+fun CallCardView(
+    serverId: String,
+    call: VideoCallCard,
+    cx: CallContext,
+    which: String?,
+    openMenu: (() -> Unit)?,
+    menuLabel: String,
+    toRow: () -> Unit,
+    clock: () -> Long,
+    modifier: Modifier = Modifier,
+) {
     val card = CallRules.card(call, joining = call.callId in cx.joining, online = cx.online)
     val menu by rememberUpdatedState(openMenu)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
+        modifier = modifier
+            .focusGoesOn(card.button, toRow)
             .padding(start = 24.dp, end = 24.dp, bottom = 6.dp)
             .widthIn(max = 320.dp)
             .fillMaxWidth()
@@ -123,7 +137,7 @@ fun CallCardView(serverId: String, call: VideoCallCard, cx: CallContext, openMen
         Column {
             CardHead(card, openMenu, menuLabel)
             card.button?.let { button ->
-                CardFooter(serverId, button, card, clock) {
+                CardFooter(serverId, button, card, which, clock) {
                     when (button) {
                         CallButton.JOIN -> cx.join(call.callId)
                         CallButton.AGAIN, CallButton.BACK -> cx.start()
@@ -134,18 +148,19 @@ fun CallCardView(serverId: String, call: VideoCallCard, cx: CallContext, openMen
     }
 }
 
-/** The icon, the title and the second line, whose place is kept when it says nothing: one node to TalkBack. */
+/** The icon, the title and the second line, whose place is kept when it says nothing: one node to TalkBack, with the faces' names. */
 @Composable
 private fun CardHead(card: CardModel, openMenu: (() -> Unit)?, menuLabel: String) {
     val title = tr(card.title)
     val second = card.second?.let { tr(it) }
+    val spoken = SpokenRules.callCard(title, second, card.faces.map { it.name })
     val lines = CallRules.titleLines(LocalDensity.current.fontScale)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clearAndSetSemantics {
-                contentDescription = listOfNotNull(title, second).joinToString(", ")
+                contentDescription = spoken
                 if (openMenu != null) {
                     onLongClick(label = menuLabel) {
                         openMenu()
@@ -175,8 +190,8 @@ private fun CardHead(card: CardModel, openMenu: (() -> Unit)?, menuLabel: String
                 second.orEmpty(),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                minLines = 1,
-                maxLines = 1,
+                minLines = lines,
+                maxLines = lines,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -185,13 +200,15 @@ private fun CardHead(card: CardModel, openMenu: (() -> Unit)?, menuLabel: String
 
 /** The button and, beside Join, the faces: they are the ones to go when the line has no room for both. */
 @Composable
-private fun CardFooter(serverId: String, button: CallButton, card: CardModel, clock: () -> Long, onClick: () -> Unit) {
+private fun CardFooter(serverId: String, button: CallButton, card: CardModel, which: String?, clock: () -> Long, onClick: () -> Unit) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         maxLines = 1,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
     ) {
         val label = tr(CallRules.label(button))
+        // Several calls may stand in a room.
+        val named = SpokenRules.menuTitle(label, which.orEmpty())
         val height = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp)
         if (button == CallButton.JOIN) {
             val joining = tr(text("mobile.call.joining"))
@@ -205,20 +222,19 @@ private fun CardFooter(serverId: String, button: CallButton, card: CardModel, cl
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(label)
+                Text(label, modifier = Modifier.semantics { contentDescription = named })
             }
         } else {
-            OutlinedButton(onClick = onClick, modifier = height) { Text(label) }
+            OutlinedButton(onClick = onClick, modifier = height) { Text(label, modifier = Modifier.semantics { contentDescription = named }) }
         }
         if (card.faces.isNotEmpty()) Faces(serverId, card.faces, clock, Modifier.align(Alignment.CenterVertically))
     }
 }
 
-/** The first people who joined, described by their names. */
+/** The first people who joined; the card's head names them ([SpokenRules.callCard]). */
 @Composable
 private fun Faces(serverId: String, faces: List<VideoCallFace>, clock: () -> Long, modifier: Modifier) {
-    val names = faces.joinToString(", ") { it.name }
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = modifier.clearAndSetSemantics { contentDescription = names }) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = modifier.clearAndSetSemantics {}) {
         for (face in faces) Avatar(serverId, face.avatarUrl, face.name, KindIcon.DIRECT, 24.dp, clock)
     }
 }
@@ -257,71 +273,77 @@ fun CallSheetHost(entry: AccountEntry, clock: () -> Long) {
         confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },
     )
     ModalBottomSheet(onDismissRequest = model::dismiss, sheetState = sheet) {
+        val scroll = rememberScrollState()
+        val shown = CallRules.sheet(state)
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(str(R.string.videoconf_start_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-            if (state.name.isNotEmpty()) {
-                Text(state.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.keyScroll(scroll) { scroll.viewportSize }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(str(R.string.videoconf_start_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                if (state.name.isNotEmpty()) {
+                    Text(state.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                shown.hint?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium, color = quiet) }
+                shown.embedded?.let {
+                    Text(tr(it), style = MaterialTheme.typography.bodyMedium, color = quiet, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
             }
-            CallSheetBody(CallRules.sheet(state), state, model, clock)
+            CallSheetBody(shown, state, model, clock)
         }
     }
 }
 
 @Composable
-private fun ColumnScope.CallSheetBody(shown: SheetModel, state: CallSheetState, model: CallsModel, clock: () -> Long) {
+private fun CallSheetBody(shown: SheetModel, state: CallSheetState, model: CallsModel, clock: () -> Long) {
     val busy = state.busy
     val gate = remember(state.seq) { ConfirmGate() }
-    val now = gateClock(gate, state.waits.toULong(), clock)
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    shown.hint?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium, color = quiet) }
-    shown.embedded?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium, color = quiet, modifier = Modifier.polite()) }
+    gateClock(gate, state.waits.toULong(), clock)
     shown.mic?.let { CallSwitch(str(R.string.videoconf_mic), it, !busy, model::mic) }
     shown.cam?.let { CallSwitch(str(R.string.videoconf_cam), it, !busy, model::cam) }
     shown.problem?.let { problem ->
-        Column(Modifier.polite(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Said once, whole.
+        Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             problem.title?.let { Text(tr(it), style = MaterialTheme.typography.titleSmall) }
             // Without a title it is a failure, else how the server is set up.
             Text(
                 tr(problem.body),
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (problem.title == null) MaterialTheme.colorScheme.error else quiet,
+                color = if (problem.title == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
-    shown.progress?.let { Box(Modifier.polite()) { Progress(tr(it)) } }
-    shown.said?.let { SheetSaid(it) }
+    // Loading is said after "Retry" only: the sheet that opens says its title. A line of its own for each
+    // step: one live line that changes soon after it was said stays silent.
+    var retried by remember { mutableStateOf(false) }
+    shown.progress?.let { key(it) { Progress(tr(it), live = busy || retried) } }
+    // How the start ended.
+    shown.said?.let { Box(Modifier.intoViewWhen(it)) { ErrorLine(tr(it)) } }
+    val leave = remember { FocusRequester() }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        modifier = Modifier.fillMaxWidth().touchesRestart(gate, clock),
+        modifier = Modifier.fillMaxWidth().touchesRestart(gate, clock).focusGoesOn(shown.buttons) { leave.requestFocus() },
     ) {
         val height = Modifier.heightIn(min = 48.dp)
         for (button in shown.buttons) {
             when (button) {
-                SheetButton.CANCEL -> TextButton(onClick = model::dismiss, enabled = !busy, modifier = height) { Text(str(R.string.videoconf_cancel)) }
-                SheetButton.CLOSE -> TextButton(onClick = model::dismiss, modifier = height) { Text(str(R.string.videoconf_close)) }
-                SheetButton.RETRY -> Button(onClick = model::retry, modifier = height) { Text(str(R.string.login_retry)) }
+                SheetButton.CANCEL -> TextButton(onClick = model::dismiss, enabled = !busy, modifier = height.focusRequester(leave)) { Text(str(R.string.videoconf_cancel)) }
+                SheetButton.CLOSE -> TextButton(onClick = model::dismiss, modifier = height.focusRequester(leave)) { Text(str(R.string.videoconf_close)) }
+                SheetButton.RETRY -> Button(onClick = { retried = true; model.retry() }, modifier = height) { Text(str(R.string.login_retry)) }
+                // Enabled while the call is started and in the wait after one that failed, so that it keeps the
+                // focus; the lines above say why it takes no tap.
                 SheetButton.START -> Button(
                     // Asked with the sheet as it is at the tap, not as it was last drawn.
-                    onClick = { if (CallRules.waited(model.sheet.value, gate, clock())) model.start() },
-                    enabled = shown.canStart && CallRules.waited(state, gate, now),
+                    onClick = {
+                        if (SubmitRules.takesTap(busy, shown.canStart) && CallRules.waited(model.sheet.value, gate, clock())) model.start()
+                    },
+                    enabled = SubmitRules.enabled(busy, shown.canStart),
                     modifier = height,
                 ) { Text(str(R.string.videoconf_start)) }
             }
         }
     }
-}
-
-private fun Modifier.polite(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
-
-/** How the start ended, in the error colour and brought into view. */
-@Composable
-private fun SheetSaid(said: LocalizedText) {
-    val requester = remember { BringIntoViewRequester() }
-    LaunchedEffect(said) { requester.bringIntoView() }
-    Box(Modifier.bringIntoViewRequester(requester)) { ErrorLine(tr(said)) }
 }
 
 @Composable

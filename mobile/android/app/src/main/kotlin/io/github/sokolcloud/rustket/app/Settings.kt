@@ -97,7 +97,7 @@ data class SaveOutcome(val kind: Kind, val line: LocalizedText, val underName: B
  * first answer), [values] the form's fields (the record with the user's edits), [loadError] the
  * first reading's failure (with Retry), [busy] while a save runs (and its record is read again),
  * [line] the last outcome's sentence ([lineError]: a refusal or failure), [nameLine] a refusal of
- * the name under its field, [partlySaved] a refused save that saved some of the fields all the
+ * the name under its field and above Save ([SettingsRules.aboveSave]), [partlySaved] a refused save that saved some of the fields all the
  * same ("Some of your changes were saved.", beside the refusal), [asking] a question on screen, [saved] once a save answered `Ok`
  * (the screen closes), [generation] bumped whenever [values] change other than by typing (the
  * fields take them).
@@ -195,6 +195,13 @@ object SettingsRules {
 
     /** Save takes a tap while something differs and nothing runs or waits for an answer. */
     fun canSave(s: SettingsState): Boolean = !s.busy && !s.saved && s.asking == null && !s.edits.isEmpty
+
+    /** Whether Save is on: also under a question it asked (the tap is refused then), so that it keeps the keyboard's focus. */
+    fun offersSave(s: SettingsState): Boolean = canSave(s.copy(asking = null))
+
+    /** How the last save ended, right above Save, where it was tapped: also a refusal of the name, whose field may be off screen. */
+    fun aboveSave(s: SettingsState): CardLine? =
+        s.nameLine?.let { CardLine(it, error = true) } ?: s.line?.let { CardLine(it, s.lineError) }
 
     /** The question before a save of [edits]: a type change asks first. */
     fun ask(edits: SettingsEdits): SettingsAsk? = when (edits.private) {

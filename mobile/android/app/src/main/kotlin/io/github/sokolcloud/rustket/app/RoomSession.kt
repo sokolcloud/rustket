@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -453,6 +454,9 @@ class RoomSession(
     private var applied = false
     private var epoch: ULong? = null
     private var onScreen: Set<String> = emptySet()
+
+    /** The list's top line, which shows a failed page, is laid out. */
+    @Volatile private var topOnScreen = false
     private var drawnDivider: String? = null
     private var list: ListMemory? = null
     private val reporter = ShownReporter { id -> handle?.messageShown(id) }
@@ -484,6 +488,13 @@ class RoomSession(
     private var revealJob: Job? = null
     private var revealSeq = 0L
     private val revealingFlow = MutableStateFlow(false)
+
+    /** What [revealing] stands for: a message being brought in ([show]), the jump to the first unread under way. */
+    private var showing = false
+    private var jumping: Job? = null
+
+    /** The row a jump went to, to be read out ([takeAnnouncement]). */
+    private val reachedFlow = MutableStateFlow<String?>(null)
     /** The timeline's place a `load_older` answered `true` for without moving it ([LoadMoreRules]). */
     private val stalledFlow = MutableStateFlow<String?>(null)
     private var seq = 0L
@@ -611,7 +622,13 @@ class RoomSession(
     /** The row a jump went to, marked for a moment (as the desktop marks it). */
     val highlight: StateFlow<String?> = highlightFlow.asStateFlow()
 
-    /** A message is being brought into view ([show]): the screen shows a loading line at the top. */
+    /** The row a jump went to, as [highlight] or the oldest one: read out once ([takeAnnouncement]). */
+    val reached: StateFlow<String?> = reachedFlow.asStateFlow()
+
+    /** The messages that failed to be sent, for a screen reader. */
+    val failures = FailedSaid()
+
+    /** A message is being brought into view ([show], [jumpToFirstUnread]): the screen shows a loading line at the top. */
     val revealing: StateFlow<Boolean> = revealingFlow.asStateFlow()
 
     /**
@@ -913,6 +930,7 @@ class RoomSession(
     fun layoutGone() = synchronized(lock) {
         reporter.layoutGone()
         onScreen = emptySet()
+        topOnScreen = false
     }
 
     /**
@@ -948,6 +966,7 @@ class RoomSession(
      * not drawn yet asks nothing more.
      */
     fun pageIfNeeded(topVisible: Boolean, drawn: TimelineSnapshot?) {
+        topOnScreen = topVisible
         val snapshot = drawn ?: return
         if (synchronized(lock) { closed || handle == null }) return
         if (trigger.shouldLoad(snapshot, topVisible)) loadOlder()
@@ -1124,7 +1143,11 @@ class RoomSession(
         if (!taken) return
         appScope.launch {
             try {
+                val before = published(h)
                 h.retrySend(id)
+                // The facade published the retry before it answered.
+                val after = published(h)
+                if (before != null && after != null) failures.retried(id, before, after)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FfiException) {
@@ -1203,12 +1226,14 @@ class RoomSession(
      * "Jump to the first unread": loads older pages while the first unread may be older than
      * them (`OlderMessages`, the guide's row (b)), each time waiting for the page to arrive,
      * then asks the list to show the facade's first unread row (or the oldest row when it names
-     * none). One jump at a time; [cancelJump] (the user scrolls) ends it.
+     * none). One jump at a time; [cancelJump] (the user scrolls) ends it. The loading line shows
+     * meanwhile ([revealing]); a page that does not come, or none of [JumpRules.MAX_PAGES] with
+     * the row, is said.
      */
     fun jumpToFirstUnread() {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         if (jump?.isActive == true) return
-        jump = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) launch@{
             var pages = 0
             var next: TimelineSnapshot? = null
             while (true) {
@@ -1228,23 +1253,61 @@ class RoomSession(
                         return@launch
                     }
                     JumpStep.LoadOlder -> {
-                        if (++pages > JumpRules.MAX_PAGES) return@launch
+                        if (++pages > JumpRules.MAX_PAGES) {
+                            post(text("room_timeline.jump_not_loaded"))
+                            return@launch
+                        }
                         val (loaded, after) = try {
                             older(h)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
+                            ensureActive()
                             log("jump: load older failed: ${e.javaClass.simpleName}")
+                            // A released handle (the room left meanwhile) has nothing to say.
+                            if (e is FfiException) sayPageFailed(h)
                             return@launch
                         }
+                        // Cancelled while the page came: no further one, and nothing is said.
+                        ensureActive()
                         // `true`: on at once, also when the page showed nothing (the loop ends by
                         // `has_more_before`); `false`: a page was loading already, or the start
                         // was reached.
-                        if (loaded) next = after else if (!awaitMoved(snapshot)) return@launch
+                        if (loaded) {
+                            next = after
+                        } else if (!awaitMoved(snapshot)) {
+                            sayPageFailed(h)
+                            return@launch
+                        }
                     }
                 }
             }
         }
+        jump = job
+        synchronized(lock) {
+            jumping = job
+            noteRevealing()
+        }
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (jumping === job) {
+                    jumping = null
+                    noteRevealing()
+                }
+            }
+        }
+        job.start()
+    }
+
+    /** A jump's page did not come: said, unless the top line on screen says the same (published before the answer). */
+    private fun sayPageFailed(h: RoomHandle) {
+        if (topOnScreen && published(h)?.historyError != null) return
+        post(text("room_timeline.history_failed"))
+    }
+
+    /** Under [lock]: the loading line follows what brings a message into view. */
+    private fun noteRevealing() {
+        revealingFlow.value = showing || jumping != null
     }
 
     /**
@@ -1260,10 +1323,18 @@ class RoomSession(
             if (closed) return
             revealJob?.cancel()
             val n = ++revealSeq
-            revealingFlow.value = true
+            showing = true
+            noteRevealing()
             scope.launch(start = CoroutineStart.LAZY) { reveal(n, id, tsMs) }.also { job ->
                 revealJob = job
-                job.invokeOnCompletion { synchronized(lock) { if (revealSeq == n) revealingFlow.value = false } }
+                job.invokeOnCompletion {
+                    synchronized(lock) {
+                        if (revealSeq == n) {
+                            showing = false
+                            noteRevealing()
+                        }
+                    }
+                }
             }
         }
         job.start()
@@ -1311,11 +1382,11 @@ class RoomSession(
     }
 
     /**
-     * Whether the mark of row [id] is to be announced (TalkBack reads the row once): true once
-     * per mark, not again after a rotation. Main thread.
+     * Whether row [id], which a jump [reached], is to be announced (TalkBack reads the row once):
+     * true once per jump, not again after a rotation. Main thread.
      */
     fun takeAnnouncement(id: String): Boolean = synchronized(lock) {
-        if (highlightFlow.value != id || announced == markSeq) return@synchronized false
+        if (reachedFlow.value != id || announced == markSeq) return@synchronized false
         announced = markSeq
         true
     }
@@ -1330,7 +1401,9 @@ class RoomSession(
         revealJob = null
         // A late answer of the reveal is not shown.
         revealSeq++
-        revealingFlow.value = false
+        showing = false
+        jumping = null
+        noteRevealing()
         jump?.cancel()
         endFocus(restart = true)
         scrollFlow.value = null
@@ -1353,14 +1426,18 @@ class RoomSession(
         if (!scrollFlow.compareAndSet(request, null)) return
         // The list could not go to the focused reply: it shows the newest replies, reported now.
         if (!reached) synchronized(lock) { if (request == focusRequest) endFocus(restart = true) }
-        val target = request.target as? ScrollTarget.Row ?: return
         if (!reached) return
+        val marked = (request.target as? ScrollTarget.Row)?.id
+        // The oldest row is read out as any row a jump went to, but not marked.
+        val row = marked ?: if (request.target == ScrollTarget.Oldest) viewFlow.value.oldest ?: return else return
         highlightJob?.cancel()
         synchronized(lock) { markSeq++ }
-        highlightFlow.value = target.id
+        highlightFlow.value = marked
+        reachedFlow.value = row
         highlightJob = scope.launch {
             delay(HIGHLIGHT_MS)
-            highlightFlow.compareAndSet(target.id, null)
+            reachedFlow.compareAndSet(row, null)
+            if (marked != null) highlightFlow.compareAndSet(marked, null)
         }
     }
 

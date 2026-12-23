@@ -286,13 +286,13 @@ class SearchAllTest {
         val m = shownModel()
         val serial = searched(m, "foo") { allSnap(it, hits = 9u, groups = listOf(allGroup("A", shown = 5, count = 8u), allGroup("B"))) }
         val toggle = m.state.value.items.filterIsInstance<AllItem.Toggle>().single()
-        assertEquals(AllItem.Toggle("A", 8u, false), toggle)
+        assertEquals(AllItem.Toggle("A", 8u, false, "Room A"), toggle)
         // B has one hit: no toggle.
         m.expand("A")
         waitUntil("A's hits asked") { fake.hitCalls.size == 1 }
         assertEquals("A" to serial, fake.hitCalls[0])
         m.state.await("A listed whole") { s -> s.items.count { it is AllItem.Hit && it.rid == "A" } == 8 }
-        assertEquals(AllItem.Toggle("A", 8u, true), m.state.value.items.filterIsInstance<AllItem.Toggle>().single())
+        assertEquals(AllItem.Toggle("A", 8u, true, "Room A"), m.state.value.items.filterIsInstance<AllItem.Toggle>().single())
         // A new snapshot with the same count: not asked again, still whole.
         fake.publish(allSnap(serial, hits = 10u, groups = listOf(allGroup("A", shown = 5, count = 8u), allGroup("B"), allGroup("C"))))
         m.state.await("C") { s -> s.items.any { it.key == "g:C" } }
@@ -308,7 +308,7 @@ class SearchAllTest {
         m.fold("A")
         val folded = m.state.value
         assertEquals(5, folded.items.count { it is AllItem.Hit && it.rid == "A" })
-        assertEquals(AllItem.Toggle("A", 9u, false), folded.items.filterIsInstance<AllItem.Toggle>().single())
+        assertEquals(AllItem.Toggle("A", 9u, false, "Room A"), folded.items.filterIsInstance<AllItem.Toggle>().single())
         // An empty answer (a newer snapshot is coming): the five stay, asked again with the next one.
         fake.hitsAnswer = { _, _ -> emptyList() }
         m.expand("A")
@@ -561,8 +561,8 @@ class SearchAllTest {
         assertTrue(first.stale)
         assertTrue(SearchAllRules.dimmed(first))
         assertEquals(SearchAllBody.LIST, SearchAllRules.body(first))
-        // The status is bar's.
-        assertEquals(listOf(text("mobile.search_all.searching")), SearchAllRules.status(first).lines)
+        // The status is bar's, and says that the lines are not.
+        assertEquals(listOf(text("mobile.search_all.searching"), text("mobile.search_all.previous")), SearchAllRules.status(first).lines)
         // Offline the run stays at zero rooms: the lines stay.
         fake.publish(allSnap(foo + 1u, done = 0u, total = 26u))
         val zero = m.state.await("0 of 26") { it.shown?.roomsTotal == 26u }

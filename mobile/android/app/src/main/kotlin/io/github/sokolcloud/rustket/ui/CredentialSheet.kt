@@ -24,12 +24,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
@@ -70,6 +70,7 @@ import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.Keys
 import io.github.sokolcloud.rustket.app.ProfileState
 import io.github.sokolcloud.rustket.app.RuleLine
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.ffi.CredentialFactor
 import io.github.sokolcloud.rustket.ffi.FieldState
 import io.github.sokolcloud.rustket.ffi.LocalizedText
@@ -80,14 +81,14 @@ import io.github.sokolcloud.rustket.ffi.OwnProfile
  * screen. A password: "New password" and "Confirm new password" (hidden, each with a show
  * toggle), the server's rules under them, each marked met or not by the facade's check (absent
  * while the policy is not known: the server checks then), and the line that other devices are
- * signed out. An address: "New e-mail" with the line that it must be verified. Then the second
- * factor the change needs: the current password, an authenticator code, or an e-mailed code that
+ * signed out. An address: "New e-mail" with the line that it must be verified. Then (an
+ * e-mailed code first: [CredentialRules.codeFirst]) the second factor the change needs: the current password, an authenticator code, or an e-mailed code that
  * only the person's tap asks for ("Send code", "Send a new code"). One change per tap.
  *
  * A secure window (no screenshot, no Recents thumbnail), as the invite link's sheet. What is
  * typed is held by the model only (in memory: kept over a rotation, gone after a process death);
  * the fields' own states are remembered, never saved. A trip to the background empties the secret
- * fields and hides them again; the sheet stays. The password, confirmation and current
+ * fields, which a line says, and hides them again; the sheet stays. The password, confirmation and current
  * password fields are secure fields, which offer no copy or cut; a code and the address are
  * plain fields (a code as on the login screen), each with its own autofill hint.
  */
@@ -134,7 +135,7 @@ fun CredentialSheet(core: AppCore, entry: AccountEntry) {
             when {
                 profile != null -> SheetBody(model, s, kind, profile, screen, CredentialRules.canSubmit(s, entry.profile.takesATap(screen)), retry)
                 s.readFailure != null -> ReadFailure(s.readFailure!!, s.loading, retry)
-                else -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+                else -> LoadingBar(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
         }
     }
@@ -153,43 +154,29 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
         Quiet(tr(CredentialRules.lockedText(profile, kind)))
         return
     }
-    val enabled = !s.sending
     val factor = s.factor
     val submit = { if (canSubmit) model.submit() }
+    // The keyboard's Done where the button is off: a rule not met is said at its field.
+    val done = { if (canSubmit) model.submit() else model.sayUnmet() }
+    val ime = { field: CredentialField -> if (CredentialRules.lastField(kind, factor) == field) ImeAction.Done else ImeAction.Next }
+    val codeFirst = CredentialRules.codeFirst(kind, factor)
+    val proof = remember { FocusRequester() }
+    if (s.cleared && !s.sending) ClearedLine()
+    if (codeFirst) Proof(model, s, profile, proof, ime(CredentialField.PROOF), done)
     when (kind) {
         CredentialKind.PASSWORD -> {
-            Input(model, s, CredentialField.NEW_PASSWORD, str(R.string.account_new_password), enabled, ImeAction.Next, submit)
-            Input(model, s, CredentialField.CONFIRM, str(R.string.account_confirm_password), enabled, ImeAction.Next, submit)
+            Input(model, s, CredentialField.NEW_PASSWORD, str(R.string.account_new_password), ime(CredentialField.NEW_PASSWORD), done)
+            Input(model, s, CredentialField.CONFIRM, str(R.string.account_confirm_password), ime(CredentialField.CONFIRM), done)
             Rules(CredentialRules.rules(s.policy, s.check))
         }
         CredentialKind.EMAIL -> {
-            Input(model, s, CredentialField.ADDRESS, str(R.string.mobile_profile_new_email), enabled, ImeAction.Next, submit)
+            Input(model, s, CredentialField.ADDRESS, str(R.string.mobile_profile_new_email), ime(CredentialField.ADDRESS), done)
             Quiet(str(R.string.account_email_change_hint))
         }
         // The warning was confirmed before: only its last sentence, above the second factor.
         CredentialKind.ENCRYPTION_RESET -> Text(str(R.string.e2e_account_reset_confirm), style = MaterialTheme.typography.bodyMedium)
     }
-    if (factor != null && factor != CredentialFactor.NONE) {
-        CredentialRules.proofHelp(factor, s.code, profile.username)?.let { Quiet(tr(it)) }
-        if (CredentialRules.asksForCode(factor)) {
-            if (s.code == CodeStep.SENDING) {
-                Busy(str(R.string.mobile_profile_code_sending))
-            } else {
-                OutlinedButton(onClick = model::requestCode, enabled = enabled && !s.loading, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(tr(CredentialRules.codeButton(s.code)))
-                }
-            }
-            s.codeSaid?.let { ErrorLine(tr(it)) }
-            CredentialRules.codeStepError(s)?.let { ErrorLine(tr(it)) }
-        }
-        if (CredentialRules.showsProof(factor, s.code)) {
-            // Its own field per factor: a prompt for another factor starts empty and, for the
-            // current password, hidden.
-            key(factor) {
-                Input(model, s, CredentialField.PROOF, tr(CredentialRules.proofLabel(factor)), enabled, ImeAction.Done, submit)
-            }
-        }
-    }
+    if (!codeFirst) Proof(model, s, profile, proof, ime(CredentialField.PROOF), done)
     if (s.again) ErrorLine(str(R.string.mobile_refusal_second_factor_required))
     if (kind == CredentialKind.PASSWORD) Text(str(R.string.mobile_profile_password_signs_out), style = MaterialTheme.typography.bodyMedium)
     s.said?.let { ErrorLine(tr(it)) }
@@ -213,9 +200,10 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
     val reset = kind == CredentialKind.ENCRYPTION_RESET
     Button(
         onClick = submit,
-        enabled = canSubmit,
+        enabled = SubmitRules.enabled(s.sending, canSubmit),
         colors = if (reset) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        // A refusal that emptied the second factor turns the button off: on to it.
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(s.sending, canSubmit)) { proof.requestFocus() },
     ) {
         Text(
             str(
@@ -226,6 +214,35 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
                 },
             ),
         )
+    }
+}
+
+/** The second factor's turn: what it asks for, an e-mailed code's button, and its field; [focus] asks for the field, or for the button while there is none. */
+@Composable
+private fun Proof(model: CredentialModel, s: CredentialState, profile: OwnProfile, focus: FocusRequester, ime: ImeAction, onDone: () -> Unit) {
+    val factor = s.factor
+    if (factor == null || factor == CredentialFactor.NONE) return
+    // Said when a code was asked for: the line then says where it went.
+    CredentialRules.proofHelp(factor, s.code, profile.username)?.let { Quiet(tr(it), live = s.code != CodeStep.NOT_SENT) }
+    if (CredentialRules.asksForCode(factor)) {
+        SubmitButton(
+            tr(CredentialRules.codeButton(s.code)),
+            str(R.string.mobile_profile_code_sending),
+            busy = s.code == CodeStep.SENDING,
+            enabled = !s.sending && !s.loading,
+            onClick = model::requestCode,
+            modifier = Modifier.heightIn(min = 48.dp).then(if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus)),
+            outlined = true,
+        )
+        s.codeSaid?.let { ErrorLine(tr(it)) }
+        CredentialRules.codeStepError(s)?.let { ErrorLine(tr(it)) }
+    }
+    if (CredentialRules.showsProof(factor, s.code)) {
+        // Its own field per factor: a prompt for another factor starts empty and, for the
+        // current password, hidden.
+        key(factor) {
+            Input(model, s, CredentialField.PROOF, tr(CredentialRules.proofLabel(factor)), ime, onDone, focus)
+        }
     }
 }
 
@@ -242,9 +259,9 @@ private fun Input(
     s: CredentialState,
     field: CredentialField,
     label: String,
-    enabled: Boolean,
     ime: ImeAction,
     onDone: () -> Unit,
+    focus: FocusRequester = remember { FocusRequester() },
 ) {
     val kind = CredentialRules.input(field, s.factor)
     val value = s.form.of(field)
@@ -260,7 +277,8 @@ private fun Input(
     }
     // Each edit reaches the model as it is made, in order, before the field shows it: refused (a
     // change being sent, a field drawn for another factor), it is undone; cut to the field's bound,
-    // the field shows the cut. So no keystroke is lost between the field and the model.
+    // the field shows the cut. With a keyboard the field is not disabled meanwhile ([fieldEnabled]).
+    // So no keystroke is lost between the field and the model.
     val input = remember(field, kind, s.hidden) {
         InputTransformation {
             val typed = asCharSequence().toString()
@@ -273,10 +291,10 @@ private fun Input(
         }
     }
     val error = CredentialRules.error(s, field)?.let { tr(it) }
-    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) } }
+    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it) } }
     // The label is the field's own; the error is read with it; the hint overrides a secure field's own "password".
     val hint = ContentType(CredentialRules.autofillHint(kind))
-    val modifier = Modifier.fillMaxWidth().semantics {
+    val modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics {
         contentType = hint
         if (error != null) error(error)
     }
@@ -294,8 +312,8 @@ private fun Input(
     if (CredentialRules.secure(kind)) {
         OutlinedSecureTextField(
             state = state,
+            enabled = fieldEnabled(s.sending),
             modifier = modifier.secretText(state, hidden = !shown),
-            enabled = enabled,
             label = { Text(label) },
             trailingIcon = { ShowToggle(shown) { shown = it } },
             supportingText = supporting,
@@ -308,8 +326,8 @@ private fun Input(
     } else {
         OutlinedTextField(
             state = state,
+            enabled = fieldEnabled(s.sending),
             modifier = modifier,
-            enabled = enabled,
             label = { Text(label) },
             supportingText = supporting,
             isError = error != null,
@@ -321,10 +339,10 @@ private fun Input(
     }
 }
 
-/** Shows or hides a secret field's text: says what it does, and whether it is on. */
+/** Shows or hides a secret field's text: its name says what a tap does now. */
 @Composable
 internal fun ShowToggle(shown: Boolean, onChange: (Boolean) -> Unit) {
-    IconToggleButton(checked = shown, onCheckedChange = onChange) {
+    IconButton(onClick = { onChange(!shown) }) {
         Icon(if (shown) AppIcons.Hide else AppIcons.Visibility, contentDescription = tr(EncryptionRules.toggleLabel(shown)))
     }
 }
@@ -358,11 +376,12 @@ private fun Rules(rules: List<RuleLine>?) {
 }
 
 @Composable
-private fun Quiet(label: String) {
-    Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Quiet(label: String, live: Boolean = false) {
+    val said = if (live) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+    Text(label, modifier = said, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** The change or the code request under way, announced when it starts. */
+/** The change under way, announced when it starts. */
 @Composable
 private fun Busy(label: String) {
     Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(label) }

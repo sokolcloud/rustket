@@ -19,6 +19,10 @@ import java.time.ZonedDateTime
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,11 +76,11 @@ sealed interface StatusWrite {
         override fun toString(): String = "Custom"
     }
 
-    /** The status text alone (empty: cleared). */
-    class Text(val text: String) : StatusWrite {
+    /** The status text alone (empty: cleared); [recent]: tapped among the recent texts. */
+    class Text(val text: String, val recent: Boolean = false) : StatusWrite {
         override fun toString(): String = "Text(length=${text.length})"
 
-        override fun equals(other: Any?): Boolean = other is Text && other.text == text
+        override fun equals(other: Any?): Boolean = other is Text && other.text == text && other.recent == recent
 
         override fun hashCode(): Int = text.hashCode()
     }
@@ -84,10 +88,34 @@ sealed interface StatusWrite {
     data object Keep : StatusWrite
 }
 
+/** Where the sheet says how the last write ended: under the control it was about, [TOP] when that is not there. */
+enum class StatusPart { TOP, PRESENCE, CUSTOM, TEXT, RECENT, CLEAR, KEEP }
+
 /** A sentence the sheet says about the last write: [error] in the error colour; [unsure]: the answer is not known. */
 data class StatusSaid(val text: LocalizedText, val error: Boolean, val unsure: Boolean = false)
 
 object StatusRules {
+    /** The sentence of a time under "Clear after" that is not in the future. */
+    const val PAST_KEY = "later.custom_past"
+
+    /**
+     * Under which control [OwnStatusState.said] stands: the write's own ([OwnStatusState.about]), a
+     * time in the past under the "Clear after" chips; a control the options no longer offer
+     * ([keeps]: whether "Keep this status" shows): above everything. Null: nothing to say.
+     */
+    fun saidAt(s: OwnStatusState, keeps: Boolean): StatusPart? {
+        val said = s.said ?: return null
+        val o = s.options ?: return StatusPart.TOP
+        val part = when (val w = s.about) {
+            is StatusWrite.Presence -> StatusPart.PRESENCE.takeIf { w.status in o.offered }
+            is StatusWrite.Custom -> StatusPart.CUSTOM.takeIf { o.custom.any { it.id == w.id } }
+            is StatusWrite.Text -> if (w.recent && w.text in o.recentTexts) StatusPart.RECENT else StatusPart.TEXT
+            StatusWrite.Keep -> StatusPart.KEEP.takeIf { keeps }
+            null -> StatusPart.CLEAR.takeIf { said.text.key == PAST_KEY && o.clearAfter }
+        }
+        return part?.takeIf { o.textAllowed || it != StatusPart.TEXT && it != StatusPart.RECENT } ?: StatusPart.TOP
+    }
+
     /** The label of a status the user picks: Offline is "Invisible" there. */
     fun labelKey(status: PresenceStatus): LocalizedText = text(
         when (status) {
@@ -267,6 +295,11 @@ class OwnStatusModel(
 
     val state: StateFlow<OwnStatusState> = stateFlow.asStateFlow()
 
+    private val textSetFlow = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** A text that was set and closed the sheet (empty: cleared), once: for a screen reader, which sees only the sheet go. */
+    val textSet: SharedFlow<String> = textSetFlow.asSharedFlow()
+
     /** Opens the sheet and reads the options; what a write under way shows stays. */
     fun open() = synchronized(lock) {
         val s = stateFlow.value
@@ -312,16 +345,19 @@ class OwnStatusModel(
 
     /** "Clear after": [pick], or none (the default). */
     fun pickClear(pick: ClearPick?) = synchronized(lock) {
-        stateFlow.update { it.copy(clear = pick, said = if (it.said?.text?.key == PAST_KEY) null else it.said) }
+        stateFlow.update { it.copy(clear = pick, said = if (it.said?.text?.key == StatusRules.PAST_KEY) null else it.said) }
     }
 
     /** A date and time the user picked that is not in the future: said, nothing kept. */
     fun pastTime() = synchronized(lock) {
-        stateFlow.update { it.copy(said = StatusSaid(text(PAST_KEY), error = true)) }
+        stateFlow.update { it.copy(said = StatusSaid(text(StatusRules.PAST_KEY), error = true), about = null) }
     }
 
     /** Whether a write takes a tap now: [editable], and the account connected. */
     fun takesATap(s: OwnStatusState = stateFlow.value): Boolean = editable(s) && s.connected
+
+    /** Whether a write is offered: as [takesATap], also while one runs (its control keeps the focus; a second tap is refused). */
+    fun offersWrites(s: OwnStatusState = stateFlow.value): Boolean = s.open && s.connected && s.options?.canSend == true
 
     /** Whether the text field takes an edit: the sheet is open, its options allow sending and none runs (typing needs no connection). */
     fun editable(s: OwnStatusState = stateFlow.value): Boolean = s.open && s.busy == null && s.options?.canSend == true
@@ -365,7 +401,7 @@ class OwnStatusModel(
         val o = stateFlow.value.options ?: return
         if (!o.textAllowed || text !in o.recentTexts) return
         synchronized(lock) { if (takesATap()) stateFlow.update { it.copy(typed = text) } }
-        write(StatusWrite.Text(text), forText = true)
+        write(StatusWrite.Text(text, recent = true), forText = true)
     }
 
     /** "Keep this status": while the status has an expiry ahead. */
@@ -385,13 +421,13 @@ class OwnStatusModel(
             clear = if (pick != null) {
                 // A time that passed while the sheet was open: refused before any call.
                 StatusRules.clearOf(pick, now, zone()) ?: run {
-                    stateFlow.value = s.copy(said = StatusSaid(text(PAST_KEY), error = true), clear = null)
+                    stateFlow.value = s.copy(said = StatusSaid(text(StatusRules.PAST_KEY), error = true), about = null, clear = null)
                     return
                 }
             } else {
                 StatusRules.defaultClear(forText, StatusRules.expiryAhead(me()?.statusExpiresAtMs, now))
             }
-            stateFlow.value = s.copy(busy = w, said = null)
+            stateFlow.value = s.copy(busy = w, said = null, about = null)
         }
         actionScope.launch {
             val error = try {
@@ -418,11 +454,12 @@ class OwnStatusModel(
                 }
                 stateFlow.value = when {
                     // Done: the facade's state shows it. A text set closes the sheet.
-                    said == null && w is StatusWrite.Text -> s.copy(open = false, busy = null, typed = null, clear = null, said = null, unsure = null)
-                    said == null -> s.copy(busy = null, clear = null, said = null, unsure = null)
+                    said == null && w is StatusWrite.Text -> s.copy(open = false, busy = null, typed = null, clear = null, said = null, about = null)
+                    said == null -> s.copy(busy = null, clear = null, said = null, about = null)
                     // Not known, or refused: what the user chose and typed stays.
-                    else -> s.copy(busy = null, said = said, unsure = if (said.unsure) w else null)
+                    else -> s.copy(busy = null, said = said, about = w)
                 }
+                if (said == null && w is StatusWrite.Text) textSetFlow.tryEmit(w.text)
                 if (stateFlow.value.open) read()
                 // That read is the write's own: a later one clears the line of an unknown outcome.
                 if (said?.unsure == true) unsureAt = reads
@@ -453,7 +490,7 @@ class OwnStatusModel(
                         val known = mine > unsureAt
                         stateFlow.update {
                             if (known && it.said?.unsure == true) {
-                                it.copy(options = o, loading = false, readFailure = null, said = null, unsure = null)
+                                it.copy(options = o, loading = false, readFailure = null, said = null, about = null)
                             } else {
                                 it.copy(options = o, loading = false, readFailure = null)
                             }
@@ -469,17 +506,13 @@ class OwnStatusModel(
     }
 
     override fun toString(): String = "OwnStatusModel(${stateFlow.value})"
-
-    private companion object {
-        const val PAST_KEY = "later.custom_past"
-    }
 }
 
 /**
  * The status sheet's state: [open]; the [options] last read ([loading] until the first answer;
  * [readFailure] when they could not be read); [typed] the field's text as edited (null: the
  * state's text); [clear] the "Clear after" pick (null: the default); [busy] the write under way;
- * [said] how the last one ended, [unsure] the write whose answer is not known; [connected] whether
+ * [said] how the last one ended, [about] the write it is about (none for a time in the past); [connected] whether
  * the account is connected ([StatusText.online]: no write is sent while it is not).
  */
 data class OwnStatusState(
@@ -491,13 +524,16 @@ data class OwnStatusState(
     val clear: ClearPick? = null,
     val busy: StatusWrite? = null,
     val said: StatusSaid? = null,
-    val unsure: StatusWrite? = null,
+    val about: StatusWrite? = null,
     val connected: Boolean = true,
 ) {
+    /** The write whose answer is not known. */
+    val unsure: StatusWrite? get() = about.takeIf { said?.unsure == true }
+
     // The texts (typed, recent, custom names) are never written out.
     override fun toString(): String =
         "OwnStatusState(open=$open, options=${options != null}, loading=$loading, readFailure=${readFailure != null}, " +
-            "typed=${typed?.length}, clear=$clear, busy=$busy, said=${said != null}, unsure=$unsure, connected=$connected)"
+            "typed=${typed?.length}, clear=$clear, busy=$busy, said=${said != null}, about=$about, connected=$connected)"
 }
 
 object StatusSheetRules {

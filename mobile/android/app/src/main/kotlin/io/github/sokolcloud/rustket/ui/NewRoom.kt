@@ -18,12 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -40,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -75,9 +78,12 @@ internal fun NewButton(onClick: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun NewSheet(entries: List<NewKind>, onPick: (NewKind) -> Unit, onDismiss: () -> Unit) {
+    // No title is drawn: its name is the button's that opened it.
+    val title = str(R.string.sidebar_create)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
+                .semantics { paneTitle = title }
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
@@ -146,7 +152,8 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
         )
         // The fields' own state, so that typing never waits for a flow; the form keeps them.
         var name by remember(form) { mutableStateOf(state.name) }
-        val nameLine = FormRules.nameLine(state.nameState)
+        val nameLine = FormRules.nameLine(state.nameState)?.let { tr(it) }
+        val refused = nameLine?.takeIf { FormRules.nameBad(state.nameState) }
         val checking = state.nameState is NameState.Checking
         val checkingText = str(R.string.mobile_new_checking)
         OutlinedTextField(
@@ -158,16 +165,17 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
             label = { Text(str(R.string.create_room_name)) },
             placeholder = { Text(str(R.string.create_room_name_placeholder)) },
             singleLine = true,
-            enabled = enabled,
+            enabled = fieldEnabled(state.busy),
+            readOnly = state.busy,
             isError = FormRules.nameBad(state.nameState),
             supportingText = when {
                 checking -> ({ Text(checkingText) })
-                nameLine != null -> ({ Text(tr(nameLine), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) })
+                nameLine != null -> ({ Text(nameLine) })
                 else -> null
             },
             trailingIcon = if (checking) ({ CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }) else null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth().wholeInView(),
+            modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (refused != null) error(refused) },
         )
         val failed = state.nameState as? NameState.Failed
         if (failed != null) {
@@ -182,9 +190,10 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
             },
             label = { Text(str(R.string.create_room_topic)) },
             placeholder = { Text(str(R.string.create_room_topic_placeholder)) },
-            enabled = enabled,
+            enabled = fieldEnabled(state.busy),
+            readOnly = state.busy,
             maxLines = 4,
-            modifier = Modifier.fillMaxWidth().wholeInView(),
+            modifier = Modifier.fillMaxWidth().wholeInView().tabLeaves(),
         )
         PeoplePickerPart(core, serverId, form.members, str(R.string.create_room_members), enabled)
         SwitchWithHelp(
@@ -212,18 +221,14 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
             )
         }
         state.error?.let { ErrorLine(tr(it)) }
-        val busyLabel = str(R.string.mobile_new_creating)
-        Button(
-            onClick = form::create,
+        SubmitButton(
+            label = str(R.string.create_room_create),
+            busyLabel = str(R.string.mobile_new_creating),
+            busy = state.busy,
             enabled = FormRules.canCreate(state),
-            modifier = Modifier.fillMaxWidth().semantics { if (state.busy) stateDescription = busyLabel },
-        ) {
-            if (state.busy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(str(R.string.create_room_create))
-        }
+            onClick = form::create,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -268,12 +273,19 @@ internal fun ColumnScope.PeoplePickerPart(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().then(bounded)) {
             for (person in chosen) {
                 val remove = str(R.string.mobile_new_remove, person.title)
-                InputChip(
-                    selected = true,
+                // Not a selected chip: "Remove Alice" would be read as selected.
+                AssistChip(
                     onClick = { picker.remove(person.username) },
                     enabled = enabled,
                     label = { Text(person.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     trailingIcon = { Icon(AppIcons.Close, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        labelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        trailingIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                    ),
+                    border = null,
                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = remove },
                 )
             }
@@ -297,7 +309,8 @@ internal fun ColumnScope.PeoplePickerPart(
         },
         label = { Text(str(R.string.create_room_members_placeholder)) },
         singleLine = true,
-        enabled = enabled,
+        enabled = fieldEnabled(!enabled),
+        readOnly = !enabled,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         modifier = Modifier.fillMaxWidth(),
     )

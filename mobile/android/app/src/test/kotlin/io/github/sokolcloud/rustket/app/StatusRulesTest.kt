@@ -176,7 +176,7 @@ class StatusRulesTest {
     fun theTypedTextIsNeverWrittenOut() {
         val w = StatusWrite.Text("my secret status")
         assertFalse(w.toString().contains("secret"))
-        val s = OwnStatusState(open = true, typed = "my secret status", busy = w, unsure = w)
+        val s = OwnStatusState(open = true, typed = "my secret status", busy = w, about = w)
         assertFalse(s.toString().contains("secret"))
         assertFalse(StatusWrite.Custom("custom-id").toString().contains("custom-id"))
     }

@@ -208,6 +208,7 @@
     <string name="e2e_enable_room_body">เปิดใช้การเข้ารหัสแบบต้นทางถึงปลายทาง สำหรับห้องนี้หรือไม่ ข้อความและไฟล์จะอ่านได้เฉพาะสมาชิกที่อุปกรณ์มีคีย์ของห้อง การค้นหา ตัวอย่างลิงก์ และการดำเนินการบางอย่างใช้กับเนื้อหาที่เข้ารหัสไม่ได้</string>
     <string name="e2e_enable_room_confirm">เปิดใช้</string>
     <string name="e2e_enabled_for_room">เปิดใช้การเข้ารหัสสำหรับห้องนี้แล้ว</string>
+    <string name="e2e_enabled_toast">เปิดใช้การเข้ารหัสแบบต้นทางถึงปลายทาง แล้ว</string>
     <string name="e2e_encrypted_file">ไฟล์ที่เข้ารหัส</string>
     <string name="e2e_encrypted_message">ข้อความที่เข้ารหัส</string>
     <string name="e2e_encrypted_room">เข้ารหัสแล้ว</string>
@@ -314,6 +315,7 @@
     <string name="mobile_account_open">บัญชีของฉัน: %1$s</string>
     <string name="mobile_account_restoring">กำลังกู้คืนการลงชื่อเข้าใช้…</string>
     <string name="mobile_account_set_status">ตั้งสถานะ</string>
+    <string name="mobile_account_signing_out">กำลังออกจากระบบ…</string>
     <string name="mobile_account_waiting_secrets">ขณะนี้ไม่สามารถอ่านการลงชื่อเข้าใช้ที่บันทึกไว้ได้ แอปจะลองอีกครั้งเมื่อคุณกลับมา หรือจะลองอีกครั้งตอนนี้ก็ได้</string>
     <string name="mobile_add_server_https_only">HTTPS เท่านั้น: แอปไม่เชื่อมต่อกับเซิร์ฟเวอร์ http://</string>
     <string name="mobile_add_server_link_notice">ลิงก์ชี้ไปที่ %1$s ซึ่งยังไม่ได้เพิ่มไว้</string>
@@ -341,6 +343,7 @@
     <string name="mobile_audio_paused">หยุดชั่วคราว</string>
     <string name="mobile_audio_playing">กำลังเล่น</string>
     <string name="mobile_audio_position">ตำแหน่งการเล่น</string>
+    <string name="mobile_audio_stop_loading">หยุดโหลด</string>
     <string name="mobile_audio_time">%2$s จาก %1$s</string>
     <string name="mobile_cache_saved">กำลังแสดงข้อมูลที่บันทึกไว้</string>
     <string name="mobile_cache_saved_from">กำลังแสดงข้อมูลที่บันทึกไว้เมื่อ %1$s</string>
@@ -370,10 +373,12 @@
     <string name="mobile_composer_quote_not_loaded">โหลดข้อความที่อ้างอิงไม่ได้: เลื่อนขึ้นไปที่ข้อความนั้น หรือนำการอ้างอิงออก</string>
     <string name="mobile_composer_quote_unavailable">ข้อความที่อ้างอิงไม่มีอยู่ที่นี่แล้ว: นำการอ้างอิงออกแล้วส่งอีกครั้ง</string>
     <string name="mobile_composer_remove_quote">นำการอ้างอิงข้อความของ %1$s ออก</string>
+    <string name="mobile_composer_suggested">%2$s: %1$s</string>
     <string name="mobile_composer_unsaved_edit">ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่</string>
     <string name="mobile_confirm_server">เซิร์ฟเวอร์: %1$s</string>
     <string name="mobile_confirm_username">ชื่อผู้ใช้: %1$s</string>
     <string name="mobile_confirm_warning">ดำเนินการต่อเฉพาะเมื่อคุณเพิ่งลงชื่อเข้าใช้ในเบราว์เซอร์เท่านั้น</string>
+    <string name="mobile_connection_lost">การเชื่อมต่อขาดหาย</string>
     <plurals name="mobile_connection_next_attempt">
         <item quantity="other">ลองครั้งถัดไปใน %1$d วินาที</item>
     </plurals>
@@ -400,6 +405,8 @@
     <string name="mobile_directory_descending">จากมากไปน้อย</string>
     <string name="mobile_e2e_change_failed">ไม่สามารถเปลี่ยนรหัสผ่าน E2E ได้</string>
     <string name="mobile_e2e_change_maybe_applied">ไม่ได้รับคำตอบ: การเปลี่ยนอาจมีผลแล้ว ลองใช้รหัสผ่าน E2E ใหม่ หรือเปลี่ยนอีกครั้ง</string>
+    <string name="mobile_e2e_changing_password">กำลังเปลี่ยนรหัสผ่าน…</string>
+    <string name="mobile_e2e_checking_password">กำลังตรวจสอบรหัสผ่าน…</string>
     <string name="mobile_e2e_composer_encrypted">ข้อความที่คุณส่งที่นี่จะได้รับการเข้ารหัส</string>
     <string name="mobile_e2e_file_not_encrypted">ยังไม่ได้ส่ง: ไม่สามารถเข้ารหัสไฟล์ได้อีกต่อไป</string>
     <string name="mobile_e2e_files_unencrypted">ไฟล์และข้อความที่ส่งพร้อมไฟล์จะถูกส่งแบบไม่เข้ารหัสในห้องนี้</string>
@@ -441,13 +448,19 @@
     <string name="mobile_files_downloading">กำลังดาวน์โหลด %1$s</string>
     <string name="mobile_files_gone">ไฟล์ที่ดาวน์โหลดไม่อยู่ในโทรศัพท์นี้แล้ว</string>
     <string name="mobile_files_menu">การดำเนินการกับไฟล์</string>
+    <string name="mobile_files_menu_of">การดำเนินการกับไฟล์: %1$s</string>
     <string name="mobile_files_no_app">ไม่มีแอปในโทรศัพท์นี้ที่เปิดไฟล์นี้ได้</string>
     <string name="mobile_files_not_here">ไม่สามารถเปิดไฟล์นี้ที่นี่ได้</string>
     <string name="mobile_files_open_with">เปิดด้วย</string>
     <string name="mobile_files_save">บันทึกลงโทรศัพท์</string>
     <string name="mobile_files_save_failed">บันทึกไฟล์ไม่ได้</string>
+    <string name="mobile_files_saved">บันทึกไฟล์แล้ว</string>
     <string name="mobile_files_share">แชร์</string>
     <string name="mobile_find_asking">กำลังถามเซิร์ฟเวอร์…</string>
+    <string name="mobile_find_first">แสดง %1$s รายการแรก</string>
+    <plurals name="mobile_find_found">
+        <item quantity="other">พบ %1$d รายการ</item>
+    </plurals>
     <string name="mobile_find_opening">กำลังเปิด…</string>
     <string name="mobile_find_other_rooms">ห้องอื่น ๆ</string>
     <string name="mobile_find_partial">ไม่สามารถถามเซิร์ฟเวอร์ได้</string>
@@ -480,6 +493,7 @@
     <string name="mobile_link_auth_error">เบราว์เซอร์แจ้งข้อผิดพลาดในการลงชื่อเข้าใช้: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">ไม่สามารถลงชื่อเข้าใช้จากเบราว์เซอร์ให้เสร็จได้: %1$s โปรดเริ่มใหม่</string>
     <string name="mobile_link_room_not_found">ห้องนี้ไม่อยู่ในรายการของคุณ: คุณอาจไม่ได้เป็นสมาชิก</string>
+    <string name="mobile_login_checking_code">กำลังตรวจสอบรหัส…</string>
     <string name="mobile_login_no_browser">ไม่มีเบราว์เซอร์สำหรับลงชื่อเข้าใช้</string>
     <string name="mobile_login_options_failed">โหลดตัวเลือกการลงชื่อเข้าใช้ไม่สำเร็จ: %1$s</string>
     <string name="mobile_login_options_loading">กำลังโหลดตัวเลือกการลงชื่อเข้าใช้…</string>
@@ -487,6 +501,7 @@
     <string name="mobile_login_pending_polling">เมื่อทำเสร็จในเบราว์เซอร์แล้ว ให้กลับมาที่แอป</string>
     <string name="mobile_login_pending_title">ลงชื่อเข้าใช้ให้เสร็จในเบราว์เซอร์</string>
     <string name="mobile_login_rejected">เซิร์ฟเวอร์ไม่ยอมรับเซสชันของคุณแล้ว โปรดลงชื่อเข้าใช้อีกครั้ง</string>
+    <string name="mobile_login_signing_in">กำลังลงชื่อเข้าใช้…</string>
     <string name="mobile_login_tfa_email_help_unknown">เราได้ส่งรหัสไปยังอีเมลของคุณแล้ว</string>
     <string name="mobile_login_tfa_email_not_sent">ไม่ได้ส่งอีเมลใหม่: กรอกรหัสจากอีเมลก่อนหน้า หรือส่งรหัสใหม่</string>
     <string name="mobile_login_tfa_expired">รหัสหมดอายุแล้ว โปรดส่งรหัสใหม่</string>
@@ -527,6 +542,7 @@
     <string name="mobile_profile_changing_email">กำลังเปลี่ยนอีเมล…</string>
     <string name="mobile_profile_changing_password">กำลังเปลี่ยนรหัสผ่าน…</string>
     <string name="mobile_profile_choose_picture">เลือกรูปภาพ</string>
+    <string name="mobile_profile_cleared">สิ่งที่คุณพิมพ์ถูกล้างขณะที่แอปอยู่ในเบื้องหลัง โปรดป้อนอีกครั้ง</string>
     <string name="mobile_profile_code_by_email">การเปลี่ยนแปลงนี้ต้องใช้รหัสที่เซิร์ฟเวอร์ส่งไปยังอีเมลของคุณ</string>
     <string name="mobile_profile_code_sending">กำลังส่งรหัส…</string>
     <string name="mobile_profile_cut">ยาวเกินกว่าจะแก้ไขที่นี่</string>
@@ -549,6 +565,7 @@
     <string name="mobile_profile_policy_unknown">เซิร์ฟเวอร์จะตรวจสอบรหัสผ่าน</string>
     <string name="mobile_profile_rule_met">ผ่านแล้ว</string>
     <string name="mobile_profile_rule_not_met">ยังไม่ผ่าน</string>
+    <string name="mobile_profile_same_email">นี่คือที่อยู่อีเมลของคุณอยู่แล้ว</string>
     <string name="mobile_profile_saving">กำลังบันทึกโปรไฟล์ของคุณ…</string>
     <string name="mobile_profile_send_code">ส่งรหัส</string>
     <string name="mobile_profile_show_password">แสดงรหัสผ่าน</string>
@@ -603,19 +620,25 @@
     <string name="mobile_room_add_this_reaction">แสดงความรู้สึกนี้</string>
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
     <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
+    <string name="mobile_room_discarded">ทิ้งข้อความแล้ว</string>
     <string name="mobile_room_image_failed">โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
     <string name="mobile_room_load_older">โหลดข้อความก่อนหน้า</string>
+    <string name="mobile_room_marked_read">ทำเครื่องหมายว่าอ่านแล้วเรียบร้อย</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
+    <string name="mobile_room_not_sent_count">ข้อความที่ส่งไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_quick_reaction">แสดงความรู้สึกด้วย %1$s</string>
     <string name="mobile_room_quick_reaction_given">นำความรู้สึก %1$s ของคุณออก</string>
+    <string name="mobile_room_quote_at">อ้างอิง %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s รวมถึงคุณ</string>
     <string name="mobile_room_remove_reaction">นำความรู้สึกออก</string>
     <string name="mobile_room_sending">กำลังส่ง…</string>
     <string name="mobile_room_show_message">แสดงข้อความ</string>
     <string name="mobile_room_spoiler">สปอยเลอร์ — แตะเพื่อแสดง</string>
+    <string name="mobile_room_task_done">เสร็จแล้ว</string>
+    <string name="mobile_room_task_open">ยังไม่เสร็จ</string>
     <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
     <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>
     <string name="mobile_room_mark_draft">ฉบับร่าง</string>
@@ -626,6 +649,8 @@
     <string name="mobile_room_mark_muted">ปิดการแจ้งเตือนแล้ว</string>
     <string name="mobile_room_mark_thread">มีข้อความที่ยังไม่ได้อ่านในเธรด</string>
     <string name="mobile_room_mark_unread">มีข้อความที่ยังไม่ได้อ่าน</string>
+    <string name="mobile_rooms_collapsed">ยุบอยู่</string>
+    <string name="mobile_rooms_expanded">ขยายอยู่</string>
     <string name="mobile_rooms_view_title">มุมมองรายการห้อง</string>
     <plurals name="mobile_search_files">
         <item quantity="other">%1$d ไฟล์</item>
@@ -653,6 +678,7 @@
     </plurals>
     <string name="mobile_search_all_offline">ไม่ได้เชื่อมต่อ: การค้นหาจะเริ่มเมื่อแอปออนไลน์</string>
     <string name="mobile_search_all_offline_manual">ไม่ได้เชื่อมต่อ: ค้นหาอีกครั้งเมื่อแอปออนไลน์</string>
+    <string name="mobile_search_all_previous">ด้านล่าง: ผลการค้นหาก่อนหน้า</string>
     <string name="mobile_search_all_searching">กำลังค้นหา…</string>
     <string name="mobile_search_all_show_all">แสดงทั้งหมด (%1$s)</string>
     <string name="mobile_search_all_show_less">แสดงน้อยลง</string>
@@ -705,11 +731,21 @@
     <string name="mobile_thread_follow_bell">การติดตามเธรด</string>
     <string name="mobile_thread_list_failed">ไม่สามารถโหลดเธรดได้</string>
     <string name="mobile_uploads_cancel">ยกเลิกการส่ง %1$s</string>
+    <string name="mobile_uploads_discard">ทิ้ง %1$s</string>
     <string name="mobile_uploads_progress">กำลังส่ง: %1$s%%</string>
+    <string name="mobile_uploads_retry">ลองส่ง %1$s อีกครั้ง</string>
     <string name="mobile_uploads_title">ไฟล์ที่กำลังส่ง</string>
     <string name="mobile_uploads_waiting">รอส่ง</string>
     <string name="mobile_video_unplayable">ไม่สามารถเล่นวิดีโอนี้ที่นี่ได้ ให้เปิดด้วยแอปอื่น</string>
+    <string name="mobile_viewer_loading">กำลังโหลดรูปภาพ…</string>
+    <string name="mobile_viewer_move_down">เลื่อนลง</string>
+    <string name="mobile_viewer_move_left">เลื่อนไปทางซ้าย</string>
+    <string name="mobile_viewer_move_right">เลื่อนไปทางขวา</string>
+    <string name="mobile_viewer_move_up">เลื่อนขึ้น</string>
     <string name="mobile_viewer_not_a_picture">ไม่สามารถแสดงไฟล์นี้ที่นี่ได้</string>
+    <string name="mobile_viewer_pause">หยุดภาพเคลื่อนไหวชั่วคราว</string>
+    <string name="mobile_viewer_play">เล่นภาพเคลื่อนไหว</string>
+    <string name="mobile_viewer_scale">ซูม %1$s×</string>
     <string name="mobile_viewer_toggle_bar">แสดงหรือซ่อนแถบควบคุม</string>
     <string name="mobile_viewer_zoom">ซูมเข้าหรือออก</string>
     <string name="moderation_act_report_user">รายงานผู้ใช้</string>
@@ -821,6 +857,7 @@
     <string name="room_composer_emoji_people">หน้ายิ้มและผู้คน</string>
     <string name="room_composer_emoji_symbols">สัญลักษณ์</string>
     <string name="room_composer_emoji_travel">การเดินทางและสถานที่</string>
+    <string name="room_composer_format_quote">อ้างอิง</string>
     <string name="room_composer_join">เข้าร่วม</string>
     <string name="room_composer_join_code">รหัสเข้าร่วม</string>
     <string name="room_composer_placeholder">ข้อความ</string>
@@ -1157,6 +1194,8 @@
     </plurals>
     <string name="sidebar_search">ค้นหา</string>
     <string name="sidebar_teams">ทีม</string>
+    <string name="sidebar_thread_loading">กำลังโหลด…</string>
+    <string name="sidebar_thread_open_room">เปิดห้อง</string>
     <string name="sidebar_thread_removed">ข้อความถูกลบแล้ว</string>
     <string name="sidebar_threads">เธรด</string>
     <string name="sidebar_unread">ยังไม่ได้อ่าน</string>

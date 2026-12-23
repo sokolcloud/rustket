@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,6 +75,7 @@ import io.github.sokolcloud.rustket.app.SearchAllPlace
 import io.github.sokolcloud.rustket.app.SearchAllPlaces
 import io.github.sokolcloud.rustket.app.SearchAllRules
 import io.github.sokolcloud.rustket.app.SearchAllState
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.StatusAction
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.text
@@ -162,7 +164,7 @@ private fun SearchAllField(m: SearchAll) {
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
         ),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).fieldHint(value.text, str(R.string.search_placeholder)),
     )
 }
 
@@ -282,8 +284,8 @@ private fun NothingFound() {
  * room and hit. The lazy list by itself keeps its first visible line by key when lines change, so
  * a group arriving above does not move what is read; the app overrides that only as
  * [SearchAllPlaces] says (another query's lines from their top, the very top kept, the header
- * of a group folded from below), through `requestScrollToItem` before the next layout. Dimmed while
- * the lines are not the field's text's.
+ * of a group folded from below), through `requestScrollToItem` before the next layout. Paler while
+ * newer lines are awaited ([SearchAllRules.listAlpha]).
  */
 @Composable
 private fun Groups(core: AppCore, entry: AccountEntry, m: SearchAll, state: SearchAllState) {
@@ -323,7 +325,7 @@ private fun Groups(core: AppCore, entry: AccountEntry, m: SearchAll, state: Sear
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(horizontal = side),
-        modifier = Modifier.fillMaxSize().alpha(if (SearchAllRules.dimmed(state)) 0.38f else 1f),
+        modifier = Modifier.fillMaxSize().alpha(SearchAllRules.listAlpha(state)),
     ) {
         items(lines.items, key = { it.key }, contentType = { it::class.simpleName }) { item ->
             when (item) {
@@ -331,6 +333,8 @@ private fun Groups(core: AppCore, entry: AccountEntry, m: SearchAll, state: Sear
                 is AllItem.Hit -> HitRow(serverId, item.hit, formats, core.clock) { core.openAllHit(serverId, item.rid, item.hit, item.roomName) }
                 is AllItem.Toggle -> ActionRow(
                     if (item.expanded) str(R.string.mobile_search_all_show_less) else tr(text("mobile.search_all.show_all", "count" to item.count.toLong())),
+                    room = item.roomName,
+                    state = str(if (item.expanded) R.string.mobile_rooms_expanded else R.string.mobile_rooms_collapsed),
                     enabled = toggles,
                 ) {
                     if (!item.expanded) {
@@ -340,7 +344,7 @@ private fun Groups(core: AppCore, entry: AccountEntry, m: SearchAll, state: Sear
                     }
                 }
                 // The lines' own text (a stale line's is the older one).
-                is AllItem.More -> ActionRow(str(R.string.mobile_search_all_more_in_room)) {
+                is AllItem.More -> ActionRow(str(R.string.mobile_search_all_more_in_room), room = item.roomName) {
                     core.openRoomSearch(serverId, item.rid, lines.query)
                 }
                 is AllItem.MoreRooms -> Text(
@@ -396,17 +400,29 @@ private fun GroupHeader(core: AppCore, serverId: String, item: AllItem.Group) {
     }
 }
 
-/** "Show all N", "Show less", "More in this room": a row of at least 48 dp ([enabled]: it takes a tap). */
+/**
+ * "Show all N", "Show less", "More in this room": a row of at least 48 dp ([enabled]: it takes a
+ * tap), read out with its [room]'s name (the list has one of each per room) and its [state].
+ */
 @Composable
-private fun ActionRow(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun ActionRow(label: String, room: String, state: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (state != null) stateDescription = state }
             .heightIn(min = 48.dp)
             .padding(start = 64.dp, end = 16.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val spoken = SpokenRules.ofRoom(label, room)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics { contentDescription = spoken },
+        )
     }
 }

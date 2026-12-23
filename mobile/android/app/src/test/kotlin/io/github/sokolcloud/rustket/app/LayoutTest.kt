@@ -403,7 +403,7 @@ class LayoutTest {
             "RoomListScreen.kt" to listOf("BoundedRows(Widths.List)"),
             "ThreadListScreen.kt" to listOf("BoundedRows(Widths.List", "Column(Modifier.boundedTo(Widths.List))", "HorizontalDivider(Modifier.boundedTo(Widths.List))"),
             "RoomDetails.kt" to listOf("BoundedRows(Widths.List, Modifier.fillMaxSize().padding(padding)", "BoundedRows(Widths.List, Modifier.weight(1f)"),
-            "People.kt" to listOf("BoundedRows(Widths.List)", "Column(Modifier.boundedTo(Widths.List))"),
+            "People.kt" to listOf("BoundedRows(Widths.List)", "item(key = MembersHead.SEARCH) { MembersSearch(m) }"),
             "MessageSearch.kt" to listOf("BoundedRows(\n        Widths.List,", ".boundedTo(Widths.List)"),
             "SearchAll.kt" to listOf("BoundedRows(Widths.List)", "Column(Modifier.boundedTo(Widths.List)) { StatusBlock(m, state) }"),
             "Find.kt" to listOf("BoundedRows(Widths.List)"),

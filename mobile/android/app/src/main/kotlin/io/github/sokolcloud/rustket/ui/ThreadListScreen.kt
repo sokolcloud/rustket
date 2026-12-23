@@ -47,6 +47,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
@@ -118,7 +119,7 @@ fun ThreadsAction(core: AppCore, screen: Screen.Room) {
 fun ThreadListTitle(state: RoomScreenState?) {
     val name = (state as? RoomScreenState.Shown)?.row?.name
     Column {
-        Text(str(R.string.room_header_threads), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(str(R.string.room_header_threads), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
         if (name != null) {
             Text(
                 name,
@@ -154,6 +155,7 @@ fun ThreadListScreen(core: AppCore, entry: AccountEntry, screen: Screen.ThreadLi
 private fun ThreadList(core: AppCore, serverId: String, screen: Screen.ThreadList, session: ThreadListSession, padding: PaddingValues) {
     val state by session.state.collectAsStateWithLifecycle()
     val busy by session.following.collectAsStateWithLifecycle()
+    OutcomeSay(session, state.listed.filter to state.listed.text.trim(), state.generation, ThreadListRules.outcome(state))
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -234,6 +236,7 @@ private fun Pills(selected: ThreadFilter, onSelect: (ThreadFilter) -> Unit) {
                 selected = filter == selected,
                 onClick = { onSelect(filter) },
                 label = { Text(tr(ThreadListRules.filterLabel(filter)), maxLines = 1) },
+                leadingIcon = chosenCheck(filter == selected),
             )
         }
     }
@@ -277,7 +280,8 @@ private fun SearchField(session: ThreadListSession) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .focusRequester(focus),
+            .focusRequester(focus)
+            .fieldHint(value.text, str(R.string.room_panel_search_threads)),
     )
 }
 
@@ -392,7 +396,7 @@ private fun ThreadRow(
                         tr(ThreadListRules.lastReply(time(ms))),
                         style = MaterialTheme.typography.labelSmall,
                         color = quiet,
-                        maxLines = 1,
+                        maxLines = nameLines(),
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

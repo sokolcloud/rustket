@@ -211,13 +211,14 @@ class SearchAllRulesTest {
             listOf("g:A", "h:A:A-0", "h:A:A-1", "h:A:A-2", "h:A:A-3", "h:A:A-4", "t:A", "m:A", "g:B", "h:B:B-0", "h:B:B-1", "more-rooms"),
             items.map { it.key },
         )
-        assertEquals(AllItem.Toggle("A", 7u, false), items[6])
+        assertEquals(AllItem.Toggle("A", 7u, false, "Room A"), items[6])
+        assertEquals(AllItem.More("A", "Room A"), items[7])
         assertEquals(AllItem.MoreRooms(3u), items.last())
         // Expanded: all the hits the facade gave, "Show less"; its five while they are not there.
         val full = mapOf("A" to (0 until 7).map { hit("A-$it") })
         val open = SearchAllRules.items(snap, setOf("A"), full)
         assertEquals(7, open.count { it is AllItem.Hit && it.rid == "A" })
-        assertEquals(AllItem.Toggle("A", 7u, true), open.filterIsInstance<AllItem.Toggle>().single())
+        assertEquals(AllItem.Toggle("A", 7u, true, "Room A"), open.filterIsInstance<AllItem.Toggle>().single())
         assertEquals(5, SearchAllRules.items(snap, setOf("A"), emptyMap()).count { it is AllItem.Hit && it.rid == "A" })
         // A count of five or less: no toggle.
         assertTrue(SearchAllRules.items(allSnap(1u, groups = listOf(allGroup("A", shown = 5, count = 5u))), emptySet(), emptyMap()).none { it is AllItem.Toggle })
@@ -266,5 +267,37 @@ class SearchAllRulesTest {
         val out = s.toString() + s.items.joinToString { it.toString() }
         for (secret in listOf("needle", "classified", "Mallory", "mallory", "Hidden")) assertFalse(secret, secret in out)
         assertFalse(SearchAllState(problem = SearchAllProblem.Failed(text("mobile.text", "text" to "needle"))).toString().contains("needle"))
+    }
+
+    @Test
+    fun oldLinesStayReadableAndTheStatusSaysWhoseTheyAre() {
+        val previous = text("mobile.search_all.previous")
+        val live = shown(allSnap(1u, SearchPhase.Done, done = 5u, total = 5u, hits = 9u, groups = listOf(allGroup("A", shown = 5, count = 9u))))
+        assertEquals(1f, SearchAllRules.listAlpha(live))
+        assertFalse(previous in SearchAllRules.status(live).lines)
+        // A newer text awaited, or without lines of its own yet.
+        for (s in listOf(live.copy(asking = true), live.copy(lines = SearchAllLines(live.items, "foo", 1u, stale = true)))) {
+            assertEquals(0.75f, SearchAllRules.listAlpha(s))
+            val status = SearchAllRules.status(s)
+            assertEquals(previous, status.lines.last())
+            assertEquals(2, status.lines.size)
+        }
+        // A search that failed: nothing newer comes, the old lines are drawn whole, the reason stands first.
+        for (p in listOf(SearchAllProblem.Failed(text("app.error")), SearchAllProblem.TooLong, SearchAllProblem.Offline(again = true), SearchAllProblem.OpenFailed(text("app.error")))) {
+            val s = live.copy(problem = p)
+            assertEquals(1f, SearchAllRules.listAlpha(s))
+            assertFalse(SearchAllRules.toggles(s))
+            val before = SearchAllRules.status(SearchAllState(text = "foo", problem = p))
+            assertEquals(before.copy(lines = before.lines + previous), SearchAllRules.status(s))
+        }
+        // Without old lines there is nothing to say of them.
+        assertEquals(listOf(text("mobile.search_all.searching")), SearchAllRules.status(SearchAllState(text = "foo", asking = true)).lines)
+        assertResolvable(previous)
+    }
+
+    @Test
+    fun aRoomsNameIsNeverWrittenOutWithItsLines() {
+        assertFalse(AllItem.Toggle("A", 7u, false, "Secret plans").toString().contains("Secret"))
+        assertFalse(AllItem.More("A", "Secret plans").toString().contains("Secret"))
     }
 }

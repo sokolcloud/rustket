@@ -105,6 +105,9 @@ class AccountEntry internal constructor(
     internal val inFlightFlow = MutableStateFlow(0)
     internal val browserFlow = MutableStateFlow<BrowserPending?>(null)
     internal val signingOutFlow = MutableStateFlow(false)
+
+    /** What was said of this account's connection to a screen reader. */
+    val connectionSaid = ConnectionSaid()
     internal val resendingFlow = MutableStateFlow(false)
     internal val foldedFlow = MutableStateFlow<Set<String>>(emptySet())
 
@@ -616,6 +619,9 @@ class AppCore(
     /** The "new direct message" screen or the new room's form on screen ([NavState.create]); kept across a rotation. */
     val newScreen: StateFlow<NewScreen?> = newFlow.asStateFlow()
 
+    /** Which card says a file's failure to a screen reader. */
+    val failureVoices = FailureVoices()
+
     /** How every account's room list is shown (shared); null until the core has started. */
     val prefs: StateFlow<RoomListPrefs?> = prefsFlow.asStateFlow()
 
@@ -1103,7 +1109,7 @@ class AppCore(
 
     /** Retry on the failure of [opening]: the same target opened again (a new screen of its own). */
     fun retryOpening(opening: OpenTarget) {
-        val again = opening.copy(id = ids.getAndIncrement())
+        val again = opening.copy(id = ids.getAndIncrement(), again = true)
         updateNav { if (it.opening == opening) it.copy(opening = again) else it }
     }
 
@@ -2799,7 +2805,7 @@ class AppCore(
             ended = { deletionEnded(entry, it) },
         )
         entry.encryptionCalls = encryptionCalls(account)
-        entry.encryption = EncryptionModel(entry.encryptionCalls, scope, actionScope = scope, log = log)
+        entry.encryption = EncryptionModel(entry.encryptionCalls, scope, actionScope = scope, log = log, post = ::post)
         entry.keys = KeysModel(keyCalls(account), actionScope = scope, post = ::post, log = log)
         // The search starts closed: a filter the facade kept (a search open when the process
         // ended) is cleared.

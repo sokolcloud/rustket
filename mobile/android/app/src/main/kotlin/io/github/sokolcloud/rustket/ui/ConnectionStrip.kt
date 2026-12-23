@@ -1,27 +1,39 @@
 package io.github.sokolcloud.rustket.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.ListRules
 import io.github.sokolcloud.rustket.app.SavedText
+import io.github.sokolcloud.rustket.app.SpokenRules
+import io.github.sokolcloud.rustket.app.StatusLine
 import io.github.sokolcloud.rustket.app.TimedSnapshot
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.SyncStatus
+import kotlinx.coroutines.delay
 
 /**
  * The strip while the session is not online (or a sync waits to retry): what the account screen
@@ -49,16 +61,70 @@ fun ConnectionStrip(core: AppCore, entry: AccountEntry, timed: TimedSnapshot, sa
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
             for (line in lines) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(tr(line.text), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        line.detail?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
+                if (line.retry && LargeFont.wraps(LocalDensity.current.fontScale)) {
+                    // The button goes under a sentence that needs the width, at the end side.
+                    FlowRow(itemVerticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Sentence(line)
+                        // Its whole text decides whether it fits beside the sentence.
+                        Box(contentAlignment = Alignment.CenterEnd, modifier = Modifier.weight(1f)) {
+                            RetryButton(core, entry, Modifier.width(IntrinsicSize.Max))
+                        }
                     }
-                    if (line.retry) {
-                        TextButton(onClick = { core.reconnect(entry.serverId) }) { Text(str(R.string.connection_retry)) }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Sentence(line, Modifier.weight(1f))
+                        if (line.retry) RetryButton(core, entry)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Sentence(line: StatusLine, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(
+            tr(line.text),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = LargeFont.stripLines(LocalDensity.current.fontScale),
+            overflow = TextOverflow.Ellipsis,
+        )
+        line.detail?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** "Retry now" of the strip and the account screen; "Connecting…" is said at once, also when the state does not change. */
+@Composable
+internal fun RetryButton(core: AppCore, entry: AccountEntry, modifier: Modifier = Modifier) {
+    val say = rememberSay()
+    val connecting = str(R.string.connection_connecting)
+    TextButton(
+        onClick = {
+            core.reconnect(entry.serverId)
+            entry.connectionSaid.tapped()
+            say(connecting)
+        },
+        modifier = modifier,
+    ) { Text(str(R.string.connection_retry)) }
+}
+
+/**
+ * Says the account's connection to a screen reader, once a change has held as long as the strip
+ * waits ([ConnectionSaid], [SpokenRules.connectionKind]). The one voice of the connection: the
+ * strip and the account screen are silent. One per account on screen.
+ */
+@Composable
+internal fun ConnectionSay(entry: AccountEntry, timed: TimedSnapshot) {
+    val said = entry.connectionSaid
+    val taps by said.taps.collectAsStateWithLifecycle()
+    val say = rememberSay()
+    val texts = LocalTexts.current
+    val kind = SpokenRules.connectionKind(timed.snapshot)
+    val sentence = SpokenRules.connectionText(timed.snapshot)
+    val delayMs = ListRules.stripDelayMs(timed.snapshot)
+    LaunchedEffect(said, kind, sentence, delayMs, taps) {
+        delay(said.waitMs(kind, delayMs))
+        if (said.next(kind, sentence)) sentence?.let { say(texts.resolve(it)) }
     }
 }

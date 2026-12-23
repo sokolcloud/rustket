@@ -174,6 +174,8 @@ room_timeline.replies
 # Thread titles the facade emits (ThreadInfo.title).
 room_panel.thread
 sidebar.thread_removed
+sidebar.thread_loading
+sidebar.thread_open_room
 room_render.edited
 room_composer.placeholder
 room_composer.send
@@ -189,6 +191,7 @@ room_composer.block.blocked
 room_timeline.act_quote
 room_timeline.more
 room_composer.quoting
+room_composer.format.quote
 room_composer.cancel
 room_render.file
 room_render.file_removed
@@ -381,6 +384,7 @@ e2e.enter_password_title
 e2e.enter_password_body
 e2e.password_label
 e2e.enable_encryption
+e2e.enabled_toast
 e2e.unlock_failed
 e2e.save_password_title
 e2e.save_password_body

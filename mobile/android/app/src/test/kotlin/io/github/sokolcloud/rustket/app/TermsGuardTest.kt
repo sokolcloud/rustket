@@ -120,13 +120,13 @@ class TermsGuardTest {
         val terms = source("${main}ui/TermsScreen.kt")
         assertTrue(terms.contains("contentWindowInsets = WindowInsets.safeDrawing,"))
         // The forms' column: the form width, centred, scrolling, above the keyboard.
-        assertTrue(terms.contains("ScreenColumn(padding) {"))
+        assertTrue(terms.contains("ScreenColumn(padding, scroll) {"))
         assertTrue(terms.contains("modifier = Modifier.semantics { heading() },"))
         assertTrue(terms.contains("contentDescription = null,"))
         assertFalse(terms.contains("contentDescription = str"))
         // Links and the button are buttons with their texts; no Quit.
         assertEquals(2, Regex("""TextButton\(onClick = \{ opener\.open\(links\.""").findAll(terms).count())
-        assertTrue(terms.contains("enabled = !state.saving,"))
+        assertTrue(terms.contains("busy = state.saving,"))
         assertFalse(terms.contains("terms_quit"))
         val shell = source("${main}ui/AppShell.kt")
         assertTrue(shell.contains("if (screen == Screen.Terms) {\n            TermsWindow(core) { snackbar -> Messages(core, snackbar) }\n            return@run\n        }"))

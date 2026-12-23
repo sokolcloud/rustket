@@ -49,9 +49,9 @@ sealed interface AppTarget {
 /**
  * A room screen that starts from [target] of account [serverId]: "Opening…" with [title] (what
  * the row or the mention showed) until the facade answers with the room. [id] tells two opens
- * of one target apart. Never in the saved state: after a process death the room list shows.
+ * of one target apart; [again]: the user tapped Retry. Never in the saved state: after a process death the room list shows.
  */
-data class OpenTarget(val serverId: String, val target: AppTarget, val title: String, val id: Long)
+data class OpenTarget(val serverId: String, val target: AppTarget, val title: String, val id: Long, val again: Boolean = false)
 
 /** Where the open of an [OpenTarget] is. */
 sealed interface TargetState {

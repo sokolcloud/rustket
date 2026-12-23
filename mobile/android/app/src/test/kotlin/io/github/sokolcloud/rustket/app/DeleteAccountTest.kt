@@ -548,13 +548,15 @@ class DeleteAccountTest {
         m.open(DeletionConfirm.PASSWORD)
         m.type(MARK)
         m.background()
-        same("the sheet", DeletionState(open = true, visit = 1, hidden = 1), m.state.value)
+        same("the sheet", DeletionState(open = true, visit = 1, hidden = 1, cleared = true), m.state.value)
         // Under the warning: its button would have nothing to send.
         answer = { rooms }
         m.type(MARK)
+        assertFalse("still said after a letter", m.state.value.cleared)
         m.submit(relinquish = false)
         ended(m)
         m.background()
+        assertTrue("not said", m.state.value.cleared)
         assertNull(m.state.value.owner)
         same("the password", "", m.state.value.secret)
         assertEquals("legal.delete_last_owner", m.state.value.said?.key)
@@ -583,6 +585,7 @@ class DeleteAccountTest {
         m.submit(relinquish = false)
         ended(m)
         m.background()
+        assertFalse("nothing was emptied", m.state.value.cleared)
         same("the user name", "alice", m.state.value.secret)
         assertNull(m.state.value.owner)
         assertEquals("legal.delete_last_owner", m.state.value.said?.key)
@@ -713,14 +716,15 @@ class DeleteAccountTest {
         assertEquals(1, Regex("ConfirmGate\\(").findAll(code).count())
         // The warning's buttons are not in the first state's row, whose end is where "Delete account"
         // was tapped: "Delete anyway", then "Cancel", each on a line of its own at the start.
-        val row = code.indexOf("Buttons(s, onCancel = model::cancel) {")
+        val row = code.indexOf("Buttons(s, cancel, onCancel = model::cancel) {")
         val other = code.indexOf("} else {", row)
-        val anyway = code.indexOf("DeleteButton(str(R.string.legal_delete_anyway)")
+        val anyway = code.indexOf("str(R.string.legal_delete_anyway)")
         assertTrue(code.indexOf("if (rooms == null) {") in 0 until row)
         assertTrue("\"Delete anyway\" is in the row of \"Delete account\"", other in 0 until anyway)
-        assertTrue(anyway < code.indexOf("CancelButton(s, onClick = model::cancel)"))
+        assertTrue(anyway < code.indexOf("CancelButton(s, cancel, onClick = model::cancel)"))
         // The server and the user are named in every state: before the switched-off branch and the warning.
-        val off = code.indexOf("if (DeleteRules.switchedOff(s, screen)) {")
+        val off = code.indexOf("            if (off) {")
+        assertTrue(code.contains("val off = DeleteRules.switchedOff(s, screen)"))
         for (line in listOf("str(R.string.mobile_confirm_server, entry.info.url)", "str(R.string.mobile_confirm_username, it)")) {
             assertTrue(line, code.indexOf(line) in 0 until off)
         }
@@ -743,7 +747,7 @@ class DeleteAccountTest {
         val part = code.substring(code.indexOf("private fun DeletePart("))
         assertTrue(part.indexOf("R.string.legal_delete_title") < part.indexOf("if (profile.deletion.allowed) {"))
         // A closed sheet's call is said where the person looks: over the button, not past the screen's end.
-        assertTrue(part.indexOf("Busy(str(R.string.mobile_delete_running))") in 0 until part.indexOf("if (profile.deletion.allowed) {"))
+        assertTrue(part.indexOf("Progress(str(R.string.mobile_delete_running)") in 0 until part.indexOf("if (profile.deletion.allowed) {"))
         assertTrue(part.indexOf("} else {") < part.indexOf("R.string.legal_delete_not_allowed"))
         assertTrue(code.contains("DeleteAccountSheet(core, entry)"))
     }

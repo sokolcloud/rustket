@@ -12,7 +12,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -25,13 +24,12 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.KeyRules
-import io.github.sokolcloud.rustket.app.ErrorText
 import io.github.sokolcloud.rustket.app.HomeText
 import io.github.sokolcloud.rustket.app.RestoreRules
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.StatusLine
 import io.github.sokolcloud.rustket.app.StatusText
 import io.github.sokolcloud.rustket.app.TimedSnapshot
-import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.SyncStatus
@@ -108,7 +106,7 @@ fun AccountScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Status(connection)
                 if (connection.retry) {
-                    TextButton(onClick = { core.reconnect(entry.serverId) }) { Text(str(R.string.connection_retry)) }
+                    RetryButton(core, entry)
                 }
                 sync?.let { Status(it) }
             }
@@ -127,13 +125,16 @@ fun AccountScreen(
 @Composable
 private fun LogoutButton(core: AppCore, serverId: String, signingOut: Boolean) {
     val leave by core.leave.collectAsStateWithLifecycle()
-    OutlinedButton(
-        onClick = { core.askLogout(serverId) },
-        enabled = !signingOut && leave == null,
+    // Not disabled under its question either: the keyboard's focus comes back to it.
+    SubmitButton(
+        label = str(R.string.status_menu_logout),
+        busyLabel = str(R.string.mobile_account_signing_out),
+        busy = signingOut,
+        enabled = true,
+        onClick = { if (leave == null) core.askLogout(serverId) },
         modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(str(R.string.status_menu_logout))
-    }
+        outlined = true,
+    )
 }
 
 @Composable
@@ -177,7 +178,7 @@ fun WaitingForSecretsScreen(core: AppCore, serverId: String, padding: PaddingVal
 @Composable
 fun FailedScreen(core: AppCore, serverId: String, error: ErrorInfo, padding: PaddingValues) {
     ScreenColumn(padding) {
-        ErrorLine(tr(text("mobile.account.failed", "error" to ErrorText.of(error))))
+        ErrorLine(tr(SpokenRules.failed(error)), live = false)
         Button(onClick = { core.reconnect(serverId) }) { Text(str(R.string.login_retry)) }
     }
 }

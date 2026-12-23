@@ -6,14 +6,19 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,21 +50,39 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -103,6 +126,8 @@ import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.AppTarget
 import io.github.sokolcloud.rustket.app.LinkOpener
 import io.github.sokolcloud.rustket.app.MentionLook
+import io.github.sokolcloud.rustket.app.MenuKey
+import io.github.sokolcloud.rustket.app.MenuKeys
 import io.github.sokolcloud.rustket.app.MenuRules
 import io.github.sokolcloud.rustket.app.MessageActions
 import io.github.sokolcloud.rustket.app.ReactRules
@@ -115,6 +140,7 @@ import io.github.sokolcloud.rustket.app.RichRules
 import io.github.sokolcloud.rustket.app.RichRun
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowTexts
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.Delivery
@@ -165,7 +191,7 @@ fun DaySeparator(item: TimelineItem.Day, formats: RoomFormats) {
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).semantics { heading() },
             )
         }
     }
@@ -180,7 +206,7 @@ fun UnreadDivider() {
             str(R.string.room_timeline_unread),
             style = MaterialTheme.typography.labelMedium,
             color = color,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp).semantics { heading() },
         )
         HorizontalDivider(color = color, modifier = Modifier.weight(1f))
     }
@@ -198,6 +224,11 @@ private val AUTHOR_BOX = 48.dp
  * lists, or "copy text" alone for a row it lists nothing for); a row with neither has none.
  * Reaction chips react where the room allows it ([canReact]), and a long press on one says who
  * reacted.
+ *
+ * To a screen reader the row is one stop (its author and time, then its texts), and so it is to a
+ * keyboard, whose Enter and menu key open the menu ([messageKeys]); links, the author, pictures,
+ * files, a quote that leads somewhere, reactions, the thread's line and a failed row's buttons
+ * are stops of their own. A collapsed row has only its line.
  */
 @Composable
 fun MessageLine(
@@ -208,6 +239,8 @@ fun MessageLine(
     epoch: ULong,
     formats: RoomFormats,
     highlighted: Boolean = false,
+    /** A jump went to this row: a screen reader reads it once. */
+    reached: Boolean = false,
     /** The room lets the user react (`RoomHeader.can_react`). */
     canReact: Boolean = false,
     /** Reactions of this row whose call has not answered. */
@@ -222,6 +255,8 @@ fun MessageLine(
     onShow: () -> Unit = {},
     /** What a video call's card needs from the screen; null: no card is drawn. */
     calls: CallContext? = null,
+    /** Gives the composer's field the focus; false: there is none. */
+    toField: () -> Boolean = { false },
 ) {
     val row = item.row
     val model = item.model
@@ -260,38 +295,85 @@ fun MessageLine(
     // The row a message was shown at (a link, a quote, a search): a tint that fades.
     val markAlpha by animateFloatAsState(if (highlighted) 0.16f else 0f, animationSpec = tween(MARK_FADE_MS), label = "mark")
     val markColor = MaterialTheme.colorScheme.primary
-    // TalkBack reads the marked row once (not again after a rotation); the focus stays where it is.
-    val view = LocalView.current
-    LaunchedEffect(highlighted, row.id) {
-        if (highlighted && session.takeAnnouncement(row.id)) {
-            val said = when (val body = row.body) {
-                is MessageBody.System -> resolver.resolve(body.text)
+    // TalkBack reads the row a jump went to once (not again after a rotation); the focus stays where it is.
+    val say = rememberSay()
+    val spoiler = str(R.string.mobile_room_spoiler)
+    val spoken = { instead: String? ->
+        SpokenRules.shownRow(
+            authorName(row), instead, row.body, model.body, model.attachments, spoiler.takeUnless { revealed }, formats.stamp, resolver::resolve,
+        )
+    }
+    LaunchedEffect(reached, row.id) {
+        if (reached && session.takeAnnouncement(row.id)) {
+            val instead = when (row.body) {
+                is MessageBody.System -> null
                 else -> collapsed?.let { resolver.resolve(CollapseRules.line(it)) }
-                    ?: model.body.orEmpty().joinToString(" ") { b -> b.runs.joinToString("") { it.text } }
             }
-            @Suppress("DEPRECATION")
-            view.announceForAccessibility(listOf(authorName(row), said).filter { it.isNotBlank() }.joinToString(": "))
+            say(spoken(instead))
         }
     }
+    // The keyboard's place when what had it goes (the collapsed line, "Retry"): the row itself.
+    val input = LocalInputModeManager.current
+    val rowFocus = remember { FocusRequester() }
+    val toRow = { if (input.inputMode == InputMode.Keyboard && openMenu != null && collapsed == null) rowFocus.requestFocus() }
+    var showing by remember(row.id) { mutableStateOf(false) }
+    val show = {
+        onShow()
+        // The line gives way to the message under the finger.
+        say(spoken(null))
+        showing = true
+    }
+    // The spoiler's button goes with the tap: what it hid is said, and the keyboard goes on to the row.
+    val reveal = { text: String ->
+        revealed = true
+        say(text)
+        toRow()
+    }
+    LaunchedEffect(showing, collapsed == null) {
+        if (showing && collapsed == null) {
+            showing = false
+            toRow()
+        }
+    }
+    val keys = if (openMenu != null) Modifier.messageKeys(rowFocus, openMenu) else Modifier
     Box(modifier = Modifier.fillMaxWidth().drawBehind { if (markAlpha > 0f) drawRect(markColor.copy(alpha = markAlpha)) }) {
         val body = row.body
         if (body is MessageBody.System) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                SystemLine(resolver.resolve(body.text), formats.time(row.tsMs), longPress)
+                SystemLine(resolver.resolve(body.text), formats.time(row.tsMs), longPress.semantics(mergeDescendants = true) {}.then(keys))
                 val call = row.call
-                if (call != null && calls != null) CallCardView(serverId, call, calls, openMenu, menuLabel, core.clock)
+                if (call != null && calls != null) {
+                    // Who started it and when: what tells one call's button from another's.
+                    val which = SpokenRules.rowLabel(authorName(row), formats.time(row.tsMs), grouped = true, nameStop = false)
+                    CallCardView(serverId, call, calls, which, openMenu, menuLabel, toRow, core.clock, Modifier.menuKey(openMenu))
+                }
             }
         } else {
+            val label = SpokenRules.rowLabel(authorName(row), formats.time(row.tsMs), item.grouped, nameStop = CardRules.ofAuthor(row.author) != null)
+            // A collapsed row's line is a stop of its own, with the menu on it.
+            val stop = if (collapsed == null) {
+                Modifier.semantics(mergeDescendants = true) { label?.let { contentDescription = it } }.then(keys)
+            } else {
+                Modifier
+            }
             Row(
                 modifier = longPress
+                    .then(stop)
                     .fillMaxWidth()
-                    .alpha(if (pending) 0.55f else 1f)
                     .padding(start = 12.dp, end = 12.dp, top = if (item.grouped) 2.dp else 10.dp, bottom = 2.dp),
             ) {
                 if (item.grouped) {
                     Spacer(Modifier.width(AUTHOR_BOX))
                 } else {
-                    Box(Modifier.authorTap(core, serverId, session, row, openMenu, menuLabel).size(AUTHOR_BOX)) {
+                    // The name beside it does the same and has words.
+                    Box(
+                        Modifier
+                            .clearAndSetSemantics {}
+                            .focusProperties { canFocus = false }
+                            .authorTap(core, serverId, session, row, openMenu, menuLabel)
+                            .size(AUTHOR_BOX)
+                            .alpha(if (pending) PENDING_ALPHA else 1f),
+                    ) {
                         Avatar(serverId, row.author.avatarUrl, authorName(row), KindIcon.DIRECT, AVATAR, core.clock)
                     }
                 }
@@ -306,8 +388,8 @@ fun MessageLine(
                     if (RowPart.HEADER in parts) Header(row, formats, Modifier.authorTap(core, serverId, session, row, openMenu, menuLabel))
                     if (collapsed != null) {
                         // Nothing of the message is drawn, read out or loaded: no text, picture, reaction or thread bar.
-                        CollapsedLine(collapsed, onShow, openMenu, menuLabel)
-                        if (RowPart.FAILED in parts) Failed(session, row)
+                        CollapsedLine(collapsed, show, openMenu, menuLabel)
+                        if (RowPart.FAILED in parts) Failed(session, row, toRow, toField)
                         return@Column
                     }
                     // A mention opens its room over this one: Back returns here.
@@ -316,7 +398,7 @@ fun MessageLine(
                     val groupedLock = item.grouped && EncryptionRules.locked(row)
                     Row(verticalAlignment = Alignment.Top) {
                         Box(Modifier.weight(1f, fill = false)) {
-                            Body(row, model.body, revealed, { revealed = true }, formats, openLink, onUnlock, encryptedExplained) { target, label ->
+                            Body(row, model.body, revealed, reveal, formats, openLink, onUnlock, encryptedExplained) { target, label ->
                                 core.tapMention(session.key, target, label)
                             }
                         }
@@ -336,7 +418,7 @@ fun MessageLine(
                                 serverId,
                                 formats,
                                 revealed,
-                                { revealed = true },
+                                reveal,
                                 openLink,
                                 { id -> core.showQuote(session, row.id, id) },
                                 core.clock,
@@ -353,12 +435,64 @@ fun MessageLine(
                     if (RowPart.THREAD in parts) {
                         row.thread?.let { ThreadLine(serverId, it, formats, core.clock) { session.openThread(row.id, row.id, ThreadFocus.None) } }
                     }
-                    if (RowPart.FAILED in parts) Failed(session, row)
+                    if (RowPart.FAILED in parts) Failed(session, row, toRow, toField)
                 }
             }
         }
     }
 }
+
+/**
+ * The keyboard's stop at a message ([focus] asks for it): Enter and the menu key open its menu
+ * ([MenuKeys]). Only in the keyboard's input mode: at a touch it would take the focus from the
+ * composer.
+ */
+@Composable
+private fun Modifier.messageKeys(focus: FocusRequester, openMenu: () -> Unit): Modifier {
+    val input = LocalInputModeManager.current
+    val source = remember { MutableInteractionSource() }
+    val keys = remember { MenuKeys() }
+    var own by remember { mutableStateOf(false) }
+    return this
+        .onKeyEvent { e ->
+            val key = when (e.key) {
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> MenuKey.OPEN
+                Key.Menu -> MenuKey.MENU
+                else -> return@onKeyEvent false
+            }
+            when (e.type) {
+                KeyEventType.KeyDown -> keys.down(key, own)
+                KeyEventType.KeyUp -> keys.up(key, own).also { if (it) openMenu() }
+                else -> false
+            }
+        }
+        .focusRequester(focus)
+        .focusProperties { canFocus = input.inputMode == InputMode.Keyboard }
+        .onFocusChanged {
+            own = it.isFocused
+            if (!it.hasFocus) keys.left()
+        }
+        .indication(source, LocalIndication.current)
+        .focusable(interactionSource = source)
+}
+
+/** The menu key on what stands under a row's own stop (a call's card) opens the row's menu, as from inside any other row. */
+@Composable
+private fun Modifier.menuKey(openMenu: (() -> Unit)?): Modifier {
+    if (openMenu == null) return this
+    val keys = remember { MenuKeys() }
+    return onFocusChanged { if (!it.hasFocus) keys.left() }.onKeyEvent { e ->
+        when {
+            e.key != Key.Menu -> false
+            e.type == KeyEventType.KeyDown -> keys.down(MenuKey.MENU, own = false)
+            e.type == KeyEventType.KeyUp -> keys.up(MenuKey.MENU, own = false).also { if (it) openMenu() }
+            else -> false
+        }
+    }
+}
+
+/** A row being sent: its avatar only, so that its text keeps its contrast; the clock by the time says it. */
+private const val PENDING_ALPHA = 0.55f
 
 /**
  * A tap on a link of a message of [serverId]: a link to a message of the server shows it in the
@@ -448,24 +582,25 @@ private fun authorName(row: MessageRow): String = row.author.name.ifBlank { row.
 /** The author's name (with [modifier]: its tap), the time and the marks. */
 @Composable
 private fun Header(row: MessageRow, formats: RoomFormats, modifier: Modifier = Modifier) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    WrappingLine(gap = 8.dp) { givesWay ->
         Text(
             authorName(row),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).then(modifier),
+            modifier = givesWay.then(modifier),
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            formats.time(row.tsMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        Spacer(Modifier.width(4.dp))
-        Marks(row)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                formats.time(row.tsMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(4.dp))
+            Marks(row)
+        }
     }
 }
 
@@ -491,7 +626,7 @@ private fun Marks(row: MessageRow, lock: Boolean = true) {
                 AppIcons.Pending,
                 contentDescription = str(R.string.mobile_room_sending),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(12.dp),
+                modifier = Modifier.size(fontDp(MARK_SIZE)),
             )
         }
     }
@@ -504,9 +639,12 @@ private fun LockMark(modifier: Modifier = Modifier) {
         AppIcons.Locked,
         contentDescription = tr(EncryptionRules.lockLabel()),
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.size(12.dp),
+        modifier = modifier.size(fontDp(MARK_SIZE)),
     )
 }
+
+/** The clock and the lock beside a time: they grow with it. */
+private val MARK_SIZE = 12.sp
 
 /** The desktop's note under a decrypted message that also carries unencrypted content. */
 @Composable
@@ -545,7 +683,7 @@ private fun SystemLine(text: String, time: String, modifier: Modifier) {
             modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.width(6.dp))
-        Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+        Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -554,7 +692,7 @@ private fun Body(
     row: MessageRow,
     blocks: List<RichBlock>?,
     revealed: Boolean,
-    onReveal: () -> Unit,
+    onReveal: (String) -> Unit,
     formats: RoomFormats,
     open: (String) -> Unit,
     onUnlock: (() -> Unit)?,
@@ -602,7 +740,7 @@ private fun Body(
 internal fun RichBlocks(
     blocks: List<RichBlock>,
     revealed: Boolean,
-    onReveal: () -> Unit,
+    onReveal: (String) -> Unit,
     formatTime: (Long) -> String,
     open: (String) -> Unit,
     onMention: ((AppTarget, String) -> Unit)? = null,
@@ -616,7 +754,7 @@ internal fun RichBlocks(
 private fun RichBlockLine(
     block: RichBlock,
     revealed: Boolean,
-    onReveal: () -> Unit,
+    onReveal: (String) -> Unit,
     formatTime: (Long) -> String,
     onLink: (String) -> Unit,
     onMention: ((AppTarget, String) -> Unit)?,
@@ -626,10 +764,13 @@ private fun RichBlockLine(
         return
     }
     val bar = MaterialTheme.colorScheme.outlineVariant
+    val quote = str(R.string.room_composer_format_quote)
     // Only a quote measures its text twice (its bars are as tall as the text).
     Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-        repeat(block.quoteDepth) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(bar))
+        repeat(block.quoteDepth) { level ->
+            // The first bar says what the bars show.
+            val said = if (level == 0) Modifier.semantics { contentDescription = quote } else Modifier
+            Box(said.width(3.dp).fillMaxHeight().background(bar))
             Spacer(Modifier.width(8.dp))
         }
         Box(modifier = Modifier.weight(1f)) { BlockContent(block, revealed, onReveal, formatTime, onLink, onMention) }
@@ -640,18 +781,31 @@ private fun RichBlockLine(
 private fun BlockContent(
     block: RichBlock,
     revealed: Boolean,
-    onReveal: () -> Unit,
+    onReveal: (String) -> Unit,
     formatTime: (Long) -> String,
     onLink: (String) -> Unit,
     onMention: ((AppTarget, String) -> Unit)?,
 ) {
     val styles = MaterialTheme.typography
-    val text = annotated(block.runs, revealed, onReveal, formatTime, onLink, onMention)
-    // A hidden spoiler is read out as its label, never as its text.
+    val show = { onReveal(RichRules.spokenShown(block.runs, formatTime)) }
+    val text = annotated(block.runs, revealed, show, formatTime, onLink, onMention)
+    // A hidden spoiler is read out as its label, never as its text; a double tap shows it.
     val spoilerLabel = str(R.string.mobile_room_spoiler)
     val hidden = !revealed && block.runs.any { it.spoiler }
-    val said = if (hidden) RichRules.spokenHidden(block.runs, spoilerLabel) else null
-    Box(modifier = if (said != null) Modifier.semantics(mergeDescendants = true) { contentDescription = said } else Modifier) {
+    val said = if (hidden) RichRules.spokenHidden(block.runs, spoilerLabel, formatTime) else null
+    val reveal = if (said == null) {
+        Modifier
+    } else {
+        Modifier.semantics(mergeDescendants = true) {}.clearAndSetSemantics {
+            contentDescription = said
+            role = Role.Button
+            onClick {
+                show()
+                true
+            }
+        }
+    }
+    Box(modifier = reveal) {
         BlockKindContent(block, text, styles)
     }
 }
@@ -679,7 +833,8 @@ private fun BlockKindContent(block: RichBlock, text: AnnotatedString, styles: Ty
                     Text(it, style = styles.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 // Not wrapped: a long line scrolls sideways.
-                Box(Modifier.horizontalScroll(rememberScrollState())) {
+                val scroll = rememberScrollState()
+                Box(Modifier.keyScroll(scroll, Orientation.Horizontal) { scroll.viewportSize }.horizontalScroll(scroll)) {
                     Text(text, style = styles.bodySmall.copy(fontFamily = FontFamily.Monospace), softWrap = false)
                 }
             }
@@ -690,7 +845,8 @@ private fun BlockKindContent(block: RichBlock, text: AnnotatedString, styles: Ty
             Text(text, style = styles.bodyMedium)
         }
         is RichKind.Task -> Row {
-            Text(if (k.done) "☑" else "☐", style = styles.bodyMedium)
+            val mark = str(if (k.done) R.string.mobile_room_task_done else R.string.mobile_room_task_open)
+            Text(if (k.done) "☑" else "☐", style = styles.bodyMedium, modifier = Modifier.clearAndSetSemantics { contentDescription = mark })
             Spacer(Modifier.width(6.dp))
             Text(text, style = styles.bodyMedium)
         }
@@ -714,6 +870,7 @@ private fun annotated(
 ): AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val spoilerLabel = str(R.string.mobile_room_spoiler)
+    val reveal by rememberUpdatedState(onReveal)
     return remember(runs, revealed, colors, formatTime, onMention != null) {
         buildAnnotatedString {
             for (run in runs) {
@@ -742,7 +899,7 @@ private fun annotated(
                 val target = run.target?.takeIf { onMention != null }
                 val shown = run.timestampMs?.let(formatTime) ?: run.text
                 when {
-                    hidden -> withLink(LinkAnnotation.Clickable(spoilerLabel) { onReveal() }) {
+                    hidden -> withLink(LinkAnnotation.Clickable(spoilerLabel) { reveal() }) {
                         withStyle(style) { append(shown) }
                     }
                     link != null -> withLink(
@@ -771,6 +928,7 @@ private fun annotated(
 private fun Reactions(serverId: String, row: MessageRow, canReact: Boolean, busy: Set<BusyReaction>, actions: MessageActions) {
     val colors = MaterialTheme.colorScheme
     val whoLabel = str(R.string.room_timeline_act_reactions)
+    val working = str(R.string.mobile_details_busy)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (r in row.reactions) {
             val description = tr(RowTexts.reaction(r.emoji, r.count, r.mine))
@@ -792,11 +950,16 @@ private fun Reactions(serverId: String, row: MessageRow, canReact: Boolean, busy
                         onLongClick = { actions.openWho(row.id) },
                         onClick = { if (!canReact) actions.openWho(row.id) else if (!waiting) actions.tapChip(row.id, r) },
                     )
-                    .semantics(mergeDescendants = true) { contentDescription = description },
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = description
+                        if (waiting) stateDescription = working
+                    },
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    // The chip's sentence has the emoji and the count.
                     modifier = Modifier
+                        .clearAndSetSemantics {}
                         .heightIn(min = 24.dp)
                         .background(if (r.mine) colors.primaryContainer else colors.surfaceContainerHigh, shape)
                         .border(1.dp, if (r.mine) colors.primary else Color.Transparent, shape)
@@ -846,7 +1009,8 @@ private fun Reactions(serverId: String, row: MessageRow, canReact: Boolean, busy
  */
 @Composable
 internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
-    val picture = imageUrl?.takeIf { it.isNotEmpty() }?.let { rememberPicture(serverId, it, EMOJI_SIZE) }
+    val size = fontDp(EMOJI_SIZE)
+    val picture = imageUrl?.takeIf { it.isNotEmpty() }?.let { rememberPicture(serverId, it, size) }
     val state = picture?.value
     val bitmap = (state as? PictureState.Loaded)?.picture as? Picture.Bitmap
     val failed = state == PictureState.Failed || state is PictureState.Loaded && bitmap == null
@@ -856,9 +1020,9 @@ internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
             bitmap.image,
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.size(EMOJI_SIZE),
+            modifier = Modifier.size(size),
         )
-        glyph == ReactionGlyph.BLANK -> Spacer(Modifier.size(EMOJI_SIZE))
+        glyph == ReactionGlyph.BLANK -> Spacer(Modifier.size(size))
         else -> Text(
             emoji,
             style = MaterialTheme.typography.bodySmall,
@@ -869,7 +1033,7 @@ internal fun EmojiGlyph(serverId: String, emoji: String, imageUrl: String?) {
     }
 }
 
-private val EMOJI_SIZE = 18.dp
+private val EMOJI_SIZE = 18.sp
 
 /**
  * A parent's thread summary: up to three participants' faces, "%{count} reply", "Last reply …"
@@ -894,22 +1058,23 @@ private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFo
             Spacer(Modifier.width(2.dp))
         }
         if (faces.isNotEmpty()) Spacer(Modifier.width(4.dp))
-        Text(
-            tr(RowTexts.replies(summary.replies)),
-            style = MaterialTheme.typography.labelLarge,
-            color = primary,
-            maxLines = 1,
-        )
-        summary.lastReplyMs?.let { ms ->
-            Spacer(Modifier.width(8.dp))
+        WrappingLine(gap = 8.dp, modifier = Modifier.weight(1f, fill = false)) { givesWay ->
             Text(
-                tr(ThreadRules.lastReply(ThreadRules.lastReplyTime(ms, formats.today, formats.zone, formats.time, formats.stamp))),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                tr(RowTexts.replies(summary.replies)),
+                style = MaterialTheme.typography.labelLarge,
+                color = primary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
+            summary.lastReplyMs?.let { ms ->
+                Text(
+                    tr(ThreadRules.lastReply(ThreadRules.lastReplyTime(ms, formats.today, formats.zone, formats.time, formats.stamp))),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = givesWay,
+                )
+            }
         }
         summary.unread?.let { mark ->
             Spacer(Modifier.width(8.dp))
@@ -918,10 +1083,10 @@ private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFo
     }
 }
 
-/** A thread's unread mark: filled and labelled, or a plain dot, in the colour of its kind. */
+/** A thread's unread mark: filled, or a plain dot, in the colour of its kind; both have words. */
 @Composable
 fun ThreadMarkDot(mark: ThreadMark) {
-    val label = ThreadRules.markLabel(mark)?.let { tr(it) }
+    val label = tr(ThreadRules.markLabel(mark))
     val color = toneColors(RowRules.tone(mark.variant)).first
     val size = if (mark.filled) 12.dp else 8.dp
     Box(
@@ -929,7 +1094,7 @@ fun ThreadMarkDot(mark: ThreadMark) {
             .size(size)
             .clip(CircleShape)
             .background(color)
-            .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier),
+            .semantics { contentDescription = label },
     )
 }
 
@@ -951,15 +1116,24 @@ private fun InThreadLine(excerpt: String, onOpen: () -> Unit) {
             tr(ThreadRules.inThread(excerpt)),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            maxLines = nameLines(),
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** "Message not sent", why, and "Retry" / "Discard" (the desktop's failed row). */
+/**
+ * "Message not sent", why, and "Retry" / "Discard" (the desktop's failed row). Both take their own
+ * button away: what they did is said, and the keyboard goes on to the row ([toRow]), after a
+ * discard to the composer ([toField]), or to the next stop where there is none.
+ */
 @Composable
-private fun Failed(session: RoomSession, row: MessageRow) {
+private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toField: () -> Boolean) {
+    val say = rememberSay()
+    val focus = LocalFocusManager.current
+    val input = LocalInputModeManager.current
+    val sending = str(R.string.mobile_room_sending)
+    val discarded = str(R.string.mobile_room_discarded)
     val retrying by session.retrying.collectAsStateWithLifecycle()
     val timeline by session.timeline.collectAsStateWithLifecycle()
     val lines = RowTexts.failed(row.delivery, timeline?.header?.send)
@@ -972,10 +1146,23 @@ private fun Failed(session: RoomSession, row: MessageRow) {
         }
         Text(tr(lines[1]), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row {
-            TextButton(onClick = { session.retrySend(row.id) }, enabled = row.id !in retrying) {
+            TextButton(
+                onClick = {
+                    session.retrySend(row.id)
+                    say(sending)
+                    toRow()
+                },
+                enabled = row.id !in retrying,
+            ) {
                 Text(str(R.string.room_timeline_retry))
             }
-            TextButton(onClick = { session.discard(row.id) }) { Text(str(R.string.room_timeline_discard)) }
+            TextButton(
+                onClick = {
+                    if (input.inputMode == InputMode.Keyboard && !toField()) focus.moveFocus(FocusDirection.Next)
+                    session.discard(row.id)
+                    say(discarded)
+                },
+            ) { Text(str(R.string.room_timeline_discard)) }
         }
     }
 }

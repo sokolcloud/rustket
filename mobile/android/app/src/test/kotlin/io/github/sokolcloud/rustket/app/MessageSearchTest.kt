@@ -232,6 +232,21 @@ class MessageSearchTest {
         assertFalse(MessageSearchRules.reached(s.copy(error = SearchFailure(text("errors.network"), true)), 2, 3))
     }
 
+    /** The members and the files: their field and chips are the list's first items. */
+    @Test
+    fun theItemsAboveTheRowsDoNotMoveTheEnd() {
+        val s = MessageSearchState(asked = "t", hits = listOf(hit("a"), hit("b")), nextOffset = 25u, loaded = true)
+        // Three items, two rows, the end line.
+        fun reached(last: Int?, laidOut: Int) = MessageSearchRules.reached(s, last, laidOut, before = 3)
+        assertTrue(reached(5, 6))
+        assertTrue(reached(4, 6))
+        assertFalse(reached(3, 6))
+        assertFalse(reached(null, 6))
+        // A layout from before the rows came: its end line is on screen, but not theirs.
+        assertFalse(reached(3, 4))
+        assertFalse(reached(2, 3))
+    }
+
     private suspend fun failed(e: FfiException, text: String = "t"): MessageSearch {
         answer = { _, _ -> throw e }
         val m = model()

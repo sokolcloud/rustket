@@ -244,6 +244,10 @@ object InviteRules {
         return text("mobile.invite.none_added", "why" to why(info))
     }
 
+    /** The outcome [r] in one sentence, above its lists of names: said when the call ended. */
+    fun summary(r: InviteReport): LocalizedText =
+        away(r, null, r.added.size + r.failed.size + r.notTried.size + if (r.unsure != null) 1 else 0)
+
     /** What the room's screen says when "Add users" was left before the call ended. */
     fun away(r: InviteReport?, error: Throwable?, total: Int): LocalizedText = when {
         r == null -> error?.let(::error) ?: text("app.error")

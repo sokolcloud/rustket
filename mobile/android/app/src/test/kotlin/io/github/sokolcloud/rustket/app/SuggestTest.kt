@@ -4,6 +4,7 @@ import io.github.sokolcloud.rustket.WAIT_MS
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
+import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.SuggestIcon
 import io.github.sokolcloud.rustket.ffi.SuggestKind
 import io.github.sokolcloud.rustket.ffi.Suggestion
@@ -448,10 +449,12 @@ class SuggestTest {
         assertEquals(32 + 5 * 48, SuggestRules.maxHeightDp(1000, free, 1f))
         assertEquals(200, SuggestRules.maxHeightDp(500, free, 1f))
         assertEquals(32 + 2 * 48, SuggestRules.maxHeightDp(200, free, 1f))
-        // Font scale 1.5: taller rows, the same rule.
-        assertEquals(48 + 5 * 72, SuggestRules.maxHeightDp(2000, free, 1.5f))
-        assertEquals(48 + 2 * 72, SuggestRules.maxHeightDp(300, free, 1.5f))
-        assertEquals(400, SuggestRules.maxHeightDp(1000, free, 1.5f))
+        // Font scale 1.5: taller rows (the text grows, the padding does not), the same rule.
+        assertEquals(32 + 5 * 66, SuggestRules.maxHeightDp(2000, free, 1.5f))
+        assertEquals(32 + 2 * 66, SuggestRules.maxHeightDp(300, free, 1.5f))
+        assertEquals(320, SuggestRules.maxHeightDp(800, free, 1.5f))
+        // At 2.0 the title's line grows too.
+        assertEquals(40 + 5 * 84, SuggestRules.maxHeightDp(2000, free, 2f))
         // Never more than the space free above the composer (up to the status bar): a portrait
         // phone with the keyboard up keeps its 40 %; the walk's landscape window (about 149 dp
         // above the keyboard, 84 dp from the composer's top to the status bar) the title and one row.
@@ -463,6 +466,35 @@ class SuggestTest {
         assertNull(SuggestRules.maxHeightDp(120, 60, 1f))
         assertNull(SuggestRules.maxHeightDp(149, 84, 1.5f))
         assertNull(SuggestRules.maxHeightDp(149, 0, 1f))
+        // At 1.5 a list shows as soon as the title and one row really fit.
+        assertEquals(32 + 66, SuggestRules.maxHeightDp(149, 32 + 66, 1.5f))
+        assertNull(SuggestRules.maxHeightDp(149, 32 + 65, 1.5f))
+    }
+
+    @Test
+    fun theArrowKeysChooseARowAndStayAtTheEnds() {
+        fun walk(vararg keys: SuggestKey) = keys.fold(null as Int?) { at, k -> SuggestRules.move(at, 3, k) }
+        val (up, down) = SuggestKey.UP to SuggestKey.DOWN
+        assertNull(walk(up))
+        assertEquals(0, walk(down))
+        assertEquals(1, walk(down, down))
+        assertEquals(2, walk(down, down, down, down))
+        assertEquals(0, walk(down, down, up, up))
+        assertNull(SuggestRules.move(1, 0, down))
+        // Fewer rows than before.
+        assertEquals(1, SuggestRules.move(7, 2, down))
+    }
+
+    @Test
+    fun aRowSaysWhatItsIconShows() {
+        assertEquals(text("status_menu.busy"), SuggestRules.iconText(SuggestIcon.User("", PresenceStatus.BUSY)))
+        assertEquals(text("admin.rooms.t_private"), SuggestRules.iconText(SuggestIcon.Room(RoomKind.Private, "")))
+        for (icon in listOf(SuggestIcon.Broad, SuggestIcon.Command, SuggestIcon.Emoji("x"))) assertNull(SuggestRules.iconText(icon))
+        assertEquals("Alice, alice, Busy", SuggestRules.spoken("Alice", "alice", "Busy"))
+        assertEquals("general, Channel", SuggestRules.spoken("general", null, "Channel"))
+        assertEquals("/me", SuggestRules.spoken("/me", null, null))
+        assertResolvable(SuggestRules.counted("People", 5))
+        assertEquals("5", (SuggestRules.counted("People", 5).args.single { it.name == "count" }.value as io.github.sokolcloud.rustket.ffi.TextValue.Text).value)
     }
 
     @Test

@@ -38,6 +38,37 @@ class MediaRulesTest {
     }
 
     @Test
+    fun whatATapOnAFileCardDoesInWords() {
+        val open = "room_render.open_file"
+        val play = "room_render.play"
+        val cancel = "mobile.files.cancel_download"
+        val stop = "mobile.audio.stop_loading"
+        fun label(kind: FileKind, state: DownloadState, there: Boolean, phase: AudioPhase? = null, url: String? = "u"): String? =
+            TapRules.label(kind, state, TapRules.card(kind, url, state, there), phase)?.also(::assertResolvable)?.key
+        val sounds = mapOf(
+            null to play,
+            AudioPhase.Downloading to stop,
+            AudioPhase.Preparing to stop,
+            AudioPhase.Playing to "mobile.audio.pause",
+            AudioPhase.Paused to play,
+            AudioPhase.Failed(text("app.error"), retry = true) to play,
+            // It cannot be played here: a tap does nothing.
+            AudioPhase.Failed(text("app.error"), retry = false) to null,
+        )
+        for (state in listOf(DownloadState.Idle, done, failed)) {
+            assertEquals(open, label(FileKind.OTHER, state, there = true))
+            assertEquals(open, label(FileKind.OTHER, state, there = false))
+            assertEquals(play, label(FileKind.VIDEO, state, there = true))
+            assertEquals(play, label(FileKind.VIDEO, state, there = false))
+            for ((phase, says) in sounds) assertEquals("$phase", says, label(FileKind.AUDIO, state, there = false, phase))
+        }
+        // A running download is what a tap stops, whatever waits for it.
+        for (kind in FileKind.entries) assertEquals(cancel, label(kind, running, there = false))
+        for (phase in sounds.keys) assertEquals(cancel, label(FileKind.AUDIO, running, there = false, phase))
+        for (kind in FileKind.entries) assertNull(label(kind, DownloadState.Idle, there = false, url = null))
+    }
+
+    @Test
     fun aTapOnAPicture() {
         assertEquals(PictureTap.VIEWER, TapRules.picture(PictureShown.BITMAP, hasOriginal = true))
         assertEquals(PictureTap.VIEWER, TapRules.picture(PictureShown.LOADING, hasOriginal = true))
@@ -327,5 +358,66 @@ class MediaRulesTest {
         assertEquals("0:00", AudioTimes.format(-5))
         assertEquals("1:05", AudioTimes.format(65_999))
         assertEquals("1:02:03", AudioTimes.format(3_723_000))
+    }
+
+    @Test
+    fun aStepZoomsAroundTheMiddleBetweenItsEnds() {
+        assertEquals(Zoom(1.5f), ZoomRules.step(Zoom(), ZoomRules.STEP, fitW, fitH, box, box))
+        assertEquals(Zoom(), ZoomRules.step(Zoom(), -ZoomRules.STEP, fitW, fitH, box, box))
+        assertEquals(Zoom(), ZoomRules.step(Zoom(1.2f), -ZoomRules.STEP, fitW, fitH, box, box))
+        assertEquals(ZoomRules.MAX, ZoomRules.step(Zoom(7.8f), ZoomRules.STEP, fitW, fitH, box, box).scale, 0.001f)
+        // What is in the middle stays there: 500 px at 2x are 625 px at 2.5x.
+        assertEquals(Zoom(2.5f, 625f, 0f), ZoomRules.step(Zoom(2f, 500f, 0f), ZoomRules.STEP, fitW, fitH, box, box))
+        // Smaller again: inside its edges.
+        assertEquals(Zoom(1.5f, 250f, 0f), ZoomRules.step(Zoom(2f, 500f, 0f), -ZoomRules.STEP, fitW, fitH, box, box))
+    }
+
+    @Test
+    fun aMoveShowsHalfABoxMoreAndEndsAtTheEdge() {
+        fun move(z: Zoom, side: ViewerKey) = ZoomRules.move(z, side, fitW, fitH, box, box)
+        // At 2x: 500 px each way across; the left part comes when the picture goes right.
+        val left = move(Zoom(2f), ViewerKey.LEFT)
+        assertEquals(Zoom(2f, 500f, 0f), left)
+        assertNull(move(left!!, ViewerKey.LEFT))
+        assertEquals(Zoom(2f), move(left, ViewerKey.RIGHT))
+        assertEquals(Zoom(2f, -500f, 0f), move(Zoom(2f), ViewerKey.RIGHT))
+        // Its height just fits: nothing above or below.
+        assertNull(move(Zoom(2f), ViewerKey.UP))
+        assertNull(move(Zoom(2f), ViewerKey.DOWN))
+        // At 4x: 500 px up and down.
+        assertEquals(Zoom(4f, 0f, 500f), move(Zoom(4f), ViewerKey.UP))
+        assertEquals(Zoom(4f, 0f, -500f), move(Zoom(4f), ViewerKey.DOWN))
+        // Not zoomed: no side has more.
+        for (side in ViewerKey.entries) assertNull(move(Zoom(), side))
+        for (key in listOf(ViewerKey.IN, ViewerKey.OUT)) assertNull(move(Zoom(4f), key))
+    }
+
+    @Test
+    fun theArrowsAreTakenOnlyWhileZoomed() {
+        fun key(z: Zoom, key: ViewerKey) = ZoomRules.key(z, key, fitW, fitH, box, box)
+        for (side in listOf(ViewerKey.LEFT, ViewerKey.RIGHT, ViewerKey.UP, ViewerKey.DOWN)) assertNull(key(Zoom(), side))
+        assertEquals(Zoom(2f, 500f, 0f), key(Zoom(2f), ViewerKey.LEFT))
+        // At the edge: taken, nothing moves (the focus stays).
+        assertEquals(Zoom(2f, 500f, 0f), key(Zoom(2f, 500f, 0f), ViewerKey.LEFT))
+        assertEquals(Zoom(1.5f), key(Zoom(), ViewerKey.IN))
+        assertEquals(Zoom(1.5f), key(Zoom(2f), ViewerKey.OUT))
+        assertEquals(Zoom(), key(Zoom(), ViewerKey.OUT))
+    }
+
+    @Test
+    fun theZoomIsSaidToAHalf() {
+        assertEquals(1.0, ZoomRules.times(1f), 0.0)
+        assertEquals(2.5, ZoomRules.times(2.5f), 0.0)
+        assertEquals(2.5, ZoomRules.times(2.7f), 0.0)
+        assertEquals(3.0, ZoomRules.times(2.8f), 0.0)
+        assertEquals(8.0, ZoomRules.times(ZoomRules.MAX), 0.0)
+    }
+
+    @Test
+    fun aSaveSaysHowItEnded() {
+        assertEquals(text("mobile.files.saved"), SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = true)))
+        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = false)))
+        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.DISCARD, SaveStep.DISCARD))
+        assertNull(SaveRules.sentence(SaveStep.NONE, SaveStep.NONE))
     }
 }

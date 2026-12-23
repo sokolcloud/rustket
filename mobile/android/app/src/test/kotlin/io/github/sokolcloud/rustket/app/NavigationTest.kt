@@ -5,6 +5,7 @@ import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.BrowserCompletion
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
+import io.github.sokolcloud.rustket.ffi.LoginOptions
 import io.github.sokolcloud.rustket.ffi.LoginScreen
 import io.github.sokolcloud.rustket.ffi.SignedOutReason
 import io.github.sokolcloud.rustket.ffi.TextValue
@@ -111,6 +112,40 @@ class NavigationTest {
         assertFalse(LoginRules.backCancelsLogin(login()))
         assertTrue(LoginRules.backCancelsLogin(login(prompt = TwoFactorPrompt(TwoFactorMethod.TOTP, emptyList(), null, true, null))))
         assertTrue(LoginRules.backCancelsLogin(login(browser = BrowserCompletion.DEEP_LINK)))
+    }
+
+    @Test
+    fun aLoginErrorStandsAtTheFormItIsAbout() {
+        fun prompt(m: TwoFactorMethod) = TwoFactorPrompt(m, emptyList(), null, true, null)
+        val form = LoginOptions(form = true, ldap = false, services = emptyList())
+        assertEquals(LoginErrorAt.TOP, LoginRules.errorAt(login()))
+        assertEquals(LoginErrorAt.TOP, LoginRules.errorAt(login().copy(options = form.copy(form = false))))
+        assertEquals(LoginErrorAt.PASSWORD, LoginRules.errorAt(login().copy(options = form)))
+        assertEquals(LoginErrorAt.BROWSER, LoginRules.errorAt(login(browser = BrowserCompletion.DEEP_LINK).copy(options = form)))
+        // The code is asked last.
+        assertEquals(LoginErrorAt.CODE, LoginRules.errorAt(login(prompt(TwoFactorMethod.TOTP), BrowserCompletion.DEEP_LINK).copy(options = form)))
+    }
+
+    @Test
+    fun aFieldHasTheErrorOnlyWhenItsTextWasRefused() {
+        val refused = mapOf(LoginErrorAt.PASSWORD to "errors.unauthorized", LoginErrorAt.CODE to "errors.two_factor_invalid")
+        for (at in LoginErrorAt.entries) {
+            for (key in listOf("errors.unauthorized", "errors.two_factor_invalid", "errors.network")) {
+                assertEquals("$at $key", refused[at] == key, LoginRules.refusesField(at, text(key)))
+            }
+            assertFalse(LoginRules.refusesField(at, null))
+        }
+    }
+
+    @Test
+    fun theCodeIsNoPasswordForAutofillAndItsTimeIsSaidOnceUp() {
+        assertEquals(CredentialRules.autofillHint(InputKind.EMAIL_CODE), LoginRules.codeHint(TwoFactorMethod.EMAIL))
+        assertEquals(CredentialRules.autofillHint(InputKind.APP_CODE), LoginRules.codeHint(TwoFactorMethod.TOTP))
+        for (m in listOf(TwoFactorMethod.EMAIL, TwoFactorMethod.TOTP)) assertFalse(LoginRules.codeHint(m).contains("password", ignoreCase = true))
+        val prompt = TwoFactorPrompt(TwoFactorMethod.EMAIL, emptyList(), null, true, 1_000)
+        fun line(now: Long) = LoginText.codeExpiry(prompt, now) { "10:00" }!!
+        assertFalse(LoginRules.saysExpiry(line(0)))
+        assertTrue(LoginRules.saysExpiry(line(2_000)))
     }
 
     @Test

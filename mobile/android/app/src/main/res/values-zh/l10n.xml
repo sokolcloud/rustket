@@ -208,6 +208,7 @@
     <string name="e2e_enable_room_body">为此聊天室启用端到端加密？只有设备上持有聊天室密钥的成员才能读取消息和文件。搜索、链接预览和部分操作无法用于加密内容。</string>
     <string name="e2e_enable_room_confirm">启用</string>
     <string name="e2e_enabled_for_room">已为此聊天室启用加密</string>
+    <string name="e2e_enabled_toast">端到端加密已启用</string>
     <string name="e2e_encrypted_file">加密文件</string>
     <string name="e2e_encrypted_message">加密消息</string>
     <string name="e2e_encrypted_room">已加密</string>
@@ -314,6 +315,7 @@
     <string name="mobile_account_open">我的账户：%1$s</string>
     <string name="mobile_account_restoring">正在恢复登录…</string>
     <string name="mobile_account_set_status">设置状态</string>
+    <string name="mobile_account_signing_out">正在退出登录…</string>
     <string name="mobile_account_waiting_secrets">目前无法读取已保存的登录。你返回应用时会再次尝试，也可以现在重试。</string>
     <string name="mobile_add_server_https_only">仅限 HTTPS：应用不连接 http:// 服务器。</string>
     <string name="mobile_add_server_link_notice">链接指向尚未添加的 %1$s。</string>
@@ -341,6 +343,7 @@
     <string name="mobile_audio_paused">已暂停</string>
     <string name="mobile_audio_playing">正在播放</string>
     <string name="mobile_audio_position">播放位置</string>
+    <string name="mobile_audio_stop_loading">停止加载</string>
     <string name="mobile_audio_time">%2$s / %1$s</string>
     <string name="mobile_cache_saved">显示已保存的数据</string>
     <string name="mobile_cache_saved_from">显示 %1$s 保存的数据</string>
@@ -370,10 +373,12 @@
     <string name="mobile_composer_quote_not_loaded">无法加载被引用的消息：请向上滚动到该消息，或移除引用。</string>
     <string name="mobile_composer_quote_unavailable">被引用的消息在此已不可用：请移除引用后重新发送。</string>
     <string name="mobile_composer_remove_quote">移除对 %1$s 的引用</string>
+    <string name="mobile_composer_suggested">%2$s：%1$s</string>
     <string name="mobile_composer_unsaved_edit">你正在编辑的消息有未保存的更改。要放弃吗？</string>
     <string name="mobile_confirm_server">服务器：%1$s</string>
     <string name="mobile_confirm_username">用户名：%1$s</string>
     <string name="mobile_confirm_warning">仅当你刚刚在浏览器中登录时才继续。</string>
+    <string name="mobile_connection_lost">连接已断开</string>
     <plurals name="mobile_connection_next_attempt">
         <item quantity="other">%1$d 秒后再次尝试</item>
     </plurals>
@@ -400,6 +405,8 @@
     <string name="mobile_directory_descending">降序</string>
     <string name="mobile_e2e_change_failed">无法更改 E2EE 密码</string>
     <string name="mobile_e2e_change_maybe_applied">未收到响应：更改可能已经生效。请尝试新的 E2EE 密码，或再次更改。</string>
+    <string name="mobile_e2e_changing_password">正在更改密码…</string>
+    <string name="mobile_e2e_checking_password">正在检查密码…</string>
     <string name="mobile_e2e_composer_encrypted">你在此发送的消息已加密</string>
     <string name="mobile_e2e_file_not_encrypted">未发送：该文件已无法加密</string>
     <string name="mobile_e2e_files_unencrypted">在此聊天室中，文件及随附的消息将以未加密方式发送</string>
@@ -441,13 +448,19 @@
     <string name="mobile_files_downloading">正在下载：%1$s</string>
     <string name="mobile_files_gone">下载的文件已不在此手机上。</string>
     <string name="mobile_files_menu">文件操作</string>
+    <string name="mobile_files_menu_of">文件操作：%1$s</string>
     <string name="mobile_files_no_app">此手机上没有可以打开此文件的应用</string>
     <string name="mobile_files_not_here">无法在此处打开此文件</string>
     <string name="mobile_files_open_with">打开方式</string>
     <string name="mobile_files_save">保存到手机</string>
     <string name="mobile_files_save_failed">无法保存文件。</string>
+    <string name="mobile_files_saved">文件已保存</string>
     <string name="mobile_files_share">分享</string>
     <string name="mobile_find_asking">正在询问服务器…</string>
+    <string name="mobile_find_first">显示前 %1$s 条</string>
+    <plurals name="mobile_find_found">
+        <item quantity="other">找到 %1$d 条结果</item>
+    </plurals>
     <string name="mobile_find_opening">正在打开…</string>
     <string name="mobile_find_other_rooms">其他聊天室</string>
     <string name="mobile_find_partial">无法询问服务器</string>
@@ -480,6 +493,7 @@
     <string name="mobile_link_auth_error">浏览器报告登录错误：“%1$s”</string>
     <string name="mobile_link_browser_login_failed">无法完成来自浏览器的登录：%1$s请重新开始。</string>
     <string name="mobile_link_room_not_found">此聊天室不在你的列表中：你可能不是其成员。</string>
+    <string name="mobile_login_checking_code">正在检查验证码…</string>
     <string name="mobile_login_no_browser">没有可用于登录的浏览器。</string>
     <string name="mobile_login_options_failed">无法加载登录选项：%1$s</string>
     <string name="mobile_login_options_loading">正在加载登录选项…</string>
@@ -487,6 +501,7 @@
     <string name="mobile_login_pending_polling">在浏览器中完成后，请返回应用。</string>
     <string name="mobile_login_pending_title">请在浏览器中完成登录</string>
     <string name="mobile_login_rejected">服务器不再接受你的会话，请重新登录。</string>
+    <string name="mobile_login_signing_in">正在登录…</string>
     <string name="mobile_login_tfa_email_help_unknown">我们已向你的电子邮箱发送了验证码。</string>
     <string name="mobile_login_tfa_email_not_sent">未发送新邮件：请输入之前邮件中的验证码，或重新发送。</string>
     <string name="mobile_login_tfa_expired">验证码已过期，请重新发送。</string>
@@ -527,6 +542,7 @@
     <string name="mobile_profile_changing_email">正在更改你的电子邮件…</string>
     <string name="mobile_profile_changing_password">正在更改你的密码…</string>
     <string name="mobile_profile_choose_picture">选择图片</string>
+    <string name="mobile_profile_cleared">应用在后台时，你输入的内容已被清除。请重新输入。</string>
     <string name="mobile_profile_code_by_email">此更改需要服务器发送到你电子邮件地址的验证码。</string>
     <string name="mobile_profile_code_sending">正在发送验证码…</string>
     <string name="mobile_profile_cut">太长，无法在此编辑。</string>
@@ -549,6 +565,7 @@
     <string name="mobile_profile_policy_unknown">服务器将检查此密码。</string>
     <string name="mobile_profile_rule_met">已满足</string>
     <string name="mobile_profile_rule_not_met">未满足</string>
+    <string name="mobile_profile_same_email">这已经是你的邮箱地址。</string>
     <string name="mobile_profile_saving">正在保存你的个人资料…</string>
     <string name="mobile_profile_send_code">发送验证码</string>
     <string name="mobile_profile_show_password">显示密码</string>
@@ -603,19 +620,25 @@
     <string name="mobile_room_add_this_reaction">添加此回应</string>
     <string name="mobile_room_closed_gone">该聊天室已不可用：它已被删除，或你已不再是成员。</string>
     <string name="mobile_room_closed_signed_out">由于你已退出登录，聊天室已关闭。</string>
+    <string name="mobile_room_discarded">消息已丢弃</string>
     <string name="mobile_room_image_failed">图片未能加载。轻触重试。</string>
     <string name="mobile_room_load_older">加载更早的消息</string>
+    <string name="mobile_room_marked_read">已标记为已读</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">没有可以打开此链接的应用。</string>
+    <string name="mobile_room_not_sent_count">未发送的消息：%1$s</string>
     <string name="mobile_room_open_failed">无法打开聊天室：%1$s</string>
     <string name="mobile_room_quick_reaction">用 %1$s 回应</string>
     <string name="mobile_room_quick_reaction_given">移除你的回应 %1$s</string>
+    <string name="mobile_room_quote_at">引用，%1$s</string>
     <string name="mobile_room_reaction">%2$s：%1$s</string>
     <string name="mobile_room_reaction_mine">%2$s：%1$s，包括你</string>
     <string name="mobile_room_remove_reaction">移除回应</string>
     <string name="mobile_room_sending">正在发送…</string>
     <string name="mobile_room_show_message">显示消息</string>
     <string name="mobile_room_spoiler">剧透 — 轻触以显示</string>
+    <string name="mobile_room_task_done">已完成</string>
+    <string name="mobile_room_task_open">未完成</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>
     <string name="mobile_room_mark_draft">草稿</string>
@@ -626,6 +649,8 @@
     <string name="mobile_room_mark_muted">通知已关闭</string>
     <string name="mobile_room_mark_thread">讨论串中有未读消息</string>
     <string name="mobile_room_mark_unread">有未读消息</string>
+    <string name="mobile_rooms_collapsed">已收起</string>
+    <string name="mobile_rooms_expanded">已展开</string>
     <string name="mobile_rooms_view_title">聊天室列表显示方式</string>
     <plurals name="mobile_search_files">
         <item quantity="other">%1$d 个文件</item>
@@ -653,6 +678,7 @@
     </plurals>
     <string name="mobile_search_all_offline">未连接：应用联网后将开始搜索。</string>
     <string name="mobile_search_all_offline_manual">未连接：应用联网后请重新搜索。</string>
+    <string name="mobile_search_all_previous">下方：上一次搜索的结果</string>
     <string name="mobile_search_all_searching">正在搜索…</string>
     <string name="mobile_search_all_show_all">显示全部（%1$s）</string>
     <string name="mobile_search_all_show_less">收起</string>
@@ -705,11 +731,21 @@
     <string name="mobile_thread_follow_bell">讨论串关注</string>
     <string name="mobile_thread_list_failed">无法加载讨论串</string>
     <string name="mobile_uploads_cancel">取消发送 %1$s</string>
+    <string name="mobile_uploads_discard">丢弃 %1$s</string>
     <string name="mobile_uploads_progress">正在发送：%1$s%%</string>
+    <string name="mobile_uploads_retry">重试发送 %1$s</string>
     <string name="mobile_uploads_title">正在发送的文件</string>
     <string name="mobile_uploads_waiting">等待发送</string>
     <string name="mobile_video_unplayable">此处无法播放此视频，请用其他应用打开。</string>
+    <string name="mobile_viewer_loading">正在加载图片…</string>
+    <string name="mobile_viewer_move_down">向下移动</string>
+    <string name="mobile_viewer_move_left">向左移动</string>
+    <string name="mobile_viewer_move_right">向右移动</string>
+    <string name="mobile_viewer_move_up">向上移动</string>
     <string name="mobile_viewer_not_a_picture">此处无法显示此文件。</string>
+    <string name="mobile_viewer_pause">暂停动画</string>
+    <string name="mobile_viewer_play">播放动画</string>
+    <string name="mobile_viewer_scale">缩放 %1$s×</string>
     <string name="mobile_viewer_toggle_bar">显示或隐藏控件</string>
     <string name="mobile_viewer_zoom">放大或缩小</string>
     <string name="moderation_act_report_user">举报用户</string>
@@ -821,6 +857,7 @@
     <string name="room_composer_emoji_people">表情与人物</string>
     <string name="room_composer_emoji_symbols">符号</string>
     <string name="room_composer_emoji_travel">旅行与地点</string>
+    <string name="room_composer_format_quote">引用</string>
     <string name="room_composer_join">加入</string>
     <string name="room_composer_join_code">加入码</string>
     <string name="room_composer_placeholder">消息</string>
@@ -1157,6 +1194,8 @@
     </plurals>
     <string name="sidebar_search">搜索</string>
     <string name="sidebar_teams">团队</string>
+    <string name="sidebar_thread_loading">正在加载…</string>
+    <string name="sidebar_thread_open_room">打开聊天室</string>
     <string name="sidebar_thread_removed">消息已删除</string>
     <string name="sidebar_threads">讨论串</string>
     <string name="sidebar_unread">未读</string>

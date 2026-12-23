@@ -60,17 +60,35 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.unit.Constraints
 import io.github.sokolcloud.rustket.app.LayoutRules
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -78,17 +96,20 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.app.RoomScreenRules
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.Encryption
 import io.github.sokolcloud.rustket.app.AccountEntry
@@ -101,7 +122,10 @@ import io.github.sokolcloud.rustket.app.EncryptionOpen
 import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.ErrorText
 import io.github.sokolcloud.rustket.app.ThreadRules
+import io.github.sokolcloud.rustket.app.FailedSaid
+import io.github.sokolcloud.rustket.app.FocusKeys
 import io.github.sokolcloud.rustket.app.FollowRules
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.LaidOut
 import io.github.sokolcloud.rustket.app.OnScreen
 import io.github.sokolcloud.rustket.app.OpenRoom
@@ -119,17 +143,26 @@ import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ScrollTarget
 import io.github.sokolcloud.rustket.app.SendText
 import io.github.sokolcloud.rustket.app.StatusText
+import io.github.sokolcloud.rustket.app.SpokenRules
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.SuggestRules
+import io.github.sokolcloud.rustket.app.TabMove
 import io.github.sokolcloud.rustket.app.TimelineItem
 import io.github.sokolcloud.rustket.app.TimelineRules
 import io.github.sokolcloud.rustket.app.TimelineView
 import io.github.sokolcloud.rustket.app.TopState
 import io.github.sokolcloud.rustket.app.UnreadBar
 import io.github.sokolcloud.rustket.app.VisibleRows
+import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
+import io.github.sokolcloud.rustket.ffi.Suggestion
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -138,6 +171,20 @@ private val TOP_KEY = TimelineItem.Top(TopState.More).key
 
 /** The uploads strip's most height; it scrolls beyond. */
 private const val UPLOADS_MAX_DP = 160
+
+/** How long after "Mark as read" the bar's end is still that tap's. */
+private const val MARK_READ_MS = 15_000L
+
+/** How long something is loaded in silence before a screen reader is told. */
+private const val SAY_LOADING_MS = 1_000L
+
+/** The composer's field, for the room around it: [take] gives it the focus while it is on screen. */
+private class ComposerFocus {
+    val field = FocusRequester()
+    var shown = false
+
+    fun take(): Boolean = shown && field.requestFocus()
+}
 
 /** The room screen: its messages, the unread bar, the typing line and the composer. */
 @Composable
@@ -262,6 +309,10 @@ private fun Room(
     // The pickers belong to the screen, so that an answer after a rotation finds them.
     val attach = rememberAttach(core, session)
     var attachOpen by rememberSaveable { mutableStateOf(false) }
+    val composerFocus = remember(session) { ComposerFocus() }
+    val bar = view.bar(row, visible)
+    SayFailedSends(session, visible)
+    val onMarkRead = sayMarkedRead(session, bar != null, visible)
     RoomColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -271,9 +322,12 @@ private fun Room(
         // Only while saved data is on screen (docs/mobile.md, "Offline cache").
         strip = { ConnectionStrip(core, entry, timed, savedRows = snapshot?.savedRows == true, onlySaved = true) },
         bar = {
-            view.bar(row, visible)?.let { bar ->
-                Box(Modifier.boundedTo(Widths.Chat)) {
-                    UnreadBarLine(bar, onJump = session::jumpToFirstUnread, onMarkRead = session::markRead)
+            // Its buttons go with what they did, "Jump" also alone.
+            Box(Modifier.focusGoesOn((bar != null) to (bar?.canJump == true)) { if (visible) composerFocus.take() }) {
+                bar?.let {
+                    Box(Modifier.boundedTo(Widths.Chat)) {
+                        UnreadBarLine(it, onJump = session::jumpToFirstUnread, onMarkRead = onMarkRead)
+                    }
                 }
             }
         },
@@ -300,7 +354,7 @@ private fun Room(
                         EncryptedBodyView(core, entry.serverId, encryptedBody, Modifier.fillMaxWidth(), compact = true)
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             // The body says why: locked and waiting rows are one short line each.
-                            Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, explained = true, calls = calls)
+                            Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, composerFocus, explained = true, calls = calls)
                         }
                     }
                     // The first page still loading (also when a live message came meanwhile), unless
@@ -309,14 +363,14 @@ private fun Room(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Progress(str(R.string.room_timeline_loading))
                         }
-                    else -> Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, calls = calls)
+                    else -> Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, composerFocus, calls = calls)
                 }
             }
         },
         typing = { Typing(snapshot?.typing?.let { tr(it) }) },
         composer = {
             if (snapshot != null) {
-                ComposerArea(core, entry.serverId, encryption, session.composer, session, snapshot.header, core.clock, onAttach = { attachOpen = true })
+                ComposerArea(core, entry.serverId, encryption, session.composer, session, snapshot.header, core.clock, composerFocus, onAttach = { attachOpen = true })
             }
         },
     )
@@ -326,10 +380,58 @@ private fun Room(
     SendFilesSheet(session, fileRoute)
     val composer = session.composer
     val formats = rememberRoomFormats()
-    val onQuote = remember(composer, core) {
-        { q: QuoteDraft -> if (!composer.addQuote(q)) core.post(SendText.quoteLimit()) }
+    val say = rememberSay()
+    val resolver = LocalTexts.current
+    val input = LocalInputModeManager.current
+    var quoted by remember(session) { mutableIntStateOf(0) }
+    // The menu closed over a field that shows the quote: said, and the keyboard goes there. At a
+    // touch the field does not take the focus (its keyboard would come up).
+    LaunchedEffect(quoted) { if (quoted > 0) composerFocus.take() }
+    val onQuote = remember(composer, core, say, resolver, input) {
+        { q: QuoteDraft ->
+            if (composer.addQuote(q)) {
+                say(resolver.resolve(text("room_composer.quoting", "user" to q.author)))
+                if (input.inputMode == InputMode.Keyboard) quoted++
+            } else {
+                core.post(SendText.quoteLimit())
+            }
+        }
     }
     MessageActionsLayer(core, entry.serverId, session, view, me, formats, screen, onQuote)
+}
+
+/**
+ * Says the messages whose sending failed ([FailedSaid]), also those that are not on screen. What
+ * fails while the room is not [visible] (nothing is spoken for a stopped window) is said on return.
+ */
+@Composable
+private fun SayFailedSends(session: RoomSession, visible: Boolean) {
+    val say = rememberSay()
+    val resolver = LocalTexts.current
+    LaunchedEffect(session, visible, say, resolver) {
+        if (!visible) return@LaunchedEffect
+        // A retry's end may be on screen before its answer is in: judged again then.
+        combine(session.timeline.filterNotNull(), session.failures.retries) { t, _ -> t }.collect { t ->
+            val failed = session.failures.next(t)
+            if (failed.isNotEmpty()) say(SpokenRules.notSent(failed, t.header.send, resolver::resolve))
+        }
+    }
+}
+
+/** "Mark as read": the bar goes from under the finger once the room is marked, which is said then. */
+@Composable
+private fun sayMarkedRead(session: RoomSession, bar: Boolean, visible: Boolean): () -> Unit {
+    val say = rememberSay()
+    val done = str(R.string.mobile_room_marked_read)
+    var asked by remember(session) { mutableIntStateOf(0) }
+    val gone by rememberUpdatedState(!bar && visible)
+    LaunchedEffect(asked) {
+        if (asked > 0 && withTimeoutOrNull(MARK_READ_MS) { snapshotFlow { gone }.first { it } } != null) say(done)
+    }
+    return {
+        session.markRead()
+        asked++
+    }
 }
 
 /**
@@ -441,6 +543,7 @@ private fun Messages(
     view: TimelineView,
     canReact: Boolean,
     onUnlock: (() -> Unit)?,
+    composerFocus: ComposerFocus,
     explained: Boolean = false,
     calls: CallContext,
 ) {
@@ -473,11 +576,30 @@ private fun Messages(
     val formats = rememberRoomFormats()
     val newBelow = follow.below(view)
     val highlight by session.highlight.collectAsStateWithLifecycle()
+    val reached by session.reached.collectAsStateWithLifecycle()
     val busy by session.actions.busy.collectAsStateWithLifecycle()
     val currentView by rememberUpdatedState(view)
     val revealing by session.revealing.collectAsStateWithLifecycle()
     val loadingOlder = str(R.string.room_timeline_loading_older)
     val stalled by session.stalled.collectAsStateWithLifecycle()
+    val say = rememberSay()
+    val resolver = LocalTexts.current
+    LaunchedEffect(revealing) {
+        if (revealing) {
+            delay(SAY_LOADING_MS)
+            say(loadingOlder)
+        }
+    }
+    // How many messages came, never whose or what; wherever the list stands.
+    val roomVisible by session.visible.collectAsStateWithLifecycle()
+    LaunchedEffect(memory, roomVisible, say, resolver) {
+        if (!roomVisible) return@LaunchedEffect
+        snapshotFlow { currentView }.collectLatest { v ->
+            memory.arrivals.seen(v.snapshot ?: return@collectLatest)
+            delay(memory.arrivals.waitMs(core.clock()) ?: return@collectLatest)
+            say(resolver.resolve(ThreadRules.newBelow(memory.arrivals.take(core.clock()), session.thread != null)))
+        }
+    }
 
     // The rows of this list are no report about the next one (a rotation, a new timeline).
     DisposableEffect(session, listState) { onDispose { session.layoutGone() } }
@@ -540,7 +662,11 @@ private fun Messages(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        val before = remember { FocusGap() }
+        val after = remember { FocusGap() }
+        val focus = LocalFocusManager.current
         BoundedRows(Widths.Chat) { side ->
+        FocusGapPlace(before)
         LazyColumn(
             state = listState,
             reverseLayout = true,
@@ -548,6 +674,13 @@ private fun Messages(
             contentPadding = PaddingValues(horizontal = side),
             modifier = Modifier
                 .fillMaxSize()
+                .timelineKeys(focus) { move ->
+                    when (move) {
+                        TabMove.NEXT -> if (!composerFocus.take()) after.goOn(focus, FocusDirection.Next)
+                        TabMove.PREVIOUS -> before.goOn(focus, FocusDirection.Previous)
+                        TabMove.NOTHING -> {}
+                    }
+                }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         try {
@@ -576,6 +709,7 @@ private fun Messages(
                         view.epoch,
                         formats,
                         highlighted = item.row.id == highlight,
+                        reached = item.row.id == reached,
                         canReact = canReact,
                         busy = if (busy.isEmpty()) emptySet() else busy.filterTo(HashSet()) { it.id == item.row.id },
                         onUnlock = onUnlock,
@@ -583,6 +717,7 @@ private fun Messages(
                         shown = item.row.id in shownRows,
                         onShow = { memory.show(item.row.id) },
                         calls = calls,
+                        toField = composerFocus::take,
                     )
                     is TimelineItem.Day -> DaySeparator(item, formats)
                     is TimelineItem.Divider -> UnreadDivider()
@@ -597,6 +732,7 @@ private fun Messages(
                 }
             }
         }
+        FocusGapPlace(after)
         // Over the list, inside the chat's column: the loading line of a message being brought
         // into view (the list stays usable) and the button to the newest.
         Box(Modifier.fillMaxSize().padding(horizontal = side)) {
@@ -617,6 +753,52 @@ private fun Messages(
         }
     }
 }
+
+/**
+ * A place in the order of the focus that is no stop itself: [goOn] steps to it and on from there,
+ * past a list whose rows never end (each edge loads more of them).
+ */
+private class FocusGap {
+    val requester = FocusRequester()
+    var open = false
+
+    fun goOn(focus: FocusManager, direction: FocusDirection) {
+        open = true
+        val there = requester.requestFocus()
+        open = false
+        if (there) focus.moveFocus(direction)
+    }
+}
+
+@Composable
+private fun FocusGapPlace(gap: FocusGap) {
+    Spacer(Modifier.focusRequester(gap.requester).focusProperties { canFocus = gap.open }.focusTarget())
+}
+
+/**
+ * The timeline's keys. Tab and Shift+Tab leave the list ([onTab]): by themselves they would go
+ * from message to message into the past, and each page loaded there moves the end away. Up and
+ * Down go between messages (Compose's own), Right into a message's parts and on, Left back; a
+ * part that uses an arrow itself (a wide code block, a playback position) keeps it.
+ */
+private fun Modifier.timelineKeys(focus: FocusManager, onTab: (TabMove) -> Unit): Modifier = this
+    .onPreviewKeyEvent { e ->
+        if (e.key != Key.Tab) return@onPreviewKeyEvent false
+        val move = FocusKeys.tab(e.type == KeyEventType.KeyDown, e.isShiftPressed, e.isCtrlPressed, e.isAltPressed, e.isMetaPressed)
+            ?: return@onPreviewKeyEvent false
+        onTab(move)
+        true
+    }
+    .onKeyEvent { e ->
+        if (e.isShiftPressed || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return@onKeyEvent false
+        val direction = when (e.key) {
+            Key.DirectionRight -> FocusDirection.Next
+            Key.DirectionLeft -> FocusDirection.Previous
+            else -> return@onKeyEvent false
+        }
+        if (e.type == KeyEventType.KeyDown) focus.moveFocus(direction)
+        true
+    }
 
 /** The message rows of the list's last layout that count as on screen. */
 private fun rowsNow(state: LazyListState, view: TimelineView): List<OnScreen> {
@@ -694,16 +876,16 @@ private suspend fun revealRow(state: LazyListState, index: Int, view: TimelineVi
 
 @Composable
 private fun JumpToBottom(newBelow: Int, thread: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val label = str(R.string.room_timeline_jump_to_latest)
-    SmallFloatingActionButton(onClick = onClick, modifier = modifier) {
-        if (newBelow > 0) {
-            // "New replies: N" in a thread, as the desktop's thread panel says it.
-            val count = tr(ThreadRules.newBelow(newBelow, thread))
-            BadgedBox(badge = { Badge { Text(newBelow.toString()) } }) {
-                Icon(AppIcons.ArrowDown, contentDescription = count)
+    // "New replies: N" in a thread, as the desktop's thread panel says it.
+    val count = if (newBelow > 0) tr(ThreadRules.newBelow(newBelow, thread)) else null
+    val label = SpokenRules.jump(str(R.string.room_timeline_jump_to_latest), count)
+    SmallFloatingActionButton(onClick = onClick, modifier = modifier.semantics { contentDescription = label }) {
+        if (count != null) {
+            BadgedBox(badge = { Badge { Text(newBelow.toString(), modifier = Modifier.clearAndSetSemantics {}) } }) {
+                Icon(AppIcons.ArrowDown, contentDescription = null)
             }
         } else {
-            Icon(AppIcons.ArrowDown, contentDescription = label)
+            Icon(AppIcons.ArrowDown, contentDescription = null)
         }
     }
 }
@@ -715,7 +897,7 @@ private fun ThreadHeadLine(item: TimelineItem.ThreadHead, onRetry: () -> Unit) {
     val error = item.error
     if (error == null) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            LoadingRing(label = str(R.string.room_timeline_loading), size = 18.dp, strokeWidth = 2.dp)
         }
     } else {
         Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -781,6 +963,7 @@ private fun ComposerArea(
     session: RoomSession,
     header: RoomHeader,
     clock: () -> Long,
+    composerFocus: ComposerFocus,
     onAttach: () -> Unit,
 ) {
     // A room the user has not joined: the join bar in place of the composer, until the header says joined.
@@ -798,13 +981,13 @@ private fun ComposerArea(
     val uploadsMax = QuoteBars.maxHeightDp(windowDp).coerceAtMost(UPLOADS_MAX_DP)
     // An encrypted room: the facade's block, with "Enter password" where the account asks for it.
     if (send is SendAvailability.EncryptionRequired) {
-        UploadsStrip(session, header, uploadsMax)
+        UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
         EncryptionComposerLine(core, serverId, EncryptionRules.composer(send.block, encryption))
         return
     }
     val blocked = SendText.blocked(send)
     if (blocked != null) {
-        UploadsStrip(session, header, uploadsMax)
+        UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
             Text(
                 tr(blocked),
@@ -827,7 +1010,11 @@ private fun ComposerArea(
         mutableStateOf(TextFieldValue(state.text, TextRange(start, end)))
     }
     // The field takes the focus when an edit begins (the keyboard comes up, as the desktop focuses it).
-    val focus = remember { FocusRequester() }
+    val focus = composerFocus.field
+    DisposableEffect(composerFocus) {
+        composerFocus.shown = true
+        onDispose { composerFocus.shown = false }
+    }
     LaunchedEffect(editing?.id) { if (editing != null) focus.requestFocus() }
     // "Reply in thread" opened this thread: the field takes the focus once.
     LaunchedEffect(session) { if (session.takeComposerFocus()) focus.requestFocus() }
@@ -844,6 +1031,22 @@ private fun ComposerArea(
     val suggestions = SuggestRules.shown(asked, state)
     // Back hides the list first (the keyboard, when up, takes the Back before it).
     BackHandler(enabled = suggestions != null) { suggester.dismiss() }
+    val pick = { item: Suggestion ->
+        if (suggestions != null) {
+            suggester.pick(item, suggestions)?.let { edit ->
+                val cursor = edit.cursor.toInt()
+                value = TextFieldValue(edit.text, TextRange(cursor))
+            }
+        }
+    }
+    // The row the keyboard chose: none again once the rows are others.
+    val chosen = remember(suggestions?.items) { ChosenSuggestion() }
+    // What the button would do, in the field and on it.
+    val submit = { if (editing == null) session.send(composer, send) else session.actions.save() }
+    // The button takes its own focus away (nothing left to send, another button): on to the field.
+    var onButton by remember { mutableStateOf(false) }
+    val hadButton = onButton
+    LaunchedEffect(editing == null, state.canSend || editing != null) { if (hadButton) composerFocus.take() }
     // What happens to what is typed, as the facade says it.
     val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null)
     // The field's row is served first (the only unweighted child): above it, what it leaves, the
@@ -851,16 +1054,9 @@ private fun ComposerArea(
     // window shows them whole; a low one never squeezes the field below its line.
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            UploadsStrip(session, header, uploadsMax)
+            UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
             // The suggestions' anchor (no height): under the uploads, over the bars, as before.
-            SuggestPopup(suggestions, session.key.serverId, clock) { item ->
-                if (suggestions != null) {
-                    suggester.pick(item, suggestions)?.let { edit ->
-                        val cursor = edit.cursor.toInt()
-                        value = TextFieldValue(edit.text, TextRange(cursor))
-                    }
-                }
-            }
+            SuggestPopup(suggestions, session.key.serverId, clock, chosen, pick)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 if (alsoSend && !alsoInline) AlsoSendLine(session)
                 state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
@@ -877,13 +1073,16 @@ private fun ComposerArea(
                         )
                     }
                 }
-                if (editing != null) EditBar(editing.excerpt, saving = editing.saving, onCancel = session.actions::cancelEdit)
-                if (state.quotes.isNotEmpty()) {
-                    // Bounded: many quotes scroll, and the bars take only what the field and the button
-                    // leave (down to nothing in a low window with the keyboard up).
-                    val max = QuoteBars.maxHeightDp(windowDp).dp
-                    Column(Modifier.heightIn(max = max).verticalScroll(rememberScrollState())) {
-                        for (q in state.quotes) QuoteBar(q) { composer.removeQuote(q.id) }
+                // A bar goes with its button.
+                Column(Modifier.focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.take() }) {
+                    if (editing != null) EditBar(editing.excerpt, saving = editing.saving, onCancel = session.actions::cancelEdit)
+                    if (state.quotes.isNotEmpty()) {
+                        // Bounded: many quotes scroll, and the bars take only what the field and the button
+                        // leave (down to nothing in a low window with the keyboard up).
+                        val max = QuoteBars.maxHeightDp(windowDp).dp
+                        Column(Modifier.heightIn(max = max).verticalScroll(rememberScrollState())) {
+                            for (q in state.quotes) QuoteBar(q) { composer.removeQuote(q.id) }
+                        }
                     }
                 }
             }
@@ -909,23 +1108,44 @@ private fun ComposerArea(
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
                 shape = MaterialTheme.shapes.large,
-                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
+                    // Before Tab's own meaning: with a row chosen it picks it.
+                    .suggestKeys(suggestions, chosen, pick)
+                    .ctrlEnter(submit)
+                    .tabLeaves()
+                    .fieldHint(value.text, str(if (editing != null) R.string.room_composer_editing else R.string.room_composer_placeholder)),
             )
             Spacer(Modifier.width(4.dp))
-            if (editing == null) {
-                IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {
-                    Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
-                }
-            } else if (editing.saving) {
-                val saving = str(R.string.room_composer_save)
-                Box(Modifier.size(48.dp).semantics { contentDescription = saving }, contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                }
-            } else {
-                IconButton(onClick = session.actions::save, enabled = state.canSend) {
-                    Icon(AppIcons.Check, contentDescription = str(R.string.room_composer_save))
+            Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {
+                if (editing == null) {
+                    IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {
+                        Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
+                    }
+                } else {
+                    SaveButton(editing.saving, state.canSend, onSave = submit)
                 }
             }
+        }
+    }
+}
+
+/** The button of an edit; while its save runs it keeps its place and the focus ([SubmitRules]). */
+@Composable
+private fun SaveButton(saving: Boolean, enabled: Boolean, onSave: () -> Unit) {
+    val label = str(R.string.room_composer_save)
+    val busy = str(R.string.mobile_settings_saving)
+    IconButton(
+        onClick = { if (SubmitRules.takesTap(saving, enabled)) onSave() },
+        enabled = SubmitRules.enabled(saving, enabled),
+        modifier = Modifier.semantics { if (saving) stateDescription = busy },
+    ) {
+        if (saving) {
+            CircularProgressIndicator(modifier = Modifier.clearAndSetSemantics { contentDescription = label }.size(22.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(AppIcons.Check, contentDescription = label)
         }
     }
 }
@@ -1075,10 +1295,7 @@ fun RoomTitle(core: AppCore, serverId: String, rid: String, state: RoomScreenSta
     val row = state.row
     val session by core.session.collectAsStateWithLifecycle()
     val s = session?.takeIf { it.key == OpenRoom(serverId, rid) }
-    val timeline = s?.timeline?.collectAsStateWithLifecycle()?.value
-    // The handle's placeholder (before the first timeline: epoch and version 0, no avatar) is
-    // not the room's header; a real header may have an empty avatar (a very long room id).
-    val header = timeline?.takeUnless { it.epoch == 0uL && it.version == 0uL && it.header.avatarUrl.isEmpty() }?.header
+    val header = RoomScreenRules.header(s?.timeline?.collectAsStateWithLifecycle()?.value)
     // A room opened from a target that the list lacks (a preview) has only its header.
     val kind = RowRules.kind(header?.kind ?: row?.kind ?: return)
     val name = header?.name ?: row?.name ?: return
@@ -1090,7 +1307,7 @@ fun RoomTitle(core: AppCore, serverId: String, rid: String, state: RoomScreenSta
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .clickable(onClickLabel = detailsLabel, role = Role.Button) { core.openDetails(OpenRoom(serverId, rid)) }
-            .semantics(mergeDescendants = true) {}
+            .semantics(mergeDescendants = true) { heading() }
             .heightIn(min = 48.dp),
     ) {
         Avatar(
@@ -1101,17 +1318,23 @@ fun RoomTitle(core: AppCore, serverId: String, rid: String, state: RoomScreenSta
             36.dp,
             core.clock,
             presence = presence,
-            presenceLabel = presence?.let { tr(RowRules.presenceText(it)) },
+            // Without a topic the line under the name says it.
+            presenceLabel = presence?.takeIf { topic != null }?.let { tr(RowRules.presenceText(it)) },
         )
         Spacer(Modifier.width(12.dp))
         Column(verticalArrangement = Arrangement.Center) {
-            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Text(
+                name,
+                maxLines = LargeFont.titleLines(LocalDensity.current.fontScale),
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium,
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     AppIcons.kind(kind),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(fontDp(12.sp)),
                 )
                 Spacer(Modifier.width(4.dp))
                 // The key of an end-to-end encrypted room (said as "Encrypted").
@@ -1138,7 +1361,7 @@ fun ThreadTitle(core: AppCore, screen: Screen.Thread) {
     val s = session?.takeIf { it.thread == screen.key }
     val info = s?.timeline?.collectAsStateWithLifecycle()?.value?.thread
     Column {
-        Text(info?.let { tr(it.title) } ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(info?.let { tr(it.title) } ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
         if (info != null) {
             Text(
                 tr(ThreadRules.replies(info.replies)),

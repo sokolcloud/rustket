@@ -313,6 +313,16 @@ sealed interface SearchItem {
 
 object SearchLines {
     /**
+     * How the search ended, for a screen reader: the rooms and people of [lines], each once. Null
+     * while the list or the server is asked, and when the server's part is missing, whose own line is live.
+     */
+    fun outcome(lines: List<SearchItem>): LocalizedText? {
+        if (lines.any { it == SearchItem.Waiting || it == SearchItem.Asking || it is SearchItem.Partial }) return null
+        val own = lines.mapNotNullTo(HashSet()) { ((it as? SearchItem.Own)?.item as? RoomItem.Room)?.row?.rid }
+        return SpokenRules.outcome(null, own.size + lines.count { it is SearchItem.Found }, more = false, text("sidebar.no_results"))
+    }
+
+    /**
      * The lines for [filter] (the field's text): the own list's ([content], as [ListRules.content]
      * judged it), then the found people and rooms of [find] only while it is for this very text
      * (trimmed), never a previous text's. [listed]: whether the list shows a room id (the found

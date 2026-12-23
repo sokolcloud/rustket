@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -491,5 +492,99 @@ class OwnStatusTest {
             assertEquals(i, m.state.value.typed?.length)
         }
         assertEquals(text, m.state.value.typed)
+    }
+
+    @Test
+    fun aWritesSentenceStandsAtItsControl() {
+        val options = statusOptions(custom = listOf(CustomStatus("c1", "Lunch", PresenceStatus.AWAY)), recent = listOf("old"))
+        val said = StatusSaid(text("mobile.status.failed_why"), error = true)
+        fun at(about: StatusWrite?, o: StatusOptions? = options, keeps: Boolean = true, s: StatusSaid? = said) =
+            StatusRules.saidAt(OwnStatusState(open = true, options = o, said = s, about = about), keeps)
+        assertNull(at(StatusWrite.Keep, s = null))
+        assertEquals(StatusPart.PRESENCE, at(StatusWrite.Presence(PresenceStatus.AWAY)))
+        assertEquals(StatusPart.CUSTOM, at(StatusWrite.Custom("c1")))
+        assertEquals(StatusPart.TEXT, at(StatusWrite.Text("new")))
+        assertEquals(StatusPart.RECENT, at(StatusWrite.Text("old", recent = true)))
+        assertEquals(StatusPart.KEEP, at(StatusWrite.Keep))
+        // A time that is not in the future is about no write.
+        val past = StatusSaid(text("later.custom_past"), error = true)
+        assertEquals(StatusPart.CLEAR, at(null, s = past))
+        // Where the control is not on screen: above everything, never nowhere.
+        assertEquals(StatusPart.TOP, at(null))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Keep, keeps = false))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Custom("gone")))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Presence(PresenceStatus.AWAY), statusOptions(offered = emptyList())))
+        assertEquals(StatusPart.TOP, at(null, statusOptions(clearAfter = false), s = past))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Text("new"), statusOptions(textAllowed = false)))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Text("old", recent = true), statusOptions(textAllowed = false, recent = listOf("old"))))
+        assertEquals(StatusPart.TOP, at(StatusWrite.Keep, null))
+        // Gone from the recent texts: at the field, which holds it.
+        assertEquals(StatusPart.TEXT, at(StatusWrite.Text("gone", recent = true)))
+    }
+
+    @Test
+    fun aRefusalRemembersItsWriteAndAPastTimeHasNone() = runBlocking<Unit> {
+        options = { statusOptions(recent = listOf("old")) }
+        val m = model()
+        opened(m)
+        answer = { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        val before = reads.get()
+        m.useRecent("old")
+        val s = answeredAndRead(m, 1, before)
+        assertEquals(StatusWrite.Text("old", recent = true), s.about)
+        assertNull(s.unsure)
+        assertEquals(StatusPart.RECENT, StatusRules.saidAt(s, keeps = false))
+        assertFalse(s.toString().contains("old"))
+        m.pastTime()
+        assertNull(m.state.value.about)
+        assertEquals(StatusPart.CLEAR, StatusRules.saidAt(m.state.value, keeps = false))
+    }
+
+    @Test
+    fun theControlsStayWhileAWriteRunsAndTakeNoSecondOne() = runBlocking<Unit> {
+        val m = model()
+        assertFalse(m.offersWrites())
+        opened(m)
+        gate = CompletableDeferred()
+        m.setStatus(PresenceStatus.AWAY)
+        waitUntil("the call") { calls.size == 1 }
+        assertTrue(m.offersWrites())
+        assertFalse(m.takesATap())
+        m.setStatus(PresenceStatus.BUSY)
+        gate!!.complete(Unit)
+        answeredAndRead(m, 1, 0)
+        assertEquals(1, calls.size)
+        m.connected(false)
+        assertFalse(m.offersWrites())
+        m.connected(true)
+        options = { statusOptions(canSend = false) }
+        m.stateChanged()
+        m.state.await("cannot send") { it.options?.canSend == false }
+        assertFalse(m.offersWrites())
+    }
+
+    @Test
+    fun aTextThatWasSetIsToldOnceAndARefusedOneNever() = runBlocking<Unit> {
+        val told = CopyOnWriteArrayList<String>()
+        val m = model()
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { m.textSet.collect { told += it } }
+        opened(m)
+        answer = { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        m.type("In a meeting")
+        val before = reads.get()
+        m.submitText()
+        answeredAndRead(m, 1, before)
+        assertTrue(told.isEmpty())
+        answer = {}
+        // A presence keeps the sheet open: nothing to tell.
+        val again = reads.get()
+        m.setStatus(PresenceStatus.AWAY)
+        answeredAndRead(m, 2, again)
+        assertTrue(told.isEmpty())
+        m.type("In a meeting")
+        m.submitText()
+        waitUntil("told") { told.size == 1 }
+        assertEquals("In a meeting", told.single())
+        job.cancel()
     }
 }

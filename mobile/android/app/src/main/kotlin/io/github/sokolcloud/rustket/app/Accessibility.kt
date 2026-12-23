@@ -1,0 +1,573 @@
+package io.github.sokolcloud.rustket.app
+
+import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.AccountSnapshot
+import io.github.sokolcloud.rustket.ffi.Connection
+import io.github.sokolcloud.rustket.ffi.Delivery
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.LocalizedText
+import io.github.sokolcloud.rustket.ffi.MessageBody
+import io.github.sokolcloud.rustket.ffi.MessageRow
+import io.github.sokolcloud.rustket.ffi.ReactionStub
+import io.github.sokolcloud.rustket.ffi.SendAvailability
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/** What a screen reader is told, decided here (mobile/android/README.md, "Accessibility"). Nothing of it is ever logged. */
+object SpokenRules {
+    /** A field's hint once something is typed; while the field is empty its placeholder is read. */
+    fun hint(text: CharSequence, hint: String): String? = hint.takeIf { text.isNotEmpty() }
+
+    /** What is said of [text]: nothing for a blank one. */
+    fun said(text: String): String? = text.trim().takeIf { it.isNotEmpty() }
+
+    /**
+     * What a message's row is read out with before its texts: who wrote it, and when where no
+     * header says so ([grouped]). The header's name is a stop of its own ([nameStop]: its tap),
+     * so that the row does not read it; a name without a tap is read with the row already. Null: nothing.
+     */
+    fun rowLabel(author: String, time: String, grouped: Boolean, nameStop: Boolean): String? =
+        listOf(author.takeIf { grouped || nameStop }, time.takeIf { grouped })
+            .mapNotNull { it?.trim()?.ifEmpty { null } }
+            .joinToString(", ")
+            .ifEmpty { null }
+
+    /**
+     * How a list search ended: [nothing] (the screen's own sentence) without a row; how many were
+     * found once that is known (the server's [total], or no [more] after the [shown] ones), else
+     * that the first ones are shown. [messages]: they are counted as messages. Null: not known
+     * yet (a page whose rows were all left out, with more to come).
+     */
+    fun outcome(total: Long?, shown: Int, more: Boolean, nothing: LocalizedText, messages: Boolean = false): LocalizedText? {
+        val count = total ?: shown.toLong().takeUnless { more }
+        return when {
+            shown == 0 && !more -> nothing
+            count != null -> text(if (messages) "mobile.search_all.found" else "mobile.find.found", "count" to count)
+            shown == 0 -> null
+            else -> text("mobile.find.first", "count" to shown.toLong())
+        }
+    }
+
+    /** [outcome] of a paged list as it is now; null while a page is asked, and for a failure, whose own line is live. */
+    fun outcome(s: PagedState<*>, nothing: LocalizedText, messages: Boolean = false): LocalizedText? =
+        if (!s.loaded || s.loading || s.error != null) null else outcome(s.total?.toLong(), s.hits.size, s.nextOffset != null, nothing, messages)
+
+    /** A status text that was just set, after [status] (the word "Status"); a cleared one: the [presence] that is left. */
+    fun statusSet(status: String, typed: String, presence: String?): String? = (said(typed) ?: presence)?.let { about(status, it) }
+
+    /** A row's action that says of which room it is: [label] and the [room]'s name. */
+    fun ofRoom(label: String, room: String): String = menuTitle(label, room)
+
+    /** A call's card in one stop: its [title], the [second] line, and the [names] of those who joined that the card shows as faces. */
+    fun callCard(title: String, second: String?, names: List<String>): String =
+        (listOf(title, second.orEmpty()) + names).mapNotNull(::said).joinToString(", ")
+
+    /** [what] happened to the thing called [name], whose name stands beside it on screen. */
+    fun about(name: String, what: String): String = "$name: $what"
+
+    /** The button to the newest message: what it does ([label]), and how many came below ([count], null: none). */
+    fun jump(label: String, count: String?): String = listOfNotNull(label, count).joinToString(", ")
+
+    /** Messages that failed to be sent ([FailedSaid]): one with its reason ([send]: the room's header now), several by their number. */
+    fun notSent(rows: List<MessageRow>, send: SendAvailability?, resolve: (LocalizedText) -> String): String =
+        if (rows.size == 1) {
+            RowTexts.failed(rows.first().delivery, send).joinToString(": ", transform = resolve)
+        } else {
+            resolve(text("mobile.room.not_sent_count", "count" to rows.size.toString()))
+        }
+
+    /** The name of a message's menu: [label] and whose message it is. */
+    fun menuTitle(label: String, author: String): String = listOf(label, author.trim()).filter { it.isNotEmpty() }.joinToString(", ")
+
+    /**
+     * What is said of a message the screen went to, or that the user showed: its [author], then
+     * [instead] when given (the line of a collapsed row), else its text; a body that is no text
+     * by its placeholder; without any text the first attachment, by its caption, its name or its
+     * kind. A spoiler is said as [spoiler], never its text (null: the user revealed it); a time
+     * as [formatTime] gives it.
+     */
+    fun shownRow(
+        author: String,
+        instead: String?,
+        body: MessageBody,
+        blocks: List<RichBlock>?,
+        attachments: List<AttachmentNode>,
+        spoiler: String?,
+        formatTime: (Long) -> String,
+        resolve: (LocalizedText) -> String,
+    ): String {
+        fun words(b: List<RichBlock>?): String? = b.orEmpty().joinToString(" ") { block ->
+            if (spoiler == null) RichRules.spokenShown(block.runs, formatTime) else RichRules.spokenHidden(block.runs, spoiler, formatTime)
+        }.let(::said)
+        val what = instead ?: when (body) {
+            is MessageBody.System -> resolve(body.text)
+            is MessageBody.Encrypted, MessageBody.Removed -> RowTexts.placeholder(body)?.let(resolve)
+            is MessageBody.Rich -> words(blocks) ?: attachments.firstNotNullOfOrNull { attachment(it, ::words, resolve) }
+        }
+        return listOfNotNull(said(author), what?.let(::said)).joinToString(": ")
+    }
+
+    private fun attachment(node: AttachmentNode, words: (List<RichBlock>?) -> String?, resolve: (LocalizedText) -> String): String? = when (val s = node.shown) {
+        is Shown.Picture -> words(s.caption) ?: s.name ?: resolve(text("preview.image"))
+        is Shown.FileCard -> words(s.caption) ?: s.name ?: resolve(
+            text(
+                when (s.kind) {
+                    FileKind.AUDIO -> "preview.audio"
+                    FileKind.VIDEO -> "preview.video"
+                    FileKind.OTHER -> "preview.file"
+                },
+            ),
+        )
+        is Shown.Quote -> s.author?.let { resolve(text("room_composer.quoting", "user" to it)) } ?: resolve(text("room_composer.format.quote"))
+        is Shown.Card -> s.title ?: s.author ?: words(s.text)
+        is Shown.LinkPreview -> s.title ?: s.site ?: s.description
+        Shown.Removed -> resolve(text("room_render.file_removed"))
+        null -> null
+    } ?: node.children.firstNotNullOfOrNull { attachment(it, words, resolve) }
+
+    /** The user's own reaction [emoji] among [reactions], as a tap on it in the menu or the picker gives it; null: not there. */
+    fun ownReaction(emoji: String, reactions: List<ReactionStub>): ReactionStub? =
+        QuickRules.row(listOf(emoji), reactions).first().givenKey?.let { key -> reactions.firstOrNull { it.mine && it.key == key } }
+
+    /** A chosen sort's state: that it is chosen, and its [order]. */
+    fun chosenOrder(chosen: String, order: String): String = menuTitle(chosen, order)
+
+    /**
+     * What a screen reader says when [screen] opens (its pane's title): what its bar shows, or its
+     * own sentence where the bar shows only the workspace. Two screens that can follow each other
+     * never have the same one: it would not be said again. Null: the name is not known yet, or the
+     * screen is not the shell's. [placeholder]: two panes, and no room is open beside the list.
+     */
+    fun paneTitle(screen: Screen, names: PaneNames, placeholder: Boolean = false, resolve: (LocalizedText) -> String): String? {
+        fun of(label: String, name: String?): String? = name?.let(::said)?.let { ofRoom(resolve(text(label)), it) }
+        return when (screen) {
+            Screen.Starting -> resolve(text("mobile.app.starting"))
+            is Screen.StartFailed -> resolve(screen.error)
+            is Screen.AddServer -> resolve(text("add_server.title"))
+            is Screen.Restoring -> resolve(text("mobile.account.restoring"))
+            is Screen.WaitingForSecrets -> resolve(text("mobile.account.waiting_secrets"))
+            is Screen.Login -> names.site?.let(::said)?.let { resolve(text("login.title", "site" to it)) }
+            is Screen.Home -> if (placeholder) resolve(text("mobile.panes.choose_room")) else of("room_composer.ac.rooms", names.workspace)
+            is Screen.Room -> names.room
+            // Not the title alone: the room that opens has it too.
+            is Screen.Opening -> ofRoom(resolve(text("mobile.find.opening")), screen.opening.title)
+            is Screen.Directory -> resolve(text("directory.title"))
+            is Screen.SearchAll -> resolve(text("search.hint_title"))
+            is Screen.New -> resolve(NewRules.title(screen.kind))
+            is Screen.ThreadList -> of("room_header.threads", names.room)
+            is Screen.Search -> of("room_header.search", names.room)
+            // Without the members' number: it comes later and would be said as another title.
+            is Screen.Panel -> DetailsRules.listTitle(screen.kind)?.let(resolve)
+            is Screen.Thread -> names.thread?.let(resolve)
+            is Screen.Account -> of("account.title", names.workspace)
+            is Screen.AppSettings -> resolve(text("settings.title"))
+            is Screen.Profile -> resolve(text("account.profile"))
+            is Screen.Notices -> resolve(text("legal.third_party"))
+            is Screen.Viewer -> screen.media.name?.let(::said) ?: resolve(text("preview.image"))
+            is Screen.Video -> screen.media.name?.let(::said) ?: resolve(text("preview.video"))
+            is Screen.Failed -> resolve(failed(screen.error))
+            Screen.Terms -> resolve(text("legal.terms_title"))
+            Screen.Diagnostics -> null
+        }?.let(::said)
+    }
+
+    /** The sentence of an account that stopped after an error: its screen's line and its title. */
+    fun failed(error: ErrorInfo): LocalizedText = text("mobile.account.failed", "error" to ErrorText.of(error))
+
+    /** What a person has to know of the account's connection. */
+    fun connectionKind(snapshot: AccountSnapshot): ConnectionKind = when {
+        // Suspended, signed out, restoring: no session is expected, and the screen says so.
+        snapshot.phase != AccountPhase.SignedIn -> ConnectionKind.QUIET
+        else -> when (snapshot.connection) {
+            Connection.Online -> ConnectionKind.ONLINE
+            Connection.Connecting -> ConnectionKind.CONNECTING
+            Connection.Offline, is Connection.Reconnecting -> ConnectionKind.LOST
+            is Connection.Failed -> ConnectionKind.FAILED
+        }
+    }
+
+    /** The sentence of [connectionKind]: attempts and seconds are never in it. Null: nothing is said. */
+    fun connectionText(snapshot: AccountSnapshot): LocalizedText? = when (connectionKind(snapshot)) {
+        ConnectionKind.ONLINE -> text("mobile.connection.online")
+        ConnectionKind.CONNECTING -> text("connection.connecting")
+        ConnectionKind.LOST -> text("mobile.connection.lost")
+        ConnectionKind.FAILED -> StatusText.connection(snapshot.phase, snapshot.connection, 0).text
+        ConnectionKind.QUIET -> null
+    }
+
+    /** Whether a failure is said: it was not there [before] and is [after]; one that is there when it is first seen ([before] null) is not. */
+    fun failedNow(before: Boolean?, after: Boolean): Boolean = before == false && after
+}
+
+/** The names a pane's title is made of ([SpokenRules.paneTitle]); null: not known (yet). [site]: the server's own name for the sign-in. */
+data class PaneNames(val workspace: String? = null, val site: String? = null, val room: String? = null, val thread: LocalizedText? = null)
+
+/** The connection as it is said ([SpokenRules.connectionKind]). */
+enum class ConnectionKind { ONLINE, CONNECTING, LOST, FAILED, QUIET }
+
+/**
+ * What a person was told of an account's connection, kept with the account (a rotation says
+ * nothing again). A state is offered to [next] once it held for [waitMs]. Main thread.
+ */
+class ConnectionSaid {
+    /** The last thing said that is not over; null: connected, as far as the person knows. */
+    private var told: Pair<ConnectionKind, LocalizedText?>? = null
+
+    /** "Retry" was tapped and its outcome was not judged yet. */
+    private var asked = false
+    private val tapsFlow = MutableStateFlow(0)
+
+    /** The taps on "Retry" so far: the state after one is judged again, also when it never changed. */
+    val taps: StateFlow<Int> = tapsFlow.asStateFlow()
+
+    /** "Retry" was tapped, and "Connecting…" said for it. */
+    fun tapped() {
+        told = ConnectionKind.CONNECTING to null
+        asked = true
+        tapsFlow.update { it + 1 }
+    }
+
+    /** How long [kind] must hold before it is said: the strip's [delayMs], and after a tap time for its try. */
+    fun waitMs(kind: ConnectionKind, delayMs: Long): Long =
+        if (asked && kind != ConnectionKind.ONLINE) maxOf(delayMs, ListRules.QUIET_STRIP_MS) else delayMs
+
+    /** The connection is [kind] with sentence [text] (a failure's differs by its reason): whether to say it. */
+    fun next(kind: ConnectionKind, text: LocalizedText?): Boolean {
+        // Paused: what was said still stands when the app comes back.
+        if (kind == ConnectionKind.QUIET) return false
+        asked = false
+        val before = told
+        if (kind == ConnectionKind.ONLINE) {
+            told = null
+            return before != null
+        }
+        val same = before?.first == kind && (kind != ConnectionKind.FAILED || before.second == text)
+        // A lost connection is tried again by itself every few seconds: still lost.
+        if (same || kind == ConnectionKind.CONNECTING && before?.first == ConnectionKind.LOST) return false
+        told = kind to text
+        return true
+    }
+}
+
+/**
+ * The room the list comes back from, for the keyboard's focus: one pane only (beside the list the
+ * row never left). Main thread.
+ */
+class LastRoom {
+    private var room: OpenRoom? = null
+
+    /** [screen] is shown. Whatever is neither the list nor over a room ends the way back. */
+    fun seen(screen: Screen, twoPanes: Boolean) {
+        val now = if (screen is Screen.Home) room else of(screen)
+        room = now.takeUnless { twoPanes }
+    }
+
+    /** The room to go back to in the list of [serverId], once. */
+    fun take(serverId: String): String? = room?.takeIf { it.serverId == serverId }?.rid.also { room = null }
+
+    companion object {
+        /** The room of [screen] or under it; null: it belongs to none. */
+        fun of(screen: Screen): OpenRoom? = when (screen) {
+            is Screen.Room -> OpenRoom(screen.serverId, screen.rid)
+            is Screen.Thread -> screen.key.room
+            is Screen.ThreadList -> screen.key.room
+            is Screen.Search -> screen.room
+            is Screen.Panel -> screen.room
+            is Screen.Viewer -> screen.media.room
+            is Screen.Video -> screen.media.room
+            else -> null
+        }
+    }
+}
+
+/**
+ * When a card's failure is said ([SpokenRules.failedNow]), once each. A second failure right after
+ * a try may never show anything in between (the states are conflated), so a try of the user's
+ * ([tried]) counts as "not failed".
+ */
+class FailureWatch(private var tries: Int = 0) {
+    private var failed: Boolean? = null
+
+    /** [now]: how often the user tried so far; true when that is a new try. */
+    fun tried(now: Int): Boolean {
+        if (now == tries) return false
+        tries = now
+        if (failed == true) failed = false
+        return true
+    }
+
+    /** The card shows a failure now, or none; whether to say it. */
+    fun next(now: Boolean): Boolean {
+        val say = SpokenRules.failedNow(failed, now)
+        failed = now
+        return say
+    }
+}
+
+/**
+ * Which card says a failure when several show the same file (a message and a quote of it): the one
+ * where it was last tried ([tried]), once a try; another that shows it once that one is [gone] (a
+ * rotation). A failure nobody tried for here is not said. Main thread.
+ */
+class FailureVoices {
+    /** A try whose failure was not said; [card] null: it is gone. */
+    private class Try(var card: FailureWatch?)
+
+    /** By the file's server and address. */
+    private val tries = HashMap<Pair<String, String>, Try>()
+
+    fun tried(ref: FileRef, card: FailureWatch) {
+        tries[ref.serverId to ref.url] = Try(card)
+    }
+
+    fun gone(ref: FileRef, card: FailureWatch) {
+        tries[ref.serverId to ref.url]?.let { if (it.card === card) it.card = null }
+    }
+
+    /** Whether [card] says the failure of [ref] that it shows now. */
+    fun take(ref: FileRef, card: FailureWatch): Boolean {
+        val key = ref.serverId to ref.url
+        val t = tries[key] ?: return false
+        if (t.card != null && t.card !== card) return false
+        tries.remove(key)
+        return true
+    }
+}
+
+/**
+ * When a list search's outcome is said ([SpokenRules.outcome]): once for each text or filter the
+ * person changed ([key]); not for what the screen opened with ([key], [query]), a further page or
+ * the same list asked again. A list without a [query] (null) is always its key's own.
+ */
+class OutcomeWatch(private var key: Any?, private var query: Long?) {
+    private var due = false
+
+    /** The query of the answer that belonged to the key before: its rows may still show under a new key. */
+    private var old = query
+
+    /** The list is of [key] now, its [query] with an outcome when [known]: whether to say it. */
+    fun next(key: Any?, query: Long?, known: Boolean): Boolean {
+        if (key != this.key) {
+            this.key = key
+            old = this.query
+            due = true
+        }
+        this.query = query
+        if (!due || !known || query != null && query == old) return false
+        due = false
+        return true
+    }
+}
+
+/**
+ * How many messages of others arrived since the last time that was said, kept with the list's
+ * memory ([ListMemory]: a rotation keeps it, a new timeline starts anew). The first timeline with
+ * its first page in only sets the mark; older pages above the mark never count. Main thread.
+ */
+class ArrivalsSaid {
+    /** The newest sent row counted so far; null: there was none. */
+    private var mark: String? = null
+    private var started = false
+
+    /** Without a [mark]: the room was empty, so whatever comes is new. */
+    private var empty = false
+    private var due = 0
+    private var saidAt: Long? = null
+
+    fun seen(t: TimelineSnapshot) {
+        // Saved rows and what comes before the first page are no arrivals.
+        if (t.savedRows || !t.firstPageLoaded) return
+        val from = when (val m = mark) {
+            null -> if (empty) 0 else t.rows.size
+            // The marked row is gone (deleted): a new mark, in silence.
+            else -> t.rows.indexOfLast { it.id == m }.let { if (it < 0) t.rows.size else it + 1 }
+        }
+        if (started) due += t.rows.drop(from).count { !it.author.isMe && it.delivery == Delivery.Sent }
+        started = true
+        mark = t.rows.lastOrNull { it.delivery == Delivery.Sent }?.id
+        empty = mark == null && !t.hasMoreBefore
+    }
+
+    /** How long until what is due may be said, at most every [EVERY_MS]; null: nothing is. */
+    fun waitMs(now: Long): Long? =
+        if (due == 0) null else saidAt?.let { (it + EVERY_MS - now).coerceIn(0, EVERY_MS) } ?: 0
+
+    /** The number to say [now]; it counts as said. */
+    fun take(now: Long): Int {
+        saidAt = now
+        return due.also { due = 0 }
+    }
+
+    companion object {
+        const val EVERY_MS = 5_000L
+    }
+}
+
+/**
+ * The messages whose sending failed and was not said yet, kept with the room's session (a
+ * rotation keeps it). A failure counts also when the row was never seen on its way (offline a
+ * send fails in milliseconds, and the timelines in between are skipped): what is failed and not
+ * known as failed. The first timeline only fills what is known. [next] on the main thread.
+ */
+class FailedSaid {
+    /** The place of a timeline in its room's changes. */
+    data class At(val epoch: ULong, val version: ULong)
+
+    /** A retry the facade took: the timeline before it and the one that shows its start (or its end already). */
+    data class Retry(val before: At, val after: At)
+
+    /** The failures known, and the timeline each was first seen in. */
+    private var known: Map<String, At>? = null
+    private val retryFlow = MutableStateFlow<Map<String, Retry>>(emptyMap())
+
+    /** The retries not judged yet: [next] is asked again when one comes (its failure may be on screen already). */
+    val retries: StateFlow<Map<String, Retry>> = retryFlow.asStateFlow()
+
+    /** The facade took a retry of row [id]: from timeline [after] on a failure is a new one. */
+    fun retried(id: String, before: TimelineSnapshot, after: TimelineSnapshot) =
+        retryFlow.update { it + (id to Retry(at(before), at(after))) }
+
+    /** The rows of [t] whose failure is to be said now. */
+    fun next(t: TimelineSnapshot): List<MessageRow> {
+        val now = at(t)
+        val old = known
+        val judged = retryFlow.value.filterValues { it.after.epoch != now.epoch || now.version >= it.after.version }
+        val failed = t.rows.filter { it.delivery is Delivery.Failed }
+        val new = if (old == null) {
+            emptyList()
+        } else {
+            failed.filter { row ->
+                val since = old[row.id]
+                val retry = judged[row.id]
+                // Failed before the retry and failed after it: again. One said since is not.
+                since == null || retry != null && retry.after.epoch == now.epoch && since.epoch == retry.before.epoch && since.version <= retry.before.version
+            }
+        }
+        // A row that is only gone for now (a timeline that loads anew) stays known.
+        val on = t.rows.mapTo(HashSet()) { it.id }
+        val said = if (old == null) failed else new
+        known = old.orEmpty().filterKeys { id -> id !in on || failed.any { it.id == id } } + said.associate { it.id to now }
+        if (judged.isNotEmpty()) retryFlow.update { all -> all.filterNot { (id, r) -> judged[id] == r } }
+        return new
+    }
+
+    private fun at(t: TimelineSnapshot) = At(t.epoch, t.version)
+}
+
+/** A key that opens a message's menu ([MenuKeys]). */
+enum class MenuKey {
+    /** Enter, the number pad's, the D-pad's centre: a link or a button inside the row has its own. */
+    OPEN,
+
+    /** The menu key: also from inside the row. */
+    MENU,
+}
+
+/** The keys of one message's row: its menu opens when a key goes up that went down here. */
+class MenuKeys {
+    private var held: MenuKey? = null
+
+    /** [key] went down; [own]: the row itself has the focus. Whether the row takes it. */
+    fun down(key: MenuKey, own: Boolean): Boolean {
+        val takes = key == MenuKey.MENU || own
+        held = key.takeIf { takes }
+        return takes
+    }
+
+    /** [key] went up: whether the menu opens. */
+    fun up(key: MenuKey, own: Boolean): Boolean {
+        val opens = held == key && (key == MenuKey.MENU || own)
+        held = null
+        return opens
+    }
+
+    /** The focus left the row. */
+    fun left() {
+        held = null
+    }
+}
+
+/** Texts that are cut at the usual font size and get more room at a larger one. */
+object LargeFont {
+    /** Whether a line's parts may go under each other. */
+    fun wraps(scale: Float): Boolean = scale > 1f
+
+    /** The lines of a name that is one line at the usual size. */
+    fun lines(scale: Float): Int = if (wraps(scale)) 2 else 1
+
+    /** The lines of a room's name in its bar and in the room list, which grow with them. */
+    fun titleLines(scale: Float): Int = if (scale >= 1.5f) 2 else 1
+
+    /** Whether a room's time stands beside its preview, so that its name has the whole line. */
+    fun timeBelow(scale: Float): Boolean = titleLines(scale) > 1
+
+    /** The lines of the connection strip's sentence. */
+    fun stripLines(scale: Float): Int = if (wraps(scale)) 4 else 2
+
+    /** Whether a failed upload's buttons stand under its text; a low window has no height for that. */
+    fun uploadButtonsUnder(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp >= QuoteBars.LOW_WINDOW_DP
+}
+
+object SheetRules {
+    /** Whether a tall sheet opens at its whole height: what lies below a half one is reached neither by Tab nor surely by a screen reader. */
+    fun whole(touchExploration: Boolean, keyboard: Boolean): Boolean = touchExploration || keyboard
+
+    /** Whether a notice stays until it is dismissed: one with an [action], for a person who needs time to reach it. */
+    fun noticeStays(action: Boolean, touchExploration: Boolean, keyboard: Boolean): Boolean = action && (touchExploration || keyboard)
+
+    /** Whether a sheet's buttons scroll with the rest instead of staying on screen: where the keyboard leaves no height for both. */
+    fun buttonsScroll(windowHeightDp: Int, keyboard: Boolean): Boolean = keyboard && windowHeightDp < QuoteBars.LOW_WINDOW_DP
+}
+
+/** What Tab does in a field of several lines ([FocusKeys.tab]). */
+enum class TabMove { NEXT, PREVIOUS, NOTHING }
+
+/** A key that scrolls a text ([FocusKeys.scroll]). */
+enum class ScrollKey { UP, DOWN, PAGE_UP, PAGE_DOWN, LEFT, RIGHT }
+
+/** The keys of a hardware keyboard that move the focus or scroll. */
+object FocusKeys {
+    /**
+     * Tab leaves a field, back with Shift: the move on the key's way down, nothing on its way up.
+     * Both are taken, so that no tab character is typed; null: another key's meaning (with Ctrl,
+     * Alt or Meta), left to the field.
+     */
+    fun tab(down: Boolean, shift: Boolean, ctrl: Boolean, alt: Boolean, meta: Boolean): TabMove? = when {
+        ctrl || alt || meta -> null
+        !down -> TabMove.NOTHING
+        shift -> TabMove.PREVIOUS
+        else -> TabMove.NEXT
+    }
+
+    /** Whether Enter with these keys sends what a field of several lines holds: with Ctrl alone. By itself it is a new line. */
+    fun sends(ctrl: Boolean, shift: Boolean, alt: Boolean, meta: Boolean): Boolean = ctrl && !shift && !alt && !meta
+
+    /**
+     * How far [key] scrolls (px, down is positive): a [line] or the [view]. Null at the end it
+     * scrolls to ([back], [forward]: whether there is more): the key then moves the focus on.
+     * Left and right are a sideways scroll's.
+     */
+    fun scroll(key: ScrollKey, line: Float, view: Float, back: Boolean, forward: Boolean): Float? = when (key) {
+        ScrollKey.UP, ScrollKey.LEFT -> (-line).takeIf { back }
+        ScrollKey.DOWN, ScrollKey.RIGHT -> line.takeIf { forward }
+        ScrollKey.PAGE_UP -> (-view).takeIf { back }
+        ScrollKey.PAGE_DOWN -> view.takeIf { forward }
+    }
+}
+
+/** A button whose work runs (`SubmitButton`): it stays enabled, since a disabled one loses the keyboard's focus, and takes no tap. */
+object SubmitRules {
+    /**
+     * Whether a field takes the focus while its form is sent ([busy]): with the keys of a
+     * [keyboard], whose place it is. At a touch it is disabled: it would open the soft keyboard
+     * again when the answer comes.
+     */
+    fun fieldEnabled(busy: Boolean, keyboard: Boolean): Boolean = !busy || keyboard
+
+    fun enabled(busy: Boolean, enabled: Boolean): Boolean = busy || enabled
+
+    fun takesTap(busy: Boolean, enabled: Boolean): Boolean = enabled && !busy
+}

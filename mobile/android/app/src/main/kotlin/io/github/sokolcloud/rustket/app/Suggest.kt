@@ -243,11 +243,21 @@ data class SuggestRow(
     override fun toString(): String = "SuggestRow(hint=${hint?.key}, subtitle=${subtitle != null}, subtitleText=${subtitleText?.key})"
 }
 
+/** An arrow key over the list of suggestions ([SuggestRules.move]). */
+enum class SuggestKey { UP, DOWN }
+
 object SuggestRules {
-    /** A row's height with two lines at font scale 1 (20 + 16 sp of text and 12 dp of padding: the 48 dp of a touch target). */
+    /** A row's least height: a touch target. */
     const val ROW_DP = 48
 
-    /** The list's title line at font scale 1. */
+    /** A row's padding (dp) and its two lines (20 + 16 sp): at font scale 1 its least height. */
+    private const val ROW_PADDING_DP = 12
+    private const val ROW_TEXT_SP = 36
+
+    /** The title's line (sp). */
+    private const val HEADER_TEXT_SP = 20
+
+    /** The list's title line, at least. */
     const val HEADER_DP = 32
 
     /**
@@ -266,6 +276,9 @@ object SuggestRules {
             SuggestKind.COMMAND -> "room_composer.ac.commands"
         },
     )
+
+    /** The list's [title] with how many rows it has. */
+    fun counted(title: String, count: Int): LocalizedText = text("mobile.composer.suggested", "kind" to title, "count" to count.toString())
 
     /**
      * What [item] shows. A command's hint and description that the server sent as i18n keys
@@ -292,6 +305,26 @@ object SuggestRules {
         )
     }
 
+    /**
+     * The row chosen by the keyboard among [count], after [key]: none until Down is pressed, then
+     * from row to row, staying at the ends.
+     */
+    fun move(index: Int?, count: Int, key: SuggestKey): Int? = when {
+        count == 0 -> null
+        index == null -> 0.takeIf { key == SuggestKey.DOWN }
+        else -> (if (key == SuggestKey.DOWN) index + 1 else index - 1).coerceIn(0, count - 1)
+    }
+
+    /** What a row's [icon] shows and no text of it says: a person's presence, a room's kind; null: nothing. */
+    fun iconText(icon: SuggestIcon): LocalizedText? = when (icon) {
+        is SuggestIcon.User -> RowRules.presenceText(icon.status)
+        is SuggestIcon.Room -> RowRules.kindText(RowRules.kind(icon.kind))
+        else -> null
+    }
+
+    /** What a row is read as: its [title], its [second] line, and what its icon says ([iconText]). */
+    fun spoken(title: String, second: String?, icon: String?): String = listOfNotNull(title, second, icon).joinToString(", ")
+
     private fun generated(key: String): Boolean = L10nTable.entry(key) != null
 
     /**
@@ -304,8 +337,8 @@ object SuggestRules {
      */
     fun maxHeightDp(aboveKeyboardDp: Int, freeDp: Int, fontScale: Float): Int? {
         val scale = fontScale.coerceAtLeast(1f)
-        val row = ceil(ROW_DP * scale).toInt()
-        val header = ceil(HEADER_DP * scale).toInt()
+        val row = maxOf(ROW_DP, ceil(ROW_PADDING_DP + ROW_TEXT_SP * scale).toInt())
+        val header = maxOf(HEADER_DP, ceil(HEADER_TEXT_SP * scale).toInt())
         val five = header + 5 * row
         val two = header + 2 * row
         return minOf((aboveKeyboardDp * 2 / 5).coerceIn(two, five), freeDp).takeIf { it >= header + row }

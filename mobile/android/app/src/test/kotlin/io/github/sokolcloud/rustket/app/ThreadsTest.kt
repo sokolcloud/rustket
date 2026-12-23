@@ -131,7 +131,8 @@ class ThreadsTest {
         assertEquals(text("room_timeline.rc_thread_dot_mention"), ThreadRules.markLabel(ThreadMark(BadgeVariant.MENTION, true)))
         assertEquals(text("room_timeline.rc_thread_dot_all"), ThreadRules.markLabel(ThreadMark(BadgeVariant.GROUP_MENTION, true)))
         assertEquals(text("room_timeline.rc_thread_dot_unread"), ThreadRules.markLabel(ThreadMark(BadgeVariant.THREAD, true)))
-        assertNull(ThreadRules.markLabel(ThreadMark(BadgeVariant.MENTION, false)))
+        // A plain dot has words too, whatever its colour.
+        for (v in BadgeVariant.entries) assertEquals(text("room_timeline.rc_thread_dot_unread"), ThreadRules.markLabel(ThreadMark(v, false)))
         assertEquals(listOf(MenuItem.REPLY_THREAD, MenuItem.QUOTE, MenuItem.COPY_TEXT), MenuRules.entries(listOf(MessageAction.REPLY_IN_THREAD, MessageAction.QUOTE), true))
     }
 

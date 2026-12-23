@@ -8,12 +8,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -47,7 +45,7 @@ import io.github.sokolcloud.rustket.app.TextLimits
  * topic, the announcement and the description as text fields (each text exactly as the room holds
  * it, sent exactly as left; typing and pasting stop at the facade's limits), the type and the switches the record carries, each locked one shown
  * and not editable; Save while something differs; the last outcome's sentence above Save (a
- * refusal of the name under its field). Back with unsaved edits asks first ([AppCore.backFrom]).
+ * refusal of the name also under its field). Back with unsaved edits asks first ([AppCore.backFrom]).
  */
 @Composable
 fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, padding: PaddingValues) {
@@ -58,7 +56,7 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
         ScreenColumn(padding) {
             val e = state.loadError
             if (e == null) {
-                Box48 { CircularProgressIndicator() }
+                Box48 { LoadingRing() }
             } else {
                 ErrorLine(tr(e))
                 TextButton(onClick = form::load, modifier = Modifier.heightIn(min = 48.dp)) { Text(str(R.string.login_retry)) }
@@ -78,6 +76,7 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
         // facade's limit keeps only what fits of what it put in ([TextLimits.fit]), so that the
         // field never shows more than Save sends and the rest of the text is never cut.
         var name by remember(form, state.generation) { mutableStateOf(values.name) }
+        val refused = state.nameLine?.let { tr(it) }
         OutlinedTextField(
             value = name,
             onValueChange = {
@@ -87,10 +86,13 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
             label = { Text(str(R.string.room_panel_name)) },
             singleLine = true,
             enabled = open && !locks.name,
-            isError = state.nameLine != null,
-            supportingText = state.nameLine?.let { l -> { Text(tr(l), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) } },
+            isError = refused != null,
+            supportingText = refused?.let { l -> { Text(l) } },
             trailingIcon = lockIcon(locks.name),
-            modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (locks.name) stateDescription = lockedText },
+            modifier = Modifier.fillMaxWidth().wholeInView().semantics {
+                if (locks.name) stateDescription = lockedText
+                if (refused != null) error(refused)
+            },
         )
         RoomTextField(str(R.string.room_panel_topic), values.topic, state.generation, form, open, locks.topic, lockedText, form::topic)
         RoomTextField(str(R.string.room_panel_announcement), values.announcement, state.generation, form, open, locks.announcement, lockedText, form::announcement)
@@ -101,31 +103,26 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
             SettingSwitch(str(R.string.room_panel_react_when_read_only), null, values.reactWhenReadOnly, open, locks.reactWhenReadOnly, lockedText, form::reactWhenReadOnly)
         }
         SettingSwitch(str(R.string.room_panel_hide_system_messages), null, values.hideSystemMessages, open, locks.hideSystemMessages, lockedText, form::hideSystemMessages)
-        state.line?.let { l ->
-            if (state.lineError) {
-                ErrorLine(tr(l))
+        // The one live place of a refused name too: its field may be off screen.
+        SettingsRules.aboveSave(state)?.let { l ->
+            if (l.error) {
+                ErrorLine(tr(l.text))
             } else {
-                Text(tr(l), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Text(tr(l.text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
         // Beside the refusal: the server saved the fields before the one it refused.
         if (state.partlySaved) {
             Text(str(R.string.mobile_settings_partly_saved), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        val savingText = str(R.string.mobile_settings_saving)
-        Button(
+        SubmitButton(
+            label = str(R.string.room_panel_save),
+            busyLabel = str(R.string.mobile_settings_saving),
+            busy = state.busy,
+            enabled = SettingsRules.offersSave(state),
             onClick = form::save,
-            enabled = SettingsRules.canSave(state),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { if (state.busy) stateDescription = savingText },
-        ) {
-            if (state.busy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(savingText)
-            } else {
-                Text(str(R.string.room_panel_save))
-            }
-        }
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
     Question(core, screen, form, state.asking)
 }
@@ -139,7 +136,9 @@ private fun Question(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm
             AlertDialog(
                 onDismissRequest = { form.confirm(false) },
                 title = { Text(str(if (private) R.string.mobile_settings_make_private else R.string.mobile_settings_make_public)) },
-                text = { Text(str(if (private) R.string.mobile_settings_make_private_body else R.string.mobile_settings_make_public_body)) },
+                text = {
+                    DialogText { Text(str(if (private) R.string.mobile_settings_make_private_body else R.string.mobile_settings_make_public_body)) }
+                },
                 confirmButton = {
                     TextButton(onClick = { form.confirm(true) }) {
                         Text(
@@ -154,7 +153,7 @@ private fun Question(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm
         SettingsAsk.DISCARD -> AlertDialog(
             onDismissRequest = { core.answerDiscard(screen, false) },
             title = { Text(str(R.string.admin_unsaved_title)) },
-            text = { Text(str(R.string.mobile_settings_unsaved)) },
+            text = { DialogText { Text(str(R.string.mobile_settings_unsaved)) } },
             confirmButton = {
                 TextButton(onClick = { core.answerDiscard(screen, true) }) { Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error) }
             },
@@ -204,7 +203,7 @@ private fun RoomTextField(
         minLines = 2,
         maxLines = 8,
         trailingIcon = lockIcon(locked),
-        modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (locked) stateDescription = lockedText },
+        modifier = Modifier.fillMaxWidth().wholeInView().tabLeaves().semantics { if (locked) stateDescription = lockedText },
     )
 }
 

@@ -17,7 +17,8 @@ import androidx.compose.ui.unit.dp
  * modal sheet of the app takes its state from here. A short sheet passes [skipPartiallyExpanded]:
  * with no half state, one Back closes it however it became expanded (content that came late, a
  * drag up); only the message menu and the reaction picker (a grid taller than the screen) keep a
- * half state. The user's card has none: its member's actions lie below a half, and a card
+ * half state (the picker opens whole for a screen reader and the keyboard: [rememberWholeSheet]).
+ * The user's card has none: its member's actions lie below a half, and a card
  * without them gains nothing from one.
  */
 @OptIn(ExperimentalMaterial3Api::class)

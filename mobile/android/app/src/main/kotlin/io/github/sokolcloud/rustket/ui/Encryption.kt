@@ -32,8 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -53,13 +52,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentDataType
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDataType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -87,6 +90,7 @@ import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.KeyRules
 import io.github.sokolcloud.rustket.app.KeysModel
 import io.github.sokolcloud.rustket.app.LeaveStep
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.TimedSnapshot
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Encryption
@@ -242,12 +246,13 @@ private fun ChangeSheet(model: KeysModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(str(R.string.e2e_account_change_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                if (s.cleared && !s.busy) ClearedLine()
                 PassphraseField(
                     s.typed.value,
+                    s.busy,
                     held = { model.change.value.typed.value },
                     take = model::typeNew,
                     label = str(R.string.e2e_account_new_label),
-                    enabled = !s.busy,
                     error = null,
                     imeAction = ImeAction.Next,
                     onDone = null,
@@ -271,22 +276,22 @@ private fun ChangeSheet(model: KeysModel) {
                 }
                 PassphraseField(
                     s.confirm.value,
+                    s.busy,
                     held = { model.change.value.confirm.value },
                     take = model::typeConfirm,
                     label = str(R.string.e2e_account_confirm_label),
-                    enabled = !s.busy,
                     error = KeyRules.mismatch(s)?.let { tr(it) },
                     onDone = model::submitChange,
                 )
                 s.said?.let { ErrorLine(tr(it)) }
                 s.detail?.let { ErrorLine(tr(it)) }
-                if (s.busy) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.e2e_account_change)) }
+                if (s.busy) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.mobile_e2e_changing_password)) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = model::closeChange, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+            TwoButtons { each ->
+                OutlinedButton(onClick = model::closeChange, modifier = each.heightIn(min = 48.dp)) {
                     Text(str(R.string.e2e_cancel))
                 }
-                Button(onClick = model::submitChange, enabled = KeyRules.canChange(s), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                Button(onClick = model::submitChange, enabled = SubmitRules.enabled(s.busy, KeyRules.canChange(s)), modifier = each.heightIn(min = 48.dp)) {
                     Text(str(R.string.e2e_account_change))
                 }
             }
@@ -315,6 +320,7 @@ fun encryptionCovers(entry: AccountEntry?): Boolean {
 @Composable
 private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (() -> Unit)?) {
     val s by model.unlock.collectAsStateWithLifecycle()
+    val field = remember { FocusRequester() }
     ModalBottomSheet(
         onDismissRequest = model::closeUnlock,
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
@@ -337,15 +343,20 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
             ) {
                 Text(str(R.string.e2e_enter_password_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 Text(str(R.string.e2e_enter_password_body), style = MaterialTheme.typography.bodyMedium)
-                PassphraseField(
-                    s.typed.value,
-                    held = { model.unlock.value.typed.value },
-                    take = model::type,
-                    label = str(R.string.e2e_password_label),
-                    enabled = !s.busy,
-                    error = s.said?.let { tr(it) },
-                    onDone = model::submit,
-                )
+                if (s.cleared && !s.busy) ClearedLine()
+                // Why the button is off though a passphrase is typed.
+                if (s.waiting) Text(str(R.string.e2e_account_state_loading), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.focusRequester(field)) {
+                    PassphraseField(
+                        s.typed.value,
+                        s.busy,
+                        held = { model.unlock.value.typed.value },
+                        take = model::type,
+                        label = str(R.string.e2e_password_label),
+                        error = s.said?.let { tr(it) },
+                        onDone = model::submit,
+                    )
+                }
                 // After a wrong one: it cannot be recovered here, and what can be done.
                 EncryptionRules.lostHint(s, resetOffered = onForgot != null)?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (onForgot != null) {
@@ -353,13 +364,15 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
                 }
                 s.detail?.let { ErrorLine(tr(it)) }
                 if (insecure) InsecureNote()
-                if (s.busy) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.e2e_enable_encryption)) }
+                if (s.busy) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.mobile_e2e_checking_password)) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = model::later, enabled = !s.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+            TwoButtons { each ->
+                OutlinedButton(onClick = model::later, enabled = !s.busy, modifier = each.heightIn(min = 48.dp)) {
                     Text(str(R.string.e2e_later))
                 }
-                Button(onClick = model::submit, enabled = !s.busy && !s.waiting && !s.typed.isEmpty, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                val on = SubmitRules.enabled(s.busy, !s.waiting && !s.typed.isEmpty)
+                // A wrong passphrase empties the field, which turns the button off: back to it.
+                Button(onClick = model::submit, enabled = on, modifier = each.heightIn(min = 48.dp).focusGoesOn(on) { field.requestFocus() }) {
                     Text(str(R.string.e2e_enable_encryption))
                 }
             }
@@ -370,17 +383,18 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
 /**
  * The passphrase's secure field: its text state remembered (never saved) and seeded from the
  * model, which holds the value; each edit reaches the model before the field shows it, and a
- * value the model emptied (a wrong passphrase, the background) empties the field. Its autofill
- * hint replaces the secure field's own "password" ([EncryptionRules.AUTOFILL_HINT]): nothing to
- * fill, nothing to save.
+ * value the model emptied (a wrong passphrase, the background) empties the field. While
+ * the call runs ([busy]) the model takes no edit; with a keyboard the field is not disabled then
+ * ([fieldEnabled]). Its autofill hint replaces the secure field's own "password"
+ * ([EncryptionRules.AUTOFILL_HINT]): nothing to fill, nothing to save.
  */
 @Composable
 private fun PassphraseField(
     value: String,
+    busy: Boolean,
     held: () -> String,
     take: (String) -> Boolean,
     label: String,
-    enabled: Boolean,
     error: String?,
     imeAction: ImeAction = ImeAction.Done,
     onDone: (() -> Unit)?,
@@ -405,17 +419,17 @@ private fun PassphraseField(
     val hint = ContentType(EncryptionRules.AUTOFILL_HINT)
     OutlinedSecureTextField(
         state = state,
+        enabled = fieldEnabled(busy),
         // No autofill value at all: the framework then starts no session for this field, so
         // nothing typed here reaches a password manager.
-        modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None }.secretText(state, hidden = !shown),
-        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None; if (error != null) error(error) }.secretText(state, hidden = !shown),
         label = { Text(label) },
         trailingIcon = {
-            IconToggleButton(checked = shown, onCheckedChange = { shown = it }) {
+            IconButton(onClick = { shown = !shown }) {
                 Icon(if (shown) AppIcons.Hide else AppIcons.Visibility, contentDescription = tr(EncryptionRules.toggleLabel(shown)))
             }
         },
-        supportingText = error?.let { { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) } },
+        supportingText = error?.let { { Text(it) } },
         isError = error != null,
         inputTransformation = input,
         textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
@@ -516,7 +530,7 @@ private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean)
                             s.readDetail?.let { ErrorLine(tr(it)) }
                             TextButton(onClick = model::retryRead, modifier = Modifier.heightIn(min = 48.dp)) { Text(str(R.string.e2e_retry)) }
                         }
-                        else -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+                        else -> LoadingBar(Modifier.fillMaxWidth().padding(vertical = 16.dp), str(R.string.e2e_account_state_loading))
                     }
                     if (insecure) InsecureNote()
                     s.said?.let { said ->
@@ -526,15 +540,15 @@ private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean)
                             Text(str(R.string.e2e_retry))
                         }
                     }
-                    if (s.saving) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.e2e_i_saved)) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = model::closeSave, enabled = !s.holding, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    if (s.saving) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.mobile_settings_saving)) }
+                    TwoButtons { each ->
+                        OutlinedButton(onClick = model::closeSave, enabled = !s.holding, modifier = each.heightIn(min = 48.dp)) {
                             Text(str(R.string.e2e_later))
                         }
                         Button(
                             onClick = model::askSaved,
-                            enabled = !s.saving && s.passphrase != null,
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            enabled = SubmitRules.enabled(s.saving, s.passphrase != null),
+                            modifier = each.heightIn(min = 48.dp),
                         ) { Text(str(R.string.e2e_i_saved)) }
                     }
                 }
@@ -569,7 +583,13 @@ fun LeaveDialogs(core: AppCore) {
         LeaveStep.ASKING -> AlertDialog(
             onDismissRequest = core::cancelLeave,
             title = { Text(label, maxLines = 2) },
-            text = { LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp)) },
+            text = {
+                DialogText {
+                    Text(str(R.string.mobile_details_busy))
+                    // The words are above it.
+                    LoadingBar(Modifier.clearAndSetSemantics {}.fillMaxWidth().padding(vertical = 8.dp))
+                }
+            },
             confirmButton = {},
             dismissButton = { TextButton(onClick = core::cancelLeave) { Text(str(R.string.e2e_cancel)) } },
         )
@@ -637,13 +657,12 @@ fun EncryptedBodyView(core: AppCore, serverId: String, body: EncryptedRoomBody, 
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) {}) {
+                Column(Modifier.weight(1f).padding(vertical = 4.dp).semantics(mergeDescendants = true) { heading() }) {
                     Text(
                         tr(body.title),
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         tr(body.text),

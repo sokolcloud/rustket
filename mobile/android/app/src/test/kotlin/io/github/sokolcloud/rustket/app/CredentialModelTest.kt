@@ -742,6 +742,11 @@ class CredentialModelTest {
         assertTrue(s.typed.isEmpty())
         // The fields start again hidden.
         assertEquals(before.hidden + 1, s.hidden)
+        // Said until the next letter; a second trip changes nothing of that.
+        assertFalse(before.cleared)
+        assertTrue(s.cleared)
+        c.background()
+        assertTrue(c.state.value.cleared)
         // The check follows the emptied fields: no "required" before the person types again.
         same("checked", "" to "", lastCheck)
         assertNull(CredentialRules.error(s, CredentialField.NEW_PASSWORD))
@@ -1206,5 +1211,45 @@ class CredentialModelTest {
             assertEquals(i, c.state.value.form.confirm.length)
         }
         same("the burst", pw, c.state.value.form.confirm)
+    }
+
+    @Test
+    fun onlyWhatWasEmptiedIsSaidUntilTheNextLetter() = runBlocking<Unit> {
+        current = credProfile(CredentialFactor.TOTP)
+        val (_, c) = models()
+        opened(c, CredentialKind.EMAIL)
+        c.type(CredentialField.ADDRESS, "new@example.org")
+        // The address stays: nothing to say.
+        c.background()
+        assertFalse(c.state.value.cleared)
+        c.type(CredentialField.PROOF, "123456")
+        c.background()
+        assertTrue(c.state.value.cleared)
+        assertTrue(c.type(CredentialField.ADDRESS, "newer@example.org"))
+        assertFalse(c.state.value.cleared)
+        c.type(CredentialField.PROOF, "1")
+        c.background()
+        c.close()
+        assertFalse(c.state.value.cleared)
+    }
+
+    @Test
+    fun doneSaysAnUnmetRuleAtTheNewPassword() = runBlocking<Unit> {
+        current = credProfile(CredentialFactor.PASSWORD)
+        val (_, c) = models()
+        opened(c, CredentialKind.PASSWORD)
+        // Nothing typed yet, or every rule met: nothing to say.
+        c.sayUnmet()
+        assertNull(c.state.value.fieldError)
+        typePassword(c, "short")
+        assertTrue(c.state.value.check!!.unmet.isNotEmpty())
+        c.sayUnmet()
+        assertEquals(text("account.err_password_policy"), CredentialRules.error(c.state.value, CredentialField.NEW_PASSWORD))
+        // Typing takes it back.
+        typePassword(c, "Secret-123")
+        assertNull(c.state.value.fieldError)
+        c.sayUnmet()
+        assertNull(c.state.value.fieldError)
+        assertTrue(sent.isEmpty())
     }
 }

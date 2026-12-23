@@ -124,6 +124,9 @@ data class TimelineView(
     fun bar(row: RoomRow?, visible: Boolean): UnreadBar? =
         UnreadBarRules.bar(row, snapshot, visible, firstBelow, firstShown, waitedLong)
 
+    /** The id of the oldest message on the list. */
+    val oldest: String? get() = (items.lastOrNull { it is TimelineItem.Message } as? TimelineItem.Message)?.row?.id
+
     /** The list index of message [id], null when it is not loaded. */
     fun indexOf(id: String): Int? = index[TimelineItem.messageKey(id)]
 

@@ -248,6 +248,8 @@ class RoomSettingsTest {
             f.save()
             val s = f.state.await("refused $refusal") { !it.busy && it.nameLine != null }
             assertEquals(text(sentence), s.nameLine)
+            // Also right above Save, where the tap was.
+            assertEquals(CardLine(text(sentence), error = true), SettingsRules.aboveSave(s))
             assertNull(s.line)
             assertFalse(s.saved)
             // The user's edits stay; the field not edited shows what the room holds now.
@@ -510,5 +512,32 @@ class RoomSettingsTest {
         f.announcement("secret announcement")
         val written = listOf(f.toString(), f.state.value.toString(), f.state.value.values.toString(), f.edits().toString(), edits.toString())
         for (w in written) assertFalse(w, w.contains("secret"))
+    }
+
+    @Test
+    fun saveStaysOnUnderItsOwnQuestion() = runBlocking<Unit> {
+        record = roomSettings(name = "a", private = false)
+        val f = form()
+        ready(f)
+        assertFalse(SettingsRules.offersSave(f.state.value))
+        f.private(true)
+        f.save()
+        val s = f.state.value
+        assertEquals(SettingsAsk.MAKE_PRIVATE, s.asking)
+        // It takes no tap, and is not turned off: that would lose the keyboard's focus.
+        assertFalse(SettingsRules.canSave(s))
+        assertTrue(SettingsRules.offersSave(s))
+        assertFalse(SettingsRules.offersSave(s.copy(busy = true)))
+        assertFalse(SettingsRules.offersSave(s.copy(saved = true)))
+    }
+
+    @Test
+    fun whatStandsAboveSaveIsTheLastOutcome() {
+        val line = text("mobile.settings.maybe_saved")
+        assertNull(SettingsRules.aboveSave(SettingsState()))
+        assertEquals(CardLine(line, error = true), SettingsRules.aboveSave(SettingsState(line = line, lineError = true)))
+        assertEquals(CardLine(line, error = false), SettingsRules.aboveSave(SettingsState(line = line)))
+        val name = text("room_panel.err_duplicate_name")
+        assertEquals(CardLine(name, error = true), SettingsRules.aboveSave(SettingsState(nameLine = name)))
     }
 }

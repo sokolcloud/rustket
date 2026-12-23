@@ -20,6 +20,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -141,7 +142,7 @@ class FileHost(
      * The picker answered [target] (null: the user cancelled): the pending file is copied there
      * off the main thread ([SaveRules]). The picker made the document before it answered: when
      * there is nothing to copy into it (the process died meanwhile, the download went) or the
-     * copy fails, it is deleted and the user told, never left empty or partial without a word.
+     * copy fails, it is deleted and the user told, as when it was saved; never left empty or partial without a word.
      * The picker also hands back an existing file the user chose to overwrite: one the copy did
      * not open is left as it was ([SaveRules.deletes]).
      */
@@ -167,8 +168,8 @@ class FileHost(
                         // Not deletable (another provider's rules): the sentence still says it failed.
                     }
                 }
-                core.post(text("mobile.files.save_failed"))
             }
+            SaveRules.sentence(step, after)?.let(core::post)
         }
     }
 
@@ -223,7 +224,7 @@ fun FileActionsHost(core: AppCore, content: @Composable () -> Unit) {
     noApp?.let { ref ->
         AlertDialog(
             onDismissRequest = { noApp = null },
-            text = { Text(str(R.string.mobile_files_no_app)) },
+            text = { DialogText { Text(str(R.string.mobile_files_no_app)) } },
             confirmButton = {
                 TextButton(onClick = {
                     noApp = null
@@ -242,7 +243,13 @@ private val FileRefSaver = androidx.compose.runtime.saveable.listSaver<FileRef?,
 )
 
 /** A file's download as the screens use it: its state, and actions that download first when needed. */
-class FileActor(val ref: FileRef, val state: State<DownloadState>, private val run: (String) -> Unit) {
+class FileActor(
+    val ref: FileRef,
+    val state: State<DownloadState>,
+    /** How often a download was started here, so that a card tells a new failure from the last one. */
+    val tries: State<Int>,
+    private val run: (String) -> Unit,
+) {
     /** Does [action] with the file, downloading it first when it is not here. */
     fun act(action: FileAction) = run(action.name)
 
@@ -279,8 +286,9 @@ fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, play:
         }
     }
     val scope = rememberCoroutineScope()
-    return remember(ref, flow, downloads, host) {
-        FileActor(ref, state) { action ->
+    val tries = remember(ref) { mutableIntStateOf(0) }
+    return remember(ref, flow, downloads, host, tries) {
+        FileActor(ref, state, tries) { action ->
             // Whether the file is still here, and a start (which looks too), off the main thread;
             // the action itself back on it.
             scope.launch {
@@ -290,6 +298,8 @@ fun rememberFileActor(core: AppCore, ref: FileRef, maxBytes: Long? = null, play:
                     val file = (s as DownloadState.Done).file
                     if (action == PLAY) onPlay?.invoke() else host?.perform(FileAction.valueOf(action), file, ref)
                 } else {
+                    // Before the start: a failure seen after it belongs to this try.
+                    tries.intValue++
                     withContext(Dispatchers.IO) { downloads?.start(ref.url, ref.name, maxBytes) }
                     pending = action
                 }

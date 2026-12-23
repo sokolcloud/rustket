@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,8 +23,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -61,8 +62,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
@@ -77,15 +80,21 @@ import io.github.sokolcloud.rustket.app.Decoding
 import io.github.sokolcloud.rustket.app.FileProblem
 import io.github.sokolcloud.rustket.app.FileRoute
 import io.github.sokolcloud.rustket.app.FileSizes
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.PickedItem
 import io.github.sokolcloud.rustket.app.PickedMeta
 import io.github.sokolcloud.rustket.app.PickedRules
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.SendKind
+import io.github.sokolcloud.rustket.app.SendSheet
 import io.github.sokolcloud.rustket.app.SheetItem
 import io.github.sokolcloud.rustket.app.SheetLabel
+import io.github.sokolcloud.rustket.app.SheetRules
+import io.github.sokolcloud.rustket.app.SheetState
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.StagedCopy
 import io.github.sokolcloud.rustket.app.Staging
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.UploadLine
 import io.github.sokolcloud.rustket.app.UploadStrip
 import io.github.sokolcloud.rustket.app.ViewerDecode
@@ -237,7 +246,15 @@ fun AttachButton(onClick: () -> Unit) {
 @Composable
 fun AttachSheet(attach: Attach, warning: LocalizedText?, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
+        // The sheet has no title: it is named as the button that opened it.
+        val title = str(R.string.mobile_attach_button)
+        Column(
+            Modifier.semantics { paneTitle = title }
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 8.dp),
+        ) {
             if (warning != null) {
                 Text(
                     tr(warning),
@@ -302,49 +319,71 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
         setOf(SheetValue.Hidden, SheetValue.Expanded),
         confirmValueChange = { it != SheetValue.Hidden || !sending },
     )
+    val window = LocalWindowLayout.current
+    val buttonsScroll = SheetRules.buttonsScroll(window.heightDp, window.keyboard)
     ModalBottomSheet(onDismissRequest = sheet::dismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(
-                str(R.string.mobile_send_files_title),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
-            )
-            FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
-            LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(state.items, key = { it.key }) { item -> SheetLine(item, route, enabled = !state.sending) { sheet.remove(item.key) } }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            var value by remember(sheet) { mutableStateOf(TextFieldValue(state.text, TextRange(state.text.length))) }
-            // The sheet emptied the field (its text went with a file).
-            LaunchedEffect(state.text) { if (state.text != value.text) value = TextFieldValue(state.text, TextRange(state.text.length)) }
-            state.textProblem?.let { ErrorLine(problemText(it)) }
-            TextField(
-                value = value,
-                onValueChange = {
-                    value = it
-                    sheet.setText(it.text)
-                },
-                placeholder = { Text(tr(text("room_composer.upload.message_hint"))) },
-                maxLines = 4,
-                readOnly = state.sending,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            ) {
-                TextButton(onClick = sheet::dismiss, enabled = !state.sending) { Text(str(R.string.app_cancel)) }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = sheet::send, enabled = state.canSend) {
-                    if (state.sending) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(str(R.string.room_composer_send))
+            // One scroll for all but the buttons, so that a large font reaches the field and every file.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(
+                    str(R.string.mobile_send_files_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
+                )
+                FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
+                for (item in state.items) {
+                    key(item.key) { SheetLine(item, route, enabled = !state.sending) { sheet.remove(item.key) } }
                 }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                var value by remember(sheet) { mutableStateOf(TextFieldValue(state.text, TextRange(state.text.length))) }
+                // The sheet emptied the field (its text went with a file).
+                LaunchedEffect(state.text) { if (state.text != value.text) value = TextFieldValue(state.text, TextRange(state.text.length)) }
+                state.textProblem?.let { ErrorLine(problemText(it)) }
+                val hint = tr(text("room_composer.upload.message_hint"))
+                TextField(
+                    value = value,
+                    onValueChange = {
+                        value = it
+                        sheet.setText(it.text)
+                    },
+                    placeholder = { Text(hint) },
+                    maxLines = 4,
+                    readOnly = state.sending,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth().ctrlEnter(sheet::send).tabLeaves().fieldHint(value.text, hint),
+                )
+                if (buttonsScroll) SheetButtons(state, sheet)
             }
+            if (!buttonsScroll) SheetButtons(state, sheet)
+        }
+    }
+}
+
+/** "Cancel" and "Send"; while the files go "Send" keeps its place and the focus ([SubmitRules]). */
+@Composable
+private fun SheetButtons(state: SheetState, sheet: SendSheet) {
+    val sending = str(R.string.mobile_room_sending)
+    Row(
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    ) {
+        TextButton(onClick = sheet::dismiss, enabled = !state.sending) { Text(str(R.string.app_cancel)) }
+        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) sheet.send() },
+            enabled = SubmitRules.enabled(state.sending, state.canSend),
+            modifier = Modifier.semantics { if (state.sending) stateDescription = sending },
+        ) {
+            if (state.sending) {
+                CircularProgressIndicator(
+                    modifier = Modifier.clearAndSetSemantics {}.size(18.dp),
+                    color = LocalContentColor.current,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(str(R.string.room_composer_send))
         }
     }
 }
@@ -456,37 +495,47 @@ private class Held<T>(val value: T)
  * The uploads strip above the composer: per upload its name, a progress bar (turning while it
  * waits) and Cancel, or, failed, its sentence with Retry and Discard. A bounded place that
  * scrolls; it draws what the facade's list says ([UploadStrip]) and changes nothing before.
+ * [onLeft]: the button with the keyboard's focus went with its upload's state.
  */
 @Composable
-fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int) {
+fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, onLeft: () -> Unit) {
     val rows by session.uploads.collectAsStateWithLifecycle()
     val busy by session.uploadBusy.collectAsStateWithLifecycle()
     val lines = remember(rows, header?.send, header?.uploadMaxBytes) {
         UploadStrip.lines(rows, header?.send, header?.uploadMaxBytes?.toSafeLong())
     }
-    if (lines.isEmpty()) return
     val title = str(R.string.mobile_uploads_title)
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(
-            Modifier
-                .heightIn(max = maxHeightDp.dp)
-                .verticalScroll(rememberScrollState())
-                .semantics { contentDescription = title }
-                .padding(vertical = 4.dp),
-        ) {
-            for (line in lines) UploadLineView(line, busy = line.id in busy, session)
+    Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, onLeft)) {
+        if (lines.isEmpty()) return@Box
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .heightIn(max = maxHeightDp.dp)
+                    .verticalScroll(rememberScrollState())
+                    .semantics { contentDescription = title }
+                    .padding(vertical = 4.dp),
+            ) {
+                for (line in lines) UploadLineView(line, busy = line.id in busy, session)
+            }
         }
     }
 }
 
 @Composable
 private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession) {
+    val working = str(R.string.mobile_details_busy)
+    // A large font leaves the text no room beside the two buttons.
+    val under = LargeFont.uploadButtonsUnder(LocalDensity.current.fontScale, LocalWindowLayout.current.heightDp)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp)) {
         Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
             Text(line.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val failed = line.failed
             if (failed != null) {
-                ErrorLine(problemText(failed))
+                val reason = problemText(failed)
+                ErrorLine(reason, spoken = SpokenRules.about(line.name, reason))
+                if (under) {
+                    FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { FailedUploadButtons(line, busy, session) }
+                }
             } else {
                 val progress = line.progress
                 val said = if (progress == null) {
@@ -499,12 +548,26 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession
             }
         }
         if (line.failed != null) {
-            TextButton(onClick = { session.retryUpload(line.id) }, enabled = !busy) { Text(str(R.string.room_timeline_retry)) }
-            TextButton(onClick = { session.discardUpload(line.id) }, enabled = !busy) { Text(str(R.string.room_timeline_discard)) }
+            if (!under) FailedUploadButtons(line, busy, session)
         } else {
-            IconButton(onClick = { session.cancelUpload(line.id) }, enabled = !busy) {
+            IconButton(onClick = { if (!busy) session.cancelUpload(line.id) }, modifier = Modifier.semantics { if (busy) stateDescription = working }) {
                 Icon(AppIcons.Close, contentDescription = tr(text("mobile.uploads.cancel", "name" to line.name)))
             }
         }
+    }
+}
+
+/** "Retry" and "Discard" of a failed upload, read with the file's name. While its call runs they stay on (the keyboard's focus) and take no tap. */
+@Composable
+private fun FailedUploadButtons(line: UploadLine, busy: Boolean, session: RoomSession) {
+    val retry = str(R.string.mobile_uploads_retry, line.name)
+    val discard = str(R.string.mobile_uploads_discard, line.name)
+    val working = str(R.string.mobile_details_busy)
+    val said = Modifier.semantics { if (busy) stateDescription = working }
+    TextButton(onClick = { if (!busy) session.retryUpload(line.id) }, modifier = said) {
+        Text(str(R.string.room_timeline_retry), modifier = Modifier.semantics { contentDescription = retry })
+    }
+    TextButton(onClick = { if (!busy) session.discardUpload(line.id) }, modifier = said) {
+        Text(str(R.string.room_timeline_discard), modifier = Modifier.semantics { contentDescription = discard })
     }
 }

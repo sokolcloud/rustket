@@ -28,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.sokolcloud.rustket.R
@@ -98,6 +97,7 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
                         failed = true
                         true
                     }
+                    video.contentDescription = media.name ?: context.getString(R.string.room_render_file)
                     video.setVideoPath(file.path)
                     view = video
                     FrameLayout(context).apply {
@@ -121,11 +121,11 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
             ) {
                 when {
                     failed -> {
-                        Text(str(R.string.mobile_video_unplayable), color = Color.White, textAlign = TextAlign.Center)
+                        OnBlack(str(R.string.mobile_video_unplayable))
                         Button(onClick = { actor.act(FileAction.OPEN_WITH) }) { Text(str(R.string.mobile_files_open_with)) }
                     }
                     file != null && there == false -> {
-                        Text(str(R.string.mobile_files_gone), color = Color.White, textAlign = TextAlign.Center)
+                        OnBlack(str(R.string.mobile_files_gone))
                         Button(onClick = start) { Text(str(R.string.room_render_download)) }
                     }
                     file != null -> Unit
@@ -136,7 +136,7 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
                         Button(onClick = { core.downloads(ref.serverId)?.cancel(ref.url) }) { Text(str(R.string.mobile_files_cancel_download)) }
                     }
                     state is DownloadState.Failed -> {
-                        Text(tr(state.error), color = Color.White, textAlign = TextAlign.Center)
+                        OnBlack(tr(state.error))
                         Button(onClick = start) { Text(str(R.string.room_timeline_retry)) }
                     }
                     else -> Button(onClick = start) { Text(str(R.string.room_render_download)) }

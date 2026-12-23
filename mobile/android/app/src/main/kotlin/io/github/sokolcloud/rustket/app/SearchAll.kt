@@ -70,15 +70,15 @@ sealed interface AllItem {
         override fun toString(): String = "Hit"
     }
 
-    /** "Show all [count]" ([expanded] false) or "Show less" of room [rid]. */
-    data class Toggle(val rid: String, val count: UInt, val expanded: Boolean) : AllItem {
+    /** "Show all [count]" ([expanded] false) or "Show less" of room [rid], named [roomName]. */
+    data class Toggle(val rid: String, val count: UInt, val expanded: Boolean, val roomName: String) : AllItem {
         override val key: String get() = "t:$rid"
 
         override fun toString(): String = "Toggle(count=$count, expanded=$expanded)"
     }
 
     /** "More in this room": the server's answer was cut; opens the room's own search with the same text. */
-    data class More(val rid: String) : AllItem {
+    data class More(val rid: String, val roomName: String) : AllItem {
         override val key: String get() = "m:$rid"
 
         override fun toString(): String = "More"
@@ -250,8 +250,8 @@ object SearchAllRules {
             val open = g.rid in expanded
             val hits = if (open) full[g.rid]?.takeIf { it.isNotEmpty() } ?: g.hits else g.hits
             for (h in hits) add(AllItem.Hit(g.rid, h, g.name))
-            if (g.count > GROUP_HITS) add(AllItem.Toggle(g.rid, g.count, open))
-            if (g.cut) add(AllItem.More(g.rid))
+            if (g.count > GROUP_HITS) add(AllItem.Toggle(g.rid, g.count, open, g.name))
+            if (g.cut) add(AllItem.More(g.rid, g.name))
         }
         if (snapshot.groupsMore > 0u) add(AllItem.MoreRooms(snapshot.groupsMore))
         return out
@@ -273,13 +273,25 @@ object SearchAllRules {
     fun dimmed(s: SearchAllState): Boolean = s.items.isNotEmpty() && (s.asking || s.stale || s.problem != null)
 
     /**
+     * How the lines are drawn: paler while newer ones are awaited, still readable; not when the
+     * search has a problem (nothing newer comes: the status says of which search they are).
+     */
+    fun listAlpha(s: SearchAllState): Float = if (dimmed(s) && s.problem == null) 0.75f else 1f
+
+    /**
      * Whether "Show all" / "Show less" take a tap: only on the live search's lines (not dimmed, of
      * a handle that has not ended). Otherwise they are disabled rows ("More in this room" and the
      * hits stay enabled: they work on any lines).
      */
     fun toggles(s: SearchAllState): Boolean = !dimmed(s) && !s.ended && s.lines.serial != null
 
+    /** The status line; over lines that are not the field's text's ([dimmed]) it says so. */
     fun status(s: SearchAllState): SearchAllStatus {
+        val status = statusOf(s)
+        return if (dimmed(s)) status.copy(lines = status.lines + text("mobile.search_all.previous")) else status
+    }
+
+    private fun statusOf(s: SearchAllState): SearchAllStatus {
         when (val p = s.problem) {
             is SearchAllProblem.OpenFailed -> return SearchAllStatus(lines = listOf(p.why), action = StatusAction.RETRY)
             is SearchAllProblem.Offline -> return SearchAllStatus(

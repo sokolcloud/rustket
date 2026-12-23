@@ -477,6 +477,8 @@ class RoomListTest {
         assertEquals(text("mobile.room_mark.thread"), RowRules.badgeKindText(Badge(1u, BadgeTone.THREAD)))
         assertNull(RowRules.badgeKindText(Badge(2u, BadgeTone.UNREAD)))
         assertNull(RowRules.badgeKindText(Badge(2u, BadgeTone.MUTED)))
+        // A folded section's mark by its colour alone.
+        for (tone in BadgeTone.entries) assertEquals(RowRules.badgeKindText(Badge(1u, tone)), RowRules.badgeKindText(tone))
         BadgeTone.entries.mapNotNull { RowRules.badgeKindText(Badge(1u, it)) }.forEach(::assertResolvable)
         // Unread without a number (bold only): said; read: nothing; with a badge: the badge says it.
         assertEquals(text("mobile.room_mark.unread"), RowRules.unreadText(look(NONE.copy(highlighted = true, marked = true))))

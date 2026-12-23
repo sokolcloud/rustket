@@ -25,30 +25,38 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,9 +70,11 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.BadgePalette
 import io.github.sokolcloud.rustket.app.BadgeTone
 import io.github.sokolcloud.rustket.app.FoldMark
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.ListContent
 import io.github.sokolcloud.rustket.app.ListHold
 import io.github.sokolcloud.rustket.app.ListRules
+import io.github.sokolcloud.rustket.app.OutcomeWatch
 import io.github.sokolcloud.rustket.app.RoomItem
 import io.github.sokolcloud.rustket.app.RoomListView
 import io.github.sokolcloud.rustket.app.RoomTime
@@ -97,6 +107,9 @@ fun RoomListScreen(
     val bottom = if (newButton) NEW_BUTTON_SPACE else 0.dp
     val view by entry.view.collectAsStateWithLifecycle()
     val search by entry.search.collectAsStateWithLifecycle()
+    // From the moment the search opens, so that its first text counts as a change.
+    val outcome = remember(entry, search == null) { OutcomeWatch(search?.filter.orEmpty().trim(), null) }
+    if (search?.filter.isNullOrBlank()) OutcomeSayBy(outcome, "", null, null)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -110,9 +123,9 @@ fun RoomListScreen(
         HeldList(view, filter, listState) { content ->
             when {
                 // The search's own rows, then the people and rooms the server adds.
-                filter.isNotBlank() -> SearchRooms(core, entry, content, filter, listState, bottom, selected)
+                filter.isNotBlank() -> SearchRooms(core, entry, content, filter, outcome, listState, bottom, selected)
                 else -> when (content) {
-                ListContent.Searching -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                ListContent.Searching -> LoadingBar(Modifier.fillMaxWidth())
                 ListContent.Loading -> Centered { Progress(str(R.string.app_loading_rooms)) }
                 ListContent.NoRooms -> Centered { Quiet(str(R.string.sidebar_no_rooms)) }
                 ListContent.NothingFound -> Centered { Quiet(str(R.string.sidebar_no_results)) }
@@ -191,16 +204,18 @@ private fun HeldList(
 @Composable
 private fun Rooms(core: AppCore, entry: AccountEntry, view: RoomListView, listState: LazyListState, bottom: Dp, selected: String?) {
     val (roomTime, now) = rememberRoomTime()
+    val back = backRow(entry.serverId, listState) { key -> (view.items.firstOrNull { it.key == key } as? RoomItem.Room)?.row?.rid }
     BoundedRows(Widths.List) { side ->
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(start = side, end = side, bottom = bottom),
-            modifier = Modifier.fillMaxSize(),
+            // Read after what stands around the list, "New" too: its rows load without end.
+            modifier = Modifier.fillMaxSize().semantics { traversalIndex = 1f },
         ) {
             items(view.items, key = { it.key }, contentType = { if (it is RoomItem.Header) 0 else 1 }) { item ->
                 when (item) {
                     is RoomItem.Header -> SectionHeader(item) { core.toggleSection(entry.serverId, item.sectionId) }
-                    is RoomItem.Room -> RoomLine(core, entry.serverId, item, roomTime, now, selected = item.row.rid == selected)
+                    is RoomItem.Room -> RoomLine(core, entry.serverId, item, roomTime, now, selected = item.row.rid == selected, back = back.takeIf { it.value == item.key })
                 }
             }
         }
@@ -217,6 +232,7 @@ private fun SearchRooms(
     entry: AccountEntry,
     content: ListContent,
     filter: String,
+    outcome: OutcomeWatch,
     listState: LazyListState,
     bottom: Dp,
     selected: String?,
@@ -229,6 +245,10 @@ private fun SearchRooms(
     val lines = remember(content, find, filter, shown) {
         SearchLines.of(content, find, filter, partner = shown::directWith) { shown.row(it) != null }
     }
+    OutcomeSayBy(outcome, filter.trim(), null, SearchLines.outcome(lines))
+    val back = backRow(entry.serverId, listState) { key ->
+        ((lines.firstOrNull { it.key == key } as? SearchItem.Own)?.item as? RoomItem.Room)?.row?.rid
+    }
     BoundedRows(Widths.List) { side ->
         LazyColumn(
             state = listState,
@@ -239,9 +259,9 @@ private fun SearchRooms(
                 when (line) {
                     is SearchItem.Own -> when (val item = line.item) {
                         is RoomItem.Header -> SectionHeader(item) { core.toggleSection(entry.serverId, item.sectionId) }
-                        is RoomItem.Room -> RoomLine(core, entry.serverId, item, roomTime, now, selected = item.row.rid == selected)
+                        is RoomItem.Room -> RoomLine(core, entry.serverId, item, roomTime, now, selected = item.row.rid == selected, back = back.takeIf { it.value == line.key })
                     }
-                    SearchItem.Waiting -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    SearchItem.Waiting -> LoadingBar(Modifier.fillMaxWidth())
                     is SearchItem.Title -> FoundTitle(tr(line.text))
                     is SearchItem.Found -> FoundRow(core, entry.serverId, line.line)
                     SearchItem.Asking -> FindAsking()
@@ -252,6 +272,27 @@ private fun SearchRooms(
             }
         }
     }
+}
+
+/**
+ * The key of the row the keyboard's focus goes to when the list comes back from a room
+ * ([LastRoom]): once, only in the keyboard's input mode, and only a row that is on screen.
+ * [rid]: the room of the row with a key.
+ */
+@Composable
+private fun backRow(serverId: String, listState: LazyListState, rid: (String) -> String?): MutableState<String?> {
+    val lastRoom = LocalLastRoom.current
+    val input = LocalInputModeManager.current
+    val ridOf by rememberUpdatedState(rid)
+    val key = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(serverId) {
+        val room = lastRoom.take(serverId)
+        if (room == null || input.inputMode != InputMode.Keyboard) return@LaunchedEffect
+        // The list's state outlives its screen: after a frame its layout is of this one.
+        withFrameNanos {}
+        key.value = listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item -> (item.key as? String)?.takeIf { ridOf(it) == room } }
+    }
+    return key
 }
 
 /** The room list's clock and formats: the time of each row's last activity. */
@@ -279,12 +320,17 @@ private fun rememberRoomTime(): Pair<RoomTime, Long> {
 private fun SectionHeader(header: RoomItem.Header, onToggle: () -> Unit) {
     val emphasis = header.mark != null
     val label = str(if (header.folded) R.string.sidebar_menu_expand else R.string.sidebar_menu_collapse)
+    val state = str(if (header.folded) R.string.mobile_rooms_collapsed else R.string.mobile_rooms_expanded)
+    val kind = header.mark?.let { RowRules.badgeKindText(it.tone) }?.let { tr(it) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = label, onClick = onToggle)
-            .semantics { heading() }
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onToggle)
+            .semantics {
+                heading()
+                stateDescription = state
+            }
             .padding(start = 12.dp, end = 16.dp)
             .heightIn(min = 48.dp),
     ) {
@@ -307,11 +353,11 @@ private fun SectionHeader(header: RoomItem.Header, onToggle: () -> Unit) {
         when (val mark = header.mark) {
             is FoldMark.Count -> {
                 val description = tr(text("sidebar.unread_collapsed", "count" to mark.count.toString()))
-                Pill(mark.count.toString(), mark.tone, Modifier.semantics { contentDescription = description })
+                Pill(mark.count.toString(), mark.tone, Modifier.markWords(description, kind))
             }
             is FoldMark.Dot -> {
                 val description = tr(text("sidebar.unread_collapsed", "count" to mark.rooms.toString()))
-                Dot(mark.tone, Modifier.semantics { contentDescription = description })
+                Dot(mark.tone, Modifier.markWords(description, kind))
             }
             null -> Unit
         }
@@ -320,7 +366,7 @@ private fun SectionHeader(header: RoomItem.Header, onToggle: () -> Unit) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomTime: RoomTime, now: Long, selected: Boolean) {
+private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomTime: RoomTime, now: Long, selected: Boolean, back: MutableState<String?>?) {
     val row = item.row
     val look = item.look
     val colors = MaterialTheme.colorScheme
@@ -329,6 +375,16 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
     // Small icons grow with the font size, as the text next to them does.
     val iconSize = with(LocalDensity.current) { 14.sp.toDp() }
     val unread = RowRules.unreadText(look)?.let { tr(it) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(back != null) {
+        if (back == null) return@LaunchedEffect
+        // Once: not again when the row scrolls out and back in.
+        focus.requestFocus()
+        back.value = null
+    }
+    val scale = LocalDensity.current.fontScale
+    val timeBelow = LargeFont.timeBelow(scale)
+    val time = row.lastActivityMs?.let { tr(roomTime.format(it, now)) }
     // Beside another screen (two panes) the list asks it first ([ListGate]).
     val gate = LocalListGate.current
     Row(
@@ -341,8 +397,11 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
                 unread?.let { stateDescription = it }
                 if (selected) this.selected = true
             }
+            .focusRequester(focus)
             // A long press: the room's actions (favourite, hide, leave) in a sheet.
             .combinedClickable(
+                role = Role.Button,
+                onClickLabel = str(R.string.sidebar_thread_open_room),
                 onLongClickLabel = str(R.string.mobile_details_actions),
                 onLongClick = { core.openRoomSheet(serverId, row) },
                 onClick = { gate.openRoom(row.rid) { core.openRoom(serverId, row) } },
@@ -375,7 +434,7 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (look.bold) FontWeight.Bold else FontWeight.Normal,
                         color = bright,
-                        maxLines = 1,
+                        maxLines = LargeFont.titleLines(scale),
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -389,15 +448,7 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
                         )
                     }
                 }
-                row.lastActivityMs?.let {
-                    Text(
-                        tr(roomTime.format(it, now)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
+                if (!timeBelow) time?.let { RowTime(it) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -409,22 +460,38 @@ private fun RoomLine(core: AppCore, serverId: String, item: RoomItem.Room, roomT
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (timeBelow) time?.let { RowTime(it) }
                 look.badge?.let { badge ->
                     val description = tr(RowRules.badgeText(badge))
                     val kind = RowRules.badgeKindText(badge)?.let { tr(it) }
                     Pill(
                         badge.count.toString(),
                         badge.tone,
-                        Modifier.padding(start = 8.dp).clearAndSetSemantics {
-                            contentDescription = description
-                            kind?.let { stateDescription = it }
-                        },
+                        Modifier.padding(start = 8.dp).markWords(description, kind),
                     )
                 }
                 look.dot?.let { Dot(it, Modifier.padding(start = 8.dp)) }
             }
         }
     }
+}
+
+/** When the room was last active: beside its name, at a large font beside its preview. */
+@Composable
+private fun RowTime(time: String) {
+    Text(
+        time,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier.padding(start = 8.dp),
+    )
+}
+
+/** What a badge or a dot says in place of its number: how much is unread, and what its colour means. */
+private fun Modifier.markWords(description: String, kind: String?): Modifier = clearAndSetSemantics {
+    contentDescription = description
+    kind?.let { stateDescription = it }
 }
 
 /** The colours of a badge ([BadgePalette]: the desktop's fixed sidebar palette, not the theme's roles). */

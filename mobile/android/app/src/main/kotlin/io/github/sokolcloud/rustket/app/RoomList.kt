@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.BadgeVariant
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
+import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomListPrefs
 import io.github.sokolcloud.rustket.ffi.RoomListSnapshot
@@ -15,6 +16,7 @@ import io.github.sokolcloud.rustket.ffi.RoomSort
 import io.github.sokolcloud.rustket.ffi.SectionKind
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextLabel
+import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -145,7 +147,10 @@ object RowRules {
      * What a badge's colour says, read after its number: the loudest kind among the unread
      * messages (a mention of the user, of everyone, threads); null for a plain or muted badge.
      */
-    fun badgeKindText(badge: Badge): LocalizedText? = when (badge.tone) {
+    fun badgeKindText(badge: Badge): LocalizedText? = badgeKindText(badge.tone)
+
+    /** [badgeKindText] of a mark without a number of messages (a folded section's). */
+    fun badgeKindText(tone: BadgeTone): LocalizedText? = when (tone) {
         BadgeTone.MENTION -> text("mobile.room_mark.mention")
         BadgeTone.GROUP_MENTION -> text("mobile.room_mark.group_mention")
         BadgeTone.THREAD -> text("mobile.room_mark.thread")
@@ -168,11 +173,13 @@ object RowRules {
 
 /** What a folded section's header says about the rooms it hides. */
 sealed interface FoldMark {
+    val tone: BadgeTone
+
     /** The section's unread count, in the loudest colour among the rooms counted. */
-    data class Count(val count: ULong, val tone: BadgeTone) : FoldMark
+    data class Count(val count: ULong, override val tone: BadgeTone) : FoldMark
 
     /** Unread rooms with a dot only (the Rustket scheme): [rooms] of them. */
-    data class Dot(val tone: BadgeTone, val rooms: Int) : FoldMark
+    data class Dot(override val tone: BadgeTone, val rooms: Int) : FoldMark
 }
 
 object SectionRules {
@@ -549,6 +556,12 @@ sealed interface RoomScreenState {
 }
 
 object RoomScreenRules {
+    /**
+     * The room's header in timeline [t]. The handle's placeholder (before the first timeline: epoch
+     * and version 0, no avatar) is none; a real header may have an empty avatar (a very long room id).
+     */
+    fun header(t: TimelineSnapshot?): RoomHeader? = t?.takeUnless { it.epoch == 0uL && it.version == 0uL && it.header.avatarUrl.isEmpty() }?.header
+
     /**
      * [remembered] is the row the user tapped, or the list's latest row of the open room (the
      * list may be filtered since); [view] the latest list. The list's row wins (fresh name and

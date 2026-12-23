@@ -100,7 +100,9 @@ class CollapsedRowsTest {
         assertTrue(line.contains("val collapsed = CollapseRules.collapsed(row, shown)"))
         assertTrue(line.contains("val parts = CollapseRules.parts(row, shown, item.grouped, inRoom = session.thread == null)"))
         val branch = line.substringAfter("if (collapsed != null) {").substringBefore("return@Column")
-        assertTrue(branch.contains("CollapsedLine(collapsed, onShow, openMenu, menuLabel)"))
+        assertTrue(branch.contains("CollapsedLine(collapsed, show, openMenu, menuLabel)"))
+        // The tap shows the row and only then says it.
+        assertTrue(line.contains("val show = {\n        onShow()\n"))
         // Inside the branch: nothing of the message.
         for (banned in listOf("Body(", "Attachments(", "Reactions(", "ThreadLine(", "RichBlocks(", "Image", "Picture", "Note(", "model.")) {
             assertFalse("$banned in the collapsed branch", branch.contains(banned))

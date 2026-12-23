@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -28,7 +29,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -64,6 +65,7 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.CardLine
 import io.github.sokolcloud.rustket.app.CardRules
 import io.github.sokolcloud.rustket.app.KindIcon
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.MembersModel
 import io.github.sokolcloud.rustket.app.MembersRules
 import io.github.sokolcloud.rustket.app.MessageSearchRules
@@ -74,6 +76,7 @@ import io.github.sokolcloud.rustket.app.RoleChip
 import io.github.sokolcloud.rustket.app.RoleRules
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.RoomDetailsModel
 import io.github.sokolcloud.rustket.app.UserCardModel
@@ -137,7 +140,7 @@ private fun CardBody(core: AppCore, serverId: String, model: UserCardModel) {
             )
             if (failure.retry) TextButton(onClick = model::retry, enabled = state.canRetry) { Text(str(R.string.login_retry)) }
         }
-        else -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+        else -> LoadingBar(Modifier.fillMaxWidth().padding(16.dp))
     }
 }
 
@@ -148,8 +151,9 @@ private fun Person(core: AppCore, serverId: String, model: UserCardModel, card: 
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val presence = tr(RowRules.presenceText(card.status))
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(serverId, card.avatarUrl, card.name, KindIcon.DIRECT, 64.dp, core.clock, presence = card.status, presenceLabel = presence)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) {}) {
+            // The status line below says the presence.
+            Avatar(serverId, card.avatarUrl, card.name, KindIcon.DIRECT, 64.dp, core.clock, presence = card.status, presenceLabel = null)
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(card.name.ifEmpty { card.username }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -213,9 +217,15 @@ private fun RoleTag(role: RoleChip) {
     }
 }
 
+/** What stands above the members in their list, in this order; the keys of these items (a row's is a string). */
+private enum class MembersHead { SEARCH, ONLINE, ADMIN }
+
+private val MEMBERS_HEAD = MembersHead.entries.size
+
 /**
- * The members of the room over its details ([PanelKind.MEMBERS]): the search field (asked after a
- * pause), "Online only", the rows paged at the end; a pull asks the list again (it is a snapshot
+ * The members of the room over its details ([PanelKind.MEMBERS]): one list that scrolls (so that a
+ * large font or a landscape screen shows rows): the search field (asked after a pause), "Online
+ * only", the entries of [MembersAdminRows] while the field is empty, the rows paged at the end; a pull asks the list again (it is a snapshot
  * of the moment); a tap opens the member's card.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -233,36 +243,10 @@ fun MembersScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, padd
             m.topShown = state.query
         }
     }
-    PagingEffect(m, listState)
+    PagingEffect(m, listState, MEMBERS_HEAD)
+    OutcomeSay(m, SpokenRules.outcome(state, MembersRules.nothing(state)))
     val details = (models[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)?.state?.collectAsStateWithLifecycle()?.value?.details
     Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-        Column(Modifier.boundedTo(Widths.List)) {
-            // What the facade offers: adding people and the invite link.
-            details?.let { MembersAdminRows(core, screen.room, it.actions) }
-            // The field mirrors the model's text (a rotation keeps it there); it is not in the saved state.
-            var typed by remember(m) { mutableStateOf(m.state.value.text) }
-            OutlinedTextField(
-                value = typed,
-                onValueChange = { v ->
-                    val cut = TextLimits.cut(v, MessageSearchRules.MAX_TEXT)
-                    typed = cut
-                    m.type(cut)
-                },
-                placeholder = { Text(str(R.string.room_panel_search_members), maxLines = 1) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { m.submit() }),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-            val online = MembersRules.onlineOnly(state)
-            FilterChip(
-                selected = online,
-                onClick = { m.filter(!online) },
-                label = { Text(str(R.string.mobile_members_online_only)) },
-                // As the files' type chips: the chip's own size (its touch target is 48 dp by itself).
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-        }
         PullToRefreshBox(
             // The list's own line shows the loading ([PagedEnd]): one indicator, not two.
             isRefreshing = false,
@@ -271,6 +255,22 @@ fun MembersScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, padd
         ) {
             BoundedRows(Widths.List) { side ->
                 LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
+                    item(key = MembersHead.SEARCH) { MembersSearch(m) }
+                    item(key = MembersHead.ONLINE) {
+                        val online = MembersRules.onlineOnly(state)
+                        FilterChip(
+                            selected = online,
+                            onClick = { m.filter(!online) },
+                            label = { Text(str(R.string.mobile_members_online_only)) },
+                            leadingIcon = chosenCheck(online),
+                            // As the files' type chips: the chip's own size (its touch target is 48 dp by itself).
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                    // Always an item, so that the paging's count stands. What the facade offers: adding people and the invite link.
+                    item(key = MembersHead.ADMIN) {
+                        if (state.text.isEmpty()) details?.let { d -> Column { MembersAdminRows(core, screen.room, d.actions) } }
+                    }
                     items(state.hits, key = { it.userId }) { row -> MemberLine(core, entry.serverId, screen.room, row) }
                     item { PagedEnd(m, state, tr(MembersRules.nothing(state))) }
                 }
@@ -279,7 +279,29 @@ fun MembersScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, padd
     }
 }
 
-/** A member: the avatar with the presence mark, the name, `@username`, the room's roles; a tap opens the card. */
+/** The members' search field: it mirrors the model's text (a rotation and its return to the screen keep it there); it is not in the saved state. */
+@Composable
+private fun MembersSearch(m: MembersModel) {
+    var typed by remember(m) { mutableStateOf(m.state.value.text) }
+    OutlinedTextField(
+        value = typed,
+        onValueChange = { v ->
+            val cut = TextLimits.cut(v, MessageSearchRules.MAX_TEXT)
+            typed = cut
+            m.type(cut)
+        },
+        placeholder = { Text(str(R.string.room_panel_search_members), maxLines = 1) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { m.submit() }),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).fieldHint(typed, str(R.string.room_panel_search_members)),
+    )
+}
+
+/**
+ * A member: the avatar with the presence mark, the name, `@username`, the room's roles (beside
+ * them, at a larger font under them); a tap opens the card.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MemberLine(core: AppCore, serverId: String, room: OpenRoom, row: MemberRow) {
@@ -297,12 +319,19 @@ private fun MemberLine(core: AppCore, serverId: String, room: OpenRoom, row: Mem
     ) {
         Avatar(serverId, row.avatarUrl, row.name, KindIcon.DIRECT, 40.dp, core.clock, presence = row.status, presenceLabel = tr(RowRules.presenceText(row.status)))
         Spacer(Modifier.width(12.dp))
+        val roles = RoleRules.chips(row.roles)
+        val under = LargeFont.wraps(LocalDensity.current.fontScale)
         Column(Modifier.weight(1f)) {
             Text(row.name.ifEmpty { row.username }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("@${row.username}", style = MaterialTheme.typography.bodySmall, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (under && roles.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    roles.forEach { RoleTag(it) }
+                }
+            }
         }
-        val roles = RoleRules.chips(row.roles)
-        if (roles.isNotEmpty()) {
+        if (!under && roles.isNotEmpty()) {
             Spacer(Modifier.width(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 2) {
                 roles.forEach { RoleTag(it) }

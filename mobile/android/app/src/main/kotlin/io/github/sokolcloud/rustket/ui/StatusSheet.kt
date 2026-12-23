@@ -29,7 +29,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -71,9 +73,11 @@ import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.OwnStatusModel
 import io.github.sokolcloud.rustket.app.OwnStatusState
 import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.SpokenRules
+import io.github.sokolcloud.rustket.app.StatusPart
 import io.github.sokolcloud.rustket.app.StatusRules
-import io.github.sokolcloud.rustket.app.StatusSaid
 import io.github.sokolcloud.rustket.app.StatusWrite
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.ClearAfter
 import io.github.sokolcloud.rustket.ffi.Me
@@ -158,13 +162,24 @@ fun SetStatusRow(core: AppCore, serverId: String) {
  * The status sheet of [entry] while it is open ([OwnStatusModel]): the presences offered (the
  * chosen one selected), the custom statuses, the status text with its counter and the recent
  * texts, "Clear after" where the server clears statuses, "Keep this status" while there is an
- * expiry. Every control takes a tap only while no write runs and the facade can send.
+ * expiry. A tap writes only while no write runs and the facade can send (the
+ * controls stay enabled under a write, which keeps the keyboard's focus). How a write ended stands under its
+ * control ([StatusRules.saidAt]); a text that was set closes the sheet, which is said then.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatusSheetHost(core: AppCore, entry: AccountEntry, me: Me?) {
     val model = entry.status
     val state by model.state.collectAsStateWithLifecycle()
+    val say = rememberSay()
+    val texts by rememberUpdatedState(LocalTexts.current)
+    val presence by rememberUpdatedState(me?.let { StatusRules.ownPresenceText(it.status, state.options?.chosen) })
+    // Before the return: the sheet has closed by then.
+    LaunchedEffect(model) {
+        model.textSet.collect { typed ->
+            SpokenRules.statusSet(texts.resolve(text("status_menu.status")), typed, presence?.let(texts::resolve))?.let(say)
+        }
+    }
     if (!state.open) return
     val sheet = rememberSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = { core.closeStatusSheet(entry.serverId) }, sheetState = sheet) {
@@ -182,7 +197,7 @@ fun StatusSheetHost(core: AppCore, entry: AccountEntry, me: Me?) {
             when {
                 options != null -> SheetBody(core, model, state, options, me)
                 state.readFailure != null -> ErrorLine(tr(state.readFailure!!))
-                else -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+                else -> LoadingBar(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
         }
     }
@@ -192,55 +207,62 @@ fun StatusSheetHost(core: AppCore, entry: AccountEntry, me: Me?) {
 @Composable
 private fun SheetBody(core: AppCore, model: OwnStatusModel, state: OwnStatusState, options: StatusOptions, me: Me?) {
     // Writes need the connection; typing and "Clear after" do not.
-    val enabled = model.takesATap(state)
+    val enabled = model.offersWrites(state)
     val editable = model.editable(state)
+    val now = rememberNow(core.wallClock, enabled = me?.statusExpiresAtMs != null, periodMs = 30_000)
+    val keeps = me != null && StatusRules.expiryAhead(me.statusExpiresAtMs, now)
+    val at = StatusRules.saidAt(state, keeps)
     if (!options.canSend || !state.connected) Quiet(tr(text("mobile.invite.not_connected")))
     if (state.busy != null) Busy()
     state.readFailure?.let { ErrorLine(tr(it)) }
-    // A refusal: above everything (it may be about any control). An answer not known: under what was tapped.
-    state.said?.takeIf { !it.unsure }?.let { Said(it) }
+    // Under what was tapped, or here when that is not on screen.
+    if (at == StatusPart.TOP) Said(state)
 
     Column(Modifier.selectableGroup()) {
         for (s in options.offered) {
             val label = tr(StatusRules.labelKey(s))
             ChoiceRow(label, selected = options.chosen == s, enabled = enabled, dot = s) { model.setStatus(s) }
-            if (state.unsure == StatusWrite.Presence(s)) state.said?.let { Said(it) }
+            if (at == StatusPart.PRESENCE && state.about == StatusWrite.Presence(s)) Said(state)
         }
     }
     if (options.custom.isNotEmpty()) {
         Caption(str(R.string.status_menu_custom_statuses))
         for (c in options.custom) {
             PlainRow(c.name, enabled = enabled, dot = c.status) { model.setCustom(c.id) }
-            if (state.unsure == StatusWrite.Custom(c.id)) state.said?.let { Said(it) }
+            if (at == StatusPart.CUSTOM && state.about == StatusWrite.Custom(c.id)) Said(state)
         }
     }
     if (options.textAllowed) {
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        TextPart(model, state, options, me, enabled, editable)
+        TextPart(model, state, options, me, enabled)
+        if (at == StatusPart.TEXT) Said(state)
         if (options.recentTexts.isNotEmpty()) {
             Caption(str(R.string.mobile_status_recent))
-            for (t in options.recentTexts) PlainRow(t, enabled = enabled, dot = null) { model.useRecent(t) }
+            for (t in options.recentTexts) {
+                PlainRow(t, enabled = enabled, dot = null) { model.useRecent(t) }
+                if (at == StatusPart.RECENT && (state.about as? StatusWrite.Text)?.text == t) Said(state)
+            }
         }
     }
     if (options.clearAfter) {
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         Caption(str(R.string.quiet_clear_after))
         ClearChips(core, model, state.clear, editable)
+        if (at == StatusPart.CLEAR) Said(state)
     }
-    val now = rememberNow(core.wallClock, enabled = me?.statusExpiresAtMs != null, periodMs = 30_000)
-    if (me != null && StatusRules.expiryAhead(me.statusExpiresAtMs, now)) {
+    if (me != null && keeps) {
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         ClearsLine(me, core.wallClock)
         OutlinedButton(onClick = model::keep, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(str(R.string.quiet_keep_status))
         }
-        if (state.unsure == StatusWrite.Keep) state.said?.let { Said(it) }
+        if (at == StatusPart.KEEP) Said(state)
     }
 }
 
 /** The status text: a field limited to `text_max` with its counter, Set and "Clear status message"; a cut text shown, not edited. */
 @Composable
-private fun TextPart(model: OwnStatusModel, state: OwnStatusState, options: StatusOptions, me: Me?, enabled: Boolean, editable: Boolean) {
+private fun TextPart(model: OwnStatusModel, state: OwnStatusState, options: StatusOptions, me: Me?, enabled: Boolean) {
     Caption(str(R.string.status_menu_status_text))
     val current = me?.statusText
     val max = options.textMax.toInt()
@@ -271,18 +293,25 @@ private fun TextPart(model: OwnStatusModel, state: OwnStatusState, options: Stat
                     field = TextFieldValue(now, TextRange(now.length))
                 }
             },
-            enabled = editable,
+            enabled = options.canSend && fieldEnabled(state.busy != null),
+            readOnly = state.busy != null,
             placeholder = { Text(str(R.string.status_menu_text_placeholder)) },
             supportingText = { Text(tr(text("mobile.status.counter", "n" to field.text.length, "max" to max))) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (canSubmit) model.submitText() }),
             // The typing place stays above the keyboard.
-            modifier = Modifier.fillMaxWidth().cursorInView(field),
+            modifier = Modifier.fillMaxWidth().cursorInView(field).fieldHint(field.text, str(R.string.status_menu_text_placeholder)),
         )
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = model::submitText, enabled = canSubmit, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(str(R.string.later_custom_set))
+            // "Set" alone does not say what: its field is another stop.
+            val set = tr(text("mobile.preview.named", "label" to str(R.string.later_custom_set), "name" to str(R.string.status_menu_status_text)))
+            Button(
+                onClick = model::submitText,
+                enabled = SubmitRules.enabled(state.busy is StatusWrite.Text && state.typed != null, canSubmit),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(str(R.string.later_custom_set), modifier = Modifier.clearAndSetSemantics { contentDescription = set })
             }
         }
     }
@@ -291,7 +320,6 @@ private fun TextPart(model: OwnStatusModel, state: OwnStatusState, options: Stat
             Text(str(R.string.status_menu_clear_text))
         }
     }
-    if (state.unsure is StatusWrite.Text) state.said?.let { Said(it) }
 }
 
 /** "Clear after": Never, the presets and a date and time of the user's choice (future only); a second tap on a pick takes it back. */
@@ -315,6 +343,7 @@ private fun ClearChips(core: AppCore, model: OwnStatusModel, pick: ClearPick?, e
                 selected = pick == p,
                 onClick = { model.pickClear(if (pick == p) null else p) },
                 label = { Text(str(label)) },
+                leadingIcon = chosenCheck(pick == p),
                 enabled = enabled,
                 modifier = Modifier.heightIn(min = 48.dp),
             )
@@ -332,6 +361,7 @@ private fun ClearChips(core: AppCore, model: OwnStatusModel, pick: ClearPick?, e
                     },
                 )
             },
+            leadingIcon = chosenCheck(at != null),
             enabled = enabled,
             modifier = Modifier.heightIn(min = 48.dp),
         )
@@ -419,7 +449,7 @@ private fun ChoiceRow(label: String, selected: Boolean, enabled: Boolean, dot: P
     }
 }
 
-/** A custom status or a recent text: a tap sets it. */
+/** A custom status (its presence in words under it, as the dot says only by its colour) or a recent text: a tap sets it. */
 @Composable
 private fun PlainRow(label: String, enabled: Boolean, dot: PresenceStatus?, onClick: () -> Unit) {
     Row(
@@ -435,13 +465,16 @@ private fun PlainRow(label: String, enabled: Boolean, dot: PresenceStatus?, onCl
             Dot(dot)
             Spacer(Modifier.width(12.dp))
         }
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (dot != null) Text(tr(StatusRules.labelKey(dot)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -465,14 +498,15 @@ private fun Quiet(label: String) {
     Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** How the last write ended: an error in the error colour, announced when it appears. */
+/** How the last write ended: an error in the error colour, announced when it appears and brought into view. */
 @Composable
-private fun Said(said: StatusSaid) {
+private fun Said(state: OwnStatusState) {
+    val said = state.said ?: return
     Text(
         tr(said.text),
         style = MaterialTheme.typography.bodyMedium,
         color = if (said.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.intoViewWhen(said).semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 

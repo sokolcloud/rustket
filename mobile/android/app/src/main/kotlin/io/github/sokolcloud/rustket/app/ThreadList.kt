@@ -122,6 +122,13 @@ object ThreadListRules {
         }
     }
 
+    /** How the list of a pill and a text ended, for a screen reader; null while it loads and for a failure, whose own line is live. */
+    fun outcome(state: ThreadListState): LocalizedText? {
+        val list = state.list ?: return null
+        if (footer(state) != ListFooter.NONE && footer(state) != ListFooter.EMPTY) return null
+        return SpokenRules.outcome(maxOf(list.total.toLong(), list.rows.size.toLong()), list.rows.size, list.hasMore, text("room_panel.no_threads"))
+    }
+
     /**
      * Whether the screen draws its list (the rows, then the footer): only while the list shown
      * has rows. Until then (loading, "No threads", a failed open) the footer alone takes the

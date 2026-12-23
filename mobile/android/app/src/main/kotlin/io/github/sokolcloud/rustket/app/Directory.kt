@@ -92,6 +92,10 @@ object DirectoryRules {
         return lastVisible >= laidOut - 2
     }
 
+    /** How a search ended, for a screen reader; null while a page is asked and for a failure, whose own line is live. */
+    fun outcome(s: DirectoryState): LocalizedText? =
+        if (!s.loaded || s.loading || s.error != null) null else SpokenRules.outcome(s.total, s.rows.size, s.nextOffset != null, text("directory.empty"))
+
     /** A person's mark: what the row is (a person, not a room). */
     fun kindText(row: DirectoryRow): LocalizedText? = if (row.kind == DirectoryRowKind.User) text("room_panel.role_user") else null
 

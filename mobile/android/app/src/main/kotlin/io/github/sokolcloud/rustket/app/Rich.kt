@@ -173,21 +173,26 @@ object RichRules {
 
     /**
      * What a block with a hidden spoiler is read out as: its text with each spoiler (adjacent
-     * spoiler runs, the styled parts of one spoiler, together) replaced by [label] once.
+     * spoiler runs, the styled parts of one spoiler, together) replaced by [label] once;
+     * [formatTime] as in [plain].
      */
-    fun spokenHidden(runs: List<RichRun>, label: String): String {
+    fun spokenHidden(runs: List<RichRun>, label: String, formatTime: ((Long) -> String)? = null): String {
         val out = StringBuilder()
         var inSpoiler = false
         for (run in runs) {
             if (run.spoiler) {
                 if (!inSpoiler) out.append(' ').append(label).append(' ')
             } else {
-                out.append(run.text)
+                out.append(run.timestampMs?.let { formatTime?.invoke(it) } ?: run.text)
             }
             inSpoiler = run.spoiler
         }
         return out.toString().trim()
     }
+
+    /** What a block is read out as once its spoilers are shown; [formatTime] as in [plain]. */
+    fun spokenShown(runs: List<RichRun>, formatTime: ((Long) -> String)? = null): String =
+        spokenHidden(runs.map { it.copy(spoiler = false) }, "", formatTime)
 
     /**
      * The text "copy text" puts on the clipboard: the blocks one per line, as shown;

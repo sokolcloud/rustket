@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,13 +68,17 @@ import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.MessageSearch
 import io.github.sokolcloud.rustket.app.MessageSearchRules
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.OutcomeWatch
 import io.github.sokolcloud.rustket.app.PagedState
 import io.github.sokolcloud.rustket.app.Pager
 import io.github.sokolcloud.rustket.app.RoomScreenState
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.SearchFooter
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.ThreadRules
+import io.github.sokolcloud.rustket.app.text
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.SearchHit
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -167,7 +170,7 @@ private fun MessageSearchField(m: MessageSearch) {
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
         ),
-        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).fieldHint(value.text, str(R.string.room_panel_search_placeholder)),
     )
 }
 
@@ -176,7 +179,7 @@ private fun MessageSearchField(m: MessageSearch) {
 fun MessageSearchScreen(core: AppCore, entry: AccountEntry, screen: Screen.Search, padding: PaddingValues) {
     val model by core.messageSearch.collectAsStateWithLifecycle()
     val m = model?.takeIf { it.key == screen.room } ?: return
-    HitsList(core, entry, m, str(R.string.room_panel_no_results), padding) { hit -> core.openSearchHit(screen.room, hit) }
+    HitsList(core, entry, m, text("room_panel.no_results"), padding) { hit -> core.openSearchHit(screen.room, hit) }
 }
 
 /**
@@ -184,7 +187,7 @@ fun MessageSearchScreen(core: AppCore, entry: AccountEntry, screen: Screen.Searc
  * reached, the hint, [nothing] or a failure in their place; a tap shows a hit where it lives ([open]).
  */
 @Composable
-fun HitsList(core: AppCore, entry: AccountEntry, m: MessageSearch, nothing: String, padding: PaddingValues, open: (SearchHit) -> Unit) {
+fun HitsList(core: AppCore, entry: AccountEntry, m: MessageSearch, nothing: LocalizedText, padding: PaddingValues, open: (SearchHit) -> Unit) {
     val state by m.state.collectAsStateWithLifecycle()
     // The place is kept by the model (a rotation, the return from a hit); the list's state lives in this composition.
     val listState = remember(m) { LazyListState(m.position.first, m.position.second) }
@@ -199,6 +202,7 @@ fun HitsList(core: AppCore, entry: AccountEntry, m: MessageSearch, nothing: Stri
         }
     }
     PagingEffect(m, listState)
+    OutcomeSay(m, SpokenRules.outcome(state, nothing, messages = true))
     val formats = rememberRoomFormats()
     BoundedRows(
         Widths.List,
@@ -213,7 +217,7 @@ fun HitsList(core: AppCore, entry: AccountEntry, m: MessageSearch, nothing: Stri
                 HitRow(entry.serverId, hit, formats, core.clock) { open(hit) }
             }
             // Not keyed: a list that holds only this line keeps no place on it.
-            item { PagedEnd(m, state, nothing) }
+            item { PagedEnd(m, state, tr(nothing)) }
         }
     }
 }
@@ -222,19 +226,40 @@ fun HitsList(core: AppCore, entry: AccountEntry, m: MessageSearch, nothing: Stri
  * The end reached by [listState] (the rows of [m], then one end line): the next page, once per
  * reach (the model asks each offset once). Judged on a layout of the rows shown, never on one
  * from before they came. What is emitted is what to ask (the query and its next offset), so that
- * a page that added no row still leads to the next one.
+ * a page that added no row still leads to the next one. [before]: the items above the rows.
  */
 @Composable
-fun <T> PagingEffect(m: Pager<T>, listState: LazyListState) {
+fun <T> PagingEffect(m: Pager<T>, listState: LazyListState, before: Int = 0) {
     // The collected state, read inside the snapshot: a change of the list's state runs it again, as a layout does.
     val state = m.state.collectAsStateWithLifecycle()
     LaunchedEffect(m, listState) {
         snapshotFlow {
             val info = listState.layoutInfo
             val s = state.value
-            if (MessageSearchRules.reached(s, info.visibleItemsInfo.lastOrNull()?.index, info.totalItemsCount)) s.query to s.nextOffset else null
+            if (MessageSearchRules.reached(s, info.visibleItemsInfo.lastOrNull()?.index, info.totalItemsCount, before)) s.query to s.nextOffset else null
         }.filterNotNull().distinctUntilChanged().collect { m.reachedEnd() }
     }
+}
+
+/** Says [outcome] of [m]'s search ([SpokenRules.outcome]) once for each text or filter the person changed. */
+@Composable
+fun <T> OutcomeSay(m: Pager<T>, outcome: LocalizedText?) {
+    val state by m.state.collectAsStateWithLifecycle()
+    OutcomeSay(m, state.text.trim() to state.filter, state.query, outcome)
+}
+
+/** Says [outcome] of the list [of] when it is known ([OutcomeWatch]): [key] what the person typed and chose, [query] the model's count of the lists asked. */
+@Composable
+fun OutcomeSay(of: Any, key: Any?, query: Long, outcome: LocalizedText?) {
+    OutcomeSayBy(remember(of) { OutcomeWatch(key, query) }, key, query, outcome)
+}
+
+/** [OutcomeSay] with a [watch] the caller keeps, for rows that are not always on screen. */
+@Composable
+fun OutcomeSayBy(watch: OutcomeWatch, key: Any?, query: Long?, outcome: LocalizedText?) {
+    val say = rememberSay()
+    val words = outcome?.let { tr(it) }
+    LaunchedEffect(watch, key, query, words) { if (watch.next(key, query, words != null)) words?.let(say) }
 }
 
 /** The line after a paged list's rows: the hint, progress, [nothing], a failure with Retry. */
@@ -243,7 +268,7 @@ fun <T> PagedEnd(m: Pager<T>, state: PagedState<T>, nothing: String) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     when (MessageSearchRules.footer(state)) {
         SearchFooter.HINT -> QuietLine(str(R.string.room_panel_search_hint))
-        SearchFooter.LOADING -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        SearchFooter.LOADING -> LoadingBar(Modifier.fillMaxWidth().padding(top = 8.dp))
         SearchFooter.MORE -> FindAsking()
         SearchFooter.NOTHING -> QuietLine(nothing)
         SearchFooter.FAILED -> {
@@ -268,7 +293,7 @@ fun <T> PagedEnd(m: Pager<T>, state: PagedState<T>, nothing: String) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 8.dp),
             ) {
-                Box(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) { ErrorLine(tr(e.text)) }
+                Box(Modifier.weight(1f)) { ErrorLine(tr(e.text)) }
                 if (e.retry) TextButton(onClick = m::retry, enabled = state.canRetry) { Text(str(R.string.login_retry)) }
             }
         }
@@ -311,16 +336,15 @@ internal fun HitRow(serverId: String, hit: SearchHit, formats: RoomFormats, cloc
         Avatar(serverId, hit.author.avatarUrl, author, KindIcon.DIRECT, 36.dp, clock)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            WrappingLine(gap = 8.dp) { givesWay ->
                 Text(
                     author,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = givesWay,
                 )
-                Spacer(Modifier.width(8.dp))
                 Text(time, style = MaterialTheme.typography.labelSmall, color = quiet, maxLines = 1)
             }
             MessageSearchRules.body(hit)?.let {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -58,9 +60,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -86,6 +91,7 @@ import io.github.sokolcloud.rustket.app.AttachmentRules
 import io.github.sokolcloud.rustket.app.CallRules
 import io.github.sokolcloud.rustket.app.DetailsEntry
 import io.github.sokolcloud.rustket.app.DetailsRules
+import io.github.sokolcloud.rustket.app.DownloadState
 import io.github.sokolcloud.rustket.app.FileAction
 import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.FileTap
@@ -107,6 +113,8 @@ import io.github.sokolcloud.rustket.app.RoomSettingsForm
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.Shown
+import io.github.sokolcloud.rustket.app.SpokenRules
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.app.ThreadListRules
 import io.github.sokolcloud.rustket.app.ThreadQuery
@@ -167,7 +175,7 @@ fun PanelScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, paddin
     when (screen.kind) {
         PanelKind.DETAILS -> (model as? RoomDetailsModel)?.let { DetailsScreen(core, entry, screen, it, padding) }
         PanelKind.PINNED, PanelKind.STARRED, PanelKind.MENTIONS -> (model as? MessageSearch)?.let { m ->
-            HitsList(core, entry, m, tr(DetailsRules.empty(screen.kind)), padding) { hit -> core.openListHit(screen.room, hit) }
+            HitsList(core, entry, m, DetailsRules.empty(screen.kind), padding) { hit -> core.openListHit(screen.room, hit) }
         }
         PanelKind.FILES -> @Suppress("UNCHECKED_CAST") (model as? RoomFilesModel)?.let { FilesScreen(core, entry, screen, it, padding) }
         PanelKind.MEMBERS -> MembersScreen(core, entry, screen, padding)
@@ -196,7 +204,7 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
                 val e = state.error
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(24.dp)) {
                     if (e == null) {
-                        CircularProgressIndicator()
+                        LoadingRing()
                     } else {
                         ErrorLine(tr(e))
                         TextButton(onClick = model::reload) { Text(str(R.string.login_retry)) }
@@ -240,7 +248,7 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
         // The room's settings form, where the facade offers it.
         if (edit) item(key = "edit") { EntryRow(AppIcons.Edit, str(R.string.room_panel_edit)) { core.openPanel(screen.room, PanelKind.EDIT) } }
         for (a in actions) {
-            item(key = a) { ActionRow(a, d, state.busy) { if (DetailsRules.confirms(a)) asking = a else model.run(a) } }
+            item(key = DetailsRules.rowKey(a)) { ActionRow(a, d, state.busy) { if (DetailsRules.confirms(a)) asking = a else model.run(a) } }
         }
     }
     }
@@ -360,7 +368,7 @@ private fun EntryRow(icon: ImageVector, label: String, enabled: Boolean = true, 
 /**
  * An action's row: the favourite as one switch row ("Favorites", on or off as the facade last
  * answered), hide and leave (leave in the error colour). Busy while an action runs: no second
- * tap, and read out as busy.
+ * tap, and read out as busy; its row stays enabled, which keeps the keyboard's focus.
  */
 @Composable
 private fun ActionRow(action: RoomAction, d: RoomDetails, busy: RoomAction?, onClick: () -> Unit) {
@@ -377,11 +385,13 @@ private fun ActionRow(action: RoomAction, d: RoomDetails, busy: RoomAction?, onC
     }
     val label = if (favourite) str(R.string.sidebar_favorites) else tr(DetailsRules.label(action))
     val busyText = str(R.string.mobile_details_busy)
+    val enabled = SubmitRules.enabled(busy == action, busy == null)
+    val onTap = { if (SubmitRules.takesTap(busy == action, busy == null)) onClick() }
     val tap = if (favourite) {
         // A switch: its on or off is read out with it (the facade's word, not the tap's).
-        Modifier.toggleable(value = d.favorite, enabled = busy == null, role = Role.Switch, onValueChange = { onClick() })
+        Modifier.toggleable(value = d.favorite, enabled = enabled, role = Role.Switch, onValueChange = { onTap() })
     } else {
-        Modifier.clickable(enabled = busy == null, role = Role.Button, onClick = onClick)
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onTap)
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -454,7 +464,7 @@ fun RoomSheetHost(core: AppCore) {
     val state by s.model.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable(s.key) { mutableStateOf<RoomAction?>(null) }
     ModalBottomSheet(onDismissRequest = core::closeRoomSheet, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
             Text(
                 s.name,
                 style = MaterialTheme.typography.titleMedium,
@@ -469,7 +479,8 @@ fun RoomSheetHost(core: AppCore) {
                     tr(f),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    // The tapped action may be scrolled away from it.
+                    modifier = Modifier.intoViewWhen(f).padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
             when {
@@ -488,16 +499,21 @@ fun RoomSheetHost(core: AppCore) {
                     ErrorLine(tr(state.error!!))
                     TextButton(onClick = s::retry) { Text(str(R.string.login_retry)) }
                 }
-                else -> Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                else -> Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) { LoadingRing() }
             }
         }
     }
     asking?.let { a -> ConfirmAction(a, s.name, onConfirm = { asking = null; s.model.run(a) }, onDismiss = { asking = null }) }
 }
 
+/** What stands above the files in their list, in this order; the keys of these items (a row's is a string). */
+private enum class FilesHead { SEARCH, KINDS }
+
+private val FILES_HEAD = FilesHead.entries.size
+
 /**
- * The room's files: the type chips (scrolling sideways), the name field (asked after a pause),
- * the rows paged at the end; a tap does what a tap on the file's card in the timeline does, a
+ * The room's files, one list that scrolls (as the members'): the name field (asked after a pause),
+ * the type chips (scrolling sideways), the rows paged at the end; a tap does what a tap on the file's card in the timeline does, a
  * long press offers Save and Share.
  */
 @Composable
@@ -511,39 +527,50 @@ private fun FilesScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel
             m.topShown = state.query
         }
     }
-    PagingEffect(m, listState)
+    PagingEffect(m, listState, FILES_HEAD)
+    OutcomeSay(m, SpokenRules.outcome(state, DetailsRules.empty(PanelKind.FILES)))
     Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-        Column(Modifier.boundedTo(Widths.List)) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
-                items(FilesRules.KINDS) { kind ->
-                    FilterChip(selected = state.filter == kind, onClick = { m.filter(kind) }, label = { Text(tr(FilesRules.label(kind))) })
-                }
-            }
-            // The field mirrors the model's text (a rotation keeps it there); it is not in the saved state.
-            var typed by remember(m) { mutableStateOf(m.state.value.text) }
-            OutlinedTextField(
-                value = typed,
-                onValueChange = { v ->
-                    val cut = TextLimits.cut(v, MessageSearchRules.MAX_TEXT)
-                    typed = cut
-                    m.type(cut)
-                },
-                placeholder = { Text(str(R.string.room_panel_search_files), maxLines = 1) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { m.submit() }),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
         val formats = rememberRoomFormats()
         BoundedRows(Widths.List, Modifier.weight(1f).fillMaxWidth()) { side ->
             LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
+                item(key = FilesHead.SEARCH) { FilesSearch(m) }
+                item(key = FilesHead.KINDS) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        items(FilesRules.KINDS) { kind ->
+                            FilterChip(
+                                selected = state.filter == kind,
+                                onClick = { m.filter(kind) },
+                                label = { Text(tr(FilesRules.label(kind))) },
+                                leadingIcon = chosenCheck(state.filter == kind),
+                            )
+                        }
+                    }
+                }
                 items(state.hits, key = { it.fileId }) { row -> FileListRow(core, entry.serverId, screen.room, row, formats) }
                 item { PagedEnd(m, state, tr(DetailsRules.empty(PanelKind.FILES))) }
             }
         }
     }
     FilesPlayer(core, screen.room)
+}
+
+/** The files' name field: it mirrors the model's text (a rotation and its return to the screen keep it there); it is not in the saved state. */
+@Composable
+private fun FilesSearch(m: RoomFilesModel) {
+    var typed by remember(m) { mutableStateOf(m.state.value.text) }
+    OutlinedTextField(
+        value = typed,
+        onValueChange = { v ->
+            val cut = TextLimits.cut(v, MessageSearchRules.MAX_TEXT)
+            typed = cut
+            m.type(cut)
+        },
+        placeholder = { Text(str(R.string.room_panel_search_files), maxLines = 1) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { m.submit() }),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).fieldHint(typed, str(R.string.room_panel_search_files)),
+    )
 }
 
 /**
@@ -572,7 +599,10 @@ private fun FilesPlayer(core: AppCore, room: OpenRoom) {
     }
 }
 
-/** A file of the list: a thumbnail for a picture, an icon by shape otherwise; the name, size, date and uploader. */
+/**
+ * A file of the list: a thumbnail for a picture, an icon by shape otherwise (a ring while it is
+ * downloaded); the name, size, date and uploader; under it why its download failed.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: FileRow, formats: RoomFormats) {
@@ -584,6 +614,13 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
     val disabled = FilesRules.disabled(row)
     val opens = FilesRules.opens(row)
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val state = actor.state.value
+    val failure = (state as? DownloadState.Failed)?.error?.let { tr(it) }
+    // Only a download started from this row: a sound's own says it on its sheet.
+    SayFailure(core.failureVoices, ref, failure.takeIf { actor.tries.value > 0 }, actor.tries.value)
+    val loading = str(R.string.sidebar_thread_loading)
+    val save = str(R.string.mobile_files_save)
+    val share = str(R.string.mobile_files_share)
     val onTap: () -> Unit = {
         when (tap) {
             FileTap.VIEW -> core.openMedia(OpenMedia(room, null, MediaKind.PICTURE, row.url, row.name))
@@ -594,17 +631,27 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
             FileTap.NONE -> Unit
         }
     }
+    Column {
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics(mergeDescendants = true) {}
+                .semantics(mergeDescendants = true) {
+                    if (state is DownloadState.Running) stateDescription = loading
+                    // The long press's menu for those who cannot hold.
+                    if (opens) {
+                        customActions = listOf(
+                            CustomAccessibilityAction(save) { actor.act(FileAction.SAVE); true },
+                            CustomAccessibilityAction(share) { actor.act(FileAction.SHARE); true },
+                        )
+                    }
+                }
                 .combinedClickable(
                     enabled = opens,
                     role = Role.Button,
                     onClickLabel = str(R.string.room_render_open_file),
-                    onLongClickLabel = str(R.string.mobile_files_save),
+                    onLongClickLabel = str(R.string.mobile_files_menu),
                     onLongClick = { menu = true },
                     onClick = onTap,
                 )
@@ -612,7 +659,10 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                if (FilesRules.thumbnail(row)) {
+                if (state is DownloadState.Running) {
+                    // The row says it, without the numbers.
+                    Box(Modifier.clearAndSetSemantics {}) { DownloadRing(state, loading, Modifier.size(32.dp)) }
+                } else if (FilesRules.thumbnail(row)) {
                     Thumbnail(serverId, row.url)
                 } else if (row.shape == FileShape.IMAGE) {
                     // A picture too large for a thumbnail: a picture's mark, not a file's.
@@ -646,15 +696,25 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
             }
         }
         DropdownMenu(expanded = menu && opens, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(str(R.string.mobile_files_save)) }, leadingIcon = { Icon(AppIcons.Save, null) }, onClick = {
+            DropdownMenuItem(text = { Text(save) }, leadingIcon = { Icon(AppIcons.Save, null) }, onClick = {
                 menu = false
                 actor.act(FileAction.SAVE)
             })
-            DropdownMenuItem(text = { Text(str(R.string.mobile_files_share)) }, leadingIcon = { Icon(AppIcons.Share, null) }, onClick = {
+            DropdownMenuItem(text = { Text(share) }, leadingIcon = { Icon(AppIcons.Share, null) }, onClick = {
                 menu = false
                 actor.act(FileAction.SHARE)
             })
         }
+    }
+    // Outside the row's own stop; said by [SayFailure], so not live.
+    failure?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(start = 76.dp, end = 16.dp, bottom = 8.dp),
+        )
+    }
     }
 }
 

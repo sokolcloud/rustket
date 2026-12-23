@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -223,7 +224,7 @@ fun Avatar(
 @Composable
 private fun Letter(avatar: LetterAvatar, size: Dp, shape: RoundedCornerShape) {
     Box(
-        modifier = Modifier.fillMaxSize().clip(shape).background(Color(avatar.background)),
+        modifier = Modifier.fillMaxSize().clip(shape).background(Color(avatar.background)).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         val scale = if (avatar.text.length > 1) 0.36f else 0.5f
@@ -242,7 +243,7 @@ private fun Placeholder(name: String, kind: KindIcon, size: Dp, shape: RoundedCo
     val (bg, fg) = tones[Math.floorMod(name.hashCode(), tones.size)]
     val initial = name.firstOrNull { it.isLetterOrDigit() }?.uppercase()
     Box(
-        modifier = Modifier.fillMaxSize().clip(shape).background(bg),
+        modifier = Modifier.fillMaxSize().clip(shape).background(bg).clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         if (initial != null) {

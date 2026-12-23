@@ -208,6 +208,7 @@
     <string name="e2e_enable_room_body">¿Activar el cifrado de extremo a extremo en esta sala? Los mensajes y archivos solo podrán leerlos los miembros cuyos dispositivos tengan la clave de la sala. La búsqueda, las vistas previas de enlaces y algunas acciones no funcionan con contenido cifrado.</string>
     <string name="e2e_enable_room_confirm">Activar</string>
     <string name="e2e_enabled_for_room">Cifrado activado en esta sala</string>
+    <string name="e2e_enabled_toast">Cifrado de extremo a extremo activado</string>
     <string name="e2e_encrypted_file">Archivo cifrado</string>
     <string name="e2e_encrypted_message">Mensaje cifrado</string>
     <string name="e2e_encrypted_room">Cifrada</string>
@@ -314,6 +315,7 @@
     <string name="mobile_account_open">Mi cuenta: %1$s</string>
     <string name="mobile_account_restoring">Restaurando tu sesión…</string>
     <string name="mobile_account_set_status">Establecer un estado</string>
+    <string name="mobile_account_signing_out">Cerrando sesión…</string>
     <string name="mobile_account_waiting_secrets">Ahora no se puede leer la sesión guardada. La aplicación lo intentará de nuevo cuando vuelvas a ella; también puedes reintentarlo ahora.</string>
     <string name="mobile_add_server_https_only">Solo HTTPS: la aplicación no se conecta a servidores http://.</string>
     <string name="mobile_add_server_link_notice">Un enlace apunta a %1$s, que aún no está añadido.</string>
@@ -341,6 +343,7 @@
     <string name="mobile_audio_paused">En pausa</string>
     <string name="mobile_audio_playing">Reproduciendo</string>
     <string name="mobile_audio_position">Posición de reproducción</string>
+    <string name="mobile_audio_stop_loading">Detener la carga</string>
     <string name="mobile_audio_time">%2$s de %1$s</string>
     <string name="mobile_cache_saved">Se muestran datos guardados</string>
     <string name="mobile_cache_saved_from">Se muestran datos guardados (%1$s)</string>
@@ -372,10 +375,12 @@
     <string name="mobile_composer_quote_not_loaded">No se pudo cargar el mensaje citado: desplázate hasta él o quita la cita.</string>
     <string name="mobile_composer_quote_unavailable">El mensaje citado ya no está disponible aquí: quita la cita y vuelve a enviarlo.</string>
     <string name="mobile_composer_remove_quote">Quitar la cita de %1$s</string>
+    <string name="mobile_composer_suggested">%2$s: %1$s</string>
     <string name="mobile_composer_unsaved_edit">El mensaje que estás editando tiene cambios sin guardar. ¿Descartarlos?</string>
     <string name="mobile_confirm_server">Servidor: %1$s</string>
     <string name="mobile_confirm_username">Nombre de usuario: %1$s</string>
     <string name="mobile_confirm_warning">Continúa solo si acabas de iniciar sesión en el navegador.</string>
+    <string name="mobile_connection_lost">Conexión perdida</string>
     <plurals name="mobile_connection_next_attempt">
         <item quantity="one">Próximo intento en %1$d segundo</item>
         <item quantity="many">Próximo intento en %1$d segundos</item>
@@ -404,6 +409,8 @@
     <string name="mobile_directory_descending">Descendente</string>
     <string name="mobile_e2e_change_failed">No se pudo cambiar la contraseña E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Se perdió la respuesta: puede que el cambio se haya aplicado. Prueba la nueva contraseña E2E o cámbiala de nuevo.</string>
+    <string name="mobile_e2e_changing_password">Cambiando la contraseña…</string>
+    <string name="mobile_e2e_checking_password">Comprobando la contraseña…</string>
     <string name="mobile_e2e_composer_encrypted">Los mensajes que envías aquí se cifran</string>
     <string name="mobile_e2e_file_not_encrypted">No enviado: el archivo ya no se pudo cifrar</string>
     <string name="mobile_e2e_files_unencrypted">Los archivos y el mensaje que los acompaña se envían sin cifrar en esta sala</string>
@@ -449,13 +456,21 @@
     <string name="mobile_files_downloading">Descargando %1$s</string>
     <string name="mobile_files_gone">El archivo descargado ya no está en este teléfono.</string>
     <string name="mobile_files_menu">Acciones del archivo</string>
+    <string name="mobile_files_menu_of">Acciones del archivo: %1$s</string>
     <string name="mobile_files_no_app">Ninguna aplicación de este teléfono abre este archivo</string>
     <string name="mobile_files_not_here">Este archivo no se puede abrir aquí</string>
     <string name="mobile_files_open_with">Abrir con</string>
     <string name="mobile_files_save">Guardar en el teléfono</string>
     <string name="mobile_files_save_failed">No se pudo guardar el archivo.</string>
+    <string name="mobile_files_saved">Archivo guardado</string>
     <string name="mobile_files_share">Compartir</string>
     <string name="mobile_find_asking">Consultando al servidor…</string>
+    <string name="mobile_find_first">Se muestran los primeros %1$s</string>
+    <plurals name="mobile_find_found">
+        <item quantity="one">%1$d resultado encontrado</item>
+        <item quantity="many">%1$d resultados encontrados</item>
+        <item quantity="other">%1$d resultados encontrados</item>
+    </plurals>
     <string name="mobile_find_opening">Abriendo…</string>
     <string name="mobile_find_other_rooms">Otras salas</string>
     <string name="mobile_find_partial">No se pudo consultar al servidor</string>
@@ -490,6 +505,7 @@
     <string name="mobile_link_auth_error">El navegador informó de un error de inicio de sesión: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">No se pudo completar el inicio de sesión desde el navegador: %1$s Empieza de nuevo.</string>
     <string name="mobile_link_room_not_found">Esta sala no está en tu lista: puede que no seas miembro.</string>
+    <string name="mobile_login_checking_code">Comprobando el código…</string>
     <string name="mobile_login_no_browser">No hay ningún navegador instalado para iniciar sesión.</string>
     <string name="mobile_login_options_failed">No se pudieron cargar las opciones de inicio de sesión: %1$s</string>
     <string name="mobile_login_options_loading">Cargando las opciones de inicio de sesión…</string>
@@ -497,6 +513,7 @@
     <string name="mobile_login_pending_polling">Cuando termines en el navegador, vuelve a la aplicación.</string>
     <string name="mobile_login_pending_title">Termina de iniciar sesión en el navegador</string>
     <string name="mobile_login_rejected">El servidor ya no acepta tu sesión. Inicia sesión de nuevo.</string>
+    <string name="mobile_login_signing_in">Iniciando sesión…</string>
     <string name="mobile_login_tfa_email_help_unknown">Hemos enviado un código a tu correo electrónico.</string>
     <string name="mobile_login_tfa_email_not_sent">No se envió un correo nuevo: introduce el código del correo anterior o envía uno nuevo.</string>
     <string name="mobile_login_tfa_expired">El código ha caducado. Envía uno nuevo.</string>
@@ -537,6 +554,7 @@
     <string name="mobile_profile_changing_email">Cambiando tu correo electrónico…</string>
     <string name="mobile_profile_changing_password">Cambiando tu contraseña…</string>
     <string name="mobile_profile_choose_picture">Elegir una imagen</string>
+    <string name="mobile_profile_cleared">Lo que escribiste se borró mientras la aplicación estaba en segundo plano. Escríbelo de nuevo.</string>
     <string name="mobile_profile_code_by_email">Este cambio necesita un código que el servidor envía a tu dirección de correo electrónico.</string>
     <string name="mobile_profile_code_sending">Enviando el código…</string>
     <string name="mobile_profile_cut">Demasiado largo para editarlo aquí.</string>
@@ -559,6 +577,7 @@
     <string name="mobile_profile_policy_unknown">El servidor comprobará la contraseña.</string>
     <string name="mobile_profile_rule_met">Cumplido</string>
     <string name="mobile_profile_rule_not_met">No cumplido</string>
+    <string name="mobile_profile_same_email">Esta ya es tu dirección.</string>
     <string name="mobile_profile_saving">Guardando tu perfil…</string>
     <string name="mobile_profile_send_code">Enviar código</string>
     <string name="mobile_profile_show_password">Mostrar contraseña</string>
@@ -613,19 +632,25 @@
     <string name="mobile_room_add_this_reaction">Añadir esta reacción</string>
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
     <string name="mobile_room_closed_signed_out">La sala se cerró porque se cerró tu sesión.</string>
+    <string name="mobile_room_discarded">Mensaje descartado</string>
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
     <string name="mobile_room_load_older">Cargar mensajes anteriores</string>
+    <string name="mobile_room_marked_read">Marcado como leído</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Ninguna aplicación puede abrir este enlace.</string>
+    <string name="mobile_room_not_sent_count">Mensajes no enviados: %1$s</string>
     <string name="mobile_room_open_failed">No se pudo abrir la sala: %1$s</string>
     <string name="mobile_room_quick_reaction">Reaccionar con %1$s</string>
     <string name="mobile_room_quick_reaction_given">Quitar tu reacción %1$s</string>
+    <string name="mobile_room_quote_at">Cita, %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s, incluido tú</string>
     <string name="mobile_room_remove_reaction">Quitar reacción</string>
     <string name="mobile_room_sending">Enviando…</string>
     <string name="mobile_room_show_message">Mostrar mensaje</string>
     <string name="mobile_room_spoiler">Spoiler: toca para mostrarlo</string>
+    <string name="mobile_room_task_done">Hecha</string>
+    <string name="mobile_room_task_open">Sin hacer</string>
     <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
     <string name="mobile_room_kind_private_team">Equipo privado</string>
     <string name="mobile_room_mark_draft">Borrador</string>
@@ -636,6 +661,8 @@
     <string name="mobile_room_mark_muted">Notificaciones desactivadas</string>
     <string name="mobile_room_mark_thread">Mensajes no leídos en hilos</string>
     <string name="mobile_room_mark_unread">Mensajes no leídos</string>
+    <string name="mobile_rooms_collapsed">Contraído</string>
+    <string name="mobile_rooms_expanded">Expandido</string>
     <string name="mobile_rooms_view_title">Vista de la lista de salas</string>
     <plurals name="mobile_search_files">
         <item quantity="one">%1$d archivo</item>
@@ -675,6 +702,7 @@
     </plurals>
     <string name="mobile_search_all_offline">Sin conexión: la búsqueda empezará cuando la aplicación se conecte.</string>
     <string name="mobile_search_all_offline_manual">Sin conexión: vuelve a buscar cuando la aplicación se conecte.</string>
+    <string name="mobile_search_all_previous">Abajo: los resultados de la búsqueda anterior</string>
     <string name="mobile_search_all_searching">Buscando…</string>
     <string name="mobile_search_all_show_all">Mostrar todos (%1$s)</string>
     <string name="mobile_search_all_show_less">Mostrar menos</string>
@@ -729,11 +757,21 @@
     <string name="mobile_thread_follow_bell">Seguimiento del hilo</string>
     <string name="mobile_thread_list_failed">No se pudieron cargar los hilos</string>
     <string name="mobile_uploads_cancel">Cancelar el envío de %1$s</string>
+    <string name="mobile_uploads_discard">Descartar %1$s</string>
     <string name="mobile_uploads_progress">Enviando: %1$s%%</string>
+    <string name="mobile_uploads_retry">Reintentar el envío de %1$s</string>
     <string name="mobile_uploads_title">Archivos en envío</string>
     <string name="mobile_uploads_waiting">Esperando para enviarse</string>
     <string name="mobile_video_unplayable">Este vídeo no se puede reproducir aquí; ábrelo con otra aplicación.</string>
+    <string name="mobile_viewer_loading">Cargando la imagen…</string>
+    <string name="mobile_viewer_move_down">Mover hacia abajo</string>
+    <string name="mobile_viewer_move_left">Mover a la izquierda</string>
+    <string name="mobile_viewer_move_right">Mover a la derecha</string>
+    <string name="mobile_viewer_move_up">Mover hacia arriba</string>
     <string name="mobile_viewer_not_a_picture">Este archivo no se puede mostrar aquí.</string>
+    <string name="mobile_viewer_pause">Pausar la animación</string>
+    <string name="mobile_viewer_play">Reproducir la animación</string>
+    <string name="mobile_viewer_scale">Zoom %1$s×</string>
     <string name="mobile_viewer_toggle_bar">Mostrar u ocultar los controles</string>
     <string name="mobile_viewer_zoom">Acercar o alejar</string>
     <string name="moderation_act_report_user">Denunciar usuario</string>
@@ -845,6 +883,7 @@
     <string name="room_composer_emoji_people">Caritas y personas</string>
     <string name="room_composer_emoji_symbols">Símbolos</string>
     <string name="room_composer_emoji_travel">Viajes y lugares</string>
+    <string name="room_composer_format_quote">Cita</string>
     <string name="room_composer_join">Unirse</string>
     <string name="room_composer_join_code">Código de acceso</string>
     <string name="room_composer_placeholder">Mensaje</string>
@@ -1199,6 +1238,8 @@
     </plurals>
     <string name="sidebar_search">Buscar</string>
     <string name="sidebar_teams">Equipos</string>
+    <string name="sidebar_thread_loading">Cargando…</string>
+    <string name="sidebar_thread_open_room">Abrir sala</string>
     <string name="sidebar_thread_removed">Mensaje eliminado</string>
     <string name="sidebar_threads">Hilos</string>
     <string name="sidebar_unread">No leídos</string>

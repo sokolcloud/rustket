@@ -37,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
@@ -59,6 +61,7 @@ import io.github.sokolcloud.rustket.app.DeleteRules
 import io.github.sokolcloud.rustket.app.DeletionState
 import io.github.sokolcloud.rustket.app.InputKind
 import io.github.sokolcloud.rustket.app.OwnerRooms
+import io.github.sokolcloud.rustket.app.SubmitRules
 
 /**
  * The sheet that deletes the own account ([DeleteModel]), over the profile screen: the current
@@ -69,7 +72,11 @@ import io.github.sokolcloud.rustket.app.OwnerRooms
  *
  * A secret's sheet as [CredentialSheet]: a secure window; what is typed is held by the model only
  * and the field's own state is remembered, never saved; a trip to the background empties a
- * password and hides its field again.
+ * password and hides its field again, which a line says.
+ *
+ * For a screen reader and the keyboard: the texts above the field are one stop that the arrow keys
+ * scroll; the warning is said once, whole; where the field gives way to it the keyboard goes to
+ * the texts when they scroll, else to "Cancel", never to "Delete anyway"; back again to the field.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,8 +95,20 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
         // A sheet longer than the screen (a large font) shows the warning from its start.
         val warned = s.owner != null
         LaunchedEffect(warned) { if (warned) scroll.scrollTo(0) }
+        val off = DeleteRules.switchedOff(s, screen)
+        val texts = remember { FocusRequester() }
+        val field = remember { FocusRequester() }
+        val cancel = remember { FocusRequester() }
         Column(
             Modifier
+                .focusGoesOn(Triple(off, warned, screen.profile == null)) {
+                    when {
+                        off -> cancel.requestFocus()
+                        !warned -> field.requestFocus()
+                        scroll.maxValue > 0 -> texts.requestFocus()
+                        else -> cancel.requestFocus()
+                    }
+                }
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(scroll)
@@ -98,28 +117,36 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(str(R.string.legal_delete_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-            // Which account: a person may have one of the same name on two servers.
-            Text(str(R.string.mobile_confirm_server, entry.info.url), style = MaterialTheme.typography.bodyMedium)
-            screen.profile?.username?.let { Text(str(R.string.mobile_confirm_username, it), style = MaterialTheme.typography.bodyMedium) }
-            if (DeleteRules.switchedOff(s, screen)) {
+            val rooms = s.owner
+            Column(Modifier.focusRequester(texts).keyScroll(scroll) { scroll.viewportSize }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(str(R.string.legal_delete_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                // Which account: a person may have one of the same name on two servers.
+                Text(str(R.string.mobile_confirm_server, entry.info.url), style = MaterialTheme.typography.bodyMedium)
+                screen.profile?.username?.let { Text(str(R.string.mobile_confirm_username, it), style = MaterialTheme.typography.bodyMedium) }
+                if (!off) {
+                    Quiet(str(R.string.legal_delete_help))
+                    if (rooms != null) OwnerWarning(rooms)
+                }
+            }
+            if (off) {
                 ErrorLine(str(R.string.legal_delete_not_allowed))
                 // Nothing to go back to: also over a warning, which is not on screen now, one tap closes.
-                Buttons(s, onCancel = model::close) {}
+                Buttons(s, cancel, onCancel = model::close) {}
                 return@Column
             }
-            Quiet(str(R.string.legal_delete_help))
-            val rooms = s.owner
-            if (rooms != null) OwnerWarning(rooms) else ConfirmField(model, s)
-            s.said?.let { ErrorLine(tr(it)) }
-            if (s.sending) {
-                Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(str(R.string.mobile_delete_running)) }
-            }
+            if (rooms == null && s.cleared && !s.sending) ClearedLine()
+            if (rooms == null) ConfirmField(model, s, field)
+            s.said?.let { Box(Modifier.intoViewWhen(it)) { ErrorLine(tr(it)) } }
+            if (s.sending) Progress(str(R.string.mobile_delete_running), live = true)
             // Never off without a reason on screen, as the credentials' sheet.
             DeleteRules.heldBack(s, screen)?.let { why ->
                 Quiet(tr(why))
                 if (screen.profile == null && screen.readFailure != null) {
-                    TextButton(onClick = entry.profile::retryRead, enabled = !screen.loading, modifier = Modifier.heightIn(min = 48.dp)) {
+                    TextButton(
+                        onClick = { if (SubmitRules.takesTap(screen.loading, true)) entry.profile.retryRead() },
+                        enabled = SubmitRules.enabled(screen.loading, true),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text(str(R.string.login_retry))
                     }
                 }
@@ -127,8 +154,9 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
             val canSubmit = DeleteRules.canSubmit(s, entry.profile.takesATap(screen))
             // Two buttons, not one with two texts: a second tap on the first never agrees to the warning.
             if (rooms == null) {
-                Buttons(s, onCancel = model::cancel) {
-                    DeleteButton(str(R.string.legal_delete_confirm), canSubmit) { model.submit(relinquish = false) }
+                Buttons(s, cancel, onCancel = model::cancel) {
+                    // A refusal that emptied the password turns the button off: on to the field.
+                    DeleteButton(str(R.string.legal_delete_confirm), s.sending, canSubmit, lost = { field.requestFocus() }) { model.submit(relinquish = false) }
                 }
             } else {
                 val gate = remember { ConfirmGate() }
@@ -137,21 +165,26 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
                 // a person who goes on tapping there must not agree to a warning not read. In a sheet
                 // longer than the screen the two can still meet: each touch here starts the wait again.
                 Column(Modifier.fillMaxWidth().touchesRestart(gate, core.clock), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DeleteButton(str(R.string.legal_delete_anyway), canSubmit && gate.acceptEnabled(s.visit.toULong(), now)) {
+                    DeleteButton(
+                        str(R.string.legal_delete_anyway),
+                        s.sending,
+                        canSubmit && gate.acceptEnabled(s.visit.toULong(), now),
+                        lost = { cancel.requestFocus() },
+                    ) {
                         if (gate.acceptEnabled(s.visit.toULong(), core.clock())) model.submit(relinquish = true)
                     }
-                    CancelButton(s, onClick = model::cancel)
+                    CancelButton(s, cancel, onClick = model::cancel)
                 }
             }
         }
     }
 }
 
-/** What happens to the rooms the person is the last owner of; announced when it takes the field's place. */
+/** What happens to the rooms the person is the last owner of; said when it takes the field's place, as one text. */
 @Composable
 private fun OwnerWarning(rooms: OwnerRooms) {
     Column(
-        Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         for (line in DeleteRules.ownerLines(rooms)) Text(tr(line), style = MaterialTheme.typography.bodyMedium)
@@ -161,30 +194,34 @@ private fun OwnerWarning(rooms: OwnerRooms) {
 /** "Cancel" and "Delete account" ([delete]). At a large font they wrap, with a gap between them. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Buttons(s: DeletionState, onCancel: () -> Unit, delete: @Composable () -> Unit) {
+private fun Buttons(s: DeletionState, cancel: FocusRequester, onCancel: () -> Unit, delete: @Composable () -> Unit) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        CancelButton(s, onCancel)
+        CancelButton(s, cancel, onCancel)
         delete()
     }
 }
 
 /** A deletion on its way cannot be cancelled; Back and a drag still close the sheet. */
 @Composable
-private fun CancelButton(s: DeletionState, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = !s.sending, modifier = Modifier.heightIn(min = 48.dp)) { Text(str(R.string.app_cancel)) }
+private fun CancelButton(s: DeletionState, focus: FocusRequester, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = !s.sending, modifier = Modifier.focusRequester(focus).heightIn(min = 48.dp)) { Text(str(R.string.app_cancel)) }
 }
 
+/**
+ * While the deletion runs ([busy]) it stays enabled, which keeps the keyboard's focus, and takes no
+ * tap: the line above says what runs. [lost]: it is turned off with the focus in it.
+ */
 @Composable
-private fun DeleteButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun DeleteButton(label: String, busy: Boolean, enabled: Boolean, lost: () -> Unit, onClick: () -> Unit) {
     Button(
-        onClick = onClick,
-        enabled = enabled,
+        onClick = { if (SubmitRules.takesTap(busy, enabled)) onClick() },
+        enabled = SubmitRules.enabled(busy, enabled),
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(busy, enabled), lost),
     ) {
         Text(label)
     }
@@ -195,7 +232,7 @@ private fun DeleteButton(label: String, enabled: Boolean, onClick: () -> Unit) {
  * name (a plain one). The model holds the text and its value wins, as there.
  */
 @Composable
-private fun ConfirmField(model: DeleteModel, s: DeletionState) {
+private fun ConfirmField(model: DeleteModel, s: DeletionState, focus: FocusRequester) {
     val confirm = s.confirm
     // Another text asked for ([DeleteRules.confirmBy]) is another field: empty and hidden.
     val state = remember(s.visit, s.confirm, s.hidden) { TextFieldState(s.secret) }
@@ -219,8 +256,9 @@ private fun ConfirmField(model: DeleteModel, s: DeletionState) {
     }
     val label = tr(DeleteRules.fieldLabel(s.confirm))
     val error = s.error?.let { tr(it) }
-    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) } }
-    val base = Modifier.fillMaxWidth().semantics { if (error != null) error(error) }
+    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it) } }
+    // The error is read with its field.
+    val base = Modifier.fillMaxWidth().focusRequester(focus).semantics { if (error != null) error(error) }
     val secure = DeleteRules.secure(s.confirm)
     val options = KeyboardOptions(
         capitalization = KeyboardCapitalization.None,
@@ -233,7 +271,7 @@ private fun ConfirmField(model: DeleteModel, s: DeletionState) {
         OutlinedSecureTextField(
             state = state,
             modifier = base.semantics { contentType = hint }.secretText(state, hidden = !shown),
-            enabled = !s.sending,
+            enabled = fieldEnabled(s.sending),
             label = { Text(label) },
             trailingIcon = { ShowToggle(shown) { shown = it } },
             supportingText = supporting,
@@ -246,7 +284,7 @@ private fun ConfirmField(model: DeleteModel, s: DeletionState) {
         OutlinedTextField(
             state = state,
             modifier = base,
-            enabled = !s.sending,
+            enabled = fieldEnabled(s.sending),
             label = { Text(label) },
             supportingText = supporting,
             isError = error != null,

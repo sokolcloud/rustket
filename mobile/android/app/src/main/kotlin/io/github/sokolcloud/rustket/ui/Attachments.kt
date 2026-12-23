@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +74,8 @@ class AttachmentContext(
     val serverId: String,
     val formats: RoomFormats,
     val revealed: Boolean,
-    val onReveal: () -> Unit,
+    /** Given what the block says once shown. */
+    val onReveal: (String) -> Unit,
     val open: (String) -> Unit,
     /** A tap on a quote of this message id: the message is shown where it lives ([io.github.sokolcloud.rustket.app.AppCore.showMessage]). */
     val goToQuoted: (String) -> Unit,
@@ -117,7 +119,7 @@ private fun AttachmentView(node: AttachmentNode, cx: AttachmentContext) {
                 Shown.Removed -> Text(
                     str(R.string.room_render_file_removed),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             // Nothing nests in these; the facade's order is kept all the same.
@@ -162,14 +164,14 @@ private fun PictureView(p: Shown.Picture, cx: AttachmentContext) {
                         it,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = nameLines(),
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 p.size?.let {
                     Spacer(Modifier.width(4.dp))
-                    Text("(${sizeText(it)})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                    Text("(${sizeText(it)})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
         }
@@ -256,9 +258,11 @@ private fun PictureAsFile(p: Shown.Picture, description: String, cx: AttachmentC
     val actor = rememberFileActor(media.core, ref)
     val state = actor.state.value
     val tap = TapRules.card(FileKind.OTHER, ref.url, state, rememberFileThere(state))
-    val label = if (tap == CardTap.CANCEL) str(R.string.mobile_files_cancel_download) else str(R.string.room_render_open_file)
+    val label = TapRules.label(FileKind.OTHER, state, tap, null)
+    val failure = (state as? DownloadState.Failed)?.let { tr(it.error) }
+    SayFailure(media.core.failureVoices, ref, failure, actor.tries.value)
     Box(
-        Modifier.fillMaxSize().tap(cx, label) {
+        Modifier.fillMaxSize().tap(cx, label?.let { tr(it) }) {
             when (tap) {
                 CardTap.CANCEL -> media.core.downloads(ref.serverId)?.cancel(ref.url)
                 CardTap.NONE -> Unit
@@ -267,24 +271,31 @@ private fun PictureAsFile(p: Shown.Picture, description: String, cx: AttachmentC
         },
     ) {
         if (state is DownloadState.Running) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                DownloadRing(state, downloadingText(state), Modifier.size(32.dp))
+            val progress = downloadingText(state)
+            Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = progress }, contentAlignment = Alignment.Center) {
+                DownloadRing(state, progress, Modifier.size(32.dp))
             }
         } else {
-            FileInBox(p, description, error = (state as? DownloadState.Failed)?.let { tr(it.error) })
+            FileInBox(p, description, error = failure)
         }
         Box(Modifier.align(Alignment.TopEnd)) { FileMenuButton(actor) }
     }
 }
 
+/** A file's mark, its name and [error] in a picture's place; [description] is read where it has no name. */
 @Composable
 private fun FileInBox(p: Shown.Picture, description: String, error: String? = null) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxSize().padding(8.dp).semantics(mergeDescendants = true) { contentDescription = description },
+        modifier = Modifier.fillMaxSize().padding(8.dp),
     ) {
-        Icon(AppIcons.File, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        Icon(
+            AppIcons.File,
+            contentDescription = description.takeIf { p.name == null },
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
         p.name?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         error?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -340,7 +351,7 @@ internal fun FileLines(f: Shown.FileCard, below: String?, error: Boolean = false
                 f.name ?: str(R.string.room_render_file),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = nameLines(),
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -372,11 +383,12 @@ internal fun EncryptedMark(description: String) {
 @Composable
 internal fun fileSize(bytes: Long): String = sizeText(bytes)
 
-/** A bar on the side, as the desktop sets a quote, a card and a link preview apart. */
+/** A bar on the side, as the desktop sets a quote, a card and a link preview apart; read out as [spoken] before what is beside it. */
 @Composable
-private fun Barred(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun Barred(modifier: Modifier = Modifier, spoken: String? = null, content: @Composable () -> Unit) {
     Row(modifier = modifier.height(IntrinsicSize.Min)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
+        val said = if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier
+        Box(said.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f, fill = false)) { content() }
     }
@@ -401,7 +413,9 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier.widthIn(max = 560.dp).then(tap),
     ) {
-        Barred(Modifier.padding(6.dp)) {
+        // "Quote of …" in the author's place, "Quote, <time>" in the time's, else the bar says it.
+        val quoteOf = q.author?.let { str(R.string.room_composer_quoting, it) }
+        Barred(Modifier.padding(6.dp), spoken = if (q.author == null && q.tsMs == null) str(R.string.room_composer_format_quote) else null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (q.author != null || q.tsMs != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -415,17 +429,21 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { quoteOf?.let { contentDescription = it } },
                             )
                             Spacer(Modifier.width(6.dp))
                         }
                         q.tsMs?.let {
+                            val stamp = cx.formats.stamp(it)
+                            val quoteAt = str(R.string.mobile_room_quote_at, stamp)
+                            val at = if (q.author == null) Modifier.semantics { contentDescription = quoteAt } else Modifier
                             Text(
-                                cx.formats.stamp(it),
+                                stamp,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f, fill = false).then(at),
                             )
                         }
                     }
@@ -458,7 +476,7 @@ private fun LinkPreviewView(l: Shown.LinkPreview, cx: AttachmentContext) {
     Barred(Modifier.widthIn(max = 480.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             l.site?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             l.title?.let { LinkTitle(it, l.url, cx) }
             l.description?.let {

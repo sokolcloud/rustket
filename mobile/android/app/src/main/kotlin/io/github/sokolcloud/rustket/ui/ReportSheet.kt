@@ -1,15 +1,12 @@
 package io.github.sokolcloud.rustket.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -43,6 +41,7 @@ import io.github.sokolcloud.rustket.app.ReportModel
 import io.github.sokolcloud.rustket.app.ReportRules
 import io.github.sokolcloud.rustket.app.ReportSaid
 import io.github.sokolcloud.rustket.app.ReportState
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.text
 
 /**
@@ -75,16 +74,19 @@ fun ReportSheetHost(entry: AccountEntry) {
             Text(tr(ReportRules.body(target)), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             // Keyed by the sheet's opening: another report starts with an empty field.
             androidx.compose.runtime.key(state.seq) { ReportField(model, state) }
-            if (state.busy) {
-                Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Progress(tr(text("mobile.report.sending"))) }
-            }
+            if (state.busy) Progress(tr(text("mobile.report.sending")), live = true)
             state.said?.let { ReportSaidLine(it) }
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+            // Under each other where a large font leaves no room for both.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = model::dismiss, enabled = !state.busy, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(str(R.string.room_timeline_cancel))
                 }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = model::send, enabled = model.canSend(state), modifier = Modifier.heightIn(min = 48.dp)) {
+                // Enabled while the report is sent, so that it keeps the focus; the line above says what runs.
+                Button(
+                    onClick = { if (SubmitRules.takesTap(state.busy, model.canSend(state))) model.send() },
+                    enabled = SubmitRules.enabled(state.busy, model.canSend(state)),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text(str(R.string.room_timeline_report_send))
                 }
             }
@@ -117,13 +119,14 @@ private fun ReportField(model: ReportModel, state: ReportState) {
                 field = TextFieldValue(now, TextRange(now.length))
             }
         },
-        enabled = !state.busy,
+        enabled = fieldEnabled(state.busy),
+        readOnly = state.busy,
         label = { Text(label) },
         minLines = 4,
         maxLines = 8,
         supportingText = left?.let { n -> { Text(tr(text("mobile.report.left", "n" to n))) } },
         // The typing place stays above the keyboard.
-        modifier = Modifier.fillMaxWidth().cursorInView(field),
+        modifier = Modifier.fillMaxWidth().cursorInView(field).tabLeaves(),
     )
 }
 

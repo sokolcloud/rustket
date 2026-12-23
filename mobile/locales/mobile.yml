@@ -221,6 +221,12 @@ mobile.login.options_failed:
   es: "No se pudieron cargar las opciones de inicio de sesión: %{error}"
   th: "โหลดตัวเลือกการลงชื่อเข้าใช้ไม่สำเร็จ: %{error}"
   zh: "无法加载登录选项：%{error}"
+mobile.login.signing_in:
+  en: "Signing in…"
+  ru: "Выполняется вход…"
+  es: "Iniciando sesión…"
+  th: "กำลังลงชื่อเข้าใช้…"
+  zh: "正在登录…"
 mobile.login.rejected:
   en: "The server no longer accepts your session. Sign in again."
   ru: "Сервер больше не принимает ваш сеанс. Войдите снова."
@@ -275,6 +281,12 @@ mobile.login.tfa_expired:
   es: "El código ha caducado. Envía uno nuevo."
   th: "รหัสหมดอายุแล้ว โปรดส่งรหัสใหม่"
   zh: "验证码已过期，请重新发送。"
+mobile.login.checking_code:
+  en: "Checking the code…"
+  ru: "Проверка кода…"
+  es: "Comprobando el código…"
+  th: "กำลังตรวจสอบรหัส…"
+  zh: "正在检查验证码…"
 mobile.confirm.username:
   en: "User name: %{username}"
   ru: "Имя пользователя: %{username}"
@@ -299,6 +311,12 @@ mobile.connection.online:
   es: "Conectado"
   th: "เชื่อมต่อแล้ว"
   zh: "已连接"
+mobile.connection.lost:
+  en: "Connection lost"
+  ru: "Соединение потеряно"
+  es: "Conexión perdida"
+  th: "การเชื่อมต่อขาดหาย"
+  zh: "连接已断开"
 mobile.connection.suspended:
   en: "Offline: the app is paused in the background"
   ru: "Нет соединения: приложение приостановлено в фоне"
@@ -353,6 +371,12 @@ mobile.account.restoring:
   es: "Restaurando tu sesión…"
   th: "กำลังกู้คืนการลงชื่อเข้าใช้…"
   zh: "正在恢复登录…"
+mobile.account.signing_out:
+  en: "Signing out…"
+  ru: "Выход из аккаунта…"
+  es: "Cerrando sesión…"
+  th: "กำลังออกจากระบบ…"
+  zh: "正在退出登录…"
 mobile.account.waiting_secrets:
   en: "The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now."
   ru: "Сохранённый вход сейчас не удаётся прочитать. Приложение попробует ещё раз, когда вы к нему вернётесь; можно повторить и сейчас."
@@ -395,6 +419,18 @@ mobile.rooms.view_title:
   es: "Vista de la lista de salas"
   th: "มุมมองรายการห้อง"
   zh: "聊天室列表显示方式"
+mobile.rooms.expanded:
+  en: "Expanded"
+  ru: "Развёрнуто"
+  es: "Expandido"
+  th: "ขยายอยู่"
+  zh: "已展开"
+mobile.rooms.collapsed:
+  en: "Collapsed"
+  ru: "Свёрнуто"
+  es: "Contraído"
+  th: "ยุบอยู่"
+  zh: "已收起"
 mobile.link.room_not_found:
   en: "This room is not in your list: you may not be a member of it."
   ru: "Этой комнаты нет в вашем списке: возможно, вы в ней не состоите."
@@ -503,6 +539,42 @@ mobile.room.spoiler:
   es: "Spoiler: toca para mostrarlo"
   th: "สปอยเลอร์ — แตะเพื่อแสดง"
   zh: "剧透 — 轻触以显示"
+mobile.room.discarded:
+  en: "Message discarded"
+  ru: "Сообщение удалено"
+  es: "Mensaje descartado"
+  th: "ทิ้งข้อความแล้ว"
+  zh: "消息已丢弃"
+mobile.room.not_sent_count:
+  en: "Messages not sent: %{count}"
+  ru: "Не отправлено сообщений: %{count}"
+  es: "Mensajes no enviados: %{count}"
+  th: "ข้อความที่ส่งไม่สำเร็จ: %{count}"
+  zh: "未发送的消息：%{count}"
+mobile.room.marked_read:
+  en: "Marked as read"
+  ru: "Отмечено прочитанным"
+  es: "Marcado como leído"
+  th: "ทำเครื่องหมายว่าอ่านแล้วเรียบร้อย"
+  zh: "已标记为已读"
+mobile.room.task_done:
+  en: "Done"
+  ru: "Выполнено"
+  es: "Hecha"
+  th: "เสร็จแล้ว"
+  zh: "已完成"
+mobile.room.task_open:
+  en: "Not done"
+  ru: "Не выполнено"
+  es: "Sin hacer"
+  th: "ยังไม่เสร็จ"
+  zh: "未完成"
+mobile.room.quote_at:
+  en: "Quote, %{time}"
+  ru: "Цитата, %{time}"
+  es: "Cita, %{time}"
+  th: "อ้างอิง %{time}"
+  zh: "引用，%{time}"
 mobile.room.sending:
   en: "Sending…"
   ru: "Отправляется…"
@@ -515,6 +587,18 @@ mobile.e2e.change_failed:
   es: "No se pudo cambiar la contraseña E2E"
   th: "ไม่สามารถเปลี่ยนรหัสผ่าน E2E ได้"
   zh: "无法更改 E2EE 密码"
+mobile.e2e.changing_password:
+  en: "Changing the password…"
+  ru: "Смена пароля…"
+  es: "Cambiando la contraseña…"
+  th: "กำลังเปลี่ยนรหัสผ่าน…"
+  zh: "正在更改密码…"
+mobile.e2e.checking_password:
+  en: "Checking the password…"
+  ru: "Проверка пароля…"
+  es: "Comprobando la contraseña…"
+  th: "กำลังตรวจสอบรหัสผ่าน…"
+  zh: "正在检查密码…"
 mobile.e2e.change_maybe_applied:
   en: "The answer was lost: the change may have been applied. Try the new E2E password, or change it again."
   ru: "Ответ не получен: пароль мог быть изменён. Попробуйте новый пароль E2E или измените его ещё раз."
@@ -767,6 +851,12 @@ mobile.composer.keep_editing:
   es: "Seguir editando"
   th: "แก้ไขต่อ"
   zh: "继续编辑"
+mobile.composer.suggested:
+  en: "%{kind}: %{count}"
+  ru: "%{kind}: %{count}"
+  es: "%{kind}: %{count}"
+  th: "%{kind}: %{count}"
+  zh: "%{kind}：%{count}"
 mobile.composer.quote_loading:
   en: "Loading the quoted message…"
   ru: "Загрузка цитируемого сообщения…"
@@ -851,12 +941,24 @@ mobile.files.menu:
   es: "Acciones del archivo"
   th: "การดำเนินการกับไฟล์"
   zh: "文件操作"
+mobile.files.menu_of:
+  en: "File actions: %{name}"
+  ru: "Действия с файлом: %{name}"
+  es: "Acciones del archivo: %{name}"
+  th: "การดำเนินการกับไฟล์: %{name}"
+  zh: "文件操作：%{name}"
 mobile.files.save_failed:
   en: "The file could not be saved."
   ru: "Не удалось сохранить файл."
   es: "No se pudo guardar el archivo."
   th: "บันทึกไฟล์ไม่ได้"
   zh: "无法保存文件。"
+mobile.files.saved:
+  en: "File saved"
+  ru: "Файл сохранён"
+  es: "Archivo guardado"
+  th: "บันทึกไฟล์แล้ว"
+  zh: "文件已保存"
 mobile.files.gone:
   en: "The downloaded file is no longer on this phone."
   ru: "Загруженного файла больше нет на этом телефоне."
@@ -887,6 +989,12 @@ mobile.audio.pause:
   es: "Pausar"
   th: "หยุดชั่วคราว"
   zh: "暂停"
+mobile.audio.stop_loading:
+  en: "Stop loading"
+  ru: "Остановить загрузку"
+  es: "Detener la carga"
+  th: "หยุดโหลด"
+  zh: "停止加载"
 mobile.audio.position:
   en: "Playback position"
   ru: "Позиция воспроизведения"
@@ -929,6 +1037,54 @@ mobile.viewer.zoom:
   es: "Acercar o alejar"
   th: "ซูมเข้าหรือออก"
   zh: "放大或缩小"
+mobile.viewer.loading:
+  en: "Loading the picture…"
+  ru: "Загрузка изображения…"
+  es: "Cargando la imagen…"
+  th: "กำลังโหลดรูปภาพ…"
+  zh: "正在加载图片…"
+mobile.viewer.move_left:
+  en: "Move left"
+  ru: "Сдвинуть влево"
+  es: "Mover a la izquierda"
+  th: "เลื่อนไปทางซ้าย"
+  zh: "向左移动"
+mobile.viewer.move_right:
+  en: "Move right"
+  ru: "Сдвинуть вправо"
+  es: "Mover a la derecha"
+  th: "เลื่อนไปทางขวา"
+  zh: "向右移动"
+mobile.viewer.move_up:
+  en: "Move up"
+  ru: "Сдвинуть вверх"
+  es: "Mover hacia arriba"
+  th: "เลื่อนขึ้น"
+  zh: "向上移动"
+mobile.viewer.move_down:
+  en: "Move down"
+  ru: "Сдвинуть вниз"
+  es: "Mover hacia abajo"
+  th: "เลื่อนลง"
+  zh: "向下移动"
+mobile.viewer.scale:
+  en: "Zoom %{times}×"
+  ru: "Масштаб %{times}×"
+  es: "Zoom %{times}×"
+  th: "ซูม %{times}×"
+  zh: "缩放 %{times}×"
+mobile.viewer.play:
+  en: "Play the animation"
+  ru: "Воспроизвести анимацию"
+  es: "Reproducir la animación"
+  th: "เล่นภาพเคลื่อนไหว"
+  zh: "播放动画"
+mobile.viewer.pause:
+  en: "Pause the animation"
+  ru: "Приостановить анимацию"
+  es: "Pausar la animación"
+  th: "หยุดภาพเคลื่อนไหวชั่วคราว"
+  zh: "暂停动画"
 mobile.notice.show:
   en: "Show"
   ru: "Показать"
@@ -1013,6 +1169,18 @@ mobile.uploads.progress:
   es: "Enviando: %{percent}%"
   th: "กำลังส่ง: %{percent}%"
   zh: "正在发送：%{percent}%"
+mobile.uploads.retry:
+  en: "Retry sending %{name}"
+  ru: "Повторить отправку %{name}"
+  es: "Reintentar el envío de %{name}"
+  th: "ลองส่ง %{name} อีกครั้ง"
+  zh: "重试发送 %{name}"
+mobile.uploads.discard:
+  en: "Discard %{name}"
+  ru: "Удалить %{name}"
+  es: "Descartar %{name}"
+  th: "ทิ้ง %{name}"
+  zh: "丢弃 %{name}"
 mobile.uploads.cancel:
   en: "Cancel sending %{name}"
   ru: "Отменить отправку %{name}"
@@ -1061,6 +1229,30 @@ mobile.find.opening:
   es: "Abriendo…"
   th: "กำลังเปิด…"
   zh: "正在打开…"
+mobile.find.found_one:
+  en: "%{count} result found"
+  ru: "Найдено результатов: %{count}"
+  es: "%{count} resultado encontrado"
+  th: "พบ %{count} รายการ"
+  zh: "找到 %{count} 条结果"
+mobile.find.found_few:
+  en: "%{count} results found"
+  ru: "Найдено результатов: %{count}"
+  es: "%{count} resultados encontrados"
+  th: "พบ %{count} รายการ"
+  zh: "找到 %{count} 条结果"
+mobile.find.found_many:
+  en: "%{count} results found"
+  ru: "Найдено результатов: %{count}"
+  es: "%{count} resultados encontrados"
+  th: "พบ %{count} รายการ"
+  zh: "找到 %{count} 条结果"
+mobile.find.first:
+  en: "The first %{count} are shown"
+  ru: "Показаны первые: %{count}"
+  es: "Se muestran los primeros %{count}"
+  th: "แสดง %{count} รายการแรก"
+  zh: "显示前 %{count} 条"
 mobile.join.busy:
   en: "Joining…"
   ru: "Присоединение…"
@@ -1283,6 +1475,12 @@ mobile.search_all.again:
   es: "Buscar de nuevo"
   th: "ค้นหาอีกครั้ง"
   zh: "重新搜索"
+mobile.search_all.previous:
+  en: "Below: the results of the previous search"
+  ru: "Ниже: результаты предыдущего поиска"
+  es: "Abajo: los resultados de la búsqueda anterior"
+  th: "ด้านล่าง: ผลการค้นหาก่อนหน้า"
+  zh: "下方：上一次搜索的结果"
 mobile.search_all.show_all:
   en: "Show all %{count}"
   ru: "Показать все (%{count})"
@@ -2087,6 +2285,18 @@ mobile.profile.code_sending:
   es: "Enviando el código…"
   th: "กำลังส่งรหัส…"
   zh: "正在发送验证码…"
+mobile.profile.cleared:
+  en: "What you typed was cleared while the app was in the background. Enter it again."
+  ru: "Введённое стёрто, пока приложение было в фоне. Введите ещё раз."
+  es: "Lo que escribiste se borró mientras la aplicación estaba en segundo plano. Escríbelo de nuevo."
+  th: "สิ่งที่คุณพิมพ์ถูกล้างขณะที่แอปอยู่ในเบื้องหลัง โปรดป้อนอีกครั้ง"
+  zh: "应用在后台时，你输入的内容已被清除。请重新输入。"
+mobile.profile.same_email:
+  en: "This is already your address."
+  ru: "Это уже ваш адрес."
+  es: "Esta ya es tu dirección."
+  th: "นี่คือที่อยู่อีเมลของคุณอยู่แล้ว"
+  zh: "这已经是你的邮箱地址。"
 mobile.profile.changing_password:
   en: "Changing your password…"
   ru: "Меняем пароль…"

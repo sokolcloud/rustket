@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -75,6 +77,7 @@ import io.github.sokolcloud.rustket.app.MemberRules
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.PanelKind
 import io.github.sokolcloud.rustket.app.ShownLink
+import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.UserCardModel
 import io.github.sokolcloud.rustket.app.text
 import io.github.sokolcloud.rustket.ffi.MemberAction
@@ -109,8 +112,8 @@ internal fun CardSaid(line: CardLine) {
 /**
  * The actions the card offers on the member ([UserCardModel.actions]), one row each, then "Report
  * user" where the card offers it ([UserCardModel.canReport]: the report sheet, the card closing):
- * while one runs its row shows a busy mark and every row is disabled, also while the card is read
- * again after it. Muting, removing and blocking ask first, naming the person (and the room for
+ * while one runs its row shows a busy mark and no row takes a tap, also while the card is read
+ * again after it (they are read out as disabled but keep the focus, which a disabled row loses). Muting, removing and blocking ask first, naming the person (and the room for
  * the first two), in a dialog whose text scrolls.
  */
 @Composable
@@ -123,6 +126,7 @@ internal fun MemberActionRows(core: AppCore, model: UserCardModel, card: UserCar
     val room = model.rid?.let { core.roomHeader(OpenRoom(model.serverId, it)) }
     val team = room?.kind is RoomKind.Team
     val busyText = str(R.string.mobile_details_busy)
+    val takes = model.takesATap(state)
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         for (a in actions) {
             val color = if (MemberRules.destructive(a)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
@@ -130,8 +134,12 @@ internal fun MemberActionRows(core: AppCore, model: UserCardModel, card: UserCar
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = model.takesATap(state), role = Role.Button) { if (MemberRules.confirms(a)) asking = a else model.run(a) }
-                    .semantics(mergeDescendants = true) { if (state.busy == a) stateDescription = busyText }
+                    .clickable(role = Role.Button) {
+                        if (takes) {
+                            if (MemberRules.confirms(a)) asking = a else model.run(a)
+                        }
+                    }
+                    .semantics(mergeDescendants = true) { if (state.busy == a) stateDescription = busyText else if (!takes) disabled() }
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 16.dp),
             ) {
@@ -217,29 +225,33 @@ fun AddPeopleScreen(core: AppCore, entry: AccountEntry, model: AddPeopleModel, p
             )
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        state.error?.let { ErrorLine(tr(it)) }
+        // "Add" is at the bottom: how it ended comes into view.
+        state.error?.let { e -> Box(Modifier.intoViewWhen(e)) { ErrorLine(tr(e)) } }
         state.report?.let { r -> Report(r, state.busy, state.waitLeftMs, model::tryAgain) }
         PeoplePickerPart(core, entry.serverId, model.picker, str(R.string.room_panel_choose_users), enabled = !state.busy, chipsMaxHeight = 168.dp)
-        val busyText = str(R.string.mobile_invite_adding)
-        Button(
-            onClick = model::add,
+        SubmitButton(
+            label = str(R.string.room_panel_add_users),
+            // Shorter than the line on top, which says that it goes on by itself.
+            busyLabel = str(R.string.mobile_details_busy),
+            busy = state.busy,
             // Not during the rate limit's wait (the model refuses too): the server would stop at once.
-            enabled = !state.busy && state.waitLeftMs <= 0 && chosen.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { if (state.busy) stateDescription = busyText },
-        ) {
-            if (state.busy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(str(R.string.room_panel_add_users))
-        }
+            enabled = state.waitLeftMs <= 0 && chosen.isNotEmpty(),
+            onClick = model::add,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
-/** An invite's outcome: who was added, who was not and why, and when it stopped: why, who may have been added, who was not tried ("Try again"). */
+/** An invite's outcome: one sentence, said and brought into view when the call ended; who was added, who was not and why, and when it stopped: why, who may have been added, who was not tried ("Try again"). */
 @Composable
 private fun ColumnScope.Report(r: InviteReport, busy: Boolean, waitLeftMs: Long, onTryAgain: () -> Unit) {
-    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // The one live line: the lists hold a countdown.
+        Text(
+            tr(InviteRules.summary(r)),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.intoViewWhen(r.takeUnless { busy }).semantics { liveRegion = LiveRegionMode.Polite },
+        )
         if (r.added.isNotEmpty()) {
             Heading(str(R.string.mobile_invite_added))
             r.added.forEach { Name(it) }
@@ -264,7 +276,12 @@ private fun ColumnScope.Report(r: InviteReport, busy: Boolean, waitLeftMs: Long,
             Heading(str(R.string.mobile_invite_not_tried))
             r.notTried.forEach { Name(it) }
             val waiting = waitLeftMs > 0
-            OutlinedButton(onClick = onTryAgain, enabled = !busy && !waiting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            val working = str(R.string.mobile_details_busy)
+            OutlinedButton(
+                onClick = { if (SubmitRules.takesTap(busy, !waiting)) onTryAgain() },
+                enabled = SubmitRules.enabled(busy, !waiting),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { if (busy) stateDescription = working },
+            ) {
                 Text(str(R.string.mobile_invite_try_again))
             }
             if (waiting) {
@@ -330,7 +347,7 @@ fun InviteLinkHost(core: AppCore) {
                     ErrorLine(tr(failure))
                     TextButton(onClick = m::retry) { Text(str(R.string.login_retry)) }
                 }
-                else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                else -> LoadingBar(Modifier.fillMaxWidth())
             }
         }
     }
@@ -352,7 +369,7 @@ private fun LinkBody(core: AppCore, link: ShownLink, copied: Boolean, onCopied: 
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val shareTitle = str(R.string.mobile_files_share)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+    TwoButtons { each ->
         OutlinedButton(
             onClick = {
                 scope.launch {
@@ -363,7 +380,7 @@ private fun LinkBody(core: AppCore, link: ShownLink, copied: Boolean, onCopied: 
                     if (ClipboardRules.confirmation(Build.VERSION.SDK_INT, link = true) != null) onCopied(true)
                 }
             },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            modifier = each.heightIn(min = 48.dp),
         ) {
             Icon(AppIcons.Copy, contentDescription = null)
             Spacer(Modifier.width(8.dp))
@@ -378,7 +395,7 @@ private fun LinkBody(core: AppCore, link: ShownLink, copied: Boolean, onCopied: 
                     // No app takes text: nothing to share with.
                 }
             },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            modifier = each.heightIn(min = 48.dp),
         ) {
             Icon(AppIcons.Share, contentDescription = null)
             Spacer(Modifier.width(8.dp))

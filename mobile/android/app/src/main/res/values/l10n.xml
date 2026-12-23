@@ -208,6 +208,7 @@
     <string name="e2e_enable_room_body">Enable end-to-end encryption for this room? Messages and files will be readable only by members whose devices hold the room key. Search, link previews and some actions do not work with encrypted content.</string>
     <string name="e2e_enable_room_confirm">Enable</string>
     <string name="e2e_enabled_for_room">Encryption enabled for this room</string>
+    <string name="e2e_enabled_toast">End-to-end encryption enabled</string>
     <string name="e2e_encrypted_file">Encrypted file</string>
     <string name="e2e_encrypted_message">Encrypted message</string>
     <string name="e2e_encrypted_room">Encrypted</string>
@@ -314,6 +315,7 @@
     <string name="mobile_account_open">My account: %1$s</string>
     <string name="mobile_account_restoring">Restoring your sign-in…</string>
     <string name="mobile_account_set_status">Set a status</string>
+    <string name="mobile_account_signing_out">Signing out…</string>
     <string name="mobile_account_waiting_secrets">The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now.</string>
     <string name="mobile_add_server_https_only">HTTPS only: the app does not connect to http:// servers.</string>
     <string name="mobile_add_server_link_notice">A link points to %1$s, which is not added yet.</string>
@@ -341,6 +343,7 @@
     <string name="mobile_audio_paused">Paused</string>
     <string name="mobile_audio_playing">Playing</string>
     <string name="mobile_audio_position">Playback position</string>
+    <string name="mobile_audio_stop_loading">Stop loading</string>
     <string name="mobile_audio_time">%2$s of %1$s</string>
     <string name="mobile_cache_saved">Showing saved data</string>
     <string name="mobile_cache_saved_from">Showing data saved at %1$s</string>
@@ -371,10 +374,12 @@
     <string name="mobile_composer_quote_not_loaded">The quoted message could not be loaded: scroll up to it, or remove the quote.</string>
     <string name="mobile_composer_quote_unavailable">The quoted message is not available here any more: remove the quote and send again.</string>
     <string name="mobile_composer_remove_quote">Remove the quote of %1$s</string>
+    <string name="mobile_composer_suggested">%2$s: %1$s</string>
     <string name="mobile_composer_unsaved_edit">The message you are editing has unsaved changes. Discard them?</string>
     <string name="mobile_confirm_server">Server: %1$s</string>
     <string name="mobile_confirm_username">User name: %1$s</string>
     <string name="mobile_confirm_warning">Only continue if you have just signed in with your browser.</string>
+    <string name="mobile_connection_lost">Connection lost</string>
     <plurals name="mobile_connection_next_attempt">
         <item quantity="one">Next attempt in %1$d second</item>
         <item quantity="other">Next attempt in %1$d seconds</item>
@@ -402,6 +407,8 @@
     <string name="mobile_directory_descending">Descending</string>
     <string name="mobile_e2e_change_failed">The E2E password could not be changed</string>
     <string name="mobile_e2e_change_maybe_applied">The answer was lost: the change may have been applied. Try the new E2E password, or change it again.</string>
+    <string name="mobile_e2e_changing_password">Changing the password…</string>
+    <string name="mobile_e2e_checking_password">Checking the password…</string>
     <string name="mobile_e2e_composer_encrypted">Messages you send here are encrypted</string>
     <string name="mobile_e2e_file_not_encrypted">Not sent: the file could no longer be encrypted</string>
     <string name="mobile_e2e_files_unencrypted">Files and the message with them are sent unencrypted in this room</string>
@@ -445,13 +452,20 @@
     <string name="mobile_files_downloading">Downloading %1$s</string>
     <string name="mobile_files_gone">The downloaded file is no longer on this phone.</string>
     <string name="mobile_files_menu">File actions</string>
+    <string name="mobile_files_menu_of">File actions: %1$s</string>
     <string name="mobile_files_no_app">No app on this phone opens this file</string>
     <string name="mobile_files_not_here">This file cannot be opened here</string>
     <string name="mobile_files_open_with">Open with</string>
     <string name="mobile_files_save">Save to phone</string>
     <string name="mobile_files_save_failed">The file could not be saved.</string>
+    <string name="mobile_files_saved">File saved</string>
     <string name="mobile_files_share">Share</string>
     <string name="mobile_find_asking">Asking the server…</string>
+    <string name="mobile_find_first">The first %1$s are shown</string>
+    <plurals name="mobile_find_found">
+        <item quantity="one">%1$d result found</item>
+        <item quantity="other">%1$d results found</item>
+    </plurals>
     <string name="mobile_find_opening">Opening…</string>
     <string name="mobile_find_other_rooms">Other rooms</string>
     <string name="mobile_find_partial">Could not ask the server</string>
@@ -485,6 +499,7 @@
     <string name="mobile_link_auth_error">The browser reported a sign-in error: “%1$s”</string>
     <string name="mobile_link_browser_login_failed">The sign-in from the browser could not be completed: %1$s Start it again.</string>
     <string name="mobile_link_room_not_found">This room is not in your list: you may not be a member of it.</string>
+    <string name="mobile_login_checking_code">Checking the code…</string>
     <string name="mobile_login_no_browser">No browser is installed to sign in with.</string>
     <string name="mobile_login_options_failed">Could not load the sign-in options: %1$s</string>
     <string name="mobile_login_options_loading">Loading sign-in options…</string>
@@ -492,6 +507,7 @@
     <string name="mobile_login_pending_polling">When you are done in the browser, return to the app.</string>
     <string name="mobile_login_pending_title">Finish signing in with your browser</string>
     <string name="mobile_login_rejected">The server no longer accepts your session. Sign in again.</string>
+    <string name="mobile_login_signing_in">Signing in…</string>
     <string name="mobile_login_tfa_email_help_unknown">We sent a code to your e-mail address.</string>
     <string name="mobile_login_tfa_email_not_sent">No new e-mail was sent: enter the code from the earlier e-mail, or send a new one.</string>
     <string name="mobile_login_tfa_expired">The code has expired. Send a new one.</string>
@@ -532,6 +548,7 @@
     <string name="mobile_profile_changing_email">Changing your e-mail…</string>
     <string name="mobile_profile_changing_password">Changing your password…</string>
     <string name="mobile_profile_choose_picture">Choose a picture</string>
+    <string name="mobile_profile_cleared">What you typed was cleared while the app was in the background. Enter it again.</string>
     <string name="mobile_profile_code_by_email">This change needs a code that the server sends to your e-mail address.</string>
     <string name="mobile_profile_code_sending">Sending the code…</string>
     <string name="mobile_profile_cut">Too long to edit here.</string>
@@ -554,6 +571,7 @@
     <string name="mobile_profile_policy_unknown">The server will check the password.</string>
     <string name="mobile_profile_rule_met">Met</string>
     <string name="mobile_profile_rule_not_met">Not met</string>
+    <string name="mobile_profile_same_email">This is already your address.</string>
     <string name="mobile_profile_saving">Saving your profile…</string>
     <string name="mobile_profile_send_code">Send code</string>
     <string name="mobile_profile_show_password">Show password</string>
@@ -608,19 +626,25 @@
     <string name="mobile_room_add_this_reaction">Add this reaction</string>
     <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
     <string name="mobile_room_closed_signed_out">The room was closed because you were signed out.</string>
+    <string name="mobile_room_discarded">Message discarded</string>
     <string name="mobile_room_image_failed">The picture did not load. Tap to try again.</string>
     <string name="mobile_room_load_older">Load older messages</string>
+    <string name="mobile_room_marked_read">Marked as read</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">No app can open this link.</string>
+    <string name="mobile_room_not_sent_count">Messages not sent: %1$s</string>
     <string name="mobile_room_open_failed">Couldn\'t open the room: %1$s</string>
     <string name="mobile_room_quick_reaction">React with %1$s</string>
     <string name="mobile_room_quick_reaction_given">Remove your reaction %1$s</string>
+    <string name="mobile_room_quote_at">Quote, %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s, including you</string>
     <string name="mobile_room_remove_reaction">Remove reaction</string>
     <string name="mobile_room_sending">Sending…</string>
     <string name="mobile_room_show_message">Show message</string>
     <string name="mobile_room_spoiler">Spoiler — tap to reveal</string>
+    <string name="mobile_room_task_done">Done</string>
+    <string name="mobile_room_task_open">Not done</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>
     <string name="mobile_room_mark_draft">Draft</string>
@@ -631,6 +655,8 @@
     <string name="mobile_room_mark_muted">Notifications off</string>
     <string name="mobile_room_mark_thread">Unread messages in threads</string>
     <string name="mobile_room_mark_unread">Unread messages</string>
+    <string name="mobile_rooms_collapsed">Collapsed</string>
+    <string name="mobile_rooms_expanded">Expanded</string>
     <string name="mobile_rooms_view_title">Room list display</string>
     <plurals name="mobile_search_files">
         <item quantity="one">%1$d file</item>
@@ -664,6 +690,7 @@
     </plurals>
     <string name="mobile_search_all_offline">Not connected: the search starts once the app is online.</string>
     <string name="mobile_search_all_offline_manual">Not connected: search again once the app is online.</string>
+    <string name="mobile_search_all_previous">Below: the results of the previous search</string>
     <string name="mobile_search_all_searching">Searching…</string>
     <string name="mobile_search_all_show_all">Show all %1$s</string>
     <string name="mobile_search_all_show_less">Show less</string>
@@ -717,11 +744,21 @@
     <string name="mobile_thread_follow_bell">Thread following</string>
     <string name="mobile_thread_list_failed">Couldn\'t load threads</string>
     <string name="mobile_uploads_cancel">Cancel sending %1$s</string>
+    <string name="mobile_uploads_discard">Discard %1$s</string>
     <string name="mobile_uploads_progress">Sending: %1$s%%</string>
+    <string name="mobile_uploads_retry">Retry sending %1$s</string>
     <string name="mobile_uploads_title">Files being sent</string>
     <string name="mobile_uploads_waiting">Waiting to be sent</string>
     <string name="mobile_video_unplayable">This video can\'t be played here; open it with another app.</string>
+    <string name="mobile_viewer_loading">Loading the picture…</string>
+    <string name="mobile_viewer_move_down">Move down</string>
+    <string name="mobile_viewer_move_left">Move left</string>
+    <string name="mobile_viewer_move_right">Move right</string>
+    <string name="mobile_viewer_move_up">Move up</string>
     <string name="mobile_viewer_not_a_picture">This file cannot be shown here.</string>
+    <string name="mobile_viewer_pause">Pause the animation</string>
+    <string name="mobile_viewer_play">Play the animation</string>
+    <string name="mobile_viewer_scale">Zoom %1$s×</string>
     <string name="mobile_viewer_toggle_bar">Show or hide the controls</string>
     <string name="mobile_viewer_zoom">Zoom in or out</string>
     <string name="moderation_act_report_user">Report user</string>
@@ -833,6 +870,7 @@
     <string name="room_composer_emoji_people">Smileys &amp; People</string>
     <string name="room_composer_emoji_symbols">Symbols</string>
     <string name="room_composer_emoji_travel">Travel &amp; Places</string>
+    <string name="room_composer_format_quote">Quote</string>
     <string name="room_composer_join">Join</string>
     <string name="room_composer_join_code">Join code</string>
     <string name="room_composer_placeholder">Message</string>
@@ -1178,6 +1216,8 @@
     </plurals>
     <string name="sidebar_search">Search</string>
     <string name="sidebar_teams">Teams</string>
+    <string name="sidebar_thread_loading">Loading…</string>
+    <string name="sidebar_thread_open_room">Open room</string>
     <string name="sidebar_thread_removed">Message removed</string>
     <string name="sidebar_threads">Threads</string>
     <string name="sidebar_unread">Unread</string>

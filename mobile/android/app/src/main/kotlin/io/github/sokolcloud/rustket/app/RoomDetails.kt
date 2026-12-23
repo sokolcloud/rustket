@@ -168,6 +168,17 @@ object DetailsRules {
     /** Whether [action] asks first (a dialog with the room's name): all but the favourite's. */
     fun confirms(action: RoomAction): Boolean = action != RoomAction.FAVORITE && action != RoomAction.UNFAVORITE
 
+    /**
+     * The key of [action]'s row: one for an action and its opposite, which takes its place once it
+     * is done, so that the row stays and keeps the keyboard's focus.
+     */
+    fun rowKey(action: RoomAction): RoomAction = when (action) {
+        RoomAction.UNFAVORITE -> RoomAction.FAVORITE
+        RoomAction.UNARCHIVE -> RoomAction.ARCHIVE
+        RoomAction.DISABLE_ENCRYPTION -> RoomAction.ENABLE_ENCRYPTION
+        else -> action
+    }
+
     /** Whether [action] is drawn in the error colour (it ends something for the user or for everyone). */
     fun destructive(action: RoomAction): Boolean =
         action == RoomAction.LEAVE || action == RoomAction.DELETE || action == RoomAction.DISABLE_ENCRYPTION || action == RoomAction.RESET_ROOM_KEY

@@ -359,7 +359,8 @@ object EncryptionRules {
  * The passphrase sheet: [open] and its [visit]; what was typed ([typed], only here, in memory);
  * [busy] while the unlock runs; what the last one said ([said], with [detail]); [wrong]: the last
  * answer was a wrong passphrase; [waiting]: the account's state is `Loading` (not known yet: the
- * sheet stays, its action off).
+ * sheet stays, its action off); [cleared]: what was typed went with a trip to the background (until
+ * the next letter).
  */
 data class UnlockState(
     val open: Boolean = false,
@@ -370,10 +371,11 @@ data class UnlockState(
     val detail: LocalizedText? = null,
     val wrong: Boolean = false,
     val waiting: Boolean = false,
+    val cleared: Boolean = false,
 ) {
     // Never the typed value.
     override fun toString(): String =
-        "UnlockState(open=$open, visit=$visit, typed=$typed, busy=$busy, said=${said?.key}, detail=${detail?.key}, wrong=$wrong, waiting=$waiting)"
+        "UnlockState(open=$open, visit=$visit, typed=$typed, busy=$busy, said=${said?.key}, detail=${detail?.key}, wrong=$wrong, waiting=$waiting, cleared=$cleared)"
 }
 
 /**
@@ -430,6 +432,7 @@ class EncryptionModel(
     private val actionScope: CoroutineScope,
     private val log: (String) -> Unit,
     private val holdMs: Long = EncryptionRules.SAVE_HOLD_MS,
+    private val post: (LocalizedText) -> Unit = {},
 ) {
     private val lock = Any()
     private var visits = 0L
@@ -560,11 +563,15 @@ class EncryptionModel(
         val u = unlockFlow.value
         if (!u.open || u.busy) return false
         val fitted = ProfileRules.fit(u.typed.value, value, MAX)
-        unlockFlow.value = u.copy(typed = Secret.of(fitted))
+        unlockFlow.value = u.copy(typed = Secret.of(fitted), cleared = false)
         true
     }
 
-    /** "Enable encryption" (or the keyboard's Done): one `encryption_unlock` per tap, never with an empty field. */
+    /**
+     * "Enable encryption" (or the keyboard's Done): one `encryption_unlock` per tap, never with an
+     * empty field. Success is said in a notice, also when the sheet closed before the answer (the
+     * state comes first, or the person left it).
+     */
     fun submit() {
         val value: String
         val visit: Long
@@ -588,20 +595,23 @@ class EncryptionModel(
             synchronized(lock) {
                 answersSeen++
                 val u = unlockFlow.value
-                if (!u.open || u.visit != visit) return@launch
+                val here = u.open && u.visit == visit
                 if (error == null) {
-                    unlockFlow.value = UnlockState(visit = u.visit)
-                    return@launch
+                    if (here) unlockFlow.value = UnlockState(visit = u.visit)
+                } else if (here) {
+                    val o = EncryptionRules.unlockOutcome(error)
+                    unlockFlow.value = u.copy(
+                        busy = false,
+                        typed = if (o.clear) Secret.EMPTY else u.typed,
+                        said = o.said,
+                        detail = o.detail,
+                        wrong = o.wrong,
+                        // The answer emptied it anyway.
+                        cleared = u.cleared && !o.clear,
+                    )
                 }
-                val o = EncryptionRules.unlockOutcome(error)
-                unlockFlow.value = u.copy(
-                    busy = false,
-                    typed = if (o.clear) Secret.EMPTY else u.typed,
-                    said = o.said,
-                    detail = o.detail,
-                    wrong = o.wrong,
-                )
             }
+            if (error == null) post(text("e2e.enabled_toast"))
         }
     }
 
@@ -696,7 +706,7 @@ class EncryptionModel(
     fun background(): Unit = synchronized(lock) {
         front = false
         val u = unlockFlow.value
-        if (u.open && !u.typed.isEmpty) unlockFlow.value = u.copy(typed = Secret.EMPTY)
+        if (u.open && !u.typed.isEmpty) unlockFlow.value = u.copy(typed = Secret.EMPTY, cleared = true)
         val s = saveFlow.value
         if (s.open) {
             readJob?.cancel()

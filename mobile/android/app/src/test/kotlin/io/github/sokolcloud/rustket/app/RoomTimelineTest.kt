@@ -97,6 +97,9 @@ class RoomTimelineTest {
         )
         assertEquals("see  spoiler  and  spoiler", RichRules.spokenHidden(runs, "spoiler"))
         assertEquals("spoiler", RichRules.spokenHidden(listOf(RichRun("x", spoiler = true)), "spoiler"))
+        // A time beside it is read as a time, one inside it not at all.
+        val times = listOf(RichRun("at "), RichRun("t:1", timestampMs = 1), RichRun("t:2", spoiler = true, timestampMs = 2))
+        assertEquals("at <1> spoiler", RichRules.spokenHidden(times, "spoiler") { "<$it>" })
     }
 
     @Test

@@ -208,6 +208,7 @@
     <string name="e2e_enable_room_body">Включить сквозное шифрование в этой комнате? Сообщения и файлы смогут прочитать только участники, у устройств которых есть ключ комнаты. Поиск, предпросмотр ссылок и часть действий с зашифрованным содержимым не работают.</string>
     <string name="e2e_enable_room_confirm">Включить</string>
     <string name="e2e_enabled_for_room">Шифрование в комнате включено</string>
+    <string name="e2e_enabled_toast">Сквозное шифрование включено</string>
     <string name="e2e_encrypted_file">Зашифрованный файл</string>
     <string name="e2e_encrypted_message">Зашифрованное сообщение</string>
     <string name="e2e_encrypted_room">Зашифровано</string>
@@ -314,6 +315,7 @@
     <string name="mobile_account_open">Мой аккаунт: %1$s</string>
     <string name="mobile_account_restoring">Восстановление сеанса…</string>
     <string name="mobile_account_set_status">Установить статус</string>
+    <string name="mobile_account_signing_out">Выход из аккаунта…</string>
     <string name="mobile_account_waiting_secrets">Сохранённый вход сейчас не удаётся прочитать. Приложение попробует ещё раз, когда вы к нему вернётесь; можно повторить и сейчас.</string>
     <string name="mobile_add_server_https_only">Только HTTPS: приложение не подключается к серверам по http://.</string>
     <string name="mobile_add_server_link_notice">Ссылка ведёт на %1$s, которого ещё нет в списке.</string>
@@ -341,6 +343,7 @@
     <string name="mobile_audio_paused">Пауза</string>
     <string name="mobile_audio_playing">Воспроизводится</string>
     <string name="mobile_audio_position">Позиция воспроизведения</string>
+    <string name="mobile_audio_stop_loading">Остановить загрузку</string>
     <string name="mobile_audio_time">%2$s из %1$s</string>
     <string name="mobile_cache_saved">Показаны сохранённые данные</string>
     <string name="mobile_cache_saved_from">Показаны данные от %1$s</string>
@@ -373,10 +376,12 @@
     <string name="mobile_composer_quote_not_loaded">Не удалось загрузить цитируемое сообщение: прокрутите к нему или уберите цитату.</string>
     <string name="mobile_composer_quote_unavailable">Цитируемое сообщение здесь больше недоступно: уберите цитату и отправьте снова.</string>
     <string name="mobile_composer_remove_quote">Убрать цитату %1$s</string>
+    <string name="mobile_composer_suggested">%2$s: %1$s</string>
     <string name="mobile_composer_unsaved_edit">В редактируемом сообщении есть несохранённые изменения. Отменить их?</string>
     <string name="mobile_confirm_server">Сервер: %1$s</string>
     <string name="mobile_confirm_username">Имя пользователя: %1$s</string>
     <string name="mobile_confirm_warning">Продолжайте, лишь если вы сами только что вошли через браузер.</string>
+    <string name="mobile_connection_lost">Соединение потеряно</string>
     <plurals name="mobile_connection_next_attempt">
         <item quantity="one">Следующая попытка через %1$d секунду</item>
         <item quantity="few">Следующая попытка через %1$d секунды</item>
@@ -406,6 +411,8 @@
     <string name="mobile_directory_descending">По убыванию</string>
     <string name="mobile_e2e_change_failed">Не удалось изменить пароль E2E</string>
     <string name="mobile_e2e_change_maybe_applied">Ответ не получен: пароль мог быть изменён. Попробуйте новый пароль E2E или измените его ещё раз.</string>
+    <string name="mobile_e2e_changing_password">Смена пароля…</string>
+    <string name="mobile_e2e_checking_password">Проверка пароля…</string>
     <string name="mobile_e2e_composer_encrypted">Сообщения, которые вы отправляете сюда, шифруются</string>
     <string name="mobile_e2e_file_not_encrypted">Не отправлено: файл больше не удаётся зашифровать</string>
     <string name="mobile_e2e_files_unencrypted">Файлы и сообщение к ним отправляются в эту комнату без шифрования</string>
@@ -453,13 +460,22 @@
     <string name="mobile_files_downloading">Загрузка: %1$s</string>
     <string name="mobile_files_gone">Загруженного файла больше нет на этом телефоне.</string>
     <string name="mobile_files_menu">Действия с файлом</string>
+    <string name="mobile_files_menu_of">Действия с файлом: %1$s</string>
     <string name="mobile_files_no_app">На этом телефоне нет приложения, которое открывает этот файл</string>
     <string name="mobile_files_not_here">Этот файл нельзя открыть здесь</string>
     <string name="mobile_files_open_with">Открыть с помощью</string>
     <string name="mobile_files_save">Сохранить на телефон</string>
     <string name="mobile_files_save_failed">Не удалось сохранить файл.</string>
+    <string name="mobile_files_saved">Файл сохранён</string>
     <string name="mobile_files_share">Поделиться</string>
     <string name="mobile_find_asking">Запрос к серверу…</string>
+    <string name="mobile_find_first">Показаны первые: %1$s</string>
+    <plurals name="mobile_find_found">
+        <item quantity="one">Найдено результатов: %1$d</item>
+        <item quantity="few">Найдено результатов: %1$d</item>
+        <item quantity="many">Найдено результатов: %1$d</item>
+        <item quantity="other">Найдено результатов: %1$d</item>
+    </plurals>
     <string name="mobile_find_opening">Открытие…</string>
     <string name="mobile_find_other_rooms">Другие комнаты</string>
     <string name="mobile_find_partial">Не удалось спросить сервер</string>
@@ -495,6 +511,7 @@
     <string name="mobile_link_auth_error">Браузер сообщил об ошибке входа: «%1$s»</string>
     <string name="mobile_link_browser_login_failed">Не удалось завершить вход через браузер: %1$s Начните вход заново.</string>
     <string name="mobile_link_room_not_found">Этой комнаты нет в вашем списке: возможно, вы в ней не состоите.</string>
+    <string name="mobile_login_checking_code">Проверка кода…</string>
     <string name="mobile_login_no_browser">Не найден браузер, через который можно войти.</string>
     <string name="mobile_login_options_failed">Не удалось загрузить способы входа: %1$s</string>
     <string name="mobile_login_options_loading">Загрузка способов входа…</string>
@@ -502,6 +519,7 @@
     <string name="mobile_login_pending_polling">Когда закончите в браузере, вернитесь в приложение.</string>
     <string name="mobile_login_pending_title">Завершите вход в браузере</string>
     <string name="mobile_login_rejected">Сервер больше не принимает ваш сеанс. Войдите снова.</string>
+    <string name="mobile_login_signing_in">Выполняется вход…</string>
     <string name="mobile_login_tfa_email_help_unknown">Мы отправили код на ваш e-mail.</string>
     <string name="mobile_login_tfa_email_not_sent">Новое письмо не отправлялось: введите код из предыдущего письма или отправьте код ещё раз.</string>
     <string name="mobile_login_tfa_expired">Срок действия кода истёк. Отправьте новый.</string>
@@ -542,6 +560,7 @@
     <string name="mobile_profile_changing_email">Меняем адрес эл. почты…</string>
     <string name="mobile_profile_changing_password">Меняем пароль…</string>
     <string name="mobile_profile_choose_picture">Выбрать изображение</string>
+    <string name="mobile_profile_cleared">Введённое стёрто, пока приложение было в фоне. Введите ещё раз.</string>
     <string name="mobile_profile_code_by_email">Для этого изменения нужен код, который сервер отправит на ваш адрес эл. почты.</string>
     <string name="mobile_profile_code_sending">Отправляем код…</string>
     <string name="mobile_profile_cut">Слишком длинный текст, чтобы изменить его здесь.</string>
@@ -564,6 +583,7 @@
     <string name="mobile_profile_policy_unknown">Пароль проверит сервер.</string>
     <string name="mobile_profile_rule_met">Выполнено</string>
     <string name="mobile_profile_rule_not_met">Не выполнено</string>
+    <string name="mobile_profile_same_email">Это уже ваш адрес.</string>
     <string name="mobile_profile_saving">Сохранение профиля…</string>
     <string name="mobile_profile_send_code">Отправить код</string>
     <string name="mobile_profile_show_password">Показать пароль</string>
@@ -618,19 +638,25 @@
     <string name="mobile_room_add_this_reaction">Поставить эту реакцию</string>
     <string name="mobile_room_closed_gone">Комната недоступна: её удалили или вас в ней больше нет.</string>
     <string name="mobile_room_closed_signed_out">Комната закрыта: выполнен выход из аккаунта.</string>
+    <string name="mobile_room_discarded">Сообщение удалено</string>
     <string name="mobile_room_image_failed">Изображение не загрузилось. Нажмите, чтобы повторить.</string>
     <string name="mobile_room_load_older">Загрузить более ранние сообщения</string>
+    <string name="mobile_room_marked_read">Отмечено прочитанным</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
+    <string name="mobile_room_not_sent_count">Не отправлено сообщений: %1$s</string>
     <string name="mobile_room_open_failed">Не удалось открыть комнату: %1$s</string>
     <string name="mobile_room_quick_reaction">Реакция %1$s</string>
     <string name="mobile_room_quick_reaction_given">Убрать свою реакцию %1$s</string>
+    <string name="mobile_room_quote_at">Цитата, %1$s</string>
     <string name="mobile_room_reaction">%2$s: %1$s</string>
     <string name="mobile_room_reaction_mine">%2$s: %1$s, в том числе вы</string>
     <string name="mobile_room_remove_reaction">Убрать реакцию</string>
     <string name="mobile_room_sending">Отправляется…</string>
     <string name="mobile_room_show_message">Показать сообщение</string>
     <string name="mobile_room_spoiler">Спойлер — нажмите, чтобы показать</string>
+    <string name="mobile_room_task_done">Выполнено</string>
+    <string name="mobile_room_task_open">Не выполнено</string>
     <string name="mobile_room_kind_group_direct">Групповая переписка</string>
     <string name="mobile_room_kind_private_team">Приватная команда</string>
     <string name="mobile_room_mark_draft">Черновик</string>
@@ -641,6 +667,8 @@
     <string name="mobile_room_mark_muted">Уведомления выключены</string>
     <string name="mobile_room_mark_thread">Есть непрочитанные сообщения в тредах</string>
     <string name="mobile_room_mark_unread">Есть непрочитанные сообщения</string>
+    <string name="mobile_rooms_collapsed">Свёрнуто</string>
+    <string name="mobile_rooms_expanded">Развёрнуто</string>
     <string name="mobile_rooms_view_title">Вид списка комнат</string>
     <plurals name="mobile_search_files">
         <item quantity="one">%1$d файл</item>
@@ -686,6 +714,7 @@
     </plurals>
     <string name="mobile_search_all_offline">Нет связи: поиск начнётся, когда приложение подключится.</string>
     <string name="mobile_search_all_offline_manual">Нет связи: повторите поиск, когда приложение подключится.</string>
+    <string name="mobile_search_all_previous">Ниже: результаты предыдущего поиска</string>
     <string name="mobile_search_all_searching">Идёт поиск…</string>
     <string name="mobile_search_all_show_all">Показать все (%1$s)</string>
     <string name="mobile_search_all_show_less">Свернуть</string>
@@ -741,11 +770,21 @@
     <string name="mobile_thread_follow_bell">Подписка на тред</string>
     <string name="mobile_thread_list_failed">Не удалось загрузить треды</string>
     <string name="mobile_uploads_cancel">Отменить отправку %1$s</string>
+    <string name="mobile_uploads_discard">Удалить %1$s</string>
     <string name="mobile_uploads_progress">Отправка: %1$s%%</string>
+    <string name="mobile_uploads_retry">Повторить отправку %1$s</string>
     <string name="mobile_uploads_title">Отправляемые файлы</string>
     <string name="mobile_uploads_waiting">Ждёт отправки</string>
     <string name="mobile_video_unplayable">Это видео нельзя воспроизвести здесь; откройте его в другом приложении.</string>
+    <string name="mobile_viewer_loading">Загрузка изображения…</string>
+    <string name="mobile_viewer_move_down">Сдвинуть вниз</string>
+    <string name="mobile_viewer_move_left">Сдвинуть влево</string>
+    <string name="mobile_viewer_move_right">Сдвинуть вправо</string>
+    <string name="mobile_viewer_move_up">Сдвинуть вверх</string>
     <string name="mobile_viewer_not_a_picture">Этот файл нельзя показать здесь.</string>
+    <string name="mobile_viewer_pause">Приостановить анимацию</string>
+    <string name="mobile_viewer_play">Воспроизвести анимацию</string>
+    <string name="mobile_viewer_scale">Масштаб %1$s×</string>
     <string name="mobile_viewer_toggle_bar">Показать или скрыть панель</string>
     <string name="mobile_viewer_zoom">Увеличить или уменьшить</string>
     <string name="moderation_act_report_user">Пожаловаться на пользователя</string>
@@ -857,6 +896,7 @@
     <string name="room_composer_emoji_people">Смайлики и люди</string>
     <string name="room_composer_emoji_symbols">Символы</string>
     <string name="room_composer_emoji_travel">Путешествия и места</string>
+    <string name="room_composer_format_quote">Цитата</string>
     <string name="room_composer_join">Присоединиться</string>
     <string name="room_composer_join_code">Код для входа</string>
     <string name="room_composer_placeholder">Сообщение</string>
@@ -1220,6 +1260,8 @@
     </plurals>
     <string name="sidebar_search">Поиск</string>
     <string name="sidebar_teams">Команды</string>
+    <string name="sidebar_thread_loading">Загрузка…</string>
+    <string name="sidebar_thread_open_room">Открыть комнату</string>
     <string name="sidebar_thread_removed">Сообщение удалено</string>
     <string name="sidebar_threads">Треды</string>
     <string name="sidebar_unread">Непрочитанные</string>

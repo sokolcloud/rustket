@@ -792,7 +792,31 @@ object LeaveRules {
     }
 }
 
+/** Where the login screen's error line stands: above the button of the form on screen, [TOP] without one. */
+enum class LoginErrorAt { TOP, PASSWORD, CODE, BROWSER }
+
 object LoginRules {
+    fun errorAt(login: LoginScreen): LoginErrorAt = when {
+        login.twoFactor != null -> LoginErrorAt.CODE
+        login.browser != null -> LoginErrorAt.BROWSER
+        login.options?.form == true -> LoginErrorAt.PASSWORD
+        else -> LoginErrorAt.TOP
+    }
+
+    /** Whether [error] is the server's refusal of what the form's field [at] held (the password, the code), so that the field has it too. */
+    fun refusesField(at: LoginErrorAt, error: LocalizedText?): Boolean = when (at) {
+        LoginErrorAt.PASSWORD -> error?.key == "errors.unauthorized"
+        LoginErrorAt.CODE -> error?.key == "errors.two_factor_invalid"
+        LoginErrorAt.TOP, LoginErrorAt.BROWSER -> false
+    }
+
+    /** Whether the code's time line is said by itself: when the time is up, not while it is ahead. */
+    fun saysExpiry(line: LocalizedText): Boolean = line.key == "mobile.login.tfa_expired"
+
+    /** The autofill hint of the code's field: a one-time code, never a password. */
+    fun codeHint(method: TwoFactorMethod): String =
+        CredentialRules.autofillHint(if (method == TwoFactorMethod.EMAIL) InputKind.EMAIL_CODE else InputKind.APP_CODE)
+
     /** Back on the login screen ends a two-factor round or a pending browser login. */
     fun backCancelsLogin(login: LoginScreen?): Boolean =
         login != null && (login.twoFactor != null || login.browser != null)

@@ -36,8 +36,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,8 +51,10 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +67,7 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.ClipboardRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.MenuItem
+import io.github.sokolcloud.rustket.app.MenuRules
 import io.github.sokolcloud.rustket.app.MenuState
 import io.github.sokolcloud.rustket.app.PickerEmoji
 import io.github.sokolcloud.rustket.app.QuickReaction
@@ -70,6 +79,7 @@ import io.github.sokolcloud.rustket.app.RichRules
 import io.github.sokolcloud.rustket.app.RoomSession
 import io.github.sokolcloud.rustket.app.RowTexts
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.ThreadFocus
 import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.TimelineItem
@@ -83,8 +93,11 @@ import io.github.sokolcloud.rustket.ffi.ReactionUsers
 import io.github.sokolcloud.rustket.ffi.Reactor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The row of message [id] in [view] now; null when it is not there (deleted, another timeline). */
 private fun rowIn(view: TimelineView, id: String): MessageRow? =
@@ -113,8 +126,21 @@ fun MessageActionsLayer(
     val leaving by actions.leaving.collectAsStateWithLifecycle()
     // The copies outlive the menu, which closes with the tap that starts them; leaving the room stops them.
     val copyScope = rememberCoroutineScope()
-    (menu as? MenuState.Open)?.let { MenuSheet(core, session, it, view, me, formats, onQuote, copyScope) }
-    picker?.let { id -> PickerSheet(session, id, view) }
+    // A reaction given in the menu or the picker, which close: said once it is on the message.
+    var given by remember(session) { mutableStateOf<GivenReaction?>(null) }
+    (menu as? MenuState.Open)?.let { MenuSheet(core, session, it, view, me, formats, onQuote, copyScope) { e -> given = e } }
+    picker?.let { id -> PickerSheet(session, id, view) { e -> given = e } }
+    val say = rememberSay()
+    val resolver = LocalTexts.current
+    val currentView by rememberUpdatedState(view)
+    LaunchedEffect(given) {
+        val g = given ?: return@LaunchedEffect
+        val own = withTimeoutOrNull(REACTION_WAIT_MS) {
+            snapshotFlow { rowIn(currentView, g.id)?.let { SpokenRules.ownReaction(g.emoji, it.reactions) } }.filterNotNull().first()
+        }
+        if (own != null) say(resolver.resolve(RowTexts.reaction(own.emoji, own.count, own.mine)))
+        given = null
+    }
     if (who != WhoState.Closed) WhoSheet(core, serverId, session, who)
     delete?.let { d ->
         AlertDialog(
@@ -122,7 +148,7 @@ fun MessageActionsLayer(
             properties = DialogProperties(dismissOnClickOutside = !d.busy, dismissOnBackPress = !d.busy),
             title = { Text(str(if (d.fromEdit) R.string.room_composer_delete_title else R.string.room_timeline_delete_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogText {
                     Text(str(if (d.fromEdit) R.string.room_composer_delete_body else R.string.room_timeline_delete_body))
                     d.error?.let { ErrorLine(tr(it)) }
                 }
@@ -148,7 +174,7 @@ fun MessageActionsLayer(
         AlertDialog(
             onDismissRequest = { actions.answerLeave(false) },
             title = { Text(str(R.string.admin_unsaved_title)) },
-            text = { Text(str(R.string.mobile_composer_unsaved_edit)) },
+            text = { DialogText { Text(str(R.string.mobile_composer_unsaved_edit)) } },
             confirmButton = {
                 TextButton(onClick = {
                     actions.answerLeave(true)
@@ -161,6 +187,12 @@ fun MessageActionsLayer(
         )
     }
 }
+
+/** [emoji] given to message [id]; a class, so that the same one given again counts anew. */
+private class GivenReaction(val id: String, val emoji: String)
+
+/** What is said of a reaction once the server took it; one that takes longer is not said. */
+private const val REACTION_WAIT_MS = 15_000L
 
 /**
  * The menu of a message, as Rocket.Chat's mobile app shows it: a sheet headed by the quick
@@ -178,14 +210,19 @@ private fun MenuSheet(
     formats: RoomFormats,
     onQuote: (QuoteDraft) -> Unit,
     copyScope: CoroutineScope,
+    onGiven: (GivenReaction) -> Unit,
 ) {
     val actions = session.actions
     val clipboard = LocalClipboard.current
     val resolver = LocalTexts.current
     // The row as it is now (its reactions change while the menu is open); the one it opened for when gone.
     val row = rowIn(view, menu.id) ?: menu.row
+    // The sheet is announced by its message once its entries are there.
+    val label = tr(text(ReplyRules.menuLabel(MenuRules.mayAct(row))))
+    val title = SpokenRules.menuTitle(label, row.author.name.ifBlank { row.author.username.orEmpty() })
+    val named = if (menu.entries != null) Modifier.semantics { paneTitle = title } else Modifier
     ModalBottomSheet(onDismissRequest = actions::dismissMenu, sheetState = rememberSheetState()) {
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
+        Column(modifier = named.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
             val entries = menu.entries
             if (entries == null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
@@ -196,7 +233,10 @@ private fun MenuSheet(
                 return@Column
             }
             if (menu.quick) {
-                QuickRow(QuickRules.row(QuickRules.DEFAULT, row.reactions), onPick = { actions.chooseQuick(it.emoji, row.reactions) }, onMore = actions::openPicker)
+                QuickRow(QuickRules.row(QuickRules.DEFAULT, row.reactions), onPick = {
+                    if (it.givenKey == null) onGiven(GivenReaction(menu.id, it.emoji))
+                    actions.chooseQuick(it.emoji, row.reactions)
+                }, onMore = actions::openPicker)
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             }
             var group = entries.firstOrNull()?.group
@@ -315,10 +355,10 @@ private fun EmojiButton(emoji: String, given: Boolean, onClick: () -> Unit) {
 /** The small picker: common emoji in groups (no search: that comes with the full picker). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PickerSheet(session: RoomSession, id: String, view: TimelineView) {
+private fun PickerSheet(session: RoomSession, id: String, view: TimelineView, onGiven: (GivenReaction) -> Unit) {
     val actions = session.actions
     val reactions = rowIn(view, id)?.reactions.orEmpty()
-    ModalBottomSheet(onDismissRequest = actions::dismissPicker, sheetState = rememberSheetState()) {
+    ModalBottomSheet(onDismissRequest = actions::dismissPicker, sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
         Text(
             str(R.string.room_timeline_act_react),
             style = MaterialTheme.typography.titleMedium,
@@ -339,7 +379,10 @@ private fun PickerSheet(session: RoomSession, id: String, view: TimelineView) {
                 }
                 items(group.emoji, key = { "${group.titleKey}/$it" }) { e ->
                     val given = QuickRules.row(listOf(e), reactions).first().givenKey != null
-                    EmojiButton(e, given) { actions.pick(id, e, reactions) }
+                    EmojiButton(e, given) {
+                        if (!given) onGiven(GivenReaction(id, e))
+                        actions.pick(id, e, reactions)
+                    }
                 }
             }
         }
@@ -359,7 +402,7 @@ private fun WhoSheet(core: AppCore, serverId: String, session: RoomSession, stat
         val modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp)
         when (state) {
             WhoState.Closed -> Unit
-            is WhoState.Loading -> Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+            is WhoState.Loading -> Box(modifier, contentAlignment = Alignment.Center) { LoadingRing(size = 28.dp) }
             is WhoState.Failed -> Box(modifier) { ErrorLine(tr(state.why)) }
             is WhoState.Ready -> {
                 val who = state.who
@@ -388,7 +431,8 @@ private fun ReactionHead(serverId: String, r: ReactionUsers) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp)
-            .semantics(mergeDescendants = true) {
+            .semantics(mergeDescendants = true) {}
+            .clearAndSetSemantics {
                 contentDescription = description
                 heading()
             },
@@ -403,7 +447,8 @@ private fun ReactionHead(serverId: String, r: ReactionUsers) {
 private fun ReactorLine(core: AppCore, serverId: String, u: Reactor) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 4.dp),
+        // The picture, the name and the user name are one stop.
+        modifier = Modifier.semantics(mergeDescendants = true) {}.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 4.dp),
     ) {
         Avatar(serverId, u.avatarUrl, u.name, KindIcon.DIRECT, 32.dp, core.clock)
         Spacer(Modifier.width(12.dp))

@@ -28,7 +28,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -75,6 +75,7 @@ import io.github.sokolcloud.rustket.app.JoinBarModel
 import io.github.sokolcloud.rustket.app.JoinRules
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TargetState
 import io.github.sokolcloud.rustket.app.TextLimits
 import io.github.sokolcloud.rustket.ffi.DirectoryRow
@@ -150,7 +151,7 @@ private fun FoundLineLayout(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) { mark?.let { stateDescription = it } }
+            .semantics(mergeDescendants = true) {}
             .combinedClickable(
                 role = Role.Button,
                 onLongClickLabel = onLongClick?.let { str(R.string.room_panel_user_info) },
@@ -255,7 +256,8 @@ fun OpeningScreen(core: AppCore, screen: Screen.Opening, padding: PaddingValues)
                 }
             }
             // Opened: the room's screen takes over in a moment.
-            TargetState.Opening, is TargetState.Opened -> Progress(str(R.string.mobile_find_opening))
+            // After Retry the title is the same: the line itself says it.
+            TargetState.Opening, is TargetState.Opened -> Progress(str(R.string.mobile_find_opening), live = screen.opening.again)
         }
     }
 }
@@ -289,7 +291,8 @@ internal fun JoinBar(bar: JoinBarModel, joining: JoinAction) {
                         onValueChange = { code = it },
                         label = { Text(str(R.string.room_composer_join_code)) },
                         singleLine = true,
-                        enabled = !bar.busy,
+                        enabled = fieldEnabled(bar.busy),
+                        readOnly = bar.busy,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
                         // The keyboard's action joins, as the button (when it takes a tap).
@@ -297,18 +300,14 @@ internal fun JoinBar(bar: JoinBarModel, joining: JoinAction) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                val busyLabel = str(R.string.mobile_join_busy)
-                Button(
-                    onClick = { joining.join(code.takeIf { bar.codeRequired }) },
+                SubmitButton(
+                    label = str(R.string.room_composer_join),
+                    busyLabel = str(R.string.mobile_join_busy),
+                    busy = bar.busy,
                     enabled = JoinRules.canJoin(bar, code),
-                    modifier = Modifier.fillMaxWidth().semantics { if (bar.busy) stateDescription = busyLabel },
-                ) {
-                    if (bar.busy) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(str(R.string.room_composer_join))
-                }
+                    onClick = { joining.join(code.takeIf { bar.codeRequired }) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -354,6 +353,8 @@ private const val DIRECTORY_HEAD = 2
 @Composable
 private fun DirectoryRows(core: AppCore, entry: AccountEntry, m: DirectoryModel) {
     val state by m.state.collectAsStateWithLifecycle()
+    // Not for a sort: the same rows in another order.
+    state.tab?.let { OutcomeSay(m, it to state.text.trim(), state.query, DirectoryRules.outcome(state)) }
     // The place is kept by the model (a rotation); the list's state lives in this composition.
     val listState = remember(m) { LazyListState(m.position.first, m.position.second) }
     DisposableEffect(m, listState) {
@@ -390,7 +391,7 @@ private fun DirectoryRows(core: AppCore, entry: AccountEntry, m: DirectoryModel)
                     Box(Modifier.weight(1f)) { ErrorLine(tr(state.error!!)) }
                     TextButton(onClick = m::retry, enabled = state.canRetry) { Text(str(R.string.login_retry)) }
                 }
-                state.loading && state.rows.isEmpty() -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                state.loading && state.rows.isEmpty() -> LoadingBar(Modifier.fillMaxWidth().padding(top = 8.dp))
                 state.loading -> FindAsking()
                 state.loaded && state.rows.isEmpty() -> FindNothingDirectory()
                 else -> Spacer(Modifier.heightIn(min = 1.dp))
@@ -403,6 +404,7 @@ private fun DirectoryRows(core: AppCore, entry: AccountEntry, m: DirectoryModel)
 /** The directory's search field (at most the facade's longest text). */
 @Composable
 private fun DirectorySearch(m: DirectoryModel, text: String) {
+    val keyboard = LocalSoftwareKeyboardController.current
     // The field's own state, so that typing never waits for a flow.
     var typed by remember(m) { mutableStateOf(text) }
     OutlinedTextField(
@@ -414,6 +416,7 @@ private fun DirectorySearch(m: DirectoryModel, text: String) {
         label = { Text(str(R.string.directory_search)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
@@ -433,13 +436,16 @@ private fun DirectorySort(m: DirectoryModel) {
             val selected = sort == state.sort
             val label = tr(DirectoryRules.sortText(sort))
             val order = str(if (state.ascending) R.string.mobile_directory_ascending else R.string.mobile_directory_descending)
+            val chosen = SpokenRules.chosenOrder(str(R.string.mobile_new_chosen), order)
             FilterChip(
                 selected = selected,
                 onClick = { m.sort(sort) },
                 label = { Text(if (selected) "$label ${if (state.ascending) "↑" else "↓"}" else label, maxLines = 1, softWrap = false) },
+                leadingIcon = chosenCheck(selected),
                 modifier = Modifier.semantics {
                     contentDescription = label
-                    if (selected) stateDescription = order
+                    // In place of the chip's own "selected".
+                    if (selected) stateDescription = chosen
                 },
             )
         }
@@ -473,7 +479,7 @@ private fun DirectoryLine(core: AppCore, serverId: String, row: DirectoryRow) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) { joined?.let { stateDescription = it } }
+            .semantics(mergeDescendants = true) {}
             .then(
                 when {
                     who != null -> Modifier.combinedClickable(

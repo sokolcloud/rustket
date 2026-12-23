@@ -337,6 +337,9 @@ class CredentialRulesTest {
         val step = drawn.indexOf("if (CredentialRules.asksForCode(factor)) {")
         assertTrue(step >= 0)
         val line = drawn.indexOf("CredentialRules.codeStepError(s)?.let { ErrorLine(tr(it)) }")
+        // One place, before the new password's fields for a mailed code, else after the form.
+        assertTrue(drawn.indexOf("if (codeFirst) Proof(") in 0 until drawn.indexOf("Input(model, s, CredentialField.NEW_PASSWORD"))
+        assertTrue(drawn.indexOf("if (!codeFirst) Proof(") > drawn.indexOf("CredentialKind.ENCRYPTION_RESET -> Text("))
         assertTrue(line > step && line < drawn.indexOf("if (CredentialRules.showsProof(factor, s.code)) {"))
         val banned = listOf(
             "rememberTextFieldState", "SavedStateHandle", "Log.", "Clipboard", "SaveableStateHolder",
@@ -439,5 +442,49 @@ class CredentialRulesTest {
         assertEquals(64, CredentialRules.maxLength(InputKind.APP_CODE))
         assertEquals(64, CredentialRules.maxLength(InputKind.EMAIL_CODE))
         assertNull(CredentialRules.maxLength(InputKind.ADDRESS))
+    }
+
+    @Test
+    fun theMailedCodeComesFirstAndTheLastFieldSaysDone() {
+        val p = CredentialKind.PASSWORD
+        val e = CredentialKind.EMAIL
+        for (kind in CredentialKind.entries) for (factor in CredentialFactor.entries) {
+            assertEquals(kind == p && factor == CredentialFactor.EMAIL, CredentialRules.codeFirst(kind, factor))
+        }
+        assertFalse(CredentialRules.codeFirst(p, null))
+        assertEquals(CredentialField.CONFIRM, CredentialRules.lastField(p, CredentialFactor.EMAIL))
+        assertEquals(CredentialField.CONFIRM, CredentialRules.lastField(p, CredentialFactor.NONE))
+        assertEquals(CredentialField.PROOF, CredentialRules.lastField(p, CredentialFactor.PASSWORD))
+        assertEquals(CredentialField.PROOF, CredentialRules.lastField(p, CredentialFactor.TOTP))
+        assertEquals(CredentialField.ADDRESS, CredentialRules.lastField(e, CredentialFactor.NONE))
+        assertEquals(CredentialField.PROOF, CredentialRules.lastField(e, CredentialFactor.EMAIL))
+        assertEquals(CredentialField.PROOF, CredentialRules.lastField(CredentialKind.ENCRYPTION_RESET, CredentialFactor.TOTP))
+    }
+
+    @Test
+    fun theOwnAddressTypedAgainSaysSo() {
+        fun error(address: String, kind: CredentialKind = CredentialKind.EMAIL) =
+            CredentialRules.error(sheet(kind, form = CredentialForm(address = address)), CredentialField.ADDRESS)
+        assertEquals(text("mobile.profile.same_email"), error(" alice@example.org "))
+        assertNull(error("bob@example.org"))
+        assertNull(error(""))
+        assertNull(error("alice@example.org", CredentialKind.PASSWORD))
+        // An answer's own sentence wins.
+        val said = sheet(CredentialKind.EMAIL, form = CredentialForm(address = "alice@example.org")).copy(fieldError = CredentialField.ADDRESS to text("app.error"))
+        assertEquals(text("app.error"), CredentialRules.error(said, CredentialField.ADDRESS))
+        assertNull(CredentialRules.error(sheet(CredentialKind.EMAIL, form = CredentialForm(address = "alice@example.org")), CredentialField.PROOF))
+    }
+
+    @Test
+    fun anUnmetRuleIsSaidOnlyWhereItIsKnown() {
+        val p = CredentialKind.PASSWORD
+        val unmet = listOf(PasswordRule.Number)
+        assertTrue(CredentialRules.saysUnmet(sheet(p, check = passwordCheck(unmet = unmet))))
+        assertFalse(CredentialRules.saysUnmet(sheet(p, check = passwordCheck())))
+        assertFalse(CredentialRules.saysUnmet(sheet(p, check = passwordCheck(unmet = unmet, empty = true))))
+        assertFalse(CredentialRules.saysUnmet(sheet(p, check = passwordCheck(known = false, unmet = unmet))))
+        assertFalse(CredentialRules.saysUnmet(sheet(p, check = passwordCheck(unmet = unmet)).copy(sending = true)))
+        assertFalse(CredentialRules.saysUnmet(sheet(p, check = null)))
+        assertFalse(CredentialRules.saysUnmet(sheet(CredentialKind.EMAIL, check = passwordCheck(unmet = unmet))))
     }
 }

@@ -24,9 +24,11 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -47,6 +50,8 @@ import io.github.sokolcloud.rustket.app.AudioPhase
 import io.github.sokolcloud.rustket.app.AudioTimes
 import io.github.sokolcloud.rustket.app.CardTap
 import io.github.sokolcloud.rustket.app.DownloadState
+import io.github.sokolcloud.rustket.app.FailureVoices
+import io.github.sokolcloud.rustket.app.FailureWatch
 import io.github.sokolcloud.rustket.app.FileAction
 import io.github.sokolcloud.rustket.app.FileKind
 import io.github.sokolcloud.rustket.app.FileMenu
@@ -114,6 +119,8 @@ internal fun FileCard(
         null
     }
     val tap = TapRules.card(f.kind, ref.url, state, fileThere)
+    // How often a sound was started here ([SayFailure]); a file's tries are its actor's.
+    var plays by remember(ref) { mutableIntStateOf(0) }
     val onTap: () -> Unit = {
         when (tap) {
             CardTap.NONE -> Unit
@@ -123,31 +130,35 @@ internal fun FileCard(
             CardTap.AUDIO -> if (state is DownloadState.Running) {
                 core.downloads(ref.serverId)?.cancel(ref.url)
             } else {
+                plays++
                 audio?.toggle(track)
             }
         }
     }
-    val tapLabel = when (tap) {
-        CardTap.CANCEL -> str(R.string.mobile_files_cancel_download)
-        CardTap.AUDIO -> if (sound?.phase == AudioPhase.Playing) str(R.string.mobile_audio_pause) else str(R.string.room_render_play)
-        CardTap.OPEN_VIDEO -> str(R.string.room_render_play)
-        CardTap.DOWNLOAD -> if (f.kind == FileKind.VIDEO) str(R.string.room_render_play) else str(R.string.room_render_open_file)
-        else -> str(R.string.room_render_open_file)
-    }
+    val tapLabel = TapRules.label(f.kind, state, tap, sound?.phase)?.let { tr(it) }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .widthIn(max = 360.dp)
-            .combinedClickable(
-                onClickLabel = tapLabel,
-                role = Role.Button,
-                onLongClickLabel = longPressLabel,
-                onLongClick = onLongPress,
-                onClick = onTap,
+            .then(
+                if (tapLabel != null) {
+                    Modifier.combinedClickable(
+                        onClickLabel = tapLabel,
+                        role = Role.Button,
+                        onLongClickLabel = longPressLabel,
+                        onLongClick = onLongPress,
+                        onClick = onTap,
+                    )
+                } else {
+                    // A sound that cannot be played. Not a disabled one: it takes the press all
+                    // the same, and the row's long press (the message's menu) would never come.
+                    Modifier
+                },
             ),
     ) {
         val failure = (state as? DownloadState.Failed)?.error ?: (sound?.phase as? AudioPhase.Failed)?.error
+        SayFailure(core.failureVoices, ref, failure?.let { tr(it) }, actor.tries.value + plays)
         // A sound's card keeps one size in every state: one line under its name, its failure in
         // the seek row's place.
         val player = f.kind == FileKind.AUDIO && audio != null
@@ -155,8 +166,9 @@ internal fun FileCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                     when {
+                        // Also while it downloads: a ring in its place would take the focus of who pressed it.
+                        f.kind == FileKind.AUDIO -> PlayButton(sound?.phase, state as? DownloadState.Running, tapLabel, onTap)
                         state is DownloadState.Running -> DownloadRing(state, downloadingText(state), Modifier.size(32.dp))
-                        f.kind == FileKind.AUDIO -> PlayButton(sound?.phase, onTap)
                         else -> KindMark(f.kind)
                     }
                 }
@@ -193,6 +205,28 @@ internal fun FileCard(
     }
 }
 
+/**
+ * Says [failure], a download's or a sound's, when it happens while the card of [ref] is on screen
+ * ([FailureWatch]): its line on the card is not live inside the card's own stop. [tries]: how often
+ * the user started it here; of several cards of one file only the one tried last speaks ([FailureVoices]).
+ */
+@Composable
+internal fun SayFailure(voices: FailureVoices, ref: FileRef, failure: String?, tries: Int) {
+    val say = rememberSay()
+    val watch = remember(ref) { FailureWatch(tries) }
+    DisposableEffect(voices, ref, watch) { onDispose { voices.gone(ref, watch) } }
+    LaunchedEffect(watch, failure, tries) {
+        if (watch.tried(tries)) {
+            voices.tried(ref, watch)
+            // The old failure still shows; it goes at once, or the new one is the same.
+            if (failure != null) delay(TRY_MS)
+        }
+        if (watch.next(failure != null) && voices.take(ref, watch)) failure?.let(say)
+    }
+}
+
+private const val TRY_MS = 1_000L
+
 /** Whether [state]'s downloaded file is still on the disk, looked at off the main thread (false until known). */
 @Composable
 internal fun rememberFileThere(state: DownloadState): Boolean {
@@ -206,9 +240,10 @@ internal fun rememberFileThere(state: DownloadState): Boolean {
 @Composable
 internal fun FileMenuButton(actor: FileActor, tint: Color = Color.Unspecified) {
     var menu by remember { mutableStateOf(false) }
+    val label = actor.ref.name?.let { str(R.string.mobile_files_menu_of, it) } ?: str(R.string.mobile_files_menu)
     Box {
         IconButton(onClick = { menu = true }) {
-            Icon(AppIcons.More, contentDescription = str(R.string.mobile_files_menu), tint = if (tint == Color.Unspecified) LocalContentColor.current else tint)
+            Icon(AppIcons.More, contentDescription = label, tint = if (tint == Color.Unspecified) LocalContentColor.current else tint)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             for (action in FileMenu.actions) {
@@ -232,19 +267,35 @@ private fun MenuItem(label: Int, icon: androidx.compose.ui.graphics.vector.Image
     DropdownMenuItem(text = { Text(str(label)) }, leadingIcon = { Icon(icon, contentDescription = null) }, onClick = onClick)
 }
 
-/** The sound's play or pause button, with its state read out. */
+/**
+ * The sound's play or pause button, with its state read out, a ring in it while the sound is
+ * downloaded ([download]) or prepared; [label] is what its tap does. Null: the sound cannot be
+ * played, and its mark is no button (a disabled one would keep the long press from the row).
+ */
 @Composable
-private fun PlayButton(phase: AudioPhase?, onClick: () -> Unit) {
+private fun PlayButton(phase: AudioPhase?, download: DownloadState.Running?, label: String?, onClick: () -> Unit) {
+    if (label == null) {
+        Icon(AppIcons.Play, contentDescription = str(R.string.preview_audio), tint = LocalContentColor.current.copy(alpha = 0.38f))
+        return
+    }
     val playing = phase == AudioPhase.Playing
     val loading = phase == AudioPhase.Downloading || phase == AudioPhase.Preparing
-    val stateText = if (playing) str(R.string.mobile_audio_playing) else str(R.string.mobile_audio_paused)
+    val stateText = if (download != null) downloadingText(download) else str(
+        when {
+            loading -> R.string.sidebar_thread_loading
+            playing -> R.string.mobile_audio_playing
+            else -> R.string.mobile_audio_paused
+        },
+    )
     IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = stateText }) {
-        if (loading) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+        if (download != null) {
+            DownloadRing(download, stateText, Modifier.clearAndSetSemantics { contentDescription = label }.size(32.dp))
+        } else if (loading) {
+            CircularProgressIndicator(modifier = Modifier.clearAndSetSemantics { contentDescription = label }.size(24.dp))
         } else {
             Icon(
                 if (playing) AppIcons.Pause else AppIcons.Play,
-                contentDescription = if (playing) str(R.string.mobile_audio_pause) else str(R.string.room_render_play),
+                contentDescription = label,
                 tint = MaterialTheme.colorScheme.primary,
             )
         }

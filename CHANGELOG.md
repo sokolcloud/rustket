@@ -50,6 +50,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passphrase sheet leads there too. A room's details offer its encryption
   switch and the reset of the room's key where the server allows them, and
   a new private room can be created encrypted.
+- Android app: easier to use with a screen reader and a hardware keyboard.
+  Tab leaves a text field of several lines instead of typing a tab, the
+  keyboard's focus shows as a ring, long dialog texts scroll with the arrow
+  and page keys, a search field keeps its name for a screen reader once
+  something is typed, and a chosen filter shows a check. A message is read
+  as one item with its author and time, hidden spoilers stay hidden from a
+  screen reader until they are shown, quotes, tasks and files say what they
+  are, a failed download is announced, and Enter or the menu key opens a
+  message's menu. The searches of a room, its members and its files say how
+  many results they found, and a button or field keeps the keyboard's focus
+  while its work runs. In a room Tab goes from the messages to the text
+  field, Ctrl+Enter sends, the arrow keys choose a suggestion, and new
+  messages (their number only) and messages that could not be sent are
+  announced. Every screen says its name when it opens, the loss and the
+  return of the connection are announced, two panes are read one after the
+  other, Back from a room returns the keyboard to its row in the list, and
+  "Log out" says that it is working. Signing in says what it is doing and,
+  beside the button, why it failed, and password managers know the user name
+  and code fields. A password change with an e-mailed code asks for the code
+  first, and the password sheets say when leaving the app cleared what was
+  typed. The picture viewer can be zoomed and moved with a screen reader and
+  with keys, and an animation can be paused.
 
 ### Changed
 
@@ -75,6 +97,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: "Change password" is no longer offered to a person who signed
   in only through another service and has no password on the server; the
   profile screen says so instead.
+- Android app: links in the app's own blue (Android 8 to 11) are darker, so
+  that they can be read on every background, and the "Remove server"
+  question scrolls where a large font does not fit. With a large font, long
+  names in messages and files get a second line. Times and sizes in
+  messages have more contrast, and a message being sent is no longer dimmed.
+  The members and the files of a room stay visible with a large font or in
+  landscape: their search field scrolls with the list. A refused room name
+  is also said above "Save", a file in the list shows its download and why
+  it failed, and the outcome of "Add users" comes into view. "Jump to first
+  unread" shows that it is loading and says when it could not get there, the
+  sheet for sending files scrolls as a whole, a failed file's buttons move
+  under its text with a large font, and so many suggestions as fit are shown
+  in a low window with a large font. In the room list a room's name gets
+  a second line with a large font, and the whole sentence about the
+  connection can be read beside or above "Retry now". The buttons of the
+  sign-in and encryption screens wrap with a large font instead of being
+  cut, a status that could not be set says so under what was tapped, typing
+  your current e-mail address as the new one says why nothing happens, and
+  "File saved" and "End-to-end encryption enabled" are shown.
 - Android app: with the keyboard open in landscape or in a small
   split-screen window, a room and a thread showed no message and the text
   being typed could not be read; the top bar now gives way, the field keeps

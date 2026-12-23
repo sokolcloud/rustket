@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.Locale
@@ -8,6 +9,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
 /** What a media screen shows. */
@@ -139,6 +141,23 @@ object TapRules {
         PictureShown.LOADING, PictureShown.BITMAP -> if (hasOriginal) PictureTap.VIEWER else PictureTap.NONE
         PictureShown.FAILED -> PictureTap.RETRY
         PictureShown.FILE -> PictureTap.FILE
+    }
+
+    /**
+     * What a tap on a file card of [kind] does, in words ([tap]: [card]'s answer; [phase]: the
+     * sound's, null when it is not the one played); null: nothing, the card then takes no tap.
+     */
+    fun label(kind: FileKind, state: DownloadState, tap: CardTap, phase: AudioPhase?): LocalizedText? = when {
+        tap == CardTap.NONE -> null
+        state is DownloadState.Running -> text("mobile.files.cancel_download")
+        tap == CardTap.AUDIO -> when (phase) {
+            AudioPhase.Downloading, AudioPhase.Preparing -> text("mobile.audio.stop_loading")
+            AudioPhase.Playing -> text("mobile.audio.pause")
+            is AudioPhase.Failed -> if (phase.retry) text("room_render.play") else null
+            AudioPhase.Paused, null -> text("room_render.play")
+        }
+        kind == FileKind.VIDEO -> text("room_render.play")
+        else -> text("room_render.open_file")
     }
 
     /** A pending "open when downloaded" is carried out once the download is done. */
@@ -276,6 +295,13 @@ object SaveRules {
     /** After the copy: one that failed (halfway, too) leaves no partial document. */
     fun afterCopy(copied: Boolean): SaveStep = if (copied) SaveStep.NONE else SaveStep.DISCARD
 
+    /** What the user is told: that the file was saved, or that it was not; nothing where nothing was asked. */
+    fun sentence(step: SaveStep, after: SaveStep): LocalizedText? = when {
+        after == SaveStep.DISCARD -> text("mobile.files.save_failed")
+        step == SaveStep.COPY -> text("mobile.files.saved")
+        else -> null
+    }
+
     /**
      * Whether a document that is not kept is deleted: one the copy opened ([written]: cut or
      * half written) and one that is [empty] (the picker just made it). A file the user chose to
@@ -306,10 +332,16 @@ data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
     val zoomed: Boolean get() = scale > 1.001f
 }
 
+/** What a key does to the viewer's picture. */
+enum class ViewerKey { IN, OUT, LEFT, RIGHT, UP, DOWN }
+
 /** The viewer's zoom arithmetic: pinch from the fitted size up to [MAX]×, a double tap to [DOUBLE]×, the pan inside the edges. */
 object ZoomRules {
     const val MAX = 8f
     const val DOUBLE = 2.5f
+
+    /** One press of + or −. */
+    const val STEP = 0.5f
 
     /** The picture of [w]×[h] fitted into a box of [boxW]×[boxH] (never grown past the box), as width and height. */
     fun fitted(w: Float, h: Float, boxW: Float, boxH: Float): Pair<Float, Float> {
@@ -361,4 +393,34 @@ object ZoomRules {
         if (z.zoomed) return Zoom()
         return gesture(Zoom(), DOUBLE, 0f, 0f, cx, cy, fitW, fitH, boxW, boxH)
     }
+
+    /** [by] more (or less) zoom around the middle of the box, between fitted and [MAX]. */
+    fun step(z: Zoom, by: Float, fitW: Float, fitH: Float, boxW: Float, boxH: Float): Zoom =
+        gesture(z, (z.scale + by) / z.scale, 0f, 0f, boxW / 2f, boxH / 2f, fitW, fitH, boxW, boxH)
+
+    /**
+     * Half a box further to the [side] named, whose part of the picture comes into view (the
+     * picture itself moves the other way); null when there is no more of it on that side.
+     */
+    fun move(z: Zoom, side: ViewerKey, fitW: Float, fitH: Float, boxW: Float, boxH: Float): Zoom? {
+        val (dx, dy) = when (side) {
+            ViewerKey.LEFT -> boxW / 2f to 0f
+            ViewerKey.RIGHT -> -boxW / 2f to 0f
+            ViewerKey.UP -> 0f to boxH / 2f
+            ViewerKey.DOWN -> 0f to -boxH / 2f
+            ViewerKey.IN, ViewerKey.OUT -> return null
+        }
+        if (!z.zoomed) return null
+        return clamp(z.copy(x = z.x + dx, y = z.y + dy), fitW, fitH, boxW, boxH).takeIf { it != z }
+    }
+
+    /** What [key] makes of [z]; null: not taken (an arrow while nothing is zoomed, which moves the focus). */
+    fun key(z: Zoom, key: ViewerKey, fitW: Float, fitH: Float, boxW: Float, boxH: Float): Zoom? = when (key) {
+        ViewerKey.IN -> step(z, STEP, fitW, fitH, boxW, boxH)
+        ViewerKey.OUT -> step(z, -STEP, fitW, fitH, boxW, boxH)
+        else -> if (z.zoomed) move(z, key, fitW, fitH, boxW, boxH) ?: z else null
+    }
+
+    /** The zoom as it is said: to a half. */
+    fun times(scale: Float): Double = (scale * 2f).roundToInt() / 2.0
 }

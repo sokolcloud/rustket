@@ -321,6 +321,9 @@ class ListFollow {
  */
 class ListMemory(val epoch: ULong) {
     val follow = ListFollow()
+
+    /** The messages that arrived and were not said to a screen reader yet. */
+    val arrivals = ArrivalsSaid()
     private var key: String? = null
     private var offset = 0
     private val shownFlow = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())

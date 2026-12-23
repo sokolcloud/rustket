@@ -168,13 +168,15 @@ class KeyResetTest {
      * The warnings of the encryption screens scroll where they do not fit (landscape at a large
      * font cut the reset's warning short with "Confirm" on screen): the reset's, a room's
      * encryption actions and key reset (`ConfirmAction`), "I saved it" and the sign-out's; also the
-     * "Sign in as …?" confirmation and the link's warning (`ui/Dialogs.kt`).
+     * "Sign in as …?" confirmation, the link's warning and "Remove server" (`ui/Dialogs.kt`).
      */
     @Test
     fun theWarningsScrollInsideTheirDialogs() {
         val dialogs = source("ui/Dialogs.kt")
         val shared = function(dialogs, "fun DialogText(")
-        assertTrue(shared.contains("Column(Modifier.verticalScroll(rememberScrollState())"))
+        assertTrue(shared.contains("val scroll = rememberScrollState()"))
+        // By touch and with the keys, the same scroll.
+        assertTrue(shared.contains("Column(\n        Modifier.keyScroll(scroll) { scroll.viewportSize }.verticalScroll(scroll),"))
         val warning = function(source("ui/ProfileScreen.kt"), "private fun KeyResetWarning(")
         assertTrue(warning.contains("text = {\n            DialogText {\n                for (line in KeyRules.resetWarning()) Text(tr(line))"))
         val confirm = function(source("ui/RoomDetails.kt"), "private fun ConfirmAction(")
@@ -189,8 +191,10 @@ class KeyResetTest {
         assertTrue(signIn.contains("str(R.string.mobile_confirm_warning)"))
         val link = function(dialogs, "fun WarningDialog(")
         assertTrue(link.contains("text = { DialogText { Text(tr(warning.body)) } },"))
+        val remove = function(dialogs, "fun RemoveServerDialog(")
+        assertTrue(remove.contains("text = { DialogText { Text(str(R.string.app_remove_body, label)) } },"))
         // No other text slot of these dialogs holds a paragraph outside it.
-        for (code in listOf(warning, confirm, leave, signIn, link)) assertFalse(Regex("""text = \{\s*(Column|Text)\(""").containsMatchIn(code))
+        for (code in listOf(warning, confirm, leave, signIn, link, remove)) assertFalse(Regex("""text = \{\s*(Column|Text)\(""").containsMatchIn(code))
     }
 
     /** No JVM test draws these screens: a guard that every way in goes through the warning. */

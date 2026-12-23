@@ -335,7 +335,7 @@ class EncryptionRulesTest {
         assertTrue(code.contains("var shown by remember { mutableStateOf(false) }"))
         assertTrue(code.contains("textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped"))
         assertTrue(code.contains("val hint = ContentType(EncryptionRules.AUTOFILL_HINT)"))
-        assertTrue(code.contains("modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None }.secretText(state, hidden = !shown),"))
+        assertTrue(code.contains("modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None; if (error != null) error(error) }.secretText(state, hidden = !shown),"))
         // The rows: the placeholder's tap and the copy go through the rules.
         val ui = java.io.File(file.path.substringBefore("Encryption.kt"))
         val row = SourceGuard.stripComments(ui.resolve("MessageRow.kt").readText())

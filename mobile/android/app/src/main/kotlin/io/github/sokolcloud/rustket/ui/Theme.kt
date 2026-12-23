@@ -9,7 +9,9 @@ import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalRippleThemeConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -27,10 +29,10 @@ import androidx.compose.ui.platform.LocalContext
 import io.github.sokolcloud.rustket.app.ClockRules
 import io.github.sokolcloud.rustket.ffi.ClockMode
 
-// The desktop's blue, a shade darker so that it reads as text on the light background (4.5:1);
-// a light blue with a dark text colour in the dark scheme. Used where the system gives no
+// The desktop's blue, darker so that it reads as text (a link) on every light surface: at least
+// 4.8:1, where 4.5:1 is needed; a light blue with a dark text colour in the dark scheme. Used where the system gives no
 // wallpaper colours (Android 8 to 11).
-private val Brand = Color(0xFF1366E8)
+internal val Brand = Color(0xFF1059CB)
 private val BrandDark = Color(0xFFADC6FF)
 private val OnBrandDark = Color(0xFF002E69)
 
@@ -53,7 +55,10 @@ fun rustketColors(context: Context, dark: Boolean): ColorScheme =
 fun RustketTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors = remember(context, darkTheme) { rustketColors(context, darkTheme) }
-    MaterialTheme(colorScheme = colors, content = content)
+    MaterialTheme(colorScheme = colors) {
+        // The keyboard's focus as a ring: Material's default is a tint that can hardly be seen.
+        CompositionLocalProvider(LocalRippleThemeConfiguration provides RippleDefaults.InsetFocusRingThemeConfiguration, content = content)
+    }
 }
 
 /** Whether times show 24 hours: the app's clock against the device's switch ([ProvideClock]). */

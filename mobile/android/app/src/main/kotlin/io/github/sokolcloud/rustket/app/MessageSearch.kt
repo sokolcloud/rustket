@@ -88,12 +88,13 @@ object MessageSearchRules {
      * Whether the list on screen has reached its end, so that the next page is asked: the first
      * page has answered and nothing is asked or failed, there is a next page, the layout
      * ([laidOut] items, [lastVisible] the last one on screen) is of the hits in [s] and the end
-     * line, and the last hit or the end line is on screen. A first page that just landed in
+     * line (after the [before] items above the hits: a list whose field scrolls with it), and the
+     * last hit or the end line is on screen. A first page that just landed in
      * front of a stale layout reaches nothing.
      */
-    fun reached(s: PagedState<*>, lastVisible: Int?, laidOut: Int): Boolean {
+    fun reached(s: PagedState<*>, lastVisible: Int?, laidOut: Int, before: Int = 0): Boolean {
         if (!s.loaded || s.loading || s.error != null || s.nextOffset == null) return false
-        if (lastVisible == null || laidOut != s.hits.size + 1) return false
+        if (lastVisible == null || laidOut != before + s.hits.size + 1) return false
         return lastVisible >= laidOut - 2
     }
 

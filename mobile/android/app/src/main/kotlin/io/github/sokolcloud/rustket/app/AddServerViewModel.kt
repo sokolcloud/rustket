@@ -71,8 +71,10 @@ class AddServerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setAddress(value: String) {
+        // The field stays on screen while the address is probed: what is typed then is not taken.
+        if (phaseFlow.value !is AddServerPhase.Edit) return
         addressFlow.value = value
-        if (phaseFlow.value is AddServerPhase.Edit) phaseFlow.value = AddServerPhase.Edit()
+        phaseFlow.value = AddServerPhase.Edit()
     }
 
     fun probe() {

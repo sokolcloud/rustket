@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.ui
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -7,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
+import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -15,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.RememberObserver
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,15 +61,28 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -80,6 +100,7 @@ import io.github.sokolcloud.rustket.app.OpenMedia
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ViewerDecode
 import io.github.sokolcloud.rustket.app.ViewerDecoder
+import io.github.sokolcloud.rustket.app.ViewerKey
 import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.app.Zoom
 import io.github.sokolcloud.rustket.app.ZoomRules
@@ -171,7 +192,10 @@ private fun free(d: Decoded) {
 
 private val MAIN = Handler(Looper.getMainLooper())
 
-/** Draws a [Drawable] (an animated one, playing while remembered) as a Compose painter. */
+/**
+ * Draws a [Drawable] as a Compose painter: an animated one plays while remembered, unless the
+ * person switched animations off in the system; [toggle] stops and starts it.
+ */
 private class DrawablePainter(private val drawable: Drawable) : Painter(), RememberObserver {
     private var frames by mutableIntStateOf(0)
 
@@ -189,6 +213,27 @@ private class DrawablePainter(private val drawable: Drawable) : Painter(), Remem
         }
     }
 
+    /** Whether it plays now (an animation with an end stops by itself). */
+    var playing by mutableStateOf(false)
+        private set
+
+    private val played = object : Animatable2.AnimationCallback() {
+        // Posted: it may come after the next start or stop, so what holds now counts.
+        override fun onAnimationStart(d: Drawable?) = look()
+
+        override fun onAnimationEnd(d: Drawable?) = look()
+    }
+
+    private fun look() {
+        playing = (drawable as? Animatable)?.isRunning == true
+    }
+
+    fun toggle() {
+        val a = drawable as? Animatable ?: return
+        if (a.isRunning) a.stop() else a.start()
+        look()
+    }
+
     override val intrinsicSize: Size
         get() = Size(drawable.intrinsicWidth.toFloat(), drawable.intrinsicHeight.toFloat())
 
@@ -203,7 +248,9 @@ private class DrawablePainter(private val drawable: Drawable) : Painter(), Remem
 
     override fun onRemembered() {
         drawable.callback = callback
-        (drawable as? Animatable)?.start()
+        (drawable as? Animatable2)?.registerAnimationCallback(played)
+        if (ValueAnimator.areAnimatorsEnabled()) (drawable as? Animatable)?.start()
+        look()
     }
 
     override fun onForgotten() = stop()
@@ -211,6 +258,7 @@ private class DrawablePainter(private val drawable: Drawable) : Painter(), Remem
     override fun onAbandoned() = stop()
 
     private fun stop() {
+        (drawable as? Animatable2)?.unregisterAnimationCallback(played)
         (drawable as? Animatable)?.stop()
         drawable.callback = null
     }
@@ -248,20 +296,30 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     val thumb = media.thumb?.let { url -> media.box?.let { box -> rememberPicture(media.serverId, url, box.longerDp.dp) } }
     val thumbBitmap = ((thumb?.value as? PictureState.Loaded)?.picture as? Picture.Bitmap)?.image
     var bar by rememberSaveable { mutableStateOf(true) }
+    val moving = (decoded as? Decoded.Moving)?.let { d -> remember(d) { DrawablePainter(d.drawable) } }
 
     Box(Modifier.fillMaxSize().background(Color.Black).padding(padding)) {
-        when (val d = decoded) {
-            is Decoded.Still -> Zoomable(remember(d) { BitmapPainter(d.bitmap.asImageBitmap()) }, media, onTap = { bar = !bar })
-            is Decoded.Moving -> Zoomable(remember(d) { DrawablePainter(d.drawable) }, media, onTap = { bar = !bar })
-            Decoded.FileOnly -> NotAPicture(media, actor)
-            Decoded.Gone -> FileGone(onDownload = startDecodable)
-            null -> thumbBitmap?.let { Zoomable(remember(it) { BitmapPainter(it) }, media, onTap = { bar = !bar }) }
+        val picture = when (val d = decoded) {
+            is Decoded.Still -> remember(d) { BitmapPainter(d.bitmap.asImageBitmap()) }
+            is Decoded.Moving -> moving
+            Decoded.FileOnly, Decoded.Gone -> null
+            null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
         }
+        // One call for all three, so that the original takes the thumbnail's place and its focus.
+        if (picture != null) Zoomable(picture, media, onTap = { bar = !bar })
+        if (decoded == Decoded.FileOnly) NotAPicture(media, actor)
+        if (decoded == Decoded.Gone) FileGone(onDownload = startDecodable)
         if (decoded == null) {
+            // Over the thumbnail white words need a ground of their own.
+            val worded = state is DownloadState.Running || state is DownloadState.Failed
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp).widthIn(max = 480.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(24.dp)
+                    .widthIn(max = 480.dp)
+                    .then(if (worded) Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(12.dp) else Modifier),
             ) {
                 when (state) {
                     is DownloadState.Running -> {
@@ -270,25 +328,45 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
                         Text(line, color = Color.White, style = MaterialTheme.typography.bodySmall)
                     }
                     is DownloadState.Failed -> {
-                        Text(tr(state.error), color = Color.White, textAlign = TextAlign.Center)
+                        OnBlack(tr(state.error))
                         Button(onClick = startDecodable) {
                             Text(str(R.string.room_timeline_retry))
                         }
                     }
                     // Downloaded, being decoded; or idle until the start above.
-                    else -> if (thumbBitmap == null) DownloadRing(DownloadState.Running(0, null), str(R.string.room_timeline_loading), Modifier.size(40.dp))
+                    else -> if (thumbBitmap == null) DownloadRing(DownloadState.Running(0, null), str(R.string.mobile_viewer_loading), Modifier.size(40.dp))
                 }
             }
         }
         if (bar || decoded == Decoded.FileOnly || decoded == Decoded.Gone) {
-            MediaBar(media.name, actor, onBack = { core.back(screen) }, modifier = Modifier.align(Alignment.TopCenter))
+            MediaBar(
+                media.name,
+                actor,
+                onBack = { core.back(screen) },
+                modifier = Modifier.align(Alignment.TopCenter),
+                playing = moving?.playing,
+                onPlayPause = { moving?.toggle() },
+            )
         }
     }
 }
 
-/** The bar over a picture or video: back, the file's name, and its actions. */
+/** A sentence on the viewer's and the video's black, said when it appears. */
 @Composable
-internal fun MediaBar(name: String?, actor: FileActor, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun OnBlack(text: String) {
+    Text(text, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+}
+
+/** The bar over a picture or video: back, the file's name, play or pause of a moving picture ([playing] not null), and its actions. */
+@Composable
+internal fun MediaBar(
+    name: String?,
+    actor: FileActor,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    playing: Boolean? = null,
+    onPlayPause: () -> Unit = {},
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 4.dp),
@@ -297,11 +375,20 @@ internal fun MediaBar(name: String?, actor: FileActor, onBack: () -> Unit, modif
         Text(
             name ?: str(R.string.room_render_file),
             color = Color.White,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
+        if (playing != null) {
+            IconButton(onClick = onPlayPause) {
+                Icon(
+                    if (playing) AppIcons.Pause else AppIcons.Play,
+                    contentDescription = str(if (playing) R.string.mobile_viewer_pause else R.string.mobile_viewer_play),
+                    tint = Color.White,
+                )
+            }
+        }
         IconButton(onClick = { actor.act(FileAction.SAVE) }) { Icon(AppIcons.Save, contentDescription = str(R.string.mobile_files_save), tint = Color.White) }
         IconButton(onClick = { actor.act(FileAction.SHARE) }) { Icon(AppIcons.Share, contentDescription = str(R.string.mobile_files_share), tint = Color.White) }
         IconButton(onClick = { actor.act(FileAction.OPEN_WITH) }) {
@@ -320,7 +407,7 @@ private fun NotAPicture(media: OpenMedia, actor: FileActor) {
     ) {
         Icon(AppIcons.File, contentDescription = null, tint = Color.White, modifier = Modifier.size(48.dp))
         media.name?.let { Text(it, color = Color.White, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis) }
-        Text(str(R.string.mobile_viewer_not_a_picture), color = Color.White, textAlign = TextAlign.Center)
+        OnBlack(str(R.string.mobile_viewer_not_a_picture))
         Button(onClick = { actor.act(FileAction.OPEN_WITH) }) { Text(str(R.string.mobile_files_open_with)) }
         Button(onClick = { actor.act(FileAction.SAVE) }) { Text(str(R.string.mobile_files_save)) }
         Button(onClick = { actor.act(FileAction.SHARE) }) { Text(str(R.string.mobile_files_share)) }
@@ -335,7 +422,7 @@ internal fun FileGone(onDownload: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         modifier = Modifier.fillMaxSize().padding(24.dp),
     ) {
-        Text(str(R.string.mobile_files_gone), color = Color.White, textAlign = TextAlign.Center)
+        OnBlack(str(R.string.mobile_files_gone))
         Button(onClick = onDownload) { Text(str(R.string.room_render_download)) }
     }
 }
@@ -367,7 +454,11 @@ private tailrec fun Context.activity(): Activity? = when (this) {
     else -> null
 }
 
-/** [painter] fitted into the screen, with pinch zoom, pan and a double tap ([ZoomRules]); a tap calls [onTap]. */
+/**
+ * [painter] fitted into the screen, with pinch zoom, pan and a double tap ([ZoomRules]); a tap calls
+ * [onTap]. A screen reader hears the zoom and has an action for it and for each side with more of a
+ * zoomed picture; a keyboard has + and −, the arrows while it is zoomed, and Enter for the tap.
+ */
 @Composable
 private fun Zoomable(painter: Painter, media: OpenMedia, onTap: () -> Unit) {
     var box by remember { mutableStateOf(IntSize.Zero) }
@@ -376,6 +467,21 @@ private fun Zoomable(painter: Painter, media: OpenMedia, onTap: () -> Unit) {
         val size = painter.intrinsicSize
         return ZoomRules.fitted(size.width, size.height, box.width.toFloat(), box.height.toFloat())
     }
+    val (fitW, fitH) = fit()
+    val boxW = box.width.toFloat()
+    val boxH = box.height.toFloat()
+    val sides = listOf(
+        ViewerKey.LEFT to str(R.string.mobile_viewer_move_left),
+        ViewerKey.RIGHT to str(R.string.mobile_viewer_move_right),
+        ViewerKey.UP to str(R.string.mobile_viewer_move_up),
+        ViewerKey.DOWN to str(R.string.mobile_viewer_move_down),
+    )
+    val locale = LocalConfiguration.current.locales[0]
+    val numbers = remember(locale) { android.icu.text.NumberFormat.getInstance(locale) }
+    // Changes by the half, not with each frame of a pinch.
+    val half by remember(painter) { derivedStateOf { ZoomRules.times(zoom.scale) } }
+    val times = str(R.string.mobile_viewer_scale, numbers.format(half))
+    var focused by remember { mutableStateOf(false) }
     val zoomLabel = str(R.string.mobile_viewer_zoom)
     val barLabel = str(R.string.mobile_viewer_toggle_bar)
     val description = media.name ?: str(R.string.preview_image)
@@ -388,6 +494,7 @@ private fun Zoomable(painter: Painter, media: OpenMedia, onTap: () -> Unit) {
             .onSizeChanged { box = it }
             .semantics {
                 contentDescription = description
+                stateDescription = times
                 onClick(label = barLabel) {
                     onTap()
                     true
@@ -398,8 +505,30 @@ private fun Zoomable(painter: Painter, media: OpenMedia, onTap: () -> Unit) {
                         zoom = ZoomRules.doubleTap(zoom, box.width / 2f, box.height / 2f, w, h, box.width.toFloat(), box.height.toFloat())
                         true
                     },
-                )
+                ) + sides.mapNotNull { (side, label) ->
+                    // Only the sides with more of the picture.
+                    ZoomRules.move(zoom, side, fitW, fitH, boxW, boxH)?.let {
+                        CustomAccessibilityAction(label) {
+                            ZoomRules.move(zoom, side, fitW, fitH, boxW, boxH)?.let { next -> zoom = next } != null
+                        }
+                    }
+                }
             }
+            .onKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return@onKeyEvent false
+                if (e.key == Key.Enter || e.key == Key.NumPadEnter) {
+                    // Once a press: a key held down repeats itself.
+                    if (e.nativeKeyEvent.repeatCount == 0) onTap()
+                    return@onKeyEvent true
+                }
+                val key = viewerKey(e.key) ?: return@onKeyEvent false
+                zoom = ZoomRules.key(zoom, key, fitW, fitH, boxW, boxH) ?: return@onKeyEvent false
+                true
+            }
+            .onFocusChanged { focused = it.isFocused }
+            // White: the theme's own ring does not show on black.
+            .border(2.dp, if (focused) Color.White else Color.Transparent)
+            .focusable()
             .pointerInput(painter) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -422,4 +551,14 @@ private fun Zoomable(painter: Painter, media: OpenMedia, onTap: () -> Unit) {
                 translationY = zoom.y
             },
     )
+}
+
+private fun viewerKey(key: Key): ViewerKey? = when (key) {
+    Key.Plus, Key.Equals, Key.NumPadAdd -> ViewerKey.IN
+    Key.Minus, Key.NumPadSubtract -> ViewerKey.OUT
+    Key.DirectionLeft -> ViewerKey.LEFT
+    Key.DirectionRight -> ViewerKey.RIGHT
+    Key.DirectionUp -> ViewerKey.UP
+    Key.DirectionDown -> ViewerKey.DOWN
+    else -> null
 }
