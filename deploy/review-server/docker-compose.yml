@@ -1,6 +1,6 @@
 # Always-on Rocket.Chat workspace for Mac App Store review (see README.md).
 # Sized for a 2 vCPU / 4 GB VM. MongoDB sits on an internal network without a
-# port. The proxy in front comes from a second file:
+# port, out of reach of the host too. The proxy in front comes from a second file:
 # - docker-compose.override.yml (default, REVIEW_PROXY=caddy): Caddy with a
 #   Let's Encrypt certificate, the only service with published ports (80, 443
 #   TCP and 443 UDP for HTTP/3). Compose loads it automatically.
@@ -65,6 +65,9 @@ services:
       # the client address.
       HTTP_FORWARDED_COUNT: "1"
       OVERWRITE_SETTING_Show_Setup_Wizard: completed
+      # From the first request on, not only once setup.sh has run.
+      OVERWRITE_SETTING_Accounts_RegistrationForm: Disabled
+      OVERWRITE_SETTING_Livechat_fileupload_enabled: "false"
       NODE_OPTIONS: --max-old-space-size=1536
     healthcheck:
       test:
@@ -89,8 +92,12 @@ networks:
   # (tunnel mode turns it off, nothing public listens there).
   edge:
     enable_ipv6: true
+  # MongoDB has no authentication. "isolated" (Docker Engine 28 or later) gives
+  # the bridge no address on the host, so host processes cannot reach it either.
   backend:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
 
 volumes:
   mongo-data:

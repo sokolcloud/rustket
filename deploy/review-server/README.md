@@ -30,7 +30,8 @@ replaces the firewall, DNS and Docker IPv6 requirements.
 
 - **VM:** 2 vCPU, 4 GB RAM, 40 GB SSD, Ubuntu 24.04 LTS or Debian 12. A public IPv4
   address *and* a public IPv6 address (App Review may connect over IPv6/NAT64).
-- **Software:** Docker Engine 27 or later with the Compose plugin 2.24 or later
+- **Software:** Docker Engine 28 or later (`setup.sh` stops on an older one: the database
+  network needs the gateway mode `isolated`) with the Compose plugin 2.24 or later
   (`env_file` with `required: false`), `curl`, `python3`, `git`.
 - **Firewall / security group:** inbound 22/tcp (SSH, ideally restricted to your
   addresses), 80/tcp (ACME HTTP-01 and the redirect), 443/tcp, 443/udp (HTTP/3).
@@ -47,12 +48,11 @@ replaces the firewall, DNS and Docker IPv6 requirements.
     certificate). The app talks REST and WebSocket and cannot solve a challenge page;
     tunnel mode goes through Cloudflare's proxy on purpose and turns the challenges
     off for the hostname instead.
-- **Docker IPv6:** with Docker 27+ the `edge` network gets a private IPv6 subnet
+- **Docker IPv6:** the `edge` network gets a private IPv6 subnet
   without further configuration, and published ports are forwarded over IPv6 with
   `ip6tables` (on by default; do not set `"ip6tables": false` in
   `/etc/docker/daemon.json`). `docker network inspect rustket-review_edge` must show
-  an IPv6 subnet; if `docker compose up` fails with an IPv6 address-pool error, the
-  Docker Engine is older than 27.
+  an IPv6 subnet.
 
 ## Deploy
 
@@ -79,20 +79,30 @@ dig +short AAAA "$(grep ^REVIEW_HOST .env | cut -d= -f2)"   # both must point at
 3. waits until `https://$REVIEW_HOST/api/info` answers with a valid certificate;
 4. applies the settings below with the 2FA headers (`x-2fa-method: password`,
    `x-2fa-code: sha256(password)`), writing only values that differ;
-5. creates or heals the three review accounts (a password is reset only when it no
-   longer works, so reruns keep sessions), makes `review-agent` an available agent;
-6. writes `review-notes.txt`.
+5. creates or heals the three review accounts and makes `review-agent` an available
+   agent. An account that is already there is taken only if the password in
+   `credentials.env` signs it in; otherwise the script stops before it changes any
+   account and names it. Delete it and rerun, or, if you know that it is yours (its
+   password was changed by hand or in `credentials.env`), rerun with
+   `./setup.sh --adopt NAME`: that sets the password, signs the account out everywhere
+   and then gives it its role. On a server that an earlier version of the kit set up, or
+   that is already seeded, first read
+   [the section about it](#servers-set-up-with-an-earlier-version-of-the-kit);
+6. writes `review-notes.txt`;
+7. lists the accounts that neither `setup.sh` nor `seed.sh` makes, with their roles. One
+   with a name of `seed.sh` is listed too if `SEED_PASSWORD` does not sign it in or it
+   has another role than `user`.
 
 Settings applied:
 
 | Area | Settings |
 |---|---|
 | Name | `Site_Name` = "Rustket Review" |
-| Accounts | registration form disabled; no registration through auth services; password form shown; no anonymous read; email 2FA and TOTP off and email 2FA auto opt-in off (no SMTP here, and a reviewer cannot lock a shared account); no password reset, password, username or e-mail change; deleting one's own account per `REVIEW_ALLOW_DELETE_OWN_ACCOUNT` (default off) |
+| Accounts | registration form disabled (already by the compose file, so it is never open); no registration through auth services; password form shown; no anonymous read; email 2FA and TOTP off and email 2FA auto opt-in off (no SMTP here, and a reviewer cannot lock a shared account); no password reset, password, username or e-mail change; deleting one's own account per `REVIEW_ALLOW_DELETE_OWN_ACCOUNT` (default off) |
 | Login services | LDAP, SAML, CAS and every built-in OAuth provider off: password login only |
 | Failed logins | blocked by client address (Rocket.Chat's default: 50 failures, 5 minutes), not by user: the review usernames are public in this repo, and blocking by user would let anyone lock a review account |
 | Moderation | bad-words filter on with `REVIEW_BAD_WORDS`; the moderation console permissions (`view-moderation-console`, `manage-moderation-actions`) kept on the admin role |
-| Omnichannel | enabled, manual routing (a queued chat waits for the agent), chats accepted with no agent online |
+| Omnichannel | enabled, manual routing (a queued chat waits for the agent), chats accepted with no agent online, no file upload by visitors (already by the compose file) |
 | E2E | `E2E_Enable` = `REVIEW_E2E` (default true); not on by default for new DMs or groups |
 | Uploads | enabled, `FileUpload_MaxFileSize` = `REVIEW_MAX_UPLOAD_BYTES` (5 MB); Caddy caps bodies at 25 MB (Cloudflare at 100 MB in tunnel mode) |
 
@@ -115,8 +125,15 @@ see the real client).
 - an omnichannel chat from the visitor "Jordan Avery" waiting in the queue.
 
 A room gets content only while it has no user messages, so reruns do not duplicate
-anything; memberships are healed on every run. `./seed.sh --reset` deletes the seeded
-rooms and DM messages and seeds again; `./seed.sh --clear` only deletes them.
+anything; memberships are healed on every run. If `SEED_PASSWORD` does not sign in a
+fictional user that is already there, the script stops before it changes any account. If
+the account is yours (say, `SEED_PASSWORD` was changed in `credentials.env`), set its
+password to `SEED_PASSWORD` in Administration > Users and rerun. Otherwise delete it, but
+only on a server that was never seeded: on a seeded one its rooms would be left without
+it, so start over.
+
+`./seed.sh --reset` deletes the seeded rooms and DM messages and seeds again;
+`./seed.sh --clear` only deletes them.
 
 ### E2E
 
@@ -387,9 +404,43 @@ Only between reviews, and only to the Rocket.Chat version the app is tested agai
 3. `./setup.sh --no-up` (settings can be renamed between versions; warnings name
    them) and repeat the dry run.
 
+If the kit itself is newer than the one that set the server up, follow the next section
+instead of step 2: `up -d` alone can keep the old database network.
+
 MongoDB major upgrades follow MongoDB's path (one major at a time, then set
 `featureCompatibilityVersion`). Caddy renews the certificate by itself; keep the
 `caddy-data` volume, it holds the ACME account and certificates.
+
+### Servers set up with an earlier version of the kit
+
+Earlier versions left more open than this one, and a rerun does not undo what happened
+before. Outside a review, with Docker Engine 28 or later (check `docker version` and
+upgrade it before anything else: `setup.sh` does not start the stack on an older one).
+
+**Best is to start over**; the content is fictional. Update the kit, then
+`docker compose down -v`, delete `credentials.env` and `admin.env`, `./setup.sh`,
+`./seed.sh`, and the [E2E](#e2e) steps. The review notes in App Store Connect then need
+the new passwords. Do this in any case if other people have accounts or run programs on
+the machine, if an account that is not yours, or that you doubt, may ever have held the
+admin role (`review-admin` included; deleting it is not enough), or if you doubt one of
+the accounts of `seed.sh`.
+
+If the server must stay:
+
+1. Update the kit, then `docker compose down` (without `-v`, the data stays) and
+   `./setup.sh`: this makes the database network anew, isolated from the host, keeps
+   registration closed and switches off file upload by omnichannel visitors.
+2. Go through the user list with its creation dates and through the holders of the admin
+   role (Administration > Users). Every account must be one of `credentials.env` or
+   `seed.sh`, and `review-admin` must have been made by `setup.sh`, not minutes before
+   it. Its e-mail address proves nothing, and neither does it that the kit's password
+   works.
+3. Compare the permissions of each role, the integrations, the OAuth apps and providers
+   and the installed apps with a fresh installation.
+4. Delete an account you doubt instead of giving it a new password. If it was `reviewer`
+   or `review-agent`, its rooms, direct messages and keys went with it: run `./setup.sh`,
+   `./seed.sh --reset` and the E2E steps again.
+5. Look at the size of the uploads and at the free disk.
 
 ## Uptime check
 
@@ -416,7 +467,8 @@ docker compose restart rocketchat
 
 `admin.env` holds the operator password; `docker compose config` and `docker inspect`
 print it, so keep the VM's Docker access to administrators. MongoDB runs without
-authentication on an internal Docker network with no published port. Caddy keeps no
+authentication on an internal Docker network with no published port and no address on
+the host (gateway mode `isolated`). Caddy keeps no
 access log (it would record Rocket.Chat's `X-Auth-Token` headers); its log shows
 certificate and proxy errors only.
 
@@ -431,6 +483,8 @@ Troubleshooting:
 - **`cannot log in as rustket-ops`:** the database was created before `admin.env`
   existed or with other credentials. Before any review it is simplest to start over:
   `docker compose down -v`, then `./setup.sh`.
+- **`the account ... exists, but ... does not sign it in`:** see step 5 of `setup.sh`
+  and the last paragraphs about `seed.sh` under [Deploy](#deploy).
 - **No omnichannel chat:** omnichannel was off when `seed.sh` ran; rerun `./setup.sh --no-up`
   and `./seed.sh`.
 

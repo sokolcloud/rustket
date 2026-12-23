@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Brings up the review workspace and configures it. Idempotent: rerun it any
-# time (outside a review) to heal settings, accounts and passwords.
+# time (outside a review) to heal settings, roles and deactivated accounts. A
+# password that does not match credentials.env stops it (see --adopt).
 #
 #   ./setup.sh           generate credentials, docker compose up -d, configure
 #   ./setup.sh --no-up   configure only (the stack is already running)
+#   ./setup.sh --adopt NAME
+#                        take over the existing account NAME (one of the three
+#                        review accounts) although the password in
+#                        credentials.env does not sign it in (for example
+#                        because it was changed there); repeatable
 #
 # Writes credentials.env and review-notes.txt next to this script (chmod 600,
 # git-ignored). Passwords are never printed in full.
@@ -12,15 +18,22 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 UP=1
-for arg in "$@"; do
-  case $arg in
+ADOPT=()
+while (($#)); do
+  case $1 in
     --no-up) UP=0 ;;
+    --adopt)
+      [[ -n "${2:-}" ]] || die "--adopt needs the name of an account"
+      ADOPT+=("$2")
+      shift
+      ;;
     -h | --help)
-      sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) die "unknown argument: $arg" ;;
+    *) die "unknown argument: $1" ;;
   esac
+  shift
 done
 
 command -v curl >/dev/null || die "curl is required"
@@ -99,14 +112,52 @@ write_admin_env() {
   log "wrote $file"
 }
 
+# The backend network needs the gateway mode "isolated", which Docker Engine 28.0
+# brought; versions before 27 ignore the option without an error.
+ISOLATED_OPT=com.docker.network.bridge.gateway_mode_ipv4
+check_docker_version() {
+  local version
+  version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || version=""
+  [[ "$version" =~ ^([0-9]+)\. ]] || die "cannot read the version of the Docker Engine (is it running, and may this user use it?)"
+  ((BASH_REMATCH[1] >= 28)) ||
+    die "Docker Engine $version cannot isolate the database network from this host: version 28 or later is required"
+}
+
+# An older Compose keeps an existing network as it was created.
+BACKEND_NETWORK=${COMPOSE_PROJECT_NAME:-rustket-review}_backend
+backend_mode() { docker network inspect --format "{{index .Options \"$ISOLATED_OPT\"}}" "$BACKEND_NETWORK"; }
+check_backend_network() {
+  local mode
+  mode=$(backend_mode) || mode=""
+  [[ "$mode" == isolated ]] ||
+    die "the network $BACKEND_NETWORK was made without isolation from this host: run 'docker compose down' (without -v, the data stays), then this script again"
+}
+# --no-up: the stack may run on another machine, so only a network that is here counts.
+warn_backend_network() {
+  local mode
+  command -v docker >/dev/null || return 0
+  mode=$(backend_mode 2>/dev/null) || return 0
+  [[ "$mode" == isolated ]] ||
+    log "warning: the network $BACKEND_NETWORK is not isolated from this host: see \"Servers set up with an earlier version of the kit\" in README.md"
+}
+
 ensure_credentials
 write_admin_env
+
+for name in "${ADOPT[@]}"; do
+  [[ "$name" == "${CRED[REVIEWER_USER]}" || "$name" == "${CRED[REVIEW_ADMIN_USER]}" || "$name" == "${CRED[AGENT_USER]}" ]] ||
+    die "--adopt $name: not one of the review accounts (${CRED[REVIEWER_USER]}, ${CRED[REVIEW_ADMIN_USER]}, ${CRED[AGENT_USER]})"
+done
 
 if ((UP)); then
   [[ -f "$KIT_DIR/.env" ]] || die "$KIT_DIR/.env is missing (copy .env.example)"
   command -v docker >/dev/null || die "docker is required"
+  check_docker_version
   log "docker compose up -d ($REVIEW_PROXY mode)"
   compose up -d
+  check_backend_network
+else
+  warn_backend_network
 fi
 
 if [[ "$REVIEW_PROXY" == tunnel ]] && command -v systemctl >/dev/null &&
@@ -162,8 +213,9 @@ set_setting() {
 log "applying settings"
 set_setting Site_Name '"Rustket Review"'
 
-# Accounts: no self-registration, password login only, nothing that needs mail
-# (no SMTP here) and nothing a reviewer could use to lock a shared account.
+# Accounts: no self-registration (the compose file sets it too), password login
+# only, nothing that needs mail (no SMTP here) and nothing a reviewer could use
+# to lock a shared account.
 set_setting Accounts_RegistrationForm '"Disabled"'
 set_setting Accounts_Registration_AuthenticationServices_Enabled false
 set_setting Accounts_ShowFormLogin true
@@ -199,6 +251,8 @@ set_setting Message_BadWordsFilterList "$(jstr "$REVIEW_BAD_WORDS")"
 # Omnichannel: manual routing, so a queued visitor chat waits for the agent.
 set_setting Livechat_enabled true
 set_setting Livechat_Routing_Method '"Manual_Selection"'
+# Visitors are anonymous: their uploads could fill the disk (the compose file sets it too).
+set_setting Livechat_fileupload_enabled false
 set_setting Livechat_accept_chats_with_no_agents true
 set_setting Livechat_title '"Quillmoor Labs Support"'
 
@@ -233,30 +287,102 @@ done
 
 # --- accounts ----------------------------------------------------------------
 
-# ensure_user USER PASSWORD NAME ROLES_JSON
+# An account that is already there is the kit's only if the kit's password signs
+# in: names and e-mail addresses prove nothing.
+#
+# password_state USER PASSWORD -> ok, inactive (right password, deactivated
+# account: the server checks the password first), wrong, or the error that kept
+# the password from being checked. The error names are those of Rocket.Chat 8.x:
+# 9.0 answers every failed login with "unauthorized", so look here again then.
+password_state() {
+  local r err
+  r=$(http POST login "$(jb user="$1" password="$2")")
+  if ok_status "$r"; then
+    AUTH_UID[probe]=$(jget 'd["data"]["userId"]' <<<"$r")
+    AUTH_TOKEN[probe]=$(jget 'd["data"]["authToken"]' <<<"$r")
+    logout probe
+    echo ok
+    return
+  fi
+  err=$(jget 'd.get("error")' <<<"$r")
+  if [[ "$err" == error-user-is-not-activated ]]; then
+    echo inactive
+  elif [[ "$err" == error-login-blocked* || "$(jget 'd.get("status")' <<<"$r")" != error ]]; then
+    echo "${err:-no usable answer}"
+  else
+    echo wrong
+  fi
+}
+
+adopted() {
+  local name
+  for name in "${ADOPT[@]}"; do [[ "$name" != "$1" ]] || return 0; done
+  return 1
+}
+
+# vet_user USER PASSWORD: sets STATE[USER] to absent, ok, inactive or adopt.
+declare -A STATE=()
+FOREIGN=()
+vet_user() {
+  local user=$1 state
+  if ! ok "$(as ops GET "users.info?username=$user")"; then
+    STATE[$user]=absent
+    return
+  fi
+  state=$(password_state "$user" "$2")
+  case $state in
+    ok | inactive) STATE[$user]=$state ;;
+    wrong)
+      if adopted "$user"; then STATE[$user]=adopt; else FOREIGN+=("$user"); fi
+      ;;
+    *) die "could not check the password of $user: $state" ;;
+  esac
+}
+
+# take_over USER UID PASSWORD: the roles go in the same step as the password, so
+# that ensure_user has to give them again, signing the account out first, even
+# when this run is cut in between.
+take_over() {
+  local r
+  r=$(as ops POST users.update "$(jb userId="$2" \
+    data:="$(jb password="$3" requirePasswordChange:=false verified:=true roles:='[]')")")
+  ok "$r" || die "changing the password of $1 failed: $(jget 'd.get("error")' <<<"$r")"
+  log "adopted $1: new password"
+}
+
+# ensure_user USER PASSWORD NAME ROLES_JSON (after vet_user)
 ensure_user() {
-  local user=$1 pass=$2 name=$3 roles=$4 info r uid update=()
-  info=$(as ops GET "users.info?username=$user")
-  if ! ok "$info"; then
+  local user=$1 pass=$2 name=$3 roles=$4 info r err uid update=()
+  if [[ "${STATE[$user]}" == absent ]]; then
     r=$(as ops POST users.create "$(jb username="$user" email="$user@quillmoor.example" password="$pass" \
       name="$name" verified:=true requirePasswordChange:=false joinDefaultChannels:=true \
       sendWelcomeEmail:=false roles:="$roles")")
-    ok "$r" || die "creating $user failed: $(jget 'd.get("error")' <<<"$r")"
+    if ! ok "$r"; then
+      err=$(jget 'd.get("error")' <<<"$r")
+      [[ "$err" != *error-field-unavailable* ]] ||
+        err+=". Another account has this name in other letters, or the address $user@quillmoor.example: delete it (Administration > Users) and rerun"
+      die "creating $user failed: $err"
+    fi
     log "created $user (password $(mask "$pass"))"
     return
   fi
+  info=$(as ops GET "users.info?username=$user")
   uid=$(jget 'd["user"]["_id"]' <<<"$info")
+  [[ -n "$uid" ]] || die "cannot read the account $user"
+  if [[ "${STATE[$user]}" == adopt ]]; then
+    take_over "$user" "$uid" "$pass"
+    info=$(as ops GET "users.info?username=$user")
+    ok "$info" || die "cannot read the account $user"
+  fi
   if [[ "$(jget 'd["user"].get("active")' <<<"$info")" != true ]]; then
     update+=(active:=true)
   fi
   if [[ "$(jget 'sorted(d["user"].get("roles", []))' <<<"$info")" != "$(jget 'sorted(d)' <<<"$roles")" ]]; then
+    # A new password alone does not close connections that are already open.
+    r=$(as ops POST users.logout "$(jb userId="$uid")")
+    ok "$r" || die "signing $user out failed: $(jget 'd.get("error")' <<<"$r")"
+    log "signed $user out everywhere"
     update+=(roles:="$roles")
-  fi
-  # Only reset the password when it no longer works, so reruns keep sessions.
-  if [[ ${#update[@]} -eq 0 ]] && login probe "$user" "$pass"; then
-    logout probe
-  else
-    update+=(password="$pass" requirePasswordChange:=false verified:=true)
   fi
   if [[ ${#update[@]} -gt 0 ]]; then
     r=$(as ops POST users.update "$(jb userId="$uid" data:="$(jb "${update[@]}")")")
@@ -264,6 +390,16 @@ ensure_user() {
     log "updated $user"
   fi
 }
+
+vet_user "${CRED[REVIEWER_USER]}" "${CRED[REVIEWER_PASSWORD]}"
+vet_user "${CRED[REVIEW_ADMIN_USER]}" "${CRED[REVIEW_ADMIN_PASSWORD]}"
+vet_user "${CRED[AGENT_USER]}" "${CRED[AGENT_PASSWORD]}"
+if ((${#FOREIGN[@]})); then
+  for name in "${FOREIGN[@]}"; do
+    log "the account $name exists, but the password in $CREDENTIALS_FILE does not sign it in"
+  done
+  die "no account was changed. Delete each of them (Administration > Users) and rerun, or, if you know that it is yours, rerun with --adopt NAME: this sets the password and signs it out everywhere. On a server that an earlier version of the kit set up, or that is already seeded, first read \"Servers set up with an earlier version of the kit\" in README.md"
+fi
 
 ensure_user "${CRED[REVIEWER_USER]}" "${CRED[REVIEWER_PASSWORD]}" "App Reviewer" '["user"]'
 ensure_user "${CRED[REVIEW_ADMIN_USER]}" "${CRED[REVIEW_ADMIN_PASSWORD]}" "Review Admin" '["admin","user"]'
@@ -285,6 +421,61 @@ if login agent "${CRED[AGENT_USER]}" "${CRED[AGENT_PASSWORD]}"; then
   as agent POST livechat/agent.status '{"status":"available"}' >/dev/null
   logout agent
 fi
+
+# --- accounts the kit did not make --------------------------------------------
+
+# Names to leave out; "NAME=note" lists the account with the note.
+KIT_USERS=("${CRED[OPS_ADMIN_USER]}" "${CRED[REVIEWER_USER]}" "${CRED[REVIEW_ADMIN_USER]}" "${CRED[AGENT_USER]}")
+for name in nora.quill felix.adeyemi hana.sato mateo.ruiz ingrid.berg rex.hollis; do
+  name=$name$SFX
+  info=$(as ops GET "users.info?username=$name")
+  ok "$info" || continue
+  state=$(password_state "$name" "${CRED[SEED_PASSWORD]}")
+  case $state in
+    ok | inactive)
+      if [[ "$(jget 'd["user"].get("roles")' <<<"$info")" == '["user"]' ]]; then
+        KIT_USERS+=("$name")
+      else
+        KIT_USERS+=("$name=a name of seed.sh, but with other roles")
+      fi
+      ;;
+    wrong) KIT_USERS+=("$name=a name of seed.sh, but SEED_PASSWORD does not sign it in") ;;
+    *) KIT_USERS+=("$name=a name of seed.sh, its password could not be checked") ;;
+  esac
+done
+
+# other_accounts: one line per unknown account; fails if the list cannot be read.
+other_accounts() {
+  local offset=0 page count
+  while :; do
+    page=$(as ops GET "users.list?count=100&offset=$offset")
+    ok "$page" || return 1
+    python3 -I -c '
+import json, sys
+known = dict(a.partition("=")[::2] for a in sys.argv[1:])
+for u in json.load(sys.stdin).get("users", []):
+    note = known.get(u.get("username"))
+    if u.get("_id") == "rocket.cat" or note == "":
+        continue
+    name = ascii(u.get("username") or u.get("_id"))[1:-1][:80]
+    roles = ascii(",".join(u.get("roles") or []))[1:-1][:80]
+    print("  %s  roles: %s%s%s" % (name, roles or "none", "" if u.get("active") else "  (deactivated)",
+                                  "  (%s)" % note if note else ""))
+' "${KIT_USERS[@]}" <<<"$page"
+    count=$(jget 'len(d["users"])' <<<"$page")
+    offset=$((offset + count))
+    if ((count == 0 || offset >= $(jget 'int(d.get("total") or 0)' <<<"$page"))); then return 0; fi
+  done
+}
+OTHERS=""
+if ! OTHERS=$(other_accounts); then
+  log "warning: could not read the list of accounts"
+  FAILED=1
+fi
+# Any other role than plain "user", a deactivated account or a note comes first
+# and is always shown; the limit counts only for the rest.
+NOTABLE=$(grep -v '  roles: user$' <<<"$OTHERS" || true)
+PLAIN=$(grep '  roles: user$' <<<"$OTHERS" || true)
 
 # --- review notes ------------------------------------------------------------
 
@@ -347,6 +538,18 @@ Full passwords: $CREDENTIALS_FILE
 Review notes for App Store Connect: $NOTES
 Next: ./seed.sh
 EOF
+
+if [[ -n "$OTHERS" ]]; then
+  cat <<EOF
+
+Accounts this kit did not make ($(wc -l <<<"$OTHERS")). Delete those you do not know (Administration > Users):
+EOF
+  [[ -z "$NOTABLE" ]] || printf '%s\n' "$NOTABLE"
+  [[ -z "$PLAIN" ]] || sed -n '1,50p' <<<"$PLAIN"
+  (($(wc -l <<<"$PLAIN") <= 50)) || echo "  ... (of the accounts with the role user alone the first 50 are shown)"
+  [[ "$OTHERS" != *"(a name of seed.sh"* ]] ||
+    echo "A name of seed.sh: once ./seed.sh has run, do not delete it but see \"Servers set up with an earlier version of the kit\" in README.md."
+fi
 
 if ((FAILED)); then
   log "some settings could not be applied (see warnings above)"

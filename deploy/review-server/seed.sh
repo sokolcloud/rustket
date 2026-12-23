@@ -85,22 +85,58 @@ PEOPLE=(
   "rex|rex.hollis|Rex Hollis"
 )
 
+# An account that is already there is this script's only if SEED_PASSWORD signs
+# it in. All are checked before any is changed.
+declare -A STATE=()
+FOREIGN=()
 for entry in "${PEOPLE[@]}"; do
   IFS='|' read -r key user name <<<"$entry"
   user="$user$SFX"
   U[$key]=$user
-  info=$(as ops GET "users.info?username=$user")
-  if ! ok "$info"; then
+  if ! ok "$(as ops GET "users.info?username=$user")"; then
+    STATE[$key]=absent
+    continue
+  fi
+  r=$(http POST login "$(jb user="$user" password="${CRED[SEED_PASSWORD]}")")
+  if ok_status "$r"; then
+    STATE[$key]=ok
+    AUTH_UID[$key]=$(jget 'd["data"]["userId"]' <<<"$r")
+    AUTH_TOKEN[$key]=$(jget 'd["data"]["authToken"]' <<<"$r")
+    continue
+  fi
+  # Deactivated: the server says so only after a correct password. See also
+  # password_state in setup.sh.
+  err=$(jget 'd.get("error")' <<<"$r")
+  if [[ "$err" == error-user-is-not-activated ]]; then
+    STATE[$key]=inactive
+  elif [[ "$err" == error-login-blocked* || "$(jget 'd.get("status")' <<<"$r")" != error ]]; then
+    die "could not check the password of $user: ${err:-no usable answer}"
+  else
+    FOREIGN+=("$user")
+  fi
+done
+if ((${#FOREIGN[@]})); then
+  for user in "${FOREIGN[@]}"; do
+    log "the account $user exists, but SEED_PASSWORD in $CREDENTIALS_FILE does not sign it in"
+  done
+  die "no account was changed. If you know that they are yours, set their password to SEED_PASSWORD (Administration > Users) and rerun. If not: on a server that was never seeded delete them and rerun, on a seeded one start over (README.md, \"Servers set up with an earlier version of the kit\")"
+fi
+
+for entry in "${PEOPLE[@]}"; do
+  IFS='|' read -r key user name <<<"$entry"
+  user=${U[$key]}
+  if [[ "${STATE[$key]}" == absent ]]; then
     r=$(as ops POST users.create "$(jb username="$user" email="$user@quillmoor.example" \
       password="${CRED[SEED_PASSWORD]}" name="$name" verified:=true requirePasswordChange:=false \
       joinDefaultChannels:=true sendWelcomeEmail:=false roles:='["user"]')")
     ok "$r" || die "creating $user failed: $(jget 'd.get("error")' <<<"$r")"
     log "created $user"
+  elif [[ "${STATE[$key]}" == inactive ]]; then
+    ok "$(as ops POST users.update "$(jb userId="$(user_id "$user")" data:="$(jb active:=true)")")" ||
+      die "activating $user failed"
+    log "activated $user"
   fi
-  if ! login "$key" "$user" "${CRED[SEED_PASSWORD]}"; then
-    uid=$(user_id "$user")
-    ok "$(as ops POST users.update "$(jb userId="$uid" data:="$(jb password="${CRED[SEED_PASSWORD]}" active:=true)")")" ||
-      die "resetting $user failed"
+  if [[ "${STATE[$key]}" != ok ]]; then
     login "$key" "$user" "${CRED[SEED_PASSWORD]}" || die "cannot log in as $user"
   fi
   UIDS[$user]=${AUTH_UID[$key]}
