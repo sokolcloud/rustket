@@ -529,6 +529,11 @@ class AccessibilityGuardTest {
         assertTrue(composer.contains("composerFocus.shown = true\n        onDispose { composerFocus.shown = false }"))
         assertTrue(composer.contains("val focus = composerFocus.field"))
         assertTrue(composer.contains(".focusRequester(focus)"))
+        // Each "Edit" is seen, of the message being edited too; a restored edit or a screen made again is none.
+        assertTrue(composer.contains(Regex("""var edited by remember\(composer\) \{ mutableStateOf\(editing\?\.begun\) \}\s+LaunchedEffect\(editing\?\.id, editing\?\.begun\) \{\s+val begun = editing != null && editing\.begun != 0L && editing\.begun != edited\s+edited = editing\?\.begun\s""")))
+        // An edit over a field that kept the focus: the soft keyboard at a touch alone, never under a screen reader.
+        assertTrue(composer.contains(Regex("""if \(begun && input\.inputMode == InputMode\.Touch && !reader\(\)\) \{\s+snapshotFlow \{ windowInfo\.isWindowFocused \}\.first \{ it \}\s+softKeyboard\?\.show\(\)""")))
+        assertEquals(1, Regex("""softKeyboard\?\.show\(\)""").findAll(room).count())
     }
 
     @Test

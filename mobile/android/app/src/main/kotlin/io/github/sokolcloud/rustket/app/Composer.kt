@@ -124,6 +124,8 @@ data class Editing(
     val saving: Boolean = false,
     /** The save under way ([EditOut.save]): only its answer acts on this edit. */
     val save: Long = 0,
+    /** Grows with each "Edit" taken, of the same message too (the field is asked for again); 0: a restored edit. */
+    val begun: Long = 0,
     val asideText: String = "",
     val asideQuotes: List<QuoteDraft> = emptyList(),
     val asideError: LocalizedText? = null,
@@ -222,6 +224,9 @@ class Composer {
     /** Saves begun ([beginSave]), so that an answer finds its own save. */
     private var saves = 0L
 
+    /** Edits begun ([Editing.begun]). */
+    private var begins = 0L
+
     val state: StateFlow<ComposerState> = flow.asStateFlow()
 
     /** The user typed [text] in the field built from version [base], the cursor at [selStart]..[selEnd]. */
@@ -307,14 +312,19 @@ class Composer {
     /**
      * Message [id] is edited from now on: the field holds [source] (`edit_source`), the draft
      * and the quotes go aside. Editing another message replaces that edit (its changes go, as on
-     * the desktop); the same message again changes nothing. False while a save is under way.
+     * the desktop); the same message again changes only [Editing.begun]. False while a save is under way.
      */
     fun beginEdit(id: String, source: String, excerpt: String): Boolean = synchronized(this) {
         val s = flow.value
         val e = s.editing
-        if (e != null && (e.saving || e.id == id)) return e.id == id && !e.saving
-        val editing = e?.copy(id = id, excerpt = excerpt, changed = false)
-            ?: Editing(id, excerpt, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
+        if (e?.saving == true) return false
+        val begun = ++begins
+        if (e?.id == id) {
+            flow.value = s.copy(editing = e.copy(begun = begun))
+            return true
+        }
+        val editing = e?.copy(id = id, excerpt = excerpt, changed = false, begun = begun)
+            ?: Editing(id, excerpt, begun = begun, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
         editSource = source
         replace(source, s.copy(error = null, quotes = emptyList(), editing = editing))
         true

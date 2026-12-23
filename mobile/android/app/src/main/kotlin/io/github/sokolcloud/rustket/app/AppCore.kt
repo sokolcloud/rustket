@@ -820,7 +820,8 @@ class AppCore(
             showNotice(PushNotice.UNREAD, at, now)
             return
         }
-        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, at, now)
+        val several = note?.accountId != null && severalAccounts(data)
+        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, several, at, now)
         if (shown == null) {
             log("push $n not shown (${note?.kind})")
             return
@@ -849,6 +850,13 @@ class AppCore(
     /** Whether an account is here that a push can be for; true when the facade fails to say. */
     private fun pushExpected(): Boolean = try {
         pushCalls.expected()
+    } catch (_: Exception) {
+        true
+    }
+
+    /** Whether the push [data] has to name its workspace; true when the facade fails to say. */
+    private fun severalAccounts(data: Map<String, String>): Boolean = try {
+        pushCalls.several(data)
     } catch (_: Exception) {
         true
     }

@@ -222,6 +222,11 @@ class FakePushCalls : PushCalls {
     override fun note(data: Map<String, String>): PushNote? = answer(data)
 
     override fun expected(): Boolean = anAccount
+
+    /** Whether more than one is; null: the call throws. */
+    @Volatile var manyAccounts: Boolean? = false
+
+    override fun several(data: Map<String, String>): Boolean = manyAccounts ?: throw IllegalStateException()
 }
 
 class FakeShelf : NotificationShelf {

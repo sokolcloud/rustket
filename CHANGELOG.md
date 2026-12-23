@@ -191,6 +191,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: with a screen reader, "Quote" pressed on a keyboard and "Edit"
   lead to the text field, and closing a sheet or menu over the open keyboard
   keeps the place in the room.
+- Android app: with more than one workspace signed in, a notification names
+  the workspace it comes from.
+- Android app: without a connection, rooms, messages, downloads and the
+  directory say "Not connected to the server."; they said that the sign-in
+  options were not loaded yet.
+- Android app: "Edit" in a message's menu opens the keyboard also when it had
+  been put away while the cursor stayed in the text field.
 - Android app: when the connection broke halfway through loading a server's
   sign-in options, the sign-in screen showed only the password form, without
   the sign-in services or LDAP and without an error, until the app was

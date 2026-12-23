@@ -259,6 +259,49 @@ class PushCoreTest {
         gate.complete(Unit)
     }
 
+    /** One more signed-in account of a config file, on the server [host]. */
+    private fun another(id: String, host: String, name: String, user: String?) =
+        "[[servers]]\nid = \"$id\"\nurl = \"https://$host\"\ndisplay_name = \"$name\"\n" + (user?.let { "user_id = \"$it\"\n" } ?: "")
+
+    /** Answered by the facade itself, from the config file, while the start hangs. */
+    @Test
+    fun withTwoAccountsAPushNamesItsWorkspaceWithoutTheStart() = runBlocking<Unit> {
+        gate = CompletableDeferred()
+        val table = listOf(
+            // (the other servers, the title)
+            "" to "Bob",
+            another("s2", "two.example.com", "Home", user = "u2") to "Work · Bob",
+            // Nobody is signed in there: no push comes from it.
+            another("s2", "two.example.com", "Home", user = null) to "Bob",
+            // One name twice: the address tells them apart.
+            another("s2", "two.example.com", "Work", user = "u2") to "chat.example.com · Bob",
+        )
+        for ((i, row) in table.withIndex()) {
+            platform.shown.clear()
+            val (others, title) = row
+            val core = core(waitMs = 600_000, dirs = savedAccount(others), pushes = { PushCalls.of(it, "") })
+            core.launch()
+            withTimeout(30_000) { core.pushArrived(message("m1")) }
+            assertEquals("$i", title, (platform.shown.single().title as PushText.Plain).text)
+            assertEquals(StartState.Starting, core.lifecycle.state.value)
+        }
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun theNumberOfAccountsIsAskedForEachPush() = runBlocking<Unit> {
+        val core = core()
+        val sid = withAccount(core)
+        calls.answer = { note(account = sid) }
+        // null: the facade fails to say.
+        for (many in listOf(false, true, false, null)) {
+            calls.manyAccounts = many
+            core.pushArrived(emptyMap())
+            assertEquals("$many", if (many == false) "Bob" else "Work chat · Bob", (platform.shown.last().title as PushText.Plain).text)
+        }
+        assertEquals(4, platform.shown.size)
+    }
+
     @Test
     fun waitingPushesShareOneWait() = runBlocking<Unit> {
         gate = CompletableDeferred()

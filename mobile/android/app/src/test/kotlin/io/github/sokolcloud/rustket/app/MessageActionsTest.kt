@@ -464,6 +464,38 @@ class MessageActionsTest {
         assertEquals(1, room.calls.count { it.startsWith("edit:") })
     }
 
+    /** "Edit" on the message being edited asks for the field again and keeps what was typed. */
+    @Test
+    fun eachEditTakenIsSeenAndARestoredOneIsNone() {
+        val c = Composer()
+        c.type("draft")
+        val seen = mutableListOf<Long>()
+        fun begin(id: String) {
+            assertTrue(c.beginEdit(id, "source of $id", "source of $id"))
+            seen += c.state.value.editing!!.begun
+        }
+        begin("m")
+        c.type("typed")
+        val before = c.state.value
+        begin("m")
+        assertEquals(before.copy(editing = before.editing!!.copy(begun = seen.last())), c.state.value)
+        begin("n")
+        assertEquals("source of n", c.state.value.text)
+        c.cancelEdit()
+        begin("n")
+        assertEquals("$seen", seen.distinct().sorted(), seen)
+        assertTrue("$seen", seen.first() > 0)
+        // Typing and a save are no new edit; none is taken while it saves.
+        c.type("typed")
+        c.beginSave()
+        assertFalse(c.beginEdit("n", "x", "x"))
+        assertFalse(c.beginEdit("m", "x", "x"))
+        assertEquals(seen.last(), c.state.value.editing!!.begun)
+        val restored = Composer()
+        restored.restoreEdit(SavedEdit("m", "typed", true, "source"))
+        assertEquals(0L, restored.state.value.editing!!.begun)
+    }
+
     @Test
     fun aRefusedSourceSaysWhyAndLeavesTheComposer() = runBlocking<Unit> {
         val a = actions(send = SendAvailability.ReadOnly)

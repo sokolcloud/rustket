@@ -292,7 +292,7 @@ class MessageSearchTest {
         m.retry()
         m.state.await("hits") { it.loaded }
         assertEquals(listOf("t|0", "t|0"), asked.toList())
-        assertEquals(SearchFailure(text("mobile.error.not_connected"), true), MessageSearchRules.failure(FfiException.NotConnected()))
+        assertEquals(SearchFailure(text("mobile.invite.not_connected"), true), MessageSearchRules.failure(FfiException.NotConnected()))
         assertEquals(SearchFailure(text("errors.timeout"), true), MessageSearchRules.failure(FfiException.Timeout()))
     }
 

@@ -1599,8 +1599,15 @@ described here.
   notification's own time is its newest line's, but at most 13 days back (`PushRules.shownTime`:
   Android 16 drops one older than 14 days without an error); title and text as plain text; an
   id-only push shows the account's name and "New message", an encrypted one without text "Encrypted
-  message"; each notification is marked private and carries a public version (the app's name and
-  "New message"), which Android shows on a secured lock screen only when the person has chosen to
+  message"; with more than one account that a push can be for (`PushCalls.several`, asked for each
+  push from the same source as `pushNote`, so also before the core's start) the title begins with the
+  account's name ("Work · general"), unless it is that name already (`PushRules.named`; a sub text
+  would not be seen: Android 14 shows none for a messaging style, collapsed, opened or in the app's
+  group). It stands in front because Android cuts a title at its end and members choose the names of
+  rooms and people; it takes at most 16 characters, a longer one is cut in the middle, and an address
+  (two accounts of one name) comes without its scheme and takes at most 20; each notification is marked
+  private and carries a public version (the app's name and "New message"), which Android shows on a
+  secured lock screen only when the person has chosen to
   hide sensitive content there in the system's notification settings (with the default, the lock
   screen shows the full title and text); channels "Messages" (high) and "Other" (default, for a
   plain note such as the server's test push), made when first needed. The app's log gets a counter
@@ -2142,7 +2149,10 @@ helpers are in `ui/Common.kt`:
   shows busy until the call answers and takes no second tap meanwhile, and nothing changes before the
   timeline does. A long press on a chip, the "+N" after them and "Who reacted" open a read-only sheet
   of `who_reacted` (a copy taken when it opens). "Edit" puts the message's `edit_source` into the
-  composer under an "Editing message" bar with cancel; the draft and a reply being composed wait
+  composer under an "Editing message" bar with cancel, and the field takes the focus; by touch the soft
+  keyboard comes up, also when it was put away while the field kept the focus, and for "Edit" on the
+  message being edited already, whose typed text stays (`Editing.begun`; asked for once the menu's
+  window is gone; not with keys, nor under a screen reader); the draft and a reply being composed wait
   aside and come back when the edit is saved or cancelled (the room list's draft is never the edited
   text); the send button saves (`edit`), the field is read-only while it saves, a refusal keeps the
   text with its sentence, and an emptied text asks whether to delete the message instead. The edit is

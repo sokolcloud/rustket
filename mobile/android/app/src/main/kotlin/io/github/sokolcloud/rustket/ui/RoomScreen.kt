@@ -89,6 +89,7 @@ import io.github.sokolcloud.rustket.app.LayoutRules
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -1139,13 +1140,22 @@ private fun ComposerArea(
         composerFocus.shown = true
         onDispose { composerFocus.shown = false }
     }
+    val reader = rememberTouchExploration()
+    val softKeyboard = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
     // A screen reader is sent there from the menu it was begun in, not back to its message.
-    var edited by remember(composer) { mutableStateOf(editing?.id) }
-    LaunchedEffect(editing?.id) {
-        val begun = editing != null && editing.id != edited
-        edited = editing?.id
+    var edited by remember(composer) { mutableStateOf(editing?.begun) }
+    LaunchedEffect(editing?.id, editing?.begun) {
+        val begun = editing != null && editing.begun != 0L && editing.begun != edited
+        edited = editing?.begun
         if (editing != null) focus.requestFocus()
         if (begun) composerFocus.stop.takeReturned()
+        // A field that kept the focus brings up no keyboard that was put away. Asked for at a touch
+        // only, once the menu's window is gone: Android ignores it before.
+        if (begun && input.inputMode == InputMode.Touch && !reader()) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+            softKeyboard?.show()
+        }
     }
     // "Reply in thread" opened this thread: the field takes the focus once.
     LaunchedEffect(session) { if (session.takeComposerFocus()) focus.requestFocus() }

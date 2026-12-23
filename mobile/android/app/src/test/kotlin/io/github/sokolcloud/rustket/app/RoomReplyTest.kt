@@ -353,6 +353,13 @@ class RoomReplyTest {
         assertEquals(listOf(text("room_timeline.not_sent"), plain), RowTexts.failed(Delivery.Failed(fixed)))
         // Other kinds keep their own sentences.
         assertEquals(text("errors.network"), ErrorText.room(ErrorInfo(ErrorKind.Network, null)))
+        // The account has no connection: not the sentence about the sign-in options.
+        val offline = text("mobile.invite.not_connected")
+        val gone = ErrorInfo(ErrorKind.NotConnected, null)
+        assertEquals(offline, ErrorText.room(gone))
+        assertEquals(offline, SendText.failure(gone))
+        assertEquals(listOf(text("room_timeline.not_sent"), offline), RowTexts.failed(Delivery.Failed(gone)))
+        assertEquals(text("mobile.error.not_connected"), ErrorText.of(gone))
         val failing = object : RoomHandle by room {
             override suspend fun markRead(includeThreads: Boolean) {
                 throw FfiException.Server("the server failed (HTTP 502)")

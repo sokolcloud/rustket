@@ -58,6 +58,9 @@ interface PushCalls {
     /** `Rustket.push_expected`: whether an account is here that a push can be for. */
     fun expected(): Boolean
 
+    /** Whether more than one account is here that a push can be for; [data] is a push that [note] read. */
+    fun several(data: Map<String, String>): Boolean
+
     companion object {
         /** [appName]: the app's package name, which Rustket's gateway routes by. */
         fun of(rustket: Rustket, appName: String): PushCalls = object : PushCalls {
@@ -68,6 +71,9 @@ interface PushCalls {
             override fun note(data: Map<String, String>): PushNote? = rustket.pushNote(data)
 
             override fun expected(): Boolean = rustket.pushExpected()
+
+            // A push that names no user is read only where exactly one account can get it.
+            override fun several(data: Map<String, String>): Boolean = rustket.pushNote(data - "userId") == null
         }
     }
 }
@@ -547,6 +553,12 @@ object PushRules {
     /** Lines kept in a room's notification. */
     const val MAX_LINES = 8
 
+    /** Characters of an account's name in a title: about half of what a phone shows of it in one line. */
+    const val MAX_NAME = 16
+
+    /** The same for an address, which mostly differs from another one in the middle. */
+    const val MAX_ADDRESS = 20
+
     const val PLAIN_TAG = "plain"
 
     /**
@@ -560,9 +572,10 @@ object PushRules {
     /**
      * [note] as a notification, or null: no note, notifications [on] off, or a room message
      * ([PushNoteKind.MESSAGE], [PushNoteKind.ID_ONLY]) while the app is in the [foreground] (it
-     * shows unread itself). [at] is when it was sent ([sentAt]).
+     * shows unread itself). [several]: more than one account can get pushes, so a title begins with
+     * its account's name ([named]). [at] is when it was sent ([sentAt]).
      */
-    fun decide(note: PushNote?, foreground: Boolean, on: Boolean, at: Long, now: Long): PushShown? {
+    fun decide(note: PushNote?, foreground: Boolean, on: Boolean, several: Boolean, at: Long, now: Long): PushShown? {
         if (note == null || !on) return null
         val plain = { s: String? -> s?.takeIf { it.isNotBlank() }?.let { PushText.Plain(it) } }
         if (note.kind == PushNoteKind.PLAIN) {
@@ -585,9 +598,33 @@ object PushRules {
                 val title = plain(note.title) ?: plain(note.roomName) ?: plain(note.senderName) ?: name?.let { PushText.Plain(it) }
                 val line = plain(note.text)
                     ?: PushText.Localized(text(if (note.encrypted) "desktop.encrypted_body" else "desktop.hidden_body"))
-                PushShown(note.kind, PushChannel.MESSAGES, tag, title, line, target, name, at, now, note.messageId)
+                val shown = if (several && title != null && name != null) PushText.Plain(named(name, title.text)) else title
+                PushShown(note.kind, PushChannel.MESSAGES, tag, shown, line, target, name, at, now, note.messageId)
             }
         }
+    }
+
+    /**
+     * [title] with its account's [name] in front, unless it is that name. In the title: a
+     * conversation shows its sub text nowhere (Android 14). In front: Android cuts a title at its
+     * end, and what stands there is chosen by the server's members.
+     */
+    private fun named(name: String, title: String): String = if (title == name) title else "${shortName(name)} · $title"
+
+    /**
+     * An account's name for a title, a long one cut in the middle to [MAX_NAME] characters (names
+     * that differ only at an end stay apart); an address comes without its scheme and keeps more of
+     * its front ([MAX_ADDRESS]: a server and its test server).
+     */
+    private fun shortName(name: String): String {
+        val address = name.removePrefix("https://").removePrefix("http://").trimEnd('/')
+        val n = address.ifEmpty { name }
+        val max = if (name.startsWith("https://") || name.startsWith("http://")) MAX_ADDRESS else MAX_NAME
+        val count = n.codePointCount(0, n.length)
+        if (count <= max) return n
+        val tail = (MAX_NAME - 1) / 2
+        val head = n.substring(0, n.offsetByCodePoints(0, max - 1 - tail)).trimEnd()
+        return head + "…" + n.substring(n.offsetByCodePoints(n.length, -tail)).trimStart()
     }
 
     /**

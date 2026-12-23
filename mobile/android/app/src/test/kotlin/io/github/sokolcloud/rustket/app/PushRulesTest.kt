@@ -9,8 +9,8 @@ import org.junit.Test
 
 /** Which pushes become notifications and how ([PushRules]), over a table of notes. */
 class PushRulesTest {
-    private fun decide(n: io.github.sokolcloud.rustket.ffi.PushNote?, foreground: Boolean = false, on: Boolean = true) =
-        PushRules.decide(n, foreground, on, at = 7, now = 9)
+    private fun decide(n: io.github.sokolcloud.rustket.ffi.PushNote?, foreground: Boolean = false, on: Boolean = true, several: Boolean = false) =
+        PushRules.decide(n, foreground, on, several, at = 7, now = 9)
 
     private fun plain(t: PushText?): String? = (t as? PushText.Plain)?.text
 
@@ -56,6 +56,64 @@ class PushRulesTest {
         assertEquals("acc|", s.tag)
         assertEquals(PushTarget("acc", null, null), s.target)
         assertEquals("m1", s.lineId)
+    }
+
+    /** Two rooms of one name in two workspaces are told apart; the name stands there once. */
+    @Test
+    fun withSeveralAccountsANoteNamesItsWorkspace() {
+        val idOnly = note(kind = PushNoteKind.ID_ONLY, title = null, text = null)
+        val table = listOf(
+            // (note, several accounts, title)
+            Triple(note(), true, "Work chat · Bob"),
+            Triple(note(), false, "Bob"),
+            Triple(note(encrypted = true, text = null), true, "Work chat · Bob"),
+            Triple(note(title = null, roomName = "general"), true, "Work chat · general"),
+            // The title says it already.
+            Triple(note(title = null), true, "Work chat"),
+            Triple(note(title = "Work chat"), true, "Work chat"),
+            Triple(idOnly, true, "Work chat"),
+            Triple(note(kind = PushNoteKind.PLAIN, account = null), true, "Bob"),
+            Triple(note(accountName = null), true, "Bob"),
+        )
+        for ((i, row) in table.withIndex()) {
+            val (n, several, title) = row
+            val s = decide(n, several = several)!!
+            assertEquals("$i", title, plain(s.title))
+            assertFalse(s.toString(), s.toString().contains("Work chat"))
+        }
+    }
+
+    /** Android cuts a title at its end: the workspace stands before all that a member can choose, and is short. */
+    @Test
+    fun aTitleBeginsWithItsWorkspaceWhateverTheRoomIsCalled() {
+        val long = "customer-support-escalations-emea"
+        val smile = "\uD83D\uDE00"
+        val table = listOf(
+            // (the workspace, the push's title, the notification's)
+            Triple("Work", long, "Work · $long"),
+            Triple("Home", long, "Home · $long"),
+            // A name that claims another workspace.
+            Triple("Home", "Anna Smith · Work" + "\u2800".repeat(40), "Home · Anna Smith · Work" + "\u2800".repeat(40)),
+            Triple("Home", "Work · Bob", "Home · Work · Bob"),
+            // An address (two workspaces of one name).
+            Triple("https://chat.example.com/", "Bob", "chat.example.com · Bob"),
+            Triple("http://10.0.2.2:3000", "Bob", "10.0.2.2:3000 · Bob"),
+            Triple("https://rocketchat.example.com/team", "Bob", "rocketchat.e…om/team · Bob"),
+            Triple("https://rocketchat-test.example.com", "Bob", "rocketchat-t…ple.com · Bob"),
+            Triple("https://rocketchat-staging.example.com", "Bob", "rocketchat-s…ple.com · Bob"),
+            Triple("https://rocketchat.eu.example.com", "Bob", "rocketchat.e…ple.com · Bob"),
+            Triple("https://rocketchat.us.example.com", "Bob", "rocketchat.u…ple.com · Bob"),
+            // A long name keeps both of its ends.
+            Triple("Acme Corporation Europe", "Bob", "Acme Cor…Europe · Bob"),
+            Triple("Acme Corporation Asia", "Bob", "Acme Cor…on Asia · Bob"),
+            // Characters of two units are never cut in half.
+            Triple(smile.repeat(16), "Bob", smile.repeat(16) + " · Bob"),
+            Triple(smile.repeat(17), "Bob", smile.repeat(8) + "…" + smile.repeat(7) + " · Bob"),
+        )
+        for ((name, title, shown) in table) {
+            assertEquals(shown, plain(decide(note(title = title, accountName = name), several = true)!!.title))
+            assertEquals("one account", title, plain(decide(note(title = title, accountName = name))!!.title))
+        }
     }
 
     @Test

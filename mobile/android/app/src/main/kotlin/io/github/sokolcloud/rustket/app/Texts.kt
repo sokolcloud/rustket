@@ -39,7 +39,7 @@ fun text(key: String, vararg args: Pair<String, Any>): LocalizedText = Localized
     },
 )
 
-/** The sentence for each error of the facade; never quotes user input. */
+/** The sentence for each error of the facade ([of]; in a signed-in workspace [room]); never quotes user input. */
 object ErrorText {
     /** The kind and reason of a thrown [FfiException], as `ErrorInfo` carries them in records. */
     fun info(e: FfiException): ErrorInfo = when (e) {
@@ -114,11 +114,15 @@ object ErrorText {
     }
 
     /**
-     * [info] of a room's own action (a send, a page, "mark read"): a server error is the plain
-     * sentence, since the facade's reason there is a fixed English text (an HTTP status).
+     * [info] of an action in a signed-in workspace (a send, a page, "mark read"): a server error is
+     * the plain sentence, since the facade's reason there is a fixed English text (an HTTP status);
+     * `NotConnected` is about the connection, where [of] has the sign-in's sentence.
      */
-    fun room(info: ErrorInfo): LocalizedText =
-        if (info.kind == ErrorKind.Server) text("mobile.error.server_generic") else of(info)
+    fun room(info: ErrorInfo): LocalizedText = when (info.kind) {
+        ErrorKind.Server -> text("mobile.error.server_generic")
+        ErrorKind.NotConnected -> text("mobile.invite.not_connected")
+        else -> of(info)
+    }
 
     fun room(e: FfiException): LocalizedText = room(info(e))
 

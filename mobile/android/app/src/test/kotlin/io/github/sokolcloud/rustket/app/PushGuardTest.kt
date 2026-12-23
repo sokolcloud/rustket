@@ -67,6 +67,14 @@ class PushGuardTest {
         assertFalse(push.contains("currentTimeMillis"))
     }
 
+    /** What a locked phone shows in the notification's place says nothing of the push, the workspace's name included. */
+    @Test
+    fun thePublicVersionTakesNothingOfThePush() {
+        val public = source("push/AndroidPush.kt").substringAfter("val public = ").substringBefore(".build()")
+        assertEquals(listOf("shown.channel.id"), Regex("""\b(shown|title|line|lines|sender|user)\b[\w.]*""").findAll(public).map { it.value }.toList())
+        assertTrue(public.contains(".setContentTitle(appName)") && public.contains(".setContentText(hidden)"))
+    }
+
     @Test
     fun firebaseIsReachedAtOnePlace() {
         val uses = mapOf(

@@ -386,7 +386,7 @@ class NewRoomTest {
         createAnswer = { throw FfiException.NotConnected() }
         f.create()
         val s = f.state.await("failed") { !it.busy && created.size == 1 }
-        assertEquals("mobile.error.not_connected", s.error?.key)
+        assertEquals("mobile.invite.not_connected", s.error?.key)
         assertFalse(s.unknownOutcome)
         assertTrue(FormRules.canCreate(s))
     }
