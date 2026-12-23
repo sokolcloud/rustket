@@ -15,6 +15,9 @@ name = "rustket-mock-rc"
 path = "src/main.rs"
 
 [dependencies]
+# The `state` of the legacy OAuth flow (src/services.rs).
+base64 = "0.23.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 futures = "0.3.34"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde_json = "1.0.154"
@@ -22,6 +25,10 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "ma
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.30.0"
 url = "2.5.8"
+
+# The scenes' rounds are tested through the facade that the apps use.
+[dev-dependencies]
+rustket-ffi = { path = "../rustket-ffi" }
 
 [lints]
 workspace = true

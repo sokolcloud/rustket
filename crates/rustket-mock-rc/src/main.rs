@@ -6,10 +6,17 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod answers;
+mod avatars;
 mod control;
+mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
+mod pages;
+mod rows;
 mod scenes;
+mod services;
+mod world;
 
 const HELP: &str = "\
 rustket-mock-rc: a mock Rocket.Chat server on 127.0.0.1 for the mobile apps' tests.
@@ -22,12 +29,63 @@ A started server stays until the program ends and holds about 4 open files: with
 macOS's usual limit of 256 one run has room for about 60. Raise the limit
 (ulimit -n) before it starts when the tests need more.
 
-    POST /__mock/start?scene=<name>    a new server: {\"id\":1,\"url\":\"http://127.0.0.1:41234\"}
+    POST /__mock/start?scene=<name>    a new server: {\"id\":1,\"url\":\"http://127.0.0.1:41234\",
+                                       \"user\":\"…\",\"token\":\"…\"}: an id of its user and a token
+                                       that is valid without a sign-in, for a link,
+                                       until a session made from it signs out
+                                       (revoke and force-logout end it too)
     GET  /__mock/requests?id=1         its REST requests: [{\"method\",\"path\",\"query\"}]
     GET  /__mock/sockets?id=1          its WebSockets: {\"opened\":1,\"live\":1}
     POST /__mock/kill?id=1             drop the live WebSockets
     POST /__mock/refuse?id=1&on=true   drop every new connection (on=false: accept again)
-    POST /__mock/revoke?id=1           the signed-in user's token is no longer valid
+    POST /__mock/revoke?id=1           no token of the user is valid any more
+    POST /__mock/force-logout?id=1     the same, and the live sessions are told that the
+                                       server ended them: once the app is online
+    POST /__mock/answer?id=1&on=<what>&how=<how>
+                                       how the server answers from now on:
+        on   options    the login options (/api/info, settings.public, settings.oauth)
+                        while nobody is signed in
+             login      a login without a code, a browser's login and its polls too
+             code       a login with a code
+             mail       the request for a new code by mail
+             me         /api/v1/me: whose the token of a link is; a session asks it too
+             rooms      rooms.get and subscriptions.get, the first load and the later ones
+             avatars    the pictures of people and rooms
+        how  ok         as the scene does; also lets go what is held
+             hold       the answer waits for ok (the request is listed at once);
+                        the app gives up after 60 seconds, so let it go before
+             cut        the connection breaks off without an answer
+             not-found  a 404
+
+The next three change what the server holds and tell the live sockets. They work in the
+scenes with rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode
+the values.
+
+    POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
+                                       a message, the room's last one from now on. It counts
+                                       in a direct message; a channel or group is only marked
+                                       unread. &mention=me or &mention=all puts @<the user> or
+                                       @all before the text, and it counts everywhere.
+                                       &at=2026-12-21T11:59:00Z: the time it shows
+    POST /__mock/rooms?id=1&do=read&rid=<rid>
+                                       the user read the room and its threads elsewhere
+    POST /__mock/rooms?id=1&do=remove&rid=<rid>
+                                       the user is removed from a channel or group, which
+                                       lives on
+    POST /__mock/rooms?id=1&do=add&name=<name>
+                                       a new channel with a message of Tomás: {\"rid\":\"…\"}
+    POST /__mock/rooms?id=1&do=rename&rid=<rid>&name=<name>
+                                       another name, which marks the room unread too
+                                       (but for a discussion)
+    POST /__mock/presence?id=1&user=<username>&status=online|away|busy|offline
+    POST /__mock/avatar?id=1&user=<username>&how=letter|png|not-found
+
+Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
+Those whose name starts with \"services\" have login services, and the server has web pages
+to sign in on: the web app at /home?loginClient=desktop and a page for each service. They
+are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
+No login service and no page names an address outside 127.0.0.1; the captured
+messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do.
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).
