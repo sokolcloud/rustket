@@ -74,11 +74,13 @@ echo "build-rust.sh: Android libraries ($ABIS, profile $profile)" >&2
 # cargo ndk copies a library only when it is newer than the copy already there: start empty, so
 # that a library built earlier (another profile or target directory) cannot stay behind.
 rm -rf "$app_build/rustJniLibs"
+# `rustc --crate-type cdylib`: only the library that ships. Cargo applies the profile's link-time
+# optimisation to none of a package's crate types when `lib` is among them, as Cargo.toml has it.
 # aws-lc-sys: its cc-based builder, no CMake needed. Set for the Android builds only, so the
 # host build below shares its artifacts with plain `cargo test` runs.
 # shellcheck disable=SC2086
 AWS_LC_SYS_CMAKE_BUILDER=0 cargo ndk $ndk_targets -P "$PLATFORM" -o "$app_build/rustJniLibs" \
-    build $cargo_flags -p rustket-ffi --profile "$profile"
+    rustc $cargo_flags -p rustket-ffi --lib --crate-type cdylib --profile "$profile"
 for abi in $ABIS; do
     [ -f "$app_build/rustJniLibs/$abi/librustket_ffi.so" ] \
         || die "cargo ndk produced no $abi/librustket_ffi.so"
