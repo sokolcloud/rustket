@@ -3,6 +3,8 @@
 //! Its own test binary with one test: the subscriber is the global default, so every
 //! thread's lines are captured and no other test's threads race the callsite cache.
 
+#[path = "gateway/fake_apple.rs"]
+mod fake_apple;
 #[path = "gateway/support.rs"]
 mod support;
 
@@ -52,6 +54,127 @@ fn options(n: &str) -> serde_json::Value {
             "name": format!("{ID}-roomname"), "sender": {"_id": format!("{ID}-sender"), "username": format!("{ID}-u")}},
         "uniqueId": "w"
     })
+}
+
+/// Begins each device token here.
+const DEVICE: &str = "facefeed";
+
+fn apple_options(topic: &str) -> serde_json::Value {
+    let mut o = options("apple");
+    o["topic"] = json!(topic);
+    o["createdAt"] = json!("2027-01-15T08:00:00.000Z");
+    o["payload"]["notificationType"] = json!("message");
+    o["payload"]["senderName"] = json!(format!("{ID}-sendername"));
+    o
+}
+
+/// Every way a push to Apple ends.
+async fn pushes_to_apple(up: &Fake) {
+    use fake_apple::{FakeApple, Say, TOPIC};
+    let (production, sandbox) = (FakeApple::start().await, FakeApple::with_key(1).await);
+    let start = async |topic, limits| {
+        start_gateway(Setup {
+            upstream: up.url(),
+            limits: Some(limits),
+            apns: Some(Apns {
+                production: Some(production.url()),
+                sandbox: Some(sandbox.url()),
+                topic,
+                ..Apns::default()
+            }),
+            ..Setup::default()
+        })
+        .await
+    };
+    let gw = start(None, quick_limits()).await;
+    let mut n = 0;
+    let mut token = || {
+        n += 1;
+        format!("{DEVICE}{n:04}")
+    };
+    let sandbox_topic = format!("{TOPIC}.sandbox");
+    let mut cases = vec![vec![]];
+    for reason in rustket_push_gateway::decision::APPLE_REASONS {
+        for status in [400, 403, 410, 429, 500] {
+            cases.push(vec![Say::No(status, reason); 2]);
+        }
+    }
+    let echo = format!(r#"{{"reason":"{ID}-reason {DEVICE}"}}"#);
+    for status in [400, 403, 410, 302, 503] {
+        cases.push(vec![Say::Raw(status, echo.clone().into_bytes())]);
+        cases.push(vec![Say::Raw(status, b"{".to_vec())]);
+    }
+    cases.push(vec![Say::Reset, Say::Reset]);
+    cases.push(vec![Say::Drop, Say::Drop]);
+    for answers in cases {
+        for (topic, apple) in [(TOPIC, &production), (sandbox_topic.as_str(), &sandbox)] {
+            let t = token();
+            apple.say(&t, answers.clone());
+            gw.post("apn", Some(AUTH), &body(&t, apple_options(topic)))
+                .await;
+            // a wrong token once more, from memory
+            gw.post("apn", Some(AUTH), &body(&t, apple_options(topic)))
+                .await;
+            gw.clock.advance(61);
+        }
+    }
+    // not a device token, too large, a ringing too old, a lone surrogate
+    gw.post("apn", Some(AUTH), &body(TOKEN, apple_options(TOPIC)))
+        .await;
+    let mut large = apple_options(TOPIC);
+    large["payload"]["messageId"] = json!(ID.repeat(900));
+    gw.post("apn", Some(AUTH), &body(&token(), large)).await;
+    let mut late = apple_options(TOPIC);
+    late["payload"]["notificationType"] = json!("videoconf");
+    late["payload"]["status"] = json!(0);
+    for _ in 0..2 {
+        gw.post("apn", Some(AUTH), &body(&token(), late.clone()))
+            .await;
+    }
+    let lone = body(&token(), apple_options(TOPIC));
+    let lone = String::from_utf8(lone)
+        .expect("utf8")
+        .replace(TITLE, &format!("{TITLE}\\ud83d"));
+    gw.post("apn", Some(AUTH), lone.as_bytes()).await;
+    // the clock set, no key for the app, another app
+    gw.clock.set_wall(START + 500_000_000);
+    gw.post("apn", Some(AUTH), &body(&token(), apple_options(TOPIC)))
+        .await;
+    let other = start(Some("org.example.app"), quick_limits()).await;
+    let none = start_gateway(Setup {
+        upstream: up.url(),
+        ..Setup::default()
+    })
+    .await;
+    for gw in [&other, &none] {
+        gw.post("apn", Some(AUTH), &body(&token(), apple_options(TOPIC)))
+            .await;
+    }
+    // no answer, and nobody there
+    let quick = start(
+        None,
+        rustket_push_gateway::Limits {
+            request_deadline: std::time::Duration::from_millis(900),
+            outbound_margin: std::time::Duration::from_millis(300),
+            ..quick_limits()
+        },
+    )
+    .await;
+    let t = token();
+    production.say(&t, [Say::Silence]);
+    quick
+        .post("apn", Some(AUTH), &body(&t, apple_options(TOPIC)))
+        .await;
+    drop(production);
+    for _ in 0..11 {
+        gw.post("apn", Some(AUTH), &body(&token(), apple_options(TOPIC)))
+            .await;
+    }
+    gw.gateway.check_apple().await;
+    // the totals of the last ten minutes
+    gw.clock.advance(600);
+    gw.post("apn", Some(AUTH), &body(&token(), apple_options(TOPIC)))
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -307,6 +430,7 @@ async fn no_secret_reaches_a_log_line() {
         .post("gcm", Some(AUTH), &body(&tok("fenced"), options("fe")))
         .await;
     drop(fenced);
+    pushes_to_apple(&up).await;
     drop(gw);
     drop(relay_only);
 
@@ -373,13 +497,12 @@ async fn no_secret_reaches_a_log_line() {
     assert_eq!(closed.len(), 1, "{closed:?}");
     assert!(closed[0].contains(" INFO ") && closed[0].contains("refused=1"));
     let totals = with("pushes since the last such line");
-    let last = totals.last().expect("a totals line");
-    assert!(last.contains(" INFO "), "{last}");
+    assert!(!totals.is_empty() && totals.iter().all(|l| l.contains(" INFO ")));
     assert!(
-        last.contains(
+        totals.iter().any(|l| l.contains(
             "sent=0 relayed=3 token_gone=1 upstream_refused=9 upstream_silent=12 \
-             firebase_failed=0 refused=0 overdue=0"
-        ),
+             firebase_failed=0 refused=0 overdue=0 apple_sent=0 apple_failed=0 nothing_to_show=0"
+        )),
         "{totals:?}"
     );
     assert!(!with("access token fetched").is_empty());
@@ -399,6 +522,62 @@ async fn no_secret_reaches_a_log_line() {
         ),
         "the refused peer line"
     );
+    for said in [
+        "Apple configured",
+        "Apple says this token is no longer valid",
+        "Apple does not know this token in the environment production.",
+        "Apple does not know this token in the environment sandbox.",
+        "No token was deleted.",
+        "Apple refuses every push: check this machine's clock",
+        "Apple forbids the push",
+        "Apple refused the push",
+        "Apple did not take the push",
+        "cannot reach Apple, or the connection broke",
+        "Apple did not answer in time",
+        "a ringing was too old: a repeat, or the server's clock is behind",
+        "not a device token of Apple's",
+        "message too large even in its short form",
+        "the clock was set or the machine was paused",
+        "no Apple key for it",
+        "topic names another app",
+        "reason=\"other\"",
+        "reason=\"none\"",
+    ] {
+        assert!(!with(said).is_empty(), "no line: {said}");
+    }
+    let late = with("a ringing was too old");
+    assert_eq!(late.len(), 1, "once an hour: {late:?}");
+    let counted = |l: &str, what: &str| -> u64 {
+        l.split(what)
+            .nth(1)
+            .and_then(|r| r.split(' ').next()?.parse().ok())
+            .expect("a number")
+    };
+    let sum = |what: &str| -> u64 { totals.iter().map(|l| counted(l, what)).sum() };
+    assert!(sum("apple_sent=") > 0 && sum("apple_failed=") > 0);
+    assert_eq!(sum("nothing_to_show="), 2);
+    assert!(
+        lines.iter().any(|l| l.contains(" h2::")) && lines.iter().any(|l| l.contains("hyper")),
+        "the libraries speak"
+    );
+    let key = &fake_apple::apple_key(0).0;
+    let key_text = key.lines().nth(1).expect("base64");
+    for line in &lines {
+        // never the text of an address or a header
+        for marker in [
+            DEVICE,
+            "/3/device",
+            "eyJ",
+            fake_apple::TEAM_ID,
+            fake_apple::KEY_ID,
+            fake_apple::SANDBOX_KEY_ID,
+            key_text,
+            ".p8",
+            "api.push.apple.com",
+        ] {
+            assert!(!line.contains(marker), "{marker} in log line");
+        }
+    }
     for line in &lines {
         for marker in [
             TOKEN,

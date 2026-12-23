@@ -4,7 +4,7 @@
 //! surrogate pair as the escape `\ud83d`, which serde_json refuses in a string. A
 //! relayed request therefore never needs its strings decoded: [`parse_routing`] reads
 //! the token (and `options.uniqueId` when asked) and skips the rest unparsed. Only our
-//! own Firebase path decodes `options`, from a copy made by
+//! own paths to Firebase and Apple decode `options`, from a copy made by
 //! [`replace_lone_surrogates`].
 
 use std::borrow::Cow;
@@ -65,6 +65,25 @@ pub fn is_incoming_call(bytes: &[u8]) -> bool {
         p.notification_type.0.as_deref() == Some("voip")
             && p.kind.0.as_deref() == Some("incoming_call")
     })
+}
+
+/// `options.topic` of an `apn` request, the app name the phone registered with.
+/// Nothing when it is missing or cannot be read as a string (a lone surrogate): such a
+/// push is not ours, and it is relayed all the same.
+pub fn topic(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct TopicTop {
+        options: TopicOptions,
+    }
+    #[derive(Deserialize)]
+    struct TopicOptions {
+        topic: LenientStr,
+    }
+    serde_json::from_slice::<TopicTop>(bytes)
+        .ok()?
+        .options
+        .topic
+        .0
 }
 
 struct Top {
@@ -293,9 +312,9 @@ impl<'de> Deserialize<'de> for LenientGcm {
     }
 }
 
-/// The parts of `options` our Firebase message is built from. `payload` stays the
-/// raw JSON text it was received as. No `Debug`: it holds the notification.
-pub struct FcmOptions<'a> {
+/// The parts of `options` our messages for Firebase and Apple are built from. `payload`
+/// stays the raw JSON text it was received as. No `Debug`: it holds the notification.
+pub struct PushOptions<'a> {
     pub title: Option<String>,
     pub text: Option<String>,
     pub sound: Option<String>,
@@ -305,6 +324,12 @@ pub struct FcmOptions<'a> {
     pub style: Option<String>,
     /// The id of the user the push is for.
     pub user_id: Option<String>,
+    /// When the server made the push, as it wrote it; the same in each repeat.
+    pub created_at: Option<String>,
+    /// `apn.category`.
+    pub category: Option<String>,
+    /// `apn.expirationSeconds`, when above 0.
+    pub expiration_seconds: Option<u64>,
     /// `payload` when it is an object.
     pub payload: Option<&'a RawValue>,
 }
@@ -325,8 +350,21 @@ struct RawOptions<'a> {
     gcm: LenientGcm,
     #[serde(default, rename = "userId")]
     user_id: LenientStr,
+    #[serde(default, rename = "createdAt")]
+    created_at: LenientStr,
+    #[serde(default, borrow)]
+    apn: Option<&'a RawValue>,
     #[serde(default, borrow)]
     payload: Option<&'a RawValue>,
+}
+
+/// `options.apn`; anything but an object gives nothing.
+#[derive(Default, Deserialize)]
+struct RawApn {
+    #[serde(default)]
+    category: LenientStr,
+    #[serde(default, rename = "expirationSeconds")]
+    expiration_seconds: LenientInt,
 }
 
 #[derive(Deserialize)]
@@ -336,11 +374,18 @@ struct RawTop<'a> {
 }
 
 /// Parses `options` of a body (one that went through [`replace_lone_surrogates`]).
-pub fn parse_fcm_options(body: &[u8]) -> Option<FcmOptions<'_>> {
+pub fn parse_options(body: &[u8]) -> Option<PushOptions<'_>> {
     let top: RawTop<'_> = serde_json::from_slice(body).ok()?;
     let o = top.options;
     let payload = o.payload.filter(|p| p.get().trim_start().starts_with('{'));
-    Some(FcmOptions {
+    let apn: RawApn = o
+        .apn
+        .and_then(|a| serde_json::from_str(a.get()).ok())
+        .unwrap_or_default();
+    Some(PushOptions {
+        created_at: o.created_at.0,
+        category: apn.category.0,
+        expiration_seconds: apn.expiration_seconds.0.and_then(|s| s.parse().ok()),
         title: o.title.0,
         text: o.text.0,
         sound: o.sound.0,
@@ -563,6 +608,63 @@ mod tests {
         assert!(r.unique_id.is_none());
     }
 
+    #[test]
+    fn a_topic_that_cannot_be_read_is_none() {
+        let of = |t: &str| {
+            topic(
+                format!(r#"{{"token":"t","options":{{"text":"\ud83d","topic":{t}}}}}"#).as_bytes(),
+            )
+        };
+        assert_eq!(
+            of(r#""org.example.app""#).as_deref(),
+            Some("org.example.app")
+        );
+        assert_eq!(of(r#""org\u002eexample""#).as_deref(), Some("org.example"));
+        for bad in [
+            r#""org.example\ud83d""#,
+            r#""""#,
+            "5",
+            "null",
+            "[]",
+            r#"{"a":1}"#,
+        ] {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+        assert_eq!(topic(br#"{"token":"t","options":{}}"#), None);
+        assert_eq!(topic(b"not json"), None);
+        // the request itself is whole
+        let lone = br#"{"token":"t","options":{"topic":"x\ud83d"}}"#;
+        assert!(parse_routing(lone, false).is_some());
+    }
+
+    #[test]
+    fn what_only_apple_needs_is_read_leniently() {
+        let of = |o: &str| {
+            let b = format!(r#"{{"token":"t","options":{o}}}"#);
+            let o = parse_options(b.as_bytes()).expect("parses");
+            (o.created_at, o.category, o.expiration_seconds)
+        };
+        let all =
+            r#"{"createdAt":"2026","apn":{"category":"MESSAGE","expirationSeconds":30,"new":{}}}"#;
+        assert_eq!(
+            of(all),
+            (Some("2026".into()), Some("MESSAGE".into()), Some(30))
+        );
+        for apn in [
+            "null",
+            "[1]",
+            r#""x""#,
+            "5",
+            "{}",
+            r#"{"category":1,"expirationSeconds":-3}"#,
+        ] {
+            assert_eq!(
+                of(&format!(r#"{{"createdAt":5,"apn":{apn}}}"#)),
+                (None, None, None)
+            );
+        }
+    }
+
     fn fix(s: &str) -> String {
         String::from_utf8(replace_lone_surrogates(s.as_bytes()).into_owned()).expect("utf8")
     }
@@ -604,12 +706,12 @@ mod tests {
     #[test]
     fn options_wrong_types_are_skipped() {
         let b = br#"{"token":"t","options":{"title":1,"text":null,"sound":{"x":1},"badge":"2","notId":true,"gcm":{"image":5,"style":["a"]},"payload":[1]}}"#;
-        let o = parse_fcm_options(b).expect("parses");
+        let o = parse_options(b).expect("parses");
         assert!(o.title.is_none() && o.text.is_none() && o.sound.is_none());
         assert!(o.badge.is_none() && o.not_id.is_none() && o.image.is_none() && o.style.is_none());
         assert!(o.payload.is_none());
         let b = br#"{"token":"t","options":{"badge":2.0,"notId":-7,"gcm":"x","payload":{"a" : [1, 2]}}}"#;
-        let o = parse_fcm_options(b).expect("parses");
+        let o = parse_options(b).expect("parses");
         assert_eq!(o.badge.as_deref(), Some("2"));
         assert_eq!(o.not_id.as_deref(), Some("-7"));
         let p = o.payload.expect("object");

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::fake_apple::{FakeApple, KEY_ID, Say, TEAM_ID, TOPIC};
 use crate::support::*;
 
 const BIN: &str = env!("CARGO_BIN_EXE_rustket-push-gateway");
@@ -406,5 +407,152 @@ async fn proxy_settings_are_ignored() {
     let _ = child.wait();
     assert_eq!(s, 200);
     assert_eq!((up.count(), proxy.count()), (1, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn write_apple_config(dir: &Path, production: &str, sandbox: Option<&str>) -> std::path::PathBuf {
+    let table = Apns {
+        production: Some(production.into()),
+        sandbox: sandbox.map(str::to_string),
+        ..Apns::default()
+    };
+    let text = format!(
+        "listen = \"127.0.0.1:0\"\npath_secret = \"{SECRET}\"\n{}",
+        table.text(dir)
+    );
+    let p = dir.join("apple.toml");
+    std::fs::write(&p, text).expect("config");
+    p
+}
+
+/// Runs the binary with proxies set that would fail each call: (exit code, stdout, stderr).
+async fn run_apple(flag: &'static str, cfg: std::path::PathBuf) -> (Option<i32>, String, String) {
+    let closed = format!("http://{}", closed_addr().await);
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(BIN);
+        cmd.arg(flag).arg(&cfg);
+        cmd.env("RUSTKET_PUSH_GATEWAY_LOG", "trace");
+        for k in ["NO_PROXY", "no_proxy"] {
+            cmd.env_remove(k);
+        }
+        for k in ["HTTP_PROXY", "ALL_PROXY", "http_proxy", "all_proxy"] {
+            cmd.env(k, &closed);
+        }
+        let out = cmd.output().expect("run");
+        let (o, e) = (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        );
+        for leak in [
+            TEAM_ID,
+            KEY_ID,
+            "production.p8",
+            "eyJ",
+            "/3/device/",
+            SECRET,
+        ] {
+            assert!(!o.contains(leak) && !e.contains(leak), "{leak}");
+        }
+        (out.status.code(), o, e)
+    })
+    .await
+    .expect("run")
+}
+
+#[tokio::test]
+async fn check_names_the_app_and_the_environments() {
+    let dir = temp_dir();
+    let cfg = write_apple_config(&dir, "http://127.0.0.1:9", Some("http://127.0.0.1:9"));
+    let (code, out, _) = run_apple("--check", cfg).await;
+    assert_eq!(code, Some(0));
+    assert_eq!(out, format!("ok\nApple: {TOPIC} (production, sandbox)\n"));
+    // an error names the table, never the file
+    std::fs::write(dir.join("production.p8"), "x").expect("write");
+    let (code, out, err) = run_apple("--check", dir.join("apple.toml")).await;
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.contains("[apns.production] key_file"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_start_names_the_app_and_the_environments() {
+    let dir = temp_dir();
+    let cfg = write_apple_config(&dir, "http://127.0.0.1:9", None);
+    let log = log_until(cfg, "listening").await;
+    assert!(
+        log.contains(&format!(
+            "Apple configured topic={TOPIC} environments=\"production\""
+        )),
+        "{log}"
+    );
+    assert!(!log.contains(TEAM_ID) && !log.contains(KEY_ID) && !log.contains(".p8"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn check_apple_asks_each_environment_once() {
+    let (production, sandbox) = (FakeApple::start().await, FakeApple::with_key(1).await);
+    let dir = temp_dir();
+    let cfg = write_apple_config(&dir, &production.url(), Some(&sandbox.url()));
+    let wrong = || Some(Say::No(400, "BadDeviceToken"));
+    let taken = |env: &str| format!("Apple takes the key ({env})");
+    let topic = "Apple takes the key, but not for this app: is Push switched on for the App ID, is the key made for it? (sandbox)";
+    let mut asked = 0;
+    for (p, s, code, second) in [
+        (wrong(), wrong(), 0, taken("sandbox")),
+        (
+            wrong(),
+            Some(Say::No(403, "InvalidProviderToken")),
+            1,
+            "Apple refuses the key (sandbox): InvalidProviderToken: key_file, key_id and team_id do not belong together, or the key was revoked".into(),
+        ),
+        (
+            wrong(),
+            Some(Say::No(403, "ExpiredProviderToken")),
+            1,
+            "Apple refuses the key (sandbox): ExpiredProviderToken: check this machine's clock".into(),
+        ),
+        (wrong(), Some(Say::No(400, "TopicDisallowed")), 1, topic.into()),
+        (
+            wrong(),
+            Some(Say::No(503, "ServiceUnavailable")),
+            2,
+            "could not find out (sandbox): Apple is busy".into(),
+        ),
+        // a refusal counts more than an answer that is missing
+        (
+            Some(Say::No(403, "InvalidProviderToken")),
+            Some(Say::No(500, "InternalServerError")),
+            1,
+            "could not find out (sandbox): Apple is busy".into(),
+        ),
+    ] {
+        production.always(p);
+        sandbox.always(s);
+        let (got, out, err) = run_apple("--check-apple", cfg.clone()).await;
+        assert_eq!((got, err.as_str()), (Some(code), ""), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines[1], second);
+        asked += 1;
+        assert_eq!((production.count(), sandbox.count()), (asked, asked));
+    }
+    // what Apple saw: an invented token, no text, nothing kept, another one each time
+    let seen = production.seen();
+    for r in &seen {
+        assert_eq!(r.body, br#"{"aps":{"alert":"test"}}"#);
+        assert_eq!(r.header("apns-expiration"), Some("0"));
+        assert_eq!(r.token().len(), 64);
+    }
+    assert_ne!(seen[0].token(), seen[1].token());
+    // nobody there, and no table
+    let gone = write_apple_config(&dir, &format!("http://{}", closed_addr().await), None);
+    let (code, out, _) = run_apple("--check-apple", gone).await;
+    assert_eq!(code, Some(2));
+    assert_eq!(out, "could not find out (production): no connection\n");
+    let none = write_config(&dir, "http://127.0.0.1:9", false);
+    let (code, out, err) = run_apple("--check-apple", none).await;
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.contains("no [apns] section"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -105,9 +105,9 @@ Priority: optional
 Homepage: https://github.com/sokolcloud/rustket
 Description: push gateway for Rocket.Chat servers (Rustket)
  A small relay that a Rocket.Chat server uses as its push gateway. Pushes for
- the Rustket Android app go out through Firebase Cloud Messaging; everything
- else (the official apps, iOS) is forwarded unchanged to Rocket.Chat's own
- gateway, so both kinds of apps get their notifications from one server.
+ Rustket go out through Firebase (Android) and Apple (iPhone); everything else
+ (the official apps) is forwarded unchanged to Rocket.Chat's own gateway, so
+ both kinds of apps get their notifications from one server.
  .
  The service rustket-push-gateway starts once the administrator has written
  /etc/rustket-push-gateway/config.toml; an example is in

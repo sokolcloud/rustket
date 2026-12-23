@@ -1,8 +1,10 @@
-//! The configuration file (TOML, unknown keys refused) and the service-account key.
+//! The configuration file (TOML, unknown keys refused), the service-account key and
+//! Apple's keys.
 //!
 //! Error texts name the key and the rule, never a value of the path secret, of the
 //! key file or of the private key: a TOML error is reduced to its line and, for a
-//! missing or unknown key, the key's name.
+//! missing or unknown key, the key's name. An Apple key's error does not even name the
+//! file: Apple calls it after the key's id.
 
 use std::fmt;
 use std::io::Read;
@@ -10,17 +12,22 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aws_lc_rs::signature::RsaKeyPair;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, RsaKeyPair};
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::decision::{RUSTKET_TOPIC, SANDBOX_SUFFIX, VOIP_SUFFIX};
 use crate::limits::{MAX_KEY_FILE_BYTES, MAX_SECRET_FILE_BYTES};
 
 pub const DEFAULT_UPSTREAM: &str = "https://gateway.rocket.chat";
 pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const FCM_API_BASE: &str = "https://fcm.googleapis.com";
+pub const APPLE_PRODUCTION: &str = "https://api.push.apple.com";
+pub const APPLE_SANDBOX: &str = "https://api.sandbox.push.apple.com";
+/// Longest `topic`, in bytes.
+const MAX_TOPIC: usize = 155;
 /// Shortest path secret, in characters.
 pub const MIN_PATH_SECRET: usize = 32;
 
@@ -52,6 +59,12 @@ pub enum ConfigError {
         key: &'static str,
         rule: &'static str,
     },
+    /// `key` names the table and the key; never the file.
+    #[error("{key}: {rule}")]
+    ApnsKey {
+        key: &'static str,
+        rule: &'static str,
+    },
 }
 
 fn invalid(key: &'static str, rule: &'static str) -> ConfigError {
@@ -62,7 +75,8 @@ fn key_file(key: &'static str, rule: &'static str) -> ConfigError {
     ConfigError::KeyFile { key, rule }
 }
 
-/// What the Firebase message carries (see the guide, "The Firebase message").
+/// What the message for Firebase or Apple carries (see the guide, "The Firebase message"
+/// and "The message for Apple").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Content {
     #[serde(rename = "full")]
@@ -82,6 +96,7 @@ struct RawConfig {
     workspaces: Option<Vec<String>>,
     allow_from: Option<Vec<String>>,
     fcm: Option<RawFcm>,
+    apns: Option<RawApns>,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +105,24 @@ struct RawFcm {
     service_account: PathBuf,
     content: Option<Content>,
     token_url: Option<String>,
+    api_base: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApns {
+    team_id: String,
+    topic: Option<String>,
+    content: Option<Content>,
+    production: Option<RawApnsKey>,
+    sandbox: Option<RawApnsKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawApnsKey {
+    key_file: PathBuf,
+    key_id: String,
     api_base: Option<String>,
 }
 
@@ -103,6 +136,7 @@ pub struct Config {
     /// When set, only peers inside one of these networks are served.
     pub allow_from: Option<Vec<AllowNet>>,
     pub fcm: Option<FcmConfig>,
+    pub apns: Option<ApnsConfig>,
 }
 
 /// An address or a network (`10.0.0.0/24`) in `allow_from`.
@@ -175,6 +209,7 @@ impl fmt::Debug for Config {
             .field("workspaces", &self.workspaces)
             .field("allow_from", &self.allow_from)
             .field("fcm", &self.fcm)
+            .field("apns", &self.apns)
             .finish()
     }
 }
@@ -194,6 +229,161 @@ impl fmt::Debug for FcmConfig {
             .field("token_url", &self.token_url)
             .field("api_base", &self.api_base)
             .finish_non_exhaustive()
+    }
+}
+
+/// Sending to Apple, for one app and at least one of its environments.
+pub struct ApnsConfig {
+    /// The app's bundle id.
+    pub topic: String,
+    pub team_id: String,
+    pub content: Content,
+    pub production: Option<ApnsKey>,
+    pub sandbox: Option<ApnsKey>,
+}
+
+impl ApnsConfig {
+    /// The environments with a key, for a line to the operator.
+    pub fn environments(&self) -> &'static str {
+        match (&self.production, &self.sandbox) {
+            (Some(_), Some(_)) => "production, sandbox",
+            (Some(_), None) => "production",
+            _ => "sandbox",
+        }
+    }
+}
+
+impl fmt::Debug for ApnsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApnsConfig")
+            .field("topic", &self.topic)
+            .field("content", &self.content)
+            .field("environments", &self.environments())
+            .field("keys", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Apple's key for one environment (the `.p8` file), parsed once at start.
+pub struct ApnsKey {
+    pub key_id: String,
+    pub(crate) key: Arc<EcdsaKeyPair>,
+    pub api_base: String,
+}
+
+impl fmt::Debug for ApnsKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApnsKey(<redacted>)")
+    }
+}
+
+/// The names of one environment's table in error texts.
+struct ApnsTable {
+    key_file: &'static str,
+    key_id: &'static str,
+    api_base: &'static str,
+    default_base: &'static str,
+}
+
+const PRODUCTION_TABLE: ApnsTable = ApnsTable {
+    key_file: "[apns.production] key_file",
+    key_id: "[apns.production] key_id",
+    api_base: "[apns.production] api_base",
+    default_base: APPLE_PRODUCTION,
+};
+const SANDBOX_TABLE: ApnsTable = ApnsTable {
+    key_file: "[apns.sandbox] key_file",
+    key_id: "[apns.sandbox] key_id",
+    api_base: "[apns.sandbox] api_base",
+    default_base: APPLE_SANDBOX,
+};
+
+/// Apple's ids of a key and of a team.
+fn is_apple_id(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+const ID_RULE: &str = "must be the 10 characters (A-Z, 0-9) that Apple shows";
+
+impl ApnsConfig {
+    fn from_raw(raw: RawApns) -> Result<Self, ConfigError> {
+        if !is_apple_id(&raw.team_id) {
+            return Err(invalid("[apns] team_id", ID_RULE));
+        }
+        let topic = raw.topic.unwrap_or_else(|| RUSTKET_TOPIC.to_string());
+        if topic.is_empty()
+            || topic.len() > MAX_TOPIC
+            || !topic
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return Err(invalid(
+                "[apns] topic",
+                "must be the app's bundle id: A-Z, a-z, 0-9, '.' and '-', at most 155 characters",
+            ));
+        }
+        if topic.ends_with(VOIP_SUFFIX) || topic.ends_with(SANDBOX_SUFFIX) {
+            return Err(invalid(
+                "[apns] topic",
+                "must be the bundle id itself, without .voip or .sandbox behind it",
+            ));
+        }
+        if raw.production.is_none() && raw.sandbox.is_none() {
+            return Err(invalid(
+                "[apns]",
+                "needs a table [apns.production] or [apns.sandbox] with key_file and key_id",
+            ));
+        }
+        let key =
+            |raw: Option<RawApnsKey>, table| raw.map(|r| ApnsKey::from_raw(r, table)).transpose();
+        Ok(Self {
+            topic,
+            team_id: raw.team_id,
+            content: raw.content.unwrap_or(Content::Full),
+            production: key(raw.production, &PRODUCTION_TABLE)?,
+            sandbox: key(raw.sandbox, &SANDBOX_TABLE)?,
+        })
+    }
+}
+
+impl ApnsKey {
+    fn from_raw(raw: RawApnsKey, table: &ApnsTable) -> Result<Self, ConfigError> {
+        if !is_apple_id(&raw.key_id) {
+            return Err(invalid(table.key_id, ID_RULE));
+        }
+        let api_base = match raw.api_base {
+            Some(u) => test_url(table.api_base, &u)?,
+            None => table.default_base.to_string(),
+        };
+        let bad = |rule| ConfigError::ApnsKey {
+            key: table.key_file,
+            rule,
+        };
+        let pem = read_bounded(&raw.key_file, "Apple key", MAX_KEY_FILE_BYTES).map_err(|e| {
+            bad(match e {
+                ConfigError::Read { kind, .. } => match kind {
+                    std::io::ErrorKind::NotFound => "there is no such file",
+                    std::io::ErrorKind::PermissionDenied => {
+                        "this user may not read the file (mode 0640 and the service's group)"
+                    }
+                    _ => "the file cannot be read",
+                },
+                ConfigError::NotAFile { .. } => "it is not a regular file",
+                _ => "the file is larger than 65536 bytes",
+            })
+        })?;
+        let der = PrivatePkcs8KeyDer::from_pem_slice(&pem)
+            .map_err(|_| bad("must be the .p8 file as Apple gives it (PEM, a private key)"))?;
+        let key =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.secret_pkcs8_der())
+                .map_err(|_| bad("must hold a key for the curve P-256, as Apple's keys are"))?;
+        Ok(Self {
+            key_id: raw.key_id,
+            key: Arc::new(key),
+            api_base,
+        })
     }
 }
 
@@ -302,6 +492,7 @@ impl Config {
                 },
             }),
         };
+        let apns = raw.apns.map(ApnsConfig::from_raw).transpose()?;
         Ok(Self {
             listen,
             secret_digest: Sha256::digest(secret.as_bytes()).into(),
@@ -309,6 +500,7 @@ impl Config {
             workspaces: raw.workspaces,
             allow_from,
             fcm,
+            apns,
         })
     }
 
@@ -453,8 +645,12 @@ fn toml_error(text: &str, e: &toml::de::Error) -> ConfigError {
         let rest = msg.strip_prefix(prefix)?;
         let name = rest.split('`').next()?;
         // A name as long as a path secret is not printed: it may be one.
+        // Nor one with an id of Apple's in it, as the name of Apple's key file has.
         let safe = !name.is_empty()
             && name.len() < MIN_PATH_SECRET
+            && !name
+                .split(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit())
+                .any(is_apple_id)
             && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
@@ -747,6 +943,20 @@ mod tests {
             // the URL is checked after the key file; check the URL rule directly too
             assert!(e.contains("service account file"), "{e}");
             assert_eq!(test_url("fcm.token_url", u).is_ok(), ok, "{u}");
+        }
+    }
+
+    #[test]
+    fn a_key_name_like_an_apple_id_is_not_printed() {
+        for table in [
+            "apns.ABCDE12345",
+            "apns.AuthKey_ABCDE12345",
+            "apns.\"AuthKey_ABCDE12345.p8\"",
+        ] {
+            let e = Config::from_toml(&cfg(&format!("[{table}]\nkey_file = \"x\"\n")))
+                .expect_err("unknown")
+                .to_string();
+            assert!(e.contains("(a key)") && !e.contains("ABCDE12345"), "{e}");
         }
     }
 

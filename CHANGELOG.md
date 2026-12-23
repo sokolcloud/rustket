@@ -79,6 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and time of a custom status can be typed, up and down move from message
   to message through the whole room, and links, mentions and spoilers
   show the keyboard's focus.
+- Push gateway 0.2.0 (`rustket-push-gateway`, released separately, tags
+  `push-gateway-v<version>`): it sends the pushes for Rustket on the iPhone
+  to Apple itself, on a server whose administrator holds Apple's key for the
+  app (table `[apns]`, `--check-apple` asks Apple whether it takes the key;
+  `docs/push-setup.md`). Update the gateway first, then add the table: an
+  older one does not start with it. Without a key such a push is refused and
+  no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
+  official apps' pushes are passed on as before.
 
 ### Changed
 

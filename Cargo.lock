@@ -5390,10 +5390,13 @@ dependencies = [
 
 [[package]]
 name = "rustket-push-gateway"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
+ "bytes",
+ "h2",
+ "http",
  "httparse",
  "lru",
  "reqwest",

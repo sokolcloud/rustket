@@ -5,7 +5,8 @@ line of its setting `Push_gateway`. Rocket.Chat's hosted gateway
 (`https://gateway.rocket.chat`) serves only the official store apps. Rustket's
 own gateway is a relay that the server is pointed at instead: what belongs to
 Rustket's Android app goes out through Firebase Cloud Messaging (FCM) from
-Rustket's own Firebase project; everything else (the official apps, iOS) is
+Rustket's own Firebase project, what belongs to Rustket's iPhone app goes to
+Apple (APNs); everything else (the official apps on Android and iOS) is
 forwarded byte for byte, with the server's own `Authorization` header, to
 Rocket.Chat's gateway. Colleagues who use the official apps on the same server
 keep getting their pushes.
@@ -37,7 +38,9 @@ Connection: close
  "sound": …, "notId": …, "gcm": {"image": …, "style": …}, "apn": {…}, "uniqueId": …, …}}
 ```
 
-`apn` requests also carry `options.topic` (the app's bundle id); a `gcm` request
+`apn` requests also carry `options.topic`, the name the app registered its token
+with: its bundle id. Rustket's development builds register with `.sandbox` behind it,
+and for a token for calls Rocket.Chat puts `.voip` behind the name. A `gcm` request
 says nothing about the app. Each token is a separate request.
 
 What the server does with the answer:
@@ -77,11 +80,13 @@ message text (up to 240 characters), the sender's names and the room's name
 and id: the gateway sees message content.
 
 Rocket.Chat cuts a title or a text by UTF-16 units, so a body can hold half of a
-surrogate pair as a `\u` escape. A relayed request never needs its strings
-decoded: the gateway reads only the token (and `options.uniqueId` when
-`workspaces` is set) and forwards the bytes it received. For a send through
-Firebase it decodes `options` from a copy in which every surrogate escape that is
-not half of a valid pair is replaced by the escape of U+FFFD.
+surrogate pair as a `\u` escape. A relayed request never needs its strings decoded:
+the gateway reads only the token, `options.topic` of an `apn` request and
+`options.uniqueId` when `workspaces` is set, and forwards the bytes it received. A
+`topic` that is missing or cannot be read (half a pair in it) makes the push a foreign
+one. For a send through Firebase or to Apple it decodes `options` from a copy in which
+every surrogate escape that is not half of a valid pair is replaced by the escape of
+U+FFFD.
 
 ## Routes
 
@@ -110,10 +115,16 @@ Named constants in `src/limits.rs`, each tested:
 | Body | `Content-Length` required (no chunked bodies), at most 64 KiB, within 10 s | 411; 413 before any of it is read; 408 |
 | A push request, from its head to its answer | 15 s (Rocket.Chat gives up after 20 s) | 503 |
 | Each outbound call (probe, send, relay) | what is left of the 15 s less 0.5 s; connect 3 s | see Relaying and The decision |
+| One try at Apple | 5 s for the first, and for a second that goes ahead on a new connection; any other second has what is left of the 15 s less 0.5 s | the first: a second try over a new connection; the second: 503 |
 | The token refresh (the one exception) | its own 14.5 s (the deadline less the margin), whoever started it, since other requests may wait for it too | the refresh fails; the pause below |
 | Classifying a token not in the cache (the wait for an access token and the probe) | 7 s, and over 7 s before the deadline, so that a relay keeps at least 7 s | counts as "could not find out": relayed as unsure, nothing cached |
 | Push requests in work at once | 256 | 503 at once, the body not read |
-| Calls to one peer (the upstream, Google) without an answer, in a row | 10 | the peer is not asked for 10 s, see A peer that does not answer |
+| A second call to Apple for one push | one, when at least 5 s of the 15 s are left (3 s when no connection was made) | the first failure stands |
+| The body of an answer of Apple's other than 200 | 4 KiB, within 2 s of the status | the reason counts as unknown |
+| A payload for Apple | 4096 bytes, Apple's own limit | the short form, then 422 |
+| A device token for Apple | 1 to 512 hex digits | 422, nothing sent |
+| Device tokens Apple does not know, remembered per environment | 4096, for 6 hours | the oldest leaves first |
+| Calls to one peer (the upstream, Google, Apple's two environments) without an answer, in a row | 10 | the peer is not asked for 10 s, see A peer that does not answer |
 | Open connections | 1024; fewer when the process may open few files (see Connections) | up to 64 more are accepted, and for each the oldest connection that has not shown the path secret is closed (see Connections). Further ones wait in the system's listen backlog. The backlog is the system's (128, capped by `somaxconn`): past it the kernel drops new connection attempts and the client tries again after 1, 3 and 7 s; a stop resets the connections still waiting in it |
 | Body shape | `{"token": <non-empty string ≤ 4096 bytes>, "options": <object>}` | 422 (not retried) |
 
@@ -184,8 +195,9 @@ sends `accept: */*`, `host` and `content-length`, and no `User-Agent`.
 Rocket.Chat has only so many places for requests to its gateway (50 per process),
 for all pushes together. Were each push to wait out its 14.5 s for a peer that is silent,
 the pushes for the other one would wait in the server's queue behind them. So
-there are two breakers (`src/breaker.rs`), one for Rocket.Chat's gateway and one
-for Google (the token endpoint and Firebase together):
+there are four breakers (`src/breaker.rs`): one for Rocket.Chat's gateway, one
+for Google (the token endpoint and Firebase together) and one for each environment of
+Apple:
 
 - 10 calls in a row without an answer (a failed connection, a network error, no
   answer in time) open it. Any HTTP answer, a 5xx included, counts as a sign of
@@ -197,22 +209,26 @@ for Google (the token endpoint and Firebase together):
 - For 10 s the peer is not asked: a relay is answered 503 at once; a token cached
   ours is answered 503 at once, and an unknown token is relayed as unsure at once.
 - Then one request at a time tries. An answer closes the breaker, a failure
-  starts the next 10 s. A trial at a peer that hangs takes its own 14.5 s first, so
+  starts the next 10 s. A trial at a peer that hangs takes up to 14.5 s first, so
   trials are then up to about 25 s apart, and pushes go on that much later than the
   peer.
 - An incoming call is not refused: the peer is asked for it even while the breaker
   is open, since the server would not try again. Its answer closes the breaker, its
-  failure changes nothing.
+  failure changes nothing. For Apple this is the ringing of a video conference
+  (`notificationType` `videoconf`, `status` 0): the server does repeat it, but after a
+  minute it is too old to be sent.
 
 **What it costs.** A push answered 503 is tried again by the server after 1, 2, 4,
 8 and 16 minutes and then dropped. So while Rocket.Chat's gateway is silent, a
 push for the official apps lives through these five retries, about half an hour,
 and not longer. Without the breaker the server's own queue held most of them back
 (for up to two hours) and they would have come late; in an outage longer than half
-an hour they are now lost. The same holds for Rustket's own pushes while Google is
-silent. In return the pushes for the other peer go on during it. A short network
+an hour they are now lost. The same holds for Rustket's own pushes while Google or
+Apple is silent. In return the pushes for the other peer go on during it. A short network
 fault that ends ten calls in a row has its cost too: the pushes of the next 10 s
 come about a minute late.
+
+The relay and Google are asked over HTTP/1.1, Apple over HTTP/2, which it demands.
 
 The outbound clients ignore proxy settings from the environment
 (`HTTP_PROXY` and the like): a gateway must not send tokens through a proxy it
@@ -220,11 +236,11 @@ happened to inherit.
 
 ## The decision
 
-Every `apn` request is relayed (the sender for Apple comes with the iOS app; the
-one place that decides is `decision::route`). For a `gcm` request a token is ours
-exactly when our Firebase project accepts it. A cache keeps the answer per
-token's SHA-256 (never the token), in memory, at most 100 000 entries (least
-recently used out): `Ours` without expiry, `NotOurs` for 24 hours. A `NotOurs`
+The one place that decides is `decision::route`. An `apn` request is Rustket's by its
+`topic`, see Pushes for Apple; every other `apn` request is relayed. For a `gcm`
+request a token is ours exactly when our Firebase project accepts it. A cache keeps
+the answer per token's SHA-256 (never the token), in memory, at most 100 000 entries
+(least recently used out): `Ours` without expiry, `NotOurs` for 24 hours. A `NotOurs`
 answer never replaces an `Ours` entry.
 
 Firebase's error answers are classified by the `errorCode` of the first
@@ -240,15 +256,17 @@ Firebase's error answers are classified by the `errorCode` of the first
 | 3. Cached `Ours` | send through Firebase | success 200; `UNREGISTERED` **406** and the entry leaves the cache; `SENDER_ID_MISMATCH` 503 and the entry leaves; `INVALID_ARGUMENT` 422; anything else 503 (`QUOTA_EXCEEDED`, `UNAVAILABLE`, `INTERNAL`, `THIRD_PARTY_AUTH_ERROR`, HTTP 401 or 403 without a code, an unreadable answer, a network error, the deadline, no access token, Google not asked for now); after an HTTP 401 the access token is dropped |
 | 4. Not cached | a **probe**: `validate_only` with the constant message `{"token": …, "data": {"probe": "1"}}`, within 7 s (access token included) | success: cache `Ours`, go on as in 3; a "not ours" code: cache `NotOurs`, relay, upstream's answer unchanged; anything else (an error, no answer within the 7 s, Google not asked for now): relay with the time that is left, nothing cached, and an upstream **406, 401 or 422 becomes 503** |
 
-**The 406 rule.** 406 makes the server delete the token. The gateway answers
-406 only (a) for a token cached `Ours` that Firebase reported `UNREGISTERED` on
-a real send, or (b) by passing on an upstream 406 for a token known not to be
-ours (cached `NotOurs`, just probed so, relay-only mode, or an `apn` request).
-Nobody may delete a token on a guess; the server's retry meets a gateway that
-knows more. In the code a `Reply` carries 406 only through
-`decision::send_reply` and `decision::relay_reply`, which takes the reason for
-the relay (`RelayBasis::Foreign` or `Unsure`) as a parameter; a table test runs
-every combination of classification, upstream answer and Firebase outcome.
+**The 406 rule.** 406 makes the server delete the token. The gateway answers 406 only
+(a) for a token cached `Ours` that Firebase reported `UNREGISTERED` on a real send,
+(b) for a push of Rustket's iPhone app that Apple answered 410 with the reason
+`Unregistered` or `ExpiredToken`, or (c) by passing on an upstream 406 for a token
+known not to be ours (cached `NotOurs`, just probed so, relay-only mode, or an `apn`
+request of another app). Nobody may delete a token on a guess; the server's retry
+meets a gateway that knows more. In the code a `Reply` carries 406 only through
+`decision::send_reply`, `decision::apple_reply` and `decision::relay_reply`, which
+takes the reason for the relay (`RelayBasis::Foreign` or `Unsure`) as a parameter; a
+table test runs every combination of classification, upstream answer and Firebase
+outcome.
 
 A probe that has not answered within its 7 s is dropped with its request's work:
 its HTTP call is cancelled, so a late answer from Google is never read and never
@@ -271,6 +289,145 @@ Two requests for the same unknown token at once may both probe; no lock is held
 across a network call. Should their answers differ, `Ours` stays, and a `gcm`
 relay made as not ours checks the cache again before it passes a 406, 401 or 422
 on: a token found ours meanwhile gets 503 instead.
+
+## Pushes for Apple
+
+### Which are Rustket's
+
+The configured `[apns] topic` and the built-in one, `io.github.sokolcloud.rustket`, are
+Rustket's with or without the table `[apns]`, compared letter by letter:
+
+| `options.topic` | What happens |
+|---|---|
+| the configured topic | sent to Apple's production environment |
+| the configured topic with `.sandbox` | sent to the sandbox environment (development builds), with the bundle id alone as `apns-topic` |
+| either of them without a key for its environment, or without `[apns]` | 422 |
+| the built-in topic while another one is configured | 422 |
+| any of these with `.voip` | 422: a token for calls, which the app does not register |
+| anything else, missing or unreadable | relayed, as a foreign app |
+
+**A push under the built-in topic is never relayed**, whatever is configured: Rocket.Chat's
+gateway cannot deliver it, would see its text, and its 406 would delete the token. For
+this app a mistyped `topic` therefore costs pushes, never a token. `workspaces` is looked
+at before this.
+
+**A build of your own is known by the configured `topic` alone.** While `topic` is
+mistyped, or the table `[apns]` is missing, it is a foreign app: its pushes go to
+Rocket.Chat's gateway, title and text included, and a 406 from there deletes the token for
+every user and app. So compare `topic` letter by letter, and run `--check-apple` and send
+one test push before real use.
+
+### What Apple's answers mean
+
+| Apple | Answer | Besides |
+|---|---|---|
+| 200 | 200 | |
+| 410 `Unregistered`, `ExpiredToken` | **406** | `warn` |
+| 410 with another reason | 422 | `warn`; deletes nothing |
+| 410 without a readable reason | 503 | `warn` |
+| 400 `BadDeviceToken`, `DeviceTokenNotForTopic` | 422 | remembered by its hash for 6 hours: answered 422 without asking Apple; `warn` once a minute |
+| 400 `TopicDisallowed`, `BadTopic`; any 403 but the two rows below; 429 `TooManyProviderTokenUpdates` | 503 | this environment is not asked for 60 s, then over a new connection; `error` once a minute |
+| 403 `Forbidden` | 422 | `error` once a minute |
+| 403 `ExpiredProviderToken` for a signed token older than 20 minutes | none yet | a new one and the second try; the same answer again is a refused key |
+| 400 `IdleTimeout` | none yet | the second try over a new connection, then 503 |
+| any other 400 with a reason of Apple's page; 404, 405, 413 | 422 | `warn` |
+| 429 `TooManyRequests`, 5xx | 503 | `warn` |
+| no answer | none yet | the second try, then 503; the breaker |
+| not asked for now | 503 | |
+| anything else | 503 | `warn` with the status |
+
+The reasons are those of Apple's page "Handling notification responses from APNs". A
+`BadDeviceToken` deletes nothing on purpose: Apple says it too when the two key tables
+are mixed up, and then it would say it about every token.
+
+The memory of unknown tokens protects the others: any member of a server can register
+an invented token under the app's name, and Apple closes the connection of a sender
+that keeps asking about such tokens. It is in memory only, so a restart empties it.
+
+**A second try**: one in all for a push, whatever the reason: after a broken connection
+or a refused stream (after 0.3 to 1 s), after the two answers above (at once), and when
+no answer came within the 5 s of the first try (at once, over a new connection). It is
+made when at least 5 s of the push's 15 s are left (3 s when no connection was made).
+
+A push without an answer may have arrived all the same, and is then sent twice. The
+server would send it again too, a minute after the 503, and a ringing call would be too
+old by then. Every push has an `apns-collapse-id`: made from the message's or the call's
+id, or for any other push from its time, user, title and text. Both tries and the
+server's own repeats carry the same one, so the phone shows one notification; it may
+sound twice. An Apple that answers every push, but only after more than 5 s, counts
+as silent for a push that goes ahead on a new connection.
+
+### Connection and signature
+
+One HTTP/2 connection for each environment, kept open. Apple gives a new connection one
+request until it has seen a valid signature, so on a new connection one push goes
+ahead and the others wait for its answer, within their own 15 s. One that gets no answer
+holds them for 5 s, or for 10 s when its second try goes ahead too. A broken connection
+starts this anew. After an hour
+without traffic a ping tests the connection. If a router on the way has forgotten it
+sooner, or a push was lost with a connection that Apple was closing, the pushes under way
+on it come 5 s late, over a new connection. However many of them hang together, they make
+one new connection between them. A try that had less than its 5 s, at the end of a push's
+time, makes none.
+
+After a refused key or topic the next push goes over a new connection too. Apple settles
+at the first push of a connection which apps it takes on it, so a change in the developer
+account (Push Notifications switched on, for example) is seen only by a new one. The
+gateway sees such a change within a minute and needs no restart.
+
+Each request is signed with a JWT (ES256, `kid` the key's id, `iss` the team's id,
+`iat` the time). It is made anew after 45 minutes, never used after 55, and never
+replaced within 20 minutes on one connection, as Apple asks. If the wall clock and the
+steady clock have moved apart by more than 60 s since it was made (the clock was set,
+or the machine was paused), a new JWT and a new connection are made at once, at most
+once a minute. This also ends the pause after a refusal: a wrong clock costs pushes
+only while it is wrong.
+
+## The message for Apple
+
+`POST https://api.push.apple.com/3/device/<token>`, or
+`https://api.sandbox.push.apple.com` for a development build, with the headers
+`authorization`, `apns-topic`, `apns-push-type: alert`, `apns-priority: 10`,
+`apns-expiration` and `apns-collapse-id`:
+
+```json
+{"aps": {"alert": {"title": "…", "body": "…"}, "badge": 3, "sound": "default",
+         "thread-id": "123", "category": "MESSAGE", "mutable-content": 1},
+ "ejson": "{\"host\":…,\"messageId\":…}", "userId": "…", "notId": "123"}
+```
+
+| Member | From |
+|---|---|
+| `alert.title`, `alert.body` | `options.title`, `options.text` |
+| `badge` | `options.badge`, when above 0 |
+| `sound` | `default` for any `options.sound` |
+| `thread-id`, `notId` | `options.notId` |
+| `category` | `options.apn.category`, only `MESSAGE` and `MESSAGE_NOREPLY` |
+| `userId` | `options.userId`, at most 128 bytes |
+| `ejson` | from `options.payload` **only** `host`, `messageId`, `notificationType`, `rid`, `tmid`, `type`, `name`, `messageType`, `sender` (`_id`, `username`, `name`), `senderName`, `status`, `callId`; every other member stays here, the message (`msg`) and the ciphertext (`content`) among them |
+
+**No text from the server.** For an encrypted message, or a file without words, the
+server gives no text, or only `<name>:`. The alert then keeps the title, takes the name
+as `subtitle` and carries a `loc-key` in place of the body: `Encrypted message` or
+`New message`, which the app shows in the phone's language. A room message is never
+dropped for want of words.
+
+**Nothing to show.** The end of a call, a ringing older than 60 s and a push that is no
+room message and has neither title nor text are answered 200 and not sent.
+
+**How long Apple keeps it** for a phone that is off: 24 hours, or
+`options.apn.expirationSeconds` when that is shorter. A ringing ends 60 s after
+`options.createdAt`. So a Rocket.Chat server whose clock is more than a minute behind
+the gateway's rings on no iPhone; the log says so once an hour.
+
+**Short form.** A payload over 4096 bytes is sent with an `ejson` of `host`,
+`messageId`, `rid` and `type`, its title cut to 256 bytes and its text to 512. If that
+is still too large: 422.
+
+**`content = "id-only"`**: the alert is `{"loc-key": "New message"}`, without title and
+sender, and `ejson` holds `host`, `messageId`, `rid`, `tmid` and `notificationType`
+`message-id-only`. The server's own "only the id" pushes keep their fixed sentence. A
+test push is its title alone.
 
 ## The Firebase message
 
@@ -343,7 +500,22 @@ upstream = "https://gateway.rocket.chat"   # optional, this default
 [fcm]                              # optional: without it the gateway only relays
 service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at most 64 KiB
 # content = "full"                 # "full" (default) or "id-only"
+
+[apns]                             # optional, from 0.2.0 on: Rustket on the iPhone
+team_id = "XXXXXXXXXX"             # required: the developer team's id
+# topic = "org.example.app"        # the bundle id; default: the app of Rustket's releases
+# content = "full"                 # "full" (default) or "id-only"; apart from [fcm]'s
+
+[apns.production]                  # TestFlight and the App Store
+key_file = "/run/secrets/apns-production.p8"   # Apple's key, PEM, at most 64 KiB
+key_id = "XXXXXXXXXX"
+
+[apns.sandbox]                     # only for development builds
+key_file = "/run/secrets/apns-sandbox.p8"
+key_id = "XXXXXXXXXX"
 ```
+
+A gateway older than 0.2.0 does not start with a table `[apns]`.
 
 - `listen` should be an address only the Rocket.Chat server can reach (the
   gateway logs a warning at start when it is not a loopback address).
@@ -358,9 +530,14 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
   error. It adds a check by address in the gateway itself; a firewall in front
   is still the better place.
 - URLs: `upstream` is `https`, or `http` to a loopback host; no user name, query
-  or fragment; a trailing slash is dropped. `[fcm] token_url` and `api_base`
-  exist for tests and take a loopback host only, so that a configuration cannot
-  send the access token elsewhere.
+  or fragment; a trailing slash is dropped. `[fcm] token_url` and `api_base`, and
+  `api_base` in Apple's two tables, exist for tests and take a loopback host only, so
+  that a configuration cannot send the access token or a push elsewhere.
+- `[apns]` needs at least one of its two environments. `team_id` and `key_id` are 10
+  characters of `A-Z 0-9`; `topic` has at most 155 characters of `A-Z a-z 0-9 . -` and
+  is the bundle id itself, without `.voip` or `.sandbox`. A key that Apple made for
+  both environments may be named in both tables. A key for another curve than P-256, an
+  RSA key or a certificate stops the start.
 - The configuration, secret and key files must be regular files (a FIFO or a
   device is refused before it is opened).
 - The key file needs `client_email`, `private_key` (PEM, PKCS#8, RSA),
@@ -368,7 +545,9 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
   ignored. It is read and the key parsed once at start: a bad key stops the start.
 - Error texts name the key and the rule, never a value of the secret, the key
   file or the key (an unknown key's name is printed only when it is shorter than
-  32 characters, since a longer one may be a misplaced secret); the
+  32 characters and has nothing in it that looks like an id of Apple's, since it may be a
+  misplaced secret). An error about an Apple key does not name its file either: Apple calls the
+  file after the key's id. The
   configuration types print `<redacted>` for them.
 
 ## Logs and storage
@@ -379,7 +558,9 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
   configured and its `project_id`; then `access token fetched` at `info`, or
   `access token refresh failed` at `warn` with its kind (`Status(400)`: Google
   refuses the key, revoked or deleted, or the host's clock is wrong; `Network` or
-  `Timeout`: Google cannot be reached).
+  `Timeout`: Google cannot be reached). With `[apns]` also `Apple configured` with the
+  app's `topic` and the `environments`: compare the topic letter by letter. Apple is
+  not asked at the start; `--check-apple` does that.
 - At `info`, at most once an hour: how many tokens the probes found ours and not
   ours since the start. The line comes with the first token classified an hour or
   more after the start (or after the previous line), not on a timer. "ours=0" after Rustket phones have received pushes means
@@ -390,13 +571,21 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
   (answered 406), `upstream_refused` (any other answer of Rocket.Chat's gateway),
   `upstream_silent` (no usable answer, or not asked for now), `firebase_failed`
   (Firebase refused it, failed or was not asked), `refused` (a body it cannot use,
-  a foreign workspace), `overdue` (the deadline, too many at once).
+  a foreign workspace, no Apple key for the app), `overdue` (the deadline, too many at
+  once), `apple_sent` (Apple took it), `apple_failed` (Apple refused it, failed or was
+  not asked), `nothing_to_show` (the end of a call, a ringing too old).
 - Per request at `debug`: the service, the route taken (`relay`, `probe+fcm`,
-  `fcm`, `probe+relay`, `probe+relay-unsure`, `refused`), the first 8 hex digits
+  `fcm`, `probe+relay`, `probe+relay-unsure`, `refused`, `apns`, `apns-sandbox`,
+  `apns-refused`), the first 8 hex digits
   of the token's SHA-256, the status answered and the time taken.
 - At `warn`: failures by kind (upstream unreachable or late, a Firebase error
   code, the token refresh failed, the deadline, peers refused by `allow_from`)
   with the same short hash and no text from the other side.
+- About Apple, with the environment and Apple's reason when it is one of its page
+  (`other` when not, `none` without one): at `error`, once a minute, `Apple refuses
+  every push` with what to do; at `warn`, once a minute, `Apple does not know this
+  token in the environment …` and a push of the iPhone app without a key; at `warn`,
+  once an hour, `a ringing was too old`; at `warn` per push the other failures.
 - At `warn`, at most once a minute per status, with the number of the same
   status since the previous line (`skipped=`): an upstream 401 (Rocket.Chat
   Cloud does not accept the workspace's credential: every relayed push fails
@@ -413,7 +602,8 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
   `info` line when it closes, with the number of calls it held back (`refused=`);
   nothing per push meanwhile.
 - Never, at any level: a push token, the `Authorization` header, the access
-  token, the JWT, the private key, the path secret or the request path, a title,
+  token, a JWT, a private key, Apple's ids of the key and the team, the address at Apple
+  (it holds the token), the path secret or the request path, a title,
   a text or a payload, a user, room or message id, a body of a request or an
   answer. A test captures every line at `trace` over every route and checks it.
 
@@ -426,13 +616,19 @@ empty after a restart (the first push of each token probes again).
   workspace's access token (in `Authorization`), and in the default setting the
   message text, the sender's names, the room's name and id and the message id.
 - To Rocket.Chat's gateway (`upstream`) goes every relayed request as received:
-  the official apps' and iOS pushes, tokens that are not ours, and also an
+  the official apps' pushes, tokens that are not ours, and also an
   **own** token with its whole notification when a probe could not decide
   (Google slow or down, the key revoked).
 - To Google go the probes (the token and a constant message) and, for our own
   tokens, the message's `data` (in `full` mode the title, the text and the
   payload: names, room, ids; in `id-only` mode only the host and the message id),
   plus the access-token exchange signed with the service account's key.
+- To Apple go the pushes of Rustket's iPhone app. **The title, the sender and the text
+  pass Apple's servers readable**, as they pass Google's, and so do the members of
+  `ejson` listed under The message for Apple (the names and ids of the room and the
+  sender), the user's id and the badge. With `content = "id-only"`: the server's
+  address, the ids of the message, the room and the user, and the badge. Rocket.Chat's
+  gateway sees none of these pushes.
 - Nothing else leaves the machine; nothing is written to disk.
 
 ## Where the secret travels
@@ -459,7 +655,19 @@ cargo build --release -p rustket-push-gateway
 rustket-push-gateway --check /etc/rustket-push-gateway.toml   # validates all, prints "ok"
 rustket-push-gateway /etc/rustket-push-gateway.toml           # serves until SIGTERM or Ctrl-C
 rustket-push-gateway --probe /etc/rustket-push-gateway.toml < token.txt
+rustket-push-gateway --check-apple /etc/rustket-push-gateway.toml   # does Apple take the keys?
 ```
+
+With a table `[apns]`, `--check` prints a second line, `Apple: <topic>
+(<environments>)`.
+
+`--check-apple` sends each environment with a key one request with an invented device
+token and the text "test", which no phone gets. Apple looks at the key before the
+token, so its complaint about the token shows that it takes the key. One line for each:
+`Apple takes the key (production)`, `Apple refuses the key (production): <reason>:
+<what it means>`, `Apple takes the key, but not for this app: …` or `could not find out
+(production): <kind>`. Exit 0 when Apple takes every key, 1 when it refuses one, 2 when
+that could not be found out.
 
 `--probe` reads one push token from standard input (never from the command line,
 where other users and the shell history would see it), asks Firebase with the
@@ -484,8 +692,9 @@ connection is never retried by Rocket.Chat. Run it under a supervisor that
 restarts it at once (systemd `Restart=always`, `RestartSec=1`), and give it a file
 limit well above its connection cap (`LimitNOFILE=4096`; with less it takes fewer
 connections, see Connections): the unit of the packages does both (Packages and the
-service). The host needs the system's CA certificates: Google and Rocket.Chat's
-gateway are verified through them.
+service). The host needs the system's CA certificates: Google, Apple (whose chain ends at
+"USERTrust RSA Certification Authority") and Rocket.Chat's gateway are verified through
+them. It needs a right clock too.
 
 On the Rocket.Chat server (Administration, Push):
 
@@ -527,7 +736,7 @@ The jobs, each with only the permissions it needs:
 | Version | `contents: read` | checks the tag against the crate's version |
 | Build x86_64, Build aarch64 | `contents: read` | on native runners (`ubuntu-24.04`, `ubuntu-24.04-arm`): `cargo build --release --locked -p rustket-push-gateway --target <arch>-unknown-linux-musl` (C code of AWS-LC with `musl-gcc`), checks the binary is static, starts it and stops it with SIGTERM; the crate's tests on x86_64; packs the archive; wraps the same binary into a deb and an rpm, installs each in clean containers (Debian 12, Ubuntu 22.04, AlmaLinux 9, the current Fedora) with `packaging/push-gateway/check-install.sh`, and runs the deb's service under the runner's systemd |
 | Container image | `contents: read`, `packages: write` | runs no cargo and none of the repository's code: copies the two binaries into `gcr.io/distroless/static-debian12:nonroot` with a Dockerfile that has no `RUN` (checked; so no emulation), pushes one image for `linux/amd64` and `linux/arm64` |
-| Image check (both platforms) | `packages: read` | pulls the pushed image by digest: user 65532, the CA certificates, `--check` of a configuration with a throwaway Firebase key, `/healthz`, a clean `docker stop` |
+| Image check (both platforms) | `packages: read` | pulls the pushed image by digest: user 65532, the CA certificates (Apple's root among them), `--check` of a configuration with a throwaway Firebase key, `/healthz`, a clean `docker stop` |
 | Image tag latest | `packages: write` | moves the tag `latest` to the checked image (a failed check leaves it where it was) |
 | GitHub prerelease | `contents: write` | the release for the tag with the archives, the packages and `SHA256SUMS` |
 
@@ -554,8 +763,8 @@ What a release publishes:
   version, licence). The release notes name its digest. The licence and the
   notices are in the image under `/usr/share/doc/rustket-push-gateway/`. The base
   image is pinned by digest in the Dockerfile: look the digest up again for each
-  release (the CA certificates that verify Google and Rocket.Chat's gateway come
-  from it).
+  release (the CA certificates that verify Google, Apple and Rocket.Chat's gateway
+  come from it).
 - The GitHub release is always a **prerelease** and never "latest": the desktop
   app's updater reads `releases/latest` and must never find a gateway there.
 
@@ -601,7 +810,7 @@ the release's tests ran against. Both packages install:
   through a drop-in (`systemctl edit`,
   `Environment=RUSTKET_PUSH_GATEWAY_LOG=debug`).
 - Files the service reads belong to `root:rustket-push-gateway` with mode 0640.
-  `--check` and `--probe` run as the service's user:
+  `--check`, `--probe` and `--check-apple` run as the service's user:
   `sudo -u rustket-push-gateway rustket-push-gateway --check /etc/rustket-push-gateway/config.toml`.
 - The packages are not signed and there is no package repository: install the
   file from the release and check it against `SHA256SUMS`.
@@ -613,18 +822,18 @@ directory as above ([push-setup.md](push-setup.md), Any other Linux).
 ### The image
 
 - `/usr/local/bin/rustket-push-gateway` as the entry point; the default argument
-  is `/etc/rustket-push-gateway/config.toml`, so `--check <file>` and
-  `--probe <file>` work by giving the arguments after the image's name.
+  is `/etc/rustket-push-gateway/config.toml`, so `--check <file>`, `--probe <file>`
+  and `--check-apple <file>` work by giving the arguments after the image's name.
 - Runs as user and group 65532 (`nonroot`); no shell, no package manager.
 - Port 8787 is declared; the configuration's `listen` decides.
 - No secret and no configuration inside: everything comes from mounted files (see
   Configuration). The only environment variable the gateway reads is
   `RUSTKET_PUSH_GATEWAY_LOG` (optional, default `info`).
 - The CA certificates of the base image, `/etc/ssl/certs/ca-certificates.crt`,
-  verify Google and Rocket.Chat's gateway: the gateway reads the system's
+  verify Google, Apple and Rocket.Chat's gateway: the gateway reads the system's
   certificates at start (rustls with `rustls-platform-verifier`, which on Linux
   reads that file; `SSL_CERT_FILE` points it elsewhere). The binary has no
-  certificates compiled in, so on a host without them it cannot reach either.
+  certificates compiled in, so on a host without them it cannot reach any of them.
 - The gateway lets requests in work end for 18 s after SIGTERM: give the container
   more than that (`--stop-timeout 20`, Compose `stop_grace_period: 20s`).
 
@@ -653,6 +862,10 @@ The path secret (at least 32 characters of `A-Z a-z 0-9 _ -`), for example
 `openssl rand -hex 24 > path_secret`; `fcm.json` is the Firebase project's
 service-account key (see Roll-out for how to check it belongs to the app's
 project).
+
+Apple's keys are further files of the same kind: each `.p8` as a mount of its own, for
+example `./push-gateway/apns-production.p8:/run/secrets/apns-production.p8:ro`, named by
+`key_file` in its table.
 
 With Compose, beside the Rocket.Chat service (here `rocketchat`):
 
@@ -743,6 +956,12 @@ After switching `Push_enable` back on, wait a few seconds before a test push: on
 Rocket.Chat 8.9.1 a push sent right after it (seen at 5 ms) never reached the
 gateway, since the server had not yet set up its sender again.
 
+Rustket on the iPhone: **update the gateway first, then add the table `[apns]`**, then
+`--check`, `--check-apple` and, only when both are right, a restart
+([push-setup.md](push-setup.md#step-5-add-the-apple-key-for-rustket-on-the-iphone)).
+The key of the app of Rustket's releases is only for servers that its publisher runs:
+on every other server its iPhones get no pushes yet.
+
 ## Roll-back
 
 Set `Push_gateway` back to `https://gateway.rocket.chat`, then switch
@@ -764,6 +983,12 @@ A push for an incoming call is never retried, whatever the last column says.
 | Upstream 401 (workspace not registered), another 4xx or 5xx | passed on, a `warn` line a minute (406 and 422: none) | 401 and 422 not retried, 406 deletes the token, the others retried |
 | Upstream silent 10 times in a row | 503 at once for relays but an incoming call; one trial at a time, 10 s after the last one failed (about 25 s apart when it hangs) | retries, five times in about half an hour; then the push is lost |
 | Google silent 10 times in a row | 503 at once for tokens known ours; unknown ones relayed as unsure; trials and incoming calls as above | retries, five times in about half an hour; then the push is lost |
+| Apple refuses the key or the topic | 503, Apple not asked for 60 s | retries, five times in about half an hour |
+| Apple does not know the device token in this environment | 422 | does not retry; the token is not deleted |
+| Apple says the device token is no longer valid (410 with a known reason) | 406 | deletes the token |
+| Apple silent, busy or failing | 503; 10 times in a row without an answer: as for Google | retries |
+| A push of Rustket's iPhone app without a key for it, or while `topic` names another app | 422 | does not retry; the token is not deleted |
+| The clock wrong by an hour | 503 for Apple's pushes until it is right | retries |
 | Too many requests at once | 503 | retries |
 | Stopping: a new request, or one still in work after 18 s | 503 | retries |
 | Bad body | 422 | does not retry |
@@ -772,7 +997,8 @@ A push for an incoming call is never retried, whatever the last column says.
 
 ## Not built yet
 
-- The Apple sender (iOS app): `apn` is relayed for now.
+- Pushes for iPhones on servers that the publisher of Rustket does not run.
+- Calls that ring like a phone call on the iPhone (`voip` tokens).
 - Signed packages and a package repository; packages for Alpine and Arch Linux
   (the static archive runs there).
 - Persistence of the token cache.

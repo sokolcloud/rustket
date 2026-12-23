@@ -3,12 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use crate::body::{FcmOptions, compact_within, payload_ids};
+use crate::body::{PushOptions, compact_within, payload_ids};
 use crate::breaker::Breaker;
 use crate::config::Content;
 use crate::decision::{FailKind, SendOutcome};
@@ -16,7 +15,7 @@ use crate::limits::{
     MAX_DATA_BYTES, MAX_GOOGLE_BODY, MAX_SHORT_HOST, MAX_SHORT_MESSAGE_ID, MAX_SHORT_TITLE,
     MAX_USER_ID, RETRY_MIN_LEFT, RETRY_MIN_LEFT_UNCONNECTED, SUCCESS_BODY_TIME,
 };
-use crate::net::{budget, read_capped};
+use crate::net::{Heard, budget, read_capped, spread};
 use crate::oauth::{AccessTokens, TokenFailure};
 
 /// The `data` map of a message, in the order the keys were added.
@@ -28,7 +27,7 @@ pub struct TooLarge;
 
 /// Builds the `data` map from a request's `options` (keys as Rocket.Chat's own
 /// Firebase sender uses them). Lengths are tested before anything is copied.
-pub fn build_data(options: &FcmOptions<'_>, content: Content) -> Result<Data, TooLarge> {
+pub fn build_data(options: &PushOptions<'_>, content: Content) -> Result<Data, TooLarge> {
     if content == Content::Full
         && let Some(d) = full_form(options)
     {
@@ -83,7 +82,7 @@ impl Budget {
 /// The optional keys after `title` and `message`, in table order. `userId` comes
 /// first: the app needs it to tell which account a push is for, so in the short form
 /// it is the last key to go.
-fn tail_entries<'o>(o: &'o FcmOptions<'_>) -> [(&'static str, Option<&'o str>); 6] {
+fn tail_entries<'o>(o: &'o PushOptions<'_>) -> [(&'static str, Option<&'o str>); 6] {
     [
         (
             "userId",
@@ -97,7 +96,7 @@ fn tail_entries<'o>(o: &'o FcmOptions<'_>) -> [(&'static str, Option<&'o str>); 
     ]
 }
 
-fn full_form(o: &FcmOptions<'_>) -> Option<Data> {
+fn full_form(o: &PushOptions<'_>) -> Option<Data> {
     let mut b = Budget::new();
     if let Some(p) = o.payload
         && !b.add_payload("ejson", p)
@@ -124,7 +123,7 @@ fn full_form(o: &FcmOptions<'_>) -> Option<Data> {
     Some(b.data)
 }
 
-fn short_form(o: &FcmOptions<'_>) -> Result<Data, TooLarge> {
+fn short_form(o: &PushOptions<'_>) -> Result<Data, TooLarge> {
     let mut b = Budget::new();
     match o.payload {
         Some(p) => {
@@ -238,18 +237,6 @@ pub struct Firebase {
     pub content: Content,
 }
 
-/// How an attempt at a call went, for the breaker; of two attempts the later in this
-/// order counts.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Heard {
-    /// Nothing was asked: it says nothing about Google.
-    NotAsked,
-    /// No connection was made, so nothing was sent.
-    Unconnected,
-    Silence,
-    Answer,
-}
-
 /// When a failed call is worth a second try.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Again {
@@ -268,17 +255,6 @@ fn again(outcome: SendOutcome) -> Option<Again> {
         }
         _ => None,
     }
-}
-
-/// A random time between the two, so that a burst does not come back as one.
-fn spread((from, to): (Duration, Duration)) -> Duration {
-    let mut b = [0u8; 2];
-    // Without randomness the longer wait.
-    let part = match SystemRandom::new().fill(&mut b) {
-        Ok(()) => u32::from(u16::from_be_bytes(b)),
-        Err(_) => u32::from(u16::MAX),
-    };
-    from + to.saturating_sub(from) * part / u32::from(u16::MAX)
 }
 
 impl Firebase {
@@ -432,7 +408,7 @@ mod tests {
     /// `build_data` over `options` given as JSON.
     fn data(options: Value, content: Content) -> Result<Data, TooLarge> {
         let body = json!({"token": "t", "options": options}).to_string();
-        let o = crate::body::parse_fcm_options(body.as_bytes()).expect("options");
+        let o = crate::body::parse_options(body.as_bytes()).expect("options");
         build_data(&o, content)
     }
 

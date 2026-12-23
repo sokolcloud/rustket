@@ -209,12 +209,13 @@ jobs:
           {
             echo "$PACKAGE $VERSION, a static binary for Linux $ARCH."
             echo
-            echo "A push gateway for Rocket.Chat servers: pushes for Rustket's Android app go"
-            echo "out through Firebase Cloud Messaging, everything else is relayed to"
-            echo "Rocket.Chat's gateway."
+            echo "A push gateway for Rocket.Chat servers: pushes for Rustket go out through"
+            echo "Firebase Cloud Messaging (Android) and Apple (iPhone), everything else is"
+            echo "relayed to Rocket.Chat's gateway."
             echo
-            echo "  $PACKAGE --check config.toml   validates the configuration"
-            echo "  $PACKAGE config.toml           serves until SIGTERM or Ctrl-C"
+            echo "  $PACKAGE --check config.toml         validates the configuration"
+            echo "  $PACKAGE --check-apple config.toml   asks Apple whether it takes the keys"
+            echo "  $PACKAGE config.toml                 serves until SIGTERM or Ctrl-C"
             echo
             echo "$PACKAGE.service is the systemd unit of the deb and rpm packages (it expects"
             echo "the binary in /usr/bin and the user $PACKAGE); config.example.toml is an"
@@ -554,6 +555,11 @@ jobs:
           n="$(grep -c 'BEGIN CERTIFICATE' "$RUNNER_TEMP/ca.crt" || true)"
           echo "CA certificates in the image: $n"
           [ "$n" -gt 50 ] || { echo "::error::the image has $n CA certificates"; exit 1; }
+          # The root of api.push.apple.com and api.sandbox.push.apple.com.
+          openssl crl2pkcs7 -nocrl -certfile "$RUNNER_TEMP/ca.crt" \
+            | openssl pkcs7 -print_certs -noout >"$RUNNER_TEMP/ca.txt"
+          grep -q 'USERTrust RSA Certification Authority' "$RUNNER_TEMP/ca.txt" \
+            || { echo "::error::the image has no certificate for Apple's hosts"; exit 1; }
       - name: Run the image
         run: |
           set -euo pipefail
@@ -680,8 +686,10 @@ jobs:
           {
             echo "Rustket's push gateway $VERSION: a small server that a Rocket.Chat server uses as its"
             echo "push gateway. Pushes for Rustket's Android app go out through Firebase Cloud Messaging"
-            echo "from Rustket's Firebase project; everything else (the official apps, iOS) is relayed"
-            echo "to Rocket.Chat's gateway unchanged."
+            echo "from Rustket's Firebase project, pushes for Rustket on the iPhone go to Apple on servers"
+            echo "that have Apple's key for the app; everything else (the official apps) is relayed to"
+            echo "Rocket.Chat's gateway unchanged. From before 0.2.0: update first, then add the table"
+            echo "[apns]."
             echo
             echo "Container image (linux/amd64, linux/arm64):"
             echo

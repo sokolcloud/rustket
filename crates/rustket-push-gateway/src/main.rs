@@ -1,26 +1,30 @@
 //! `rustket-push-gateway <config.toml>` serves until SIGTERM or Ctrl-C;
 //! `rustket-push-gateway --check <config.toml>` validates the configuration and exits;
 //! `rustket-push-gateway --probe <config.toml>` reads one push token from standard input
-//! and says whether the configured Firebase project accepts it.
+//! and says whether the configured Firebase project accepts it;
+//! `rustket-push-gateway --check-apple <config.toml>` asks Apple with an invented device
+//! token whether it takes the configured keys.
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use rustket_push_gateway::apns::CheckReport;
 use rustket_push_gateway::clock::SystemClock;
 use rustket_push_gateway::gateway::ProbeReport;
 use rustket_push_gateway::limits::MAX_TOKEN_BYTES;
 use rustket_push_gateway::{Config, Gateway, Limits};
 
 const LOG_ENV: &str = "RUSTKET_PUSH_GATEWAY_LOG";
-const USAGE: &str = "usage: rustket-push-gateway <config.toml> | --check <config.toml> | --probe <config.toml> (token on standard input)";
+const USAGE: &str = "usage: rustket-push-gateway <config.toml> | --check <config.toml> | --probe <config.toml> (token on standard input) | --check-apple <config.toml>";
 
 #[derive(PartialEq, Eq)]
 enum Mode {
     Serve,
     Check,
     Probe,
+    CheckApple,
 }
 
 fn main() -> ExitCode {
@@ -28,6 +32,7 @@ fn main() -> ExitCode {
     let (mode, path) = match args.as_slice() {
         [flag, p] if flag == "--check" => (Mode::Check, PathBuf::from(p)),
         [flag, p] if flag == "--probe" => (Mode::Probe, PathBuf::from(p)),
+        [flag, p] if flag == "--check-apple" => (Mode::CheckApple, PathBuf::from(p)),
         [p] if !p.starts_with('-') => (Mode::Serve, PathBuf::from(p)),
         _ => {
             eprintln!("{USAGE}");
@@ -44,9 +49,13 @@ fn main() -> ExitCode {
     match mode {
         Mode::Check => {
             println!("ok");
+            if let Some(a) = &config.apns {
+                println!("Apple: {} ({})", a.topic, a.environments());
+            }
             return ExitCode::SUCCESS;
         }
         Mode::Probe => return probe(config),
+        Mode::CheckApple => return check_apple(config),
         Mode::Serve => {}
     }
     let filter = tracing_subscriber::EnvFilter::try_from_env(LOG_ENV)
@@ -123,6 +132,59 @@ fn probe(config: Config) -> ExitCode {
             println!("could not find out (client)");
             ExitCode::from(2)
         }
+    }
+}
+
+/// `--check-apple`: no log output, one line for each environment; exit 0 when Apple takes
+/// every key, 1 when it refuses one, 2 when that could not be found out.
+fn check_apple(config: Config) -> ExitCode {
+    if config.apns.is_none() {
+        eprintln!("the configuration has no [apns] section");
+        return ExitCode::from(2);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(_) => {
+            eprintln!("cannot start the runtime");
+            return ExitCode::from(2);
+        }
+    };
+    let found = runtime.block_on(async {
+        let gateway = Gateway::new(config, Limits::default(), Arc::new(SystemClock)).ok()?;
+        Some(gateway.check_apple().await)
+    });
+    let Some(found) = found else {
+        println!("could not find out (client)");
+        return ExitCode::from(2);
+    };
+    let (mut refused, mut unknown) = (false, false);
+    for (env, report) in found {
+        let env = env.as_str();
+        match report {
+            CheckReport::Taken => println!("Apple takes the key ({env})"),
+            CheckReport::Refused("TopicDisallowed" | "BadTopic", _) => {
+                refused = true;
+                println!(
+                    "Apple takes the key, but not for this app: is Push switched on for the App ID, is the key made for it? ({env})"
+                );
+            }
+            CheckReport::Refused(reason, meaning) => {
+                refused = true;
+                println!("Apple refuses the key ({env}): {reason}: {meaning}");
+            }
+            CheckReport::Unknown(kind) => {
+                unknown = true;
+                println!("could not find out ({env}): {kind}");
+            }
+        }
+    }
+    match (refused, unknown) {
+        (true, _) => ExitCode::from(1),
+        (_, true) => ExitCode::from(2),
+        _ => ExitCode::SUCCESS,
     }
 }
 

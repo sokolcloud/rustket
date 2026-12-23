@@ -6,8 +6,11 @@ use std::time::Duration;
 
 use rustket_push_gateway::Limits;
 use rustket_push_gateway::cache::Known;
+use rustket_push_gateway::decision::APPLE_REASONS;
 use serde_json::json;
 
+use crate::apple::{hex, message};
+use crate::fake_apple::{FakeApple, Say, TOPIC};
 use crate::support::*;
 
 /// Upstream answers per token (default 200); `0` closes the connection.
@@ -21,11 +24,14 @@ impl Upstream {
         let table: Arc<Mutex<HashMap<String, u16>>> = Arc::new(Mutex::new(HashMap::new()));
         let t = table.clone();
         let fake = Fake::start(move |r| {
-            let token = serde_json::from_slice::<serde_json::Value>(&r.body)
-                .ok()
-                .and_then(|v| v["token"].as_str().map(str::to_string))
+            // by hand: a body with half a surrogate pair is not parsed
+            let text = String::from_utf8_lossy(&r.body);
+            let token = text
+                .split("\"token\":\"")
+                .nth(1)
+                .and_then(|t| t.split('"').next())
                 .unwrap_or_default();
-            match t.lock().expect("lock").get(&token).copied().unwrap_or(200) {
+            match t.lock().expect("lock").get(token).copied().unwrap_or(200) {
                 0 => Action::Close,
                 s => Action::body(s, format!("upstream {s}").into_bytes()),
             }
@@ -238,15 +244,154 @@ async fn row4_probe_decides() {
 }
 
 #[tokio::test]
-async fn apn_is_always_relayed() {
+async fn a_foreign_apn_is_relayed() {
     let (up, google, gw) = setup().await;
-    for s in [200, 406, 500] {
-        let t = format!("apn-{s}");
-        up.set(&t, s);
-        let b = body(&t, json!({"topic": "io.github.sokolcloud.rustket"}));
-        assert_eq!(gw.post("apn", Some("Bearer "), &b).await.0, s);
+    let apple = FakeApple::start().await;
+    let with_apple = start_gateway(Setup {
+        upstream: up.fake.url(),
+        apns: Some(both(&apple, &apple)),
+        ..Setup::default()
+    })
+    .await;
+    // another app, a letter of ours in another case, and topics that cannot be read
+    let topics = [
+        Some(r#""chat.rocket.reactnative""#),
+        Some(r#""IO.github.sokolcloud.rustket""#),
+        Some(r#""io.github.sokolcloud.rustket\ud83d""#),
+        Some("5"),
+        Some("null"),
+        Some(r#"["io.github.sokolcloud.rustket"]"#),
+        None,
+    ];
+    let mut n = 0;
+    for gw in [&gw, &with_apple] {
+        for topic in topics {
+            for s in [200, 406, 500] {
+                n += 1;
+                let t = format!("apn-{n}-{s}");
+                up.set(&t, s);
+                let topic = topic.map_or(String::new(), |v| format!(r#","topic":{v}"#));
+                let b = format!(r#"{{"token":"{t}","options":{{"title":"x"{topic}}}}}"#);
+                let answer = gw.post("apn", Some("Bearer "), b.as_bytes()).await.0;
+                assert_eq!(answer, s, "{b}");
+                assert_eq!(
+                    up.fake.records().last().expect("relayed").body,
+                    b.as_bytes()
+                );
+            }
+        }
     }
     assert!(google.probes().is_empty() && google.sends().is_empty());
+    assert_eq!(apple.count(), 0);
+}
+
+fn both(production: &FakeApple, sandbox: &FakeApple) -> Apns {
+    Apns {
+        production: Some(production.url()),
+        sandbox: Some(sandbox.url()),
+        ..Apns::default()
+    }
+}
+
+/// Our app's push and its three other names.
+fn ours() -> [String; 4] {
+    ["", ".sandbox", ".voip", ".sandbox.voip"].map(|end| format!("{TOPIC}{end}"))
+}
+
+/// Without `[apns]`, with and without `[fcm]`: relayed it would lose its token, for
+/// Rocket.Chat's gateway answers 406 to it.
+#[tokio::test]
+async fn our_topic_is_refused_without_a_key() {
+    let up = Fake::start(|_| Action::status(406)).await;
+    let google = Google::start().await;
+    for google in [None, Some(google.fake.url())] {
+        let gw = start_gateway(Setup {
+            upstream: up.url(),
+            google,
+            ..Setup::default()
+        })
+        .await;
+        for topic in ours() {
+            let (status, text) = gw
+                .post("apn", Some("Bearer "), &body("ab12", message(&topic, "m")))
+                .await;
+            assert_eq!(status, 422, "{topic}");
+            assert!(
+                String::from_utf8_lossy(&text).contains("no Apple key"),
+                "{topic}"
+            );
+        }
+    }
+    assert_eq!(up.count(), 0);
+}
+
+#[tokio::test]
+async fn a_mistyped_topic_deletes_nothing() {
+    let up = Fake::start(|_| Action::status(406)).await;
+    let apple = FakeApple::start().await;
+    let google = Google::start().await;
+    for google in [None, Some(google.fake.url())] {
+        let gw = start_gateway(Setup {
+            upstream: up.url(),
+            google,
+            apns: Some(Apns {
+                topic: Some("io.github.sokolcloud.rustkte"),
+                ..both(&apple, &apple)
+            }),
+            ..Setup::default()
+        })
+        .await;
+        for topic in ours() {
+            let b = body("ab12", message(&topic, "m"));
+            assert_eq!(gw.post("apn", None, &b).await.0, 422, "{topic}");
+        }
+    }
+    assert_eq!((up.count(), apple.count()), (0, 0));
+}
+
+/// The gateway knows an own build only by the configured name: under another one it is a
+/// foreign app, with all that follows (the guides say so).
+#[tokio::test]
+async fn an_own_build_with_a_mistyped_topic_is_relayed() {
+    let up = Fake::start(|_| Action::status(406)).await;
+    let apple = FakeApple::start().await;
+    let mut answers = Vec::new();
+    for topic in ["org.example.App", "org.example.ap", "org.example.app"] {
+        let gw = start_gateway(Setup {
+            upstream: up.url(),
+            apns: Some(Apns {
+                topic: Some(topic),
+                ..both(&apple, &apple)
+            }),
+            ..Setup::default()
+        })
+        .await;
+        let b = body("ab12", message("org.example.app", "m"));
+        answers.push(gw.post("apn", None, &b).await.0);
+    }
+    assert_eq!(answers, [406, 406, 200]);
+    assert_eq!((up.count(), apple.count()), (2, 1));
+}
+
+/// The list of `workspaces` stands before everything, for our app too.
+#[tokio::test]
+async fn a_foreign_workspace_does_not_reach_apple() {
+    let up = Fake::start(|_| Action::status(200)).await;
+    let apple = FakeApple::start().await;
+    let gw = start_gateway(Setup {
+        upstream: up.url(),
+        workspaces: Some(vec!["mine".into()]),
+        apns: Some(both(&apple, &apple)),
+        ..Setup::default()
+    })
+    .await;
+    let mut options = message(TOPIC, "m");
+    for (id, want) in [("theirs", 401), ("mine", 200)] {
+        options["uniqueId"] = json!(id);
+        let b = body("ab12", options.clone());
+        assert_eq!(gw.post("apn", None, &b).await.0, want);
+    }
+    assert_eq!(apple.count(), 1);
 }
 
 /// Every combination of (classification, upstream answer, probe outcome, send outcome):
@@ -362,6 +507,50 @@ async fn the_406_rule_over_every_combination() {
     }
     assert_eq!(checked, 6 * 6 * 6 * 6);
     assert!(seen_406 > 0);
+
+    // our iPhone app: the upstream would answer 406 to each and is never asked
+    let up = Fake::start(|_| Action::status(406)).await;
+    let apple = FakeApple::start().await;
+    let refused = FakeApple::start().await;
+    refused.always(Some(Say::No(403, "InvalidProviderToken")));
+    let start = async |apns| {
+        start_gateway(Setup {
+            upstream: up.url(),
+            google: Some(google.fake.url()),
+            apns,
+            ..Setup::default()
+        })
+        .await
+    };
+    let working = start(Some(both(&apple, &apple))).await;
+    let key_refused = start(Some(both(&refused, &refused))).await;
+    let without = start(None).await;
+    let mut seen_406 = 0;
+    for status in [200u16, 400, 403, 404, 405, 406, 410, 413, 429, 500, 503] {
+        for reason in APPLE_REASONS.into_iter().chain(["", "Unheard"]) {
+            for (class, gw) in [
+                ("working", &working),
+                ("refused", &key_refused),
+                ("none", &without),
+            ] {
+                let t = hex(&format!("rule-{class}-{status}-{reason}"));
+                let say = if reason.is_empty() {
+                    Say::Raw(status, Vec::new())
+                } else {
+                    Say::No(status, reason)
+                };
+                apple.say(&t, [say]);
+                let (got, _) = gw.post("apn", None, &body(&t, message(TOPIC, "m"))).await;
+                let dead = status == 410 && ["Unregistered", "ExpiredToken"].contains(&reason);
+                let allowed = class == "working" && dead;
+                assert_eq!(got == 406, allowed, "{class} {status} {reason}: {got}");
+                seen_406 += u32::from(got == 406);
+                // a refusal of the key ends with its pause, not with the next answers
+                gw.clock.advance(60);
+            }
+        }
+    }
+    assert_eq!((seen_406, up.count()), (2, 0));
 }
 
 #[tokio::test]

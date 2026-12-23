@@ -1,8 +1,9 @@
 //! Rustket's push gateway: a Rocket.Chat server's `Push_gateway` points here. A `gcm`
-//! token that our Firebase project accepts is sent through Firebase Cloud Messaging;
-//! everything else is relayed as received to Rocket.Chat's gateway. See
-//! `docs/push-gateway.md`.
+//! token that our Firebase project accepts is sent through Firebase Cloud Messaging; an
+//! `apn` token registered by Rustket's iPhone app is sent to Apple; everything else is
+//! relayed as received to Rocket.Chat's gateway. See `docs/push-gateway.md`.
 
+pub mod apns;
 pub mod body;
 pub mod breaker;
 pub mod cache;

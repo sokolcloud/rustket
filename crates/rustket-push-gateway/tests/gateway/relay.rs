@@ -26,7 +26,7 @@ async fn fixtures_are_relayed_byte_for_byte() {
     let mut n = 0;
     for (service, names) in [("gcm", &GCM_FIXTURES[..]), ("apn", &APN_FIXTURES[..])] {
         for name in names {
-            let body = fixture(name);
+            let body = foreign(name);
             for auth in [Some("Bearer "), Some("Bearer abc.def"), None] {
                 let (status, _) = gw.post(service, auth, &body).await;
                 assert_eq!(status, 200, "{name}");
@@ -84,7 +84,7 @@ async fn upstream_answers_come_back() {
     let big: Vec<u8> = (0..10_000u32).map(|i| b'a' + (i % 26) as u8).collect();
     *wanted.lock().expect("lock") = (500, big.clone());
     let (got, got_body) = gw
-        .post("apn", Some("Bearer "), &fixture("dm.apn.json"))
+        .post("apn", Some("Bearer "), &foreign("dm.apn.json"))
         .await;
     assert_eq!(got, 500);
     assert_eq!(got_body, big[..4096].to_vec());
@@ -127,7 +127,7 @@ async fn upstream_closing_or_not_http_is_502() {
         })
         .await;
         let (s, _) = gw
-            .post("apn", Some("Bearer "), &fixture("dm.apn.json"))
+            .post("apn", Some("Bearer "), &foreign("dm.apn.json"))
             .await;
         assert_eq!(s, 502);
     }
@@ -210,7 +210,7 @@ async fn upstream_connect_is_bounded_by_the_connect_timeout() {
     .await;
     let started = std::time::Instant::now();
     let (s, _) = gw
-        .post("apn", Some("Bearer "), &fixture("dm.apn.json"))
+        .post("apn", Some("Bearer "), &foreign("dm.apn.json"))
         .await;
     // a connect timeout is a failure to reach the upstream (502), long before the deadline
     assert_eq!(s, 502);
@@ -259,7 +259,7 @@ async fn statuses_rocket_chat_cannot_use_become_502() {
         })
         .await;
         let (s, _) = gw
-            .post("apn", Some("Bearer "), &fixture("dm.apn.json"))
+            .post("apn", Some("Bearer "), &foreign("dm.apn.json"))
             .await;
         assert_eq!(s, 502, "{status}");
     }
@@ -273,7 +273,7 @@ async fn bytes_past_content_length_are_not_relayed() {
         ..Setup::default()
     })
     .await;
-    let body = fixture("dm.apn.json");
+    let body = foreign("dm.apn.json");
     let mut req = format!(
         "POST {} HTTP/1.1\r\nAuthorization: Bearer \r\nContent-Length: {}\r\n\r\n",
         push_path("apn"),

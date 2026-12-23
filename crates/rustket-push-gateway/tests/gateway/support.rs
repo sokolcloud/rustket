@@ -53,6 +53,34 @@ pub const APN_FIXTURES: [&str; 6] = [
     "long-text.apn.json",
 ];
 
+/// The app's name in the relayed copies of the fixtures.
+pub const FOREIGN_TOPIC: &str = "chat.rocket.reactnative";
+
+/// A fixture as another app's push: an `apn` one with a foreign `topic`, every other byte
+/// as captured. A `gcm` request names no app.
+pub fn foreign(name: &str) -> Vec<u8> {
+    let bytes = fixture(name);
+    if !name.ends_with(".apn.json") {
+        return bytes;
+    }
+    let text = String::from_utf8(bytes).expect("utf8");
+    let ours = format!("\"topic\":\"{}\"", crate::fake_apple::TOPIC);
+    assert_eq!(text.matches(&ours).count(), 1, "{name}");
+    text.replace(&ours, &format!("\"topic\":\"{FOREIGN_TOPIC}\""))
+        .into_bytes()
+}
+
+pub fn pem(kind: &str, der: &[u8]) -> String {
+    let b64 = STANDARD.encode(der);
+    let mut pem = format!("-----BEGIN {kind}-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).expect("ascii"));
+        pem.push('\n');
+    }
+    pem.push_str(&format!("-----END {kind}-----\n"));
+    pem
+}
+
 pub fn body(token: &str, options: Value) -> Vec<u8> {
     json!({"token": token, "options": options})
         .to_string()
@@ -65,14 +93,10 @@ pub fn test_key() -> &'static (String, Vec<u8>) {
     KEY.get_or_init(|| {
         let kp = KeyPair::generate(KeySize::Rsa2048).expect("generate test key");
         let der = AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&kp).expect("pkcs8");
-        let b64 = STANDARD.encode(der.as_ref());
-        let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
-        for line in b64.as_bytes().chunks(64) {
-            pem.push_str(std::str::from_utf8(line).expect("ascii"));
-            pem.push('\n');
-        }
-        pem.push_str("-----END PRIVATE KEY-----\n");
-        (pem, kp.public_key().as_ref().to_vec())
+        (
+            pem("PRIVATE KEY", der.as_ref()),
+            kp.public_key().as_ref().to_vec(),
+        )
     })
 }
 
@@ -627,6 +651,45 @@ pub struct Setup {
     pub workspaces: Option<Vec<String>>,
     pub allow_from: Option<Vec<String>>,
     pub limits: Option<Limits>,
+    pub apns: Option<Apns>,
+    /// Seconds the gateway's wall clock starts ahead of [`START`].
+    pub wall_ahead: u64,
+}
+
+/// The `[apns]` table: the addresses of the environments with a key.
+#[derive(Clone, Default)]
+pub struct Apns {
+    pub production: Option<String>,
+    pub sandbox: Option<String>,
+    pub topic: Option<&'static str>,
+    pub content: Option<&'static str>,
+}
+
+impl Apns {
+    /// The table's text; the key files go into `dir`.
+    pub fn text(&self, dir: &std::path::Path) -> String {
+        use crate::fake_apple::{KEY_ID, SANDBOX_KEY_ID, TEAM_ID, apple_key};
+        let mut text = format!("[apns]\nteam_id = \"{TEAM_ID}\"\n");
+        if let Some(t) = self.topic {
+            text.push_str(&format!("topic = \"{t}\"\n"));
+        }
+        if let Some(c) = self.content {
+            text.push_str(&format!("content = \"{c}\"\n"));
+        }
+        for (name, url, id, key) in [
+            ("production", &self.production, KEY_ID, 0),
+            ("sandbox", &self.sandbox, SANDBOX_KEY_ID, 1),
+        ] {
+            let Some(url) = url else { continue };
+            let file = dir.join(format!("{name}.p8"));
+            std::fs::write(&file, &apple_key(key).0).expect("write key");
+            text.push_str(&format!(
+                "[apns.{name}]\nkey_file = {}\nkey_id = \"{id}\"\napi_base = \"{url}\"\n",
+                json!(file.to_str().expect("utf8 path"))
+            ));
+        }
+        text
+    }
 }
 
 /// The binary's limits with a short wait before a second try at Google.
@@ -661,8 +724,11 @@ pub async fn start_gateway(setup: Setup) -> Gw {
             text.push_str(&format!("content = \"{c}\"\n"));
         }
     }
+    if let Some(a) = &setup.apns {
+        text.push_str(&a.text(&dir));
+    }
     let config = Config::from_toml(&text).expect("test config");
-    let clock = Arc::new(ManualClock::new(START));
+    let clock = Arc::new(ManualClock::new(START + setup.wall_ahead));
     let gateway = Arc::new(
         Gateway::new(
             config,
@@ -726,7 +792,8 @@ pub async fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Vec<u8>) {
 
 pub async fn read_answer(s: &mut TcpStream) -> (u16, Vec<u8>) {
     let mut out = Vec::new();
-    let _ = tokio::time::timeout(WAIT, s.read_to_end(&mut out)).await;
+    // longer than the gateway's deadline: its answer comes, however late
+    let _ = tokio::time::timeout(2 * WAIT, s.read_to_end(&mut out)).await;
     parse_answer(&out)
 }
 

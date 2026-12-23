@@ -156,7 +156,7 @@ async fn the_default_head_timeout_is_five_seconds() {
 }
 
 fn push_request() -> Vec<u8> {
-    let body = fixture("dm.apn.json");
+    let body = foreign("dm.apn.json");
     let mut req = format!(
         "POST {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
         push_path("apn"),
@@ -397,7 +397,7 @@ async fn peers_outside_allow_from_are_closed_unread() {
     .await;
     // more refused peers than slots: none keeps one
     for _ in 0..3 {
-        let (s, _) = gw.post("apn", None, &fixture("dm.apn.json")).await;
+        let (s, _) = gw.post("apn", None, &foreign("dm.apn.json")).await;
         assert_eq!(s, 0, "closed without an answer");
     }
     assert_eq!(up.count(), 0);
@@ -407,7 +407,7 @@ async fn peers_outside_allow_from_are_closed_unread() {
         ..Setup::default()
     })
     .await;
-    assert_eq!(gw.post("apn", None, &fixture("dm.apn.json")).await.0, 200);
+    assert_eq!(gw.post("apn", None, &foreign("dm.apn.json")).await.0, 200);
     // the same written IPv4-mapped
     for entry in ["::ffff:127.0.0.1", "::ffff:127.0.0.0/104"] {
         let gw = start_gateway(Setup {
@@ -417,7 +417,7 @@ async fn peers_outside_allow_from_are_closed_unread() {
         })
         .await;
         assert_eq!(
-            gw.post("apn", None, &fixture("dm.apn.json")).await.0,
+            gw.post("apn", None, &foreign("dm.apn.json")).await.0,
             200,
             "{entry}"
         );
@@ -490,7 +490,7 @@ async fn foreign_workspace_is_401() {
         200
     );
     assert_eq!(
-        gw.post("apn", Some("Bearer "), &fixture("dm.apn.json"))
+        gw.post("apn", Some("Bearer "), &foreign("dm.apn.json"))
             .await
             .0,
         200
@@ -524,7 +524,7 @@ async fn the_257th_request_is_503_at_once() {
         })
         .await,
     );
-    let body = Arc::new(fixture("dm.apn.json"));
+    let body = Arc::new(foreign("dm.apn.json"));
     let mut tasks = Vec::new();
     for _ in 0..MAX_IN_WORK {
         let (gw, body) = (gw.clone(), body.clone());
@@ -587,7 +587,7 @@ async fn a_stop_answers_what_is_left_503_at_the_end_of_its_grace() {
     })
     .await;
     let addr = gw.addr;
-    let b = fixture("dm.apn.json");
+    let b = foreign("dm.apn.json");
     let pending = tokio::spawn(async move { post_raw(addr, &push_path("apn"), None, &b).await.0 });
     up.wait_count(1).await;
     let started = std::time::Instant::now();
@@ -612,7 +612,7 @@ async fn the_default_grace_outlasts_the_deadline() {
 #[tokio::test]
 async fn expect_continue_is_answered() {
     let (up, _google, gw) = setup(None).await;
-    let b = fixture("dm.apn.json");
+    let b = foreign("dm.apn.json");
     let mut s = TcpStream::connect(gw.addr).await.expect("connect");
     let head = format!(
         "POST {} HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
@@ -646,7 +646,7 @@ async fn stop_lets_requests_in_flight_end() {
     })
     .await;
     let addr = gw.addr;
-    let b = fixture("dm.apn.json");
+    let b = foreign("dm.apn.json");
     let body = b.clone();
     let pending =
         tokio::spawn(async move { post_raw(addr, &push_path("apn"), None, &body).await.0 });
@@ -724,7 +724,7 @@ async fn the_port_stays_open_for_the_last_moment_of_a_stop() {
     })
     .await;
     let addr = gw.addr;
-    let b = fixture("dm.apn.json");
+    let b = foreign("dm.apn.json");
     let pending = tokio::spawn(async move { post_raw(addr, &push_path("apn"), None, &b).await.0 });
     up.wait_count(1).await;
     let _idle = TcpStream::connect(addr).await.expect("connect");

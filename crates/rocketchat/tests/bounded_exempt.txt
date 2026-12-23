@@ -195,6 +195,8 @@ crates/rustket-core/src/sidebar_layout.rs: KeptThread  LOCAL  a kept thread in R
 crates/rustket-core/src/sidebar_layout.rs: SectionId  LOCAL  a sidebar section id in Rustket's config
 crates/rustket-core/src/sidebar_layout.rs: SidebarGroup  LOCAL  a user-defined sidebar section in Rustket's config
 crates/rustket-core/src/word_filter.rs: HiddenWords  LOCAL  the user's hidden words in Rustket's config
+crates/rustket-push-gateway/src/apns/message.rs: Payload  TRANSPORT  the push gateway (not the client): the members of a push's payload that go to Apple, within the gateway's request body cap
+crates/rustket-push-gateway/src/apns/message.rs: RawSender  TRANSPORT  the push gateway (not the client): `sender` of a push's payload, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: CallOptions  TRANSPORT  the push gateway (not the client): `options` of a push request, read for the kind of its payload, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: CallPayload  TRANSPORT  the push gateway (not the client): the kind of a push (`notificationType`, `type`), within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: CallTop  TRANSPORT  the push gateway (not the client): a push request's envelope, read for the kind of its payload, within the gateway's request body cap
@@ -202,10 +204,16 @@ crates/rustket-push-gateway/src/body.rs: Ids  TRANSPORT  the push gateway (not t
 crates/rustket-push-gateway/src/body.rs: LenientGcm  TRANSPORT  the push gateway (not the client): `options.gcm` of a push request, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: LenientInt  TRANSPORT  the push gateway (not the client): a number of a push request, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: LenientStr  TRANSPORT  the push gateway (not the client): a string of a push request, within the gateway's request body cap
+crates/rustket-push-gateway/src/body.rs: RawApn  TRANSPORT  the push gateway (not the client): `options.apn` of a push request, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: RawOptions  TRANSPORT  the push gateway (not the client): `options` of a push request, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: RawTop  TRANSPORT  the push gateway (not the client): a push request's envelope, within the gateway's request body cap
+crates/rustket-push-gateway/src/body.rs: TopicOptions  TRANSPORT  the push gateway (not the client): `options.topic` of a push request, within the gateway's request body cap
+crates/rustket-push-gateway/src/body.rs: TopicTop  TRANSPORT  the push gateway (not the client): a push request's envelope, read for its topic, within the gateway's request body cap
+crates/rustket-push-gateway/src/config.rs: RawApns  ADMIN  the Apple part of the push gateway's configuration file, written by its operator
+crates/rustket-push-gateway/src/config.rs: RawApnsKey  ADMIN  one Apple key in the push gateway's configuration file, written by its operator
 crates/rustket-push-gateway/src/config.rs: RawConfig  ADMIN  the push gateway's configuration file, written by its operator
 crates/rustket-push-gateway/src/config.rs: RawFcm  ADMIN  the Firebase part of the push gateway's configuration file, written by its operator
+crates/rustket-push-gateway/src/decision.rs: Answer  TRANSPORT  the push gateway (not the client): the reason in Apple's answer, read up to limits::MAX_APPLE_BODY and compared with a list
 crates/rustket/src/screens/account/api.rs: PersonalToken  SELF  users.getPersonalAccessTokens: the user's own tokens
 crates/rustket/src/screens/account/api.rs: TotpSetup  SELF  2fa:enable: the user's own TOTP secret
 crates/rustket/src/screens/account/security.rs: DeviceSession  SELF  sessions/list: the user's own login sessions

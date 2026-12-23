@@ -20,9 +20,16 @@ pub enum Fate {
     UpstreamSilent,
     /// Firebase refused it, failed or was not asked.
     FirebaseFailed,
-    /// Refused by the gateway: a body it cannot use, a foreign workspace.
+    /// Apple took it.
+    AppleSent,
+    /// Apple refused it, failed or was not asked.
+    AppleFailed,
+    /// For our iPhone app, with nothing to show: the end of a call, a ringing too old.
+    NothingToShow,
+    /// Refused by the gateway: a body it cannot use, a foreign workspace, no
+    /// Apple key for this app.
     Refused,
-    /// Too many requests at once, or the deadline.
+    /// Too many requests at once, or the deadline. Last: [`FATES`] is counted from it.
     Overdue,
 }
 
@@ -67,6 +74,9 @@ impl Totals {
             firebase_failed = of(Fate::FirebaseFailed),
             refused = of(Fate::Refused),
             overdue = of(Fate::Overdue),
+            apple_sent = of(Fate::AppleSent),
+            apple_failed = of(Fate::AppleFailed),
+            nothing_to_show = of(Fate::NothingToShow),
             "pushes since the last such line"
         );
     }
@@ -94,6 +104,31 @@ impl Throttle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_fate_is_counted_once() {
+        use Fate::*;
+        let all = [
+            Sent,
+            Relayed,
+            TokenGone,
+            UpstreamRefused,
+            UpstreamSilent,
+            FirebaseFailed,
+            AppleSent,
+            AppleFailed,
+            NothingToShow,
+            Refused,
+            Overdue,
+        ];
+        assert_eq!(all.len(), FATES);
+        let totals = Totals::new(0);
+        for f in all {
+            totals.note(f, 0);
+        }
+        let counted = totals.0.lock().expect("lock");
+        assert_eq!(counted.by_fate, [1; FATES]);
+    }
 
     #[test]
     fn a_throttle_counts_what_it_holds_back() {

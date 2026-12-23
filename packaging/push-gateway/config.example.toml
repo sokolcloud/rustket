@@ -15,7 +15,7 @@ listen = "127.0.0.1:8787"
 # at least 32 characters of A-Z a-z 0-9 _ -, for example:  openssl rand -hex 24
 path_secret_file = "/etc/rustket-push-gateway/path_secret"
 
-# Where everything that is not Rustket's goes (the official apps, iOS). This default:
+# Where everything that is not Rustket's goes (the official apps). This default:
 # upstream = "https://gateway.rocket.chat"
 
 # Only these peers may connect (IP addresses and networks):
@@ -30,3 +30,19 @@ path_secret_file = "/etc/rustket-push-gateway/path_secret"
 # [fcm]
 # service_account = "/etc/rustket-push-gateway/fcm.json"
 # content = "full"      # or "id-only": Google sees no title and no text
+
+# Pushes for Rustket on the iPhone go to Apple, from version 0.2.0 on (an older gateway
+# does not start with this table). Apple's key for the app of Rustket's releases is only
+# for servers that its publisher runs; without the table such a push is refused.
+# Whether Apple takes the key:  rustket-push-gateway --check-apple <this file>
+# The line topic, commented twice, is only for a build of your own: its bundle id.
+# [apns]
+# team_id = "XXXXXXXXXX"
+# # topic = "org.example.app"
+# content = "full"               # or "id-only": Apple sees no title, no sender, no text
+# [apns.production]              # TestFlight and the App Store
+# key_file = "/etc/rustket-push-gateway/apns-production.p8"
+# key_id = "XXXXXXXXXX"
+# [apns.sandbox]                 # only for development builds
+# key_file = "/etc/rustket-push-gateway/apns-sandbox.p8"
+# key_id = "XXXXXXXXXX"

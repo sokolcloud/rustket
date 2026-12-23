@@ -113,6 +113,47 @@ pub const MAX_SHORT_TITLE: usize = 256;
 /// `options.userId` longer than this is not passed on as the `userId` data key.
 pub const MAX_USER_ID: usize = 128;
 
+/// How long the first try of a push at Apple may take, and any try that goes ahead at the
+/// gate while the others wait. A second try that does not go ahead has what is left of the
+/// deadline. Two tries of this length fit into [`REQUEST_DEADLINE`], and after the first
+/// at least [`RETRY_MIN_LEFT`] is left.
+pub const APPLE_TRY: Duration = Duration::from_secs(5);
+/// Largest payload Apple takes, in bytes.
+pub const MAX_APPLE_PAYLOAD: usize = 4096;
+/// In the short form for Apple: the cut of the title (and the sender) and of the text.
+pub const MAX_APPLE_TITLE: usize = 256;
+pub const MAX_APPLE_TEXT: usize = 512;
+/// Longest device token sent to Apple, in hex digits. Apple names no size.
+pub const MAX_DEVICE_TOKEN: usize = 512;
+/// Apple's answers are read up to this size.
+pub const MAX_APPLE_BODY: usize = 4 * 1024;
+/// ...and for at most this long after the status; then the reason counts as unknown.
+pub const APPLE_BODY_TIME: Duration = Duration::from_secs(2);
+/// How long Apple keeps a push for a phone that is off, in seconds.
+pub const APPLE_EXPIRY_SECS: u64 = 24 * 3600;
+/// How long a ringing is worth showing, in seconds from its making.
+pub const RINGING_SECS: u64 = 60;
+/// The token signed for Apple (a JWT) is made anew from this age on, in seconds...
+pub const APPLE_JWT_RENEW_SECS: u64 = 45 * 60;
+/// ...never used past this one (Apple refuses it at an hour)...
+pub const APPLE_JWT_MAX_SECS: u64 = 55 * 60;
+/// ...and not replaced before this one, which Apple forbids on one connection.
+pub const APPLE_JWT_MIN_SECS: u64 = 20 * 60;
+/// Wall and steady clock moved apart by more than this many seconds: the clock was set or
+/// the machine was paused, and the JWT's time is no longer right.
+pub const CLOCK_JUMP_SECS: u64 = 60;
+/// A jump makes a new JWT and a new connection at most this often.
+pub const CLOCK_JUMP_PAUSE_SECS: u64 = 60;
+/// After Apple refused the key or the topic it is not asked for this many seconds.
+pub const APPLE_REFUSED_PAUSE_SECS: u64 = 60;
+/// A device token Apple does not know is not asked about again for this many seconds...
+pub const WRONG_TOKEN_SECS: u64 = 6 * 3600;
+/// ...and at most so many are remembered; the oldest leaves first.
+pub const WRONG_TOKENS: usize = 4096;
+/// The connection to Apple is tried with a ping after an hour without traffic.
+pub const APPLE_PING_AFTER: Duration = Duration::from_secs(3600);
+pub const APPLE_PING_ANSWER: Duration = Duration::from_secs(10);
+
 /// Largest service-account file and path-secret file read at start.
 pub const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 pub const MAX_SECRET_FILE_BYTES: u64 = 4 * 1024;
@@ -127,6 +168,10 @@ pub const UNKNOWN_ADDRESS_REPORT_SECS: u64 = 60;
 pub const TOTALS_REPORT_SECS: u64 = 600;
 /// An upstream 4xx (but 406 and 422) or 5xx is logged at most this often per status.
 pub const UPSTREAM_STATUS_REPORT_SECS: u64 = 60;
+/// Each kind of refusal by Apple that is not about one push is logged at most this often.
+pub const APPLE_REPORT_SECS: u64 = 60;
+/// That a ringing came too late is logged at most this often.
+pub const LATE_RINGING_REPORT_SECS: u64 = 3600;
 
 /// How many of `wanted` client connections a process may hold that can open `files`
 /// files, so that those accepted ahead and the outbound calls find one too. Without
@@ -177,6 +222,7 @@ pub struct Limits {
     pub max_connections: usize,
     pub shutdown_grace: Duration,
     pub retry_wait: (Duration, Duration),
+    pub apple_try: Duration,
 }
 
 impl Default for Limits {
@@ -193,6 +239,7 @@ impl Default for Limits {
             max_connections: MAX_CONNECTIONS,
             shutdown_grace: SHUTDOWN_GRACE,
             retry_wait: RETRY_WAIT,
+            apple_try: APPLE_TRY,
         }
     }
 }
@@ -287,6 +334,23 @@ mod tests {
             Limits::default().refresh_bound(),
             Duration::from_millis(14_500)
         );
+        assert_eq!(APPLE_TRY, Duration::from_secs(5));
+        assert!(2 * APPLE_TRY + OUTBOUND_MARGIN < REQUEST_DEADLINE);
+        assert!(APPLE_TRY + RETRY_MIN_LEFT < REQUEST_DEADLINE);
+        // a connection that cannot be made is noticed as such
+        assert!(CONNECT_TIMEOUT < APPLE_TRY);
+        assert_eq!(MAX_APPLE_PAYLOAD, 4096);
+        assert_eq!(APPLE_EXPIRY_SECS, 86_400);
+        assert_eq!(RINGING_SECS, 60);
+        // Apple: a new one every 20 to 60 minutes
+        assert_eq!(
+            [APPLE_JWT_MIN_SECS, APPLE_JWT_RENEW_SECS, APPLE_JWT_MAX_SECS],
+            [20 * 60, 45 * 60, 55 * 60]
+        );
+        assert_eq!(APPLE_REFUSED_PAUSE_SECS, 60);
+        assert_eq!(APPLE_BODY_TIME, Duration::from_secs(2));
+        assert_eq!((WRONG_TOKEN_SECS, WRONG_TOKENS), (21_600, 4096));
+        assert_eq!(APPLE_PING_AFTER, Duration::from_secs(3600));
         let d = Limits::default();
         assert_eq!(d.max_in_work, MAX_IN_WORK);
         assert_eq!(d.request_deadline, REQUEST_DEADLINE);
@@ -294,5 +358,6 @@ mod tests {
         assert_eq!(d.head_read_timeout, HEAD_READ_TIMEOUT);
         assert_eq!(d.connect_timeout, CONNECT_TIMEOUT);
         assert_eq!(d.retry_wait, RETRY_WAIT);
+        assert_eq!(d.apple_try, APPLE_TRY);
     }
 }

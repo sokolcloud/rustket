@@ -293,25 +293,32 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
 ## Push gateway
 
 Full guide: `docs/push-gateway.md`. `crates/rustket-push-gateway` stands between a Rocket.Chat
-server and the push services: a token of Rustket's Android app goes out through Firebase,
-everything else (the official apps' tokens, every `apn` request) is forwarded unchanged to
-Rocket.Chat's own gateway.
+server and the push services: a token of Rustket's Android app goes out through Firebase, a
+push for Rustket's iPhone app (known by its topic) to Apple when the table `[apns]` has a key
+for it and is otherwise answered 422, never relayed; everything else (the official apps'
+tokens, every other `apn` topic) is forwarded unchanged to Rocket.Chat's own gateway.
 
 - A 406 makes the server delete the token for every user and app. The gateway answers it only
-  through `decision::send_reply` (a token cached as ours that Firebase reports `UNREGISTERED`)
-  and `decision::relay_reply` with `RelayBasis::Foreign` (the upstream's own 406 for a token
-  known not to be ours); whatever it could not find out is relayed with an upstream 406, 401
-  or 422 turned into 503. Keep the table test `the_406_rule_over_every_combination` green. A push
-  for an incoming call (`body::is_incoming_call`) is never retried by the server, so it passes an
-  open breaker (`src/breaker.rs`).
+  through `decision::send_reply` (a token cached as ours that Firebase reports `UNREGISTERED`),
+  `decision::apple_reply` (Apple's 410 with `Unregistered` or `ExpiredToken`; a `BadDeviceToken`
+  deletes nothing) and `decision::relay_reply` with `RelayBasis::Foreign` (the upstream's own
+  406 for a token known not to be ours); whatever it could not find out is relayed with an
+  upstream 406, 401 or 422 turned into 503. Keep the table test
+  `the_406_rule_over_every_combination` green. A push for an incoming call
+  (`body::is_incoming_call`) is never retried by the server, so it passes an open breaker
+  (`src/breaker.rs`); so does a ringing `videoconf` push to Apple (`apns::message::rings`),
+  whose repeat would come too late.
 - Rocket.Chat gives a request 20 seconds and never retries a failed or refused connection (only
   an HTTP error status): every request is answered within `limits::REQUEST_DEADLINE`, each
   outbound call fits what is left of it, and a relay keeps `limits::RELAY_RESERVE` whatever
-  Google does.
+  Google does. A push to Apple has one second try in all, also after a first without an answer
+  (`limits::APPLE_TRY`), with the same `apns-collapse-id`.
 - A relayed body is forwarded as the bytes received, never decoded and written again (the
   server cuts texts by UTF-16 units and can leave half a surrogate pair).
 - Nothing of a token, the `Authorization` header, the access token, the key, the request path
-  (it holds the secret) or a notification's content reaches a log line (`tests/logs.rs`).
+  (it holds the secret) or a notification's content reaches a log line (`tests/logs.rs`); nor
+  the JWT for Apple, the key id, the team id, or a `reqwest::Error` of a call to Apple (its
+  address holds the device token). An error about an Apple key never names its file.
 - Its outbound clients use `no_proxy()`. Inbound HTTP is the small server in `src/http.rs`
   (hyper's server needs `httpdate`, which is not in the lock); no new package for it.
 - The Firebase service-account key, an APNs key and a path secret never enter the repository,

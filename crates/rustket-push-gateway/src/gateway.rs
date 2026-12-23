@@ -10,20 +10,23 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use crate::body::{is_incoming_call, parse_fcm_options, parse_routing, replace_lone_surrogates};
+use crate::apns::message::{Built, build, rings};
+use crate::apns::{Apple, CheckReport};
+use crate::body::{is_incoming_call, parse_options, parse_routing, replace_lone_surrogates, topic};
 use crate::breaker::Breaker;
 use crate::cache::{Known, TokenCache, TokenHash};
 use crate::clock::Clock;
-use crate::config::Config;
+use crate::config::{Config, Content};
 use crate::decision::{
-    FailKind, Fixed, ProbeVerdict, RelayBasis, Reply, Route, SendOutcome, Service, Unavailable,
-    UpstreamAnswer, probe_verdict, relay_reply, route, send_reply,
+    ApnsEnv, AppleOutcome, AppleTopics, FailKind, Fixed, NoApple, ProbeVerdict, RelayBasis, Reply,
+    Route, SendOutcome, Service, Unavailable, UpstreamAnswer, apple_reply, probe_verdict,
+    relay_reply, route, send_reply,
 };
 use crate::fcm::{Firebase, build_data};
 use crate::http::{Body, BodyError, Head};
 use crate::limits::{
-    CLASSIFICATION_REPORT_SECS, Limits, MAX_BODY_BYTES, UNKNOWN_ADDRESS_REPORT_SECS,
-    UPSTREAM_STATUS_REPORT_SECS,
+    APPLE_REPORT_SECS, CLASSIFICATION_REPORT_SECS, LATE_RINGING_REPORT_SECS, Limits,
+    MAX_BODY_BYTES, UNKNOWN_ADDRESS_REPORT_SECS, UPSTREAM_STATUS_REPORT_SECS,
 };
 use crate::net::{ClientBuildError, client};
 use crate::oauth::{AccessTokens, Signer};
@@ -84,6 +87,26 @@ pub struct Gateway {
     /// Per upstream status worth an operator's eye (4xx, 5xx).
     upstream_reports: Mutex<HashMap<u16, Throttle>>,
     unknown_addresses: Mutex<Throttle>,
+    apple: Option<Senders>,
+    apple_topics: AppleTopics,
+    late_ringings: Mutex<Throttle>,
+    no_apple: Mutex<Throttle>,
+}
+
+/// Sending to Apple. An environment without a key has no sender.
+struct Senders {
+    production: Option<Apple>,
+    sandbox: Option<Apple>,
+    content: Content,
+}
+
+impl Senders {
+    fn get(&self, env: ApnsEnv) -> Option<&Apple> {
+        match env {
+            ApnsEnv::Production => self.production.as_ref(),
+            ApnsEnv::Sandbox => self.sandbox.as_ref(),
+        }
+    }
 }
 
 impl Gateway {
@@ -123,6 +146,26 @@ impl Gateway {
         if firebase.is_none() {
             tracing::info!("Firebase not configured: relay only");
         }
+        let (apple, apple_topics) = match &config.apns {
+            None => (None, AppleTopics::default()),
+            Some(a) => {
+                let sender = |env, key: &Option<_>| {
+                    key.as_ref()
+                        .map(|k| Apple::new(env, a, k, &limits, clock.clone()))
+                        .transpose()
+                };
+                let senders = Senders {
+                    production: sender(ApnsEnv::Production, &a.production)?,
+                    sandbox: sender(ApnsEnv::Sandbox, &a.sandbox)?,
+                    content: a.content,
+                };
+                tracing::info!(topic = %a.topic, environments = a.environments(), "Apple configured");
+                (
+                    Some(senders),
+                    AppleTopics::new(&a.topic, a.production.is_some(), a.sandbox.is_some()),
+                )
+            }
+        };
         tracing::info!(upstream_host = %upstream.host(), "upstream");
         Ok(Self {
             in_work: Arc::new(Semaphore::new(limits.max_in_work)),
@@ -134,6 +177,10 @@ impl Gateway {
             totals: Totals::new(clock.mono()),
             upstream_reports: Mutex::new(HashMap::new()),
             unknown_addresses: Mutex::new(Throttle::default()),
+            apple,
+            apple_topics,
+            late_ringings: Mutex::new(Throttle::default()),
+            no_apple: Mutex::new(Throttle::default()),
             upstream_breaker: Breaker::new("Rocket.Chat's gateway", clock.clone()),
             config,
             limits,
@@ -296,7 +343,26 @@ impl Gateway {
             }
         }
         let auth = head.authorization.as_deref();
-        let Some(fb) = &self.firebase else {
+        let topic = match service {
+            Service::Apn => topic(&bytes),
+            Service::Gcm => None,
+        };
+        // Our iPhone app's pushes never take the way of a gateway without keys.
+        let firebase = match route(service, topic.as_deref(), &self.apple_topics) {
+            Route::Apple(env) => {
+                return self
+                    .send_to_apple(env, &token, &bytes, &hash, deadline, trace)
+                    .await;
+            }
+            Route::AppleRefused(why) => {
+                trace.route = "apns-refused";
+                self.note_no_apple(why);
+                return Reply::fixed_status(Fixed::AppleNotSetUp);
+            }
+            Route::Relay => None,
+            Route::Firebase => self.firebase.as_ref(),
+        };
+        let Some(fb) = firebase else {
             trace.route = "relay";
             return self
                 .relay(
@@ -310,20 +376,6 @@ impl Gateway {
                 )
                 .await;
         };
-        if route(service, &token) == Route::Relay {
-            trace.route = "relay";
-            return self
-                .relay(
-                    service,
-                    bytes,
-                    auth,
-                    RelayBasis::Foreign,
-                    None,
-                    deadline,
-                    trace,
-                )
-                .await;
-        }
         match self.cache.get(&hash) {
             Some(Known::NotOurs) => {
                 trace.route = "relay";
@@ -552,7 +604,7 @@ impl Gateway {
         // Our own path decodes the strings of `options`: from a copy without lone
         // surrogates, which serde_json refuses.
         let fixed = replace_lone_surrogates(bytes);
-        let Some(options) = parse_fcm_options(&fixed) else {
+        let Some(options) = parse_options(&fixed) else {
             return Reply::fixed_status(Fixed::Unprocessable);
         };
         let Ok(data) = build_data(&options, fb.content) else {
@@ -590,6 +642,110 @@ impl Gateway {
             }
         }
         send_reply(outcome)
+    }
+
+    /// A push of our iPhone app. Whatever happens here, Rocket.Chat's gateway does not
+    /// see it.
+    async fn send_to_apple(
+        &self,
+        env: ApnsEnv,
+        token: &str,
+        bytes: &[u8],
+        hash: &TokenHash,
+        deadline: Instant,
+        trace: &mut Trace,
+    ) -> Reply {
+        trace.route = match env {
+            ApnsEnv::Production => "apns",
+            ApnsEnv::Sandbox => "apns-sandbox",
+        };
+        let Some((apple, content)) = self
+            .apple
+            .as_ref()
+            .and_then(|s| Some((s.get(env)?, s.content)))
+        else {
+            return Reply::fixed_status(Fixed::AppleNotSetUp);
+        };
+        let fixed = replace_lone_surrogates(bytes);
+        let Some(options) = parse_options(&fixed) else {
+            return Reply::fixed_status(Fixed::Unprocessable);
+        };
+        let push = match build(&options, content, self.clock.now()) {
+            Built::Push(p) => p,
+            Built::NothingToShow => {
+                trace.fate = Fate::NothingToShow;
+                return Reply::fixed_status(Fixed::Ok);
+            }
+            Built::TooLate => {
+                self.note_late_ringing();
+                trace.fate = Fate::NothingToShow;
+                return Reply::fixed_status(Fixed::Ok);
+            }
+            Built::TooLarge => {
+                tracing::warn!(token = %trace.short_hash, "message too large even in its short form");
+                return Reply::fixed_status(Fixed::Unprocessable);
+            }
+        };
+        let urgent = rings(&options);
+        drop(options);
+        drop(fixed);
+        let outcome = apple
+            .send(token, hash, &trace.short_hash, &push, urgent, deadline)
+            .await;
+        trace.fate = match outcome {
+            AppleOutcome::Sent => Fate::AppleSent,
+            AppleOutcome::Gone => Fate::TokenGone,
+            _ => Fate::AppleFailed,
+        };
+        apple_reply(outcome)
+    }
+
+    fn note_late_ringing(&self) {
+        let skipped = self
+            .late_ringings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .note(self.clock.mono(), LATE_RINGING_REPORT_SECS);
+        if let Some(skipped) = skipped {
+            tracing::warn!(
+                skipped,
+                "a ringing was too old: a repeat, or the server's clock is behind"
+            );
+        }
+    }
+
+    fn note_no_apple(&self, why: NoApple) {
+        let what = match why {
+            NoApple::NotConfigured => {
+                "a push for Rustket on the iPhone, and no Apple key for it: see the table [apns]"
+            }
+            NoApple::OtherTopic => {
+                "a push for Rustket on the iPhone, and [apns] topic names another app"
+            }
+            // The app registers no such token.
+            NoApple::Voip => return,
+        };
+        let skipped = self
+            .no_apple
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .note(self.clock.mono(), APPLE_REPORT_SECS);
+        if let Some(skipped) = skipped {
+            tracing::warn!(skipped, "{what}");
+        }
+    }
+
+    /// `--check-apple`: for each environment with a key, whether Apple takes it. One
+    /// request each, with an invented device token.
+    pub async fn check_apple(&self) -> Vec<(ApnsEnv, CheckReport)> {
+        let mut found = Vec::new();
+        for env in [ApnsEnv::Production, ApnsEnv::Sandbox] {
+            if let Some(apple) = self.apple.as_ref().and_then(|s| s.get(env)) {
+                let deadline = Instant::now() + self.limits.request_deadline;
+                found.push((env, apple.check(deadline).await));
+            }
+        }
+        found
     }
 
     /// `--probe`: what Firebase says about one token, with the same `validate_only`
