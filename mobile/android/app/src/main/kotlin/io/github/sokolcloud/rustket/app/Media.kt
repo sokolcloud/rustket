@@ -1,5 +1,8 @@
 package io.github.sokolcloud.rustket.app
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -10,6 +13,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 
 /** What a media screen shows. */
@@ -249,6 +253,46 @@ interface ViewerDecoder<T : Any> {
 
     /** The picture decoded as [plan] says; null when it cannot be. */
     fun decode(plan: ViewerDecode.Decode): T?
+}
+
+/**
+ * The viewer's picture over the stops of its screen: a [full]-size one is given back ([free]) when
+ * the screen stops or is left, and decoded again when it is back; what was [decoded] otherwise (a
+ * moving picture, "not a picture", "gone") stays. The screen draws nothing while it is stopped and
+ * may draw once more before it composes again, so whoever draws reads [dropped] as it draws. A
+ * repeated decode that [failed] (memory is short just then) changes nothing: the next start tries again.
+ */
+class ViewedPicture<T : Any>(
+    private val full: (T) -> Boolean,
+    private val free: (T) -> Unit,
+    private val failed: (T) -> Boolean = { false },
+) {
+    /** The last answer; given back already while [dropped]. */
+    var decoded by mutableStateOf<T?>(null)
+        private set
+
+    var dropped by mutableStateOf(false)
+        private set
+
+    /** One stretch of the screen being started: [decode] when there is no picture, then until the caller's cancel. */
+    suspend fun whileStarted(decode: suspend () -> T) {
+        if (decoded == null || dropped) {
+            val answer = decode()
+            if (!dropped || !failed(answer)) {
+                decoded = answer
+                dropped = false
+            }
+        }
+        try {
+            awaitCancellation()
+        } finally {
+            decoded?.takeIf { !dropped && full(it) }?.let {
+                // First: nobody draws it from here on.
+                dropped = true
+                free(it)
+            }
+        }
+    }
 }
 
 object Decoding {

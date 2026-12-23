@@ -818,9 +818,10 @@ class RoomSessionTest {
         room.older = { held.await() }
         s.jumpToFirstUnread()
         s.revealing.await("again") { it }
+        // The line comes first: a jump cancelled before its page is asked for never asks.
+        waitUntil("asked") { room.calls.count { it == "older" } == 2 + JumpRules.MAX_PAGES }
         s.hidden()
         assertFalse(s.revealing.value)
-        waitUntil("asked") { room.calls.count { it == "older" } == 2 + JumpRules.MAX_PAGES }
         // The page comes all the same, or fails: no further one is asked for, and nothing is said.
         held.countDown()
         Thread.sleep(200)

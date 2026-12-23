@@ -31,6 +31,7 @@ class TermsPushTest {
     private val stubs = CopyOnWriteArrayList<RestStub>()
     private val rustkets = CopyOnWriteArrayList<Rustket>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val logs = CopyOnWriteArrayList<String>()
 
     @Before
     fun assume() {
@@ -49,7 +50,7 @@ class TermsPushTest {
     }
 
     private fun core(r: Rustket, platform: FakePush, calls: FakePushCalls) =
-        AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = {}, push = platform, pushCalls = calls)
+        AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = { logs += it }, push = platform, pushCalls = calls)
 
     private suspend fun launched(core: AppCore): AppCore {
         core.launch()
@@ -109,7 +110,13 @@ class TermsPushTest {
         val r = Rustket.withHostSecrets(dirs, store).also { rustkets += it }
         val core = launched(core(r, platform, calls))
         assertFalse(core.terms.value.pending)
-        waitUntil("the token given at the start") { calls.given.isNotEmpty() }
+        try {
+            waitUntil("the token given at the start") { calls.given.isNotEmpty() }
+        } catch (e: AssertionError) {
+            // It ran out twice on a loaded machine and never when repeated: what the app did meanwhile.
+            val phases = core.accounts.value.map { it.timed.value.snapshot.phase.javaClass.simpleName }
+            throw AssertionError("${e.message}; accounts $phases, calls ${tokenCalls(platform, calls)}, log $logs", e)
+        }
         assertEquals(0, platform.fakeMessaging.deleteTries.get())
     }
 

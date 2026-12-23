@@ -329,7 +329,7 @@ class UserCardModel(
                         stateFlow.update { it.copy(card = null, loading = false, failure = CardRules.failure(e), canRetry = wait == null) }
                         if (wait != null) {
                             scope.launch {
-                                delay(wait.toLong())
+                                delay(wait.toSafeLong())
                                 synchronized(lock) { if (mine == asks) stateFlow.update { it.copy(canRetry = true) } }
                             }
                         }

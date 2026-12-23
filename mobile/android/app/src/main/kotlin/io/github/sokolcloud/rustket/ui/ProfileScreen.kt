@@ -367,7 +367,10 @@ private fun DeletePart(core: AppCore, entry: AccountEntry, state: ProfileState, 
     // the button: only when this window has the focus back, since the screen moves then by itself.
     val shown = running && !sheet
     val front = LocalWindowInfo.current.isWindowFocused
-    Column(Modifier.intoViewWhen(true.takeIf { shown && front }, settled = true), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Once for each deletion: the window's focus also comes back after a dialog or the notification shade.
+    var bring by remember(shown) { mutableStateOf(false) }
+    LaunchedEffect(shown, front) { if (shown && front) bring = true }
+    Column(Modifier.intoViewWhen(true.takeIf { bring }, settled = true), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Above the button: the part is the screen's last, a line under it would be past the edge.
         if (shown) Progress(str(R.string.mobile_delete_running), live = true)
         if (profile.deletion.allowed) {

@@ -18,6 +18,9 @@ import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -266,6 +269,36 @@ class CredentialCoreTest {
         first.profile.state.await("the profile closed") { !it.open }
         first.credentials.deciding = null
         second.credentials.deciding = null
+    }
+
+    /** A screen opened and left before the collector ran again: the state it finds equals the last one it handled. */
+    @Test
+    fun aScreenLeftBeforeTheNavigationWasLookedAtClosesItsModel() = runBlocking<Unit> {
+        val (core, entry) = started()
+        core.openAccountScreen(entry.serverId)
+        // The pass for the account's screen (on a slower machine the test only proves less).
+        Thread.sleep(200)
+        // Every thread of the app's dispatcher is busy.
+        val busy = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
+        val entered = java.util.concurrent.CountDownLatch(busy)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val blockers = CoroutineScope(Dispatchers.Default)
+        try {
+            repeat(busy) {
+                blockers.launch {
+                    entered.countDown()
+                    gate.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            core.openProfile(entry.serverId)
+            core.showProfile(entry.serverId)
+            assertTrue(entry.profile.state.value.open)
+            core.back(Screen.Profile(entry.serverId))
+        } finally {
+            gate.countDown()
+        }
+        entry.profile.state.await("the profile closed") { !it.open }
     }
 
     @Test

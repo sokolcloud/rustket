@@ -108,6 +108,28 @@ class TextsTest {
     }
 
     @Test
+    fun aVeryLongWaitIsNeverNegative() {
+        fun count(t: LocalizedText) = (t.args.single().value as TextValue.Count).value
+        val most = Long.MAX_VALUE / 1000 + 1
+        for (ms in listOf(Long.MAX_VALUE.toULong(), Long.MAX_VALUE.toULong() + 1u, ULong.MAX_VALUE)) {
+            assertEquals("$ms", (most + 59) / 60, count(ErrorText.rateLimited(ms)))
+            assertEquals("$ms", most, count(ProfileRules.rateLimitText(ms)))
+            assertEquals("$ms", most, count(CredentialRules.codeError(FfiException.RateLimited(ms))))
+            assertEquals("$ms", most, Countdown.secondsLeft(ms, 0))
+            val left = InviteRules.waitMs(ErrorInfo(ErrorKind.RateLimited(ms), null))!!
+            assertEquals("$ms", Long.MAX_VALUE, left)
+            assertEquals("$ms", most, count(InviteRules.waitLine(left)))
+        }
+        assertEquals(1L, count(InviteRules.waitLine(0)))
+        assertEquals(3L, count(InviteRules.waitLine(2_001)))
+        // Nor may "Try again" come at once: a wait is made into a Long only so.
+        val app = listOf(java.io.File("src/main/kotlin"), java.io.File("app/src/main/kotlin")).first { it.isDirectory }
+        for (f in app.walk().filter { it.extension == "kt" }) {
+            assertFalse(f.name, Regex("""(\bwait|retry\w*Ms|waitRetry\(mine, it)\)?\??\.toLong\(\)""").containsMatchIn(f.readText()))
+        }
+    }
+
+    @Test
     fun everyThrownErrorKeepsItsKind() {
         val thrown = listOf(
             FfiException.Internal("r"), FfiException.InvalidArgument("r"), FfiException.Unsupported("r"),

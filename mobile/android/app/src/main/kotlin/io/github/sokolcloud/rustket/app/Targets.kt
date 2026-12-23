@@ -105,7 +105,7 @@ class TargetSession(
                 val wait = (kind as? ErrorKind.RateLimited)?.retryAfterMs
                 stateFlow.value = TargetState.Failed(TargetText.failure(e, opening.target), retry, canRetry = retry && wait == null)
                 if (retry && wait != null) {
-                    delay(wait.toLong())
+                    delay(wait.toSafeLong())
                     stateFlow.update { s -> if (s is TargetState.Failed) s.copy(canRetry = true) else s }
                 }
                 return@launch

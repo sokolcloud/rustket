@@ -487,8 +487,8 @@ object CredentialRules {
         val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return text("app.error")
         return when (val k = info.kind) {
             is ErrorKind.RateLimited -> {
-                val ms = k.retryAfterMs?.toLong()?.takeIf { it > 0 } ?: return text("account.tfa_rate_limited_soon")
-                text("account.tfa_rate_limited", "s" to (ms + 999) / 1000)
+                val ms = k.retryAfterMs?.toSafeLong()?.takeIf { it > 0 } ?: return text("account.tfa_rate_limited_soon")
+                text("account.tfa_rate_limited", "s" to Countdown.seconds(ms))
             }
             ErrorKind.NotConnected -> text("mobile.admin.not_connected")
             ErrorKind.NotSignedIn -> text("mobile.error.not_signed_in")

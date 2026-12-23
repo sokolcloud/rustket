@@ -287,7 +287,7 @@ class DirectoryModel(
                         stateFlow.update { it.copy(loading = false, error = ErrorText.room(info), canRetry = wait == null) }
                         if (wait != null) {
                             waitJob = scope.launch {
-                                delay(wait.toLong())
+                                delay(wait.toSafeLong())
                                 synchronized(lock) { if (mine == query) stateFlow.update { it.copy(canRetry = true) } }
                             }
                         }

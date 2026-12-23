@@ -206,7 +206,7 @@ object InviteRules {
     }
 
     /** The rate limit's wait in [error], null for another error. */
-    fun waitMs(error: ErrorInfo): Long? = ((error.kind as? ErrorKind.RateLimited)?.retryAfterMs)?.toLong()?.coerceAtLeast(0)
+    fun waitMs(error: ErrorInfo): Long? = ((error.kind as? ErrorKind.RateLimited)?.retryAfterMs)?.toSafeLong()
 
     /** What the screen shows of [o]: each name where it belongs, by the title it was chosen with ([chosen]). */
     fun report(o: InviteOutcome, chosen: List<Chosen>): InviteReport {
@@ -273,7 +273,7 @@ object InviteRules {
     }
 
     /** The wait left, as the line under "Try again" says it. */
-    fun waitLine(leftMs: Long): LocalizedText = text("mobile.invite.wait", "count" to ((leftMs + 999) / 1000).coerceAtLeast(1))
+    fun waitLine(leftMs: Long): LocalizedText = text("mobile.invite.wait", "count" to Countdown.seconds(leftMs).coerceAtLeast(1))
 }
 
 /**

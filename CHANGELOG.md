@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cut, a status that could not be set says so under what was tapped, typing
   your current e-mail address as the new one says why nothing happens, and
   "File saved" and "End-to-end encryption enabled" are shown.
+- Android app: a picture open full screen is no longer kept in memory while
+  the app is in the background, and with the light theme there is no light
+  strip under it (or under a video) any more.
 - Android app: with the keyboard open in landscape or in a small
   split-screen window, a room and a thread showed no message and the text
   being typed could not be read; the top bar now gives way, the field keeps

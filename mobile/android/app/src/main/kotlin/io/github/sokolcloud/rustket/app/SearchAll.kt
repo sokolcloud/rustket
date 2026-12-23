@@ -1015,8 +1015,9 @@ class SearchAllHolder(private val make: (serverId: String, start: String) -> Sea
     fun switch(serverId: String?) {
         val old = flow.value
         if (old != null && old.serverId == serverId) return
-        flow.value = null
+        // Ended before it is seen to be gone: nothing typed meanwhile starts a search.
         old?.close()
+        flow.value = null
         if (serverId == null) return
         val text = start?.takeIf { it.first == serverId }?.second.orEmpty()
         start = null

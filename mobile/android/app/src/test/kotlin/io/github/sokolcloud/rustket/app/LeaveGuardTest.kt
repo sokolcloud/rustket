@@ -176,5 +176,7 @@ class LeaveGuardTest {
         assertEquals("s2", g.state.value?.serverId)
         g.cancelUnless { it == "s3" }
         assertNull(g.state.value)
+        // A sign-out comes after its answer was counted.
+        assertTrue(logouts.isEmpty())
     }
 }

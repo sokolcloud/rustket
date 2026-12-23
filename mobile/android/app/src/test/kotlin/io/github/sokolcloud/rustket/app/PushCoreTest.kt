@@ -4,7 +4,6 @@ import io.github.sokolcloud.rustket.HostLibrary
 import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
-import io.github.sokolcloud.rustket.ffi.AccountSnapshot
 import io.github.sokolcloud.rustket.ffi.HostDirs
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
 import io.github.sokolcloud.rustket.ffi.PushState
@@ -19,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -112,16 +110,6 @@ class PushCoreTest {
             pushStartWaitMs = waitMs,
             pushRoomWaitMs = roomWaitMs,
         )
-    }
-
-    /**
-     * Gives [entry] a state the facade never sent. The entry takes the facade's states no more:
-     * one still on its way (the first one, on a slow machine) would replace it.
-     */
-    private suspend fun setState(entry: AccountEntry, change: (AccountSnapshot) -> AccountSnapshot) {
-        entry.watcher.cancelAndJoin()
-        val t = entry.timedFlow.value
-        entry.timedFlow.value = TimedSnapshot(change(t.snapshot), t.receivedAtMs)
     }
 
     /** A started core with one (never signed-in) account; its id. */
@@ -497,7 +485,10 @@ class PushCoreTest {
         assertNull(core.nav.value.room)
         arrived.set(true)
         entry.viewFlow.value = after
-        core.nav.await("the room opened") { it.room == OpenRoom(sid, "new-room-id") }
+        // The facade knows no such room: the app leaves it again with a sentence, maybe before this looks.
+        waitUntil("the room opened") {
+            core.nav.value.room == OpenRoom(sid, "new-room-id") || core.messages.value.any { it.text.key == "mobile.room.closed_gone" }
+        }
         core.roomRequest.await("the request taken") { it == null }
         assertFalse(core.messages.value.any { it.text.key == "mobile.link.room_not_found" })
     }

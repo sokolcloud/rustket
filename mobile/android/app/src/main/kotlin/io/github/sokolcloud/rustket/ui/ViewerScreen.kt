@@ -1,9 +1,6 @@
 package io.github.sokolcloud.rustket.ui
 
 import android.animation.ValueAnimator
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -45,15 +42,17 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -73,7 +72,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -88,7 +86,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.scale
-import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Decoding
@@ -98,6 +98,7 @@ import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.LocalFile
 import io.github.sokolcloud.rustket.app.OpenMedia
 import io.github.sokolcloud.rustket.app.Screen
+import io.github.sokolcloud.rustket.app.ViewedPicture
 import io.github.sokolcloud.rustket.app.ViewerDecode
 import io.github.sokolcloud.rustket.app.ViewerDecoder
 import io.github.sokolcloud.rustket.app.ViewerKey
@@ -113,8 +114,12 @@ import kotlinx.coroutines.Dispatchers
 
 /** The viewer's picture once decoded. */
 private sealed interface Decoded {
-    /** A still picture; recycled when the viewer leaves it. */
-    class Still(val bitmap: Bitmap) : Decoded
+    /** A still picture; recycled when the viewer stops or leaves it ([ViewedPicture]). */
+    class Still(val bitmap: Bitmap) : Decoded {
+        // Taken now: a recycled bitmap has none.
+        val size = Size(bitmap.width.toFloat(), bitmap.height.toFloat())
+        val image = bitmap.asImageBitmap()
+    }
 
     /** A moving picture (GIF, WebP on API 28+), played while shown. */
     class Moving(val drawable: Drawable) : Decoded
@@ -191,6 +196,20 @@ private fun free(d: Decoded) {
 }
 
 private val MAIN = Handler(Looper.getMainLooper())
+
+/**
+ * The still picture of [viewed], and [thumb] in its size while the bitmap is dropped: one painter all
+ * the time, so that the zoom stays when the screen comes back.
+ */
+private class StillPainter(private val viewed: ViewedPicture<Decoded>, private val thumb: () -> ImageBitmap?) : Painter() {
+    override val intrinsicSize: Size
+        get() = (viewed.decoded as? Decoded.Still)?.size ?: Size.Unspecified
+
+    override fun DrawScope.onDraw() {
+        val image = if (viewed.dropped) thumb() else (viewed.decoded as? Decoded.Still)?.image
+        if (image != null) drawImage(image, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+    }
+}
 
 /**
  * Draws a [Drawable] as a Compose painter: an animated one plays while remembered, unless the
@@ -270,7 +289,8 @@ private class DrawablePainter(private val drawable: Drawable) : Painter(), Remem
  * download it whole) is done and decoded; progress
  * meanwhile, a failure with a retry (the thumbnail stays). Pinch zoom up to 8×, pan inside the
  * edges, a double tap between fitted and 2.5× ([ZoomRules]); a tap hides and shows the top bar
- * (the name, Save, Share, "Open with"). Back closes it; the bitmap is freed when it is left.
+ * (the name, Save, Share, "Open with"). Back closes it; the bitmap is freed when it is left, and
+ * while the screen is stopped ([ViewedPicture]).
  */
 @Composable
 fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
@@ -286,21 +306,25 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     LightBarIcons()
     val state = actor.state.value
     val done = (state as? DownloadState.Done)?.file
-    val decoded by produceState<Decoded?>(null, done) {
-        value = done?.let { f -> Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f) } }
-    }
-    DisposableEffect(decoded) {
-        val d = decoded
-        onDispose { d?.let(::free) }
-    }
     val thumb = media.thumb?.let { url -> media.box?.let { box -> rememberPicture(media.serverId, url, box.longerDp.dp) } }
     val thumbBitmap = ((thumb?.value as? PictureState.Loaded)?.picture as? Picture.Bitmap)?.image
+    val latestThumb by rememberUpdatedState(thumbBitmap)
+    // Without a thumbnail there is nothing to stay with: the file's actions then.
+    val viewed = remember(done) { ViewedPicture<Decoded>({ it is Decoded.Still }, ::free, failed = { it == Decoded.FileOnly && latestThumb != null }) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewed, lifecycle) {
+        val f = done ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewed.whileStarted { Decoding.keepOrFree(Dispatchers.Default, ::free) { decodeForViewer(f) } }
+        }
+    }
+    val decoded = viewed.decoded
     var bar by rememberSaveable { mutableStateOf(true) }
     val moving = (decoded as? Decoded.Moving)?.let { d -> remember(d) { DrawablePainter(d.drawable) } }
 
     Box(Modifier.fillMaxSize().background(Color.Black).padding(padding)) {
         val picture = when (val d = decoded) {
-            is Decoded.Still -> remember(d) { BitmapPainter(d.bitmap.asImageBitmap()) }
+            is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }
             is Decoded.Moving -> moving
             Decoded.FileOnly, Decoded.Gone -> null
             null -> thumbBitmap?.let { remember(it) { BitmapPainter(it) } }
@@ -309,7 +333,7 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
         if (picture != null) Zoomable(picture, media, onTap = { bar = !bar })
         if (decoded == Decoded.FileOnly) NotAPicture(media, actor)
         if (decoded == Decoded.Gone) FileGone(onDownload = startDecodable)
-        if (decoded == null) {
+        if (decoded == null || viewed.dropped) {
             // Over the thumbnail white words need a ground of their own.
             val worded = state is DownloadState.Running || state is DownloadState.Failed
             Column(
@@ -333,7 +357,7 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
                             Text(str(R.string.room_timeline_retry))
                         }
                     }
-                    // Downloaded, being decoded; or idle until the start above.
+                    // Downloaded, being decoded (again); or idle until the start above.
                     else -> if (thumbBitmap == null) DownloadRing(DownloadState.Running(0, null), str(R.string.mobile_viewer_loading), Modifier.size(40.dp))
                 }
             }
@@ -427,31 +451,21 @@ internal fun FileGone(onDownload: () -> Unit) {
     }
 }
 
+/** The system bars for a black screen (true), or as the app's look has them again (`MainActivity.applyBars`). */
+val LocalBlackBars = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
 /**
  * While shown: light status-bar and navigation-bar icons over a black screen (the viewer's, the
- * video's); the bars are given back as they were when it is left.
+ * video's), and the dark look's ground behind the navigation bar. Through the activity's own call:
+ * from Android 15 on that ground is a view of `enableEdgeToEdge`, not the window's colour.
  */
 @Composable
 internal fun LightBarIcons() {
-    val view = LocalView.current
-    DisposableEffect(view) {
-        val window = view.context.activity()?.window ?: return@DisposableEffect onDispose {}
-        val controller = WindowCompat.getInsetsController(window, view)
-        val status = controller.isAppearanceLightStatusBars
-        val navigation = controller.isAppearanceLightNavigationBars
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-        onDispose {
-            controller.isAppearanceLightStatusBars = status
-            controller.isAppearanceLightNavigationBars = navigation
-        }
+    val bars = LocalBlackBars.current
+    DisposableEffect(bars) {
+        bars(true)
+        onDispose { bars(false) }
     }
-}
-
-private tailrec fun Context.activity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.activity()
-    else -> null
 }
 
 /**

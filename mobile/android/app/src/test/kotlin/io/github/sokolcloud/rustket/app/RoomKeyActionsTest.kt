@@ -144,6 +144,8 @@ class RoomKeyActionsTest {
         // A second tap, or the switch, while it runs: nothing.
         m.run(RoomAction.RESET_ROOM_KEY)
         m.run(RoomAction.DISABLE_ENCRYPTION)
+        // Busy comes before the call is made.
+        io.github.sokolcloud.rustket.waitUntil("asked") { acted.isNotEmpty() }
         assertEquals(listOf(RoomAction.RESET_ROOM_KEY), acted.toList())
         assertTrue(posted.isEmpty())
         answer.complete(Unit)
@@ -154,6 +156,7 @@ class RoomKeyActionsTest {
         m.run(RoomAction.DISABLE_ENCRYPTION)
         io.github.sokolcloud.rustket.waitUntil("the refusal") { posted.size == 2 }
         assertEquals(text("admin.not_allowed"), posted[1])
+        assertEquals(listOf(RoomAction.RESET_ROOM_KEY, RoomAction.DISABLE_ENCRYPTION), acted.toList())
         m.close()
     }
 

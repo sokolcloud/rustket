@@ -4,6 +4,7 @@ import io.github.sokolcloud.rustket.HostLibrary
 import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Account
+import io.github.sokolcloud.rustket.ffi.AccountSnapshot
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FileToSend
 import io.github.sokolcloud.rustket.ffi.OwnProfile
@@ -17,6 +18,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,11 +27,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Pushes a new revision of [entry]'s state, as the facade does when the account's state changes. */
-internal fun bumpRevision(entry: AccountEntry) {
+/**
+ * Gives [entry] a state the facade never sent. The entry takes the facade's states no more:
+ * one still on its way (the first one, on a slow machine) would replace it.
+ */
+internal suspend fun setState(entry: AccountEntry, change: (AccountSnapshot) -> AccountSnapshot) {
+    entry.watcher.cancelAndJoin()
     val t = entry.timedFlow.value
-    entry.timedFlow.value = TimedSnapshot(t.snapshot.copy(revision = t.snapshot.revision + 1000u), t.receivedAtMs)
+    entry.timedFlow.value = TimedSnapshot(change(t.snapshot), t.receivedAtMs)
 }
+
+/** A new revision of [entry]'s state, as the facade sends when the account's state changes ([setState]). */
+internal suspend fun bumpRevision(entry: AccountEntry) = setState(entry) { it.copy(revision = it.revision + 1000u) }
 
 /**
  * [AppCore]'s wiring of the profile screen over a real `Rustket` (the facade's profile calls

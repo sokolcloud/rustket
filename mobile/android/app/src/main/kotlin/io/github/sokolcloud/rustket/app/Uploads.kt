@@ -454,6 +454,4 @@ object UploadStrip {
                 is UploadState.Failed -> UploadLine(row.id, row.name, size, null, waiting = false, failed = UploadText.of(s.error, send, maxBytes))
             }
         }
-
-    private fun ULong.toSafeLong(): Long = if (this > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else toLong()
 }

@@ -117,8 +117,8 @@ object ProfileRules {
 
     /** The server takes one save a minute: "try again in N s" from the facade's wait (rounded up), "shortly" without one. */
     fun rateLimitText(retryAfterMs: ULong?): LocalizedText {
-        val ms = retryAfterMs?.toLong()?.takeIf { it > 0 } ?: return text("account.err_rate_limited_soon")
-        return text("account.err_rate_limited", "s" to (ms + 999) / 1000)
+        val ms = retryAfterMs?.toSafeLong()?.takeIf { it > 0 } ?: return text("account.err_rate_limited_soon")
+        return text("account.err_rate_limited", "s" to Countdown.seconds(ms))
     }
 
     /** Whether leaving asks first: a field the user touched holds something other than the stored value. */

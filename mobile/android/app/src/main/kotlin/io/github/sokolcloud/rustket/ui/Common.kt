@@ -255,7 +255,8 @@ fun ScreenColumn(padding: PaddingValues, scroll: ScrollState = rememberScrollSta
 @Composable
 fun Progress(label: String, live: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = if (live) Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite } else Modifier) {
-        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        // Material's ring is a stop of its own, also inside a merged node; the words say it.
+        CircularProgressIndicator(modifier = Modifier.clearAndSetSemantics {}.size(20.dp), strokeWidth = 2.dp)
         Text(label, modifier = Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }

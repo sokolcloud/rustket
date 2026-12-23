@@ -101,7 +101,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
         val cancel = remember { FocusRequester() }
         Column(
             Modifier
-                .focusGoesOn(Triple(off, warned, screen.profile == null)) {
+                .focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm)) {
                     when {
                         off -> cancel.requestFocus()
                         !warned -> field.requestFocus()
@@ -142,11 +142,8 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
             DeleteRules.heldBack(s, screen)?.let { why ->
                 Quiet(tr(why))
                 if (screen.profile == null && screen.readFailure != null) {
-                    TextButton(
-                        onClick = { if (SubmitRules.takesTap(screen.loading, true)) entry.profile.retryRead() },
-                        enabled = SubmitRules.enabled(screen.loading, true),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
+                    // Goes away with its tap: the keyboard goes on to the field (above).
+                    TextButton(onClick = entry.profile::retryRead, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(str(R.string.login_retry))
                     }
                 }

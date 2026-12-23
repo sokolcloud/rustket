@@ -181,8 +181,7 @@ object ErrorText {
 
     /** A wait under two minutes in seconds, a longer one in minutes, both rounded up. */
     fun rateLimited(retryAfterMs: ULong?): LocalizedText {
-        val ms = retryAfterMs?.toLong() ?: return text("errors.rate_limited")
-        val seconds = ceilDiv(ms, 1000).coerceAtLeast(1)
+        val seconds = Countdown.seconds(retryAfterMs?.toSafeLong() ?: return text("errors.rate_limited")).coerceAtLeast(1)
         return if (seconds < 120) {
             text("mobile.error.rate_limited_seconds", "count" to seconds)
         } else {
@@ -384,9 +383,16 @@ object LoginText {
 object Countdown {
     /** Whole seconds left of [retryInMs] after [elapsedMs], rounded up; 0 once it has passed. */
     fun secondsLeft(retryInMs: ULong, elapsedMs: Long): Long {
-        val left = retryInMs.toLong() - elapsedMs.coerceAtLeast(0)
-        return if (left <= 0) 0 else ceilDiv(left, 1000)
+        val left = retryInMs.toSafeLong() - elapsedMs.coerceAtLeast(0)
+        return if (left <= 0) 0 else seconds(left)
     }
+
+    /** [ms] (not negative) in whole seconds, rounded up; whatever number a server sends. */
+    fun seconds(ms: Long): Long = ceilDiv(ms, 1000)
 }
 
-private fun ceilDiv(a: Long, b: Long): Long = (a + b - 1) / b
+// Never `a + b - 1`: the sum of a very large number is negative.
+private fun ceilDiv(a: Long, b: Long): Long = a / b + if (a % b > 0) 1 else 0
+
+/** A number of the facade's as a `Long`; one past its end is the largest, never negative. */
+internal fun ULong.toSafeLong(): Long = if (this > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else toLong()

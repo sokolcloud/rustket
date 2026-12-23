@@ -175,7 +175,7 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   again, the errors' sentences, sign-out, a file the facade removed), `MediaRulesTest` (what a
   tap on each attachment kind does in each state, the type handed to another app, the viewer's
   decode rules and sampling, a decoder that fails or runs out of memory, a decode freed after its
-  screen was left, the viewer's download caps, a picture shown as a file, the addresses the app
+  screen was left, the picture freed while its screen is stopped, the bars over a black screen, the viewer's download caps, a picture shown as a file, the addresses the app
   reads, what happens to a save's document, its zoom arithmetic, the viewer's and player's place in the
   navigation, when a sound's screen is left for good), `AudioControllerTest` (the player's
   states through a fake: download first, play, pause, seek, another sound, the screen left, a
@@ -378,7 +378,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   `CredentialCoreTest` (`AppCore`'s wiring: the sheet only over its profile screen and closed with
   it while a change goes on and is said, with its account too, a late pass of the navigation not
   closing what the screen or the sheet opened since, a navigation change during a pass handled
-  again, a sign-out and an account switch closing it, nothing of it in the saved navigation or a
+  again, a screen opened and left before the navigation was looked at (`AppCore.navChanges` counts the
+  changes: the state alone would equal the last one handled), a sign-out and an account switch closing it, nothing of it in the saved navigation or a
   new core), `DeleteAccountTest` (the own account's deletion: when its button takes a tap, each
   error's sentence, the last owner's lines, the login screen's line; its model over a fake facade:
   one call however often it is tapped, a wrong password or user name at the field, a last owner
@@ -1185,7 +1186,13 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   (`Decoding.keepOrFree`). Pinch zoom up to 8×, pan inside the edges, a double tap between
   fitted and 2.5× (`ZoomRules`); a tap hides and shows the bar (name, pause of an animation, Save, Share, "Open with");
   the status-bar and navigation-bar icons are light over the black screen (the video's too) and
-  given back as they were on leaving; Back closes it; the bitmap is freed when it is left. Not
+  given back as they were on leaving, and the light look's ground behind the navigation bar is dark
+  meanwhile (`LightBarIcons`, through `MainActivity.applyBars`, the one place that sets the bars: from
+  Android 15 on the ground is a view of `enableEdgeToEdge` and the window's colour is ignored; the
+  activity sets its own look in a `DisposableEffect`, before it).
+  Back closes it; a still picture's bitmap (up to 64 MB) is freed when the viewer is left and while its
+  screen is stopped, and decoded again on return: the thumbnail is drawn in its size meanwhile by the
+  same painter, so the zoom and the focus stay, also when that decode fails (`ViewedPicture`). Not
   restored after a process death (the room is).
 - A file card (`ui/FileCards`): a tap downloads it (a ring with the progress; a tap cancels) and
   opens it: `ACTION_VIEW` with the type `FileTypes.forOtherApp` gives (the download's

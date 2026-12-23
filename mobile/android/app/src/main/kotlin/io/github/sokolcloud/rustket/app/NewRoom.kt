@@ -481,7 +481,7 @@ class NewRoomForm(
                         stateFlow.update { it.copy(nameState = NameState.Failed(name, ErrorText.room(info), canRetry = wait == null)) }
                         if (wait != null) {
                             waitJob = scope.launch {
-                                delay(wait.toLong())
+                                delay(wait.toSafeLong())
                                 synchronized(lock) {
                                     if (mine == seq) {
                                         stateFlow.update { s ->

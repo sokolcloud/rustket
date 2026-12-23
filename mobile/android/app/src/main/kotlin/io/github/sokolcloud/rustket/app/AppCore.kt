@@ -348,6 +348,9 @@ class AppCore(
     private val accountsLock = Mutex()
     private val accountsFlow = MutableStateFlow<List<AccountEntry>>(emptyList())
     private val navFlow = MutableStateFlow(NavState())
+
+    /** Counts the changes of [navFlow], each after it. */
+    private val navChanges = MutableStateFlow(0L)
     private val messagesFlow = MutableStateFlow<List<UserMessage>>(emptyList())
     private val warningFlow = MutableStateFlow<LinkRoute.Warning?>(null)
     private val roomRequestFlow = MutableStateFlow<RoomRequest?>(null)
@@ -665,10 +668,8 @@ class AppCore(
             callOpenFlow.collectLatest { open ->
                 if (open == null) return@collectLatest
                 while (!CallRules.expired(open, clock())) delay(minOf(callLookMs, CallRules.until(open) + 1 - clock()).coerceAtLeast(1))
-                if (callOpenFlow.compareAndSet(open, null)) {
-                    callTaps.forget(open.tap)
-                    postFor(open.room, text("mobile.call.expired"))
-                }
+                val gone = synchronized(callTaps) { callOpenFlow.compareAndSet(open, null).also { if (it) callTaps.forget(open.tap) } }
+                if (gone) postFor(open.room, text("mobile.call.expired"))
             }
         }
         scope.launch {
@@ -695,7 +696,10 @@ class AppCore(
         }
         scope.launch {
             // A card belongs to the screen it was opened over: any change of the navigation closes it.
-            navFlow.collect { nav ->
+            // By the count of changes: a state left and come back to before this ran again equals the
+            // last one handled, and `navFlow` would drop it with what was opened meanwhile.
+            navChanges.collect {
+                val nav = navFlow.value
                 cardFlow.value?.let { c -> if (c.over != nav && navFlow.value != c.over) closeCard(c) }
                 // So does the report sheet (its text goes with it; a report under way goes on).
                 for (e in accountsFlow.value) e.report.closeUnless { over -> over == nav || navFlow.value == over }
@@ -703,18 +707,10 @@ class AppCore(
                 for (e in accountsFlow.value) e.calls.closeUnless { over -> over == nav || navFlow.value == over }
                 // Each model below is closed only if its screen is not on screen now: decided under the
                 // model's lock against the navigation as it is then (`closeUnless`), so that this pass,
-                // if it runs late for an older state, cannot close a model opened since.
-                // The decisions of one pass are taken one after another: when the navigation changed
-                // meanwhile, the pass runs again for the state now (a model kept for a state that has
-                // gone since would otherwise wait for the next change: StateFlow drops a value equal
-                // to the one this pass handles).
-                var pass = nav
-                while (true) {
-                    closeModels(pass)
-                    val now = navFlow.value
-                    if (now === pass) break
-                    pass = now
-                }
+                // if it runs late for an older state, cannot close a model opened since. The decisions
+                // of one pass are taken one after another: when the navigation changed meanwhile, the
+                // count has too, and a pass for the state now follows.
+                closeModels(nav)
                 // So does the invite link's sheet (the link goes with it).
                 inviteLinkFlow.value?.let { l -> if (l.over != nav && navFlow.value != l.over) closeInviteLink(l) }
             }
@@ -924,7 +920,10 @@ class AppCore(
     }
 
     /** Every change of the navigation: a thread stays only over its own room ([ScreenRules.normal]). */
-    private fun updateNav(change: (NavState) -> NavState) = navFlow.update { ScreenRules.normal(change(it)) }
+    private fun updateNav(change: (NavState) -> NavState) {
+        navFlow.update { ScreenRules.normal(change(it)) }
+        navChanges.update { it + 1 }
+    }
 
     // The room list
 
@@ -1579,14 +1578,18 @@ class AppCore(
         entry.calls.openSheet(room, roomName(room).orEmpty(), roomHeader(room)?.kind == RoomKind.Direct, navFlow.value)
     }
 
-    /** The taps that asked for a call, in any account: only the newest one's call opens. */
+    /**
+     * The taps that asked for a call, in any account: only the newest one's call opens. Its lock covers an
+     * address leaving [callOpenFlow] and its tap being forgotten: between the two an older join's address
+     * would be dropped for a tap that no longer counts.
+     */
     private val callTaps = CallTaps(clock)
 
     /** Holds [open] for the activity in place of an older one, unless (false) a newer tap asked for another call. */
-    private fun holdCall(open: CallOpen): Boolean {
+    private fun holdCall(open: CallOpen): Boolean = synchronized(callTaps) {
         if (!callTaps.newest(open.tap)) return false
         callOpenFlow.getAndUpdate { open }?.let { callTaps.forget(it.tap) }
-        return true
+        true
     }
 
     /**
@@ -1595,7 +1598,7 @@ class AppCore(
      * its sentence when it is too old or its address is not one this app opens. What is not opened
      * stops counting ([CallTaps]).
      */
-    fun takeCall(open: CallOpen): CallOpen? {
+    fun takeCall(open: CallOpen): CallOpen? = synchronized(callTaps) {
         if (!callOpenFlow.compareAndSet(open, null)) return null
         if (!callTaps.newest(open.tap)) {
             callTaps.forget(open.tap)
@@ -1608,7 +1611,7 @@ class AppCore(
         }
         callTaps.forget(open.tap)
         postFor(open.room, why)
-        return null
+        null
     }
 
     /** No app on the device takes the address of [open]. */
@@ -1624,7 +1627,7 @@ class AppCore(
     private fun dropCalls(entry: AccountEntry) {
         entry.calls.signedOut()
         val open = callOpenFlow.value?.takeIf { it.room.serverId == entry.serverId } ?: return
-        if (callOpenFlow.compareAndSet(open, null)) callTaps.forget(open.tap)
+        synchronized(callTaps) { if (callOpenFlow.compareAndSet(open, null)) callTaps.forget(open.tap) }
     }
 
     /** "Report user" on card [model]: the card's sheet closes (the report's outcome is said over the screen) and the report sheet opens. */
@@ -2448,8 +2451,6 @@ class AppCore(
         val file = account.download(url, name, maxBytes?.toULong(), listener)
         LocalFile(file.path, file.contentType, file.size.toSafeLong())
     }
-
-    private fun ULong.toSafeLong(): Long = if (this > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else toLong()
 
     /**
      * Runs [block] on the app's scope (I/O work of the screens that must outlive a rotation: a

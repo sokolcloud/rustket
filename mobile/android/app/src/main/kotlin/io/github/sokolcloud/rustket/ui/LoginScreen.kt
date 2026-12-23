@@ -27,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,7 +99,8 @@ fun LoginScreen(core: AppCore, entry: AccountEntry, snapshot: AccountSnapshot, p
         val unsure by entry.deletionUnsure.collectAsStateWithLifecycle()
         val keysReset by entry.keysReset.collectAsStateWithLifecycle()
         (snapshot.phase as? AccountPhase.SignedOut)?.let { phase ->
-            DeleteRules.signedOutLine(deleted, deleting, unsure, phase.reason, keysReset)?.let { Notice(tr(it)) }
+            // A line of its own for each: "is being deleted" and "was deleted" can follow each other quickly.
+            DeleteRules.signedOutLine(deleted, deleting, unsure, phase.reason, keysReset)?.let { key(it) { Notice(tr(it)) } }
         }
         if (LoginRules.errorAt(login) == LoginErrorAt.TOP) FormError(error)
         val prompt = login.twoFactor

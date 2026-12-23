@@ -153,6 +153,112 @@ class MediaRulesTest {
         assertEquals(listOf("late"), freed.toList())
     }
 
+    /** The viewer's picture over the stops of its screen (`ui/ViewerScreen` starts [ViewedPicture.whileStarted] with each start). */
+    @Test
+    fun theFullPictureIsGivenBackWhileTheScreenIsStopped() = kotlinx.coroutines.runBlocking<Unit> {
+        val seen = ArrayList<String>()
+        lateinit var v: ViewedPicture<String>
+        v = ViewedPicture({ it.startsWith("full") }, { seen += "$it dropped=${v.dropped}" }, failed = { it.startsWith("failed") })
+        var decodes = 0
+        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var answer = "full"
+        suspend fun started(until: () -> Boolean): kotlinx.coroutines.Job {
+            val job = launch {
+                v.whileStarted {
+                    decodes++
+                    gate?.await()
+                    "$answer$decodes"
+                }
+            }
+            kotlinx.coroutines.withTimeout(10_000) { while (!until()) kotlinx.coroutines.yield() }
+            return job
+        }
+        suspend fun kotlinx.coroutines.Job.stop() {
+            cancel()
+            join()
+        }
+        val first = started { v.decoded != null }
+        assertEquals("full1", v.decoded)
+        assertFalse(v.dropped)
+        first.stop()
+        // Marked before it is freed (a drawing in between must not touch it), and freed once.
+        assertEquals(listOf("full1 dropped=true"), seen)
+        // Back: still dropped until the new one is there; what it was stays known (its size, its place).
+        gate = kotlinx.coroutines.CompletableDeferred()
+        val second = started { decodes == 2 }
+        assertTrue(v.dropped)
+        assertEquals("full1", v.decoded)
+        // Stopped again while it decodes: nothing is freed twice.
+        second.stop()
+        assertEquals(1, seen.size)
+        gate = null
+        val third = started { !v.dropped }
+        assertEquals("full3", v.decoded)
+        third.stop()
+        assertEquals(listOf("full1 dropped=true", "full3 dropped=true"), seen)
+        // No memory for it just now: it stays what it was, nothing is freed again, and the next start tries again.
+        answer = "failed"
+        val short = started { decodes == 4 }
+        kotlinx.coroutines.yield()
+        assertEquals("full3" to true, v.decoded to v.dropped)
+        short.stop()
+        assertEquals(2, seen.size)
+        // The file went meanwhile: that answer stays, and is not asked for again.
+        answer = "gone"
+        val fourth = started { !v.dropped }
+        assertEquals("gone5", v.decoded)
+        fourth.stop()
+        assertFalse(v.dropped)
+        started { true }.let { job ->
+            kotlinx.coroutines.yield()
+            job.stop()
+        }
+        assertEquals(5, decodes)
+        assertEquals(2, seen.size)
+        // A first decode that failed is an answer.
+        val other = ViewedPicture<String>({ false }, {}, failed = { true })
+        val job = launch { other.whileStarted { "failed" } }
+        kotlinx.coroutines.withTimeout(10_000) { while (other.decoded == null) kotlinx.coroutines.yield() }
+        assertFalse(other.dropped)
+        job.stop()
+    }
+
+    private fun source(path: String): String {
+        val p = "src/main/kotlin/io/github/sokolcloud/rustket/$path"
+        val file = listOf(java.io.File(p), java.io.File("app/$p")).firstOrNull { it.isFile } ?: error("$p not found")
+        return SourceGuard.stripComments(file.readText())
+    }
+
+    /** No JVM test draws the viewer: a guard that its bitmap follows the screen's stops, is never drawn after, and keeps its zoom. */
+    @Test
+    fun theViewersBitmapFollowsTheScreensStops() {
+        val viewer = source("ui/ViewerScreen.kt")
+        assertTrue(Regex("""repeatOnLifecycle\(Lifecycle\.State\.STARTED\) \{\s+viewed\.whileStarted \{ Decoding\.keepOrFree\(""").containsMatchIn(viewer))
+        // One painter for the picture and its return: the zoom is remembered by painter.
+        assertTrue(viewer.contains("is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }"))
+        assertTrue(viewer.contains("var zoom by remember(painter)"))
+        // Read as it draws; the bitmap itself only where it is made and freed.
+        assertTrue(viewer.contains("val image = if (viewed.dropped) thumb() else (viewed.decoded as? Decoded.Still)?.image"))
+        assertEquals(listOf("d.bitmap.recycle"), Regex("""\bd\.bitmap\.\w+""").findAll(viewer).map { it.value }.toList())
+    }
+
+    /** Black screens: no light ground behind the navigation bar, and the activity's look never after theirs. */
+    @Test
+    fun theBarsOverABlackScreenAreDark() {
+        val viewer = source("ui/ViewerScreen.kt")
+        assertTrue(Regex("""DisposableEffect\(bars\) \{\s+bars\(true\)\s+onDispose \{ bars\(false\) \}""").containsMatchIn(viewer))
+        // From Android 15 on the window's colour is ignored: only the call that owns the ground sets it.
+        for (f in listOf("ui/ViewerScreen.kt", "ui/VideoScreen.kt", "MainActivity.kt")) assertFalse(f, source(f).contains("navigationBarColor"))
+        for (f in listOf("ui/ViewerScreen.kt", "ui/VideoScreen.kt")) assertTrue(f, source(f).contains("    LightBarIcons()\n"))
+        // Effects run in order, a launched one later.
+        val activity = source("MainActivity.kt")
+        assertTrue(Regex("""DisposableEffect\(dark\) \{\s+applyLook\(dark\)""").containsMatchIn(activity))
+        assertEquals(3, Regex("""applyLook\(""").findAll(activity).count())
+        assertTrue(Regex("""private fun applyBars\(dark: Boolean\) \{\s+enableEdgeToEdge\(""").containsMatchIn(activity))
+        assertTrue(activity.contains("remember(dark) { { black: Boolean -> applyBars(dark || black) } }"))
+        assertTrue(activity.contains("LocalBlackBars provides blackBars"))
+    }
+
     @Test
     fun onlyAnotherAppsContentAddressIsRead() {
         val own = "io.github.sokolcloud.rustket.files"

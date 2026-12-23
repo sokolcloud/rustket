@@ -241,7 +241,7 @@ class AdminCoreTest {
         // Any change of the navigation closes the sheet; the link is dropped with it.
         core.back(screen())
         core.inviteLink.await("closed") { it == null }
-        assertNull(sheet.state.value.link)
+        sheet.state.await("the link dropped") { it.link == null }
         // Opened again: asked again (a tap), once.
         core.openPanel(key, PanelKind.MEMBERS)
         core.openInviteLink(key)

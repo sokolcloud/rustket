@@ -189,7 +189,7 @@ class AppCoreTest {
         // The state that shows the login reaches the app on the callback thread, later than
         // the call's answer. Until then the app holds the one from before the login.
         entry.timed.await("pending") { it.snapshot.login?.browser != null }
-        entry.timedFlow.value = before
+        setState(entry) { before.snapshot }
         assertTrue(core.stillOpens(open))
     }
 

@@ -140,8 +140,11 @@ class DeleteCoreTest {
 
     private suspend fun signIn(core: AppCore, entry: AccountEntry) {
         entry.timed.await("options") { it.snapshot.phase is AccountPhase.SignedOut && it.snapshot.login?.options != null }
+        val before = entry.signIns
         core.loginPassword(entry.serverId, "alice", "alicepass")
         entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        // Counted beside the state: a deletion sent before that is taken for one of an earlier session.
+        waitUntil("the sign-in counted") { entry.signIns > before }
     }
 
     private suspend fun sheetOpen(core: AppCore, entry: AccountEntry) {

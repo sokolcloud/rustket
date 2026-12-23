@@ -237,7 +237,7 @@ class FindSearch(
                 answer.fold(
                     onSuccess = { r ->
                         stateFlow.value = FindState(text, r, asking = false, partial = !r.complete, canRetry = r.retryAfterMs == null)
-                        if (!r.complete) r.retryAfterMs?.let { waitRetry(mine, it.toLong()) }
+                        if (!r.complete) r.retryAfterMs?.let { waitRetry(mine, it.toSafeLong()) }
                     },
                     onFailure = { e ->
                         val info = ErrorText.info(e as FfiException)
@@ -250,7 +250,7 @@ class FindSearch(
                         log("find failed: ${e.javaClass.simpleName}")
                         val wait = (info.kind as? ErrorKind.RateLimited)?.retryAfterMs
                         stateFlow.update { it.copy(asking = false, partial = true, canRetry = wait == null) }
-                        wait?.let { waitRetry(mine, it.toLong()) }
+                        wait?.let { waitRetry(mine, it.toSafeLong()) }
                     },
                 )
             }

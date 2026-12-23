@@ -100,6 +100,7 @@ import io.github.sokolcloud.rustket.app.UploadStrip
 import io.github.sokolcloud.rustket.app.ViewerDecode
 import io.github.sokolcloud.rustket.app.ViewerRules
 import io.github.sokolcloud.rustket.app.text
+import io.github.sokolcloud.rustket.app.toSafeLong
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import java.io.File
@@ -230,8 +231,6 @@ private fun providerUri(context: Context, file: File): Uri? = try {
 } catch (_: IllegalArgumentException) {
     null
 }
-
-private fun ULong.toSafeLong(): Long = if (this > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else toLong()
 
 /** The attach button of the composer (48 dp); it opens the sheet of [AttachSheet]. */
 @Composable

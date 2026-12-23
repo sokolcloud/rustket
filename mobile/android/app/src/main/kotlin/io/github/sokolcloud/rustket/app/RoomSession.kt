@@ -1616,8 +1616,6 @@ interface CommandMark {
     }
 }
 
-private fun ULong.toSafeLong(): Long = if (this > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else toLong()
-
 /** Whether a failed row still is. */
 object RetryRules {
     fun stillFailed(snapshot: TimelineSnapshot?, id: String): Boolean =

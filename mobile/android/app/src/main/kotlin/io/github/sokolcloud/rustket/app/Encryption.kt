@@ -460,9 +460,9 @@ class EncryptionModel(
     @Volatile internal var statesSeen = 0
         private set
 
-    /** How many facade answers (unlock, read, save) were handled, dropped ones included (a test's seam). */
-    @Volatile internal var answersSeen = 0
-        private set
+    /** How many facade answers (unlock, read, save) were handled, dropped ones included (a test's seam): under the lock, so each to its end. */
+    internal val answersSeen: Int get() = synchronized(lock) { seen }
+    private var seen = 0
 
     /** A test's seam: runs first in [closeScreensUnless], before the lock (a test stalls the navigation's collector there). */
     @Volatile internal var deciding: (() -> Unit)? = null
@@ -593,7 +593,7 @@ class EncryptionModel(
             }
             if (error != null) log("encryption unlock failed: ${error.javaClass.simpleName}")
             synchronized(lock) {
-                answersSeen++
+                seen++
                 val u = unlockFlow.value
                 val here = u.open && u.visit == visit
                 if (error == null) {
@@ -686,7 +686,7 @@ class EncryptionModel(
             }
             if (error != null) log("encryption passphrase saved failed: ${error.javaClass.simpleName}")
             synchronized(lock) {
-                answersSeen++
+                seen++
                 val s = saveFlow.value
                 if (!s.open || s.visit != visit) return@launch
                 holdJob?.cancel()
@@ -769,7 +769,7 @@ class EncryptionModel(
             }
             answer.exceptionOrNull()?.let { log("encryption passphrase read failed: ${it.javaClass.simpleName}") }
             synchronized(lock) {
-                answersSeen++
+                seen++
                 val s = saveFlow.value
                 // Closed, opened anew, in the background or no longer waiting since: the answer is dropped.
                 if (!s.open || s.visit != visit || !front || s.waiting) return@launch
@@ -817,9 +817,9 @@ class LeaveGuard(
 
     val state: StateFlow<LeaveAsk?> = flow.asStateFlow()
 
-    /** How many answers of the facade were handled, dropped ones included (a test's seam). */
-    @Volatile internal var answersSeen = 0
-        private set
+    /** How many answers of the facade were handled, dropped ones included (a test's seam): under the lock, so each to its end. */
+    internal val answersSeen: Int get() = synchronized(lock) { seen }
+    private var seen = 0
 
     fun ask(serverId: String, leave: Leave) {
         val id: Long
@@ -838,7 +838,7 @@ class LeaveGuard(
                 true
             }
             val signOut = synchronized(lock) {
-                answersSeen++
+                seen++
                 val s = flow.value
                 if (s == null || s.id != id) return@launch
                 if (!shown(serverId)) {

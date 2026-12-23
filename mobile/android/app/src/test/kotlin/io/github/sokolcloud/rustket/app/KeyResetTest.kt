@@ -237,6 +237,6 @@ class KeyResetTest {
         }
         assertFalse(source("ui/CredentialSheet.kt").contains("openCredentials("))
         val login = source("ui/LoginScreen.kt")
-        assertTrue(login.contains("DeleteRules.signedOutLine(deleted, deleting, unsure, phase.reason, keysReset)?.let { Notice(tr(it)) }"))
+        assertTrue(login.contains("DeleteRules.signedOutLine(deleted, deleting, unsure, phase.reason, keysReset)?.let { key(it) { Notice(tr(it)) } }"))
     }
 }

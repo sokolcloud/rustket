@@ -20,7 +20,10 @@ import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -434,9 +437,14 @@ class CallsCoreTest {
         core.accounts.value.single { it.serverId == id }.calls.join(OpenRoom(id, "A"), "older")
         second.calls.join(OpenRoom(second.serverId, "A"), "newer")
         core.callOpen.await("newer") { it != null }
+        // The older address comes the moment the newer one is dropped, on the dropping thread's time.
+        val dropped = launch(Dispatchers.Unconfined) {
+            core.callOpen.first { it == null }
+            gate.complete(Unit)
+            Thread.sleep(200)
+        }
         core.logout(second.serverId)
-        core.callOpen.await("dropped") { it == null }
-        gate.complete(Unit)
+        dropped.join()
         val open = core.callOpen.await("older") { it != null }!!
         assertEquals("$ADDRESS/older", open.url)
         assertSame(open, core.takeCall(open))

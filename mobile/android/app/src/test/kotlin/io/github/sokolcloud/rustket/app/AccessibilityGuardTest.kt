@@ -903,6 +903,8 @@ class AccessibilityGuardTest {
                 assertTrue("$file: $call", fine)
             }
         }
+        // The ring merges itself and would be a stop inside the line.
+        assertTrue(function(ui("Common.kt"), "fun Progress(").contains("CircularProgressIndicator(modifier = Modifier.clearAndSetSemantics {}.size("))
         assertEquals(1, calls(ui("TermsScreen.kt"), Regex("""\bSubmitButton\(""")).size)
         assertTrue(ui("TermsScreen.kt").contains("Column(Modifier.keyScroll(scroll) { scroll.viewportSize }"))
         assertTrue(ui("ReportSheet.kt").contains("FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)"))
@@ -913,7 +915,9 @@ class AccessibilityGuardTest {
         val code = ui("DeleteAccountSheet.kt")
         val sheet = function(code, "fun DeleteAccountSheet(")
         // To the texts or "Cancel", never to "Delete anyway".
-        assertTrue(sheet.contains(".focusGoesOn(Triple(off, warned, screen.profile == null)) {"))
+        assertTrue(sheet.contains(".focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm)) {"))
+        // It goes with its tap: nothing about it is busy.
+        assertTrue(sheet.contains("TextButton(onClick = entry.profile::retryRead, modifier"))
         assertTrue(sheet.contains(Regex("""off -> cancel\.requestFocus\(\)\s+!warned -> field\.requestFocus\(\)\s+scroll\.maxValue > 0 -> texts\.requestFocus\(\)\s+else -> cancel\.requestFocus\(\)""")))
         assertTrue(sheet.contains("Column(Modifier.focusRequester(texts).keyScroll(scroll) { scroll.viewportSize }"))
         assertTrue(function(code, "private fun OwnerWarning(").contains("semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }"))
@@ -926,10 +930,11 @@ class AccessibilityGuardTest {
         assertFalse(field.contains("liveRegion"))
         assertTrue(field.contains("error?.let { { Text(it) } }"))
         assertTrue(field.contains("Modifier.fillMaxWidth().focusRequester(focus).semantics { if (error != null) error(error) }"))
-        // The closed sheet's line comes into view with its button, once the screen came to rest.
+        // The closed sheet's line comes into view with its button, once the screen came to rest, and once for each deletion.
         val part = function(ui("ProfileScreen.kt"), "private fun DeletePart(")
         assertTrue(part.contains("val shown = running && !sheet"))
-        assertTrue(part.contains("Column(Modifier.intoViewWhen(true.takeIf { shown && front }, settled = true)"))
+        assertTrue(part.contains("var bring by remember(shown) { mutableStateOf(false) }\n    LaunchedEffect(shown, front) { if (shown && front) bring = true }"))
+        assertTrue(part.contains("Column(Modifier.intoViewWhen(true.takeIf { bring }, settled = true)"))
         assertTrue(part.contains("if (shown) Progress(str(R.string.mobile_delete_running), live = true)"))
         assertTrue(part.contains("onClick = { if (SubmitRules.takesTap(running, enabled)) core.openDeletion(entry.serverId) },\n                enabled = SubmitRules.enabled(running, enabled),"))
     }

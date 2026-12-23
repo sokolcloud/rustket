@@ -26,8 +26,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -70,6 +72,7 @@ import io.github.sokolcloud.rustket.ffi.AppLanguage
 import io.github.sokolcloud.rustket.ffi.ConnectionState
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ui.AppShell
+import io.github.sokolcloud.rustket.ui.LocalBlackBars
 import io.github.sokolcloud.rustket.ui.LocalPictures
 import io.github.sokolcloud.rustket.ui.ProvideClock
 import io.github.sokolcloud.rustket.ui.RustketTheme
@@ -105,14 +108,19 @@ class MainActivity : ComponentActivity() {
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
     /**
-     * The system bars' icons and the window's background for the app's light or dark look: dark
-     * icons on a light app, light ones on a dark app, whatever the system's mode.
+     * The system bars' icons and grounds: dark icons over a light screen, light ones over a dark
+     * one, whatever the system's mode. The only place that sets them.
      */
-    private fun applyLook(dark: Boolean) {
+    private fun applyBars(dark: Boolean) {
         enableEdgeToEdge(
             statusBarStyle = if (dark) SystemBarStyle.dark(TRANSPARENT) else SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
             navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),
         )
+    }
+
+    /** The system bars and the window's background for the app's light or dark look. */
+    private fun applyLook(dark: Boolean) {
+        applyBars(dark)
         // What shows before the first frame and behind a recreation: the scheme's background.
         window.setBackgroundDrawable(rustketColors(this, dark).background.toArgb().toDrawable())
     }
@@ -168,11 +176,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by core.appSettings.collectAsStateWithLifecycle()
             val dark = ThemeRules.dark(settings.theme, isSystemInDarkTheme())
-            LaunchedEffect(dark) { applyLook(dark) }
+            // Not a LaunchedEffect: on a rotation that would come after the viewer's own bars (LightBarIcons).
+            DisposableEffect(dark) {
+                applyLook(dark)
+                onDispose {}
+            }
+            val blackBars = remember(dark) { { black: Boolean -> applyBars(dark || black) } }
             NotificationPermission(core)
             RustketTheme(darkTheme = dark) {
                 ProvideClock(settings.clock) {
-                    CompositionLocalProvider(LocalPictures provides app.pictures) {
+                    CompositionLocalProvider(LocalPictures provides app.pictures, LocalBlackBars provides blackBars) {
                         AppShell(core) {
                             val model: DiagnosticsViewModel = viewModel()
                             val state by model.state.collectAsStateWithLifecycle()
