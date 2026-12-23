@@ -687,6 +687,237 @@ fn policy_templates_match_the_readers() {
     assert_eq!(domain, rustket::BUNDLE_ID);
 }
 
+/// The files under `dir` (relative to the root), without build folders.
+fn files_under(dir: &str, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(root().join(dir)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let path = format!("{dir}/{name}");
+        let kind = entry.file_type().unwrap();
+        if kind.is_file() {
+            out.push(path);
+        } else if kind.is_dir() && !matches!(&*name, "out" | "build" | "target" | "node_modules") {
+            files_under(&path, out);
+        }
+    }
+}
+
+/// The word after `command` in each of the lines of `text` that have it
+/// (PowerShell's `throw` lines name it in their message).
+fn arguments<'a>(text: &'a str, command: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter(|l| !l.contains("throw '"))
+        .filter_map(|l| l.split_once(command)?.1.split_whitespace().next())
+        .collect()
+}
+
+/// The jobs of a workflow as (name, text); an action counts as one job.
+/// `code` has no comments.
+fn jobs(code: &str) -> Vec<(&str, String)> {
+    let Some((_, all)) = code.split_once("\njobs:\n") else {
+        return vec![("action", code.to_owned())];
+    };
+    let mut out: Vec<(&str, String)> = Vec::new();
+    for line in all.lines() {
+        let name = line
+            .strip_prefix("  ")
+            .filter(|l| !l.starts_with(' '))
+            .and_then(|l| l.trim_end().strip_suffix(':'));
+        if let Some(name) = name {
+            out.push((name, String::new()));
+        } else if let Some((_, text)) = out.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    out
+}
+
+/// A step that installs the pinned Rust, itself or through the script or
+/// the action that does.
+fn installs_rust(step: &str) -> bool {
+    [
+        "rustup toolchain install ",
+        "packaging/windows/ci-toolchain.ps1",
+        "uses: ./.github/actions/android-toolchain",
+    ]
+    .iter()
+    .any(|s| step.contains(s))
+}
+
+/// A step that runs cargo, itself or through a script of the repository.
+/// Not `mobile/ios/walks.sh`: in CI it gets the mock server's program built.
+fn runs_cargo(step: &str) -> bool {
+    // A cache key names the scripts, it does not run them.
+    let step: String = step
+        .lines()
+        .filter(|l| !l.contains("hashFiles("))
+        .collect::<Vec<_>>()
+        .join("\n");
+    [
+        "cargo ",
+        "build-rust.sh",
+        "dev/ios-kit.sh",
+        "gradlew",
+        "packaging/notices.py",
+        "packaging/test.sh",
+        "packaging/windows/build.ps1",
+    ]
+    .iter()
+    .any(|s| step.contains(s))
+        || step.contains("packaging/macos/build.sh")
+            && !step.contains("PREBUILT_APP: 1")
+            && !step.contains("bash -n packaging/macos/build.sh")
+}
+
+/// What is wrong with a workflow's or an action's jobs: a step that runs
+/// cargo without the pinned Rust installed before it, which would build with
+/// the runner image's own stable. An install step with an `if` serves only
+/// the steps with the same one.
+fn unpinned_steps(code: &str) -> Vec<String> {
+    let condition = |step: &str| {
+        step.lines()
+            .find_map(|l| l.trim_start_matches([' ', '-']).strip_prefix("if: "))
+            .map(str::to_owned)
+    };
+    let mut wrong = Vec::new();
+    for (name, text) in jobs(code) {
+        let Some((head, _)) = text.split_once("steps:\n") else {
+            continue;
+        };
+        let steps = &text[head.len() + "steps:\n".len()..];
+        let indent = steps.len() - steps.trim_start_matches(' ').len();
+        let start = format!("\n{}- ", " ".repeat(indent));
+        let mut installed: Vec<Option<String>> = Vec::new();
+        for step in format!("\n{steps}").split(&start).skip(1) {
+            let when = condition(step);
+            if installs_rust(step) {
+                installed.push(when);
+            } else if runs_cargo(step) && !installed.iter().any(|i| i.is_none() || *i == when) {
+                wrong.push(format!("{name}: {}", step.lines().next().unwrap()));
+            }
+        }
+    }
+    wrong
+}
+
+/// CI and the release build with the one exact Rust version in
+/// `.github/rust-version`: no workflow, action or script installs or uses a
+/// channel, which could change between a green CI and the release.
+#[test]
+fn ci_pins_the_rust_version() {
+    let pinned = read(".github/rust-version");
+    let numbers = |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().unwrap()).collect() };
+    let version = numbers(pinned.strip_suffix('\n').unwrap());
+    assert_eq!(version.len(), 3, "an exact version: {pinned}");
+    let manifest = read("Cargo.toml");
+    let least = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("rust-version = \"")?.strip_suffix('"'))
+        .unwrap();
+    assert!(version >= numbers(least), "{pinned} is below {least}");
+
+    let mut files = Vec::new();
+    for dir in [
+        ".github",
+        "packaging",
+        "dev",
+        "mobile/ios",
+        "mobile/android",
+    ] {
+        files_under(dir, &mut files);
+    }
+    let mut installing = Vec::new();
+    for file in files {
+        let script = [".yml", ".yaml", ".sh", ".ps1", ".py"]
+            .iter()
+            .any(|e| file.ends_with(e));
+        if !script {
+            continue;
+        }
+        let code = without_comments(&read(&file));
+        for line in code.lines() {
+            let words: Vec<&str> = line
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .map(|w| w.trim_matches('_'))
+                .collect();
+            let rust = line.to_lowercase().contains("rustup")
+                || line.contains("toolchain")
+                || line.contains("cargo +")
+                || line.contains("rustc +");
+            assert!(
+                !rust
+                    || !words
+                        .iter()
+                        .any(|w| matches!(*w, "stable" | "beta" | "nightly")),
+                "{file}: {line}"
+            );
+            for banned in [
+                "rust-toolchain@",
+                "RUSTUP_TOOLCHAIN",
+                "rustup update",
+                "rustup install",
+                "rustup toolchain add",
+                "sh.rustup.rs",
+            ] {
+                assert!(!line.contains(banned), "{file}: {line}");
+            }
+        }
+        if file.starts_with(".github/") && file.ends_with(".yml") {
+            assert_eq!(unpinned_steps(&code), [""; 0], "{file}");
+            // The check sees the builds: without the installs it fails.
+            let builds = jobs(&code).iter().any(|(_, j)| installs_rust(j));
+            let without = code
+                .replace("rustup toolchain install ", "true ")
+                .replace("ci-toolchain.ps1", "none.ps1")
+                .replace("actions/android-toolchain", "actions/none");
+            assert_eq!(!unpinned_steps(&without).is_empty(), builds, "{file}");
+        }
+        let installs = arguments(&code, "rustup toolchain install ");
+        let defaults = arguments(&code, "rustup default ");
+        assert_eq!(installs, defaults, "{file}: installs what it uses");
+        if installs.is_empty() {
+            continue;
+        }
+        let (reads, argument) = if file.ends_with(".ps1") {
+            (
+                "$rust = (Get-Content (Join-Path $PSScriptRoot '../../.github/rust-version') -Raw).Trim()\n",
+                "\"$rust-$triple\"",
+            )
+        } else {
+            ("rust=\"$(cat .github/rust-version)\"\n", "\"$rust\"")
+        };
+        assert_eq!(code.matches(reads).count(), installs.len(), "{file}");
+        assert!(installs.iter().all(|a| *a == argument), "{file}");
+        installing.push(file);
+    }
+    installing.sort();
+    assert_eq!(
+        installing,
+        [
+            ".github/actions/android-toolchain/action.yml",
+            ".github/workflows/app-store.yml",
+            ".github/workflows/ci.yml",
+            ".github/workflows/ios.yml",
+            ".github/workflows/push-gateway.yml",
+            ".github/workflows/release.yml",
+            "packaging/windows/ci-toolchain.ps1",
+        ]
+    );
+    // What a build leaves for later runs is made with that version, and a
+    // new version runs the workflows that look at paths.
+    let ios = read(".github/workflows/ios.yml");
+    assert!(ios.contains("hashFiles('.github/rust-version', "));
+    for workflow in [ios, read(".github/workflows/mobile.yml")] {
+        let paths = workflow.matches("\n      - '.github/rust-version'\n");
+        assert_eq!(paths.count(), 2);
+    }
+    // It would overrule the version above, and bind local builds.
+    for file in ["rust-toolchain", "rust-toolchain.toml"] {
+        assert!(!root().join(file).exists(), "{file}");
+    }
+}
+
 /// CI runs the real policy readers: the Windows jobs opt in to the registry
 /// round trip, the Linux job installs a root-owned policy file first and
 /// opts in to reading it (the macOS reader's test needs no setup).

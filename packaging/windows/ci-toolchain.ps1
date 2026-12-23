@@ -1,6 +1,7 @@
-# CI helper (GitHub Actions Windows runners): installs the stable Rust
-# toolchain with clippy and checks the C toolchain the native dependencies
-# need. Installs rustup first when the runner image has none.
+# CI helper (GitHub Actions Windows runners): installs the Rust
+# toolchain of .github/rust-version with clippy and checks the C toolchain the
+# native dependencies need. Installs rustup first when the runner image has
+# none.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -16,11 +17,12 @@ if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
     Add-Content -Path $env:GITHUB_PATH -Value $bin
     $env:PATH = "$bin;$env:PATH"
 }
+$rust = (Get-Content (Join-Path $PSScriptRoot '../../.github/rust-version') -Raw).Trim()
 # The host triple is explicit so an emulated x64 toolchain is never the default
 # on the ARM64 runner.
-rustup toolchain install "stable-$triple" --profile minimal --component clippy
+rustup toolchain install "$rust-$triple" --profile minimal --component clippy
 if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install failed' }
-rustup default "stable-$triple"
+rustup default "$rust-$triple"
 if ($LASTEXITCODE -ne 0) { throw 'rustup default failed' }
 rustc --version --verbose
 

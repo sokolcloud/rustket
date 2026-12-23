@@ -114,8 +114,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends rustup
             echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
           fi
-          rustup toolchain install stable --profile minimal --target "$TARGET"
-          rustup default stable
+          rust="$(cat .github/rust-version)"
+          rustup toolchain install "$rust" --profile minimal --target "$TARGET"
+          rustup default "$rust"
       # aws-lc-sys (rustls' crypto, and the gateway's RSA signing) compiles C with the C
       # compiler of the target: musl-gcc. musl-gcc sees only musl's headers; AWS-LC also
       # includes Linux's (linux/random.h), which come from the system's kernel headers,

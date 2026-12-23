@@ -210,6 +210,11 @@ entry under `## [Unreleased]` in `CHANGELOG.md`. To release X.Y.Z:
 5. Push the tag `vX.Y.Z`. The release notes are the changelog section followed by
    GitHub's generated list.
 
+Every workflow builds with the exact Rust version in `.github/rust-version`;
+local builds use whatever is installed. To move it, change the file in a commit
+of its own and wait for green CI on that commit; never do it on the day of a
+release.
+
 The macOS job signs, notarizes and staples the dmg with the secrets of the
 `macos-signing` environment; a tag build fails without them. Secrets, certificate and key
 rotation: [docs/release-signing.md](docs/release-signing.md).

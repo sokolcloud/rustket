@@ -6151,8 +6151,9 @@ RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
 
 **CI for Android** (`.github/workflows/mobile.yml`, never on a tag, on pushes and
 pull requests that touch the shared crates, `mobile/android`, `mobile/locales`,
-`mobile/rules`, `Cargo.toml`/`Cargo.lock`, the workflow or the Android
-release's scripts and workflow):
+`mobile/rules`, `Cargo.toml`/`Cargo.lock`, the Rust version
+(`.github/rust-version`), the workflow or the Android release's scripts and
+workflow):
 
 - `android` (ubuntu-24.04): installs NDK 27.0.12077973 if absent and
   cargo-ndk 4.1.2, validates the Gradle wrapper, runs the tests of the
@@ -6187,8 +6188,9 @@ release's scripts and workflow):
 
 **CI for iOS** (`.github/workflows/ios.yml`, on pushes and pull requests that
 touch the shared crates, `rustket-l10n`, `rustket-mock-rc`, `mobile/ios`,
-`mobile/locales`, `mobile/rules`, the Cargo files, the scripts it runs or the
-workflow, never on a tag; weekly and by hand; the same log and annotations):
+`mobile/locales`, `mobile/rules`, the Cargo files, the Rust version
+(`.github/rust-version`), the scripts it runs or the workflow, never on a tag;
+weekly and by hand; the same log and annotations):
 
 - `logic` (ubuntu-24.04): `bash -n` and shellcheck over the iOS scripts,
   `dev/ios-kit.sh test` and `lint` in the container, cargo with `--locked`, and
@@ -6207,13 +6209,12 @@ workflow, never on a tag; weekly and by hand; the same log and annotations):
   `RustketCoreFFI.xcframework` and the mock server's program) under a key of
   the Xcode version and the contents of everything that goes into it: the
   sources and manifests of the shared crates, the bindings generator and
-  the mock server, `Cargo.toml`, `Cargo.lock` and `build-rust.sh`, and the
-  library's cargo profile. A change of
+  the mock server, `Cargo.toml`, `Cargo.lock`, `build-rust.sh`, the Rust
+  version (`.github/rust-version`), and the library's cargo profile. A change of
   Swift alone builds no Rust. A new file that goes into the library and lies
   outside the listed paths must be added to the key, or CI tests an old
   library. The entry is saved right after the build, before a test can fail,
-  and there is no fallback to a similar one. The key does not name the Rust
-  release: a new one is used from the next change on.
+  and there is no fallback to a similar one.
 - **The library's profile**: a push and a pull request build it with cargo's
   `release` (`RUSTKET_MOBILE_PROFILE`), without the slow link-time optimisation
   of `mobile`. A run by hand (Actions → iOS → Run
@@ -7607,7 +7608,7 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 - Third-party notices: the iOS app has none yet. Nothing checks that
   `packaging/licenses/rust-std.txt` matches the toolchain of a build, of the
   Android app or of a desktop package (it says which rustc shipped the notice
-  it copies; CI installs the current stable). On Android:
+  it copies; CI installs the version in `.github/rust-version`). On Android:
   - JSpecify's holder: its POM names only a developer.
   - Which icons of `ui/Icons.kt` are Material's path data was judged by
     their shapes (no upstream file offline to compare with).
