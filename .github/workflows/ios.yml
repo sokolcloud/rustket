@@ -145,8 +145,9 @@ jobs:
     # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
     runs-on: macos-26
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
-    # others and for the pictures.
-    timeout-minutes: 100
+    # others and for the pictures. The job's own limit is above their sum; a usual run takes a
+    # third of it.
+    timeout-minutes: 330
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       # Pinned XcodeGen release (mobile/ios/project.yml). Digest from the GitHub release
@@ -224,7 +225,8 @@ jobs:
         if: steps.library.outputs.cache-hit != 'true'
       - name: Build the Rust library, the Swift bindings and the mock server
         if: steps.library.outputs.cache-hit != 'true'
-        timeout-minutes: 25
+        # A slow runner needed more than 25 minutes for all of it.
+        timeout-minutes: 50
         shell: bash
         env:
           RUSTKET_CARGO_FLAGS: --locked
@@ -334,6 +336,34 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 3
+      - name: Walk 4 (signing in; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 4
+      - name: Walk 5 (signing in; dark, Russian)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 5
+      - name: Walk 6 (signing in; light, Thai, largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 6
+      - name: Walk 7 (signing in through the browser, links; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 7
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

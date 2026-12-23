@@ -13,7 +13,7 @@
 #
 # env: IOS_CI_OUT (the folder to fill, must be empty or new; default: a new one below TMPDIR),
 # IOS_CI_POLL (seconds between two questions, default 20), IOS_CI_FIND (seconds to wait for the run
-# to appear, default 300), IOS_CI_WAIT (seconds to wait for one attempt's end, default 10800).
+# to appear, default 300), IOS_CI_WAIT (seconds to wait for one attempt's end, default 14400).
 #
 # Needs gh (signed in; a GITHUB_TOKEN in the environment wins over its own login), jq, and python3
 # with Pillow for the sheets.
@@ -53,7 +53,7 @@ cd "$root"
 
 poll="${IOS_CI_POLL:-20}"
 find_for="${IOS_CI_FIND:-300}"
-wait_for="${IOS_CI_WAIT:-10800}"
+wait_for="${IOS_CI_WAIT:-14400}"
 api="repos/{owner}/{repo}/actions"
 marker="not acquired by Runner"
 
