@@ -116,7 +116,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A picked item of another app's provider. Only a `content://` address of another app is read:
@@ -553,8 +552,8 @@ fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, on
 private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session: RoomSession, onPress: () -> Unit, onRefused: () -> Unit) {
     val working = str(R.string.mobile_details_busy)
     // The answered "Retry" whose refusal stands here. It can come at once with the same text; what the try
-    // showed meanwhile, if anything, comes a moment after its answer. An upload that runs on is answered:
-    // what stops it later is told where the reader is.
+    // showed meanwhile, if anything, comes a moment after its answer. An upload that then runs is answered:
+    // the reader went on with its button, and what stops it later is told where the reader is.
     var refused by remember { mutableStateOf<Int?>(null) }
     var answered by remember { mutableIntStateOf(tries) }
     val retried = tries != answered
@@ -563,12 +562,12 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
         refused = null
         if (!retried) return@LaunchedEffect
         delay(REFUSED_MS)
-        if (withTimeoutOrNull(ANSWER_MS) { snapshotFlow { failure }.first { it != null } } == null) {
-            answered = tries
-        } else {
+        if (failure != null) {
             refused = tries
             onRefused()
+            snapshotFlow { failure }.first { it == null }
         }
+        answered = tries
     }
     // A large font leaves the text no room beside the two buttons.
     val under = LargeFont.uploadButtonsUnder(LocalDensity.current.fontScale, LocalWindowLayout.current.heightDp)
@@ -607,9 +606,6 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
 
 /** How long after the answer to a "Retry" the upload may still show what it did before. */
 private const val REFUSED_MS = 150L
-
-/** How long after that an upload that failed again still answers the "Retry". */
-private const val ANSWER_MS = 850L
 
 /** "Retry" and "Discard" of a failed upload, read with the file's name. While its call runs they stay on (the keyboard's focus) and take no tap. */
 @Composable

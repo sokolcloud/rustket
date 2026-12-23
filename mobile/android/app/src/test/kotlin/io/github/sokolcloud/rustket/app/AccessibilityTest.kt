@@ -268,6 +268,18 @@ class AccessibilityTest {
     }
 
     @Test
+    fun aReaderIsPutBackOnceItIsSeenElsewhere() {
+        for (kept in listOf(false, true)) {
+            assertEquals(!kept, SpokenRules.readerBack(seen = true, kept = kept, asked = false, touched = false))
+            // Sent on meanwhile, or moved by the person: also before it is seen.
+            for (seen in listOf(false, true)) for ((asked, touched) in listOf(true to false, false to true, true to true)) {
+                assertEquals(false, SpokenRules.readerBack(seen, kept, asked, touched))
+            }
+        }
+        assertNull(SpokenRules.readerBack(seen = false, kept = false, asked = false, touched = false))
+    }
+
+    @Test
     fun aFieldsErrorHasOneVoice() {
         assertNull(SpokenRules.fieldError(null, answer = true, sameVoice = false))
         // Found while the person types: the field says it, where the phone's voice speaks the app's language.

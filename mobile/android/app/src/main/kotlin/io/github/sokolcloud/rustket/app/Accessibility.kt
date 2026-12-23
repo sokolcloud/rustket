@@ -34,6 +34,17 @@ object SpokenRules {
         ReaderPlace.ELSEWHERE -> byKey
     }
 
+    /**
+     * Whether a screen reader is put back where it stood before another window was in front; null: not
+     * now, no place of it is [seen] yet. Not where it is there already ([kept]), a stop was [asked] for
+     * meanwhile, or the person [touched] something since: the place is theirs then.
+     */
+    fun readerBack(seen: Boolean, kept: Boolean, asked: Boolean, touched: Boolean): Boolean? = when {
+        asked || touched -> false
+        !seen -> null
+        else -> !kept
+    }
+
     /** A field's hint once something is typed; while the field is empty its placeholder is read. */
     fun hint(text: CharSequence, hint: String): String? = hint.takeIf { text.isNotEmpty() }
 

@@ -604,8 +604,8 @@ class AccessibilityGuardTest {
         val line = function(files, "private fun UploadLineView(")
         // Live the first time; refused again on "Retry" a screen reader goes to it, also to the same sentence.
         assertTrue(line.contains("ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)"))
-        // Only what answers the try: an upload that ran on and fails later leaves the reader where it is.
-        assertTrue(line.contains("LaunchedEffect(tries) {") && line.contains("snapshotFlow { failure }.first { it != null } } == null) {\n            answered = tries\n        } else {"))
+        // Only what answers the try at once: an upload that was seen to run and then fails leaves the reader where it is.
+        assertTrue(line.contains("LaunchedEffect(tries) {") && line.contains("snapshotFlow { failure }.first { it == null }\n        }\n        answered = tries\n"))
         assertTrue(line.contains(Regex("""if \(under\) \{\s+FlowRow\([^\n]+\{ FailedUploadButtons\(""")))
         assertTrue(line.contains("if (!under) FailedUploadButtons(line, busy, session, onPress)"))
         val two = files.substring(files.indexOf("private fun FailedUploadButtons("))
@@ -625,7 +625,7 @@ class AccessibilityGuardTest {
         assertTrue(screen.contains("SayFailedSends(session, visible)"))
         assertTrue(screen.contains(Regex("""onMarkRead = \{\s+jumped = false\s+onMarkRead\(\)\s+\}\)""")))
         assertTrue(screen.contains(Regex("""if \(composer\.addQuote\(q\)\) \{\s+say\(resolver\.resolve\(text\("room_composer\.quoting", "user" to q\.author\)\)\)\s+if \(input\.inputMode == InputMode\.Keyboard\) quoted\+\+""")))
-        assertTrue(screen.contains("LaunchedEffect(quoted) { if (quoted > 0) composerFocus.take() }"))
+        assertTrue(screen.contains("LaunchedEffect(quoted) { if (quoted > 0 && composerFocus.take()) composerFocus.stop.takeReturned() }"))
         val failed = function(room, "private fun SayFailedSends(")
         // Nothing is spoken for a stopped window: what fails meanwhile waits.
         assertTrue(failed.contains("LaunchedEffect(session, visible, say, resolver) {\n        if (!visible) return@LaunchedEffect\n"))
@@ -668,9 +668,11 @@ class AccessibilityGuardTest {
         val named = function(ui("Common.kt"), "fun Modifier.namedPane(")
         assertTrue(named.contains("left = false\n            view.tellPane(now)\n            back.come()") && named.contains("left = true\n            back.leave()"))
         assertTrue(named.contains("delay(WINDOWS_MS)\n        view.tellPane(title)"))
-        // Whether TalkBack finds the place by it is a race: the reader is put back too, once, and not where a stop was asked for meanwhile.
+        // Whether TalkBack finds the place by it is a race: the reader is put back too, once, also from the field that has the input focus
+        // (a sheet closed over the soft keyboard), and not where a stop was asked for meanwhile or a finger came to something.
         val back = ui("Common.kt").substringAfter("private class ReaderReturn(").substringBefore("\n}\n")
-        assertTrue(back.contains("asks == readerAsks") && back.contains("now != place && !now.isEditable") && back.contains("            break\n        }\n        kept = null"))
+        assertTrue(back.contains("SpokenRules.readerBack(seen = now != null, kept = now == place, asked = asks != readerAsks, touched = touched) ?: continue") && back.contains("            break\n        }\n        kept = null"))
+        assertTrue(back.contains("TYPE_VIEW_HOVER_ENTER) touched = true") && back.contains("fun leave() {\n        touched = false"))
         assertTrue(named.contains("semantics { paneTitle = title }"))
         assertTrue(function(ui("Common.kt"), "fun rememberSay(").contains("announceForAccessibility(it.inAppLanguage(view.context))"))
         val pane = function(shell, "private fun Modifier.pane(")
@@ -758,7 +760,9 @@ class AccessibilityGuardTest {
         val common = ui("Common.kt")
         val stop = common.substringAfter("class ReaderStop(").substringBefore("\n}\n")
         // Only for one that explores by touch: nothing moves for anyone else.
-        assertEquals(3, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
+        assertEquals(4, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
+        // An edit begins as its menu closes: the reader goes to the field after TalkBack chose its place in the window.
+        assertTrue(stop.contains("view.hasWindowFocus() && at() != null }") && ui("RoomScreen.kt").contains("if (begun) composerFocus.stop.takeReturned()"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("if (!reader()) liveRegion = LiveRegionMode.Polite"))
         // One that could not be sent is told the sentence.
         assertTrue(stop.contains("if (!take() && reader()) say()"))

@@ -416,9 +416,9 @@ private fun Room(
     val say = rememberSay()
     val resolver = LocalTexts.current
     var quoted by remember(session) { mutableIntStateOf(0) }
-    // The menu closed over a field that shows the quote: said, and the keyboard goes there. At a
-    // touch the field does not take the focus (its keyboard would come up).
-    LaunchedEffect(quoted) { if (quoted > 0) composerFocus.take() }
+    // The menu closed over a field that shows the quote: said, and the keyboard goes there, a screen
+    // reader with it. At a touch the field does not take the focus (its keyboard would come up).
+    LaunchedEffect(quoted) { if (quoted > 0 && composerFocus.take()) composerFocus.stop.takeReturned() }
     val onQuote = remember(composer, core, say, resolver, input) {
         { q: QuoteDraft ->
             if (composer.addQuote(q)) {
@@ -1139,7 +1139,14 @@ private fun ComposerArea(
         composerFocus.shown = true
         onDispose { composerFocus.shown = false }
     }
-    LaunchedEffect(editing?.id) { if (editing != null) focus.requestFocus() }
+    // A screen reader is sent there from the menu it was begun in, not back to its message.
+    var edited by remember(composer) { mutableStateOf(editing?.id) }
+    LaunchedEffect(editing?.id) {
+        val begun = editing != null && editing.id != edited
+        edited = editing?.id
+        if (editing != null) focus.requestFocus()
+        if (begun) composerFocus.stop.takeReturned()
+    }
     // "Reply in thread" opened this thread: the field takes the focus once.
     LaunchedEffect(session) { if (session.takeComposerFocus()) focus.requestFocus() }
     // A low window with the keyboard up: the box goes into the field's row, so that it never

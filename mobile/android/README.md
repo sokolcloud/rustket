@@ -1823,7 +1823,10 @@ helpers are in `ui/Common.kt`:
   windows, so it is told again when its window is back in front, and once the soft keyboard of the screen before has gone
   (the name was not said then; with TalkBack 14 it still is not, only "keyboard hidden"). Whether TalkBack finds the reader's place after a return depends on which of the two it hears
   first, some milliseconds apart: `ReaderReturn` keeps the place and puts the reader back there once, where TalkBack chose another
-  (not over a `ReaderStop` asked for meanwhile, nor from a text field, which has the reader for an edit).
+  (`SpokenRules.readerBack`), also the field that got its input focus back as a sheet closed over the soft keyboard. Not where a
+  `ReaderStop` was asked for meanwhile, so what sends the reader to a field as a sheet closes must ask for one after the return
+  (`takeReturned`: "Edit" in a message's menu, "Quote" pressed by a key), nor once a finger came to something in the window: TalkBack's own
+  choice sends no hover event, an exploring finger does.
 - A text field is named by its `label`; one that has only a placeholder gets
   `fieldHint(text, placeholder)`, which keeps the name once something is typed. Never a
   `contentDescription`: it would be read in place of the text.
@@ -1899,8 +1902,9 @@ helpers are in `ui/Common.kt`:
   text field given the focus unasked would open the soft keyboard: under a reader a field gets it only after
   a press by a key (`SubmitRules.fieldKeys`, `rememberFieldKeys`). The reader itself is sent to the field, or after a
   refusal to the line that says why (`focusGoesOn`'s `field`). "Marked as read" is said first.
-- An upload refused on "Retry" is read, each time (`RoomSession.uploadTries`: refused at once, it looks as before); one that ran on and fails
-  later is a live line, and the reader keeps its place;
+- An upload refused at once on "Retry" is read, each time (`RoomSession.uploadTries`: it looks as before); one that was seen to run
+  (after 0.15 s) and then fails, be it half a second later, is a live line, and the reader keeps its place: the field; one refused
+  by a key within that 0.15 s, but not at once, is often not heard (the field's focus takes the reader);
   after a Retry that works and after Discard the reader is on the composer's field.
 - Rows with buttons that can go (uploads, files to send, quotes) have a `key`: without it the next row
   moves under the focus, and a second Enter on Discard would discard it too.

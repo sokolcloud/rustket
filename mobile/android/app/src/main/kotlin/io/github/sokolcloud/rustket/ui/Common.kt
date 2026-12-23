@@ -433,7 +433,8 @@ private const val WINDOWS_MS = 300L
 /**
  * A screen reader's place in [view]'s window over the time another window or app is in front: [leave]
  * keeps it, [come] puts the reader back where TalkBack did not. Once, at the first place the reader is
- * seen after the return (TalkBack's own choice); then the person moves it. A [ReaderStop] asked for meanwhile goes before.
+ * seen after the return (TalkBack's own choice, also the field that has the input focus); then the person
+ * moves it ([SpokenRules.readerBack]). A [ReaderStop] asked for meanwhile goes before.
  */
 private class ReaderReturn(private val view: View, private val reader: () -> Boolean) : View.AccessibilityDelegate() {
     /** Where the reader was put last: when the window hears that it is left, Android has taken the reader from it. */
@@ -441,15 +442,20 @@ private class ReaderReturn(private val view: View, private val reader: () -> Boo
     private var kept: AccessibilityNodeInfo? = null
     private var asks = 0
 
-    /** The parent of the view hears each move of the reader in it. */
+    /** A finger came to something in the window since it was left: what the reader does then is the person's. */
+    private var touched = false
+
+    /** The parent of the view hears each move of the reader in it, and of an exploring finger. */
     override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) last = at()
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_HOVER_ENTER) touched = true
         return super.onRequestSendAccessibilityEvent(host, child, event)
     }
 
     private fun at(): AccessibilityNodeInfo? = view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
 
     fun leave() {
+        touched = false
         // Kept still where it came back only for a moment (from a sheet that opened a picker).
         if (kept != null) return
         kept = last
@@ -459,11 +465,12 @@ private class ReaderReturn(private val view: View, private val reader: () -> Boo
     suspend fun come() {
         val place = kept
         val start = withFrameNanos { it }
-        while (place != null && reader() && asks == readerAsks && withFrameNanos { it } - start < RETURN_NANOS) {
-            val now = at() ?: continue
+        while (place != null && reader() && withFrameNanos { it } - start < RETURN_NANOS) {
+            val now = at()
+            // Two infos are equal by the node they stand for.
+            val back = SpokenRules.readerBack(seen = now != null, kept = now == place, asked = asks != readerAsks, touched = touched) ?: continue
             val provider = view.accessibilityNodeProvider
-            // Two infos are equal by the node they stand for. A text field has the reader for the input focus it was given (an edit).
-            if (now != place && !now.isEditable && provider != null) {
+            if (back && provider != null) {
                 val node = view.semanticsNodes().firstOrNull { provider.createAccessibilityNodeInfo(it.id) == place }
                 if (node != null) provider.performAction(node.id, AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
             }
@@ -551,6 +558,20 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
         return came
     }
 
+    /**
+     * [takeSettled], for what begins as a sheet of this window closes (an edit from a message's menu):
+     * the window is in front again first, and TalkBack has chosen its place there, which would undo it.
+     */
+    suspend fun takeReturned(): Boolean {
+        if (!reader()) return false
+        val mine = ++readerAsks
+        asked = mine
+        within(RETURN_NANOS) { mine != readerAsks || view.hasWindowFocus() && at() != null }
+        return mine == readerAsks && takeSettled()
+    }
+
+    private fun at(): AccessibilityNodeInfo? = view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+
     private fun focus(): Boolean = view.semanticsNodes().firstOrNull { it.config.getOrNull(ReaderStopKey) === this }?.let(::focus) == true
 
     private fun focus(stop: SemanticsNode): Boolean =
@@ -558,7 +579,7 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
 
     private fun place(stop: SemanticsNode, nodes: List<SemanticsNode>): ReaderPlace {
         val provider = view.accessibilityNodeProvider ?: return ReaderPlace.NOWHERE
-        val at = provider.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: return ReaderPlace.NOWHERE
+        val at = at() ?: return ReaderPlace.NOWHERE
         if (provider.createAccessibilityNodeInfo(stop.id)?.isAccessibilityFocused == true) return ReaderPlace.STOP
         val rect = Rect().also(at::getBoundsInScreen)
         val origin = IntArray(2).also(view::getLocationOnScreen)
@@ -569,7 +590,7 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
     /** [take], once the reader's place went away with what stood there; a reader that keeps its place is left there. */
     suspend fun takeLost() {
         if (!reader()) return
-        within { view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) == null && focus() }
+        within { at() == null && focus() }
     }
 
     /** Asks [done] after each frame, until it is or [nanos] went by. */
