@@ -80,12 +80,34 @@ final class CallTrackerTests: XCTestCase {
             await gates.reload.pass()
             return Records.options
         }
-        Task { await model.signIn(user: "alice", password: "pw") }
+        Task { await model.login.signIn(user: "alice", password: "pw") }
         try await counted("login", gates.login) { account.calls.last == "login" }
         Task { await model.signOut() }
         try await counted("logout", gates.logout) { account.calls.last == "logout" }
-        Task { await model.reloadLoginOptions() }
+        Task { await model.login.reloadOptions() }
         try await counted("reload", gates.reload) { account.calls.last == "reload" }
+    }
+
+    func testTheCallsOfACodeAndBeforeLeaving() async throws {
+        let account = FakeAccount(state: Records.state(login: Records.login(prompt: Records.prompt())))
+        let model = AccountModel(calls: account, tracker: tracker, log: { _ in })
+        defer { model.close() }
+        let gates = (code: Gate(), mail: Gate(), pending: Gate())
+        account.onMail { await gates.mail.pass() }
+        account.onPending {
+            await gates.pending.pass()
+            return false
+        }
+        account.onCode { _ in
+            await gates.code.pass()
+            return .signedIn
+        }
+        Task { await model.login.resendCode() }
+        try await counted("mail", gates.mail) { account.calls.last == "mail" }
+        Task { try? await model.pendingPassphrase() }
+        try await counted("pending", gates.pending) { account.calls.last == "pending" }
+        Task { await model.login.submitCode("123456") }
+        try await counted("code", gates.code) { account.calls.last == "code" }
     }
 
     func testTheCallsOfAddServer() async throws {

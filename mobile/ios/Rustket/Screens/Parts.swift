@@ -7,18 +7,70 @@ struct ScreenColumn<Content: View>: View {
     var background = Color(.systemBackground)
     @ViewBuilder let content: Content
 
+    @State private var covered: CGFloat = 0
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) { content }
+                .environment(\.coveredBelow, covered)
                 .frame(maxWidth: 560, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.safeAreaInsets.bottom
+        } action: {
+            covered = $0
+        }
         .modifier(ClearStatusBar(ground: background))
         // Also behind the round corners of the keyboard.
         .background { background.ignoresSafeArea() }
+    }
+}
+
+extension EnvironmentValues {
+    /// How much of a `ScreenColumn` lies under the keyboard and the phone's edge.
+    var coveredBelow: CGFloat {
+        get { self[CoveredBelowKey.self] }
+        set { self[CoveredBelowKey.self] = newValue }
+    }
+}
+
+private struct CoveredBelowKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+/// Scrolls to the part of the form that is typed in, above the keyboard: the system brings only its line
+/// of text. For a view inside a `ScreenColumn`.
+struct ScrollToTyped<Part: Hashable>: ViewModifier {
+    /// Nil: nothing is typed in.
+    let part: Part?
+    let scroll: ScrollViewProxy
+
+    @Environment(\.coveredBelow) private var covered
+    @State private var before: CGFloat = 0
+
+    private struct Room: Hashable {
+        let part: Part?
+        let covered: CGFloat
+    }
+
+    func body(content: Content) -> some View {
+        // Again with each change of the room: the system's passwords appear above the keyboard a moment later.
+        content.task(id: Room(part: part, covered: covered)) {
+            let shrinks = covered < before
+            before = covered
+            // A finger may be pulling the keyboard down.
+            guard let part, !shrinks else { return }
+            // The scroll view counts with the new room only after this change of the screen.
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            withAnimation { scroll.scrollTo(part) }
+            // The system scrolls too, and breaks off what is under way.
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            withAnimation { scroll.scrollTo(part) }
+        }
     }
 }
 
@@ -65,29 +117,15 @@ struct SubmitButton: View {
     var enabled = true
     let action: () -> Void
 
-    @Environment(\.texts) private var texts
-    @Environment(\.dynamicTypeSize) private var textSize
-
     private var usable: Bool { enabled || busy }
 
     var body: some View {
         Button {
             if !busy { action() }
         } label: {
-            let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                if busy {
-                    // The size of the text: the button keeps its height.
-                    ProgressView()
-                        .controlSize(.regular)
-                        .tint(Color(.onAccent))
-                        .accessibilityHidden(true)
-                }
-                Text(verbatim: texts.resolve(busy ? busyLabel ?? label : label))
-                    .fontWeight(.semibold)
-            }
-            .foregroundStyle(usable ? Color(.onAccent) : Color.secondary)
-            .frame(maxWidth: .infinity)
+            WideLabel(text: busy ? busyLabel ?? label : label, busy: busy, ring: Color(.onAccent))
+                .fontWeight(.semibold)
+                .foregroundStyle(usable ? Color(.onAccent) : Color.secondary)
         }
         .buttonStyle(.borderedProminent)
         .wideButton()
@@ -95,20 +133,51 @@ struct SubmitButton: View {
     }
 }
 
-/// The other way out of a screen, under its `SubmitButton`.
+/// Another way on from a screen, under its `SubmitButton`; busy as that one is.
 struct SecondaryButton: View {
     let label: LocalizedText
+    var busyLabel: LocalizedText?
+    var busy = false
+    var enabled = true
+    var role: ButtonRole?
     let action: () -> Void
 
-    @Environment(\.texts) private var texts
-
     var body: some View {
-        Button(action: action) {
-            Text(verbatim: texts.resolve(label))
-                .frame(maxWidth: .infinity)
+        Button(role: role) {
+            if !busy { action() }
+        } label: {
+            let text = WideLabel(text: busy ? busyLabel ?? label : label, busy: busy)
+            // The system's red is too pale for words on its own tint.
+            if role == .destructive { text.foregroundStyle(Color(.errorText)) } else { text }
         }
         .buttonStyle(.bordered)
         .wideButton()
+        .disabled(!enabled && !busy)
+    }
+}
+
+/// The words of a wide button, with a ring beside them while it is busy.
+private struct WideLabel: View {
+    let text: LocalizedText
+    let busy: Bool
+    var ring: Color?
+
+    @Environment(\.texts) private var texts
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            if busy {
+                // The size of the text: the button keeps its height.
+                ProgressView()
+                    .controlSize(.regular)
+                    .tint(ring)
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: texts.resolve(text))
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -163,5 +232,46 @@ struct ErrorLine: View {
 
     var body: some View {
         SymbolLine(symbol: "exclamationmark.circle.fill", text: texts.resolve(sentence), color: Color(.errorText))
+    }
+}
+
+/// A sentence beside a ring, while something is under way.
+struct BusyLine: View {
+    let sentence: LocalizedText
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .accessibilityHidden(true)
+            Text(verbatim: texts.resolve(sentence))
+        }
+    }
+}
+
+/// A field with its name above it, as a row of a form; the whole row takes the tap. The field says its
+/// name itself, as its `accessibilityLabel`.
+struct FieldRow<Field: View>: View {
+    let name: LocalizedText
+    /// Puts the cursor into the field.
+    let focus: () -> Void
+    @ViewBuilder let field: Field
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: texts.resolve(name))
+                .font(.subheadline)
+                .accessibilityHidden(true)
+            field
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
+        .contentShape(.rect)
+        .onTapGesture(perform: focus)
     }
 }

@@ -37,7 +37,15 @@ protocol AccountCalls: AnyObject, Sendable {
     func roomList() -> RoomListSnapshot
     func setObserver(_ observer: (any AccountObserver)?)
     func loginPassword(user: String, password: String) async throws -> LoginOutcome
+    func submitTwoFactorCode(_ code: String) async throws -> LoginOutcome
+    func resendEmailCode() async throws
+    func cancelLogin()
+    /// Nil: the server's web app.
+    func beginBrowserLogin(service: String?) async throws -> BrowserLoginRequest
+    func confirmAccount(id: UInt64, accept: Bool) async throws -> LoginOutcome
     func reloadLoginOptions() async throws -> LoginOptions
+    /// Whether an encryption password that a sign-out or a removal deletes was not saved yet.
+    func encryptionPendingPassphrase() async throws -> Bool
     func logout(everywhere: Bool) async throws
     func reconnect()
 }
@@ -46,5 +54,8 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     func appSettings() -> AppSettings
     func accounts() -> [AccountInfo]
     func account(_ serverId: String) throws -> any AccountCalls
+    /// The only reader of a `rocketchat://` address.
+    func handleUrl(_ url: String) async throws -> LinkOutcome
+    func removeServer(_ serverId: String) async throws
     func networkChanged(online: Bool)
 }

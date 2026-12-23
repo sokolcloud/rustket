@@ -4,9 +4,17 @@ import RustketCore
 /// What VoiceOver is told and where it is sent, decided here for the views. Nothing of it is ever
 /// logged: an address may carry a password.
 public enum SpokenRules {
-    /// The screens that `RootView` swaps. A change from one to another is a new screen, a change
-    /// within `workspace` is not.
-    public enum Place: Hashable, Sendable { case starting, startFailed, terms, addServer, workspace }
+    /// The screens that `RootView` swaps, a workspace's by its id. A change from one to another is a
+    /// new screen, said once.
+    public enum Place: Hashable, Sendable {
+        case starting, startFailed, terms, addServer
+        case removing(String)
+        case restoring(String)
+        case waitingForSecrets(String)
+        case login(String)
+        case home(String)
+        case failed(String)
+    }
 
     public static func place(_ screen: Screen) -> Place {
         switch screen {
@@ -14,21 +22,33 @@ public enum SpokenRules {
         case .startFailed: return .startFailed
         case .terms: return .terms
         case .addServer: return .addServer
-        case .restoring, .waitingForSecrets, .login, .home, .failed: return .workspace
+        case .removing(let id): return .removing(id)
+        case .restoring(let id): return .restoring(id)
+        case .waitingForSecrets(let id): return .waitingForSecrets(id)
+        case .login(let id): return .login(id)
+        case .home(let id): return .home(id)
+        case .failed(let id, _): return .failed(id)
         }
     }
 
     /// The heading of a screen, and what VoiceOver lands on. `workspace`: the shown workspace's
-    /// name. Nil when the heading is that name and it is not known or blank.
-    public static func title(_ screen: Screen, workspace: String?) -> TextLabel? {
+    /// label, `site`: its server's own name, on the sign-in screen. Nil when the heading needs a name
+    /// and none is known or all are blank.
+    public static func title(_ screen: Screen, workspace: String?, site: String?) -> TextLabel? {
+        let workspace = workspace.flatMap { said($0) == nil ? nil : $0 }
         switch screen {
         case .starting: return .localized(text: L10n.mobile_app_starting)
         case .startFailed(let sentence): return .localized(text: sentence)
         case .terms: return .localized(text: L10n.legal_terms_title)
         case .addServer: return .localized(text: L10n.add_server_title)
-        case .restoring, .waitingForSecrets, .login, .home, .failed:
-            guard let workspace, said(workspace) != nil else { return nil }
-            return .verbatim(text: workspace)
+        case .restoring: return .localized(text: L10n.mobile_account_restoring)
+        case .waitingForSecrets: return .localized(text: L10n.mobile_account_waiting_secrets)
+        case .failed(_, let error):
+            return .localized(text: L10n.mobile_account_failed(error: Sentences.text(error)))
+        case .login:
+            let site = site.flatMap { said($0) == nil ? nil : $0 }
+            return (site ?? workspace).map { .localized(text: L10n.login_title(site: $0)) }
+        case .home, .removing: return workspace.map { .verbatim(text: $0) }
         }
     }
 
@@ -83,5 +103,67 @@ public enum SpokenRules {
     /// "I agree" was tapped since `old`, whose failure is then another one.
     public static func failedSave(from old: TermsState, to new: TermsState, retried: Bool = false) -> LocalizedText? {
         new.failed && (!old.failed || retried) ? L10n.mobile_terms_save_failed : nil
+    }
+}
+
+/// What the sign-in screen shows, as far as VoiceOver follows it; for `onChange`.
+public struct LoginSeen: Equatable, Sendable {
+    fileprivate let panel: LoginPanel
+    fileprivate let round: Int
+    fileprivate let confirmation: UInt64?
+    /// The browser window lies over it.
+    fileprivate let covered: Bool
+    fileprivate let error: LocalizedText?
+    fileprivate let tries: Int
+    fileprivate let hasOptions: Bool
+    fileprivate let optionsError: ErrorInfo?
+    fileprivate let optionsTries: Int
+    fileprivate let reloading: Bool
+
+    @MainActor
+    public init(_ login: LoginScreen, _ model: LoginModel) {
+        panel = LoginRules.panel(login, model)
+        round = model.round
+        confirmation = login.confirmation?.id
+        covered = model.isCovered
+        error = model.error
+        tries = model.tries
+        hasOptions = login.options != nil
+        optionsError = login.optionsError
+        optionsTries = model.optionsTries
+        reloading = model.reloading
+    }
+}
+
+/// A place on the sign-in screen that VoiceOver is sent to.
+public enum LoginStop: Hashable, Sendable { case title, heading, error }
+
+/// As `SpokenRules.Next`: sent somewhere, or told something, never both.
+public enum LoginNext: Equatable, Sendable {
+    case go(LoginStop)
+    case say(LocalizedText)
+}
+
+extension SpokenRules {
+    /// After a change on the sign-in screen; nil: nothing.
+    public static func next(from old: LoginSeen, to new: LoginSeen) -> LoginNext? {
+        // Said when the window is gone.
+        if new.covered { return nil }
+        // By the tries, not by the sentence: a second wrong password is read again.
+        let failed = new.error != nil && new.tries != old.tries
+        let isNew =
+            new.panel != old.panel || new.panel == .code && new.round != old.round
+            || new.panel == .confirmation && new.confirmation != old.confirmation
+        if isNew, new.panel != .form { return .go(.heading) }
+        if failed { return .go(.error) }
+        // Back at the form, or from under the window at what stood there.
+        if isNew || old.covered { return .go(new.panel == .form ? .title : .heading) }
+        let reloaded = new.optionsTries != old.optionsTries
+        // A load that the core made itself fails once; a reload's error is said when its call has ended.
+        let loadFailed = new.panel == .form && old.optionsError == nil && !new.reloading
+        if let error = new.optionsError, reloaded || loadFailed {
+            return .say(L10n.mobile_login_options_failed(error: Sentences.text(error)))
+        }
+        return reloaded && new.hasOptions ? .go(.title) : nil
     }
 }

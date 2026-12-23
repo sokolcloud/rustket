@@ -1,6 +1,6 @@
 import XCTest
 
-/// Pass 1: a first start up to a workspace, two restarts, and the terms after the background.
+/// Pass 1: a first start up to the sign-in of a workspace, two restarts, and the terms after the background.
 final class FirstStartWalk: XCTestCase {
     @MainActor
     override func setUp() async throws {
@@ -11,7 +11,7 @@ final class FirstStartWalk: XCTestCase {
     @MainActor
     func testFirstStart() async throws {
         let walk = try Walk(self)
-        let address = try await walk.mock.start(scene: "demo")
+        let address = try await walk.mock.start(scene: "demo").address
         let state = Walk.freshState()
 
         walk.launch(state: state)
@@ -39,12 +39,12 @@ final class FirstStartWalk: XCTestCase {
         try await walk.connectToMock()
         walk.expectNewServer()
         try await walk.tap("addServer.add")
-        try await walk.expectWorkspace(address)
-        try await walk.shoot("09-workspace")
+        try await walk.expectSignIn(address)
+        try await walk.shoot("09-sign-in")
 
         walk.launch(state: state)
-        try await walk.expectWorkspace(address)
-        try await walk.shoot("10-workspace-after-restart", audited: true)
+        try await walk.expectSignIn(address)
+        try await walk.shoot("10-sign-in-after-restart", audited: true)
 
         walk.launch(state: state, adding: true)
         try await walk.need(walk.element("addServer.address"), "addServer.address")
@@ -59,8 +59,8 @@ final class FirstStartWalk: XCTestCase {
         try await walk.need(walk.button("addServer.cancel"), "addServer.cancel")
         try await walk.expectNoKeyboard(after: "Back")
         try await walk.tap("addServer.cancel")
-        try await walk.expectWorkspace(address)
-        try await walk.shoot("13-workspace-after-cancel", audited: true)
+        try await walk.expectSignIn(address)
+        try await walk.shoot("13-sign-in-after-cancel", audited: true)
 
         walk.launch(state: Walk.freshState())
         try await walk.need(walk.element("terms.title"), "terms.title")

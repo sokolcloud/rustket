@@ -3,11 +3,30 @@ import RustketCore
 
 @testable import RustketKit
 
+extension AccountModel {
+    /// For a test that looks at neither notices nor messages.
+    convenience init(calls: any AccountCalls, tracker: CallTracker, log: @escaping @Sendable (String) -> Void) {
+        self.init(
+            calls: calls, tracker: tracker, browser: .none, onShow: {}, onSignedIn: {}, onNotice: { _ in },
+            onLink: { _, _ in },
+            tell: { _ in }, log: log)
+    }
+}
+
+extension BrowserDriver {
+    /// For a test without a browser sign-in.
+    static var none: BrowserDriver {
+        BrowserDriver(window: nil, mayOpen: { _ in false }, onSettled: {}, log: { _ in })
+    }
+}
+
 /// An account whose calls the test answers. As in the facade, `state()` shows a call's result when
 /// the call returns; the observer is told only by the test (`publish`, `notify`).
 final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// The number of the sign-in, from 1, and its password, which the fake itself never keeps.
     typealias Login = @Sendable (_ number: Int, _ password: String) async throws -> LoginOutcome
+
+    typealias Begin = @Sendable (_ service: String?) async throws -> BrowserLoginRequest
 
     let id: String
     private let lock = NSLock()
@@ -21,6 +40,14 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var loginAnswer: Login?
     private var logoutAnswer: (@Sendable () async throws -> Void)?
     private var reloadAnswer: (@Sendable () async throws -> LoginOptions)?
+    private var codeAnswer: (@Sendable (_ code: String) async throws -> LoginOutcome)?
+    private var mailAnswer: (@Sendable () async throws -> Void)?
+    private var pendingAnswer: (@Sendable () async throws -> Bool)?
+    private var beginAnswer: Begin?
+    private var cancelHeld = false
+    private var cancelOwed = false
+    private var confirmAnswer: (@Sendable (_ id: UInt64, _ accept: Bool) async throws -> LoginOutcome)?
+    private var begunServices: [String?] = []
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -32,12 +59,15 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     // What the test sees.
 
     /// The calls that do something, in order: "setObserver", "removeObserver", "login", "logout",
-    /// "logoutEverywhere", "reload", "reconnect".
+    /// "logoutEverywhere", "reload", "reconnect", "code", "mail", "cancel", "pending", "begin", "accept",
+    /// "refuse".
     var calls: [String] { lock.withLock { madeCalls } }
     /// How often the info, the state or the list was read.
     var reads: Int { lock.withLock { readCount } }
     /// The users of the sign-ins, in order.
     var signIns: [String] { lock.withLock { users } }
+    /// The services of the browser sign-ins, in order; nil: the web app.
+    var begun: [String?] { lock.withLock { begunServices } }
     var observer: (any AccountObserver)? { lock.withLock { currentObserver } }
 
     // What the test sets. An answer that is not set succeeds and changes the phase.
@@ -47,6 +77,23 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     func set(_ state: AccountSnapshot) { lock.withLock { shownState = state } }
 
     func set(_ list: RoomListSnapshot) { lock.withLock { shownList = list } }
+
+    /// `cancelLogin()` changes the state only later, as the facade may.
+    var holdsCancel: Bool {
+        get { lock.withLock { cancelHeld } }
+        set { lock.withLock { cancelHeld = newValue } }
+    }
+
+    /// Does what a held `cancelLogin()` has left. The core takes its commands in order: before the next
+    /// sign-in begins at the latest.
+    func deliverCancel() {
+        lock.withLock {
+            guard cancelOwed else { return }
+            cancelOwed = false
+            guard shownState.login != nil else { return }
+            shownState = Records.state(shownState.revision + 1, id: id, phase: .signedOut(reason: nil))
+        }
+    }
 
     /// The next revision of the state in another phase.
     func move(to phase: AccountPhase) {
@@ -59,6 +106,30 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
 
     func onReload(_ answer: @escaping @Sendable () async throws -> LoginOptions) {
         lock.withLock { reloadAnswer = answer }
+    }
+
+    func onCode(_ answer: @escaping @Sendable (_ code: String) async throws -> LoginOutcome) {
+        lock.withLock { codeAnswer = answer }
+    }
+
+    func onMail(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { mailAnswer = answer } }
+
+    /// Without an answer no encryption password waits.
+    func onPending(_ answer: @escaping @Sendable () async throws -> Bool) {
+        lock.withLock { pendingAnswer = answer }
+    }
+
+    /// Without an answer a sign-in by link is pending, at the address `Records.page`.
+    func onBegin(_ answer: @escaping Begin) { lock.withLock { beginAnswer = answer } }
+
+    /// Without an answer accepting signs in and refusing ends the sign-in.
+    func onConfirm(_ answer: @escaping @Sendable (_ id: UInt64, _ accept: Bool) async throws -> LoginOutcome) {
+        lock.withLock { confirmAnswer = answer }
+    }
+
+    /// The next revision of the state, signed out, with this on the sign-in screen.
+    func show(_ login: LoginScreen) {
+        lock.withLock { shownState = Records.state(shownState.revision + 1, id: id, login: login) }
     }
 
     /// Gives the observer the state and the list as they are.
@@ -101,6 +172,65 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         if let answer { return try await answer(number, password) }
         move(to: .signedIn)
         return .signedIn
+    }
+
+    func submitTwoFactorCode(_ code: String) async throws -> LoginOutcome {
+        let answer = lock.withLock {
+            madeCalls.append("code")
+            return codeAnswer
+        }
+        if let answer { return try await answer(code) }
+        move(to: .signedIn)
+        return .signedIn
+    }
+
+    func resendEmailCode() async throws {
+        let answer = lock.withLock {
+            madeCalls.append("mail")
+            return mailAnswer
+        }
+        try await answer?()
+    }
+
+    /// The prompt goes, as in the facade.
+    func cancelLogin() {
+        let isHeld = lock.withLock {
+            madeCalls.append("cancel")
+            if cancelHeld { cancelOwed = true }
+            return cancelHeld
+        }
+        if !isHeld { move(to: .signedOut(reason: nil)) }
+    }
+
+    func beginBrowserLogin(service: String?) async throws -> BrowserLoginRequest {
+        deliverCancel()
+        let answer = lock.withLock {
+            madeCalls.append("begin")
+            begunServices.append(service)
+            return beginAnswer
+        }
+        if let answer { return try await answer(service) }
+        show(Records.login(browser: .deepLink))
+        return Records.request()
+    }
+
+    func confirmAccount(id: UInt64, accept: Bool) async throws -> LoginOutcome {
+        let answer = lock.withLock {
+            madeCalls.append(accept ? "accept" : "refuse")
+            return confirmAnswer
+        }
+        if let answer { return try await answer(id, accept) }
+        move(to: accept ? .signedIn : .signedOut(reason: nil))
+        if accept { return .signedIn }
+        throw FfiError.Cancelled
+    }
+
+    func encryptionPendingPassphrase() async throws -> Bool {
+        let answer = lock.withLock {
+            madeCalls.append("pending")
+            return pendingAnswer
+        }
+        return try await answer?() ?? false
     }
 
     func reloadLoginOptions() async throws -> LoginOptions {

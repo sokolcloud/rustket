@@ -5,8 +5,22 @@ import XCTest
 private enum ViewSourceRules {
     /// The only file that posts notifications to VoiceOver, below `mobile/ios`.
     static let announcer = "Rustket/App/Say.swift"
+    /// The only file that shows the screens of a workspace.
+    static let root = "Rustket/App/RootView.swift"
 
-    /// One "<file>:<line>: <what>" for each breach, in the order of the rules.
+    /// The only file that knows the system's sign-in window.
+    static let browser = "Rustket/App/BrowserSession.swift"
+    /// The only file of the Kit that looks at a scheme: the one that the core gave for a sign-in.
+    static let driver = "RustketKit/App/BrowserDriver.swift"
+    /// The only file that shows the panel of a code.
+    static let login = "Rustket/Screens/LoginScreen.swift"
+    /// The only file that asks whether the account of a link is the person's own.
+    static let panels = "Rustket/Screens/BrowserPanels.swift"
+    /// The only file that cleans the keychain at the first start.
+    static let core = "Rustket/App/CoreFactory.swift"
+
+    /// One "<file>:<line>: <what>" for each breach, in the order of the rules. The Kit has no views: only
+    /// what holds for a link and for what is typed is looked for there.
     static func breaches(file: String, source: String) -> [String] {
         let code = SwiftText.withoutWords(source)
         var found: [String] = []
@@ -22,12 +36,74 @@ private enum ViewSourceRules {
             for place in places(pattern) { report(place, what) }
         }
 
+        // Another app could read there what belongs to a sign-in; and nothing goes over plain HTTP.
+        forbid(#/\bUIPasteboard\b/#, "the pasteboard")
+        forbid(#/\bsetAllowCleartext\b/#, "cleartext allowed")
+        if file != browser {
+            forbid(#/\b(?:print|debugPrint|dump|NSLog|os_log)\s*\(/#, "something printed")
+            for call in places(#/\b(?:log|(?:logger|Logger\([^)]*\))\s*\.\s*\w+)\(/#) {
+                let open = SwiftText.lastOpenBracket(in: code, of: call)
+                let said = SwiftText.insides(in: code, at: open)
+                if said.contains(#/(?i)address|url|link|absoluteString/#) { report(call, "an address in the log") }
+            }
+        }
+        // Only the core reads a link: a second reader could let a stranger's one sign in.
+        let read =
+            #/\bURLComponents\b|\bURLQueryItem\b|\.\s*(?:host|scheme|query|queryItems|fragment)\b(?!\s*:)/#
+        for place in places(read) {
+            let before = code[..<place].filter { !$0.isWhitespace }
+            let after = code[place...].prefix(40).filter { !$0.isWhitespace }
+            let isOurs =
+                file == driver && before.hasSuffix("scheme:page") && after.hasPrefix(".scheme,")
+                // The address that it opens is the core's own.
+                || file == browser && before.hasSuffix(".contains(url") && after.hasPrefix(".scheme?.lowercased())")
+            if !isOurs { report(place, "a link read outside the core") }
+        }
+        if file.hasPrefix("RustketKit/") { return found }
+
         if file != announcer {
             forbid(
                 #/\bAccessibilityNotification\b|\bUIAccessibility\s*\.\s*post\b/#, "a notification outside Say.swift")
         }
         forbid(#/\blineLimit\(\s*(?:\.\.\.\s*)?1\s*[,)]/#, "a limit of one line")
+        // They type the digits of the keyboard's language; a server takes 0 to 9 only.
+        forbid(#/\.(?:numberPad|decimalPad|numbersAndPunctuation)\b/#, "a keyboard with other digits")
         forbid(#/\.system\(\s*size\s*:|\bfixedSize\s*:|\b[a-zA-Z]*[sS]ystemFont\(\s*ofSize\s*:/#, "a fixed font size")
+        if file == browser {
+            // Another window must find the session that an earlier one has left.
+            forbid(
+                #/\bprefersEphemeralWebBrowserSession\s*=(?!\s*false\s*(?:$|[;}]))/#.anchorsMatchLineEndings(),
+                "a sign-in window with a session of its own")
+            forbid(
+                #/(?i)\bimport\s+os\b|\b\w*(?:print|dump|log|logger)\s*\(|\b(?:fatalError|preconditionFailure|assertionFailure|precondition|assert)\s*\(/#,
+                "a word printed where the address of a sign-in is known")
+            let links = places(#/\babsoluteString\b/#)
+            if links.count != 1 || !code.contains("if let url { return .returned(url.absoluteString) }") {
+                report(links.first ?? code.startIndex, "a link of the window that does not go on unread")
+            }
+            if !code.filter({ !$0.isWhitespace }).contains("self.session=sessionwatch()returntrue") {
+                report(code.startIndex, "a sign-in window that nobody watches")
+            }
+        } else {
+            forbid(
+                #/\bimport\s+AuthenticationServices\b|\bASWeb\w+/#,
+                "a sign-in window outside BrowserSession.swift")
+        }
+        // A view also goes when the person looks at another workspace.
+        for place in places(#/\.\s*onDisappear\b/#) {
+            guard let open = code[place...].firstIndex(where: { "({".contains($0) }) else { continue }
+            let ends = #/\b(?:cancel|cancelLogin|confirm)\b/#.wordBoundaryKind(.simple)
+            if SwiftText.insides(in: code, at: open).contains(ends) {
+                report(place, "a sign-in ended because its view went away")
+            }
+        }
+        for link in places(#/\.\s*onOpenURL\b/#) {
+            let expression = code[link..<SwiftText.endOfChain(in: code, from: code[link...].firstIndex(of: "o")!)]
+            let handed = expression.filter { !$0.isWhitespace }
+            if file != root || handed != ".onOpenURL{app.handleLink($0.absoluteString)}" {
+                report(link, "a link that does not go unread to handleLink")
+            }
+        }
         // SwiftUI gives the label of a field to nobody: without its own name VoiceOver reads only the prompt.
         for field in places(#/\b(?:TextField|SecureField)\(/#) {
             let expression = code[field..<SwiftText.endOfChain(in: code, from: field)]
@@ -36,6 +112,95 @@ private enum ViewSourceRules {
                 .map { SwiftText.insides(in: code, at: code[$0.0...].firstIndex(of: "(")!) }
             if names.count != 1 || names.first != SwiftText.label(in: code, of: field) {
                 report(field, "a text field whose accessibilityLabel is not its label")
+            }
+        }
+        /// Every view that `pattern` finds has this identity, and there is one.
+        func demand(_ id: String, _ pattern: Regex<Substring>, _ what: String) {
+            let shows = places(pattern)
+            if shows.isEmpty { report(code.startIndex, what) }
+            for show in shows {
+                let expression = code[show..<SwiftText.endOfChain(in: code, from: show)]
+                let ids = SwiftText.occurrences(of: ".id(", in: expression)
+                    .filter { $0.depth == 0 }
+                    .map { SwiftText.insides(in: code, at: code[$0.0...].firstIndex(of: "(")!) }
+                if ids != [id] { report(show, what) }
+            }
+        }
+        if file == login {
+            // Nothing typed for one code, or as the password, stays for the next one.
+            demand("model.round", #/\bCodePanel\(/#, "the panel of a code without .id(model.round)")
+            // Else iOS may ask whether to save it over "Sign in as …?", and the gate does not see that.
+            let empties = ".onChange(of:model.choice){guardmodel.choice!=nilelse{return}typing=nilpassword=\"\"}"
+            if !code.filter({ !$0.isWhitespace }).contains(empties) {
+                report(code.startIndex, "a password that stays under a sign-in in the browser")
+            }
+            // What is typed goes once, not under a question about leaving, and is then gone from the field.
+            let guarded = #/func\s+send\([^)]*\)\s*\{\s*guard\s+complete,\s*!busy,\s*leave\.ask\s*==\s*nil\s+else/#
+            for send in places(#/\bfunc\s+send\(/#) {
+                let body = code[send..<SwiftText.endOfFunction(in: code, from: send)]
+                if body.prefixMatch(of: guarded) == nil { report(send, "a send that asks for less than the others") }
+                if !body.contains(#/\b(?:password|code)\s*=\s*""/#) {
+                    report(send, "a send that leaves the secret in its field")
+                }
+            }
+        }
+        // Two taps, or one under a question about leaving, begin nothing. (A sign-in in the browser is begun,
+        // continued and opened again only in the closure of a button.)
+        let looks = [
+            "{guard!locked,leave.ask==nilelse{return}model", "{guard!locked,leave.ask==nilelse{return}Task{awaitmodel",
+        ]
+        for start in places(#/\.\s*(?:begin|continueFromBrowser|openAgain)\(/#) {
+            let before = String(code[..<start].suffix(400).filter { !$0.isWhitespace })
+            if !looks.contains(where: before.hasSuffix) {
+                report(start, "a browser sign-in begun without a look at the locks")
+            }
+        }
+        if file == panels {
+            let start = places(#/\bstruct\s+ConfirmPanel\b/#).first ?? code.startIndex
+            let panel = code[start..<SwiftText.endOfFunction(in: code, from: start)].filter { !$0.isWhitespace }
+            // The button may have been drawn before the question changed or was covered.
+            let accepts =
+                "enabled:!answering&&visible&&gate.accepts(confirmation.id,at:now)){"
+                + "guardvisible,gate.accepts(confirmation.id,at:.now)else{return}answer(true)}"
+            if !panel.contains(accepts) || panel.ranges(of: "answer(true)").count != 1
+                || panel.ranges(of: "model.confirm(").count != 1
+                || !panel.contains("model.confirm(confirmation.id,accept:accept)")
+            {
+                report(start, "a stranger's account accepted without the gate")
+            }
+            let covers = "phase==.active&&!app.browser.isUp&&app.leave.ask==nil&&app.warning==nil"
+            if !panel.contains("varvisible:Bool{\(covers)}")
+                || !panel.contains("ifshown.visible{gate.shown(shown.id,at:.now)}else{gate.hidden()}")
+            {
+                report(start, "a question that counts as seen under something else")
+            }
+            if panel.ranges(of: ".onEveryTouch{gate.touched(at:.now)}").count != 1 {
+                report(start, "a question whose wait no touch starts again")
+            }
+        } else {
+            forbid(#/\.\s*confirm\(/#, "a stranger's account accepted outside BrowserPanels.swift")
+        }
+        // It signs out whoever has the keychain's entries: never for an app with folders of its own.
+        if file == core {
+            if places(#/\bcleanFirstStart\(/#).count != 1
+                || !code.contains(#/\bif\s+ownsKeychain\s*\{\s*rustket\.cleanFirstStart\(\)\s*\}/#)
+                || !code.contains(
+                    #/#if\s+DEBUG\s+return\s+LaunchOptions\.current\.root\s*==\s*nil\s+#else\s+return\s+true\s/#)
+            {
+                report(code.startIndex, "a first start cleaned by another rule")
+            }
+        } else {
+            forbid(#/\bcleanFirstStart\(/#, "a first start cleaned outside CoreFactory.swift")
+        }
+        if file == root {
+            // Without an identity of its own per workspace SwiftUI keeps a typed password when the same
+            // screen goes on for another one, and "Sign in" sends it there.
+            demand("account.id", #/\bWorkspaceScreens\(/#, "the screens of a workspace without .id(account.id)")
+            // None of them stands beside it.
+            let inside = places(#/\bstruct\s+WorkspaceScreens\b/#).first ?? code.endIndex
+            for screen in places(#/\b(?:Removing|Restoring|WaitingForSecrets|Login|Home|Failed)Screen\(/#)
+            where screen < inside {
+                report(screen, "a screen of a workspace outside WorkspaceScreens")
             }
         }
         let words =
@@ -75,6 +240,17 @@ private enum SwiftText {
                 return end
             }
         }
+    }
+
+    /// The bracket of the arguments of the call at `start`, which may have others before its last name.
+    static func lastOpenBracket(in code: String, of start: String.Index) -> String.Index {
+        let call = code[start...].prefixMatch(of: #/\w+(?:\([^)]*\))?(?:\s*\.\s*\w+)?\(/#)
+        return code.index(before: call?.range.upperBound ?? code.index(after: start))
+    }
+
+    /// Behind the body of the function at `start`.
+    static func endOfFunction(in code: String, from start: String.Index) -> String.Index {
+        code[start...].firstIndex(of: "{").map { afterBracket(in: code, at: $0) } ?? code.endIndex
     }
 
     /// What stands between the bracket at `open` and its partner, without white space.
@@ -215,13 +391,16 @@ final class ViewSourcesTests: XCTestCase {
         let text: String
     }
 
-    /// Every Swift file of the app. In Xcode on a simulator the checkout may be out of reach.
+    /// Every Swift file of the app and the Kit, without the generated texts. In Xcode on a simulator the checkout may be out of reach.
     private func sources() throws -> [Source] {
         let ios = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let files: [String]
         do {
-            files = try FileManager.default.subpathsOfDirectory(atPath: ios.appendingPathComponent("Rustket").path)
+            files = try ["Rustket", "RustketKit"].flatMap { folder in
+                try FileManager.default.subpathsOfDirectory(atPath: ios.appendingPathComponent(folder).path)
+                    .map { "\(folder)/\($0)" }
+            }
         } catch {
             #if SWIFT_PACKAGE
                 throw error
@@ -229,15 +408,16 @@ final class ViewSourcesTests: XCTestCase {
                 throw XCTSkip("the sources of the app cannot be read here")
             #endif
         }
-        return try files.filter { $0.hasSuffix(".swift") }.sorted().map { file in
-            let file = "Rustket/\(file)"
-            return Source(file: file, text: try String(contentsOf: ios.appendingPathComponent(file), encoding: .utf8))
+        return try files.filter { $0.hasSuffix(".swift") && !$0.hasSuffix("/L10n.swift") }.sorted().map { file in
+            Source(file: file, text: try String(contentsOf: ios.appendingPathComponent(file), encoding: .utf8))
         }
     }
 
     func testTheViewsKeepTheRules() throws {
         let sources = try sources()
-        XCTAssertFalse(sources.isEmpty, "no source file found")
+        for file in ["Rustket/App/BrowserSession.swift", "RustketKit/App/AppModel.swift"] {
+            XCTAssertTrue(sources.contains { $0.file == file }, "\(file) is not looked at")
+        }
         let breaches = sources.flatMap { ViewSourceRules.breaches(file: $0.file, source: $0.text) }
         XCTAssertEqual(breaches, [], "\n" + breaches.joined(separator: "\n"))
     }
@@ -263,6 +443,14 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(lines("Text(a).lineLimit(1, reservesSpace: true)").count, 1)
         XCTAssertEqual(lines("Text(a).lineLimit(...1)").count, 1)
         XCTAssertEqual(lines("Text(a).lineLimit(nil).lineLimit(10)"), [])
+    }
+
+    func testACodeIsTypedInTheServersDigits() {
+        for pad in [".numberPad", "UIKeyboardType.decimalPad", ".numbersAndPunctuation"] {
+            let source = "a.keyboardType(b ? \(pad) : .asciiCapable)"
+            XCTAssertEqual(lines(source), ["Rustket/A.swift:1: a keyboard with other digits"], pad)
+        }
+        XCTAssertEqual(lines("a.keyboardType(.asciiCapableNumberPad)"), [])
     }
 
     func testNoFontHasAFixedSize() {
@@ -304,6 +492,287 @@ final class ViewSourcesTests: XCTestCase {
         // Without a closure there is no label to compare with.
         XCTAssertEqual(
             lines("SwiftUI.SecureField(a, text: $b).accessibilityLabel(a)"), ["Rustket/A.swift:1: \(breach)"])
+    }
+
+    private let kit = "RustketKit/App/AppModel.swift"
+
+    /// What the window's file must hold.
+    private let window = """
+
+        self.session = session
+        watch()
+        return true
+        if let url { return .returned(url.absoluteString) }
+        """
+
+    func testOnlyOneFileKnowsTheSignInWindow() {
+        let browser = "Rustket/App/BrowserSession.swift"
+        let other = "a sign-in window outside BrowserSession.swift"
+        for source in ["import AuthenticationServices", "let a: ASWebAuthenticationSession?"] {
+            XCTAssertEqual(lines(source), ["Rustket/A.swift:1: \(other)"], source)
+            XCTAssertEqual(lines(source + window, file: browser), [], source)
+        }
+        let own = "a sign-in window with a session of its own"
+        for value in ["true", "\n  true", "!shared", "false || own"] {
+            let source = "a.prefersEphemeralWebBrowserSession = \(value)"
+            XCTAssertEqual(lines(source + window, file: browser), ["\(browser):1: \(own)"], value)
+        }
+        XCTAssertEqual(lines("a.prefersEphemeralWebBrowserSession = false\na.start()" + window, file: browser), [])
+        for (part, other, breach) in [
+            ("url.absoluteString", "url.path", "1: a link of the window that does not go on unread"),
+            ("{ return", "{ keep(url.absoluteString); return", "5: a link of the window that does not go on unread"),
+            ("watch()", "", "1: a sign-in window that nobody watches"),
+        ] {
+            XCTAssertEqual(lines(window.replacing(part, with: other), file: browser), ["\(browser):\(breach)"], part)
+        }
+    }
+
+    func testNoAddressIsPrinted() {
+        let browser = "Rustket/App/BrowserSession.swift"
+        for call in [
+            "print(end)", "debugPrint(a)", "dump(a)", "NSLog(a)", "os_log(a)", "log(a)", "Logger(a)", "import os",
+            "logger.log(a)", "fatalError(a)", "preconditionFailure()", "precondition(a)", "assert(a)",
+        ] {
+            XCTAssertEqual(
+                lines(call + window, file: browser),
+                ["\(browser):1: a word printed where the address of a sign-in is known"], call)
+        }
+        XCTAssertEqual(lines("session.start()\nlet dialog = shown(a)" + window, file: browser), [])
+        for call in ["print(a)", "debugPrint(a)", "dump(a)", "NSLog(a)", "os_log(a)"] {
+            XCTAssertEqual(lines(call), ["Rustket/A.swift:1: something printed"], call)
+            XCTAssertEqual(lines(call, file: kit), ["\(kit):1: something printed"], call)
+        }
+        for call in [
+            "log(\"opened: \\(address)\")", "log(b.absoluteString)", "logger.info(\"\\(url)\")",
+            "logger.error(a, b: request.url)", "Logger(subsystem: a).log(level: b, \"\\(link)\")",
+        ] {
+            XCTAssertEqual(lines(call), ["Rustket/A.swift:1: an address in the log"], call)
+            XCTAssertEqual(lines(call, file: kit), ["\(kit):1: an address in the log"], call)
+        }
+        XCTAssertEqual(
+            lines("log(\"no link: \\(type(of: error))\")\nlogger.log(level: a, \"\\(message)\")\nshow(address)"), [])
+    }
+
+    func testABrowserSignInLooksAtTheLocksFirst() {
+        let breach = "a browser sign-in begun without a look at the locks"
+        let look = "guard !locked, leave.ask == nil else { return }"
+        for start in [
+            "Task { await model.begin(service) }", "Task { await model.continueFromBrowser() }", "model.openAgain()",
+        ] {
+            XCTAssertEqual(lines("Button(a) {\n    \(look)\n    \(start)\n}"), [], start)
+            for other in [
+                "", "guard !locked else { return }", "guard leave.ask == nil else { return }", "\(look)\nwait()",
+            ] {
+                let line = 3 + other.filter(\.isNewline).count
+                XCTAssertEqual(
+                    lines("Button(a) {\n\(other)\n\(start)\n}"), ["Rustket/A.swift:\(line): \(breach)"], other)
+            }
+        }
+    }
+
+    func testAStrangersAccountIsAcceptedOnlyThroughTheGate() {
+        let panels = "Rustket/Screens/BrowserPanels.swift"
+        let panel = """
+            struct ConfirmPanel: View {
+                var visible: Bool {
+                    phase == .active && !app.browser.isUp && app.leave.ask == nil && app.warning == nil
+                }
+                var body: some View {
+                    VStack {
+                        SubmitButton(enabled: !answering && visible && gate.accepts(confirmation.id, at: now)) {
+                            guard visible, gate.accepts(confirmation.id, at: .now) else { return }
+                            answer(true)
+                        }
+                        SecondaryButton(enabled: !answering) { answer(false) }
+                    }
+                    .onEveryTouch { gate.touched(at: .now) }
+                    .onChange(of: shown) {
+                        if shown.visible { gate.shown(shown.id, at: .now) } else { gate.hidden() }
+                    }
+                }
+                func answer(_ accept: Bool) { Task { await model.confirm(confirmation.id, accept: accept) } }
+            }
+            """
+        XCTAssertEqual(lines(panel, file: panels), [])
+        let gate = "a stranger's account accepted without the gate"
+        let seen = "a question that counts as seen under something else"
+        let touch = "a question whose wait no touch starts again"
+        for (part, other, breach) in [
+            ("guard visible, gate.accepts(confirmation.id, at: .now) else { return }", "", gate),
+            ("guard visible, gate", "guard gate", gate),
+            ("at: .now) else", "at: now) else", gate),
+            (" && gate.accepts(confirmation.id, at: now)", "", gate),
+            ("answer(false)", "answer(true)", gate), ("accept: accept", "accept: true", gate),
+            ("phase == .active && ", "", seen), ("!app.browser.isUp && ", "", seen),
+            ("app.leave.ask == nil && ", "", seen), (" && app.warning == nil", "", seen),
+            ("else { gate.hidden() }", "", seen),
+            (".onEveryTouch { gate.touched(at: .now) }", "", touch), ("gate.touched(at: .now)", "", touch),
+        ] {
+            let changed = panel.replacing(part, with: other)
+            XCTAssertNotEqual(changed, panel, part)
+            XCTAssertEqual(lines(changed, file: panels), ["\(panels):1: \(breach)"], "\(part) -> \(other)")
+        }
+        XCTAssertEqual(lines("", file: panels).count, 3)
+        XCTAssertEqual(
+            lines("model.confirm(id, accept: true)"),
+            ["Rustket/A.swift:1: a stranger's account accepted outside BrowserPanels.swift"])
+    }
+
+    func testNoLinkIsReadInTheViews() {
+        let read = "a link read outside the core"
+        let (browser, driver) = ("Rustket/App/BrowserSession.swift", "RustketKit/App/BrowserDriver.swift")
+        for source in [
+            "URLComponents(string: a)", "url.host", "url.host()", "url?.scheme == a", "url\n.query", "a.fragment",
+        ] {
+            for (file, rest) in [("Rustket/A.swift", ""), (kit, ""), (driver, ""), (browser, window)] {
+                XCTAssertEqual(
+                    lines(source + rest, file: file).map { $0.suffix(read.count) }, [read[...]], "\(file) \(source)")
+            }
+        }
+        // The two addresses of the core that are looked at.
+        let opens = "guard a, [b, c].contains(url.scheme?.lowercased()) else { return false }"
+        XCTAssertEqual(lines(opens + window, file: browser), [])
+        XCTAssertEqual(lines(opens), ["Rustket/A.swift:1: \(read)"])
+        let hands = "open(page.address, scheme: page.scheme, a)"
+        XCTAssertEqual(lines(hands, file: driver), [])
+        XCTAssertEqual(lines(hands, file: kit), ["\(kit):1: \(read)"])
+        XCTAssertEqual(lines("open(a, scheme: b)\ncallback(.customScheme(c))\nfolder.path"), [])
+        let root = "Rustket/App/RootView.swift"
+        let unread = "a link that does not go unread to handleLink"
+        let screens = "WorkspaceScreens().id(account.id)\nstruct WorkspaceScreens {}"
+        let right = "a.onOpenURL { app.handleLink($0.absoluteString) }"
+        XCTAssertEqual(lines("\(right)\n\(screens)", file: root), [])
+        XCTAssertEqual(lines(right), ["Rustket/A.swift:1: \(unread)"])
+        for wrong in [
+            "a.onOpenURL { keep($0.absoluteString) }", "a.onOpenURL { if b { app.handleLink($0.absoluteString) } }",
+            "a.onOpenURL(perform: open)",
+        ] {
+            XCTAssertEqual(lines("\(wrong)\n\(screens)", file: root), ["\(root):1: \(unread)"], wrong)
+        }
+    }
+
+    func testNothingGoesToThePasteboardOrOverPlainHTTP() {
+        for (source, breach) in [
+            ("UIPasteboard.general.string = a", "the pasteboard"),
+            ("rustket.setAllowCleartext(true)", "cleartext allowed"),
+        ] {
+            for file in ["Rustket/A.swift", kit] {
+                XCTAssertEqual(lines(source, file: file), ["\(file):1: \(breach)"])
+            }
+        }
+    }
+
+    func testNoViewEndsASignInWhenItGoes() {
+        let breach = "Rustket/A.swift:1: a sign-in ended because its view went away"
+        for source in [
+            "a.onDisappear { model.cancel() }", "a.onDisappear {\n gate.hidden()\n calls.cancelLogin()\n}",
+            "a.onDisappear(perform: model.cancel)",
+        ] {
+            XCTAssertEqual(lines(source), [breach], source)
+        }
+        XCTAssertEqual(lines("a.onDisappear { gate.hidden() }\nb { model.cancel() }"), [])
+    }
+
+    func testTheScreensOfAWorkspaceHaveItsIdentity() {
+        let root = "Rustket/App/RootView.swift"
+        let missing = "the screens of a workspace without .id(account.id)"
+        let screens = "struct WorkspaceScreens: View { let a = LoginScreen(title: title) }"
+        let show = "WorkspaceScreens(screen: screen, account: account)"
+        XCTAssertEqual(lines("\(show)\n    // Why.\n    .id(account.id)\n\(screens)", file: root), [])
+        let breaches = [
+            show, "\(show).id(screen)", "\(show).id(0)", "\(show).overlay { a.id(account.id) }",
+            "\(show) // .id(account.id)", "\(show).id(account.id).id(a)",
+        ]
+        for breach in breaches {
+            XCTAssertEqual(lines("\(breach)\n\(screens)", file: root), ["\(root):1: \(missing)"], breach)
+        }
+        XCTAssertEqual(lines(screens, file: root), ["\(root):1: \(missing)"])
+        XCTAssertEqual(
+            lines("\(show).id(account.id)\nLoginScreen(title: title)\n\(screens)", file: root),
+            ["\(root):2: a screen of a workspace outside WorkspaceScreens"])
+        XCTAssertEqual(lines(show), [])
+    }
+
+    /// The form lets go of a half-typed password when a sign-in in the browser begins.
+    private let form = """
+        a.onChange(of: model.choice) {
+            guard model.choice != nil else { return }
+            typing = nil
+            password = ""
+        }
+        """
+
+    func testAPasswordDoesNotStayUnderTheBrowser() {
+        let login = "Rustket/Screens/LoginScreen.swift"
+        let panel = "CodePanel(prompt: prompt).id(model.round)"
+        XCTAssertEqual(lines("\(panel)\n\(form)", file: login), [])
+        for wrong in ["", form.replacing("password = \"\"", with: ""), form.replacing("!=", with: "==")] {
+            XCTAssertEqual(
+                lines("\(panel)\n\(wrong)", file: login),
+                ["\(login):1: a password that stays under a sign-in in the browser"])
+        }
+    }
+
+    func testThePanelOfACodeHasItsRoundsIdentity() {
+        let login = "Rustket/Screens/LoginScreen.swift"
+        let missing = "the panel of a code without .id(model.round)"
+        let panel = "struct CodePanel: View {}"
+        let show = "CodePanel(prompt: prompt, model: model)"
+        XCTAssertEqual(lines("\(show)\n    // Why.\n    .id(model.round)\n\(panel)\n\(form)", file: login), [])
+        for breach in [show, "\(show).id(prompt.method)", "\(show) // .id(model.round)", "a {}\n.id(model.round)"] {
+            XCTAssertEqual(lines("\(breach)\n\(panel)\n\(form)", file: login), ["\(login):1: \(missing)"], breach)
+        }
+        XCTAssertEqual(lines(show), [])
+    }
+
+    func testWhatIsTypedIsSentOnce() {
+        let login = "Rustket/Screens/LoginScreen.swift"
+        let panel = "CodePanel(prompt: prompt).id(model.round)"
+        let send = """
+            private func send(byReturnKey: Bool) {
+                guard complete, !busy, leave.ask == nil else { return }
+                let secret = password
+                password = ""
+            }
+            """
+        XCTAssertEqual(lines("\(panel)\n\(send)\n\(form)", file: login), [])
+        for part in ["complete, ", "!busy, ", ", leave.ask == nil"] {
+            XCTAssertEqual(
+                lines("\(panel)\n\(send.replacing(part, with: ""))\n\(form)", file: login),
+                ["\(login):2: a send that asks for less than the others"], part)
+        }
+        XCTAssertEqual(
+            lines("\(panel)\n\(send.replacing("password = \"\"", with: ""))\npassword = \"\"\n\(form)", file: login),
+            ["\(login):2: a send that leaves the secret in its field"])
+        XCTAssertEqual(lines("func send() {}"), [])
+    }
+
+    func testOnlyTheRealAppCleansItsFirstStart() {
+        let core = "Rustket/App/CoreFactory.swift"
+        let breach = "\(core):1: a first start cleaned by another rule"
+        let make = """
+            { rustket in
+                if ownsKeychain { rustket.cleanFirstStart() }
+            }
+            var ownsKeychain: Bool {
+                #if DEBUG
+                    return LaunchOptions.current.root == nil
+                #else
+                    return true
+                #endif
+            }
+            """
+        XCTAssertEqual(lines(make, file: core), [])
+        for (part, other) in [
+            ("if ownsKeychain { rustket.cleanFirstStart() }", ""),
+            ("if ownsKeychain { rustket.cleanFirstStart() }", "rustket.cleanFirstStart()"),
+            ("if ownsKeychain", "if !ownsKeychain"), ("== nil", "!= nil"), ("return true", "return false"),
+            ("rustket in", "rustket in rustket.cleanFirstStart()"),
+        ] {
+            XCTAssertEqual(lines(make.replacing(part, with: other), file: core), [breach], other)
+        }
+        XCTAssertEqual(
+            lines("rustket.cleanFirstStart()"), ["Rustket/A.swift:1: a first start cleaned outside CoreFactory.swift"])
     }
 
     func testNoLiteralIsShown() {

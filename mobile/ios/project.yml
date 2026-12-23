@@ -195,6 +195,10 @@ schemes:
       config: Debug
     test:
       config: Debug
+      # For the app as the host of RustketKitTests and RustketTests: it makes no core beside theirs.
+      # RustketUITests start the app with an environment of their own.
+      environmentVariables:
+        RUSTKET_UI_NO_CORE: "1"
       targets:
         - RustketKitTests
         - RustketTests

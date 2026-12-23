@@ -21,7 +21,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
 
-    /// What the probes, the adds and the sign-ins threw, in order.
+    /// What the probes, the adds, the removals, the links and the calls of the sign-ins threw, in order.
     var errors: [any Error] { lock.withLock { thrown } }
 
     /// Until it is nil `acceptTerms` throws this and saves nothing.
@@ -74,6 +74,14 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
         RecordingAccount(try real.account(serverId), keep: { self.keep($0) })
     }
 
+    func handleUrl(_ url: String) async throws -> LinkOutcome {
+        try await keepingErrors { try await real.handleUrl(url) }
+    }
+
+    func removeServer(_ serverId: String) async throws {
+        try await keepingErrors { try await real.removeServer(serverId) }
+    }
+
     func networkChanged(online: Bool) { real.networkChanged(online: online) }
 
     private func record(_ call: String) { lock.withLock { recorded.append(call) } }
@@ -111,17 +119,39 @@ private final class RecordingAccount: AccountCalls {
     func setObserver(_ observer: (any AccountObserver)?) { real.setObserver(observer) }
 
     func loginPassword(user: String, password: String) async throws -> LoginOutcome {
-        do {
-            return try await real.loginPassword(user: user, password: password)
-        } catch {
-            keep(error)
-            throw error
-        }
+        try await keepingErrors { try await real.loginPassword(user: user, password: password) }
     }
+
+    func submitTwoFactorCode(_ code: String) async throws -> LoginOutcome {
+        try await keepingErrors { try await real.submitTwoFactorCode(code) }
+    }
+
+    func resendEmailCode() async throws { try await keepingErrors { try await real.resendEmailCode() } }
+
+    func cancelLogin() { real.cancelLogin() }
+
+    func beginBrowserLogin(service: String?) async throws -> BrowserLoginRequest {
+        try await keepingErrors { try await real.beginBrowserLogin(service: service) }
+    }
+
+    func confirmAccount(id: UInt64, accept: Bool) async throws -> LoginOutcome {
+        try await keepingErrors { try await real.confirmAccount(id: id, accept: accept) }
+    }
+
+    func encryptionPendingPassphrase() async throws -> Bool { try await real.encryptionPendingPassphrase() }
 
     func reloadLoginOptions() async throws -> LoginOptions { try await real.reloadLoginOptions() }
 
     func logout(everywhere: Bool) async throws { try await real.logout(everywhere: everywhere) }
 
     func reconnect() { real.reconnect() }
+
+    private func keepingErrors<T>(_ call: () async throws -> T) async throws -> T {
+        do {
+            return try await call()
+        } catch {
+            keep(error)
+            throw error
+        }
+    }
 }

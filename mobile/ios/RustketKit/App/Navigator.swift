@@ -18,6 +18,7 @@ public enum Screen: Equatable, Sendable {
     case startFailed(LocalizedText)
     case terms
     case addServer(cancellable: Bool)
+    case removing(id: String)
     case restoring(id: String)
     case waitingForSecrets(id: String)
     case login(id: String)
@@ -32,9 +33,11 @@ public enum ScreenRules {
         return accounts.first
     }
 
-    /// `phase` is the selected account's, nil while its state is not known yet; `terms`: they are pending.
+    /// `phase` is the selected account's, nil while its state is not known yet; `terms`: they are pending;
+    /// `removing`: the servers being removed.
     public static func decide(
-        start: StartState, nav: Navigator, accounts: [String], phase: AccountPhase?, terms: Bool
+        start: StartState, nav: Navigator, accounts: [String], phase: AccountPhase?, terms: Bool,
+        removing: Set<String>
     ) -> Screen {
         switch start {
         case .starting: return .starting
@@ -45,6 +48,8 @@ public enum ScreenRules {
         if terms { return .terms }
         guard let id = selected(nav, accounts: accounts) else { return .addServer(cancellable: false) }
         if nav.addServer { return .addServer(cancellable: true) }
+        // Whatever the account goes through meanwhile.
+        if removing.contains(id) { return .removing(id: id) }
         switch phase {
         case nil, .restoring?: return .restoring(id: id)
         case .waitingForSecrets?: return .waitingForSecrets(id: id)

@@ -117,7 +117,7 @@ final class AppModelTests: XCTestCase {
         core.servers.onAdd { _ in account }
         try await add(app)
         try await waitUntil("added") { app.screen == .login(id: "a") }
-        await app.selectedAccount?.signIn(user: "alice", password: "secret")
+        await app.selectedAccount?.login.signIn(user: "alice", password: "secret")
         XCTAssertEqual(app.screen, .home(id: "a"))
         try await closeInTime(app)
     }
@@ -212,64 +212,6 @@ final class AppModelTests: XCTestCase {
         try await closeInTime(app)
     }
 
-    // Links
-
-    /// The parts of the link that no log line may have; all invented.
-    private let linkParts = ["rocketchat", "chat.invented.example", "inventedToken0123", "inventedUser45"]
-    private var link: String {
-        "\(linkParts[0])://auth?host=\(linkParts[1])&token=\(linkParts[2])&userId=\(linkParts[3])"
-    }
-
-    /// What the core and its account were asked for so far.
-    private func asked(_ core: FakeCore, _ account: FakeAccount) -> [[String]] {
-        [
-            core.life.calls, core.servers.probed, core.servers.added, account.calls,
-            ["\(core.termsSaves) \(core.settingsRead) \(core.networkReports)"],
-        ]
-    }
-
-    private func assertNoPartOfTheLinkIsLogged(line: UInt = #line) {
-        for part in linkParts {
-            XCTAssertFalse(log.lines.contains { $0.contains(part) }, part, line: line)
-        }
-    }
-
-    func testALinkIsDroppedWhileTheTermsArePendingAndAfter() async throws {
-        let account = FakeAccount("a")
-        let core = FakeCore([account], pending: true)
-        let app = try await started(core)
-        var before = asked(core, account)
-        app.handleLink(link)
-        let pending = "link dropped: the terms are pending"
-        XCTAssertEqual(log.lines, [pending])
-        XCTAssertEqual(asked(core, account), before)
-
-        app.terms.accept()
-        try await waitUntil("accepted") { app.screen == .login(id: "a") }
-        // Not kept: the acceptance brings nothing of it back.
-        XCTAssertEqual(log.lines, [pending])
-        before = asked(core, account)
-        app.handleLink(link)
-        XCTAssertEqual(log.lines, [pending, "link dropped: no screen for it yet"])
-        XCTAssertEqual(asked(core, account), before)
-        XCTAssertEqual(app.navigator, Navigator())
-        XCTAssertEqual(app.addServer.address, "")
-        assertNoPartOfTheLinkIsLogged()
-        try await closeInTime(app)
-    }
-
-    func testALinkAfterTheCloseDoesNothing() async throws {
-        let account = FakeAccount("a")
-        let core = FakeCore([account])
-        let app = try await started(core)
-        try await closeInTime(app)
-        let before = asked(core, account)
-        app.handleLink(link)
-        XCTAssertEqual(log.lines, [])
-        XCTAssertEqual(asked(core, account), before)
-        assertNoPartOfTheLinkIsLogged()
-    }
-
     // The scene, the network, the settings
 
     func testTheSceneMovesTheCoreInOrder() async throws {
@@ -354,7 +296,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(app.fromOutside("link"))
         app.addServer.setAddress("https://chat")
         app.addServer.probe()
-        await app.accounts[0].signIn(user: "alice", password: "secret")
+        await app.accounts[0].login.signIn(user: "alice", password: "secret")
         try await closeInTime(app)
         XCTAssertEqual(core.life.calls, calls)
         XCTAssertEqual(core.networkReports, [])
@@ -378,7 +320,7 @@ final class AppModelTests: XCTestCase {
         core = nil
         // Outlives the close and holds the app model, not the core.
         let reporter = NetworkReporter<Int>(initial: 1) { app.networkChanged(online: $0) }
-        let signIn = Outcome { await app.accounts[0].signIn(user: "alice", password: "secret") }
+        let signIn = Outcome { await app.accounts[0].login.signIn(user: "alice", password: "secret") }
         try await waitUntil("the sign-in") { account.signIns.count == 1 }
         let first = Outcome { await app.close() }
         let second = Outcome { await app.close() }

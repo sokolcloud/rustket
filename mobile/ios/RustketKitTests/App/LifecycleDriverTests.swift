@@ -147,6 +147,28 @@ final class LifecycleDriverTests: XCTestCase {
         XCTAssertEqual(core.secretsReads, 2)
     }
 
+    func testTheLastAnswerAboutTheSecretStoreIsKept() async throws {
+        let core = FakeLife()
+        core.set(.platform)
+        let driver = driver(core)
+        defer { driver.close() }
+        driver.launch()
+        try await waitUntil("asked") { core.secretsReads == 1 }
+        try await quietWindow(0.1)
+        XCTAssertFalse(driver.secretsInMemory)
+        core.set(.memory)
+        driver.foreground()
+        try await waitUntil("memory only") { driver.secretsInMemory }
+        // No answer is no news.
+        core.failNext(.secrets, with: NoFfiError())
+        driver.foreground()
+        try await waitUntil("failed") { !log.lines.isEmpty }
+        XCTAssertTrue(driver.secretsInMemory)
+        core.set(.platform)
+        driver.foreground()
+        try await waitUntil("the platform's again") { !driver.secretsInMemory }
+    }
+
     func testRetryTappedTwiceStartsOnce() async throws {
         let core = FakeLife()
         let driver = try await failedDriver(core)

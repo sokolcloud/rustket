@@ -335,6 +335,85 @@ final class AddServerModelTests: XCTestCase {
         XCTAssertEqual(log.lines, ["probe failed: invalidUrl", "add failed: server"])
     }
 
+    // A link's address
+
+    private static let linked = "https://linked.example.com"
+
+    private func assertPrefilled(_ model: AddServerModel, line: UInt = #line) {
+        XCTAssertEqual(model.phase, Self.empty, line: line)
+        XCTAssertEqual(model.address, Self.linked, line: line)
+        XCTAssertEqual(model.linkNotice, L10n.mobile_add_server_link_notice(server: Self.linked), line: line)
+    }
+
+    func testALinksAddressOverTheField() async throws {
+        servers.onProbe { _ in throw FfiError.Timeout }
+        let model = model()
+        model.probe()
+        try await waitUntil("refused") { model.phase != .probing }
+        XCTAssertTrue(model.prefill(Self.linked))
+        assertPrefilled(model)
+        XCTAssertEqual(servers.probed.count, 1)
+        // Until the screen is left.
+        model.setAddress("typed")
+        XCTAssertNotNil(model.linkNotice)
+        model.clear()
+        XCTAssertNil(model.linkNotice)
+        model.close()
+        XCTAssertFalse(model.prefill(Self.linked))
+    }
+
+    func testALinksAddressOverAProbe() async throws {
+        let gate = Gate()
+        servers.onProbe { _ in
+            await gate.pass()
+            return FakeCandidate()
+        }
+        let model = model()
+        model.probe()
+        try await waitUntil("the probe") { servers.probed.count == 1 }
+        XCTAssertTrue(model.prefill(Self.linked))
+        assertPrefilled(model)
+        gate.open()
+        try await FakeLife.returns("idle") { await self.tracker.idle() }
+        try await quietWindow(0.05)
+        assertPrefilled(model)
+        model.close()
+    }
+
+    func testALinksAddressOverAFoundServer() async throws {
+        let model = try await foundModel()
+        XCTAssertTrue(model.prefill(Self.linked))
+        assertPrefilled(model)
+        // The old candidate cannot be added.
+        model.add()
+        XCTAssertEqual(servers.added.count, 0)
+        // Its own server, once added, takes the notice along.
+        model.probe()
+        try await waitUntil("found") { model.phase == Self.found }
+        XCTAssertNotNil(model.linkNotice)
+        model.add()
+        try await waitUntil("added") { !added.isEmpty }
+        XCTAssertNil(model.linkNotice)
+        model.close()
+    }
+
+    func testALinksAddressDuringAnAddIsNotTaken() async throws {
+        let gate = Gate()
+        servers.onAdd { _ in
+            await gate.pass()
+            return FakeAccount()
+        }
+        let model = try await foundModel()
+        model.add()
+        XCTAssertFalse(model.prefill(Self.linked))
+        XCTAssertEqual(model.phase, Self.adding)
+        XCTAssertEqual(model.address, Self.address)
+        XCTAssertNil(model.linkNotice)
+        gate.open()
+        try await waitUntil("added") { !added.isEmpty }
+        model.close()
+    }
+
     func testCloseLetsTheCoreAndTheCandidateGo() async throws {
         var servers: FakeServers? = FakeServers()
         var candidate: FakeCandidate? = FakeCandidate()

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# three passes, each with its own look, text size and language, that leave pictures, accessibility
+# seven passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests|pass <1|2|3>|all]
+# usage: mobile/ios/walks.sh [build|tests|pass <1..7>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones
-#   pass <n>  1: light, English; 2: dark, Russian; 3: light, Thai, the largest text
+#   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links;
+#             1, 4 and 7: light, English; 2 and 5: dark, Russian; 3 and 6: light, Thai, the largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -39,8 +40,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    1 | 2 | 3) ;;
-    *) die "pass needs a number: 1, 2 or 3" ;;
+    [1-7]) ;;
+    *) die "pass needs a number from 1 to 7" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -332,6 +333,13 @@ pass() {
     1) name=1-light-en look=light size=large walk=FirstStartWalk language=en ;;
     2) name=2-dark-ru look=dark size=large walk=GalleryWalk language=ru ;;
     3) name=3-largest-th look=light size=accessibility-extra-extra-extra-large walk=GalleryWalk language=th ;;
+    4) name=4-signin-light-en look=light size=large walk=SignInWalk language=en ;;
+    5) name=5-signin-dark-ru look=dark size=large walk=SignInGalleryWalk language=ru ;;
+    6)
+        name=6-signin-largest-th look=light size=accessibility-extra-extra-extra-large
+        walk=SignInGalleryWalk language=th
+        ;;
+    7) name=7-browser-light-en look=light size=large walk=BrowserWalk language=en ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -392,7 +400,7 @@ all)
     prepare
     failures=
     unit_tests || failures="tests"
-    for number in 1 2 3; do
+    for number in 1 2 3 4 5 6 7; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

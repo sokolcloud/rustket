@@ -14,6 +14,8 @@ struct RootView: View {
                     .onOpenURL { app.handleLink($0.absoluteString) }
             case .failed(let sentence):
                 StartFailedScreen(title: .localized(text: sentence)) { launch.retry() }
+            case .withoutCore:
+                Color(.systemBackground)
             }
         }
         .environment(\.texts, launch.texts)
@@ -25,8 +27,11 @@ struct RootView: View {
 /// The one screen that `ScreenRules` decides on.
 private struct ScreenView: View {
     let app: AppModel
-    /// How often the failed start was tried again: when it fails at once, the screen is the same.
+    /// How often "Retry" was tapped on a screen that it may lead back to: the start's, or an account's
+    /// that failed or waits.
     @State private var retries = 0
+    /// A new screen came under the sign-in window: VoiceOver hears of it when the window is gone.
+    @State private var unsaid = false
 
     private struct Seen: Equatable {
         let place: SpokenRules.Place
@@ -35,7 +40,9 @@ private struct ScreenView: View {
 
     var body: some View {
         let screen = app.screen
-        let title = SpokenRules.title(screen, workspace: app.selectedAccount?.info.name)
+        let account = app.selectedAccount
+        let title = SpokenRules.title(
+            screen, workspace: account.map(app.label), site: account?.state.login?.siteName)
         Group {
             switch screen {
             case .starting:
@@ -49,12 +56,57 @@ private struct ScreenView: View {
                 TermsScreen(title: title, terms: app.terms)
             case .addServer(let cancellable):
                 AddServerScreen(title: title, app: app, cancellable: cancellable)
-            // One branch: a change among them is no new screen.
-            case .restoring, .waitingForSecrets, .login, .home, .failed:
-                WorkspaceScreen(title: title, address: app.selectedAccount?.info.url)
+            case .removing, .restoring, .waitingForSecrets, .login, .home, .failed:
+                if let account {
+                    // What was typed for one workspace never stays for another.
+                    WorkspaceScreens(screen: screen, title: title, app: app, account: account) {
+                        retries += 1
+                        account.reconnect()
+                    }
+                    .id(account.id)
+                }
             }
         }
-        .onChange(of: Seen(place: SpokenRules.place(screen), retries: retries)) { Say.newScreen() }
+        .onChange(of: Seen(place: SpokenRules.place(screen), retries: retries)) {
+            if app.browser.isUp { unsaid = true } else { Say.newScreen() }
+        }
+        .onChange(of: app.browser.isUp) {
+            if !app.browser.isUp, unsaid {
+                unsaid = false
+                Say.newScreen()
+            }
+        }
+        .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp))
+        .modifier(LeaveDialogs(app: app))
+        .modifier(LinkWarningDialog(app: app))
+    }
+}
+
+/// The screens of one workspace.
+private struct WorkspaceScreens: View {
+    let screen: Screen
+    let title: TextLabel?
+    let app: AppModel
+    let account: AccountModel
+    let retry: () -> Void
+
+    var body: some View {
+        switch screen {
+        case .removing:
+            RemovingScreen(title: title, app: app)
+        case .restoring:
+            RestoringScreen(title: title, app: app, account: account)
+        case .waitingForSecrets:
+            WaitingForSecretsScreen(title: title, app: app, account: account, retry: retry)
+        case .login:
+            LoginScreen(title: title, app: app, account: account)
+        case .home:
+            HomeScreen(title: title, app: app, account: account)
+        case .failed:
+            FailedScreen(title: title, app: app, account: account, retry: retry)
+        case .starting, .startFailed, .terms, .addServer:
+            EmptyView()
+        }
     }
 }
 

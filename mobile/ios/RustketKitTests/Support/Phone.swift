@@ -13,6 +13,8 @@ final class Phone {
     private(set) var app: AppModel!
     /// Of the running app: its lifecycle calls and the errors its models got.
     private(set) var core: RecordingCore!
+    /// Of the running app.
+    private(set) var window: FakeWindow!
     /// What the models of every app that ran here logged; it holds no address and no secret.
     let log = FakeLog()
     /// The lines the test's own mistakes bring; compared at its end.
@@ -29,7 +31,8 @@ final class Phone {
         self.rustket = rustket
         let core = RecordingCore(FacadeCore(rustket))
         self.core = core
-        app = AppModel(core: core, log: { [log] in log.write($0) })
+        window = FakeWindow()
+        app = AppModel(core: core, window: window, log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
         try await waitUntil("started, it is \(startWord), log \(log.lines)") { app.lifecycle.state == .started }
@@ -45,6 +48,7 @@ final class Phone {
         try await closeInTime(app)
         self.app = nil
         core = nil
+        window = nil
         try await waitUntil("the core gone") { rustket == nil }
         try await waitUntil("the user in the config") { dirs.configText().contains("user_id") }
     }
@@ -56,15 +60,15 @@ final class Phone {
         defer {
             app = nil
             core = nil
+            window = nil
             dirs.remove()
         }
         guard let app else { return }
         do {
             for account in app.accounts where [.signedIn, .suspended].contains(account.state.phase) {
-                try await FakeLife.returns("the sign-out", timeout: 30) {
-                    let failure = await account.signOut()
-                    XCTAssertNil(failure?.key, "a token may still be valid")
-                }
+                closeMessages()
+                try await FakeLife.returns("the sign-out", timeout: 30) { await account.signOut() }
+                XCTAssertNil(app.messages.current?.text.key, "a token may still be valid")
             }
         } catch {
             try? await closeInTime(app)
@@ -108,13 +112,13 @@ final class Phone {
         let account = try XCTUnwrap(app.selectedAccount)
         XCTAssertEqual(account.info.url, info.url)
         XCTAssertEqual(app.screen, .login(id: account.id))
-        try await waitUntil("the login options") { account.canSignIn }
+        try await waitUntil("the login options") { account.state.login?.options != nil }
         return account
     }
 
     func signIn(_ account: AccountModel, user: String = "alice", password: String = "alicepass") async throws {
-        await account.signIn(user: user, password: password)
-        XCTAssertNil(account.signInError)
+        await account.login.signIn(user: user, password: password)
+        XCTAssertNil(account.login.error?.key)
         XCTAssertEqual(account.state.phase, .signedIn)
         XCTAssertEqual(app.screen, .home(id: account.id))
     }
@@ -129,10 +133,23 @@ final class Phone {
     }
 
     func signOut(_ account: AccountModel) async throws {
-        let failure = await account.signOut()
-        XCTAssertNil(failure)
+        await account.signOut()
+        XCTAssertNil(app.messages.current?.text.key)
         XCTAssertEqual(account.state.phase, .signedOut(reason: nil))
         XCTAssertEqual(app.screen, .login(id: account.id))
+    }
+
+    /// Asks to leave the shown workspace and waits for what comes first.
+    func leave(_ leave: Leave, _ account: AccountModel, reaches step: LeaveAsk.Step) async throws {
+        app.leave.ask(leave, serverId: account.id)
+        try await waitUntil("\(step)") { app.leave.ask.map { $0.step != .asking } ?? true }
+        XCTAssertEqual(app.leave.ask?.step, step)
+    }
+
+    func closeMessages() {
+        while let message = app.messages.current {
+            app.messages.close(message.id)
+        }
     }
 
     /// Terms, server, sign-in, loaded list.

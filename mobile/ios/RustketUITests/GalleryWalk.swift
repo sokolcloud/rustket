@@ -1,6 +1,6 @@
 import XCTest
 
-/// Passes 2 and 3: every state of both screens in another language, look and text size; pass 3 also
+/// Passes 2 and 3: every state of the terms and of "Add a workspace" in another language, look and text size; pass 3 also
 /// turns the phone.
 final class GalleryWalk: XCTestCase {
     @MainActor
@@ -12,7 +12,7 @@ final class GalleryWalk: XCTestCase {
     @MainActor
     func testGallery() async throws {
         let walk = try Walk(self)
-        let address = try await walk.mock.start(scene: "demo")
+        let address = try await walk.mock.start(scene: "demo").address
         let state = Walk.freshState()
 
         walk.launch(state: state)
@@ -33,7 +33,7 @@ final class GalleryWalk: XCTestCase {
         walk.expectNewServer()
         try await walk.shoot("07-found", from: walk.element("addServer.found"), to: walk.button("addServer.back"))
         try await walk.tap("addServer.add")
-        try await walk.expectWorkspace(address)
+        try await walk.expectSignIn(address)
 
         walk.launch(state: state, adding: true)
         try await walk.need(walk.element("addServer.address"), "addServer.address")

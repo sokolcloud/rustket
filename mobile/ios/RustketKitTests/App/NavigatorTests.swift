@@ -11,9 +11,9 @@ final class NavigatorTests: XCTestCase {
 
     private func decide(
         _ phase: AccountPhase?, _ nav: Navigator = Navigator(selected: "a"), accounts: [String] = ["a", "b"],
-        start: StartState = .started, terms: Bool = false
+        start: StartState = .started, terms: Bool = false, removing: Set<String> = []
     ) -> Screen {
-        ScreenRules.decide(start: start, nav: nav, accounts: accounts, phase: phase, terms: terms)
+        ScreenRules.decide(start: start, nav: nav, accounts: accounts, phase: phase, terms: terms, removing: removing)
     }
 
     func testEveryPhaseHasItsScreen() {
@@ -63,12 +63,30 @@ final class NavigatorTests: XCTestCase {
     func testBackLeavesTheAppFromEveryOtherScreen() {
         let nav = Navigator(selected: "a")
         let screens: [Screen] = [
-            .starting, .startFailed(sentence), .terms, .restoring(id: "a"), .waitingForSecrets(id: "a"),
+            .starting, .startFailed(sentence), .terms, .removing(id: "a"), .restoring(id: "a"),
+            .waitingForSecrets(id: "a"),
             .login(id: "a"), .home(id: "a"), .failed(id: "a", error: error),
         ]
         for screen in screens {
             XCTAssertNil(ScreenRules.back(nav, from: screen), "\(screen)")
         }
+    }
+
+    func testARemovalHasItsScreenWhateverThePhase() {
+        let phases: [AccountPhase?] = [
+            nil, .restoring, .waitingForSecrets, .signedOut(reason: nil), .signedIn, .suspended, .failed(error: error),
+        ]
+        for phase in phases {
+            XCTAssertEqual(decide(phase, removing: ["a"]), .removing(id: "a"))
+        }
+        // Another workspace, or something over it.
+        XCTAssertEqual(decide(.signedIn, removing: ["b"]), .home(id: "a"))
+        XCTAssertEqual(
+            decide(.signedIn, Navigator(selected: "a", addServer: true), removing: ["a"]),
+            .addServer(cancellable: true))
+        XCTAssertEqual(decide(.signedIn, terms: true, removing: ["a"]), .terms)
+        XCTAssertEqual(decide(.signedIn, start: .starting, removing: ["a"]), .starting)
+        XCTAssertEqual(decide(nil, accounts: [], removing: ["a"]), .addServer(cancellable: false))
     }
 
     func testPendingTermsComeBeforeEverythingElse() {

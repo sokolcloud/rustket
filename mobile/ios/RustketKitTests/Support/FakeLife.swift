@@ -27,6 +27,7 @@ final class FakeLife: LifeCalls, @unchecked Sendable {
     private var reads = 0
     private var gates: [Call: Gate] = [:]
     private var failures: [Call: any Error] = [:]
+    private var backend = SecretsBackend.memory
 
     init(accounts: [AccountInfo] = []) {
         self.accounts = accounts
@@ -36,6 +37,8 @@ final class FakeLife: LifeCalls, @unchecked Sendable {
     var calls: [String] { lock.withLock { recorded } }
 
     var secretsReads: Int { lock.withLock { reads } }
+
+    func set(_ backend: SecretsBackend) { lock.withLock { self.backend = backend } }
 
     /// From now on the call is recorded and then answers only once the gate is open.
     func hold(_ call: Call, at gate: Gate) { lock.withLock { gates[call] = gate } }
@@ -61,7 +64,7 @@ final class FakeLife: LifeCalls, @unchecked Sendable {
     func secretsStatus() async throws -> SecretsStatus {
         lock.withLock { reads += 1 }
         try await answer(.secrets)
-        return SecretsStatus(backend: .memory)
+        return SecretsStatus(backend: lock.withLock { backend })
     }
 
     /// Waits for the call with a timeout: one that never returns fails the test, not hangs it.

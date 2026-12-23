@@ -2,7 +2,7 @@
     import RustketKit
     import UIKit
 
-    /// Switches for the UI tests, from the environment. No name with this prefix may stand outside
+    /// Switches for the tests, from the environment. No name with this prefix may stand outside
     /// this file: a release build is searched for it.
     struct LaunchOptions: Sendable {
         static let current = LaunchOptions(ProcessInfo.processInfo.environment)
@@ -14,6 +14,8 @@
         let still: Bool
         /// `RUSTKET_UI_ADD`: "Add a workspace" is open from the start.
         let adds: Bool
+        /// `RUSTKET_UI_NO_CORE`: the app is only the host of tests and makes no core.
+        let withoutCore: Bool
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -26,6 +28,7 @@
             }
             still = environment["RUSTKET_UI_STILL"] == "1"
             adds = environment["RUSTKET_UI_ADD"] == "1"
+            withoutCore = environment["RUSTKET_UI_NO_CORE"] == "1"
         }
 
         @MainActor

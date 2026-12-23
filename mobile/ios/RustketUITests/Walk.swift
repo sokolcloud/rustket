@@ -5,7 +5,7 @@ import XCTest
 /// `<RUSTKET_SHOTS>/<RUSTKET_PASS>`. `walks.sh` gives the variables.
 @MainActor
 final class Walk {
-    /// The walk cannot go on; what it saw last lies beside the pictures as `stuck`.
+    /// The walk cannot go on; what it saw last lies beside the pictures as `stuck-<test>`.
     struct Stuck: Error, CustomStringConvertible {
         let what: String
         var description: String { "the walk is stuck: \(what)" }
@@ -20,16 +20,21 @@ final class Walk {
     /// Of the pass, such as `3-largest-th`.
     let pass: String
     let mock: Mock
+    /// A form went away with a password in it: from then on iOS may ask at any moment whether to save it.
+    var leftPassword = false
+    /// The field whose text was typed last: the keyboard's while that is open.
+    var typedInto: String?
 
     private let test: XCTestCase
     private let language: String
+    private let texts: [String: String]
     private let folder: URL
 
     private static let locales = ["en": "en_US", "ru": "ru_RU", "th": "th_TH"]
     private static let scripts: [String: ClosedRange<Unicode.Scalar>] = [
         "en": "A"..."z", "ru": "\u{400}"..."\u{4FF}", "th": "\u{E00}"..."\u{E7F}",
     ]
-    private static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     init(_ test: XCTestCase) throws {
         self.test = test
@@ -42,9 +47,32 @@ final class Walk {
         pass = try value("RUSTKET_PASS")
         language = try value("RUSTKET_LANGUAGE")
         guard Self.locales[language] != nil else { throw Missing(what: "RUSTKET_LANGUAGE is not en, ru or th") }
+        texts = try Self.texts(language)
         folder = URL(fileURLWithPath: try value("RUSTKET_SHOTS"), isDirectory: true)
             .appendingPathComponent(pass, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    // The app's words
+
+    private struct Strings: Decodable { let texts: [String: String] }
+
+    /// From the checkout: a simulator's test reads the Mac's files.
+    private static func texts(_ language: String) throws -> [String: String] {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../Strings/\(language).json").standardizedFileURL
+        return try JSONDecoder().decode(Strings.self, from: Data(contentsOf: file)).texts
+    }
+
+    /// The app's text of `key` in the language of the pass.
+    func words(_ key: String, _ arguments: [String: String] = [:]) throws -> String {
+        guard let text = texts[key] else { throw Missing(what: "no text \(key)") }
+        return arguments.reduce(text) { $0.replacingOccurrences(of: "%{\($1.key)}", with: $1.value) }
+    }
+
+    /// The method of the walk, for a file's name.
+    private var method: String {
+        test.name.split(whereSeparator: { " []-".contains($0) }).last.map(String.init) ?? "walk"
     }
 
     // Starting
@@ -79,7 +107,7 @@ final class Walk {
     /// The same, but the walk ends when it does not hold.
     func need(_ what: String, timeout: TimeInterval = 40, _ holds: () -> Bool) async throws {
         if try await wait(timeout, holds) { return }
-        try? save("stuck", picture: picture(), tree: app.debugDescription)
+        try? save("stuck-\(method)", picture: picture(), tree: tree())
         throw Stuck(what: what)
     }
 
@@ -109,7 +137,10 @@ final class Walk {
         let window = window
         let clock = Self.springboard.statusBars.firstMatch
         let top = clock.exists && clock.frame.width == window.width ? clock.frame.maxY : window.minY
-        let bottom = keyboard?.minY ?? window.maxY
+        var bottom = keyboard?.minY ?? window.maxY
+        // The ground of a message is no element: what it covers still counts as hittable.
+        let message = element("message.text")
+        if message.exists { bottom = min(bottom, message.frame.minY) }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
     }
 
@@ -123,20 +154,20 @@ final class Walk {
         }
     }
 
-    /// The field and "Connect" lie wholly between the clock and the keyboard.
-    func expectFormAboveKeyboard(file: StaticString = #filePath, line: UInt = #line) async throws {
-        let field = element("addServer.address")
-        let connect = button("addServer.connect")
+    /// They lie wholly between the clock and the keyboard.
+    func expectAboveKeyboard(_ ids: [String], file: StaticString = #filePath, line: UInt = #line) async throws {
         let holds = try await wait(40) {
-            guard keyboard != nil, field.exists, connect.exists else { return false }
+            guard keyboard != nil else { return false }
             let free = free
-            return field.frame.minY >= free.minY && field.frame.maxY <= free.maxY
-                && connect.frame.minY >= free.minY && connect.frame.maxY <= free.maxY
+            return ids.map(element).allSatisfy {
+                $0.exists && $0.frame.minY >= free.minY && $0.frame.maxY <= free.maxY
+            }
         }
         if holds { return }
+        let places = ids.map { "\($0) \(Self.text(element($0)))" }.joined(separator: ", ")
         XCTFail(
-            "the form is not wholly above the keyboard: field \(Self.text(field)), connect \(Self.text(connect)), "
-                + "keyboard \(keyboard.map { "\($0)" } ?? "closed"), window \(window)",
+            "not wholly above the keyboard: \(places), keyboard \(keyboard.map { "\($0)" } ?? "closed"), "
+                + "window \(window)",
             file: file, line: line)
     }
 
@@ -145,7 +176,7 @@ final class Walk {
     // Scrolling
 
     /// Wholly to be seen; of what is higher than the screen, its beginning. A button also takes a tap.
-    private func isShown(_ element: XCUIElement) -> Bool {
+    func isShown(_ element: XCUIElement) -> Bool {
         guard element.exists else { return false }
         let free = free
         let frame = element.frame
@@ -192,7 +223,14 @@ final class Walk {
     func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let button = button(id)
         try await need(button, id)
-        XCTAssertTrue(reach(button), "\(id) cannot be reached by scrolling", file: file, line: line)
+        if leftPassword { try await refuseSaving() }
+        var isReached = reach(button)
+        // The question of the system may have come over it meanwhile.
+        for _ in 0..<5 where !isReached && leftPassword {
+            try await refuseSaving(within: 2)
+            isReached = reach(button)
+        }
+        XCTAssertTrue(isReached, "\(id) cannot be reached by scrolling", file: file, line: line)
         button.tap()
     }
 
@@ -216,7 +254,7 @@ final class Walk {
 
     /// The tap, on the address below the field's name, puts the cursor behind the last letter that is
     /// seen, which in a long address is not the last.
-    private func clear(_ field: XCUIElement) async throws {
+    func clear(_ field: XCUIElement) async throws {
         func typed() -> String {
             let value = field.value as? String ?? ""
             return value == field.placeholderValue ? "" : value
@@ -231,7 +269,7 @@ final class Walk {
         try await need("the field cannot be cleared", timeout: 1) { typed().isEmpty }
     }
 
-    // What both walks do
+    // What the walks share
 
     /// The title is in the language of the pass.
     func expectLanguage(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -271,7 +309,7 @@ final class Walk {
         reach(field)
         field.tap()
         try await need("the keyboard does not open") { keyboard != nil }
-        try await expectFormAboveKeyboard()
+        try await expectAboveKeyboard(["addServer.address", "addServer.connect"])
         try await shoot(name)
     }
 
@@ -297,7 +335,7 @@ final class Walk {
             name, from: button("addServer.connect"), to: button("addServer.cancel"), audited: true, still: false)
         try await cancelProbe(silent)
         try await probe(silent)
-        try audit(name, Shown(try app.snapshot()), file: #filePath, line: #line)
+        try auditAlone(name)
         try await cancelProbe(silent)
     }
 
@@ -338,12 +376,17 @@ final class Walk {
         XCTAssertFalse(button("addServer.add").exists, "Add for a server that is there")
     }
 
-    /// The interim screen of the mock's server at `address`.
-    func expectWorkspace(_ address: String) async throws {
-        try await need(element("workspace.name"), "workspace.name")
-        XCTAssertEqual(element("workspace.name").label, Mock.demoName)
-        XCTAssertEqual(element("workspace.address").value as? String, address)
-        XCTAssertFalse(element("terms.title").exists, "the terms show again")
+    /// The sign-in of the mock's server at `address`; not `form`: in the browser alone.
+    func expectSignIn(
+        _ address: String, form: Bool = true, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let first = form ? "login.user" : "login.browser"
+        try await need(element(first), first)
+        XCTAssertEqual(element("login.user").exists, form, "the form for a password", file: file, line: line)
+        XCTAssertEqual(
+            element("login.title").label, try words("login.title", ["site": Mock.demoName]), file: file, line: line)
+        XCTAssertEqual(element("login.address").value as? String, address, file: file, line: line)
+        XCTAssertFalse(element("terms.title").exists, "the terms show again", file: file, line: line)
     }
 
     // Pictures
@@ -374,13 +417,46 @@ final class Walk {
     }
 
     private func record(_ name: String, still: Bool, file: StaticString, line: UInt) async throws -> Shown {
-        try save(name, picture: still ? try await stillPicture() : picture(), tree: app.debugDescription)
+        try save(name, picture: still ? try await stillPicture() : picture(), tree: tree())
         if keyboard != nil, panel == nil {
             try note(name, "keyboard", "no inputView: its own frame is used, which begins lower")
         }
         let shown = Shown(try app.snapshot())
-        checkSizes(name, shown, file: file, line: line)
+        try checkSizes(name, shown, file: file, line: line)
         return shown
+    }
+
+    /// The audit without a picture, for a state that does not last: `shoot` it `audited`, then once more.
+    func auditAlone(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        try audit(name, Shown(try app.snapshot()), file: file, line: line)
+    }
+
+    /// Those of `ids` that the app shows, in the order of its tree.
+    func order(of ids: [String]) throws -> [String] {
+        func found(_ element: any XCUIElementSnapshot) -> [String] {
+            (ids.contains(element.identifier) ? [element.identifier] : []) + element.children.flatMap(found)
+        }
+        return found(try app.snapshot())
+    }
+
+    /// A picture alone, of what the system draws over the app: neither the tree nor a check.
+    func shootSystem(_ name: String) async throws {
+        try save(name, picture: try await stillPicture(), tree: nil)
+    }
+
+    /// The tree as the files hold it. The window of a sign-in in the browser stands in the app's own tree,
+    /// and an address or a value in it may sign somebody in: while it is there, the shape alone.
+    private func tree() -> String {
+        let whole = app.debugDescription
+        guard whole.contains("WebView") || whole.contains("identifier: '\(Self.closeOfPage)'") else { return whole }
+        guard let snapshot = try? app.snapshot() else { return "no snapshot beside the page" }
+        return "The page is open: no words of the tree.\n\(Self.shape(snapshot, depth: 0))"
+    }
+
+    private static func shape(_ element: any XCUIElementSnapshot, depth: Int) -> String {
+        let indent = String(repeating: "  ", count: depth)
+        let line = "\(indent)type \(element.elementType.rawValue), \(element.frame), label of \(element.label.count)\n"
+        return line + element.children.map { shape($0, depth: depth + 1) }.joined()
     }
 
     /// The first picture that is like the one before it: nothing moves any more. After ten seconds of
@@ -406,22 +482,21 @@ final class Walk {
         return UIGraphicsImageRenderer(size: image.size, format: format).pngData { _ in image.draw(at: .zero) }
     }
 
-    private func save(_ name: String, picture: Data, tree: String) throws {
-        let attachments = [
-            XCTAttachment(data: picture, uniformTypeIdentifier: "public.png"), XCTAttachment(string: tree),
-        ]
-        for (attachment, kind) in zip(attachments, ["png", "txt"]) {
+    private func save(_ name: String, picture: Data, tree: String?) throws {
+        var attachments = [(XCTAttachment(data: picture, uniformTypeIdentifier: "public.png"), "png")]
+        if let tree { attachments.append((XCTAttachment(string: tree), "txt")) }
+        for (attachment, kind) in attachments {
             attachment.name = "\(pass)/\(name).\(kind)"
             attachment.lifetime = .keepAlways
             test.add(attachment)
         }
         let base = folder.appendingPathComponent(name)
         try picture.write(to: base.appendingPathExtension("png"))
-        try Data(tree.utf8).write(to: base.appendingPathExtension("txt"))
+        if let tree { try Data(tree.utf8).write(to: base.appendingPathExtension("txt")) }
     }
 
     /// A line of `audit.txt`.
-    private func note(_ name: String, _ words: String...) throws {
+    func note(_ name: String, _ words: String...) throws {
         let line = ([name] + words)
             .map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
             .joined(separator: " | ")
@@ -433,35 +508,62 @@ final class Walk {
     // Checks on every picture
 
     /// Buttons, links and fields are at least 44 points wide and high, by their own frame also where they
-    /// are partly scrolled out.
-    private func checkSizes(_ name: String, _ shown: Shown, file: StaticString, line: UInt) {
+    /// are partly scrolled out. The lines of a menu are only noted: 42 points on iOS 27.
+    private func checkSizes(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
         let window = window
-        for control in shown.controls where control.frame.intersects(window) {
+        func isSmall(_ part: Shown.Part) -> Bool {
+            part.frame.intersects(window) && (part.frame.width < 43.5 || part.frame.height < 43.5)
+        }
+        for item in shown.menu where isSmall(item) {
+            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the system's menu)")
+        }
+        for control in shown.controls where isSmall(control) {
             let size = control.frame.size
-            if size.width < 43.5 || size.height < 43.5 {
-                XCTFail("\(name): \(control.name) is only \(size.width) x \(size.height)", file: file, line: line)
-            }
+            XCTFail("\(name): \(control.name) is only \(size.width) x \(size.height)", file: file, line: line)
         }
     }
 
-    /// No text of one line is as high at the standard size: a large title has 41 points.
-    private static let oneLine: CGFloat = 41.5
+    /// Whether a text of the standard size has several lines at the largest one, which is about three
+    /// times as large, and a word that may be divided between them. No single line is higher than a
+    /// large title, 41 points.
+    private static func hyphenates(_ text: Shown.Part) -> Bool {
+        (text.frame.height > 41.5 || text.frame.width > 120)
+            && text.label.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 8 }
+    }
 
     private func audit(_ name: String, _ shown: Shown, file: StaticString, line: UInt) throws {
         let failing: XCUIAccessibilityAuditType = [
             .textClipped, .hitRegion, .sufficientElementDescription, .dynamicType,
         ]
         var issues: [(type: XCUIAccessibilityAuditType, words: String, place: Shown.Part?)] = []
-        do {
-            try app.performAccessibilityAudit(for: .all) { issue in
-                var place: Shown.Part?
-                if let element = issue.element, element.exists { place = Shown.Part(element) }
-                issues.append((issue.auditType, issue.compactDescription, place))
-                return true
+        var kinds = XCUIAccessibilityAuditType.all
+        for attempt in 1...3 {
+            issues = []
+            do {
+                try app.performAccessibilityAudit(for: kinds) { issue in
+                    var place: Shown.Part?
+                    if let element = issue.element, element.exists { place = Shown.Part(element) }
+                    issues.append((issue.auditType, issue.compactDescription, place))
+                    return true
+                }
+                break
+            } catch {
+                // "Audit failed to complete in time": on iOS 27 the contrast sometimes does not end, in some runs
+                // and not in others. That kind is only noted anyway; the others must run.
+                if attempt < 3, (error as NSError).code == -56 {
+                    kinds.remove(.contrast)
+                    try note(name, "contrast", "not checked: the audit did not end")
+                    continue
+                }
+                XCTFail("\(name): the audit did not run: \(error)", file: file, line: line)
+                break
             }
-        } catch {
-            XCTFail("\(name): the audit did not run: \(error)", file: file, line: line)
         }
+        let typing = keyboard == nil ? nil : typedInto
+        func isTyping(_ part: Shown.Part) -> Bool {
+            [.textField, .secureTextField].contains(part.type) && !part.id.isEmpty && part.id == typing
+        }
+        let doubtsTyping = issues.contains { $0.type == .dynamicType && $0.place.map(isTyping) == true }
         for issue in issues {
             let type = Self.name(of: issue.type)
             let place = issue.place?.name ?? "no element"
@@ -471,17 +573,35 @@ final class Walk {
                 // It says so of every field of the system: one line, which scrolls to the cursor.
                 try note(name, type, issue.words, "\(place) (a field of one line)")
             } else if issue.type == .textClipped, language == "ru", let place = issue.place, place.type == .staticText,
-                place.frame.height > Self.oneLine
+                Self.hyphenates(place)
             {
                 // It counts the lines at larger sizes without the hyphens the system sets in Russian, and
                 // misses the ones they save. The other passes hold the same views to it.
                 try note(name, type, issue.words, "\(place.name) (hyphenated)")
+            } else if issue.type == .sufficientElementDescription, let part = issue.place,
+                part.label.hasPrefix("http://"), part.id == "workspace.name" || shown.menu.contains(part)
+            {
+                // Two workspaces of one name are told apart by their addresses, in the title and in the menu.
+                try note(name, type, issue.words, "\(place) (a workspace called by its address)")
+            } else if issue.type == .dynamicType, shown.hasAlert {
+                // Its words grow, but not at every size.
+                try note(name, type, issue.words, "\(place) (the system's alert)")
+            } else if issue.type == .dynamicType, Self.isBefore27, issue.place.map(isTyping) ?? doubtsTyping {
+                // Of a field with the keyboard and text in it, which does grow: 68 points high at the standard size,
+                // 171.7 at the largest. iOS 26 leaves the dots and the keyboard of a password out of a picture; why
+                // it says so of the code too is not known. `expectGrown` holds the heights.
+                try note(name, type, issue.words, "\(place) (the field with the keyboard, before iOS 27)")
             } else if let part = issue.place, shown.isKeyboard(part) {
                 try note(name, type, issue.words, "\(place) (keyboard)")
             } else {
                 XCTFail("\(name): \(type): \(issue.words): \(place)", file: file, line: line)
             }
         }
+    }
+
+    private static var isBefore27: Bool {
+        if #available(iOS 27, *) { return false }
+        return true
     }
 
     private static func name(of type: XCUIAccessibilityAuditType) -> String {

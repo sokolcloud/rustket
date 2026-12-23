@@ -47,6 +47,10 @@ final class FacadeCore: CoreCalls {
         FacadeAccount(try rustket.account(serverId: serverId))
     }
 
+    func handleUrl(_ url: String) async throws -> LinkOutcome { try await rustket.handleUrl(url: url) }
+
+    func removeServer(_ serverId: String) async throws { try await rustket.removeServer(serverId: serverId) }
+
     func networkChanged(online: Bool) { rustket.networkChanged(online: online) }
 }
 
@@ -81,7 +85,25 @@ final class FacadeAccount: AccountCalls {
         try await account.loginPassword(user: user, password: password)
     }
 
+    func submitTwoFactorCode(_ code: String) async throws -> LoginOutcome {
+        try await account.submitTwoFactorCode(code: code)
+    }
+
+    func resendEmailCode() async throws { try await account.resendEmailCode() }
+
+    func cancelLogin() { account.cancelLogin() }
+
+    func beginBrowserLogin(service: String?) async throws -> BrowserLoginRequest {
+        try await account.beginBrowserLogin(service: service)
+    }
+
+    func confirmAccount(id: UInt64, accept: Bool) async throws -> LoginOutcome {
+        try await account.confirmAccount(confirmationId: id, accept: accept)
+    }
+
     func reloadLoginOptions() async throws -> LoginOptions { try await account.reloadLoginOptions() }
+
+    func encryptionPendingPassphrase() async throws -> Bool { try await account.encryptionPendingPassphrase() }
 
     func logout(everywhere: Bool) async throws { try await account.logout(everywhere: everywhere) }
 

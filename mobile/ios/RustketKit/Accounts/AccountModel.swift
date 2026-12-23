@@ -1,11 +1,6 @@
 import Observation
 import RustketCore
 
-public struct ShownNotice: Identifiable, Equatable, Sendable {
-    public let id: Int
-    public let notice: AccountNotice
-}
-
 /// One configured server.
 @MainActor
 @Observable
@@ -15,71 +10,74 @@ public final class AccountModel: Identifiable {
     /// Read again with every state: the server's version changes without a signal of its own.
     public private(set) var info: AccountInfo
     public private(set) var state: AccountSnapshot
+    /// When `state` was shown: its `retryInMs` counts from then.
+    public private(set) var stateSince = ContinuousClock.now
     public private(set) var roomList: RoomListSnapshot
-    /// Oldest first, at most the newest 100.
-    public private(set) var notices: [ShownNotice] = []
-    /// Of the last sign-in; gone once the account is signed in.
-    public private(set) var signInError: LocalizedText?
-    public private(set) var signingIn = false
+    public let login: LoginModel
     public private(set) var signingOut = false
 
     @ObservationIgnored private let tracker: CallTracker
+    /// Which sign-out `signingOut` belongs to.
+    @ObservationIgnored private var signOuts = 0
+    @ObservationIgnored private let onShow: @MainActor () -> Void
+    @ObservationIgnored private let onSignedIn: @MainActor () -> Void
+    @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Nil once closed: the core ends only with its last reference.
     @ObservationIgnored private var calls: (any AccountCalls)?
     @ObservationIgnored private var feed: AccountFeed?
-    @ObservationIgnored private var nextNotice = 0
 
-    private static let maxNotices = 100
+    /// The models' closures need this model before it is whole. They hold it weakly: it owns them.
+    @MainActor
+    private final class Owner {
+        weak var account: AccountModel?
+    }
 
-    init(calls: any AccountCalls, tracker: CallTracker, log: @escaping @Sendable (String) -> Void) {
+    /// `onShow` runs after each state shown, `onSignedIn` before it when the account became signed in; `onNotice` gets the notices once the state from before each
+    /// is shown; `onLink` the address that the account's browser window gave back, with the window's
+    /// number; `tell` posts a message.
+    init(
+        calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, onShow: @escaping @MainActor () -> Void,
+        onSignedIn: @escaping @MainActor () -> Void,
+        onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
+        tell: @escaping @MainActor (LocalizedText) -> Void,
+        log: @escaping @Sendable (String) -> Void
+    ) {
+        let owner = Owner()
+        let state = calls.state()
         self.calls = calls
         self.tracker = tracker
+        self.onShow = onShow
+        self.onSignedIn = onSignedIn
+        self.tell = tell
         self.log = log
         id = calls.serverId()
         info = calls.info()
-        state = calls.state()
+        self.state = state
         roomList = calls.roomList()
+        login = LoginModel(
+            calls: calls, tracker: tracker, windows: browser, state: state,
+            address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,
+            tell: tell, log: log)
+        owner.account = self
         let feed = AccountFeed(
             calls: calls,
             onState: { [weak self] in self?.show($0) },
             onRoomList: { [weak self] in self?.roomList = $0 },
-            onNotice: { [weak self] in self?.add($0) })
+            onNotice: onNotice)
         self.feed = feed
         // The revisions already shown.
         feed.offer(state)
         feed.offer(roomList)
     }
 
-    /// The server's login options are here.
-    public var canSignIn: Bool { state.login?.options != nil }
-
-    /// One at a time. A second factor or a confirmation that the server asks for shows in
-    /// `state.login`.
-    public func signIn(user: String, password: String) async {
-        guard let calls, !signingIn else { return }
-        signInError = nil
-        signingIn = true
-        var failure: LocalizedText?
-        do {
-            _ = try await tracker.run { try await calls.loginPassword(user: user, password: password) }
-        } catch {
-            log("sign-in failed: \(ErrorName.of(error))")
-            failure = Sentences.told(error)
-        }
-        guard self.calls != nil else { return }
-        signInError = failure
-        signingIn = false
-        readState()
-    }
-
     /// One at a time. Signs out on this device also when the server cannot be asked; the sentence
-    /// says that it did not confirm.
-    @discardableResult
-    public func signOut() async -> LocalizedText? {
-        guard let calls, !signingOut else { return nil }
-        signInError = nil
+    /// of the message says that it did not confirm.
+    public func signOut() async {
+        guard let calls, !signingOut else { return }
         signingOut = true
+        signOuts += 1
+        let number = signOuts
         var failure: LocalizedText?
         do {
             try await tracker.run { try await calls.logout(everywhere: false) }
@@ -87,40 +85,32 @@ public final class AccountModel: Identifiable {
             log("sign-out not confirmed: \(ErrorName.of(error))")
             failure = Sentences.afterSignOut(error)
         }
-        guard self.calls != nil else { return failure }
-        signingOut = false
+        guard self.calls != nil else { return }
+        // Signed out before this call returned: the flag may be a later one's.
+        if number == signOuts { signingOut = false }
         readState()
-        return failure
-    }
-
-    /// A failure shows in `state.login?.optionsError`.
-    public func reloadLoginOptions() async {
-        guard let calls else { return }
-        do {
-            _ = try await tracker.run { try await calls.reloadLoginOptions() }
-        } catch {
-            log("login options not loaded: \(ErrorName.of(error))")
-        }
-        readState()
+        if let failure { tell(failure) }
     }
 
     public func reconnect() {
         calls?.reconnect()
     }
 
-    public func dismissNotice(_ id: Int) {
-        guard calls != nil else { return }
-        notices.removeAll { $0.id == id }
+    /// Whether an encryption password that leaving would delete was not saved yet.
+    func pendingPassphrase() async throws -> Bool {
+        guard let calls else { throw FfiError.AccountStopped }
+        return try await tracker.run { try await calls.encryptionPendingPassphrase() }
     }
 
     func close() {
         feed?.close()
         feed = nil
+        login.close()
         calls = nil
     }
 
     /// The facade's state shows a call's result when the call returns; the observer brings it later.
-    private func readState() {
+    func readState() {
         guard let calls else { return }
         feed?.offer(calls.state())
     }
@@ -130,14 +120,14 @@ public final class AccountModel: Identifiable {
         // Empty for a server that is gone: what was shown stays.
         let next = calls.info()
         if !next.url.isEmpty { info = next }
+        // A call that changed nothing brings the same state again: its times go on.
+        if state.revision != self.state.revision { stateSince = .now }
+        let entered = state.phase == .signedIn && self.state.phase != .signedIn
         self.state = state
-        if state.phase == .signedIn { signInError = nil }
-    }
-
-    private func add(_ notice: AccountNotice) {
-        notices.append(ShownNotice(id: nextNotice, notice: notice))
-        nextNotice += 1
-        if notices.count > Self.maxNotices { notices.removeFirst() }
+        if case .signedOut = state.phase { signingOut = false }
+        login.show(state)
+        if entered { onSignedIn() }
+        onShow()
     }
 }
 

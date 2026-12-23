@@ -17,6 +17,10 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     private var settingsReads = 0
     private var saves = 0
     private var termsGate: Gate?
+    private var removed: [String] = []
+    private var removeAnswer: (@Sendable () async throws -> Void)?
+    private var given: [String] = []
+    private var linkAnswer: (@Sendable (_ link: String) async throws -> LinkOutcome)?
 
     init(_ accounts: [FakeAccount] = [], pending: Bool = false) {
         known = accounts
@@ -29,7 +33,21 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     var settingsRead: Int { lock.withLock { settingsReads } }
     var termsSaves: Int { lock.withLock { saves } }
 
+    /// The ids of the removals asked for, in order.
+    var removals: [String] { lock.withLock { removed } }
+
     // What the test sets.
+
+    /// Runs before the server goes; when it throws, the server stays.
+    func onRemove(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { removeAnswer = answer } }
+
+    /// The links handed over, in order.
+    var links: [String] { lock.withLock { given } }
+
+    /// Without an answer a link is ignored.
+    func onLink(_ answer: @escaping @Sendable (_ link: String) async throws -> LinkOutcome) {
+        lock.withLock { linkAnswer = answer }
+    }
 
     func set(_ accounts: [FakeAccount]) { lock.withLock { known = accounts } }
 
@@ -97,6 +115,23 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
         let found = lock.withLock { broken.contains(serverId) ? nil : known.first { $0.id == serverId } }
         guard let found else { throw FfiError.UnknownServer }
         return found
+    }
+
+    func handleUrl(_ url: String) async throws -> LinkOutcome {
+        let answer = lock.withLock {
+            given.append(url)
+            return linkAnswer
+        }
+        return try await answer?(url) ?? .ignored
+    }
+
+    func removeServer(_ serverId: String) async throws {
+        let answer = lock.withLock {
+            removed.append(serverId)
+            return removeAnswer
+        }
+        try await answer?()
+        lock.withLock { known.removeAll { $0.id == serverId } }
     }
 
     func networkChanged(online: Bool) { lock.withLock { reports.append(online) } }

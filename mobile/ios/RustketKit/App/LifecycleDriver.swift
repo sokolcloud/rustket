@@ -45,6 +45,9 @@ public final class LifecycleDriver {
     }
 
     public private(set) var state: StartState = .starting
+    /// The last answer about the secret store: it keeps nothing over a restart, so the person will
+    /// have to sign in again.
+    public private(set) var secretsInMemory = false
 
     /// Nil once closed: the core ends with its last reference, and the app model keeps this object.
     @ObservationIgnored private var calls: (any LifeCalls)?
@@ -121,6 +124,11 @@ public final class LifecycleDriver {
     /// the other moves.
     func termsAccepted() {
         add(.accepted)
+    }
+
+    /// An account became signed in: a store that kept nothing may work again by now.
+    func signedIn() {
+        if secretsInMemory { readSecrets() }
     }
 
     /// True once the core has started, through failures and retries; false once the driver is closed.
@@ -207,7 +215,7 @@ public final class LifecycleDriver {
         }
     }
 
-    /// After the start and every resume; it also deletes the stored tokens that could not be deleted
+    /// After the start and every resume, and after a sign-in while the store keeps nothing; it also deletes the stored tokens that could not be deleted
     /// before. Beside the moves, not in their order as in the Android app: a keychain that hangs can
     /// hold it for 20 s, and a move to the background that waited for it would outlast the time iOS
     /// grants. The tracker counts it, so `close()` of the app waits for it.
@@ -216,7 +224,9 @@ public final class LifecycleDriver {
             // Closed before this task ran.
             guard let calls else { return }
             do {
-                _ = try await tracker.run { try await calls.secretsStatus() }
+                let status = try await tracker.run { try await calls.secretsStatus() }
+                guard !closed else { return }
+                secretsInMemory = status.backend != .platform
             } catch {
                 log("secretsStatus failed: \(ErrorName.of(error))")
             }

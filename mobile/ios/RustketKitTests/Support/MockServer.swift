@@ -23,17 +23,22 @@ final class MockServer: Sendable {
     private struct Started: Decodable {
         let id: Int
         let url: String
+        let user: String
+        let token: String
     }
 
     private struct Nothing: Decodable {}
 
     let url: String
+    /// What a web page of the server would open the app with after a sign-in there. Never printed.
+    let link: String
     private let id: Int
     private let control: String
 
     private init(control: String, started: Started) {
         self.control = control
         url = started.url
+        link = "rocketchat://auth?host=\(started.url)&userId=\(started.user)&token=\(started.token)"
         id = started.id
     }
 
@@ -68,6 +73,29 @@ final class MockServer: Sendable {
     /// The token is no longer valid; a live session notices only after `kill()`.
     func revoke() async throws { let _: Nothing = try await ask("POST", "revoke") }
 
+    /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
+    func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
+
+    enum Asked: String { case options, login, code, mail, me }
+    enum Answer: String {
+        case ok, hold, cut
+        case notFound = "not-found"
+    }
+
+    /// How the server answers these requests from now on; `ok` also lets go what is held.
+    func answer(_ asked: Asked, _ how: Answer) async throws {
+        let _: Nothing = try await ask("POST", "answer", "&on=\(asked.rawValue)&how=\(how.rawValue)")
+    }
+
+    /// "Sign in" on the CAS page at `address`: its link leads back to the service with a ticket.
+    static func signInAtCas(_ address: String) async throws {
+        let service = URLComponents(string: address)?.queryItems?.first { $0.name == "service" }?.value
+        guard let service, var back = URLComponents(string: service) else { throw Refused(status: 0) }
+        back.queryItems = [URLQueryItem(name: "ticket", value: "ST-1")]
+        guard let url = back.url else { throw Refused(status: 0) }
+        _ = try await data(URLRequest(url: url))
+    }
+
     @MainActor
     func waitForSockets(_ what: String, _ holds: (Sockets) -> Bool) async throws {
         let end = Date().addingTimeInterval(30)
@@ -93,7 +121,11 @@ final class MockServer: Sendable {
     private static func ask<T: Decodable>(_ control: String, _ method: String, _ call: String) async throws -> T {
         var request = URLRequest(url: try XCTUnwrap(URL(string: "\(control)/__mock/\(call)")))
         request.httpMethod = method
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
+        return try JSONDecoder().decode(T.self, from: try await data(request))
+    }
+
+    private static func data(_ request: URLRequest) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
             session.dataTask(with: request) { data, response, error in
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if let error {
@@ -105,7 +137,6 @@ final class MockServer: Sendable {
                 }
             }.resume()
         }
-        return try JSONDecoder().decode(T.self, from: data)
     }
 }
 

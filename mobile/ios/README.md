@@ -2,8 +2,9 @@
 
 SwiftUI app over the shared Rust core. The Rust facade (`crates/rustket-ffi`, UniFFI) is
 built as a static library, wrapped in an XCFramework and called through generated Swift
-bindings. So far the app has its first two screens, the terms of use and "Add a workspace";
-where the sign-in and the rooms will be it shows the workspace's name and address.
+bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
+second factor or in the browser, and several workspaces side by side. Where the rooms will be it shows
+who is signed in, the connection, and the ways out.
 
 ## Prerequisites
 
@@ -34,11 +35,21 @@ check, and no picture is right because it is right on the newer iOS only.
 - `SceneLifecycle` gives every phase to `AppModel.scene(_:)`. On the way to the background it begins
   its background task before anything else and ends it when the core is suspended or iOS takes the
   time back.
+- The screens of a workspace stand under `.id(<its id>)` in `RootView`, the code panel of the sign-in
+  under the number of its round. Without them SwiftUI keeps a typed password in the field when the
+  same screen goes on for another workspace.
+- `LeaveDialogs` and `MessageBar` lie over every screen; the bar takes room at the bottom, so that it
+  covers no button.
 - `NetworkWatch` reports a change of the default network to the core while there is one: another
   interface or VPN, a loss, a return. Where things begin is no change.
 - `HostFolders` makes `<data>/offline` and keeps it out of the backup before every start of the core.
-- A `rocketchat://` link goes to `AppModel.handleLink(_:)`, which drops it for now: no screen could
-  answer it. Its address can carry a token and is never logged.
+- `CoreFactory` calls `cleanFirstStart()` before the start: the keychain keeps the entries of a deleted
+  app, and the core deletes them when it finds no configuration. Not in an app with folders of its own
+  (`RUSTKET_UI_STATE`), which uses the same keychain: its first start would sign out the real app.
+- A `rocketchat://` link goes unread to `AppModel.handleLink(_:)`. Its address can carry a token: it is
+  never logged, and only the core looks into it (`ViewSourcesTests` finds a reader).
+- `BrowserSession` is the only file that knows `ASWebAuthenticationSession`. The session is never
+  ephemeral: "Continue from browser" needs what an earlier window has left.
 - The language files (`Strings`) lie in the framework RustketKit, whose classes read them. The
   colours of `Assets.xcassets`: `AccentColor`, `OnAccent` for the words on a filled button,
   `ErrorText`, and `SecondaryText` for small grey words.
@@ -80,6 +91,70 @@ Rules:
 - The sentence of an error comes from Rust (`Errors/Sentences.swift`); there is no table of
   sentences in Swift. A log line names an error only through `ErrorName`, never with its description.
 - A test waits for a condition with a timeout, never for a fixed time that decides the result.
+
+### Signing in and leaving
+
+- `LoginModel` (one per account, `account.login`) makes the calls and holds what they told. The state
+  of the core decides what shows: the confirmation, else the code panel while it asks for a second
+  factor, else the panel of a sign-in that is in the browser, else the form. A
+  password or a code is only in the field's own state, is emptied in the step that sends it, and is in
+  no model.
+- Form and code are locked while a call runs. "Cancel" always works: what a call from before brings
+  after it is not told, and a sign-in that succeeds all the same is revoked by the core.
+- `LoginText.codeLines` makes the lines above the code's field. A code of an earlier mail that is dead,
+  after too many wrong ones or expired, is not asked for.
+- The same sentence twice is two events: `tries` counts the failures, and VoiceOver goes by it.
+- `LeaveGuard` stands before every sign-out and removal. Both delete an encryption password that was
+  not saved yet, so the core is asked first (5 s at most); a yes, an error and no answer give the
+  warning. A question about a workspace that is no longer on screen goes away.
+- A removal runs to its end whatever the screen does and has a screen of its own meanwhile; then the
+  first workspace left is shown.
+- Known: the notice that the secrets of a removed workspace could not be deleted yet is lost, since its
+  account is closed with the removal. The core remembers the deletion and tries again; only the
+  sentence is missing, on Android too.
+- Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
+  its field, never a password.
+- `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
+  With VoiceOver the last one stays until it is closed; one with another behind it goes after 10 seconds.
+
+### In the browser, and links
+
+- `BrowserDriver` (`app.browser`) has one window at a time, with a number. The window *ends* when it
+  gives its link or is closed, and is *gone* about half a second later, when it has left the screen. The
+  link goes to the core at once; what is to be seen waits until the window is gone, at most 5 seconds.
+  `cancel()` of the system's session calls nobody back, so our own closing ends the number by itself.
+- It opens only over the sign-in screen of its own workspace, with no question there, and only while the
+  app is in front; until then it waits. Otherwise the sign-in stays pending with its panel ("Open again").
+- From the tap until the window is gone the form stays, locked. The panel comes when the window is gone
+  and the sign-in can still end: the server is asked for it (CAS), or a flagged SAML ("Continue from
+  browser"). Nothing can come any more: the sign-in is cancelled, back at the form, with a sentence
+  unless the person closed the window (`BrowserRules.afterWindow`). A sign-in by link that the core ends
+  under its window, after 15 minutes, is told as a message: no notice of the core says it.
+- The state of the core closes the window: signed in, a code or the confirmation asked, the account gone.
+  The page of CAS stays open by itself, and the app closes it when the next poll signs in.
+- A link that brings a token signs nobody in: "Sign in as …?" asks first, since any web page can open one
+  with the token of a stranger. Its "Sign in" works when the question has been on screen for a second,
+  with nothing over it and no finger on it (`ConfirmGate`); "Cancel" works at once.
+- A link from outside is dropped, not kept, while the terms are pending and from the tap on a service
+  until the window's own link is answered. While one is looked at, "Open again" is off: the link may be for
+  that same sign-in. The answer to what the window gives back shows at its own account alone and leads to
+  no other screen. A link of another address of a known server is only told, an unknown server
+  goes to "Add a workspace". A link to a room selects its workspace: there is no room screen yet. One
+  from outside whose answer comes after the tap on a service leads nowhere.
+- What another workspace brings (signed in by its poll, added at last) waits while a sign-in is in the
+  browser or the workspace on screen asks for a code or a confirmation, and falls away when that one
+  signs in (`AppModel.bring`, `settle`). What the person adds with the form in front of them shows at once,
+  unless the window is up. Under the question whether to leave it is not shown at all.
+- A window that iOS takes away without a word counts as closed after about a second (`WindowWatch`).
+- Known: the window keeps the web session of the server. The next sign-in may come back as the same
+  account without a question of the server's; another account needs a sign-out on that web page.
+  The core asks a server for 5 minutes (CAS, SAML), also while the window is open.
+- Known: a sign-in that waits at its panel for a link takes the first token link for its server. A web page
+  that opens one with an invented token ends it, with a message; one with a stranger's token makes it ask.
+- Known: the core looks for the sign-in of a window's link among those of all workspaces. A page can so end
+  the pending sign-in of another workspace, which says nothing, or make it ask "Sign in as …?" there.
+- Known: a password half typed in one workspace can make iOS ask "Save Password?" over the "Sign in as …?"
+  of another one that a link from outside brings up; `ConfirmGate` does not see that question.
 
 ## Build
 
@@ -126,47 +201,75 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1|2|3> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..7> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
   appearance and text size back.
 - `RustketTests`: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`), `AccountTests`
-  (a workspace without servers, and an account of a REST stub that runs inside the test) and
-  `HostFoldersTests`. The stub tests skip themselves when a proxy variable of the test process
-  (a `TEST_RUNNER_`-prefixed one given to `xcodebuild`, not the shell's) would carry requests to
-  127.0.0.1.
+  (a workspace without servers, and an account of a REST stub that runs inside the test),
+  `HostFoldersTests`, and `CleanFirstStartTests` on the system's keychain. The last one deletes every
+  secret of the app and is compiled for the simulator only.
+- As the host of tests the app makes no core (`RUSTKET_UI_NO_CORE`, set in the scheme's test action):
+  it would work on the same keychain beside them.
+- The stub tests skip themselves when a proxy variable of the test process (a `TEST_RUNNER_`-prefixed
+  one given to `xcodebuild`, not the shell's) would carry requests to 127.0.0.1.
 
 ## The walks
 
 A walk starts the app as a person does, goes from screen to screen against the mock server and
 leaves a picture and the accessibility tree of every state in
-`build/shots/<pass>/<number>-<name>.png` and `.txt`, beside them `audit.txt`.
+`build/shots/<pass>/<name>.png` and `.txt`, beside them `audit.txt`. What a walk that cannot go on saw
+last is `stuck-<test>`.
 
 | Pass | Look |
 |---|---|
 | `1-light-en` | light, English: the first start to an added workspace, restarts, the background |
 | `2-dark-ru` | dark, Russian: every state of both screens |
 | `3-largest-th` | light, Thai, the largest text: the same, and landscape |
+| `4-signin-light-en` | light, English: signing in with refusals and codes, a restart, both ways out, two workspaces, what was typed and does not wander, an encryption password nobody has seen |
+| `5-signin-dark-ru` | dark, Russian: every state of the sign-in, with its services, panel and confirmation, and of the workspace's screen |
+| `6-signin-largest-th` | light, Thai, the largest text: the same, and landscape |
+| `7-browser-light-en` | light, English: the ways through the browser window (web app, CAS, SAML, OAuth), what follows when it is closed or refused, that it is not taken for closed while it is there, links from outside |
 
-The tree is checked, not the pixels: "I agree" can be reached by scrolling, the field and "Connect"
-lie above the keyboard, no control is smaller than 44 × 44 points, no answer opens the keyboard, the
-titles are in the pass's language, the app lives through the background, and the system's
-accessibility audit finds no clipped text, no small target, no control without a name and no text
-that ignores the text size. What else it finds stands in `audit.txt` and is judged beside the
-picture, and so do two false alarms about clipped text: of every text field of the system (one line,
-which scrolls), and of Russian texts of several lines (it counts them without the hyphens the system
-sets). **Look at the pictures** after a change of a view: text cut off or over text, a control under
-the keyboard, a wrong language, an empty screen, pale words in the dark.
+The tree is checked, not the pixels: "I agree" can be reached by scrolling, a field and its button
+lie above the keyboard (with the largest text the field alone), no control is smaller than 44 × 44
+points, no answer opens the keyboard, the titles are in the pass's language, the app lives through
+the background, and the system's accessibility audit finds no clipped text, no small target, no
+control without a name and no text that ignores the text size. What else it finds stands in
+`audit.txt` and is judged beside the picture, and so do two false alarms about clipped text: of
+every text field of the system (one line, which scrolls), and of Russian texts that wrap at larger
+sizes and have a long word (it counts the lines without the hyphens the system sets). **Look at the pictures** after a change of a view:
+text cut off or over text, a control under the keyboard, a wrong language, an empty screen, pale
+words in the dark.
+
+Noted there with the reason beside them, and no failure either: lines of a menu (the system's height, 42
+points), the system's alerts, the keyboard, and a workspace that is called by its address. Before iOS 27
+the audit also says that a field with the keyboard and a text in it ignores the text size, which it does
+not: the walks measure the field instead. The check of the contrast sometimes does not end (iOS 27, the
+largest text; the same screen passes in other runs, the cause is not known): after 15 seconds the audit
+runs without it, up to twice more, with a line that says so.
+A picture shows neither the dots of a password nor the keyboard while the cursor is in that field: iOS
+leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
+walk answers "Not Now".
 
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
-server being added, a refused "Add". The Kit's tests prove their logic.
+server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or
+failed, a removal that fails, the warning that comes only after "Remove". The Kit's tests prove their
+logic.
+
+The system's question before the window and the page in it are not ours: one picture each, no audit. A
+tree file made while the page is open has no words, only kinds, places and lengths: an address with a
+token could stand in it. The mock's page is tapped as a person does. Lines `page` in `audit.txt` say
+that it took more than 15 seconds to come, lines `confirmation` that the machine was too slow to see its
+"Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed.
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
 - `RUSTKET_UI_STATE=<name>`: folders of its own; a new name is a fresh install, the same name a restart.
 - `RUSTKET_UI_STILL=1`: no animations.
 - `RUSTKET_UI_ADD=1`: "Add a workspace" is open from the start.
+- `RUSTKET_UI_NO_CORE=1`: no core and an empty screen, for the hosted tests.
 
 The pictures may be public: only the mock's invented workspace appears in them.
 
@@ -185,6 +288,15 @@ the rules below that can be read there.
   while the finger stays elsewhere (the probe's error, a failed save) is announced once.
 - `RootView` swaps whole screens without a navigation push: each new screen is told once and VoiceOver
   lands on its first element, the title. Headings are the screens' titles and the found server's name.
+- Each screen of each workspace is a new screen. The title comes before the menu of the workspaces,
+  so that VoiceOver lands on it. Restoring, waiting for the keychain and failed have their sentence as
+  the title.
+- Under the browser window nothing is said; when it is gone, VoiceOver goes to what stands there then.
+  That "Sign in" of the confirmation has woken up is not said.
+- The sign-in: a new panel sends VoiceOver to its heading, a refusal to the error's line. The refused
+  field has the sentence as its hint until something is typed. "Signing in…" and "Checking the code…"
+  are said after the return key only: by touch the finger is on the button that says it. That a mailed
+  code has expired is said once, when the time is up.
 - A field has its label twice: `TextField(text:prompt:) { Text(label) }` and the same `Text(label)` as
   its `accessibilityLabel`. SwiftUI gives the first to nobody, and VoiceOver would read only the
   prompt. Its help is its hint. Decorative symbols and rings are hidden.
@@ -208,6 +320,24 @@ the rules below that can be read there.
   beside: they keep their place at every text size and in every language.
 - The screen's title stands in the page, not in a bar.
 - The names of the address field and its help are above and under the field.
+- The menu of the workspaces is a button beside the title and scrolls with it; no drawer. A workspace
+  whose name is not unique is called by its address, which then does not stand a second time below.
+- After the password the code's field does not take the keyboard by itself.
+- While the login options are loaded again "Sign in" is off; it does not say "Signing in…".
+- With VoiceOver a message stays until it is closed or another one waits. "Working…" before a sign-out shows only when the
+  core takes longer than 0.3 seconds; taps are held at once.
+- The confirmation is a panel of the screen and no dialog: a sheet over a window that closes gets lost,
+  and an alert knows no button that waits.
+- The page opens in a window over the app and closes by itself, also after CAS. When it ends and nothing
+  can come any more, the sign-in is cancelled and says why, also when it could not open. Links from
+  outside are dropped under it.
+- A sign-in address that is no web address cannot open: iOS would end the app.
+- Another workspace's sign-in does not take the person from a code or a confirmation. A refused link
+  from outside ends a pending sign-in only when it was the only one there before the link and still is,
+  and is not told while another one goes on.
+- The warning before leaving has no "Show password" yet.
+- iOS asks whether to save a password when somebody leaves the form with one half typed. That is the
+  system's own question, about what stood in the field.
 - The line "This workspace is already added." is not in the colour of an error.
 - The language: without a choice in the app's settings the first of the system's preferred
   languages that the app has is taken. Android looks at the first language only

@@ -6,7 +6,7 @@ import XCTest
 final class SpokenRulesTests: XCTestCase {
     private let sentence = LocalizedText(key: "app.error", args: [])
     private let within: [Screen] = [
-        .restoring(id: "a"), .waitingForSecrets(id: "a"), .login(id: "a"), .home(id: "a"),
+        .removing(id: "a"), .restoring(id: "a"), .waitingForSecrets(id: "a"), .login(id: "a"), .home(id: "a"),
         .failed(id: "a", error: ErrorInfo(kind: .internal, reason: "x")),
     ]
 
@@ -29,7 +29,13 @@ final class SpokenRulesTests: XCTestCase {
         XCTAssertEqual(SpokenRules.place(.terms), .terms)
         XCTAssertEqual(SpokenRules.place(.addServer(cancellable: false)), .addServer)
         XCTAssertEqual(SpokenRules.place(.addServer(cancellable: true)), .addServer)
-        XCTAssertEqual(within.map(SpokenRules.place), within.map { _ in .workspace })
+        XCTAssertEqual(
+            within.map(SpokenRules.place),
+            [.removing("a"), .restoring("a"), .waitingForSecrets("a"), .login("a"), .home("a"), .failed("a")])
+        // Another workspace is another screen, another error of the same one is not.
+        XCTAssertNotEqual(SpokenRules.place(.login(id: "a")), SpokenRules.place(.login(id: "b")))
+        let other = Screen.failed(id: "a", error: ErrorInfo(kind: .timeout, reason: nil))
+        XCTAssertEqual(SpokenRules.place(other), .failed("a"))
     }
 
     func testTheTitlesOfTheScreensWithoutAWorkspace() {
@@ -40,16 +46,34 @@ final class SpokenRulesTests: XCTestCase {
                 (.addServer(cancellable: true), L10n.add_server_title),
             ]
             for (screen, title) in expected {
-                XCTAssertEqual(SpokenRules.title(screen, workspace: name), .localized(text: title))
+                XCTAssertEqual(SpokenRules.title(screen, workspace: name, site: name), .localized(text: title))
             }
         }
     }
 
-    func testAWorkspacesScreenIsCalledByItsName() {
-        for screen in within {
-            XCTAssertEqual(SpokenRules.title(screen, workspace: "Chat %{x}"), .verbatim(text: "Chat %{x}"))
-            XCTAssertNil(SpokenRules.title(screen, workspace: nil))
-            XCTAssertNil(SpokenRules.title(screen, workspace: " \n"))
+    func testAWorkspacesScreenIsCalledByItsNameOrItsSentence() {
+        func title(_ screen: Screen, _ workspace: String?, _ site: String?) -> TextLabel? {
+            SpokenRules.title(screen, workspace: workspace, site: site)
+        }
+        let error = ErrorInfo(kind: .timeout, reason: nil)
+        for name in [nil, "Chat"] {
+            XCTAssertEqual(title(.restoring(id: "a"), name, name), .localized(text: L10n.mobile_account_restoring))
+            XCTAssertEqual(
+                title(.waitingForSecrets(id: "a"), name, name), .localized(text: L10n.mobile_account_waiting_secrets))
+            XCTAssertEqual(
+                title(.failed(id: "a", error: error), name, name),
+                .localized(text: L10n.mobile_account_failed(error: Sentences.text(error))))
+        }
+        XCTAssertEqual(title(.home(id: "a"), "Chat %{x}", "Site"), .verbatim(text: "Chat %{x}"))
+        XCTAssertEqual(title(.removing(id: "a"), "Chat", "Site"), .verbatim(text: "Chat"))
+        XCTAssertEqual(title(.login(id: "a"), "Chat", "Site"), .localized(text: L10n.login_title(site: "Site")))
+        // A server without a name of its own.
+        for site in [nil, "", " \n"] {
+            XCTAssertEqual(title(.login(id: "a"), "Chat", site), .localized(text: L10n.login_title(site: "Chat")))
+        }
+        for blank in [nil, " \n"] {
+            XCTAssertNil(title(.login(id: "a"), blank, blank))
+            XCTAssertNil(title(.home(id: "a"), blank, "Site"))
         }
     }
 

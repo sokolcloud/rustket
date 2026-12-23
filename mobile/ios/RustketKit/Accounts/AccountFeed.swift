@@ -95,8 +95,7 @@ final class AccountFeed {
     }
 
     /// The state is read first: it comes through a stream of its own, so the one the facade published
-    /// before the notice may not be here yet. `signedOut` is raised before its state is published: the
-    /// state read here can still be the old one, and the new one follows through the stream.
+    /// before the notice may not be here yet.
     private func offer(_ notice: AccountNotice) {
         guard let calls else { return }
         offer(calls.state())

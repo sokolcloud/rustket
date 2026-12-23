@@ -13,18 +13,21 @@ struct AddServerScreen: View {
     @FocusState private var typing: Bool
     /// Where VoiceOver is sent when the button under it goes away.
     @AccessibilityFocusState private var stop: SpokenRules.Stop?
+    /// VoiceOver is sent to what a link asks for.
+    @AccessibilityFocusState private var atNotice: Bool
     /// How often "Connect" was used: the same error again is a change, too.
     @State private var tries = 0
 
     private struct Seen: Equatable {
         let tries: Int
         let phase: AddServerPhase
+        let notice: LocalizedText?
     }
 
     private var model: AddServerModel { app.addServer }
 
     /// What is scrolled to.
-    private enum Part { case form, error, card }
+    private enum Part { case notice, form, error, card }
 
     var body: some View {
         ScrollViewReader { scroll in
@@ -39,17 +42,27 @@ struct AddServerScreen: View {
                 if case .found(let info, let adding) = model.phase {
                     found(info, adding: adding)
                 } else {
+                    if let notice = model.linkNotice {
+                        SymbolLine(symbol: "info.circle.fill", text: texts.resolve(notice), color: .primary)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("addServer.notice")
+                            .accessibilityFocused($atNotice)
+                            .id(Part.notice)
+                    }
                     form(error: error, probing: model.phase == .probing)
+                        .modifier(ScrollToTyped(part: typing ? Part.form : nil, scroll: scroll))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: Seen(tries: tries, phase: model.phase)) { old, new in
-                follow(SpokenRules.next(from: old.phase, to: new.phase))
-                show(new.phase, scroll)
-            }
-            // The system brings only the line of text above the keyboard.
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if typing { withAnimation { scroll.scrollTo(Part.form) } }
+            .onChange(of: Seen(tries: tries, phase: model.phase, notice: model.linkNotice)) { old, new in
+                if new.notice != nil, new.notice != old.notice {
+                    // A link came while this screen was there: what it changed begins here.
+                    Task { atNotice = true }
+                    withAnimation { scroll.scrollTo(Part.notice, anchor: .top) }
+                } else {
+                    follow(SpokenRules.next(from: old.phase, to: new.phase))
+                    show(new.phase, scroll)
+                }
             }
         }
     }
@@ -190,7 +203,6 @@ struct AddServerScreen: View {
     }
 }
 
-/// The address with its name above it, as a row of a form; the whole row takes the tap.
 private struct AddressField: View {
     @Binding var address: String
     let typing: FocusState<Bool>.Binding
@@ -199,11 +211,9 @@ private struct AddressField: View {
     @Environment(\.texts) private var texts
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // The field says it itself.
-            Text(verbatim: texts.resolve(L10n.add_server_url_label))
-                .font(.subheadline)
-                .accessibilityHidden(true)
+        FieldRow(name: L10n.add_server_url_label) {
+            typing.wrappedValue = true
+        } field: {
             TextField(text: $address, prompt: Text(verbatim: texts.resolve(L10n.add_server_url_placeholder))) {
                 Text(verbatim: texts.resolve(L10n.add_server_url_label))
             }
@@ -217,11 +227,5 @@ private struct AddressField: View {
             .accessibilityLabel(Text(verbatim: texts.resolve(L10n.add_server_url_label)))
             .accessibilityHint(Text(verbatim: texts.resolve(L10n.add_server_url_help)))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
-        .contentShape(.rect)
-        .onTapGesture { typing.wrappedValue = true }
     }
 }

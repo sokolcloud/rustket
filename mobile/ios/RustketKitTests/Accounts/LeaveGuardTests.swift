@@ -1,0 +1,295 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+@MainActor
+final class LeaveGuardTests: XCTestCase {
+    private struct Left: Equatable {
+        let leave: Leave
+        let id: String
+    }
+
+    private let log = FakeLog()
+    private var left: [Left] = []
+    /// The workspaces the core was asked about, and how many of those answers are over.
+    private var asked: [String] = []
+    private var answered = 0
+    private var answer: Result<Bool, any Error> = .success(false)
+    private var gates: [String: Gate] = [:]
+    private var onScreen: Set<String> = ["a", "b"]
+    private var signedOut: Set<String> = []
+
+    private func make(bound: Duration = .seconds(60)) -> LeaveGuard {
+        let log = log
+        return LeaveGuard(
+            bound: bound,
+            pending: { id in
+                self.asked.append(id)
+                defer { self.answered += 1 }
+                await self.gates[id]?.pass()
+                return try self.answer.get()
+            },
+            shown: { !($0 == .signOut && self.signedOut.contains($1)) && self.onScreen.contains($1) },
+            leave: { self.left.append(Left(leave: $0, id: $1)) },
+            log: { log.write($0) })
+    }
+
+    private func reach(_ step: LeaveAsk.Step, _ leave: LeaveGuard) async throws {
+        try await waitUntil("\(step)") { leave.ask?.step == step }
+    }
+
+    func testWithoutAnUnsavedPasswordTheSignOutGoesOn() async throws {
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        XCTAssertEqual(leave.ask, LeaveAsk(id: 1, serverId: "a", leave: .signOut, step: .asking))
+        try await waitUntil("signed out") { !left.isEmpty }
+        XCTAssertEqual(left, [Left(leave: .signOut, id: "a")])
+        XCTAssertNil(leave.ask)
+    }
+
+    func testWithoutAnUnsavedPasswordTheRemovalAsksItsQuestion() async throws {
+        let leave = make()
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        // Not the warning's button.
+        leave.goOn()
+        XCTAssertEqual(leave.ask?.step, .confirm)
+        XCTAssertEqual(left, [])
+        // Asked once more: a password may have been made behind the question.
+        leave.confirmed()
+        XCTAssertEqual(leave.ask, LeaveAsk(id: 1, serverId: "a", leave: .remove, step: .asking))
+        leave.confirmed()
+        try await waitUntil("removed") { !left.isEmpty }
+        XCTAssertNil(leave.ask)
+        leave.confirmed()
+        XCTAssertEqual(asked, ["a", "a"])
+        XCTAssertEqual(left, [Left(leave: .remove, id: "a")])
+    }
+
+    /// The first answer was that none waits.
+    private func confirmed(_ leave: LeaveGuard, then answer: Result<Bool, any Error>) async throws {
+        self.answer = .success(false)
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        self.answer = answer
+        leave.confirmed()
+    }
+
+    func testAPasswordMadeBehindTheQuestionWarnsBeforeTheRemoval() async throws {
+        let leave = make()
+        let answers: [Result<Bool, any Error>] = [.success(true), .failure(FfiError.Internal(reason: "x"))]
+        for (number, answer) in answers.enumerated() {
+            try await confirmed(leave, then: answer)
+            try await reach(.warning, leave)
+            XCTAssertEqual(left.count, number)
+            // Not a second question, nor a third time to the core.
+            leave.goOn()
+            XCTAssertNil(leave.ask)
+            XCTAssertEqual(left.count, number + 1)
+            XCTAssertEqual(asked.count, 2 * (number + 1))
+        }
+        XCTAssertEqual(left.last, Left(leave: .remove, id: "a"))
+        XCTAssertEqual(log.lines, ["leaving: not answered: internal"])
+        // The next one begins from the start.
+        try await confirmed(leave, then: .success(true))
+        try await reach(.warning, leave)
+        leave.cancel()
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(left.count, 2)
+        answer = .success(false)
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        XCTAssertEqual(left.count, 2)
+    }
+
+    func testNoSecondAnswerInTimeWarnsToo() async throws {
+        let leave = make(bound: .milliseconds(500))
+        let gate = Gate()
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        gates["a"] = gate
+        leave.confirmed()
+        try await reach(.warning, leave)
+        XCTAssertEqual(log.lines, ["leaving: no answer in time"])
+        gate.open()
+        try await waitUntil("the late answer") { answered == 2 }
+        try await quietWindow(0.1)
+        XCTAssertEqual(leave.ask?.step, .warning)
+        XCTAssertEqual(left, [])
+    }
+
+    func testTheSecondQuestionCanBeCancelled() async throws {
+        let leave = make()
+        let gate = Gate()
+        leave.ask(.remove, serverId: "a")
+        try await reach(.confirm, leave)
+        gates["a"] = gate
+        leave.confirmed()
+        try await waitUntil("asked again") { asked.count == 2 }
+        leave.cancel()
+        XCTAssertNil(leave.ask)
+        gate.open()
+        try await waitUntil("the answer") { answered == 2 }
+        try await quietWindow(0.1)
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(left, [])
+    }
+
+    func testTheCoreHasFiveSecondsToAnswer() async {
+        let leave = LeaveGuard(pending: { _ in false }, shown: { _, _ in true }, leave: { _, _ in }, log: { _ in })
+        XCTAssertEqual(leave.bound, .seconds(5))
+    }
+
+    func testAQuestionAboutASignOutGoesOnceSignedOut() async throws {
+        answer = .success(true)
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await reach(.warning, leave)
+        leave.screenChanged()
+        XCTAssertNotNil(leave.ask)
+        signedOut = ["a"]
+        leave.screenChanged()
+        XCTAssertNil(leave.ask)
+        leave.goOn()
+        XCTAssertEqual(left, [])
+        leave.ask(.signOut, serverId: "a")
+        XCTAssertNil(leave.ask)
+        // It can still be removed.
+        leave.ask(.remove, serverId: "a")
+        try await reach(.warning, leave)
+        leave.screenChanged()
+        XCTAssertEqual(leave.ask?.step, .warning)
+    }
+
+    func testAnUnsavedPasswordWarnsFirst() async throws {
+        answer = .success(true)
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await reach(.warning, leave)
+        leave.confirmed()
+        XCTAssertEqual(left, [])
+        leave.goOn()
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(left, [Left(leave: .signOut, id: "a")])
+        // The removal: the warning, then its question.
+        leave.ask(.remove, serverId: "a")
+        try await reach(.warning, leave)
+        leave.goOn()
+        XCTAssertEqual(leave.ask?.step, .confirm)
+        XCTAssertEqual(left.count, 1)
+        // Warned: at once, without asking again.
+        leave.confirmed()
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(asked, ["a", "a"])
+        XCTAssertEqual(left.last, Left(leave: .remove, id: "a"))
+        XCTAssertEqual(log.lines, [])
+    }
+
+    func testAnErrorCountsAsAnUnsavedPassword() async throws {
+        answer = .failure(FfiError.Internal(reason: "secret words"))
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await reach(.warning, leave)
+        XCTAssertEqual(left, [])
+        XCTAssertEqual(log.lines, ["leaving: not answered: internal"])
+    }
+
+    func testNoAnswerInTimeCountsAsAnUnsavedPassword() async throws {
+        let gate = Gate()
+        gates["a"] = gate
+        let leave = make(bound: .milliseconds(20))
+        leave.ask(.signOut, serverId: "a")
+        try await reach(.warning, leave)
+        XCTAssertEqual(log.lines, ["leaving: no answer in time"])
+        // The late "none waits" does not sign out behind the warning.
+        gate.open()
+        try await waitUntil("the late answer") { answered == 1 }
+        try await quietWindow(0.1)
+        XCTAssertEqual(leave.ask?.step, .warning)
+        XCTAssertEqual(left, [])
+    }
+
+    func testOneAtATime() async throws {
+        let gate = Gate()
+        gates["a"] = gate
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await waitUntil("asked") { asked == ["a"] }
+        leave.ask(.signOut, serverId: "a")
+        leave.ask(.remove, serverId: "b")
+        XCTAssertEqual(leave.ask, LeaveAsk(id: 1, serverId: "a", leave: .signOut, step: .asking))
+        gate.open()
+        try await waitUntil("signed out") { !left.isEmpty }
+        XCTAssertEqual(asked, ["a"])
+        XCTAssertEqual(left, [Left(leave: .signOut, id: "a")])
+    }
+
+    func testTheAnswerAfterACancelIsDropped() async throws {
+        let (first, second) = (Gate(), Gate())
+        gates = ["a": first, "b": second]
+        let leave = make()
+        // Nothing waits in "a": its answer, if taken, would sign out at once.
+        leave.ask(.signOut, serverId: "a")
+        try await waitUntil("asked") { asked == ["a"] }
+        leave.cancel()
+        XCTAssertNil(leave.ask)
+        leave.ask(.remove, serverId: "b")
+        try await waitUntil("asked again") { asked == ["a", "b"] }
+        first.open()
+        try await waitUntil("the first answer") { answered == 1 }
+        try await quietWindow(0.1)
+        XCTAssertEqual(leave.ask, LeaveAsk(id: 2, serverId: "b", leave: .remove, step: .asking))
+        XCTAssertEqual(left, [])
+        answer = .success(true)
+        second.open()
+        try await reach(.warning, leave)
+        leave.cancel()
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(left, [])
+    }
+
+    func testAWorkspaceNoLongerOnScreenIsNotLeft() async throws {
+        let gate = Gate()
+        gates["a"] = gate
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await waitUntil("asked") { asked == ["a"] }
+        // Without a word of the app: the answer looks itself.
+        onScreen = ["b"]
+        gate.open()
+        try await waitUntil("dropped") { leave.ask == nil }
+        XCTAssertEqual(left, [])
+        // Nor is it asked about.
+        leave.ask(.signOut, serverId: "a")
+        XCTAssertNil(leave.ask)
+        // A question on screen goes with its workspace.
+        leave.ask(.remove, serverId: "b")
+        try await reach(.confirm, leave)
+        leave.screenChanged()
+        XCTAssertNotNil(leave.ask)
+        onScreen = ["a"]
+        leave.screenChanged()
+        XCTAssertNil(leave.ask)
+        leave.confirmed()
+        XCTAssertEqual(left, [])
+    }
+
+    func testNothingAfterClose() async throws {
+        let gate = Gate()
+        gates["a"] = gate
+        let leave = make()
+        leave.ask(.signOut, serverId: "a")
+        try await waitUntil("asked") { asked == ["a"] }
+        leave.close()
+        XCTAssertNil(leave.ask)
+        gate.open()
+        try await waitUntil("the answer") { answered == 1 }
+        leave.ask(.signOut, serverId: "b")
+        try await quietWindow(0.1)
+        XCTAssertNil(leave.ask)
+        XCTAssertEqual(asked, ["a"])
+        XCTAssertEqual(left, [])
+        XCTAssertEqual(log.lines, [])
+    }
+}

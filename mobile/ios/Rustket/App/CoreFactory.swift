@@ -8,9 +8,22 @@ import os
 enum CoreFactory {
     @MainActor
     static func make(log: @escaping @Sendable (String) -> Void) throws -> AppModel {
-        try AppModel(log: log) {
-            try Rustket.withAppleKeychain(dirs: try HostFolders.make(), accessGroup: nil)
+        try AppModel(log: log, window: BrowserSession()) {
+            let rustket = try Rustket.withAppleKeychain(dirs: try HostFolders.make(), accessGroup: nil)
+            if ownsKeychain { rustket.cleanFirstStart() }
+            return rustket
         }
+    }
+
+    /// The keychain keeps the entries of a deleted app, and the first start deletes them. Never that
+    /// of an app with folders of its own: it uses the same keychain, and its first start would sign
+    /// out the real one.
+    private static var ownsKeychain: Bool {
+        #if DEBUG
+            return LaunchOptions.current.root == nil
+        #else
+            return true
+        #endif
     }
 }
 
@@ -21,6 +34,8 @@ final class Launch {
     enum State {
         case running(AppModel)
         case failed(LocalizedText)
+        /// The host of tests, which make their own.
+        case withoutCore
     }
 
     private(set) var state: State
@@ -58,6 +73,9 @@ final class Launch {
     }
 
     private static func start(_ log: @escaping @Sendable (String) -> Void) -> State {
+        #if DEBUG
+            if LaunchOptions.current.withoutCore { return .withoutCore }
+        #endif
         do {
             let app = try CoreFactory.make(log: log)
             app.launch()

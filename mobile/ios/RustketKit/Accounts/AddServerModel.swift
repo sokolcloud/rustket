@@ -17,6 +17,8 @@ public final class AddServerModel {
     /// Only in memory, never in a log: it may carry a password.
     public private(set) var address = ""
     public private(set) var phase = AddServerPhase.edit(error: nil, adding: false)
+    /// The address came from a link; above the field until the screen is left.
+    public private(set) var linkNotice: LocalizedText?
 
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let added: @MainActor (any AccountCalls) -> Void
@@ -74,10 +76,22 @@ public final class AddServerModel {
         guard calls != nil, !addUnderWay else { return }
         reset()
         address = ""
+        linkNotice = nil
+    }
+
+    /// A link's address in the field; it is never probed by itself. False: an add is under way, and
+    /// nothing changed.
+    func prefill(_ address: String) -> Bool {
+        guard calls != nil, !addUnderWay else { return false }
+        reset()
+        self.address = address
+        linkNotice = L10n.mobile_add_server_link_notice(server: address)
+        return true
     }
 
     func close() {
         calls = nil
+        linkNotice = nil
         candidate = nil
         address = ""
     }
@@ -117,6 +131,7 @@ public final class AddServerModel {
             let account = try await tracker.run { try await calls.addServer(candidate) }
             guard self.calls != nil else { return }
             address = ""
+            linkNotice = nil
             reset()
             added(account)
         } catch {
