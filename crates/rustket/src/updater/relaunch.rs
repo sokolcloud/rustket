@@ -139,7 +139,7 @@ impl WaitOutcome {
 /// exited) or [`WAIT_TIMEOUT`]. Runs before logging is initialised; the
 /// caller logs the outcome.
 pub fn wait_for_parent_if_requested() -> WaitOutcome {
-    if !std::env::args_os().skip(1).any(|a| a == WAIT_PARENT_FLAG) {
+    if !crate::cli::has_flag(std::env::args_os().skip(1), WAIT_PARENT_FLAG) {
         return WaitOutcome::NotRequested;
     }
     let start = Instant::now();

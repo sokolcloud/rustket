@@ -104,7 +104,7 @@ Name: "{autodesktop}\Rustket"; Filename: "{app}\rustket.exe"; AppUserModelID: "{
 Root: HKA; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: ""; ValueData: "URL:Rocket.Chat Protocol"; Tasks: urlhandler
 Root: HKA; Subkey: "Software\Classes\{#Scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: urlhandler
 Root: HKA; Subkey: "Software\Classes\{#Scheme}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\rustket.exe"",0"; Tasks: urlhandler
-Root: HKA; Subkey: "Software\Classes\{#Scheme}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\rustket.exe"" ""%1"""; Tasks: urlhandler
+Root: HKA; Subkey: "Software\Classes\{#Scheme}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\rustket.exe"" -- ""%1"""; Tasks: urlhandler
 
 [Run]
 Filename: "{app}\rustket.exe"; Description: "{cm:LaunchProgram,Rustket}"; Flags: nowait postinstall skipifsilent
@@ -222,13 +222,15 @@ begin
   Result := UninstallSilent() or WaitUntilClosed(SetupMessage(msgUninstallAppRunningError));
 end;
 
-{ Deletes the scheme registration under RootKey if it starts this installation. }
+{ Deletes the scheme registration under RootKey if it starts this installation
+  (without `--`: written by an earlier version of the app or of this setup). }
 procedure RemoveScheme(RootKey: Integer);
 var
   Command: String;
 begin
   if RegQueryStringValue(RootKey, 'Software\Classes\{#Scheme}\shell\open\command', '', Command)
-    and (CompareText(Command, '"' + ExePath() + '" "%1"') = 0) then
+    and ((CompareText(Command, '"' + ExePath() + '" -- "%1"') = 0)
+      or (CompareText(Command, '"' + ExePath() + '" "%1"') = 0)) then
     RegDeleteKeyIncludingSubkeys(RootKey, 'Software\Classes\{#Scheme}');
 end;
 

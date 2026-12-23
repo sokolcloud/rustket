@@ -242,7 +242,8 @@ rustket [--help] [--version] [LINK...]
 ```
 
 Only one instance runs per user; `rocketchat://` and `https://go.rocket.chat/`
-links on the command line are forwarded to the running instance.
+links on the command line are forwarded to the running instance. Options go
+before links: nothing after a link is read as an option.
 
 ### Window title bar
 
@@ -402,6 +403,9 @@ If more detail is needed, use
 `RUST_LOG=info,rustket=debug,rustket_core=debug`. Debug logs can contain message
 contents, room names, user names and e-mail addresses (the DDP protocol frames),
 so review and redact them before posting them anywhere public.
+
+Each entry is one line: line ends, terminal control characters and text direction
+marks inside a logged value are written as text (`\n`, `\x1b`, `\u{202e}`).
 
 Include `rustket --version`, the distribution, the desktop session (X11 or
 Wayland) and whether hardware acceleration is on.

@@ -1,8 +1,11 @@
 //! Command-line flags handled before iced starts (and before the software
 //! renderer re-exec): `--help`/`-h`, `--version`/`-V`, `--dump-theme`,
 //! `--dump-locale [CODE]` and `--dump-policy [FILE]`.
-//! Other arguments keep their old meaning: non-flag arguments are links for
-//! the single instance, unknown flags are ignored.
+//! Non-flag arguments are links for the single instance, unknown flags are
+//! ignored. A link comes from outside (a browser, a document), so nothing after
+//! one is a flag.
+
+use std::ffi::OsStr;
 
 use rust_i18n::t;
 
@@ -50,19 +53,18 @@ pub fn help_text() -> String {
 
 /// Decides from the arguments after the program name. The first of
 /// `--help`/`--version`/`--dump-theme`/`--dump-locale`/`--dump-policy` wins;
-/// arguments after `--` are never flags. `--dump-locale` takes the next
+/// arguments after `--` or after a link are never flags. `--dump-locale` takes the next
 /// argument as its code unless it is a flag or a link (then `en`); an
 /// invalid code fails. `--dump-policy` takes the next argument as its output
 /// file unless it is a flag or a link (then stdout).
 pub fn parse<I, S>(args: I) -> Action
 where
     I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
+    S: AsRef<OsStr>,
 {
     let mut args = args.into_iter().peekable();
-    while let Some(arg) = args.next() {
+    while let Some(arg) = args.next().filter(|a| !ends_flags(a.as_ref())) {
         match arg.as_ref().to_str() {
-            Some("--") => break,
             Some("-h" | "--help") => return Action::Print(help_text()),
             Some("-V" | "--version") => return Action::Print(format!("{}\n", version_line())),
             Some("--dump-theme") => {
@@ -100,9 +102,40 @@ where
     Action::Run
 }
 
+/// Whether `flag` is among the flags of the command line.
+#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
+pub(crate) fn has_flag<I, S>(args: I, flag: &str) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .take_while(|a| !ends_flags(a.as_ref()))
+        .any(|a| a.as_ref() == flag)
+}
+
+/// The links of the command line: every argument that does not start with `-`.
+pub fn links<I, S>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .map(|a| a.as_ref().to_string_lossy().into_owned())
+        .filter(|a| !a.starts_with('-'))
+        .collect()
+}
+
+/// `--` or a link; an unknown option may hold an address (`--proxy=http://…`).
+fn ends_flags(arg: &OsStr) -> bool {
+    let text = arg.to_string_lossy();
+    text == "--" || (!text.starts_with('-') && looks_like_link(&text))
+}
+
 /// A `scheme://…` or `rocketchat:` link, which is never an output file. A
 /// path (`/tmp/p.json`, `C:\p.json`) is not a link.
 fn looks_like_link(arg: &str) -> bool {
+    let arg = arg.trim_start();
     arg.contains("://")
         || arg
             .get(..11)
@@ -128,10 +161,53 @@ mod tests {
         assert!(help.contains("--dump-theme"));
         assert!(help.contains("--dump-locale [CODE]"));
         assert_eq!(parse(["-h"]), Action::Print(help));
+    }
+
+    /// A link ends the flags, however it is written; one before it counts.
+    #[test]
+    fn no_flag_after_a_link() {
+        for link in [
+            "rocketchat://room?host=a",
+            "rocketchat:",
+            "ROCKETCHAT:room",
+            " rocketchat:room",
+            "https://go.rocket.chat/room?host=a",
+        ] {
+            for flag in [
+                "--help",
+                "--version",
+                "--dump-theme",
+                "--dump-locale",
+                "--dump-policy",
+            ] {
+                assert_eq!(
+                    parse([link, flag, "out.json"]),
+                    Action::Run,
+                    "{link} {flag}"
+                );
+                assert_eq!(parse(["-x", link, flag]), Action::Run, "{link} {flag}");
+                assert!(!has_flag([link, flag], flag), "{link} {flag}");
+            }
+            assert!(matches!(parse(["--version", link]), Action::Print(_)));
+            assert!(has_flag(["--wait-parent", link], "--wait-parent"));
+        }
+        assert!(!has_flag(["--", "--wait-parent"], "--wait-parent"));
+        // An address inside an unknown option is not a link.
         assert!(matches!(
-            parse(["rocketchat://auth?host=x", "--help"]),
+            parse(["--proxy=http://a:1", "--version"]),
             Action::Print(_)
         ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let not_utf8 = OsStr::from_bytes(b"rocketchat:\xff");
+            assert_eq!(parse([not_utf8, OsStr::new("--dump-policy")]), Action::Run);
+            assert_eq!(links([not_utf8]), ["rocketchat:\u{fffd}"]);
+        }
+        assert_eq!(
+            links(["-x", "--", "rocketchat:a", "b"]),
+            ["rocketchat:a", "b"]
+        );
     }
 
     #[test]
@@ -213,10 +289,6 @@ mod tests {
             Action::Print(_)
         ));
         assert_eq!(parse(["--", "--dump-policy"]), Action::Run);
-        assert_eq!(
-            parse(["rocketchat://room?host=a", "--dump-policy", "out.json"]),
-            Action::DumpPolicy(Some(PathBuf::from("out.json")))
-        );
         let Action::Print(help) = parse(["--help"]) else {
             panic!("--help prints");
         };

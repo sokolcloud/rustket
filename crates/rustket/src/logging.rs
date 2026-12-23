@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use rustket_core::config::{AppConfig, CONFIG_FILE};
+use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer as _;
-use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::field::{MakeVisitor as _, RecordFields, VisitOutput as _};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::{DefaultFields, FormatFields};
@@ -24,6 +25,14 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 /// attributes including every byte of the icon, `winit` warns about XSETTINGS
 /// on every start under KDE.
 pub const QUIET_DEPS: &str = "wgpu=warn,naga=warn,iced_winit=warn,winit=error";
+
+/// Toolkit crates kept at `info`, after the user's filter: below it they write
+/// the texts they lay out (`iced_graphics` a paragraph's, `cosmic_text` its
+/// lines and words, `iced_widget` markdown), and a shown text can be a token,
+/// a backup code or a decrypted message. As with the other pins, a more specific
+/// directive of the user (`iced_graphics::text=trace`) still wins on standard
+/// output; the file takes nothing below `info`.
+const TOOLKIT_PINS: &str = "iced_graphics=info,iced_widget=info,cosmic_text=info";
 
 /// The active log file in [`default_dir`].
 pub const FILE_NAME: &str = "rustket.log";
@@ -43,11 +52,13 @@ const REOPEN_EVERY: u32 = 64;
 /// `rocketchat::LOG_FILTER_PINS` so transport crates that log credentials at
 /// TRACE (tungstenite logs the resume token) stay at `info`, as does
 /// `webbrowser`, which logs the command it runs at DEBUG, the address of a
-/// login or a call included.
+/// login or a call included, and the crates that log displayed text
+/// ([`TOOLKIT_PINS`]). A pin gives way only to a directive that is more specific
+/// than it.
 pub fn filter(user: Option<&str>) -> String {
     match user.map(str::trim).filter(|f| !f.is_empty()) {
         Some(f) => format!(
-            "{QUIET_DEPS},{f},webbrowser=info,{}",
+            "{QUIET_DEPS},{f},webbrowser=info,{TOOLKIT_PINS},{}",
             rocketchat::LOG_FILTER_PINS
         ),
         None => format!("{},{QUIET_DEPS}", rocketchat::RECOMMENDED_LOG_FILTER),
@@ -198,22 +209,25 @@ fn is_file_at(handle: &fs::Metadata, path: &Path) -> bool {
 }
 
 /// `line` with terminal control bytes written out as text (`\x1b`,
-/// `\u{9b}`): the file layer emits no colours itself, so such bytes can
-/// only come from logged data (a `%display` field value, a span name, a
-/// `log` target) and must not reach a terminal that shows the file. Tab and
-/// newline are kept.
+/// `\u{9b}`): the file layer emits no colours itself and its field formatter
+/// ([`LayerFields`]) escapes the values, so this holds for what stands beside
+/// them (a span name, a `log` target). Tab and the final newline are kept.
 fn escape_controls(line: &[u8]) -> Cow<'_, [u8]> {
-    let is_control = |b: u8| (b < 0x20 && b != b'\t' && b != b'\n') || b == 0x7f;
+    let line_end = line.len().saturating_sub(1);
+    let is_control = |i: usize| {
+        (line[i] < 0x20 && line[i] != b'\t' && !(line[i] == b'\n' && i == line_end))
+            || line[i] == 0x7f
+    };
     let is_c1 =
         |i: usize| line[i] == 0xc2 && line.get(i + 1).is_some_and(|n| (0x80..=0x9f).contains(n));
-    if !(0..line.len()).any(|i| is_control(line[i]) || is_c1(i)) {
+    if !(0..line.len()).any(|i| is_control(i) || is_c1(i)) {
         return Cow::Borrowed(line);
     }
     let mut out = Vec::with_capacity(line.len() + 16);
     let mut i = 0;
     while i < line.len() {
         let b = line[i];
-        if is_control(b) {
+        if is_control(i) {
             out.extend_from_slice(format!("\\x{b:02x}").as_bytes());
         } else if is_c1(i) {
             out.extend_from_slice(format!("\\u{{{:x}}}", line[i + 1]).as_bytes());
@@ -475,20 +489,102 @@ fn header_line() -> String {
     format!("{ts}  INFO {}: {}\n", module_path!(), header())
 }
 
-/// The file layer's field formatter: [`DefaultFields`] under a type of its
-/// own. A span's formatted fields are stored once per formatter type
-/// (`FormattedFields<N>`); with the standard output layer's type the file
-/// would print that layer's coloured copy instead of formatting them itself.
+/// The field formatter of both layers: [`DefaultFields`] with every value
+/// escaped ([`Escaped`]). Values are other people's texts (a server's error, an
+/// id of a link), so none may end the line, drive the terminal or reorder
+/// what stands around it. The colours are the formatter's own and stay.
+///
+/// `FILE` gives each layer a type of its own: a span's formatted fields are
+/// stored once per formatter type (`FormattedFields<N>`), and with a shared
+/// one the file would print the standard output's coloured copy.
 #[derive(Debug, Default)]
-struct FileFields(DefaultFields);
+struct LayerFields<const FILE: bool>(DefaultFields);
 
-impl<'writer> FormatFields<'writer> for FileFields {
+impl<'writer, const FILE: bool> FormatFields<'writer> for LayerFields<FILE> {
     fn format_fields<R: RecordFields>(
         &self,
         writer: tracing_subscriber::fmt::format::Writer<'writer>,
         fields: R,
     ) -> fmt::Result {
-        self.0.format_fields(writer, fields)
+        let mut visitor = self.0.make_visitor(writer);
+        fields.record(&mut EscapeValues(&mut visitor));
+        visitor.finish()
+    }
+}
+
+/// Passes every field on with its value [`Escaped`].
+struct EscapeValues<'a>(&'a mut dyn Visit);
+
+impl Visit for EscapeValues<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.record_debug(field, &format_args!("{value}"));
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_debug(field, &ErrorChain(value));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.0.record_debug(field, &Escaped(value));
+    }
+}
+
+/// An error and its sources, separated by colons.
+struct ErrorChain<'a>(&'a (dyn std::error::Error + 'static));
+
+impl fmt::Debug for ErrorChain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut source = self.0.source();
+        while let Some(e) = source {
+            write!(f, ": {e}")?;
+            source = e.source();
+        }
+        Ok(())
+    }
+}
+
+/// A value whose text is escaped while it is written (nothing is buffered).
+struct Escaped<'a>(&'a dyn fmt::Debug);
+
+impl fmt::Debug for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        write!(EscapingWriter(f), "{:?}", self.0)
+    }
+}
+
+/// Writes control characters except tab, line and paragraph separators and
+/// direction marks as text (`\n`, `\x1b`, `\u{202e}`); the rest as it is.
+struct EscapingWriter<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+impl fmt::Write for EscapingWriter<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut plain = 0;
+        for (at, c) in text.char_indices() {
+            let escape = match c {
+                '\t' => false,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' => true,
+                '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
+                c => c.is_control(),
+            };
+            if !escape {
+                continue;
+            }
+            self.0.write_str(&text[plain..at])?;
+            plain = at + c.len_utf8();
+            match c {
+                '\n' => self.0.write_str("\\n")?,
+                '\r' => self.0.write_str("\\r")?,
+                c if c.is_ascii() => write!(self.0, "\\x{:02x}", u32::from(c))?,
+                c => write!(self.0, "\\u{{{:x}}}", u32::from(c))?,
+            }
+        }
+        self.0.write_str(&text[plain..])
     }
 }
 
@@ -521,7 +617,9 @@ where
 {
     let env_filter = tracing_subscriber::EnvFilter::try_new(filter)
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(rocketchat::RECOMMENDED_LOG_FILTER));
-    let mut stdout_layer = tracing_subscriber::fmt::layer().with_writer(stdout);
+    let mut stdout_layer = tracing_subscriber::fmt::layer()
+        .fmt_fields(LayerFields::<false>::default())
+        .with_writer(stdout);
     if let Some(ansi) = stdout_ansi {
         stdout_layer = stdout_layer.with_ansi(ansi);
     }
@@ -530,7 +628,7 @@ where
         .with(stdout_layer)
         .with(file.map(|f| {
             tracing_subscriber::fmt::layer()
-                .fmt_fields(FileFields::default())
+                .fmt_fields(LayerFields::<true>::default())
                 .with_ansi(false)
                 .with_writer(f)
                 .with_filter(LevelFilter::INFO)
@@ -1147,8 +1245,89 @@ mod tests {
         }
     }
 
-    /// Escape bytes in logged data (a `%display` value, which the field
-    /// formatter does not escape) and other control bytes are written as text.
+    /// Every value stays inside its line on both outputs, whatever way it is
+    /// logged: line ends, terminal controls and direction marks are written as
+    /// text, and the only escape sequences are the formatter's own colours.
+    #[test]
+    fn values_cannot_forge_lines() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("outer{0}")]
+        struct Outer(&'static str, #[source] Inner);
+        #[derive(Debug, thiserror::Error)]
+        #[error("inner{0}")]
+        struct Inner(&'static str);
+        struct Raw(&'static str);
+        impl fmt::Debug for Raw {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        const BAD: &str = "a\r\n2026-01-01T00:00:00Z  INFO rustket: b\u{1b}[2J\u{9b}1A\u{7}\
+                           \u{85}\u{2028}\u{2029}\u{202e}\u{2066}\u{200f}\u{61c}\u{7f}\0c";
+        const SAFE: &str = "a\\r\\n2026-01-01T00:00:00Z  INFO rustket: b\\x1b[2J\\u{9b}1A\\x07\
+                            \\u{85}\\u{2028}\\u{2029}\\u{202e}\\u{2066}\\u{200f}\\u{61c}\\x7f\\x00c";
+        let dir = tempfile::tempdir().unwrap();
+        let file = RotatingFile::open(dir.path()).unwrap();
+        let stdout = Buffer::default();
+        let sub = build_subscriber("info", stdout.clone(), Some(true), Some(file));
+        tracing::subscriber::with_default(sub, || {
+            let span = tracing::info_span!(target: "fake_module", "s", x = %BAD, y = tracing::field::Empty);
+            let _span = span.enter();
+            span.record("y", tracing::field::display(BAD));
+            tracing::info!(target: "fake_module", display = %BAD, debug = ?Raw(BAD), str = BAD, "end");
+            tracing::info!(target: "fake_module", "in a message: {BAD}");
+            let error = Outer(BAD, Inner(BAD));
+            tracing::info!(
+                target: "fake_module",
+                error = &error as &(dyn std::error::Error + 'static),
+                "end"
+            );
+        });
+        let text = read(&dir.path().join(FILE_NAME));
+        let out = String::from_utf8(stdout.0.lock().unwrap().clone()).unwrap();
+        assert!(out.contains('\u{1b}'), "colours on");
+        for text in [text, strip_ansi(&out)] {
+            assert_eq!(text.lines().count(), 3, "{text}");
+            assert!(
+                !text.chars().any(|c| c != '\n'
+                    && (c.is_control()
+                        || matches!(c, '\u{61c}' | '\u{200e}'..='\u{200f}'
+                            | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))),
+                "{text:?}"
+            );
+            let lines: Vec<&str> = text.lines().collect();
+            for line in &lines {
+                assert!(line.contains(&format!("s{{x={SAFE} y={SAFE}}}")), "{line}");
+            }
+            assert!(lines[0].contains(&format!("display={SAFE} debug={SAFE} str=\"a\\r")));
+            assert!(lines[1].ends_with(&format!("in a message: {SAFE}")));
+            assert!(lines[2].ends_with(&format!("error=outer{SAFE}: inner{SAFE}")));
+        }
+    }
+
+    /// `RUST_LOG=trace` does not make the toolkit write out the texts it shows.
+    #[test]
+    fn trace_keeps_the_toolkit_quiet() {
+        for user in ["trace", "debug", "iced_graphics=trace,cosmic_text=debug"] {
+            let stdout = Buffer::default();
+            let sub = build_subscriber(&filter(Some(user)), stdout.clone(), Some(false), None);
+            tracing::subscriber::with_default(sub, || {
+                tracing::trace!(target: "iced_graphics::text::paragraph", "shown-text");
+                tracing::trace!(target: "iced_widget::markdown", "shown-text");
+                tracing::trace!(target: "cosmic_text::shape", "shown-text");
+                tracing::debug!(target: "cosmic_text::edit::editor", "shown-text");
+                tracing::warn!(target: "cosmic_text::font", "a warning");
+                tracing::trace!(target: "fake_module", "own trace");
+            });
+            let out = String::from_utf8(stdout.0.lock().unwrap().clone()).unwrap();
+            assert!(!out.contains("shown-text"), "{user}: {out}");
+            assert!(out.contains("a warning"), "{user}: {out}");
+            assert_eq!(out.contains("own trace"), user == "trace", "{out}");
+        }
+    }
+
+    /// Escape bytes in logged data and other control bytes are written as text;
+    /// a line written whole ends only where it ends.
     #[test]
     fn control_bytes_in_data_are_written_as_text() {
         let dir = tempfile::tempdir().unwrap();
@@ -1171,6 +1350,7 @@ mod tests {
         assert!(text.contains("name=\\x1b[31mred"), "{text}");
         assert!(text.contains("error=bell\\x07\\u{9b}2J"), "{text}");
         assert!(text.ends_with("tab\tcr\\x0ddel\\x7f\n"), "{text}");
+        assert_eq!(escape_controls(b"a\nb\n"), &b"a\\x0ab\n"[..]);
         assert_eq!(
             escape_controls(b"plain \xc3\xa9\n"),
             &b"plain \xc3\xa9\n"[..]

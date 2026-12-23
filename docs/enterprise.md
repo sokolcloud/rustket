@@ -598,7 +598,9 @@ text: it carries the lines of standard output from the `info` level up, with the
 libraries that could log credentials held at a level where they do not, and its first
 line names only the Rustket version, the system and the build. The file never takes
 `debug` or `trace` lines, even when the `RUST_LOG` environment variable asks for them:
-that detail, meant for developers, goes to standard output only. On Linux and macOS
+that detail, meant for developers, goes to standard output only. Each entry is one
+line: line ends, terminal control characters and text direction marks inside a logged
+value are written as text (`\n`, `\x1b`, `\u{202e}`). On Linux and macOS
 the folder and the file are readable by the user only. The setting is the user's own,
 not a policy key.
 

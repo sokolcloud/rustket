@@ -129,10 +129,7 @@ fn main() -> iced::Result {
     #[cfg(target_os = "macos")]
     rustket::desktop::sandbox::check_flavor();
 
-    let urls: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
+    let urls = rustket::cli::links(std::env::args_os().skip(1));
     let endpoint = single_instance::endpoint();
     // Kept until `main` returns; on unix dropping it removes the socket, then
     // releases the instance lock.

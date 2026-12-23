@@ -5,13 +5,14 @@
 //!     (Default)            = URL:Rocket.Chat Protocol
 //!     URL Protocol         = ""
 //!     DefaultIcon\(Default) = "<exe>",0
-//!     shell\open\command\(Default) = "<exe>" "%1"
+//!     shell\open\command\(Default) = "<exe>" -- "%1"
 //! ```
 //!
-//! The installer (`packaging/windows`) writes the same keys and values. The
-//! effective handler is read from `HKEY_CLASSES_ROOT`, the merged view of the
-//! per-user and machine keys. The string logic is platform-neutral so it is
-//! tested everywhere.
+//! `--` ends the flags: a link is never an option. An entry of an earlier
+//! version, without it, stays valid. The installer (`packaging/windows`) writes
+//! the same keys and values. The effective handler is read from
+//! `HKEY_CLASSES_ROOT`, the merged view of the per-user and machine keys. The
+//! string logic is platform-neutral so it is tested everywhere.
 
 use std::path::Path;
 
@@ -30,7 +31,7 @@ pub fn icon_value(exe: &Path) -> String {
 
 /// `shell\open\command` value.
 pub fn command_value(exe: &Path) -> String {
-    format!("\"{}\" \"%1\"", exe.display())
+    format!("\"{}\" -- \"%1\"", exe.display())
 }
 
 /// The program a command value starts: the quoted first token, or everything
@@ -112,7 +113,7 @@ mod tests {
         let exe = Path::new(r"C:\Users\me\AppData\Local\Programs\Rustket\rustket.exe");
         assert_eq!(
             command_value(exe),
-            r#""C:\Users\me\AppData\Local\Programs\Rustket\rustket.exe" "%1""#
+            r#""C:\Users\me\AppData\Local\Programs\Rustket\rustket.exe" -- "%1""#
         );
         assert_eq!(
             icon_value(exe),
@@ -147,11 +148,14 @@ mod tests {
         assert!(is_ours(r"C:\Apps\Rustket\Rustket.exe"));
         assert!(!is_ours(r"C:\Program Files\Rocket.Chat\Rocket.Chat.exe"));
 
-        let ours = r#""C:\Apps\Rustket\rustket.exe" "%1""#;
-        assert_eq!(
-            status(Some(ours), Some(exe)),
-            (Some(r"C:\Apps\Rustket\rustket.exe".to_owned()), true)
-        );
+        let ours = r#""C:\Apps\Rustket\rustket.exe" -- "%1""#;
+        let earlier = r#""C:\Apps\Rustket\rustket.exe" "%1""#;
+        for command in [ours, earlier] {
+            assert_eq!(
+                status(Some(command), Some(exe)),
+                (Some(r"C:\Apps\Rustket\rustket.exe".to_owned()), true)
+            );
+        }
         assert!(!status(Some(ours), Some(Path::new(r"D:\rustket.exe"))).1);
         assert_eq!(status(None, Some(exe)), (None, false));
         assert!(!status(Some(ours), None).1);

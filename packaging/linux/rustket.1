@@ -15,7 +15,8 @@ default browser and return through \fBrocketchat://\fR links.
 .PP
 Only one instance runs per user: \fBrocketchat://\fR and
 \fBhttps://go.rocket.chat/\fR links given on the command line are forwarded to
-the running instance, which opens them; other arguments are ignored.
+the running instance, which opens them; other arguments are ignored. Options go
+before links: nothing after a link is read as an option.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -35,7 +36,7 @@ acceleration off in the settings).
 .TP
 .B RUST_LOG
 Log filter, for example \fBRUST_LOG=info,rustket=debug,rustket_core=debug\fR.
-Logs are written to standard error. The default level never logs passwords,
+Logs are written to standard output. The default level never logs passwords,
 tokens or message text; debug logs can contain message contents, room names and
 user names, so review them before sharing.
 .TP

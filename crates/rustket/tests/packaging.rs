@@ -195,7 +195,7 @@ fn windows_and_macos_identifiers() {
         r#"ValueName: ""; ValueData: "URL:Rocket.Chat Protocol""#,
         r#"ValueName: "URL Protocol"; ValueData: """#,
         r#"ValueData: """{app}\rustket.exe"",0""#,
-        r#"ValueData: """{app}\rustket.exe"" ""%1""""#,
+        r#"ValueData: """{app}\rustket.exe"" -- ""%1""""#,
     ] {
         assert!(iss.contains(value), "missing {value}");
     }
@@ -203,6 +203,26 @@ fn windows_and_macos_identifiers() {
     assert!(mac.contains(&format!("<string>{id}</string>")));
     assert!(mac.contains(&format!("<string>{scheme}</string>")));
     assert!(mac.contains("export MACOSX_DEPLOYMENT_TARGET=11.0"));
+}
+
+/// The installer registers the command the app writes for itself, and the
+/// uninstaller removes it and the one of earlier versions.
+#[test]
+fn both_registrations_are_removed() {
+    let iss = read("packaging/windows/rustket.iss");
+    let command = rustket::url_handler::windows::command_value(Path::new(r"{app}\rustket.exe"));
+    let value = format!("ValueData: \"{}\"", command.replace('"', "\"\""));
+    assert!(iss.contains(&value), "missing {value}");
+    let start = index_of(&iss, "procedure RemoveScheme", "rustket.iss");
+    let end = index_of(&iss, "procedure CurUninstallStepChanged", "rustket.iss");
+    let body = &iss[start..end];
+    let now = command.replace(r"{app}\rustket.exe", "' + ExePath() + '");
+    let earlier = now.replace("-- ", "");
+    assert_ne!(now, earlier);
+    for command in [now, earlier] {
+        let compare = format!("CompareText(Command, '{command}') = 0");
+        assert!(body.contains(&compare), "missing {compare}");
+    }
 }
 
 /// The rpm requires the same dlopen'ed libraries as the deb (by soname).

@@ -21,25 +21,43 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
 static CAPABILITIES: tokio::sync::OnceCell<Vec<String>> = tokio::sync::OnceCell::const_new();
 
-/// The server's capabilities (cached once a server answered).
-async fn capabilities() -> Vec<String> {
-    if let Some(c) = CAPABILITIES.get() {
-        return c.clone();
-    }
-    let caps = match super::super::dbus::call(
-        NOTIFICATIONS,
-        NOTIFICATIONS_PATH,
-        NOTIFICATIONS,
-        "GetCapabilities",
-        &(),
-    )
+/// The server's capabilities, `None` when it gave no readable answer.
+async fn capabilities() -> Option<Vec<String>> {
+    kept_capabilities(&CAPABILITIES, async {
+        super::super::dbus::call(
+            NOTIFICATIONS,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "GetCapabilities",
+            &(),
+        )
+        .await?
+        .body()
+        .deserialize()
+        .ok()
+    })
     .await
-    {
-        Some(m) => m.body().deserialize::<Vec<String>>().unwrap_or_default(),
-        None => return Vec::new(),
-    };
-    let _ = CAPABILITIES.set(caps.clone());
-    caps
+}
+
+/// The kept answer, else the one of `ask`. Only an answer of a server that
+/// reads markup is kept: another server may take over later, and what is kept
+/// must not make it get a text that is not escaped.
+async fn kept_capabilities(
+    kept: &tokio::sync::OnceCell<Vec<String>>,
+    ask: impl Future<Output = Option<Vec<String>>>,
+) -> Option<Vec<String>> {
+    if let Some(caps) = kept.get() {
+        return Some(caps.clone());
+    }
+    let caps = ask.await?;
+    if reads_markup(&caps) {
+        let _ = kept.set(caps.clone());
+    }
+    Some(caps)
+}
+
+fn reads_markup(caps: &[String]) -> bool {
+    caps.iter().any(|c| c == "body-markup")
 }
 
 /// Escapes text for servers that parse the body as markup.
@@ -99,14 +117,15 @@ type NotifyArgs<'a> = (
 );
 
 /// Arguments of `Notify` (`caps`: the server's capabilities; `route`: the
-/// sound's).
+/// sound's). The body goes out as it is only to a server that said it reads no
+/// markup; one that is unknown (`None`) gets it escaped.
 fn notify_args<'a>(
     n: &'a Outgoing,
     app_name: &'a str,
-    caps: &[String],
+    caps: Option<&[String]>,
     route: &Route,
 ) -> NotifyArgs<'a> {
-    let body = if caps.iter().any(|c| c == "body-markup") {
+    let body = if caps.is_none_or(reads_markup) {
         escape_markup(&n.body)
     } else {
         n.body.clone()
@@ -132,7 +151,7 @@ impl Notifier for ZbusNotifier {
     fn show(&self, n: Outgoing) -> BoxFuture<'static, Event> {
         async move {
             let caps = capabilities().await;
-            let plays_sound = caps.iter().any(|c| c == "sound");
+            let plays_sound = caps.iter().flatten().any(|c| c == "sound");
             let file = match (&n.sound, plays_sound) {
                 (Some(s), true) => {
                     let s = s.clone();
@@ -151,7 +170,7 @@ impl Notifier for ZbusNotifier {
             );
             let server_sound = route.by_os();
             let app_name = t!("desktop.app_name");
-            let args = notify_args(&n, &app_name, &caps, &route);
+            let args = notify_args(&n, &app_name, caps.as_deref(), &route);
             match super::super::dbus::call(
                 NOTIFICATIONS,
                 NOTIFICATIONS_PATH,
@@ -350,7 +369,7 @@ mod tests {
             urgency: URGENCY_NORMAL,
         };
         let caps = vec!["body-markup".to_owned()];
-        let args = notify_args(&out, "Rustket", &caps, &Route::Silent);
+        let args = notify_args(&out, "Rustket", Some(&caps), &Route::Silent);
         assert_eq!(args.signature().to_string(), "(susssasa{sv}i)");
         assert_eq!(args.4, "a &lt; b");
         assert_eq!(args.5, ["default", "Open"]);
@@ -358,6 +377,39 @@ mod tests {
             args.6["image-data"].value_signature().to_string(),
             "(iiibiiay)"
         );
-        assert_eq!(notify_args(&out, "Rustket", &[], &Route::Silent).4, "a < b");
+        assert_eq!(
+            notify_args(&out, "Rustket", Some(&[]), &Route::Silent).4,
+            "a < b"
+        );
+    }
+
+    /// No answer, or one without markup, is asked for again: the next server
+    /// may read markup.
+    #[tokio::test]
+    async fn only_an_answer_with_markup_is_kept() {
+        let kept = tokio::sync::OnceCell::new();
+        let caps = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect());
+        for answer in [None, caps(&["body"]), caps(&["body", "body-markup"])] {
+            let got = kept_capabilities(&kept, std::future::ready(answer.clone())).await;
+            assert_eq!(got, answer);
+        }
+        let got = kept_capabilities(&kept, async { panic!("asked again") }).await;
+        assert_eq!(got, caps(&["body", "body-markup"]));
+    }
+
+    #[test]
+    fn an_unknown_service_gets_escaped_text() {
+        let out = Outgoing {
+            replaces: None,
+            title: "t".into(),
+            body: "a <b> & c".into(),
+            image: None,
+            sound: None,
+            actions: Vec::new(),
+            timeout: TIMEOUT_DEFAULT,
+            urgency: URGENCY_NORMAL,
+        };
+        let args = notify_args(&out, "Rustket", None, &Route::Silent);
+        assert_eq!(args.4, "a &lt;b&gt; &amp; c");
     }
 }
