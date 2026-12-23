@@ -4,6 +4,8 @@ name: Mobile
 # when something that goes into the Android build changes.
 on:
   push:
+    # Not for a tag, which has no path filter: its commit was tested on main.
+    branches: ['**']
     paths:
       - 'crates/meteor-ddp/**'
       - 'crates/rocketchat/**'

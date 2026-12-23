@@ -225,8 +225,8 @@ gh variable set MAS_APPLE_ID --env app-store --body <numeric id>
 | manual run from a `v*` tag | the tag must equal `v<Cargo version>`; validate and upload |
 | manual run on another ref | only the build job (no signing environment) |
 
-Release procedure per version: tag `vX.Y.Z` (release.yml publishes the dmg
-and the other packages), then Actions → App Store → Run workflow → "Use
+Release procedure per version: tag `vX.Y.Z` once CI is green for its commit
+(README.md, Build from source; release.yml publishes the dmg and the other packages), then Actions → App Store → Run workflow → "Use
 workflow from" the tag. Then TestFlight, then submit in App Store Connect.
 
 Jobs and trust boundary (the signing jobs run no cargo and none of the app's

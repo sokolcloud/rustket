@@ -160,6 +160,11 @@ cargo build --release              # target/release/rustket, fast daily build
 cargo build --profile dist -p rustket   # smaller/faster binary for distribution (thin LTO)
 ```
 
+Debug builds and tests carry line tables only: a panic and a backtrace name file and
+line, a debugger shows no variables. `CARGO_PROFILE_DEV_DEBUG=full cargo build` (or
+`cargo test`) brings them back for one build; it compiles every dependency anew, and
+a test program of the app grows from about 440 MB to 1.25 GB.
+
 Packages are built from the `dist` profile with scripts that need only tools
 from the distribution:
 
@@ -193,8 +198,17 @@ entry under `## [Unreleased]` in `CHANGELOG.md`. To release X.Y.Z:
 3. Run `cargo test --workspace`: the packaging tests fail when `CHANGELOG.md`
    has no section for the new version. `packaging/release-notes.sh X.Y.Z`
    prints the notes the release will get.
-4. Commit "Release X.Y.Z" and push the tag `vX.Y.Z`. The release notes are the
-   changelog section followed by GitHub's generated list.
+4. Commit "Release X.Y.Z" and push it to `main`. Wait until CI is green for this very
+   commit: a tag starts no tests of its own. `gh run list --commit <full hash>` shows
+   its runs, `CI` among them, and `Mobile` and `iOS` when the commit touches their
+   paths. Where a newer push has cancelled the run, start it again with
+   `gh run rerun <run id>` once the newer one has ended (it would be cancelled in turn).
+   Where the commit has no run at all (it was pushed together with a later one), push it
+   to a branch of its own, `git push origin <full hash>:refs/heads/check-X.Y.Z`, and
+   delete the branch when its run is green. A run started by hand tests only the newest
+   commit of a branch.
+5. Push the tag `vX.Y.Z`. The release notes are the changelog section followed by
+   GitHub's generated list.
 
 The macOS job signs, notarizes and staples the dmg with the secrets of the
 `macos-signing` environment; a tag build fails without them. Secrets, certificate and key

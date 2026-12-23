@@ -381,7 +381,9 @@ The gateway has its own version, the `version` line of
    changes), and the version in the commands of
    [push-setup.md](push-setup.md#the-short-way) (`v=…`, three places); merge
    into `main`.
-2. Tag that commit `push-gateway-v<version>` and push the tag. The workflow fails
+2. Wait until CI (`ci.yml`) is green for that commit on `main`: a tag starts no
+   run of it.
+3. Tag that commit `push-gateway-v<version>` and push the tag. The workflow fails
    at once when the tag and the crate's version differ.
 
 The jobs, each with only the permissions it needs:

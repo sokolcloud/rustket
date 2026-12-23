@@ -4,7 +4,14 @@ name: iOS
 # (mobile/ios/Package.swift, the app without its views) on Linux, over the real Rust library and
 # the mock server. `app`: the app in the simulator of a Mac, its tests and the walks through its
 # screens, which leave pictures. dev/ios-ci.sh waits for a run and fetches them.
+#
+# A push and a pull request test a library built with the cargo profile `release`, which has no
+# link-time optimisation and builds faster. The weekly run and a run by hand build it with
+# `mobile`, the profile that ships, and always anew.
 on:
+  schedule:
+    - cron: '23 2 * * 1'
+  workflow_dispatch:
   push:
     # A tag has no path filter: without this line every release would take a Mac.
     branches: ['**']
@@ -50,8 +57,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # The runs with the shipping profile stand apart: a push must not take their place, nor they its.
+  group: ios-${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'mobile-' || '' }}${{ github.event.pull_request.number || github.ref }}
+  # A run on main ends, so that its caches are saved for all branches.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -155,6 +164,8 @@ jobs:
       XCODEGEN_VERSION: 2.49.0
       XCODEGEN_URL: https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
       XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+      # The cargo profile of the library (above). Not named RUST*: rust-cache hashes those.
+      LIBRARY_PROFILE: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'mobile' || 'release' }}
       # What the cache holds; the same list for restoring and saving, or the entry is not found.
       LIBRARY_PATHS: |
         mobile/ios/build/generated
@@ -189,12 +200,6 @@ jobs:
           fi
           # "Xcode 26.6 / Build version 17F113" -> 26.6-17F113
           echo "version=$(awk '{ printf "%s%s", sep, $NF; sep = "-" }' <<<"$version")" >>"$GITHUB_OUTPUT"
-          # Where walks.sh is to put the pictures, also under the name the test process gets it by.
-          {
-            echo "RUSTKET_SHOTS=$RUNNER_TEMP/shots"
-            echo "TEST_RUNNER_RUSTKET_SHOTS=$RUNNER_TEMP/shots"
-          } >>"$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/shots"
       # Its first start takes minutes: it runs beside the steps up to the tests. No nohup: macOS's
       # ends with 127 where the runner has no console, and the process outlives the step anyway.
       - name: Start the simulator
@@ -202,20 +207,21 @@ jobs:
         run: |
           set -euo pipefail
           udid="$(mobile/ios/pick-simulator.sh)"
-          # The second for walks.sh, which else chooses again in every step.
-          printf '%s\n' "UDID=$udid" "RUSTKET_SIMULATOR=$udid" >>"$GITHUB_ENV"
+          echo "UDID=$udid" >>"$GITHUB_ENV"
           xcrun simctl list devices | grep -F "$udid"
           bash -c 'date; xcrun simctl bootstatus "$1" -b; echo "bootstatus ended with $?"; date' \
             boot "$udid" >"$RUNNER_TEMP/simulator.log" 2>&1 </dev/null &
-      # The Rust library, its bindings and the mock server, by everything that goes into them. No
+      # The Rust library, its bindings and the mock server, by the profile and everything that goes
+      # into them. A run with the shipping profile neither reads nor writes the entry. No
       # restore-keys: a library that is nearly right is wrong. The mock server finds its fixtures
       # in the checkout when it runs.
       - name: Restore the Rust library
         id: library
+        if: env.LIBRARY_PROFILE == 'release'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBRARY_PATHS }}
-          key: ios-library-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/meteor-ddp/Cargo.toml', 'crates/meteor-ddp/src/**', 'crates/rocketchat/Cargo.toml', 'crates/rocketchat/src/**', 'crates/rustket-core/Cargo.toml', 'crates/rustket-core/src/**', 'crates/rustket-core/data/**', 'crates/rustket-ffi/Cargo.toml', 'crates/rustket-ffi/build.rs', 'crates/rustket-ffi/uniffi.toml', 'crates/rustket-ffi/src/**', 'crates/rustket-ffi/tests/support/mock_rc.rs', 'crates/rustket-uniffi-bindgen/Cargo.toml', 'crates/rustket-uniffi-bindgen/src/**', 'crates/rustket-mock-rc/**', 'mobile/ios/build-rust.sh') }}
+          key: ios-library-${{ env.LIBRARY_PROFILE }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/meteor-ddp/Cargo.toml', 'crates/meteor-ddp/src/**', 'crates/rocketchat/Cargo.toml', 'crates/rocketchat/src/**', 'crates/rustket-core/Cargo.toml', 'crates/rustket-core/src/**', 'crates/rustket-core/data/**', 'crates/rustket-ffi/Cargo.toml', 'crates/rustket-ffi/build.rs', 'crates/rustket-ffi/uniffi.toml', 'crates/rustket-ffi/src/**', 'crates/rustket-ffi/tests/support/mock_rc.rs', 'crates/rustket-uniffi-bindgen/Cargo.toml', 'crates/rustket-uniffi-bindgen/src/**', 'crates/rustket-mock-rc/**', 'mobile/ios/build-rust.sh') }}
       - name: Install Rust
         if: steps.library.outputs.cache-hit != 'true'
         run: |
@@ -223,6 +229,28 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.library.outputs.cache-hit != 'true'
+        with:
+          # What was compiled is kept when a later step fails or the time runs out. After a run
+          # that stopped early the entry can be incomplete, and it stays so while the key lasts
+          # (docs/mobile.md, CI for iOS, says when to delete it).
+          cache-on-failure: true
+          # Its key does not name the profile: the entry is for the pushes.
+          save-if: ${{ env.LIBRARY_PROFILE == 'release' }}
+      # After rust-cache, which hashes every RUST* variable into its key: the simulator's id can
+      # change with the runner's image.
+      - name: Settings of walks.sh
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/shots"
+          {
+            # Without it walks.sh chooses a simulator again in every step.
+            echo "RUSTKET_SIMULATOR=${UDID:-}"
+            # Where the pictures go, also under the name the test process gets it by.
+            echo "RUSTKET_SHOTS=$RUNNER_TEMP/shots"
+            echo "TEST_RUNNER_RUSTKET_SHOTS=$RUNNER_TEMP/shots"
+          } >>"$GITHUB_ENV"
       - name: Build the Rust library, the Swift bindings and the mock server
         if: steps.library.outputs.cache-hit != 'true'
         # A slow runner needed more than 25 minutes for all of it.
@@ -230,9 +258,11 @@ jobs:
         shell: bash
         env:
           RUSTKET_CARGO_FLAGS: --locked
+          # Both here and not in the job's env: rust-cache hashes every RUST* variable into its
+          # key, and a branch would miss main's.
+          RUSTKET_MOBILE_PROFILE: ${{ env.LIBRARY_PROFILE }}
           # Device and simulator on main only. A branch may read main's entry of the cache, main
-          # never reads a branch's: whatever main restores has both. Not in the job's env:
-          # rust-cache hashes every RUST* variable into its key, and a branch would miss main's.
+          # never reads a branch's: whatever main restores has both.
           RUSTKET_IOS_SLICES: ${{ github.ref == 'refs/heads/main' && 'device sim' || 'sim' }}
         run: |
           set -o pipefail
@@ -243,7 +273,7 @@ jobs:
           } 2>&1 | tee -a "$RUNNER_TEMP/test.log"
       # Before anything that a change of the app can break.
       - name: Save the Rust library
-        if: steps.library.outputs.cache-hit != 'true'
+        if: env.LIBRARY_PROFILE == 'release' && steps.library.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBRARY_PATHS }}
@@ -258,7 +288,7 @@ jobs:
           cd mobile/ios/build
           paths=(generated headers RustketCoreFFI.xcframework rustket-mock-rc)
           {
-            echo "library from the cache: ${HIT:-false}, slices: $(echo RustketCoreFFI.xcframework/ios-*)"
+            echo "library from the cache: ${HIT:-false}, profile: $LIBRARY_PROFILE, slices: $(echo RustketCoreFFI.xcframework/ios-*)"
             du -sh "${paths[@]}"
             find RustketCoreFFI.xcframework -name '*.a' -exec ls -l {} +
             packed="$(tar -cf - "${paths[@]}" | zstd -q -T0 | wc -c)"

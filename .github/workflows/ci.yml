@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+    # Not for a tag: its commit was tested on main (README.md, releases).
+    branches: ['**']
   pull_request:
+  # A run by hand tests the newest commit of a branch or a tag. For an older commit whose run was
+  # cancelled or is missing see README.md, releases.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,6 +42,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --features rustket/mas -- -D warnings
       - run: bash -n packaging/release-notes.sh
       - run: bash -n packaging/macos/build.sh
+      - run: sh -n .github/scripts/run-package.sh
+      - run: python3 -I -B -m unittest discover -s .github/scripts -p 'test_test_annotations.py'
       # A root-owned policy file for the Linux policy reader's round trip
       # (rustket-core policy::dir, managed_dir_round_trip). It stays in /etc:
       # the job relies on a GitHub-hosted runner, discarded after the job.
@@ -44,14 +51,23 @@ jobs:
         run: |
           sudo install -d -o root -g root -m 755 /etc/rustket /etc/rustket/policies /etc/rustket/policies/managed
           sudo install -o root -g root -m 644 crates/rustket-core/tests/fixtures/policy/ci-managed.json /etc/rustket/policies/managed/50-rustket-ci.json
+      # Here and in the other jobs: every pass runs whatever became of the one before, and one
+      # that failed fails the step at its end. `--tests` leaves the examples out, which no test
+      # runs: linking them takes minutes and gigabytes per pass. Clippy checks them everywhere,
+      # and one pass here links them.
       - name: Test
         shell: bash
         env:
           RUSTKET_TEST_POLICY_ETC: 1
         run: |
           set -o pipefail
-          cargo test --locked --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
-          cargo test --locked -p rustket --features self-update --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          code=0
+          pass() { "$@" 2>&1 | tee -a "$RUNNER_TEMP/test.log" || code=1; }
+          pass cargo test --locked --workspace --tests --no-fail-fast
+          pass cargo test --locked --workspace --doc --no-fail-fast
+          pass cargo test --locked -p rustket --features self-update --tests --no-fail-fast
+          pass cargo build --locked --workspace --examples
+          exit "$code"
       - name: Annotate test failures
         if: failure()
         shell: bash
@@ -93,8 +109,12 @@ jobs:
           RUSTKET_TEST_POLICY_REGISTRY: 1
         run: |
           set -o pipefail
-          cargo test --locked --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
-          cargo test --locked -p rustket --features self-update --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          code=0
+          pass() { "$@" 2>&1 | tee -a "$RUNNER_TEMP/test.log" || code=1; }
+          pass cargo test --locked --workspace --tests --no-fail-fast
+          pass cargo test --locked --workspace --doc --no-fail-fast
+          pass cargo test --locked -p rustket --features self-update --tests --no-fail-fast
+          exit "$code"
       - name: Annotate test failures
         if: failure()
         shell: bash
@@ -126,9 +146,24 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
-          cargo test --locked -p rustket --features self-update --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-          cargo test --locked --workspace --features rustket/mas --no-fail-fast 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          code=0
+          pass() { "$@" 2>&1 | tee -a "$RUNNER_TEMP/test.log" || code=1; }
+          pass cargo test --locked --workspace --tests --no-fail-fast
+          pass cargo test --locked --workspace --doc --no-fail-fast
+          pass cargo test --locked -p rustket --features self-update --tests --no-fail-fast
+          # The feature is rustket's alone: the whole workspace again, so that nothing is built
+          # twice, but only rustket's programs run.
+          marker="$RUNNER_TEMP/mas-programs"
+          pass env RUN_PACKAGE=rustket RUN_PACKAGE_MARKER="$marker" \
+            CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="$PWD/.github/scripts/run-package.sh" \
+            cargo test --locked --workspace --features rustket/mas --tests --no-fail-fast
+          if [ -s "$marker" ]; then
+            echo "Test programs of rustket run with the feature mas: $(wc -l <"$marker")"
+          else
+            echo "::error::no test program of rustket ran with the feature mas"
+            code=1
+          fi
+          exit "$code"
       - name: Annotate test failures
         if: failure()
         shell: bash

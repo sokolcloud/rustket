@@ -29,6 +29,12 @@ unsafe_code = "deny"
 unwrap_used = "warn"
 dbg_macro = "warn"
 
+# Line tables only, also for `cargo test`: panics and backtraces name file and line. Full debug
+# information is two thirds of a test program and is of use only in a debugger, which needs it for
+# the variables: CARGO_PROFILE_DEV_DEBUG=full cargo build (or test).
+[profile.dev]
+debug = "line-tables-only"
+
 # Distribution builds (packaging/deb, packaging/appimage): slower to build than
 # `release`, which stays the fast daily profile. `strip = "debuginfo"` keeps the
 # symbol table and `panic = "unwind"` stays, so RUST_BACKTRACE=1 still names

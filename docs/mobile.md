@@ -5783,6 +5783,11 @@ the Android build and Android clippy all pass under `deny` with no
   debug info: the bindgen reads its metadata from the symbol table (ELF
   `.symtab`, Mach-O symbols), which `strip = "symbols"` would remove. Gradle
   and Xcode strip the rest when packaging.
+- Both `build-rust.sh` build with `cargo rustc --crate-type` (Android `cdylib`,
+  iOS `staticlib`), never with `cargo build`: cargo applies link-time
+  optimisation only when all crate types it builds allow it, and the `lib` in
+  the manifest does not. A library built with it has symbols with an `.llvm.`
+  suffix (`llvm-nm librustket_ffi.so | grep -c '\.llvm\.'`), one without has none.
 - `crates/rustket-ffi/build.rs` links the Android library with
   `-Wl,--build-id=sha1` (the NDK's linker adds no GNU build ID by itself). A
   crash report names each frame's library by that ID, and Play matches it to
@@ -6144,8 +6149,8 @@ for HTTPS. Without
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
 ```
 
-**CI for Android** (`.github/workflows/mobile.yml`, on pushes and pull requests
-that touch the shared crates, `mobile/android`, `mobile/locales`,
+**CI for Android** (`.github/workflows/mobile.yml`, never on a tag, on pushes and
+pull requests that touch the shared crates, `mobile/android`, `mobile/locales`,
 `mobile/rules`, `Cargo.toml`/`Cargo.lock`, the workflow or the Android
 release's scripts and workflow):
 
@@ -6183,7 +6188,7 @@ release's scripts and workflow):
 **CI for iOS** (`.github/workflows/ios.yml`, on pushes and pull requests that
 touch the shared crates, `rustket-l10n`, `rustket-mock-rc`, `mobile/ios`,
 `mobile/locales`, `mobile/rules`, the Cargo files, the scripts it runs or the
-workflow, never on a tag; the same log and annotations):
+workflow, never on a tag; weekly and by hand; the same log and annotations):
 
 - `logic` (ubuntu-24.04): `bash -n` and shellcheck over the iOS scripts,
   `dev/ios-kit.sh test` and `lint` in the container, cargo with `--locked`, and
@@ -6202,12 +6207,26 @@ workflow, never on a tag; the same log and annotations):
   `RustketCoreFFI.xcframework` and the mock server's program) under a key of
   the Xcode version and the contents of everything that goes into it: the
   sources and manifests of the shared crates, the bindings generator and
-  the mock server, `Cargo.toml`, `Cargo.lock` and `build-rust.sh`. A change of
+  the mock server, `Cargo.toml`, `Cargo.lock` and `build-rust.sh`, and the
+  library's cargo profile. A change of
   Swift alone builds no Rust. A new file that goes into the library and lies
   outside the listed paths must be added to the key, or CI tests an old
   library. The entry is saved right after the build, before a test can fail,
   and there is no fallback to a similar one. The key does not name the Rust
   release: a new one is used from the next change on.
+- **The library's profile**: a push and a pull request build it with cargo's
+  `release` (`RUSTKET_MOBILE_PROFILE`), without the slow link-time optimisation
+  of `mobile`. A run by hand (Actions → iOS → Run
+  workflow) and the weekly one on `main` build it with `mobile`, the profile
+  that ships, always anew, and test the app with it: look at such a run before a
+  release of the iOS app. `sizes.txt` names the profile; only `mobile`
+  shows the shipping size.
+- A run on `main` is not cancelled by the next push: its caches serve every
+  branch. What was compiled is kept after a failure too (`cache-on-failure`),
+  and after a cancelled run on a branch. Such an entry of rust-cache can be
+  incomplete, and it is not saved again under the same key. When the runs
+  report `full match: true` and still compile dependencies, delete the entry
+  that the log names: `gh cache delete <key>`.
 - **The device's library** is built on `main` only (`RUSTKET_IOS_SLICES`), and
   the app is linked with it there, unsigned. On a branch nothing compiles the C
   code or links for the device (the clippy above writes empty files for the C
@@ -6249,6 +6268,11 @@ workspace version, Android X.Y.Z can be tagged only between the desktop's
   computation is `AppVersion` in `mobile/android/buildSrc` (unit tests run
   whenever buildSrc is rebuilt). Without the property a build is an ordinary
   one: the workspace version and version code 1.
+- The tag is pushed only when `CI` and `Mobile` are green for its commit on `main`
+  (`gh run list --commit <full hash>`; `Mobile` has no run when the commit touches
+  nothing of the Android build: then its last run on `main` counts). A tag starts
+  neither of them (README.md, Build from source, says what to do about a
+  cancelled or a missing run).
 - A version code is used once. Never delete and recreate a release or a tag
   to replace a build: tag the next build number.
 
@@ -6538,7 +6562,7 @@ to `android-v0.4.0-1` on 2026-12-03; the testers' first build is
    the same). Only then go on.
 3. Test and release → Testing → Internal testing → Testers: create an e-mail
    list with the testers.
-4. Tag the first build (`git tag android-v0.4.0-1 && git push origin
+4. Tag the first build, once the commit's CI is green (`git tag android-v0.4.0-1 && git push origin
    android-v0.4.0-1`). The workflow builds, signs, publishes the GitHub
    prerelease and uploads the bundle: the release appears under Internal
    testing → Releases as a draft named `0.4.0+1`. (Where Play does not know
@@ -6553,7 +6577,7 @@ to `android-v0.4.0-1` on 2026-12-03; the testers' first build is
    tester has to open it and accept before Play offers the app, or an update
    of a copy installed from GitHub.
 
-Later builds: tag `android-v<version>-<build>`; the play job uploads the
+Later builds: tag `android-v<version>-<build>` (its commit's CI green first); the play job uploads the
 bundle to the internal track. Play accepts only releases with status `draft`
 from the API while the app itself is a draft (never published on any track
 after review, including the store listing and the app content forms); with
