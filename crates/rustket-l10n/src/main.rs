@@ -12,12 +12,18 @@ mobile/locales/*.yml or mobile/locales/allowlist.txt, and commit what it writes:
     cargo run -p rustket-l10n
 
 It reads the desktop's locale files, the mobile-only ones and the allowlist, and
-writes mobile/android/app/src/main/res/values*/l10n.xml and the Kotlin table
-L10nTable.kt. It fails with the key's name when a key lacks a language, its
-placeholders differ between languages, a plural group lacks a variant or
-%{count}, two keys share a resource name (or take one the app defines by hand),
-or the allowlist names a key that does not exist. Languages of the desktop's
-files other than en, ru, es, th and zh are left out, with a note.
+writes, for Android, mobile/android/app/src/main/res/values*/l10n.xml and the
+Kotlin table L10nTable.kt; for iOS, mobile/ios/Strings/<language>.json, the
+Swift table mobile/ios/RustketKit/Strings/L10n.swift and the plural rules' cases
+mobile/ios/RustketKitTests/Generated/plural-cases.json. A key mobile.ios.X is
+the iPhone's wording of mobile.X: iOS shows it under mobile.X, Android never.
+
+It fails with the key's name when a key lacks a language, its placeholders
+differ between languages, a plural group lacks a variant or %{count}, two keys
+share a resource name (or take one the app defines by hand), a mobile.ios.X has
+no mobile.X or differs from it in its placeholders or in being plural, or the
+allowlist names a key that does not exist. Languages of the desktop's files
+other than en, ru, es, th and zh are left out, with a note.
 
 Options:
     --check        write nothing; fail if a generated file is not up to date
@@ -43,10 +49,10 @@ fn main() -> ExitCode {
             other => return usage(&format!("unknown argument {other}")),
         }
     }
-    let catalog = match rustket_l10n::load(&root)
-        .and_then(|c| rustket_l10n::android::check_names(&c, &root).map(|()| c))
-    {
-        Ok(catalog) => catalog,
+    let generated =
+        rustket_l10n::load(&root).and_then(|c| rustket_l10n::files(&c, &root).map(|f| (c, f)));
+    let (catalog, files) = match generated {
+        Ok(generated) => generated,
         Err(e) => {
             eprintln!("rustket-l10n: {e}");
             return ExitCode::FAILURE;
@@ -55,7 +61,6 @@ fn main() -> ExitCode {
     for lang in &catalog.ignored_languages {
         eprintln!("rustket-l10n: note: the desktop's {lang} texts are not generated");
     }
-    let files = rustket_l10n::android::files(&catalog);
     let mut stale = Vec::new();
     for (rel, content) in files {
         let path = root.join(&rel);

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::allowlist::{Allowlist, Pattern};
 use crate::source::Locales;
 use crate::text::{Token, placeholders, tokens};
-use crate::{Error, LANGS, Variant};
+use crate::{Error, IOS_PREFIX, LANGS, MOBILE_PREFIX, Variant};
 
 /// The argument that selects a plural form and prints as a number, as the
 /// desktop passes it (`t!(…, count = n)`) and the facade names it.
@@ -49,6 +49,9 @@ impl Entry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
     pub entries: BTreeMap<String, Entry>,
+    /// The iPhone's wordings (`mobile.ios.X`), by the key they replace
+    /// (`mobile.X`), whose `key` and `resource` they carry. Not in `entries`.
+    pub twins: BTreeMap<String, Entry>,
     /// Languages of the desktop's files that are not generated.
     pub ignored_languages: BTreeSet<String>,
 }
@@ -162,6 +165,10 @@ impl Catalog {
         let mut entries = BTreeMap::new();
         let mut names: BTreeMap<String, String> = BTreeMap::new();
         for (key, kind) in wanted {
+            // The iPhone's wordings follow the keys they replace, below.
+            if key.starts_with(IOS_PREFIX) {
+                continue;
+            }
             if kind == Kind::Single && is_group(locales, &key) {
                 return Err(Error::Ambiguous { key });
             }
@@ -185,8 +192,31 @@ impl Catalog {
             };
             entries.insert(key, entry);
         }
+        // Every twin of the files, whether the allowlist names it or not (a
+        // `component.*` skips the `_fmt` keys): one of nothing exported would
+        // be dropped without a word.
+        for key in locales.keys.keys().filter(|k| k.starts_with(IOS_PREFIX)) {
+            let key = match split_variant(key) {
+                Some((base, _)) if is_group(locales, base) => base,
+                _ => key,
+            };
+            let of = key.replacen(IOS_PREFIX, MOBILE_PREFIX, 1);
+            if !entries.contains_key(&of) {
+                return Err(Error::TwinWithoutKey {
+                    key: key.to_owned(),
+                    of,
+                });
+            }
+        }
+        let mut twins = BTreeMap::new();
+        for entry in entries.values() {
+            if let Some(twin) = twin(locales, entry)? {
+                twins.insert(entry.key.clone(), twin);
+            }
+        }
         Ok(Self {
             entries,
+            twins,
             ignored_languages: locales.ignored_languages.clone(),
         })
     }
@@ -194,6 +224,34 @@ impl Catalog {
     pub fn get(&self, key: &str) -> Option<&Entry> {
         self.entries.get(key)
     }
+}
+
+/// The iPhone's wording of `entry`, if there is one: the same kind and the
+/// same placeholders, so that one call fits both.
+fn twin(locales: &Locales, entry: &Entry) -> Result<Option<Entry>, Error> {
+    let Some(rest) = entry.key.strip_prefix(MOBILE_PREFIX) else {
+        return Ok(None);
+    };
+    let key = format!("{IOS_PREFIX}{rest}");
+    let twin = match (locales.keys.contains_key(&key), is_group(locales, &key)) {
+        (false, false) => return Ok(None),
+        (true, true) => return Err(Error::Ambiguous { key }),
+        (true, false) => single(locales, &key, entry.resource.clone())?,
+        (false, true) => plural(locales, &key, entry.resource.clone())?,
+    };
+    let of = entry.key.clone();
+    if twin.is_plural() != entry.is_plural() {
+        return Err(Error::TwinKind { key, of });
+    }
+    if twin.args != entry.args {
+        return Err(Error::TwinPlaceholders {
+            key,
+            of,
+            expected: entry.args.clone(),
+            found: twin.args,
+        });
+    }
+    Ok(Some(Entry { key: of, ..twin }))
 }
 
 /// Tokens per language code.
@@ -312,7 +370,8 @@ mod tests {
 
     fn locales(yaml: &str) -> Locales {
         let mut l = Locales::default();
-        l.add_file("t.yml", yaml, false).unwrap();
+        l.add_file("t.yml", yaml, yaml.starts_with(MOBILE_PREFIX))
+            .unwrap();
         l
     }
 
@@ -405,6 +464,48 @@ mod tests {
     }
 
     #[test]
+    fn a_twin_is_kept_apart_under_its_key() {
+        let yaml = [
+            key("mobile.a.x", "X %{n}"),
+            key("mobile.ios.a.x", "%{n} Y"),
+            key("mobile.a.n_one", "%{count} file"),
+            key("mobile.a.n_few", "%{count} files"),
+            key("mobile.a.n_many", "%{count} files"),
+            key("mobile.ios.a.n_one", "%{count} thing"),
+            key("mobile.ios.a.n_few", "%{count} things"),
+            key("mobile.ios.a.n_many", "%{count} things"),
+            key("mobile.a.d_fmt", "%Y"),
+            key("mobile.ios.a.d_fmt", "%y"),
+            key("mobile.a.plain", "p"),
+        ]
+        .concat();
+        let c = catalog(&yaml, "mobile.*\nmobile.a.d_fmt").unwrap();
+        let keys: Vec<&str> = c.entries.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "mobile.a.d_fmt",
+                "mobile.a.n",
+                "mobile.a.plain",
+                "mobile.a.x"
+            ]
+        );
+        let twins: Vec<&str> = c.twins.keys().map(String::as_str).collect();
+        // The date format's twin follows, though `mobile.*` does not list it.
+        assert_eq!(twins, ["mobile.a.d_fmt", "mobile.a.n", "mobile.a.x"]);
+        let x = &c.twins["mobile.a.x"];
+        assert_eq!(
+            (x.key.as_str(), x.resource.as_str()),
+            ("mobile.a.x", "mobile_a_x")
+        );
+        assert_eq!(x.forms, Forms::Single(vec![tokens("%{n} Y").unwrap(); 5]));
+        assert_eq!(
+            c.entries["mobile.a.x"].forms,
+            Forms::Single(vec![tokens("X %{n}").unwrap(); 5])
+        );
+    }
+
+    #[test]
     fn failures_name_the_key() {
         let cases: Vec<(String, &str, &str)> = vec![
             // A missing language.
@@ -493,6 +594,60 @@ mod tests {
                 .concat(),
                 "k.*\nk.n_one",
                 "allowlist.txt:2: k.n_one is a form of the plural group k.n: list k.n",
+            ),
+            // The iPhone's wording of nothing, of another kind, or with other
+            // placeholders.
+            (
+                key("mobile.ios.a.x", "x"),
+                "mobile.*",
+                "mobile.ios.a.x: the iPhone's wording of mobile.a.x, which is not exported",
+            ),
+            // Also a date format's, which `mobile.*` does not list.
+            (
+                [
+                    key("mobile.a.x", "x"),
+                    key("mobile.a.d_fmt", "%I"),
+                    key("mobile.ios.a.e_fmt", "%H"),
+                ]
+                .concat(),
+                "mobile.*\nmobile.a.d_fmt",
+                "mobile.ios.a.e_fmt: the iPhone's wording of mobile.a.e_fmt, which is not exported",
+            ),
+            (
+                [
+                    key("mobile.a.n", "x"),
+                    key("mobile.ios.a.n_one", "%{count} x"),
+                    key("mobile.ios.a.n_few", "%{count} x"),
+                    key("mobile.ios.a.n_many", "%{count} x"),
+                ]
+                .concat(),
+                "mobile.*",
+                "mobile.ios.a.n and mobile.a.n: one is a plural group",
+            ),
+            (
+                [
+                    key("mobile.ios.a.n", "x"),
+                    key("mobile.a.n_one", "%{count} x"),
+                    key("mobile.a.n_few", "%{count} x"),
+                    key("mobile.a.n_many", "%{count} x"),
+                ]
+                .concat(),
+                "mobile.*",
+                "mobile.ios.a.n and mobile.a.n: one is a plural group",
+            ),
+            (
+                [key("mobile.a.x", "%{n}"), key("mobile.ios.a.x", "%{m}")].concat(),
+                "mobile.*",
+                "mobile.ios.a.x: the placeholders [\"m\"] differ from [\"n\"] of mobile.a.x",
+            ),
+            (
+                [
+                    key("mobile.a.x", "x"),
+                    "mobile.ios.a.x:\n  en: \"x\"\n".into(),
+                ]
+                .concat(),
+                "mobile.*",
+                "mobile.ios.a.x: no ru text",
             ),
             // A character Android's resources cannot hold.
             (

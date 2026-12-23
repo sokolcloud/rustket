@@ -2501,6 +2501,7 @@ mobile.terms.point_tools:
   es: "Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas."
   th: "คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง"
   zh: "你可以在私信中屏蔽用户，并在房间中忽略用户。"
+# The iPhone has its own wording, mobile.ios.terms.point_privacy in ios.yml: change both.
 mobile.terms.point_privacy:
   en: "The developer of Rustket does not run your chat servers, and the app sends none of your messages to the developer. Your messages go to the servers you add; notifications reach this device through Google's Firebase Cloud Messaging."
   ru: "Разработчик Rustket не управляет вашими серверами чата, и приложение не отправляет разработчику ваши сообщения. Ваши сообщения отправляются на добавленные вами серверы; уведомления приходят на это устройство через Firebase Cloud Messaging от Google."
