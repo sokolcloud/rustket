@@ -382,14 +382,35 @@ impl Error {
         self.is_transient() || matches!(self, Error::Http(e) if e.is_body() || e.is_decode())
     }
 
-    /// Whether the server may have acted on a request that failed in passing
-    /// ([`Self::is_passing`]): not when no connection was made or the rate
-    /// limit turned it away.
+    /// Whether a write that ended in this error may have reached the server
+    /// and been carried out: whatever is neither the server's own answer nor a
+    /// request that never left. A connection that timed out or failed in TLS
+    /// while it was made sent nothing.
+    /// In doubt `true`; no wildcard, so that a new error is judged here.
     pub fn may_have_arrived(&self) -> bool {
         match self {
             Error::Http(e) => !e.is_connect(),
-            Error::RateLimited { .. } => false,
-            _ => self.is_passing(),
+            Error::Tls(t) => !t.is_connect(),
+            Error::Api { status, .. } => *status >= 500,
+            Error::Unauthorized { .. }
+            | Error::RateLimited { .. }
+            | Error::TwoFactorRequired(_)
+            | Error::TwoFactorInvalid(_)
+            | Error::Method(_)
+            | Error::Url(_)
+            | Error::Certificate { .. } => false,
+            // A proxy's page, a redirect not followed, an answer that broke
+            // off or could not be read; `Refused` is the client's own bound on
+            // an answer, no refusal of the server.
+            Error::Status { .. }
+            | Error::Redirect { .. }
+            | Error::Timeout(_)
+            | Error::Json(_)
+            | Error::Io(_)
+            | Error::Protocol(_)
+            | Error::Refused
+            | Error::ServiceDataUnreadable
+            | Error::BodyTooLarge => true,
         }
     }
 

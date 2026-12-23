@@ -1195,8 +1195,8 @@ the notice.
   and a lost answer are both `Network`). `true` beside `Failed` when an
   attempt ended without the server's own word on it and nothing has settled
   it since: say that the message may have been sent, never that it was not.
-  The rule is `error::outcome_unknown`, a `match` over every
-  `rocketchat::Error`. Certain: a connection that could not be made, also
+  The rule is `rocketchat::Error::may_have_arrived` (the desktop's too), a
+  `match` over every error. Certain: a connection that could not be made, also
   one that timed out or failed in TLS while it was made (a network's login
   page on the server's port); Rocket.Chat's JSON answers below
   500, a rate limit, a rejected session and a two-factor question among

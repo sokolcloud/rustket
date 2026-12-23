@@ -2715,7 +2715,11 @@ fn a_failed_encrypted_message_is_not_restored() {
     let id = send(&w.room, marker).unwrap();
     w.obs.wait_timeline("failed", |t| failed_row(t, &id));
     let (dirs, sid, store, mock) = (w.s.dirs.clone(), w.s.sid.clone(), w.store.clone(), w.mock);
-    // Saved at a suspension, as the app saves before it may be killed.
+    // Saved at a suspension, as the app saves before it may be killed; a
+    // suspension waits only a moment for a cache that is still being opened.
+    wait_until("the offline cache's file", || {
+        !saved_bytes(&dirs, &sid).is_empty()
+    });
     let rk = w.s.rk.clone();
     block_on_foreign(async move { rk.suspend().await }).unwrap();
     wait_until("the room saved", || {

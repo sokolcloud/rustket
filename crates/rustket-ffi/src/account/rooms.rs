@@ -59,7 +59,7 @@ use crate::dto::thread_list::ThreadFilter;
 use crate::dto::timeline::{
     self as dto, Asset, FailedSend, RoomClosedReason, TimelineInput, TimelineSnapshot,
 };
-use crate::error::{ErrorInfo, Refusal, is_message_gone, outcome_unknown};
+use crate::error::{ErrorInfo, Refusal, is_message_gone};
 use crate::room::{Room, RoomObserver, RoomShared};
 use crate::thread_list::ListShared;
 use crate::{FfiError, runtime};
@@ -458,7 +458,7 @@ pub(super) struct RoomsState {
     /// `Encrypt`). Kept while the message is pending.
     sealed: Marks,
     /// Pending messages an attempt of which ended without the server's word
-    /// on it ([`outcome_unknown`]), by room then id: they may have arrived
+    /// on it ([`rocketchat::Error::may_have_arrived`]), by room then id: they may have arrived
     /// (`MessageRow::maybe_sent`). Kept while the message is pending, also
     /// through a retry, until the server says that it has no such message.
     unsure: Marks,
@@ -2346,7 +2346,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
                     .mark_pending_failed(rid, p.tmid.as_deref(), id, "sending failed");
                 let unsure = &mut actor.rooms.unsure;
                 match &e {
-                    SendError::Server(e) if outcome_unknown(e) => mark(unsure, rid, id),
+                    SendError::Server(e) if e.may_have_arrived() => mark(unsure, rid, id),
                     SendError::NotStored(_) => unmark(unsure, rid, id),
                     // An earlier attempt may have arrived all the same.
                     SendError::Server(_) | SendError::NotEncrypted => {}

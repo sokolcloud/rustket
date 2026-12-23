@@ -671,40 +671,6 @@ pub(crate) fn never_sent(e: &rocketchat::Error) -> bool {
     matches!(e, rocketchat::Error::Http(h) if h.is_connect() && !h.is_timeout())
 }
 
-/// Whether a send that ended in `e` may have reached the server and been
-/// stored: whatever is neither the server's own answer nor a request that
-/// never left (`MessageRow::maybe_sent`). A connection that timed out or
-/// failed in TLS while it was made sent nothing, unlike [`never_sent`], which
-/// leaves that open.
-/// In doubt `true`; no wildcard, so that a new error is judged here.
-pub(crate) fn outcome_unknown(e: &rocketchat::Error) -> bool {
-    use rocketchat::Error as E;
-    match e {
-        E::Http(h) => !h.is_connect(),
-        E::Tls(t) => !t.is_connect(),
-        E::Api { status, .. } => *status >= 500,
-        E::Unauthorized { .. }
-        | E::RateLimited { .. }
-        | E::TwoFactorRequired(_)
-        | E::TwoFactorInvalid(_)
-        | E::Method(_)
-        | E::Url(_)
-        | E::Certificate { .. } => false,
-        // A proxy's page, a redirect not followed, an answer that broke off
-        // or could not be read; `Refused` is the client's own bound on an
-        // answer, no refusal of the server.
-        E::Status { .. }
-        | E::Redirect { .. }
-        | E::Timeout(_)
-        | E::Json(_)
-        | E::Io(_)
-        | E::Protocol(_)
-        | E::Refused
-        | E::ServiceDataUnreadable
-        | E::BodyTooLarge => true,
-    }
-}
-
 /// Rocket.Chat's failure without a reason: status 400 with neither
 /// `errorType`, `error` nor `message` (the bare `{"success":false}` of
 /// `API.v1.failure()`). Never a proxy's page or JSON body.
@@ -1103,7 +1069,7 @@ mod tests {
             (E::BodyTooLarge, true),
         ];
         for (e, open) in table {
-            assert_eq!(outcome_unknown(&e), open, "{e:?}");
+            assert_eq!(e.may_have_arrived(), open, "{e:?}");
         }
     }
 

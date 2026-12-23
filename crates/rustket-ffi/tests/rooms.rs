@@ -757,7 +757,7 @@ impl Sends {
 }
 
 /// Which ends of a first attempt leave open whether the message arrived.
-/// Nothing is asked of the server then. Seen red with `outcome_unknown`
+/// Nothing is asked of the server then. Seen red with `Error::may_have_arrived`
 /// always false, and always true.
 #[test]
 fn a_failed_send_says_whether_it_may_have_arrived() {

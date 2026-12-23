@@ -657,6 +657,25 @@ impl MockRc {
                 json!({"settings": settings, "count": n, "offset": 0, "total": n, "success": true}),
             )
         });
+        // The same list in one request: what the route above answers now, also
+        // once a test has replaced it.
+        let shared = self.shared.clone();
+        self.route_fn("POST", &method_path("public-settings:get"), move |r| {
+            let pages = shared.lock().handler("GET", "/api/v1/settings.public");
+            let Some(page) = pages.map(|f| f(r)) else {
+                return Reply::not_found();
+            };
+            let settings = serde_json::from_str::<Value>(&page.body)
+                .ok()
+                .and_then(|v| v.get("settings").cloned());
+            match settings {
+                Some(list) if page.status == 200 => Reply {
+                    gate: page.gate,
+                    ..Reply::method_result(list)
+                },
+                _ => page,
+            }
+        });
     }
 
     /// `http://127.0.0.1:<port>` (`https://` for [`Self::start_tls`]).

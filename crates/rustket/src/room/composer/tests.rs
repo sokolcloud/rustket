@@ -296,9 +296,30 @@ fn send_goes_through_the_outbox_and_retry() {
     assert!(env.ws.pending_messages("R1")[0].is_waiting());
     assert!(env.ws.take_send_notes().unanswered.contains(&id));
 
+    // A proxy's page and an answer nobody can read leave it to the user, but
+    // not known to be missing on the server: a retry looks it up first.
+    for e in [
+        rocketchat::Error::Status {
+            status: 404,
+            body: String::new(),
+        },
+        rocketchat::Error::Protocol("boom".into()),
+        rocketchat::Error::Tls("alert".into()),
+    ] {
+        let _ = c.update(Message::Sent(id.clone(), Err(e.into())), &mut env.ctx());
+        assert!(env.ws.pending_messages("R1")[0].is_unsent());
+        assert!(env.ws.take_send_notes().unanswered.contains(&id));
+    }
+
     // A refusal marks it failed; retry hands it to the queue; the server echo
     // confirms it.
-    let err = Failure::from(rocketchat::Error::Protocol("boom".into()));
+    let err = Failure::from(rocketchat::Error::Api {
+        status: 400,
+        error: Some("error-not-allowed".into()),
+        error_type: None,
+        message: None,
+        details: None,
+    });
     let _ = c.update(Message::Sent(id.clone(), Err(err)), &mut env.ctx());
     assert!(env.ws.pending_messages("R1")[0].is_unsent());
     assert!(env.ws.take_send_notes().unanswered.is_empty());

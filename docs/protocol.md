@@ -249,7 +249,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     auth headers, no cookies, no `Referer`, at most 5 hops, and never from https to http.
 - **Timeouts**
   - Every request has a 20 s connect timeout. HTTP/2 connections are pinged after 10 s of
-    silence and given up 10 s later, only while a request is open.
+    silence and given up 10 s later, only while a request is open; uploads after 30 s and 20 s
+    later, since their pings wait behind the body's bytes.
   - API calls have only a 60 s total limit. A read timeout would also cap the time to the first
     byte, so API calls don't use one.
   - Downloads have a 30 s read timeout (time to first byte and between reads) and no total limit.

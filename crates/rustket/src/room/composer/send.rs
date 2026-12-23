@@ -472,10 +472,11 @@ pub(super) fn apply_send_result(
         Ok(m) => ws.apply_message(*m),
         Err(e) => {
             tracing::warn!(error = %e, "chat.sendMessage failed");
+            // Also of one left to the user: "Retry" looks it up first then.
+            if e.error().may_have_arrived() {
+                ws.note_unanswered(id);
+            }
             if e.error().is_passing() {
-                if e.error().may_have_arrived() {
-                    ws.note_unanswered(id);
-                }
                 if matches!(e.error(), rocketchat::Error::RateLimited { .. }) {
                     let wait = crate::cache::retry_delay_ms(1, e.error());
                     ws.note_send_pause(chrono::Utc::now().timestamp_millis() + wait);
