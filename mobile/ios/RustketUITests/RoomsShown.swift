@@ -88,8 +88,15 @@ struct RoomsShown {
         if lines.contains(where: { $0.id == id }) { faults.append("\(id) is there twice") }
         lines.append(
             Line(
-                id: id, label: line.label, value: line.value as? String ?? "", frame: line.frame,
-                badge: Self.badge(in: line)))
+                id: id, label: line.label, value: line.value as? String ?? "",
+                frame: Self.rounded(line.frame), badge: Self.badge(in: line).map(Self.rounded)))
+    }
+
+    /// To a hundredth of a point: one place on the screen comes back as -126 and as -125.99999999999989.
+    private static func rounded(_ frame: CGRect) -> CGRect {
+        func round(_ length: CGFloat) -> CGFloat { (length * 100).rounded() / 100 }
+        return CGRect(
+            x: round(frame.minX), y: round(frame.minY), width: round(frame.width), height: round(frame.height))
     }
 
     /// The letter of an avatar stands at the other end.

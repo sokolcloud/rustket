@@ -98,13 +98,12 @@ struct RoomListScreen: View {
         }
     }
 
+    /// The bar's own button style is 36 points high too.
+    private var menu: some View {
+        WorkspaceMenu(app: app).menuStyle(.button).buttonStyle(.plain)
+    }
+
     @ToolbarContentBuilder private var bar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            WorkspaceMenu(app: app)
-                // With the bar's own style only the middle 36 points of its height take a tap.
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-        }
         ToolbarItem(placement: .principal) {
             Text(verbatim: app.label(account))
                 .font(.headline)
@@ -120,10 +119,13 @@ struct RoomListScreen: View {
                 .accessibilityIdentifier("rooms.title")
         }
         if #available(iOS 26, *) {
+            // Without the bar's glass: in the dark it makes the avatar's letter too pale, and around the menu it
+            // leaves a tap only the middle 36 points of the height.
+            ToolbarItem(placement: .topBarLeading) { menu }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) { AccountButton(app: app, account: account) }
-                // The bar's glass lightens the avatar: in the dark its letter would be too pale.
                 .sharedBackgroundVisibility(.hidden)
         } else {
+            ToolbarItem(placement: .topBarLeading) { menu }
             ToolbarItem(placement: .topBarTrailing) { AccountButton(app: app, account: account) }
         }
     }
