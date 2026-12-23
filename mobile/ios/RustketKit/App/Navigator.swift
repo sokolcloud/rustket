@@ -6,11 +6,26 @@ public struct Navigator: Equatable, Sendable {
     public var selected: String?
     /// "Add server" is open over the account.
     public var addServer: Bool
+    /// Nil: a workspace shows its rooms.
+    public var path: HomePath?
 
-    public init(selected: String? = nil, addServer: Bool = false) {
+    public init(selected: String? = nil, addServer: Bool = false, path: HomePath? = nil) {
         self.selected = selected
         self.addServer = addServer
+        self.path = path
     }
+}
+
+/// A screen over a workspace's rooms.
+public enum HomePlace: Hashable, Sendable, Unprinted {
+    case room(rid: String)
+    case account
+}
+
+/// What is open over the rooms of `server`, first to last.
+public struct HomePath: Equatable, Sendable, Unprinted {
+    public let server: String
+    public let places: [HomePlace]
 }
 
 public enum Screen: Equatable, Sendable {
@@ -31,6 +46,12 @@ public enum ScreenRules {
     public static func selected(_ nav: Navigator, accounts: [String]) -> String? {
         if let id = nav.selected, accounts.contains(id) { return id }
         return accounts.first
+    }
+
+    /// What is open over the rooms of the workspace `shown`; never another one's.
+    public static func places(_ nav: Navigator, shown: String?) -> [HomePlace] {
+        guard let path = nav.path, path.server == shown else { return [] }
+        return path.places
     }
 
     /// `phase` is the selected account's, nil while its state is not known yet; `terms`: they are pending;

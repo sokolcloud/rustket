@@ -6,7 +6,7 @@ public struct SceneTracker: Equatable, Sendable {
     public enum Phase: Sendable { case active, inactive, background }
     public enum Move: Equatable, Sendable { case foreground, background }
 
-    private var inFront = false
+    private(set) var inFront = false
 
     public init() {}
 

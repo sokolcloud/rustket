@@ -18,6 +18,32 @@ private enum ViewSourceRules {
     static let panels = "Rustket/Screens/BrowserPanels.swift"
     /// The only file that cleans the keychain at the first start.
     static let core = "Rustket/App/CoreFactory.swift"
+    /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
+    static let avatar = "Rustket/Screens/Avatar.swift"
+
+    /// The file with the button whose words are grey while it is disabled.
+    static let parts = "Rustket/Screens/Parts.swift"
+    /// The texts that do not grow to the largest size: the bar's title and button, and a room's marks.
+    static let heldSizes = [
+        "Rustket/Screens/RoomListScreen.swift": "...DynamicTypeSize.xxLarge",
+        "Rustket/Screens/WorkspaceMenu.swift": "...DynamicTypeSize.accessibility1",
+        "Rustket/Screens/RoomLine.swift": "...DynamicTypeSize.accessibility3",
+    ]
+
+    /// XCTest on Linux cannot start such a test, and the whole program ends before its first one.
+    static func stuckTests(file: String, source: String) -> [String] {
+        let code = SwiftText.withoutWords(source)
+        let classes = code.ranges(of: #/@MainActor\s+(?:\w+\s+)*class\s[^{]*\{/#).map { found in
+            found.lowerBound..<SwiftText.afterBracket(in: code, at: code.index(before: found.upperBound))
+        }
+        return code.matches(of: #/(@MainActor\s+)?(func\s+test\w*\(\))([^{]*)\{/#).compactMap { test in
+            let start = test.output.2.startIndex
+            let isOnMain = test.output.1 != nil || classes.contains { $0.contains(start) }
+            guard isOnMain, !test.output.3.contains("async") else { return nil }
+            let line = code[..<start].filter(\.isNewline).count + 1
+            return "\(file):\(line): a test on the main actor that is not async"
+        }
+    }
 
     /// One "<file>:<line>: <what>" for each breach, in the order of the rules. The Kit has no views: only
     /// what holds for a link and for what is typed is looked for there.
@@ -65,10 +91,33 @@ private enum ViewSourceRules {
             forbid(
                 #/\bAccessibilityNotification\b|\bUIAccessibility\s*\.\s*post\b/#, "a notification outside Say.swift")
         }
-        forbid(#/\blineLimit\(\s*(?:\.\.\.\s*)?1\s*[,)]/#, "a limit of one line")
+        for limit in places(#/\blineLimit\(|\blines\s*:/#)
+        where SwiftText.argument(in: code, of: limit).contains(#/(?:^|\W)1(?:\W|$)/#) {
+            report(limit, "a limit of one line")
+        }
+        let greys =
+            #/\.(?:(?:secondary|tertiary|quaternary)(?:Label)?|(?:light|dark|system)?[gG]ray\d?|placeholderText)\b/#
+        for grey in places(greys) {
+            // A disabled button keeps the system's grey.
+            let isButton = file == parts && code[..<grey].hasSuffix("(usable ? Color(.onAccent) : Color")
+            if !isButton || places(#/\busable \? Color\(/#).count != 1 {
+                report(grey, "a grey that is not SecondaryText")
+            }
+        }
+        let sizes = places(#/\.dynamicTypeSize\(/#)
+        for size in sizes where sizes.count != 1 || heldSizes[file] != SwiftText.argument(in: code, of: size) {
+            report(size, "a text that does not grow to every size")
+        }
+        forbid(#/\.environment\(\s*\\\.dynamicTypeSize\b/#, "a text that does not grow to every size")
         // They type the digits of the keyboard's language; a server takes 0 to 9 only.
         forbid(#/\.(?:numberPad|decimalPad|numbersAndPunctuation)\b/#, "a keyboard with other digits")
-        forbid(#/\.system\(\s*size\s*:|\bfixedSize\s*:|\b[a-zA-Z]*[sS]ystemFont\(\s*ofSize\s*:/#, "a fixed font size")
+        let letters = file == avatar ? places(#/\bfunc\s+letterFont\(/#) : []
+        for font in places(#/\.system\(\s*size\s*:|\bfixedSize\s*:|\b[a-zA-Z]*[sS]ystemFont\(\s*ofSize\s*:/#) {
+            let isLetter =
+                letters.count == 1
+                && letters.allSatisfy { ($0..<SwiftText.endOfFunction(in: code, from: $0)).contains(font) }
+            if !isLetter { report(font, "a fixed font size") }
+        }
         if file == browser {
             // Another window must find the session that an earlier one has left.
             forbid(
@@ -198,7 +247,7 @@ private enum ViewSourceRules {
             demand("account.id", #/\bWorkspaceScreens\(/#, "the screens of a workspace without .id(account.id)")
             // None of them stands beside it.
             let inside = places(#/\bstruct\s+WorkspaceScreens\b/#).first ?? code.endIndex
-            for screen in places(#/\b(?:Removing|Restoring|WaitingForSecrets|Login|Home|Failed)Screen\(/#)
+            for screen in places(#/\b(?:(?:Removing|Restoring|WaitingForSecrets|Login|Failed)Screen|HomeStack)\(/#)
             where screen < inside {
                 report(screen, "a screen of a workspace outside WorkspaceScreens")
             }
@@ -259,6 +308,21 @@ private enum SwiftText {
             .filter { !$0.isWhitespace }
     }
 
+    /// What stands behind the bracket or the colon after the name at `start`, up to the next comma or the end of
+    /// the call, without white space. Nothing for a property that is declared.
+    static func argument(in code: String, of start: String.Index) -> String {
+        guard let begin = code[start...].firstIndex(where: { "(:".contains($0) }) else { return "" }
+        if code[begin] == ":", code[..<start].contains(#/\b(?:let|var)\s+$/#) { return "" }
+        var (depth, found) = (0, "")
+        for character in code[code.index(after: begin)...] {
+            if "([{".contains(character) { depth += 1 }
+            if ")]}".contains(character) { depth -= 1 }
+            if depth < 0 || depth == 0 && character == "," { break }
+            if !character.isWhitespace { found.append(character) }
+        }
+        return found
+    }
+
     /// The closure right behind the brackets of the call at `start`; nil when there is none.
     static func label(in code: String, of start: String.Index) -> String? {
         guard let open = code[start...].firstIndex(of: "("),
@@ -292,7 +356,7 @@ private enum SwiftText {
     }
 
     /// Behind the bracket that closes the one at `open`; the end when none does.
-    private static func afterBracket(in code: String, at open: String.Index) -> String.Index {
+    static func afterBracket(in code: String, at open: String.Index) -> String.Index {
         var depth = 0
         for index in code[open...].indices {
             if "([{".contains(code[index]) { depth += 1 }
@@ -391,16 +455,14 @@ final class ViewSourcesTests: XCTestCase {
         let text: String
     }
 
-    /// Every Swift file of the app and the Kit, without the generated texts. In Xcode on a simulator the checkout may be out of reach.
-    private func sources() throws -> [Source] {
+    /// The Swift files of a folder below `mobile/ios`, without the generated texts. In Xcode on a simulator the
+    /// checkout may be out of reach.
+    private func sources(_ folder: String) throws -> [Source] {
         let ios = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let files: [String]
         do {
-            files = try ["Rustket", "RustketKit"].flatMap { folder in
-                try FileManager.default.subpathsOfDirectory(atPath: ios.appendingPathComponent(folder).path)
-                    .map { "\(folder)/\($0)" }
-            }
+            files = try FileManager.default.subpathsOfDirectory(atPath: ios.appendingPathComponent(folder).path)
         } catch {
             #if SWIFT_PACKAGE
                 throw error
@@ -408,13 +470,32 @@ final class ViewSourcesTests: XCTestCase {
                 throw XCTSkip("the sources of the app cannot be read here")
             #endif
         }
-        return try files.filter { $0.hasSuffix(".swift") && !$0.hasSuffix("/L10n.swift") }.sorted().map { file in
-            Source(file: file, text: try String(contentsOf: ios.appendingPathComponent(file), encoding: .utf8))
+        return try files.filter { $0.hasSuffix(".swift") && !$0.hasSuffix("/L10n.swift") }.sorted().map {
+            let file = "\(folder)/\($0)"
+            return Source(file: file, text: try String(contentsOf: ios.appendingPathComponent(file), encoding: .utf8))
         }
     }
 
+    /// The package's tests run on Linux too.
+    func testEveryTestCanStartOnLinux() throws {
+        let sources = try sources("RustketKitTests")
+        XCTAssertTrue(sources.contains { $0.text.contains("@MainActor\nfinal class ") })
+        let breaches = sources.flatMap { ViewSourceRules.stuckTests(file: $0.file, source: $0.text) }
+        XCTAssertEqual(breaches, [], "\n" + breaches.joined(separator: "\n"))
+
+        func stuck(_ source: String) -> [String] { ViewSourceRules.stuckTests(file: "A.swift", source: source) }
+        let breach = "a test on the main actor that is not async"
+        XCTAssertEqual(
+            stuck("@MainActor\nfinal class A: XCTestCase {\n    func testA() {}\n    func testB() throws {}\n}"),
+            ["A.swift:3: \(breach)", "A.swift:4: \(breach)"])
+        XCTAssertEqual(
+            stuck("final class A: XCTestCase {\n    @MainActor\n    func testA() {}\n}"), ["A.swift:3: \(breach)"])
+        let good = "@MainActor class A: XCTestCase { func testA() async throws {} }"
+        XCTAssertEqual(stuck("\(good)\nclass B: XCTestCase { func testB() {} }"), [])
+    }
+
     func testTheViewsKeepTheRules() throws {
-        let sources = try sources()
+        let sources = try sources("Rustket") + sources("RustketKit")
         for file in ["Rustket/App/BrowserSession.swift", "RustketKit/App/AppModel.swift"] {
             XCTAssertTrue(sources.contains { $0.file == file }, "\(file) is not looked at")
         }
@@ -442,7 +523,46 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(lines("Text(a)\n    .lineLimit(1)"), ["Rustket/A.swift:2: a limit of one line"])
         XCTAssertEqual(lines("Text(a).lineLimit(1, reservesSpace: true)").count, 1)
         XCTAssertEqual(lines("Text(a).lineLimit(...1)").count, 1)
+        for limit in [
+            ".lineLimit(isLarge ? 3 : 1)", ".lineLimit(0...1)", ".lineLimit(\n        isLarge ? 1 : nil)",
+            "RoomName(name: a, lines: 1)", "RoomName(lines: isLarge ? 3 : 1, font: b)", "func name(lines: Int = 1)",
+        ] {
+            XCTAssertEqual(lines(limit), ["Rustket/A.swift:1: a limit of one line"], limit)
+        }
         XCTAssertEqual(lines("Text(a).lineLimit(nil).lineLimit(10)"), [])
+        XCTAssertEqual(
+            lines("let lines: Int?\nRoomName(lines: isLarge ? 3 : 2, side: 1).lineLimit(lines).padding(1)"), [])
+    }
+
+    func testGreyWordsHaveTheAppsGrey() {
+        let breach = "a grey that is not SecondaryText"
+        for grey in [
+            ".secondary", "Color.secondary", ".gray", "Color(.systemGray)", "Color(.systemGray2)", ".tertiary",
+            "Color(.secondaryLabel)", "Color(UIColor.tertiaryLabel)", "Color(.placeholderText)", "UIColor.darkGray",
+        ] {
+            XCTAssertEqual(lines("Text(a).foregroundStyle(\(grey))"), ["Rustket/A.swift:1: \(breach)"], grey)
+        }
+        XCTAssertEqual(lines("Text(a).foregroundStyle(Color(.secondaryText))"), [])
+        XCTAssertEqual(lines("a.background(Color(.secondarySystemBackground))"), [])
+        // The words of a disabled button, there alone and once.
+        let parts = "Rustket/Screens/Parts.swift"
+        let button = ".foregroundStyle(usable ? Color(.onAccent) : Color.secondary)"
+        XCTAssertEqual(lines(button, file: parts), [])
+        XCTAssertEqual(lines(button), ["Rustket/A.swift:1: \(breach)"])
+        XCTAssertEqual(lines("\(button)\n\(button)", file: parts).count, 2)
+        XCTAssertEqual(lines(".foregroundStyle(.secondary)", file: parts), ["\(parts):1: \(breach)"])
+    }
+
+    func testOnlyTheKnownTextsAreHeldToASize() {
+        let breach = "a text that does not grow to every size"
+        let list = "Rustket/Screens/RoomListScreen.swift"
+        let title = ".dynamicTypeSize(...DynamicTypeSize.xxLarge)"
+        XCTAssertEqual(lines(title, file: list), [])
+        XCTAssertEqual(lines(title), ["Rustket/A.swift:1: \(breach)"])
+        XCTAssertEqual(lines(".dynamicTypeSize(.large)", file: list), ["\(list):1: \(breach)"])
+        XCTAssertEqual(lines("\(title)\n\(title)", file: list).count, 2)
+        XCTAssertEqual(lines("a.environment(\\.dynamicTypeSize, .large)"), ["Rustket/A.swift:1: \(breach)"])
+        XCTAssertEqual(lines("@Environment(\\.dynamicTypeSize) private var textSize"), [])
     }
 
     func testACodeIsTypedInTheServersDigits() {
@@ -458,6 +578,18 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines("Text(a).font(\(font))"), ["Rustket/A.swift:1: a fixed font size"], font)
         }
         XCTAssertEqual(lines("Text(a).font(.system(.body, design: .monospaced))"), [])
+    }
+
+    func testOnlyTheLetterOfAnAvatarDoesNotGrow() {
+        let avatar = "Rustket/Screens/Avatar.swift"
+        let letter = "func letterFont(_ side: CGFloat) -> Font {\n    .system(size: side / 2)\n}"
+        XCTAssertEqual(lines(letter, file: avatar), [])
+        XCTAssertEqual(lines(letter), ["Rustket/A.swift:2: a fixed font size"])
+        XCTAssertEqual(
+            lines("\(letter)\nText(a).font(.system(size: 9))", file: avatar), ["\(avatar):4: a fixed font size"])
+        XCTAssertEqual(lines("Text(a).font(.system(size: 9))", file: avatar), ["\(avatar):1: a fixed font size"])
+        // Two of the name would be two exceptions.
+        XCTAssertEqual(lines("\(letter)\n\(letter)", file: avatar).count, 2)
     }
 
     func testAFieldIsNamedByItsOwnLabel() {
@@ -690,6 +822,9 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(
             lines("\(show).id(account.id)\nLoginScreen(title: title)\n\(screens)", file: root),
             ["\(root):2: a screen of a workspace outside WorkspaceScreens"])
+        XCTAssertEqual(
+            lines("HomeStack(app: app)\n\(show).id(account.id)\n\(screens)", file: root),
+            ["\(root):1: a screen of a workspace outside WorkspaceScreens"])
         XCTAssertEqual(lines(show), [])
     }
 

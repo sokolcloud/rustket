@@ -1,0 +1,101 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+final class RoomListViewTests: XCTestCase {
+    private func mark(_ count: UInt64, _ variant: BadgeVariant, dot: Bool = false, rooms: UInt64 = 1) -> FoldedMark {
+        FoldedMark(count: count, variant: variant, dot: dot, rooms: rooms)
+    }
+
+    private func header(_ section: RoomSection, folded: Bool = true) throws -> SectionHeader {
+        let view = RoomListView(Records.list(1, section), folded: folded ? [section.id] : [])
+        guard case .header(let header)? = view.items.first else { throw Unknown(what: "item") }
+        return header
+    }
+
+    func testAFoldedSectionShowsTheFacadesMark() throws {
+        let row = Records.row("a")
+        let count = Records.section("c", row, folded: mark(4, .mention, rooms: 3))
+        XCTAssertEqual(try header(count).mark, .count(Badge(count: 4, tone: .mention)))
+        let dot = Records.section("d", row, folded: mark(0, .groupMention, dot: true, rooms: 2))
+        XCTAssertEqual(try header(dot).mark, .dot(.groupMention, rooms: 2))
+        // Rows that look unread do not make a mark that the facade did not give.
+        let unread = Records.row(
+            "u", indicator: Indicator(count: 2, variant: .unread, dot: false, highlighted: true, marked: true))
+        XCTAssertNil(try header(Records.section("n", unread)).mark)
+        // Only a folded header shows it.
+        XCTAssertNil(try header(count, folded: false).mark)
+    }
+
+    func testTheSectionsKeepTheirOrderAndFoldedRoomsAreHidden() {
+        let list = Records.list(
+            5, Records.section("favorites", Records.row("f1")),
+            Records.section("channels", Records.row("c1"), Records.row("c2"), folded: mark(1, .mention)))
+        let open = RoomListView(list, folded: [])
+        XCTAssertEqual(open.items.map(\.id), ["s:favorites", "r:f1", "s:channels", "r:c1", "r:c2"])
+        XCTAssertEqual(open.roomCount, 3)
+        XCTAssertEqual(open.revision, 5)
+        let folded = RoomListView(list, folded: ["channels", "gone"])
+        XCTAssertEqual(folded.items.map(\.id), ["s:favorites", "r:f1", "s:channels"])
+        // Still in the list: a page finds its room.
+        XCTAssertEqual(folded.row("c2")?.rid, "c2")
+        XCTAssertNil(folded.row("c3"))
+        XCTAssertEqual(folded.roomCount, 3)
+    }
+
+    func testARoomInTwoSectionsGetsTwoKeys() {
+        let list = Records.list(
+            1, Records.section("unread", Records.row("x")), Records.section("channels", Records.row("x")))
+        XCTAssertEqual(
+            RoomListView(list, folded: []).items.map(\.id), ["s:unread", "r:x", "s:channels", "r:channels/x"])
+    }
+
+    func testAHeaderSaysWhetherItIsFoldedAndWhatItHides() throws {
+        func spoken(_ section: RoomSection, folded: Bool = true) throws -> Spoken {
+            SectionRules.spoken(try header(section, folded: folded), texts: .english)
+        }
+        let row = Records.row("a")
+        let counted = Records.section("Channels", row, folded: mark(4, .mention))
+        XCTAssertEqual(try spoken(counted), Spoken(label: "Channels", value: "Collapsed, Unread: 4, Mentions you"))
+        XCTAssertEqual(try spoken(counted, folded: false), Spoken(label: "Channels", value: "Expanded"))
+        let plain = Records.section("Channels", row, folded: mark(2, .unread))
+        XCTAssertEqual(try spoken(plain).value, "Collapsed, Unread: 2")
+        let dot = Records.section("Channels", row, folded: mark(0, .thread, dot: true, rooms: 3))
+        XCTAssertEqual(try spoken(dot).value, "Collapsed, Unread: 3, Unread messages in threads")
+        XCTAssertEqual(try spoken(Records.section("Channels", row)).value, "Collapsed")
+    }
+
+    func testEachUserOfAWorkspaceHasTheirOwnFolds() {
+        var folds = FoldMemory()
+        folds.signedIn("alice")
+        folds.toggle("channels")
+        folds.signedIn("alice")
+        XCTAssertEqual(folds.folded, ["channels"])
+        folds.signedIn("bob")
+        XCTAssertEqual(folds.folded, [])
+        folds.toggle("direct")
+        folds.signedOut()
+        XCTAssertEqual(folds.folded, [])
+        folds.signedIn("alice")
+        XCTAssertEqual(folds.folded, ["channels"])
+        folds.toggle("channels")
+        XCTAssertEqual(folds.folded, [])
+        folds.signedIn("bob")
+        XCTAssertEqual(folds.folded, ["direct"])
+    }
+
+    func testAFoldMadeBeforeTheUserIsKnownIsTheirs() {
+        var folds = FoldMemory()
+        folds.toggle("channels")
+        folds.signedIn("alice")
+        XCTAssertEqual(folds.folded, ["channels"])
+        folds.signedOut()
+        folds.signedIn("bob")
+        XCTAssertEqual(folds.folded, [])
+        folds.signedOut()
+        folds.toggle("direct")
+        folds.signedIn("alice")
+        XCTAssertEqual(folds.folded, ["channels", "direct"])
+    }
+}

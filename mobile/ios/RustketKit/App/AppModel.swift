@@ -16,7 +16,12 @@ public final class AppModel {
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
     public private(set) var accounts: [AccountModel] = []
-    public private(set) var navigator = Navigator()
+    public private(set) var navigator = Navigator() {
+        didSet {
+            guard let old = oldValue.path, old != navigator.path else { return }
+            account(old.server)?.rooms.open(nil)
+        }
+    }
     /// The ids of the servers being removed.
     public private(set) var removing: Set<String> = []
 
@@ -24,6 +29,7 @@ public final class AppModel {
     @ObservationIgnored private var core: (any CoreCalls)?
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let network: NetworkLink
+    @ObservationIgnored private let clock: ModelClock
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -41,8 +47,8 @@ public final class AppModel {
         let from: String?
         /// It came while that one asked something, with no sign-in in the browser.
         let underQuestion: Bool
-        /// That one was signed in already.
-        let fromSignedIn: Bool
+        /// That one was signed in already, and has been since.
+        var fromSignedIn: Bool
     }
 
     /// The models' closures need the app model before it is whole. They hold it weakly: it owns them.
@@ -60,12 +66,14 @@ public final class AppModel {
 
     /// Without a window a browser sign-in cannot open.
     init(
-        core: any CoreCalls, window: (any BrowserWindow)? = nil, log: @escaping @Sendable (String) -> Void
+        core: any CoreCalls, window: (any BrowserWindow)? = nil, clock: ModelClock = .system,
+        log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
         self.core = core
         self.tracker = tracker
+        self.clock = clock
         self.log = log
         network = NetworkLink(core)
         lastSettings = core.appSettings()
@@ -142,8 +150,49 @@ public final class AppModel {
         guard !closed, !terms.state.pending, !navigator.addServer else { return }
         addServer.clear()
         waiting = nil
-        navigator.addServer = true
+        navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
+    }
+
+    /// What is open over the shown workspace's rooms.
+    public var places: [HomePlace] { ScreenRules.places(navigator, shown: selectedAccount?.id) }
+
+    /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
+    public func showsRooms(of id: String) -> Bool {
+        !closed && screen == .home(id: id) && places.isEmpty && !browser.isUp && leave.ask == nil && warning == nil
+    }
+
+    /// From the rooms of the shown workspace, while they are in front; a room only when it is in the list.
+    public func open(_ place: HomePlace) {
+        guard case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms else { return }
+        var row: RoomRow?
+        if case .room(let rid) = place {
+            row = rooms.row(rid)
+            guard row != nil else { return }
+        }
+        navigator.path = HomePath(server: id, places: [place])
+        rooms.open(row)
+        rooms.letGo()
+    }
+
+    /// What the back swipe leaves of the places. Anything else that a stack writes is out of date.
+    public func setPath(_ places: [HomePlace], for server: String) {
+        guard !closed, let path = navigator.path, path.server == server, path.places != places,
+            path.places.starts(with: places)
+        else { return }
+        navigator.path = places.isEmpty ? nil : HomePath(server: server, places: places)
+    }
+
+    private func closePlaces(of id: String) {
+        if navigator.path?.server == id { navigator.path = nil }
+    }
+
+    /// The person left the open room elsewhere, or it was deleted.
+    private func closeGoneRoom(of id: String) {
+        guard let path = navigator.path, path.server == id, case .room(let rid)? = path.places.last,
+            account(id)?.rooms.place(rid) == .gone
+        else { return }
+        navigator.path = nil
     }
 
     /// False when there is nothing to close.
@@ -166,6 +215,9 @@ public final class AppModel {
         // After the move, which the core gets first.
         defer { browser.scene(active: phase == .active) }
         guard let move else { return nil }
+        for account in accounts {
+            account.scene(inFront: move == .foreground)
+        }
         switch move {
         case .foreground:
             lifecycle.foreground()
@@ -249,6 +301,7 @@ public final class AppModel {
         accounts = next
         for account in gone {
             account.close()
+            closePlaces(of: account.id)
         }
         leave.screenChanged()
     }
@@ -307,17 +360,21 @@ public final class AppModel {
 
     private func model(_ calls: any AccountCalls) -> AccountModel {
         let id = calls.serverId()
-        return AccountModel(
-            calls: calls, tracker: tracker, browser: browser,
+        let account = AccountModel(
+            calls: calls, tracker: tracker, browser: browser, clock: clock,
             onShow: { [weak self] in
                 self?.leave.screenChanged()
                 self?.settle()
             },
+            onLeft: { [weak self] in self?.closePlaces(of: id) },
+            onList: { [weak self] in self?.closeGoneRoom(of: id) },
             onSignedIn: { [weak self] in self?.lifecycle.signedIn() },
             onNotice: { [weak self] in self?.noticed($0, from: id) },
             onLink: { [weak self] in self?.handleLink($0, from: .window(serverId: id, number: $1)) },
             tell: { [weak self] in self?.messages.post($0) },
             log: log)
+        account.scene(inFront: scenes.inFront)
+        return account
     }
 
     private func noticed(_ notice: AccountNotice, from id: String) {
@@ -352,8 +409,10 @@ public final class AppModel {
     /// meanwhile where they are, or is asked something: by the sign-in from the browser, or whether they
     /// want to leave.
     private func settle() {
-        guard !closed, let waiting, !isInBrowser else { return }
-        let from = waiting.from.flatMap(account)
+        guard !closed, let from = waiting.map({ $0.from.flatMap(account) }) else { return }
+        // Whoever signs out and in again meanwhile stays there.
+        if from?.login.isSettled != true { waiting?.fromSignedIn = false }
+        guard let waiting, !isInBrowser else { return }
         if waiting.underQuestion, from?.login.isAsked == true { return }
         self.waiting = nil
         guard from?.login.isAsked != true, leave.ask == nil else { return }
@@ -379,8 +438,8 @@ public final class AppModel {
     private func follow(_ address: String) async {
         // Both may have changed before the start.
         guard await lifecycle.untilStarted(), takesLink(), let core else { return }
-        browser.outsideLinks += 1
-        defer { browser.outsideLinks -= 1 }
+        browser.linksUnderWay += 1
+        defer { browser.linksUnderWay -= 1 }
         let before = pendingInBrowser
         let route: LinkRoute
         do {
@@ -410,6 +469,8 @@ public final class AppModel {
     /// core looks at the pending sign-ins of all accounts, so the link may end another one's or ask there.
     private func answer(_ address: String, ofWindow number: Int, of id: String) async {
         guard !closed, let core else { return }
+        browser.linksUnderWay += 1
+        defer { browser.linksUnderWay -= 1 }
         let answer: WindowAnswer
         do {
             answer = .outcome(try await tracker.run { try await core.handleUrl(address) })
@@ -454,7 +515,7 @@ public final class AppModel {
     private func offer(_ address: String) {
         guard !terms.state.pending, addServer.prefill(address) else { return }
         waiting = nil
-        navigator.addServer = true
+        navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
     }
 

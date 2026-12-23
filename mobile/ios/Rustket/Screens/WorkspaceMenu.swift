@@ -18,7 +18,7 @@ struct WorkspaceHead<Title: View>: View {
 }
 
 /// The workspaces, adding one, and removing the one on screen.
-private struct WorkspaceMenu: View {
+struct WorkspaceMenu: View {
     let app: AppModel
 
     @Environment(\.texts) private var texts
@@ -64,6 +64,9 @@ private struct WorkspaceMenu: View {
                 .contentShape(.rect)
         }
         .accessibilityLabel(Text(verbatim: texts.resolve(L10n.mobile_menu_workspaces)))
+        .accessibilityShowsLargeContentViewer {
+            Label(texts.resolve(L10n.mobile_menu_workspaces), systemImage: "rectangle.stack")
+        }
         .accessibilityIdentifier("workspaces.menu")
     }
 }

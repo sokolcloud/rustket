@@ -29,6 +29,8 @@ final class MockServer: Sendable {
 
     private struct Nothing: Decodable {}
 
+    private struct Added: Decodable { let rid: String }
+
     let url: String
     /// What a web page of the server would open the app with after a sign-in there. Never printed.
     let link: String
@@ -76,7 +78,7 @@ final class MockServer: Sendable {
     /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
-    enum Asked: String { case options, login, code, mail, me }
+    enum Asked: String { case options, login, code, mail, me, rooms, avatars }
     enum Answer: String {
         case ok, hold, cut
         case notFound = "not-found"
@@ -85,6 +87,55 @@ final class MockServer: Sendable {
     /// How the server answers these requests from now on; `ok` also lets go what is held.
     func answer(_ asked: Asked, _ how: Answer) async throws {
         let _: Nothing = try await ask("POST", "answer", "&on=\(asked.rawValue)&how=\(how.rawValue)")
+    }
+
+    enum Mention: String { case me, all }
+
+    /// A message of `user` in a room, as the server tells of it. The signed-in user's own reads the room.
+    func message(in rid: String, from user: String, _ text: String, mention: Mention? = nil) async throws {
+        try await rooms("message", ["rid": rid, "from": user, "text": text, "mention": mention?.rawValue])
+    }
+
+    /// Read on another device.
+    func read(_ rid: String) async throws { try await rooms("read", ["rid": rid]) }
+
+    func remove(_ rid: String) async throws { try await rooms("remove", ["rid": rid]) }
+
+    func rename(_ rid: String, to name: String) async throws {
+        try await rooms("rename", ["rid": rid, "name": name])
+    }
+
+    /// A new channel with a message; its room id.
+    func add(_ name: String) async throws -> String {
+        let added: Added = try await ask("POST", "rooms", Self.query(["do": "add", "name": name]))
+        return added.rid
+    }
+
+    private func rooms(_ change: String, _ values: [String: String?]) async throws {
+        let query = Self.query(values.merging(["do": change]) { value, _ in value })
+        let _: Nothing = try await ask("POST", "rooms", query)
+    }
+
+    enum Presence: String { case online, away, busy, offline }
+
+    func presence(_ user: String, _ status: Presence) async throws {
+        let _: Nothing = try await ask("POST", "presence", Self.query(["user": user, "status": status.rawValue]))
+    }
+
+    enum Avatar: String {
+        case letter, png
+        case notFound = "not-found"
+    }
+
+    func avatar(_ user: String, _ how: Avatar) async throws {
+        let _: Nothing = try await ask("POST", "avatar", Self.query(["user": user, "how": how.rawValue]))
+    }
+
+    /// Each value escaped whole: a text may hold "&", "+" and "#".
+    private static func query(_ values: [String: String?]) -> String {
+        values.compactMap { name, value in
+            value?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "&\(name)=\($0)" }
+        }.joined()
     }
 
     /// "Sign in" on the CAS page at `address`: its link leads back to the service with a ticket.

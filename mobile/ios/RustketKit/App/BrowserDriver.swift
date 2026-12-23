@@ -28,9 +28,9 @@ public final class BrowserDriver {
 
     /// How long an ended window may take to leave the screen.
     @ObservationIgnored let bound: Duration
-    /// The links from outside that the core is looking at. One may belong to a sign-in that is pending, and
-    /// the state does not show that.
-    var outsideLinks = 0
+    /// The links that the core is looking at, also those of a window. One may belong to a sign-in that is
+    /// pending, of whatever workspace, and the state does not show that.
+    var linksUnderWay = 0
     @ObservationIgnored private let window: (any BrowserWindow)?
     @ObservationIgnored private let mayOpen: @MainActor (String) -> Bool
     @ObservationIgnored private let onSettled: @MainActor () -> Void

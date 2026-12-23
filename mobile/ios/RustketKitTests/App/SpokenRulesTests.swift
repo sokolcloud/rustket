@@ -94,6 +94,12 @@ final class SpokenRulesTests: XCTestCase {
         XCTAssertEqual(TextLanguage.allCases.map(SpokenRules.voice), ["en", "ru", "es", "th", "zh-CN"])
     }
 
+    func testTheRoomsAreCalledByTheirWorkspace() {
+        XCTAssertEqual(SpokenRules.rooms(workspace: "Rustket Demo", texts: .english), "Rooms, Rustket Demo")
+        XCTAssertEqual(SpokenRules.rooms(workspace: nil, texts: .english), "Rooms")
+        XCTAssertEqual(SpokenRules.rooms(workspace: " \n", texts: .english), "Rooms")
+    }
+
     // "Add a workspace"
 
     func testAnAnsweredProbeLeadsToTheAnswer() {

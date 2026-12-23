@@ -8,16 +8,24 @@ extension View {
     func onEveryTouch(_ touched: @escaping @MainActor () -> Void) -> some View {
         background { TouchWatch(touched: touched).accessibilityHidden(true) }
     }
+
+    /// True from the first finger that comes down within this view, false when the last one is up, after
+    /// what it did there, or when the view goes.
+    func onHold(_ held: @escaping @MainActor (Bool) -> Void) -> some View {
+        background { TouchWatch(held: held).accessibilityHidden(true) }
+    }
 }
 
 /// Marks the place and hangs the recognizer on the window.
 struct TouchWatch: UIViewRepresentable {
-    let touched: @MainActor () -> Void
+    var touched: (@MainActor () -> Void)?
+    var held: (@MainActor (Bool) -> Void)?
 
     func makeUIView(context: Context) -> Place { Place() }
 
     func updateUIView(_ place: Place, context: Context) {
         place.touches.touched = touched
+        place.touches.held = held
     }
 
     final class Place: UIView {
@@ -35,6 +43,8 @@ struct TouchWatch: UIViewRepresentable {
         override func willMove(toWindow window: UIWindow?) {
             super.willMove(toWindow: window)
             touches.view?.removeGestureRecognizer(touches)
+            // The end of a touch does not come any more.
+            touches.letGo()
             window?.addGestureRecognizer(touches)
         }
     }
@@ -43,6 +53,14 @@ struct TouchWatch: UIViewRepresentable {
     final class Touches: UIGestureRecognizer {
         weak var place: UIView?
         var touched: (@MainActor () -> Void)?
+        var held: (@MainActor (Bool) -> Void)?
+        /// Where the first finger came down, in the place.
+        private(set) var downAt = CGPoint.zero
+        /// A finger that came down within the place is there.
+        private var isDown = false
+        /// What `held` was told last.
+        private var isHeld = false
+        private var downs = 0
 
         init() {
             super.init(target: nil, action: nil)
@@ -53,12 +71,26 @@ struct TouchWatch: UIViewRepresentable {
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             guard let place else { return }
-            if touches.contains(where: { place.bounds.contains($0.location(in: place)) }) { touched?() }
+            guard let point = touches.lazy.map({ $0.location(in: place) }).first(where: place.bounds.contains)
+            else { return }
+            touched?()
+            guard !isDown else { return }
+            downAt = point
+            isDown = true
+            isHeld = true
+            downs += 1
+            held?(true)
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(event) }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(event) }
+
+        /// Also when the system takes the touches away without a word.
+        override func reset() {
+            super.reset()
+            lift()
+        }
 
         // The column begins to scroll: another finger may still come.
         override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
@@ -68,7 +100,28 @@ struct TouchWatch: UIViewRepresentable {
         /// With the last finger up it is ready for the next touch.
         private func finish(_ event: UIEvent) {
             let all = event.touches(for: self) ?? []
-            if all.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) { state = .failed }
+            if all.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) {
+                state = .failed
+                lift()
+            }
+        }
+
+        /// This comes before the tap's action: the end is told one turn later, unless a finger is down again.
+        private func lift() {
+            guard isDown else { return }
+            isDown = false
+            let number = downs
+            Task { [weak self] in
+                guard let self, number == downs else { return }
+                letGo()
+            }
+        }
+
+        fileprivate func letGo() {
+            isDown = false
+            guard isHeld else { return }
+            isHeld = false
+            held?(false)
         }
     }
 }

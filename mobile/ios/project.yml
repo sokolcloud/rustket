@@ -132,6 +132,10 @@ targets:
       - path: RustketKitTests/Generated
         type: folder
         buildPhase: resources
+      # The tables that Android's tests read too.
+      - path: ../rules
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: Rustket
       - target: RustketCore

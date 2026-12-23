@@ -3,8 +3,8 @@
 SwiftUI app over the shared Rust core. The Rust facade (`crates/rustket-ffi`, UniFFI) is
 built as a static library, wrapped in an XCFramework and called through generated Swift
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
-second factor or in the browser, and several workspaces side by side. Where the rooms will be it shows
-who is signed in, the connection, and the ways out.
+second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
+live and saved. A room's page says that messages cannot be shown yet; nothing is marked as read.
 
 ## Prerequisites
 
@@ -27,7 +27,7 @@ check, and no picture is right because it is right on the newer iOS only.
 | `RustketKit` | everything that is not a view: models, `ScreenRules`, `Texts`, `Sentences`, `SpokenRules`; also the package `Package.swift`, tested on macOS and Linux |
 | `Rustket` | the app (module `RustketApp`, since the bindings have a class `Rustket`): views, folders, log, the scene's phases |
 | `RustketKitTests` | the Kit's tests, the same ones as in the package |
-| `RustketTests` | the facade on iOS, and what the app has besides views |
+| `RustketTests` | the facade on iOS, the list of the rooms on a real window, and what the app has besides views |
 | `RustketUITests` | the walks |
 
 - A view reads the Kit's models and decides nothing. `RootView` shows the one screen that
@@ -136,7 +136,7 @@ Rules:
   with the token of a stranger. Its "Sign in" works when the question has been on screen for a second,
   with nothing over it and no finger on it (`ConfirmGate`); "Cancel" works at once.
 - A link from outside is dropped, not kept, while the terms are pending and from the tap on a service
-  until the window's own link is answered. While one is looked at, "Open again" is off: the link may be for
+  until the window's own link is answered. While any link is looked at, "Open again" is off: it may be for
   that same sign-in. The answer to what the window gives back shows at its own account alone and leads to
   no other screen. A link of another address of a known server is only told, an unknown server
   goes to "Add a workspace". A link to a room selects its workspace: there is no room screen yet. One
@@ -150,11 +150,81 @@ Rules:
   account without a question of the server's; another account needs a sign-out on that web page.
   The core asks a server for 5 minutes (CAS, SAML), also while the window is open.
 - Known: a sign-in that waits at its panel for a link takes the first token link for its server. A web page
-  that opens one with an invented token ends it, with a message; one with a stranger's token makes it ask.
+  that opens one with an invented token ends it, with a message unless another workspace's sign-in is pending
+  too; one with a stranger's token makes it ask.
 - Known: the core looks for the sign-in of a window's link among those of all workspaces. A page can so end
   the pending sign-in of another workspace, which says nothing, or make it ask "Sign in as …?" there.
 - Known: a password half typed in one workspace can make iOS ask "Save Password?" over the "Sign in as …?"
   of another one that a link from outside brings up; `ConfirmGate` does not see that question.
+
+### The rooms
+
+`HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomPlaceScreen`) and
+"My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
+who is signed in, the connection, "Log out" and "Remove workspace".
+
+- **The list is a `UICollectionView`, not a `List`** (`Screens/RoomCollection.swift`). A `List` jumps when
+  its rows change without an animation, and keeps its place with one only under conditions that Apple does not
+  promise. The cells draw SwiftUI (`RoomLine`) and keep no state; a line that changes is configured again,
+  never deleted and added. Changes are never animated.
+- **The anchor**: `AnchorRules` in the Kit decides which line keeps its place when others come, go or move:
+  the first one seen that does not move itself. A line cut by the top edge keeps its lower edge, so that it
+  may grow upwards. At the very top the top stays, whatever line stands there: a new first room is seen. The
+  controller measures, asks, applies and scrolls, and has no rule of its own.
+- **Who holds the list still.** While a finger is on the list or it scrolls, `RoomListModel` lets no newer
+  list in, or a tap would open the room that has just come under the finger. The strip and the keychain's
+  sentence wait too. A fold shows all the same, laid over the held list. So do the minute and the strip's
+  seconds: a list that is pulled past an end meanwhile stays pulled (`AnchorRules.pull`), where UIKit alone
+  would snap it back. Each hold has its end:
+  - a touch, from the finger's first contact (UIKit says "pressed" about 0.15 s later) until the last finger is
+    up and its tap has acted (`TouchWatch`);
+  - a scroll, until the scroll view tells that it has come to rest. An end that is never told, as of a scroll
+    to the top that a finger stops, is found by looking once a second whether the list still moves;
+  - `letGo()` ends both when the list is no longer in front: a page over it, the background, the end of the
+    session.
+- **The strip** above the rooms says that they are not live, and why. `StripModel` decides when: a state that
+  usually passes in a moment waits 2 seconds, counted from when there was something to say and again from
+  each return to the app. It stands still with the list. It lies over the list as an inset: no row moves when
+  it comes or goes, and what it covers does not count as seen. At the very top the rooms move down with it,
+  so that it hides none. At accessibility sizes it is the list's first line instead and scrolls
+  (`ListRules.head`).
+- **The connection has one voice**: `ConnectionSaid`, one per account, spoken by one task in `HomeStack`.
+  The strip is plain text and no live region. Attempts and seconds are never said; "Connected" only after
+  something else was.
+- Presence, one's own included, is shown and said only while the list is loaded and no strip shows: before
+  the first load the core calls everybody offline, and after a lost connection it keeps the last states. Once
+  the strip has shown they stay away until it has nothing more to say, also over the background and while it
+  waits again at the return; a return from a live session keeps them.
+- "No conversations yet" needs the list's own `loaded`; before that there is a ring, or the saved rooms.
+- What a row looks and sounds like is decided by `RowRules`. A number is that of the unread messages,
+  never of the mentions; a folded section shows what the facade says, never a sum of ours.
+- Dates follow the phone's region, calendar and 12 or 24 hours in the app's language (`RoomFormats`): in
+  Thailand the year is a Buddhist one. Which day is "Yesterday" is counted in the Gregorian calendar. The
+  time is read again every minute and at each return.
+- `mobile/rules/room-list.json` holds cases of these rules that Android's tests read too. The folder is a
+  resource of `RustketKitTests`, under the name `rules`; an unknown member or word fails the test.
+- Nothing of a room reaches a log, a printed value or a test's failure: models and types that carry a row have
+  an empty `customMirror` (`App/Unprinted.swift`).
+- Known: on a small phone with a zoomed display (320 points) a room with all five marks loses the edge of the
+  last one at the largest text.
+- Known: folded sections, the chosen workspace and the open page are gone when iOS has ended the app.
+- Known: another workspace's list starts at its top, also on the way back.
+- Known: that the list keeps its place was measured on iOS 27.3 only. The walks look at it on iOS 26 in CI;
+  17 and 18 are open.
+- Known: a row higher than the screen (the largest text on a turned phone) is held by its lower edge, which
+  nobody sees: when its own preview grows, what is seen of it moves.
+- Known, not measured: what each second of the strip at accessibility sizes, each minute and each change of
+  anybody's status costs with thousands of rooms. The strips of workspaces that are not shown count too.
+- Known: a row does not clip. Many marks piled on one letter of a name or a preview may draw over its
+  neighbours.
+- Known: to the eye the colour alone tells which status a dot means and of what kind an unread number is.
+  VoiceOver says both.
+- Known: Voice Control knows a row only by its whole sentence, not by the room's name.
+- Known: at the largest text the last letter of a long word can stand on a line of its own, since the symbol of
+  the kind takes room before the name, and a number of one digit is a standing oval.
+- Known: after a connection that lived only a moment the old presence can stand for up to 2 seconds, until the
+  strip is back.
+- Known, not heard yet: what VoiceOver does while its cursor rests on the line that counts the seconds.
 
 ## Build
 
@@ -167,6 +237,9 @@ xcodebuild -project Rustket.xcodeproj -scheme Rustket -configuration Debug \
 ```
 
 `Package.swift` lies beside the project: every `xcodebuild` names its `-project`.
+
+A Release build belongs to the checks before a merge (`-configuration Release`, nothing else changed): the
+optimizer of Swift 6.4 once crashed on a file that every Debug build took.
 
 `build-rust.sh` environment:
 
@@ -201,15 +274,17 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..7> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..10> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
   appearance and text size back.
-- `RustketTests`: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`), `AccountTests`
-  (a workspace without servers, and an account of a REST stub that runs inside the test),
-  `HostFoldersTests`, and `CleanFirstStartTests` on the system's keychain. The last one deletes every
-  secret of the app and is compiled for the simulator only.
+- `RustketTests`: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`), `AccountTests` (a
+  workspace without servers, and an account of a REST stub that runs inside the test), `HostFoldersTests`,
+  the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
+  `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
+  its dates (`RoomFormatsTests`), the touches (`TouchWatchTests`), and `CleanFirstStartTests` on the system's
+  keychain. The last one deletes every secret of the app and is compiled for the simulator only.
 - As the host of tests the app makes no core (`RUSTKET_UI_NO_CORE`, set in the scheme's test action):
   it would work on the same keychain beside them.
 - The stub tests skip themselves when a proxy variable of the test process (a `TEST_RUNNER_`-prefixed
@@ -228,27 +303,58 @@ last is `stuck-<test>`.
 | `2-dark-ru` | dark, Russian: every state of both screens |
 | `3-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `4-signin-light-en` | light, English: signing in with refusals and codes, a restart, both ways out, two workspaces, what was typed and does not wander, an encryption password nobody has seen |
-| `5-signin-dark-ru` | dark, Russian: every state of the sign-in, with its services, panel and confirmation, and of the workspace's screen |
+| `5-signin-dark-ru` | dark, Russian: every state of the sign-in, with its services, panel and confirmation, and of "My account" |
 | `6-signin-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `7-browser-light-en` | light, English: the ways through the browser window (web app, CAS, SAML, OAuth), what follows when it is closed or refused, that it is not taken for closed while it is there, links from outside |
+| `8-rooms-light-en` | light, English: the rooms from top to end, a fold, a room's page and back; rooms that move while the list stands still; the background, a lost network, a start without one, a first load, an empty workspace |
+| `9-rooms-dark-ru` | dark, Russian: every state of the rooms, the strip in its forms, the keychain's sentence, 300 rooms |
+| `10-rooms-largest-th` | light, Thai, the largest text: the same, and landscape |
 
-The tree is checked, not the pixels: "I agree" can be reached by scrolling, a field and its button
-lie above the keyboard (with the largest text the field alone), no control is smaller than 44 × 44
-points, no answer opens the keyboard, the titles are in the pass's language, the app lives through
-the background, and the system's accessibility audit finds no clipped text, no small target, no
-control without a name and no text that ignores the text size. What else it finds stands in
-`audit.txt` and is judged beside the picture, and so do two false alarms about clipped text: of
-every text field of the system (one line, which scrolls), and of Russian texts that wrap at larger
-sizes and have a long word (it counts the lines without the hyphens the system sets). **Look at the pictures** after a change of a view:
-text cut off or over text, a control under the keyboard, a wrong language, an empty screen, pale
-words in the dark.
+The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
+own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
+button lie above the keyboard (with the largest text the field alone), no control is smaller than 44 × 44
+points, no answer opens the keyboard, the titles are in the pass's language, the app lives through the
+background, and the system's accessibility audit finds no clipped text, no small target, no control without
+a name and no text that ignores the text size. What else it finds stands in `audit.txt` and is judged beside
+the picture, and so do two false alarms about clipped text: of every text field of the system (one line,
+which scrolls), and of Russian texts that wrap at larger sizes and have a long word (it counts the lines
+without the hyphens the system sets).
+
+In the passes of the rooms also: every row and header is one element with the words of the texts' table, at
+least 60 and 44 points high, none over another and the first not under the bar or the strip; the strip's
+lines lie within the window, none over another; the title is in the pass's language; when rooms come from
+below or above, the first row wholly seen has moved by 1 point at most; and no request of pass 8 marks
+anything as read or fetches messages.
+
+**Look at the pictures** after a change of a view: text cut off or over text, a control under the keyboard,
+a wrong language, an empty screen, pale words in the dark.
 
 Noted there with the reason beside them, and no failure either: lines of a menu (the system's height, 42
-points), the system's alerts, the keyboard, and a workspace that is called by its address. Before iOS 27
-the audit also says that a field with the keyboard and a text in it ignores the text size, which it does
-not: the walks measure the field instead. The check of the contrast sometimes does not end (iOS 27, the
-largest text; the same screen passes in other runs, the cause is not known): after 15 seconds the audit
-runs without it, up to twice more, with a line that says so.
+points), the system's alerts, the keyboard, a workspace that is called by its address, names and previews of
+rooms that end after their lines, and what does not grow with the text: the title and the buttons of the
+rooms' bar and the letter of an avatar. Before iOS 27 the audit also says that a field with the keyboard and
+a text in it ignores the text size, which it does not: the walks measure the field instead. Two more have a
+likely cause, not a proven one:
+
+- Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
+  list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
+  is gone. A hosted test stands in for it: at each text size every line looks as one made anew at that size,
+  and each cell is as high as its content wants. A named element goes on failing, and so does a pass that has
+  more of them than this. The counts differ from run to run: these are the greatest ones seen and a fifth
+  more, but at least nine, since one picture brings three to nine at once. Every other pass may have none.
+
+  | Pass | Clipped text | Text size |
+  |---|---|---|
+  | 8 | 104 | 15 |
+  | 9 | 86 | 31 |
+  | 10 | 74 | 17 |
+
+- Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
+  in the pictures; the audit seems to break Thai lines elsewhere than the system does.
+
+The check of the contrast sometimes does not end (iOS 27, the largest text; the same screen passes in other
+runs, the cause is not known): after 15 seconds the audit runs without it, up to twice more, with a line that
+says so.
 A picture shows neither the dots of a password nor the keyboard while the cursor is in that field: iOS
 leaves them out, the tree has both. When a half-typed password makes iOS ask whether to save it, the
 walk answers "Not Now".
@@ -263,6 +369,8 @@ tree file made while the page is open has no words, only kinds, places and lengt
 token could stand in it. The mock's page is tapped as a person does. Lines `page` in `audit.txt` say
 that it took more than 15 seconds to come, lines `confirmation` that the machine was too slow to see its
 "Sign in" off. Lines `typing`, in every pass, say that a field did not take at once what was typed.
+The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
+was too slow, and that the walk proved nothing about old presence.
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
@@ -270,6 +378,14 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
 - `RUSTKET_UI_STILL=1`: no animations.
 - `RUSTKET_UI_ADD=1`: "Add a workspace" is open from the start.
 - `RUSTKET_UI_NO_CORE=1`: no core and an empty screen, for the hosted tests.
+- `RUSTKET_UI_NOW=<ISO time>`: the clock of the rows' times stands still there, and their zone is UTC.
+  Nothing else follows it, not the strip and not the time of saved rooms. A message that a walk sends gets
+  a fixed time too, or the row would show another one in every run.
+- `RUSTKET_UI_BACKGROUND=1`: once everything is saved on the way to the background, the app posts the Darwin
+  notification `io.github.sokolcloud.rustket.ui.background-done`. Under a test iOS never suspends the app: a
+  walk that ends it in the background waits for this.
+- `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
+  changes.
 
 The pictures may be public: only the mock's invented workspace appears in them.
 
@@ -306,8 +422,20 @@ the rules below that can be read there.
 - The address field keeps the system's keyboard for addresses. In Russian and Thai it opens with their
   letters, as on Android; the globe key is one tap away.
 - What is read follows what is seen: an error stands directly under its field or above its button.
-- Text styles only, no fixed size and no line limit; symbols grow with the text (`@ScaledMetric`).
-  Everything scrolls.
+- A room is one element: presence, kind, name, marks, time and preview as its label, what is unread as its
+  value. A header is a button and a heading, and says whether it is folded. The avatar and all symbols are
+  hidden. VoiceOver's double tap goes the way of a finger's.
+- The rooms' title says "Rooms" and the workspace, where the bar shows the workspace alone. VoiceOver is sent
+  to it once, when the screen is new; a push and the way back are the system's.
+- Text styles only, no fixed size; symbols grow with the text (`@ScaledMetric`). Everything scrolls. The one
+  fixed font is the letter of an avatar, whose picture does not grow (`Screens/Avatar.swift`;
+  `ViewSourcesTests` allows it there alone).
+- No text is limited to one line. In a row the name and the preview end after two, at accessibility sizes the
+  name after three; the room's page has the whole name. At those sizes the marks stand under the name, which
+  would have no room beside them, and all five grow no further than fits a row. The bar does not grow: a long
+  press shows its buttons large.
+- One's own avatar stands in the bar without the glass of iOS 26, which lightens it: in the dark its letter had
+  3.1:1 to 3.8:1.
 - Words have at least 4.5:1 on the ground they stand on, grey ones too (`SecondaryText`, not the
   system's secondary: about 3.4:1). `ErrorText` and `SecondaryText` have values of their own for
   "Increase Contrast", which a colour of the app does not follow by itself. An error has a symbol
@@ -318,10 +446,11 @@ the rules below that can be read there.
 
 - "Connect", "Add" and "I agree" fill the width, and the other button stands under them, not
   beside: they keep their place at every text size and in every language.
-- The screen's title stands in the page, not in a bar.
+- The screen's title stands in the page, not in a bar, but for the rooms and what is pushed over them.
 - The names of the address field and its help are above and under the field.
-- The menu of the workspaces is a button beside the title and scrolls with it; no drawer. A workspace
-  whose name is not unique is called by its address, which then does not stand a second time below.
+- The menu of the workspaces is a button beside the title, in the bar of the rooms apart from it, elsewhere
+  scrolling with it; no drawer, and a tap on the title opens nothing. A workspace whose name is not unique is
+  called by its address, which then does not stand a second time below.
 - After the password the code's field does not take the keyboard by itself.
 - While the login options are loaded again "Sign in" is off; it does not say "Signing in…".
 - With VoiceOver a message stays until it is closed or another one waits. "Working…" before a sign-out shows only when the
@@ -335,6 +464,11 @@ the rules below that can be read there.
 - Another workspace's sign-in does not take the person from a code or a confirmation. A refused link
   from outside ends a pending sign-in only when it was the only one there before the link and still is,
   and is not told while another one goes on.
+- No presence before the first load and while the strip shows, neither a dot nor a word.
+- The strip waits for the finger as the list does. At accessibility sizes it scrolls with the rooms.
+- The name and the preview of a room may take two lines each.
+- The keychain's sentence stands above the rooms, whatever the list shows.
+- A long press on a room does nothing yet.
 - The warning before leaving has no "Show password" yet.
 - iOS asks whether to save a password when somebody leaves the form with one half typed. That is the
   system's own question, about what stood in the field.

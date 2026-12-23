@@ -294,7 +294,7 @@ private struct CodePanel: View {
     private var refused: LocalizedText? { LoginRules.refusesField(.code, model.error) ? model.error : nil }
 
     private var lines: CodeLines {
-        LoginText.codeLines(prompt, spent: model.codeIsSpent, now: now) { ClockTime.text($0, in: texts.language) }
+        LoginText.codeLines(prompt, spent: model.codeIsSpent, now: now) { RoomFormats(texts.language).time($0) }
     }
 
     var body: some View {
@@ -462,16 +462,5 @@ private struct AboveKeyboard: ViewModifier {
 
     func body(content: Content) -> some View {
         content.modifier(ScrollToTyped(part: part, scroll: scroll))
-    }
-}
-
-/// A time of day in the app's language, by the phone's choice of 12 or 24 hours.
-private enum ClockTime {
-    static func text(_ date: Date, in language: TextLanguage) -> String {
-        var parts = Locale.Components(languageCode: Locale.LanguageCode(language.rawValue))
-        parts.region = Locale.current.region
-        parts.hourCycle = Locale.current.hourCycle
-        return date.formatted(
-            Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(components: parts)))
     }
 }

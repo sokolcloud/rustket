@@ -52,6 +52,11 @@ public enum SpokenRules {
         }
     }
 
+    /// The heading above the rooms, where the bar shows the workspace's name alone.
+    public static func rooms(workspace: String?, texts: Texts) -> String {
+        RowRules.joined([texts.resolve(L10n.room_composer_ac_rooms), workspace ?? ""])
+    }
+
     /// `what` of the thing called `name`, whose name stands beside it on screen.
     public static func about(_ name: String, _ what: String) -> String { "\(name): \(what)" }
 

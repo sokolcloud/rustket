@@ -11,6 +11,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     private var recorded: [String] = []
     private var thrown: [any Error] = []
     private var refusal: (any Error)?
+    private var seenLists: [RoomListSnapshot] = []
 
     init(_ real: any CoreCalls) {
         self.real = real
@@ -23,6 +24,9 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     /// What the probes, the adds, the removals, the links and the calls of the sign-ins threw, in order.
     var errors: [any Error] { lock.withLock { thrown } }
+
+    /// Every list that an account's observer got, in order: the stream after it keeps only the newest.
+    var lists: [RoomListSnapshot] { lock.withLock { seenLists } }
 
     /// Until it is nil `acceptTerms` throws this and saves nothing.
     func refuseTerms(with error: (any Error)?) { lock.withLock { refusal = error } }
@@ -63,7 +67,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 
     func addServer(_ candidate: any CandidateCalls) async throws -> any AccountCalls {
-        try await keepingErrors { RecordingAccount(try await real.addServer(candidate), keep: { self.keep($0) }) }
+        try await keepingErrors { recording(try await real.addServer(candidate)) }
     }
 
     func appSettings() -> AppSettings { real.appSettings() }
@@ -71,7 +75,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     func accounts() -> [AccountInfo] { real.accounts() }
 
     func account(_ serverId: String) throws -> any AccountCalls {
-        RecordingAccount(try real.account(serverId), keep: { self.keep($0) })
+        recording(try real.account(serverId))
     }
 
     func handleUrl(_ url: String) async throws -> LinkOutcome {
@@ -83,6 +87,11 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 
     func networkChanged(online: Bool) { real.networkChanged(online: online) }
+
+    private func recording(_ account: any AccountCalls) -> any AccountCalls {
+        RecordingAccount(
+            account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } })
+    }
 
     private func record(_ call: String) { lock.withLock { recorded.append(call) } }
 
@@ -98,14 +107,44 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 }
 
-/// A real account that gives the errors of its sign-ins to `keep`.
+extension RecordingCore: CustomReflectable {
+    /// The app's models are dumped by a test, and this with them.
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// Gives each list to `see` before the app's observer gets it.
+private final class RecordingObserver: AccountObserver {
+    private let real: any AccountObserver
+    private let see: @Sendable (RoomListSnapshot) -> Void
+
+    init(_ real: any AccountObserver, see: @escaping @Sendable (RoomListSnapshot) -> Void) {
+        self.real = real
+        self.see = see
+    }
+
+    func onState(state: AccountSnapshot) throws { try real.onState(state: state) }
+
+    func onRoomList(list: RoomListSnapshot) throws {
+        see(list)
+        try real.onRoomList(list: list)
+    }
+
+    func onNotice(notice: AccountNotice) throws { try real.onNotice(notice: notice) }
+}
+
+/// A real account that gives the errors of its sign-ins to `keep` and the lists it publishes to `see`.
 private final class RecordingAccount: AccountCalls {
     private let real: any AccountCalls
     private let keep: @Sendable (any Error) -> Void
+    private let see: @Sendable (RoomListSnapshot) -> Void
 
-    init(_ real: any AccountCalls, keep: @escaping @Sendable (any Error) -> Void) {
+    init(
+        _ real: any AccountCalls, keep: @escaping @Sendable (any Error) -> Void,
+        see: @escaping @Sendable (RoomListSnapshot) -> Void
+    ) {
         self.real = real
         self.keep = keep
+        self.see = see
     }
 
     func serverId() -> String { real.serverId() }
@@ -116,7 +155,9 @@ private final class RecordingAccount: AccountCalls {
 
     func roomList() -> RoomListSnapshot { real.roomList() }
 
-    func setObserver(_ observer: (any AccountObserver)?) { real.setObserver(observer) }
+    func setObserver(_ observer: (any AccountObserver)?) {
+        real.setObserver(observer.map { RecordingObserver($0, see: see) })
+    }
 
     func loginPassword(user: String, password: String) async throws -> LoginOutcome {
         try await keepingErrors { try await real.loginPassword(user: user, password: password) }

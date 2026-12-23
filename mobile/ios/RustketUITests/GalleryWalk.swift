@@ -52,7 +52,7 @@ final class GalleryWalk: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         walk.launch(state: Walk.freshState())
         try await walk.need(walk.element("terms.title"), "terms.title")
-        try await walk.need("the window does not turn") { walk.window.width > walk.window.height }
+        try await walk.needTurned(to: .landscapeLeft)
         try await walk.shoot("09-terms-landscape")
         XCTAssertTrue(walk.reach(walk.button("terms.agree")), "\"I agree\" cannot be reached in landscape")
         try await walk.shoot("10-terms-end-landscape")

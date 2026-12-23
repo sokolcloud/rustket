@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# seven passes, each with its own look, text size and language, that leave pictures, accessibility
+# ten passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests|pass <1..7>|all]
+# usage: mobile/ios/walks.sh [build|tests|pass <1..10>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones
-#   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links;
-#             1, 4 and 7: light, English; 2 and 5: dark, Russian; 3 and 6: light, Thai, the largest text
+#   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
+#             8 to 10 its rooms;
+#             1, 4, 7 and 8: light, English; 2, 5 and 9: dark, Russian; 3, 6 and 10: light, Thai, the
+#             largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -40,8 +42,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-7]) ;;
-    *) die "pass needs a number from 1 to 7" ;;
+    [1-9] | 10) ;;
+    *) die "pass needs a number from 1 to 10" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -340,6 +342,12 @@ pass() {
         walk=SignInGalleryWalk language=th
         ;;
     7) name=7-browser-light-en look=light size=large walk=BrowserWalk language=en ;;
+    8) name=8-rooms-light-en look=light size=large walk=RoomsWalk language=en ;;
+    9) name=9-rooms-dark-ru look=dark size=large walk=RoomsGalleryWalk language=ru ;;
+    10)
+        name=10-rooms-largest-th look=light size=accessibility-extra-extra-extra-large
+        walk=RoomsGalleryWalk language=th
+        ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -400,7 +408,7 @@ all)
     prepare
     failures=
     unit_tests || failures="tests"
-    for number in 1 2 3 4 5 6 7; do
+    for number in 1 2 3 4 5 6 7 8 9 10; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

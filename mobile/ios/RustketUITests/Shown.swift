@@ -27,6 +27,8 @@ struct Shown {
     private(set) var menu: [Part] = []
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
+    /// The list of the rooms shows.
+    private(set) var hasRooms = false
     private var keyboard: [Part] = []
 
     init(_ snapshot: any XCUIElementSnapshot) {
@@ -43,8 +45,10 @@ struct Shown {
         let inKeyboard =
             inKeyboard || part.type == .keyboard || part.id == "inputView"
             || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element))
-        // The app itself has no collection view.
-        let inMenu = inMenu || part.type == .collectionView
+        // The app's own collection view holds the rooms, an open menu is one of the system's.
+        let isRooms = part.type == .collectionView && part.id == "rooms.list"
+        if isRooms { hasRooms = true }
+        let inMenu = inMenu || part.type == .collectionView && !isRooms
         if part.type == .alert { hasAlert = true }
         if inKeyboard {
             keyboard.append(part)

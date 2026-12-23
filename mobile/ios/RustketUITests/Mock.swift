@@ -22,11 +22,13 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login }
+    enum Asked: String { case options, login, rooms }
     enum How: String { case ok, hold, cut }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
     static let demoName = "Rustket Demo"
+    /// The site name of the scene `empty`.
+    static let emptyName = "Mock Chat"
     static let person = "Maya Chen"
     static let userName = "maya"
     /// Of the scenes `services` and `services-only`, in the server's order; `services-modern` has one more.
@@ -50,6 +52,15 @@ struct Mock {
         case address, connection
         case answer(status: Int)
     }
+
+    /// The WebSockets of a server: all so far, and those that are open.
+    struct Sockets: Decodable, Equatable {
+        let opened: Int
+        let live: Int
+    }
+
+    enum Mention: String { case me, all }
+    enum Presence: String { case online, away, busy, offline }
 
     private struct Asking: Decodable { let path: String }
 
@@ -75,6 +86,48 @@ struct Mock {
         try JSONDecoder().decode([Asking].self, from: try await ask("GET", "requests?id=\(server.id)")).map(\.path)
     }
 
+    func sockets(_ server: Server) async throws -> Sockets {
+        try JSONDecoder().decode(Sockets.self, from: try await ask("GET", "sockets?id=\(server.id)"))
+    }
+
+    /// Drops the live sockets.
+    func kill(_ server: Server) async throws { _ = try await ask("POST", "kill?id=\(server.id)") }
+
+    /// New connections are dropped, or accepted again; live sockets stay.
+    func refuse(_ server: Server, _ on: Bool) async throws {
+        _ = try await ask("POST", "refuse?id=\(server.id)&on=\(on)")
+    }
+
+    /// `at`: the time the message shows. Pictures need a fixed one, or the row shows another in each run.
+    func message(
+        _ server: Server, in rid: String, from user: String, _ text: String, at: String, mention: Mention? = nil
+    ) async throws {
+        try await rooms(
+            server, "message", ["rid": rid, "from": user, "text": text, "at": at, "mention": mention?.rawValue])
+    }
+
+    /// Read on another device.
+    func read(_ server: Server, _ rid: String) async throws { try await rooms(server, "read", ["rid": rid]) }
+
+    /// The user is removed from the room.
+    func remove(_ server: Server, _ rid: String) async throws { try await rooms(server, "remove", ["rid": rid]) }
+
+    func presence(_ server: Server, _ user: String, _ status: Presence) async throws {
+        let query = Self.query(["user": user, "status": status.rawValue])
+        _ = try await ask("POST", "presence?id=\(server.id)\(query)")
+    }
+
+    private func rooms(_ server: Server, _ change: String, _ values: [String: String?]) async throws {
+        _ = try await ask("POST", "rooms?id=\(server.id)&do=\(change)\(Self.query(values))")
+    }
+
+    /// Each value escaped whole.
+    private static func query(_ values: [String: String?]) -> String {
+        values.compactMap { name, value in
+            value?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "&\(name)=\($0)" }
+        }.joined()
+    }
+
     private func ask(_ method: String, _ call: String) async throws -> Data {
         guard let parts = URLComponents(string: control), let host = parts.host,
             let port = parts.port.flatMap(UInt16.init(exactly:)).flatMap(NWEndpoint.Port.init(rawValue:))
@@ -82,7 +135,7 @@ struct Mock {
         let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
         // Ends the waiting calls below with an error.
         let limit = Task {
-            try await Task.sleep(nanoseconds: 20_000_000_000)
+            do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
             connection.cancel()
         }
         defer {

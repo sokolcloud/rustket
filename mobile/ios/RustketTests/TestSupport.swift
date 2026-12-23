@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import RustketCore
+import UIKit
 import XCTest
 import os
 
@@ -20,12 +21,25 @@ func makeTestDirs(_ test: XCTestCase) throws -> HostDirs {
     return HostDirs(configDir: config.path, dataDir: data.path, cacheDir: cache.path)
 }
 
+/// A finger at a point of the window.
+final class Finger: UITouch {
+    private let point: CGPoint
+
+    init(_ point: CGPoint) {
+        self.point = point
+        super.init()
+    }
+
+    override func location(in view: UIView?) -> CGPoint { view?.convert(point, from: nil) ?? point }
+}
+
 struct TimedOut: Error, CustomStringConvertible {
     let what: String
     var description: String { "timed out waiting for \(what)" }
 }
 
-/// Polls `condition` until it holds; fails the test and throws after `timeout` seconds.
+/// Polls `condition` until it holds; fails the test and throws after `timeout` seconds. A condition may ask views.
+@MainActor
 func waitUntil(
     _ what: String,
     timeout: TimeInterval = 10,

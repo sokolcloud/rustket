@@ -332,6 +332,33 @@ final class BrowserOrderTests: XCTestCase {
         window.finish(.closed)
     }
 
+    /// The core looks for a window's link among the sign-ins of all workspaces.
+    func testOpenAgainWaitsForTheLinkOfAnotherOnesWindow() async throws {
+        await keepsSignIn("a")
+        app.select("b")
+        await other.begin(nil)
+        let refused = refused
+        let gate = holdLinks { [a] in
+            a.show(Records.login())
+            throw refused
+        }
+        try await comesBack()
+        app.select("a")
+        let opened = window.opened.count
+        XCTAssertEqual(panel, .browser)
+        XCTAssertFalse(login.canOpenAgain)
+        login.openAgain()
+        XCTAssertEqual(window.opened.count, opened)
+        gate.open()
+        try await waitUntil("the answer") { other.error != nil }
+        try a.publish()
+        try await waitUntil("the state") { panel == .form }
+        XCTAssertNil(app.messages.current)
+        // And after it, any sign-in can be opened again.
+        await keepsSignIn("a")
+        XCTAssertTrue(login.canOpenAgain)
+    }
+
     /// The core got the link before the tap and looked at it after: it ends the new sign-in under its window.
     func testASignInThatALinkEndsUnderItsWindowIsNoTimeout() async throws {
         let refused = refused
@@ -389,6 +416,27 @@ final class BrowserOrderTests: XCTestCase {
             XCTAssertEqual(app.navigator.selected, after ? "b" : "c")
             XCTAssertNil(app.waiting)
         }
+    }
+
+    /// They were signed in when the other one came, and sign in anew while the link is still looked at.
+    func testAWorkspaceDoesNotTakeSomebodyWhoSignedInAnew() async throws {
+        let c = FakeAccount("c")
+        try await add(c).open()
+        try await waitUntil("added") { app.accounts.count == 3 }
+        app.select("a")
+        try await shown(b) { $0.move(to: .signedIn) }
+        await login.begin(nil)
+        let gate = holdLinks { .ignored }
+        try await comesBack()
+        app.select("b")
+        try c.notify(signedIn)
+        try await waitUntil("waits") { app.waiting?.id == "c" }
+        try await shown(b) { $0.show(Records.login()) }
+        try await shown(b) { $0.move(to: .signedIn) }
+        gate.open()
+        try await waitUntil("the answer") { !app.isInBrowser }
+        XCTAssertEqual(app.navigator.selected, "b")
+        XCTAssertNil(app.waiting)
     }
 
     /// The window that signed the person in is still going.

@@ -114,6 +114,8 @@ extension Walk {
     func closePage() async throws {
         try await need("the window has no cross") { cross.exists && cross.isHittable }
         cross.tap()
+        // The system's window can lose a tap while it still slides in.
+        if try await !wait(5, { !isPageOpen }) { cross.tap() }
         try await needNoPage()
     }
 
@@ -138,7 +140,7 @@ extension Walk {
         try await expectEmptyForm(after: what, file: file, line: line)
         // The second of the wait for a keyboard has passed.
         XCTAssertEqual(element("login.error").exists, error != nil, "an error after \(what)", file: file, line: line)
-        for id in ["browser.title", "confirm.title", "home.user", "login.notice"] {
+        for id in ["browser.title", "confirm.title", "rooms.title", "login.notice"] {
             XCTAssertFalse(element(id).exists, "\(id) after \(what)", file: file, line: line)
         }
     }
@@ -157,7 +159,7 @@ extension Walk {
         XCTAssertTrue(button("browser.cancel").isEnabled, "\"Cancel\" is off", file: file, line: line)
         XCTAssertFalse(element("browser.error").exists, "an error after \(what)", file: file, line: line)
         XCTAssertFalse(element("login.browser").exists, "the form beside the panel", file: file, line: line)
-        XCTAssertFalse(element("home.user").exists, "signed in after \(what)", file: file, line: line)
+        XCTAssertFalse(element("rooms.title").exists, "signed in after \(what)", file: file, line: line)
     }
 
     /// The question whose account it is: "Sign in" is off when it comes, "Cancel" works.
@@ -195,7 +197,7 @@ extension Walk {
         XCTAssertEqual(
             element("confirm.server").label, try words("mobile.confirm.server", ["server": server.address]),
             file: file, line: line)
-        for id in ["login.browser", "browser.title", "home.user"] {
+        for id in ["login.browser", "browser.title", "rooms.title"] {
             XCTAssertFalse(element(id).exists, "\(id) beside the confirmation", file: file, line: line)
         }
         try await needNoPage()

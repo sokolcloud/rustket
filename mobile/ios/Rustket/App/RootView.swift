@@ -101,7 +101,7 @@ private struct WorkspaceScreens: View {
         case .login:
             LoginScreen(title: title, app: app, account: account)
         case .home:
-            HomeScreen(title: title, app: app, account: account)
+            HomeStack(title: title, app: app, account: account)
         case .failed:
             FailedScreen(title: title, app: app, account: account, retry: retry)
         case .starting, .startFailed, .terms, .addServer:

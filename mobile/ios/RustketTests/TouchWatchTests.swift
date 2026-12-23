@@ -7,18 +7,6 @@ import XCTest
 /// The recognizer that starts the confirmation's second again, on a real window.
 @MainActor
 final class TouchWatchTests: XCTestCase {
-    /// A finger at a point of the window.
-    private final class Finger: UITouch {
-        private let point: CGPoint
-
-        init(_ point: CGPoint) {
-            self.point = point
-            super.init()
-        }
-
-        override func location(in view: UIView?) -> CGPoint { view?.convert(point, from: nil) ?? point }
-    }
-
     func testEveryTouchWithinThePanelIsHeard() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = UIWindow(windowScene: try XCTUnwrap(scene))
@@ -40,5 +28,36 @@ final class TouchWatchTests: XCTestCase {
         XCTAssertEqual(heard, 1)
         recognizer.touchesBegan([Finger(CGPoint(x: frame.midX, y: frame.maxY + 20))], with: UIEvent())
         XCTAssertEqual(heard, 1)
+    }
+
+    func testAHoldEndsAfterTheTapsActionAndWhenTheViewGoes() async throws {
+        let place = TouchWatch.Place()
+        place.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        window.addSubview(place)
+        var told: [Bool] = []
+        place.touches.held = { told.append($0) }
+        let finger = Finger(CGPoint(x: 10, y: 20))
+        func down() { place.touches.touchesBegan([finger], with: UIEvent()) }
+        func up() { place.touches.touchesEnded([finger], with: UIEvent()) }
+
+        down()
+        XCTAssertEqual(told, [true])
+        XCTAssertEqual(place.touches.downAt, CGPoint(x: 10, y: 20))
+        up()
+        XCTAssertEqual(told, [true])
+        try await waitUntil("the end") { told == [true, false] }
+
+        // Down again before the end was told: the first touch's end does not end the second.
+        told = []
+        down()
+        up()
+        down()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(told, [true, true])
+        place.removeFromSuperview()
+        XCTAssertEqual(told, [true, true, false])
+        XCTAssertNil(place.touches.view)
     }
 }

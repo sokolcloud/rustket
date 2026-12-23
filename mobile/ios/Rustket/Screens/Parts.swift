@@ -5,6 +5,8 @@ import SwiftUI
 /// The scrolling column of a screen, at most as wide as a form (Android's 560).
 struct ScreenColumn<Content: View>: View {
     var background = Color(.systemBackground)
+    /// A bar of a navigation stack lies above: it keeps the clock clear.
+    var underBar = false
     @ViewBuilder let content: Content
 
     @State private var covered: CGFloat = 0
@@ -24,7 +26,7 @@ struct ScreenColumn<Content: View>: View {
         } action: {
             covered = $0
         }
-        .modifier(ClearStatusBar(ground: background))
+        .modifier(ClearStatusBar(ground: background, hasBar: underBar))
         // Also behind the round corners of the keyboard.
         .background { background.ignoresSafeArea() }
     }
@@ -78,9 +80,12 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
 /// does so only below a bar.
 private struct ClearStatusBar: ViewModifier {
     let ground: Color
+    let hasBar: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 27, *) {
+            content
+        } else if hasBar {
             content
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {

@@ -1,6 +1,7 @@
 import RustketKit
 import SwiftUI
 import UIKit
+import os
 
 /// Tells the app model of the scene's phases. For the outermost view: read in the `App`, the phase
 /// is the sum of all scenes.
@@ -27,13 +28,16 @@ struct SceneLifecycle: ViewModifier {
         Task {
             await suspended.value
             time.end()
+            #if DEBUG
+                LaunchOptions.current.backgroundDone()
+            #endif
         }
     }
 }
 
 /// Time to finish in the background, until `end()` or until iOS takes it back.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init() {
@@ -42,7 +46,15 @@ private final class BackgroundTime {
 
     func end() {
         guard id != .invalid else { return }
+        let left = Self.words(UIApplication.shared.backgroundTimeRemaining)
+        Logger(subsystem: LogForwarder.subsystem, category: "app")
+            .info("background time left: \(left, privacy: .public)")
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
+    }
+
+    /// iOS gives a very large number while the app is in front.
+    nonisolated static func words(_ seconds: TimeInterval) -> String {
+        seconds < 100_000 ? "\(Int(max(0, seconds))) s" : "unlimited"
     }
 }

@@ -126,10 +126,16 @@ extension Walk {
         }
     }
 
-    /// The interim screen, `titled` with the workspace's name, or its address when another has the name.
+    /// Signed in: the rooms of the workspace, `titled` with its name, or its address when another has the
+    /// name; then "My account", which stays open. Also when it was open already.
     func expectHome(titled title: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await need(element("home.user"), "home.user")
+        let rooms = try roomsTitle(title)
+        try await need("the workspace does not show") {
+            element("rooms.title").exists && element("rooms.title").label == rooms
+                || element("workspace.name").exists && element("workspace.name").label == title
+        }
         try await refuseSaving()
+        if !element("home.user").exists { try await openAccount() }
         XCTAssertEqual(element("workspace.name").label, title, file: file, line: line)
         XCTAssertEqual(
             element("home.user").label, try words("mobile.home.signed_in_as", ["user": Mock.person]),
@@ -193,8 +199,9 @@ extension Walk {
         try await needNoMenu()
     }
 
-    private func needNoMenu() async throws {
-        try await need("the menu stays") { !app.collectionViews.firstMatch.exists }
+    func needNoMenu() async throws {
+        let last = try item("rail.add_server")
+        try await need("the menu stays") { !last.exists }
     }
 
     /// The line of a workspace in the open menu.
@@ -271,12 +278,6 @@ extension Walk {
         let least: CGFloat = pass.hasPrefix("6") ? 2 * 68 : 44
         let height = element(id).frame.height
         XCTAssertGreaterThanOrEqual(height, least, "\(id) does not grow with the text", file: file, line: line)
-    }
-
-    /// The phone on its side.
-    func turn() async throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
-        try await need("the window does not turn") { window.width > window.height }
     }
 
     /// The keyboard opened by a tap on the user name. The largest text leaves room for its field alone.

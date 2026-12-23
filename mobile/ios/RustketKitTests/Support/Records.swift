@@ -60,7 +60,8 @@ enum Records {
     /// `login` is used only in the phases that have a login screen.
     static func state(
         _ revision: UInt64 = 1, id: String = "a", phase: AccountPhase = .signedOut(reason: nil),
-        connection: Connection = .offline, login: LoginScreen? = Records.login()
+        connection: Connection = .offline, sync: SyncStatus = .idle, user: String? = nil, saved: SavedData? = nil,
+        login: LoginScreen? = Records.login()
     ) -> AccountSnapshot {
         let shown: LoginScreen?
         switch phase {
@@ -68,15 +69,41 @@ enum Records {
         case .signedIn, .suspended, .failed: shown = nil
         }
         return AccountSnapshot(
-            revision: revision, serverId: id, phase: phase, connection: connection, sync: .idle, me: nil, login: shown,
+            revision: revision, serverId: id, phase: phase, connection: connection, sync: sync, me: user.map { me($0) },
+            login: shown,
             abilities: Abilities(
                 createChannel: false, createPrivate: false, createDirect: false, directoryRooms: false,
                 directoryPeople: false),
-            encryption: .off, push: PushState(status: .noToken, officialGateway: nil))
+            savedData: saved, encryption: .off, push: PushState(status: .noToken, officialGateway: nil))
     }
 
-    static func list(_ revision: UInt64 = 1, loaded: Bool = false) -> RoomListSnapshot {
-        RoomListSnapshot(revision: revision, filter: "", loaded: loaded, sections: [])
+    static func me(_ id: String, status: PresenceStatus = .online) -> Me {
+        Me(userId: id, username: id, name: nil, status: status, avatarUrl: nil)
+    }
+
+    static func list(
+        _ revision: UInt64 = 1, loaded: Bool = false, filter: String = "", _ sections: RoomSection...
+    ) -> RoomListSnapshot {
+        RoomListSnapshot(revision: revision, filter: filter, loaded: loaded, sections: sections)
+    }
+
+    static func section(_ id: String, _ rooms: RoomRow..., folded: FoldedMark? = nil) -> RoomSection {
+        RoomSection(id: id, kind: nil, title: .verbatim(text: id), rooms: rooms, folded: folded)
+    }
+
+    static let quiet = Indicator(count: 0, variant: nil, dot: false, highlighted: false, marked: false)
+
+    static func row(
+        _ rid: String, name: String? = nil, kind: RoomKind = .channel, indicator: Indicator = Records.quiet,
+        marks: Set<RowMark> = [], status: PresenceStatus? = nil, preview: String? = nil
+    ) -> RoomRow {
+        RoomRow(
+            rid: rid, kind: kind, name: name ?? rid, roomName: name ?? rid,
+            avatarUrl: "https://a.example.com/avatar/room/\(rid)", indicator: indicator,
+            favorite: marks.contains(.favorite), muted: marks.contains(.muted), readOnly: false,
+            encrypted: marks.contains(.encrypted), invited: marks.contains(.invited), hasDraft: marks.contains(.draft),
+            dmStatus: status, lastActivityMs: 1000,
+            preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) })
     }
 
     static func notice(_ number: Int) -> AccountNotice {

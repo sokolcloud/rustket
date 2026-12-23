@@ -1,0 +1,226 @@
+import Foundation
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+/// `mobile/rules/room-list.json`, which holds Android's rules too. A member or a word that is not known
+/// here, and one that is missing, fails the reading.
+struct RoomListTable: Decodable {
+    let content: [ContentCase]
+    let strip: [StripCase]
+    let time: [TimeCase]
+
+    static func read() throws -> RoomListTable {
+        // <repo>/mobile/ios/RustketKitTests/Support/RuleTable.swift
+        var mobile = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { mobile.deleteLastPathComponent() }
+        let folder = KitFiles.folder("rules", root: mobile, bundleOf: RoomListRulesTests.self)
+        let data = try Data(contentsOf: folder.appendingPathComponent("room-list.json"))
+        return try JSONDecoder().decode(RoomListTable.self, from: data)
+    }
+
+    private enum Member: String, CodingKey, CaseIterable { case content, strip, time, link }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        content = try members.decode([ContentCase].self, forKey: .content)
+        strip = try members.decode([StripCase].self, forKey: .strip)
+        time = try members.decode([TimeCase].self, forKey: .time)
+    }
+}
+
+struct ContentCase: Decodable {
+    let name: String
+    let filter: String
+    let revision: UInt64
+    let rooms: Int
+    let loaded: Bool
+    let wanted: String
+    let shows: Shows
+
+    enum Shows: String, Decodable { case searching, loading, rooms, nothingFound, noRooms }
+
+    private enum Member: String, CodingKey, CaseIterable { case name, filter, revision, rooms, loaded, wanted, shows }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        filter = try members.decode(String.self, forKey: .filter)
+        revision = try members.decode(UInt64.self, forKey: .revision)
+        rooms = try members.decode(Int.self, forKey: .rooms)
+        loaded = try members.decode(Bool.self, forKey: .loaded)
+        wanted = try members.decode(String.self, forKey: .wanted)
+        shows = try members.decode(Shows.self, forKey: .shows)
+    }
+}
+
+struct StripCase: Decodable {
+    let name: String
+    let phase: AccountPhase
+    let connection: Connection
+    let sync: SyncStatus
+    let saved: SavedLine?
+    let elapsedMs: Int64
+    let delayMs: Int64
+    let lines: [Line]
+
+    struct Line: Decodable, Equatable {
+        let key: String
+        let detail: String?
+        let retry: Bool
+
+        private enum Member: String, CodingKey, CaseIterable { case key, detail, retry }
+
+        init(_ line: StatusLine) {
+            key = line.text.key
+            detail = line.detail?.key
+            retry = line.retry
+        }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            key = try members.decode(String.self, forKey: .key)
+            detail = try members.decode(String?.self, forKey: .detail)
+            retry = try members.decode(Bool.self, forKey: .retry)
+        }
+    }
+
+    private enum Member: String, CodingKey, CaseIterable {
+        case name, phase, connection, sync, saved, elapsedMs, delayMs, lines
+    }
+    private enum Phase: String, Decodable { case signedIn, suspended }
+    private enum SavedMember: String, CodingKey, CaseIterable { case time }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        switch try members.decode(Phase.self, forKey: .phase) {
+        case .signedIn: phase = .signedIn
+        case .suspended: phase = .suspended
+        }
+        connection = try Self.connection(members.superDecoder(forKey: .connection))
+        sync = try Self.sync(members.superDecoder(forKey: .sync))
+        if try members.decodeNil(forKey: .saved) {
+            saved = nil
+        } else {
+            let line = try members.superDecoder(forKey: .saved).members(SavedMember.self)
+            saved = SavedLine(time: try line.decode(String?.self, forKey: .time))
+        }
+        elapsedMs = try members.decode(Int64.self, forKey: .elapsedMs)
+        delayMs = try members.decode(Int64.self, forKey: .delayMs)
+        lines = try members.decode([Line].self, forKey: .lines)
+    }
+
+    private enum Reason: String, Decodable {
+        case network, timeout, tls
+
+        var info: ErrorInfo {
+            switch self {
+            case .network: ErrorInfo(kind: .network, reason: nil)
+            case .timeout: ErrorInfo(kind: .timeout, reason: nil)
+            case .tls: ErrorInfo(kind: .tls, reason: nil)
+            }
+        }
+    }
+
+    private enum Attempt: String, CodingKey, CaseIterable { case attempt, retryInMs, reason }
+
+    private static func connection(_ decoder: Decoder) throws -> Connection {
+        enum Word: String, Decodable { case offline, connecting, online }
+        enum Failed: String, CodingKey, CaseIterable { case failed }
+        enum Reconnecting: String, CodingKey, CaseIterable { case reconnecting }
+        if let word = try decoder.word(Word.self) {
+            switch word {
+            case .offline: return .offline
+            case .connecting: return .connecting
+            case .online: return .online
+            }
+        }
+        if let failed = try? decoder.members(Failed.self) {
+            return .failed(error: try failed.decode(Reason.self, forKey: .failed).info)
+        }
+        let value = try decoder.members(Reconnecting.self).superDecoder(forKey: .reconnecting).members(Attempt.self)
+        return .reconnecting(
+            attempt: try value.decode(UInt32.self, forKey: .attempt),
+            retryInMs: try value.decode(UInt64?.self, forKey: .retryInMs),
+            reason: try value.decode(Reason?.self, forKey: .reason)?.info)
+    }
+
+    private static func sync(_ decoder: Decoder) throws -> SyncStatus {
+        enum Word: String, Decodable { case idle, loading }
+        enum Retrying: String, CodingKey, CaseIterable { case retrying }
+        if let word = try decoder.word(Word.self) {
+            switch word {
+            case .idle: return .idle
+            case .loading: return .loading
+            }
+        }
+        let value = try decoder.members(Retrying.self).superDecoder(forKey: .retrying).members(Attempt.self)
+        return .retrying(
+            attempt: try value.decode(UInt32.self, forKey: .attempt),
+            retryInMs: try value.decode(UInt64.self, forKey: .retryInMs),
+            error: try value.decode(Reason.self, forKey: .reason).info)
+    }
+}
+
+struct TimeCase: Decodable {
+    let name: String
+    let at: Date
+    let now: Date
+    let zone: TimeZone
+    let shows: String
+
+    private static let words = Set(
+        ["time", "yesterday", "dayMonth", "full"] + (0...6).map { "weekday_\($0)" })
+
+    private enum Member: String, CodingKey, CaseIterable { case name, at, now, zone, shows }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        func moment(_ member: Member) throws -> Date {
+            let text = try members.decode(String.self, forKey: member)
+            let pattern = #"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$"#
+            guard text.range(of: pattern, options: .regularExpression) != nil,
+                let date = ISO8601DateFormatter().date(from: text)
+            else { throw Unknown(what: "time") }
+            return date
+        }
+        name = try members.decode(String.self, forKey: .name)
+        at = try moment(.at)
+        now = try moment(.now)
+        guard let zone = TimeZone(identifier: try members.decode(String.self, forKey: .zone)) else {
+            throw Unknown(what: "zone")
+        }
+        self.zone = zone
+        shows = try members.decode(String.self, forKey: .shows)
+        guard Self.words.contains(shows) else { throw Unknown(what: "form of a time") }
+    }
+}
+
+struct Unknown: Error { let what: String }
+
+private struct AnyMember: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+extension Decoder {
+    /// An object with exactly these members.
+    fileprivate func members<Key: CodingKey & CaseIterable>(_ keys: Key.Type) throws -> KeyedDecodingContainer<Key> {
+        let given = Set(try container(keyedBy: AnyMember.self).allKeys.map(\.stringValue))
+        guard given == Set(Key.allCases.map(\.stringValue)) else {
+            throw Unknown(what: "members of \(codingPath.map(\.stringValue)): \(given.sorted())")
+        }
+        return try container(keyedBy: keys)
+    }
+
+    /// Nil: an object stands there.
+    fileprivate func word<Word: Decodable>(_ type: Word.Type) throws -> Word? {
+        if (try? container(keyedBy: AnyMember.self)) != nil { return nil }
+        return try singleValueContainer().decode(type)
+    }
+}

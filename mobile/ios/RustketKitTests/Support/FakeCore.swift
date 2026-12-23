@@ -36,6 +36,8 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     /// The ids of the removals asked for, in order.
     var removals: [String] { lock.withLock { removed } }
 
+    func fake(_ id: String) -> FakeAccount? { lock.withLock { known.first { $0.id == id } } }
+
     // What the test sets.
 
     /// Runs before the server goes; when it throws, the server stays.

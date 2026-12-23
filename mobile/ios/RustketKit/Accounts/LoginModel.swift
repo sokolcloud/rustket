@@ -182,9 +182,9 @@ public final class LoginModel {
         await begin(nil, .webApp, offerContinue: false)
     }
 
-    /// Not while a link from outside is looked at: it may be for this same sign-in, and its answer would
+    /// Not while a link is looked at, another workspace's too: it may be for this same sign-in, and its answer would
     /// close the window under the person. Every other step begins a sign-in of its own, or ends this one.
-    public var canOpenAgain: Bool { browser != nil && !locked && windows.outsideLinks == 0 }
+    public var canOpenAgain: Bool { browser != nil && !locked && windows.linksUnderWay == 0 }
 
     /// The same address once more.
     public func openAgain() {
@@ -294,7 +294,7 @@ public final class LoginModel {
             // Its time is over: no notice says so of one that comes back by a link. When a link from outside
             // is looked at, that one may have ended it, and its answer tells.
             if isCutOff, visit?.answer == nil, completion == .deepLink, case .signedOut = state.phase,
-                windows.outsideLinks == 0
+                windows.linksUnderWay == 0
             {
                 tell(L10n.mobile_notice_browser_login_timeout(server: address()))
             }

@@ -86,6 +86,12 @@ final class AccountFeed {
         onRoomList(list)
     }
 
+    /// The list as it is now: once a session's state is there, no older session's.
+    func readList() {
+        guard let calls else { return }
+        offer(calls.roomList())
+    }
+
     /// A finished stream still gives what it has buffered: `offer` drops it.
     func close() {
         guard let calls else { return }

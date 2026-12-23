@@ -156,7 +156,7 @@ final class SignInGalleryWalk: XCTestCase {
         XCTAssertEqual(walk.element("code.field").elementType, .secureTextField)
     }
 
-    /// The interim screen, the menu, the question before a removal, and the end by the server.
+    /// "My account", the menu, the question before a removal, and the end by the server.
     @MainActor
     func testHome() async throws {
         let walk = try Walk(self)

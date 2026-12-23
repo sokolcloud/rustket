@@ -1,0 +1,46 @@
+import RustketCore
+import RustketKit
+import SwiftUI
+
+/// A workspace's rooms and what is open over them.
+struct HomeStack: View {
+    let title: TextLabel?
+    let app: AppModel
+    let account: AccountModel
+
+    @Environment(\.texts) private var texts
+    @AccessibilityFocusState private var onTitle: Bool
+    @State private var hasLanded = false
+
+    var body: some View {
+        let connection = account.said.key(account.state)
+        NavigationStack(path: path) {
+            RoomListScreen(app: app, account: account, onTitle: $onTitle)
+                .navigationDestination(for: HomePlace.self) { place in
+                    switch place {
+                    case .room(let rid): RoomPlaceScreen(account: account, rid: rid)
+                    case .account: AccountScreen(title: title, app: app, account: account)
+                    }
+                }
+        }
+        // A new screen begins at its title, which stands behind the menu in the bar. Once: after a page
+        // VoiceOver goes back to the row by itself.
+        .task(id: app.browser.isUp) {
+            guard !app.browser.isUp, !hasLanded else { return }
+            hasLanded = true
+            onTitle = true
+        }
+        // The connection's one voice.
+        .task(id: connection) {
+            do { try await Task.sleep(for: account.said.wait(connection)) } catch { return }
+            if let sentence = account.said.next(connection) { Say.sentence(sentence, in: texts) }
+        }
+    }
+
+    private var path: Binding<[HomePlace]> {
+        Binding(
+            // A stack that is going does not show the next workspace's places.
+            get: { app.selectedAccount?.id == account.id ? app.places : [] },
+            set: { app.setPath($0, for: account.id) })
+    }
+}

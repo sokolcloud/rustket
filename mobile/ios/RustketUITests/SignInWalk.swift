@@ -140,10 +140,12 @@ final class SignInWalk: XCTestCase {
         try await walk.needAlert("app.remove_title")
         try await walk.shoot("workspaces-04-remove")
         try await walk.answer("app.remove_confirm")
-        // The name is the other one's alone again.
+        // The name is the other one's alone again, and its rooms show: "My account" went with the workspace.
+        let rooms = try walk.roomsTitle(Mock.demoName)
         try await walk.need("the workspace is not removed") {
-            walk.element("workspace.name").exists && walk.element("workspace.name").label == Mock.demoName
+            walk.element("rooms.title").exists && walk.element("rooms.title").label == rooms
         }
+        XCTAssertFalse(walk.element("home.user").exists, "\"My account\" is open for the next workspace")
         try await walk.expectHome(titled: Mock.demoName)
         XCTAssertEqual(walk.element("workspace.address").value as? String, second.address)
         try await walk.openMenu()

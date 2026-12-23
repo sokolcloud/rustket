@@ -126,8 +126,8 @@ final class Phone {
     /// Waits for the loaded list, which holds at least `rooms`; the names of all its rooms.
     @discardableResult
     func loaded(_ account: AccountModel, holds rooms: Set<String>) async throws -> [String] {
-        try await waitUntil("the list loaded", timeout: 30) { account.roomList.loaded }
-        let names = account.roomList.sections.flatMap { $0.rooms.map(\.name) }
+        try await waitUntil("the list loaded", timeout: 30) { account.rooms.latest.loaded }
+        let names = account.rooms.latest.sections.flatMap { $0.rooms.map(\.name) }
         XCTAssertTrue(rooms.isSubset(of: names), "missing: \(rooms.subtracting(names))")
         return names
     }

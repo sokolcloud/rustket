@@ -27,22 +27,22 @@ final class AccountModelTests: XCTestCase {
     }
 
     func testItStartsWithWhatTheAccountShows() async throws {
-        account.set(Records.state(4, phase: .restoring, login: Records.login(options: nil)))
+        account.set(Records.state(4, phase: .suspended))
         account.set(Records.list(3))
         let model = model()
         defer { model.close() }
         XCTAssertEqual(model.id, "a")
         XCTAssertEqual(model.info, Records.info())
-        XCTAssertEqual(model.state.phase, .restoring)
-        XCTAssertEqual(model.roomList.revision, 3)
+        XCTAssertEqual(model.state.phase, .suspended)
+        XCTAssertEqual(model.rooms.latest.revision, 3)
         // The first state and list count for the order too.
         try account.observer?.onState(state: Records.state(3))
         try account.observer?.onRoomList(list: Records.list(2, loaded: true))
         try await quietWindow(0.1)
-        XCTAssertEqual(model.roomList.revision, 3)
+        XCTAssertEqual(model.rooms.latest.revision, 3)
         account.set(Records.list(5, loaded: true))
         try account.observer?.onRoomList(list: account.roomList())
-        try await waitUntil("the list") { model.roomList.loaded }
+        try await waitUntil("the list") { model.rooms.latest.loaded }
         XCTAssertEqual(model.state.revision, 4)
     }
 

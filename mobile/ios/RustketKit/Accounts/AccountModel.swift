@@ -11,15 +11,19 @@ public final class AccountModel: Identifiable {
     public private(set) var info: AccountInfo
     public private(set) var state: AccountSnapshot
     /// When `state` was shown: its `retryInMs` counts from then.
-    public private(set) var stateSince = ContinuousClock.now
-    public private(set) var roomList: RoomListSnapshot
+    public private(set) var stateSince: ContinuousClock.Instant
+    public let rooms: RoomListModel
+    public let strip: StripModel
+    public let said = ConnectionSaid()
     public let login: LoginModel
     public private(set) var signingOut = false
 
     @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored private let clock: ModelClock
     /// Which sign-out `signingOut` belongs to.
     @ObservationIgnored private var signOuts = 0
     @ObservationIgnored private let onShow: @MainActor () -> Void
+    @ObservationIgnored private let onLeft: @MainActor () -> Void
     @ObservationIgnored private let onSignedIn: @MainActor () -> Void
     @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
@@ -33,11 +37,14 @@ public final class AccountModel: Identifiable {
         weak var account: AccountModel?
     }
 
-    /// `onShow` runs after each state shown, `onSignedIn` before it when the account became signed in; `onNotice` gets the notices once the state from before each
-    /// is shown; `onLink` the address that the account's browser window gave back, with the window's
-    /// number; `tell` posts a message.
+    /// `onShow` runs after each state shown, `onSignedIn` before it when the account became signed in,
+    /// `onLeft` when whoever was signed in no longer is, `onList` after each list of rooms; `onNotice` gets
+    /// the notices once the state from before each is shown; `onLink` the address that the account's browser
+    /// window gave back, with the window's number; `tell` posts a message.
     init(
-        calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, onShow: @escaping @MainActor () -> Void,
+        calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
+        onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
+        onList: @escaping @MainActor () -> Void = {},
         onSignedIn: @escaping @MainActor () -> Void,
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
@@ -47,14 +54,20 @@ public final class AccountModel: Identifiable {
         let state = calls.state()
         self.calls = calls
         self.tracker = tracker
+        self.clock = clock
         self.onShow = onShow
+        self.onLeft = onLeft
         self.onSignedIn = onSignedIn
         self.tell = tell
         self.log = log
         id = calls.serverId()
         info = calls.info()
         self.state = state
-        roomList = calls.roomList()
+        stateSince = clock.now()
+        let strip = StripModel(clock: clock)
+        let rooms = RoomListModel(strip: strip)
+        self.strip = strip
+        self.rooms = rooms
         login = LoginModel(
             calls: calls, tracker: tracker, windows: browser, state: state,
             address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,
@@ -63,12 +76,14 @@ public final class AccountModel: Identifiable {
         let feed = AccountFeed(
             calls: calls,
             onState: { [weak self] in self?.show($0) },
-            onRoomList: { [weak self] in self?.roomList = $0 },
+            onRoomList: {
+                rooms.take($0)
+                onList()
+            },
             onNotice: onNotice)
         self.feed = feed
-        // The revisions already shown.
+        // The state already shown; the list comes with it when somebody is signed in.
         feed.offer(state)
-        feed.offer(roomList)
     }
 
     /// One at a time. Signs out on this device also when the server cannot be asked; the sentence
@@ -96,6 +111,12 @@ public final class AccountModel: Identifiable {
         calls?.reconnect()
     }
 
+    /// The app came to the front or went to the background.
+    func scene(inFront: Bool) {
+        if !inFront { rooms.letGo() }
+        strip.scene(inFront: inFront)
+    }
+
     /// Whether an encryption password that leaving would delete was not saved yet.
     func pendingPassphrase() async throws -> Bool {
         guard let calls else { throw FfiError.AccountStopped }
@@ -106,6 +127,8 @@ public final class AccountModel: Identifiable {
         feed?.close()
         feed = nil
         login.close()
+        rooms.close()
+        strip.close()
         calls = nil
     }
 
@@ -121,9 +144,17 @@ public final class AccountModel: Identifiable {
         let next = calls.info()
         if !next.url.isEmpty { info = next }
         // A call that changed nothing brings the same state again: its times go on.
-        if state.revision != self.state.revision { stateSince = .now }
+        if state.revision != self.state.revision { stateSince = clock.now() }
         let entered = state.phase == .signedIn && self.state.phase != .signedIn
         self.state = state
+        let session = rooms.take(state)
+        if session == .left || session == .replaced {
+            strip.drop()
+            said.drop()
+            onLeft()
+        }
+        if session != .left, [.signedIn, .suspended].contains(state.phase) { strip.show(state, at: stateSince) }
+        if session == .entered || session == .replaced { feed?.readList() }
         if case .signedOut = state.phase { signingOut = false }
         login.show(state)
         if entered { onSignedIn() }
