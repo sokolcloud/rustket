@@ -234,7 +234,7 @@
     <string name="e2e_msg_waiting">正在等待聊天室的加密密钥…</string>
     <string name="e2e_password_label">E2EE 密码</string>
     <string name="e2e_remove_anyway">仍然移除</string>
-    <string name="e2e_remove_warning_body">你尚未保存端到端加密密码。移除此服务器时它将从此设备上删除，没有它，重新添加服务器并登录后将无法读取加密消息。</string>
+    <string name="e2e_remove_warning_body">你尚未保存端到端加密密码。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。</string>
     <string name="e2e_reset_no_key">该聊天室还没有加密密钥</string>
     <string name="e2e_reset_not_ready">此设备上的端到端加密尚未就绪</string>
     <string name="e2e_reset_room_key">重置加密密钥</string>
@@ -413,7 +413,7 @@
     <string name="mobile_e2e_lost_password_hint">丢失了此密码？请在网页版或桌面应用中重置你的加密密钥。之后将无法读取以前的加密消息。</string>
     <string name="mobile_e2e_lost_password_reset_hint">丢失了此密码？唯一的办法是重置你的加密密钥。之后将无法读取以前的加密消息。</string>
     <string name="mobile_e2e_remove_signed_out_body">此设备上仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。</string>
-    <string name="mobile_e2e_remove_unsure">此服务器的端到端加密密码可能尚未保存，且现在无法显示。移除此服务器时它将从此设备上删除，没有它，重新添加服务器并登录后将无法读取加密消息。</string>
+    <string name="mobile_e2e_remove_unsure">此工作区的端到端加密密码可能尚未保存，且现在无法显示。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。</string>
     <string name="mobile_e2e_reset_done">%1$s。%2$s</string>
     <string name="mobile_e2e_reset_failed_why">加密密钥未重置：%1$s</string>
     <string name="mobile_e2e_reset_maybe">未收到响应：加密密钥可能已被重置。如果是这样，你很快会被退出登录。</string>
@@ -495,12 +495,14 @@
     <string name="mobile_link_room_not_found">此聊天室不在你的列表中：你可能不是其成员。</string>
     <string name="mobile_login_checking_code">正在检查验证码…</string>
     <string name="mobile_login_no_browser">没有可用于登录的浏览器。</string>
+    <string name="mobile_login_not_returned">浏览器返回的结果与此工作区不符。如果此工作区的网址不是 %1$s，请用它的实际网址添加工作区。</string>
     <string name="mobile_login_options_failed">无法加载登录选项：%1$s</string>
     <string name="mobile_login_options_loading">正在加载登录选项…</string>
     <string name="mobile_login_pending_link">浏览器将登录交回后，应用会自动继续。</string>
     <string name="mobile_login_pending_polling">在浏览器中完成后，请返回应用。</string>
     <string name="mobile_login_pending_title">请在浏览器中完成登录</string>
     <string name="mobile_login_rejected">服务器不再接受你的会话，请重新登录。</string>
+    <string name="mobile_login_secrets_memory">目前无法使用设备的安全存储。应用重新启动后，你需要重新登录。</string>
     <string name="mobile_login_signing_in">正在登录…</string>
     <string name="mobile_login_tfa_email_help_unknown">我们已向你的电子邮箱发送了验证码。</string>
     <string name="mobile_login_tfa_email_not_sent">未发送新邮件：请输入之前邮件中的验证码，或重新发送。</string>
@@ -627,6 +629,7 @@
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">没有可以打开此链接的应用。</string>
     <string name="mobile_room_not_sent_count">未发送的消息：%1$s</string>
+    <string name="mobile_room_not_yet">此测试版本暂时无法显示消息。不会将任何内容标记为已读。</string>
     <string name="mobile_room_open_failed">无法打开聊天室：%1$s</string>
     <string name="mobile_room_quick_reaction">用 %1$s 回应</string>
     <string name="mobile_room_quick_reaction_given">移除你的回应 %1$s</string>
@@ -651,6 +654,7 @@
     <string name="mobile_room_mark_unread">有未读消息</string>
     <string name="mobile_rooms_collapsed">已收起</string>
     <string name="mobile_rooms_expanded">已展开</string>
+    <string name="mobile_rooms_none_match">你的列表中没有匹配的聊天室。暂时无法搜索用户和消息。</string>
     <string name="mobile_rooms_view_title">聊天室列表显示方式</string>
     <plurals name="mobile_search_files">
         <item quantity="other">%1$d 个文件</item>

@@ -672,11 +672,11 @@ e2e.sign_out_warning_body:
   th: "คุณยังไม่ได้บันทึกรหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทาง รหัสผ่านจะถูกลบออกจากอุปกรณ์นี้เมื่อคุณออกจากระบบ และหากไม่มีรหัสผ่านนี้ คุณจะอ่านข้อความที่เข้ารหัสไม่ได้หลังจากลงชื่อเข้าใช้อีกครั้ง"
   zh: "你尚未保存端到端加密密码。退出登录时它将从此设备上删除，没有它，重新登录后将无法读取加密消息。"
 e2e.remove_warning_body:
-  en: "You have not saved your end-to-end encryption password yet. It is deleted from this device when you remove this server, and without it encrypted messages cannot be read after you add the server and sign in again."
-  ru: "Вы ещё не сохранили пароль сквозного шифрования. При удалении сервера он будет удалён с этого устройства, а без него после повторного добавления сервера и входа зашифрованные сообщения прочитать не получится."
-  es: "Aún no has guardado tu contraseña de cifrado de extremo a extremo. Se borra de este dispositivo al quitar este servidor y, sin ella, los mensajes cifrados no se podrán leer cuando vuelvas a añadir el servidor e iniciar sesión."
-  th: "คุณยังไม่ได้บันทึกรหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทาง รหัสผ่านจะถูกลบออกจากอุปกรณ์นี้เมื่อคุณนำเซิร์ฟเวอร์นี้ออก และหากไม่มีรหัสผ่านนี้ คุณจะอ่านข้อความที่เข้ารหัสไม่ได้หลังจากเพิ่มเซิร์ฟเวอร์และลงชื่อเข้าใช้อีกครั้ง"
-  zh: "你尚未保存端到端加密密码。移除此服务器时它将从此设备上删除，没有它，重新添加服务器并登录后将无法读取加密消息。"
+  en: "You have not saved your end-to-end encryption password yet. It is deleted from this device when you remove this workspace, and without it encrypted messages cannot be read after you add the workspace and sign in again."
+  ru: "Вы ещё не сохранили пароль сквозного шифрования. При удалении рабочего пространства он будет удалён с этого устройства, а без него после повторного добавления рабочего пространства и входа зашифрованные сообщения прочитать не получится."
+  es: "Aún no has guardado tu contraseña de cifrado de extremo a extremo. Se borra de este dispositivo al quitar este espacio de trabajo y, sin ella, los mensajes cifrados no se podrán leer cuando vuelvas a añadirlo e iniciar sesión."
+  th: "คุณยังไม่ได้บันทึกรหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทาง รหัสผ่านจะถูกลบออกจากอุปกรณ์นี้เมื่อคุณนำเวิร์กสเปซนี้ออก และหากไม่มีรหัสผ่านนี้ คุณจะอ่านข้อความที่เข้ารหัสไม่ได้หลังจากเพิ่มเวิร์กสเปซและลงชื่อเข้าใช้อีกครั้ง"
+  zh: "你尚未保存端到端加密密码。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。"
 e2e.sign_out_warning_hint:
   en: "Copy it to a safe place, such as a password manager, before you continue."
   ru: "Прежде чем продолжить, скопируйте его в надёжное место, например в менеджер паролей."

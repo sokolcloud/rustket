@@ -738,7 +738,7 @@ public enum L10n {
     /// Remove anyway
     public static let e2e_remove_anyway = LocalizedText(key: "e2e.remove_anyway", args: [])
 
-    /// You have not saved your end-to-end encryption password yet. It is deleted from this device when you remove this server, and without it encrypted messages cannot be read after you add the server and sign in again.
+    /// You have not saved your end-to-end encryption password yet. It is deleted from this device when you remove this workspace, and without it encrypted messages cannot be read after you add the workspace and sign in again.
     public static let e2e_remove_warning_body = LocalizedText(key: "e2e.remove_warning_body", args: [])
 
     /// The room has no encryption key yet
@@ -1203,7 +1203,7 @@ public enum L10n {
         LocalizedText(key: "mobile.confirm.server", args: [TextArg(name: "server", value: server.textValue)])
     }
 
-    /// User name: %{username}
+    /// Username: %{username}
     public static func mobile_confirm_username(username: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.confirm.username", args: [TextArg(name: "username", value: username.textValue)])
     }
@@ -1325,7 +1325,7 @@ public enum L10n {
     /// An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again.
     public static let mobile_e2e_remove_signed_out_body = LocalizedText(key: "mobile.e2e.remove_signed_out_body", args: [])
 
-    /// An end-to-end encryption password of this server may not be saved yet, and it cannot be shown now. It is deleted from this device when you remove this server, and without it encrypted messages cannot be read after you add the server and sign in again.
+    /// An end-to-end encryption password of this workspace may not be saved yet, and it cannot be shown now. It is deleted from this device when you remove this workspace, and without it encrypted messages cannot be read after you add the workspace and sign in again.
     public static let mobile_e2e_remove_unsure = LocalizedText(key: "mobile.e2e.remove_unsure", args: [])
 
     /// %{done}. %{then}
@@ -1582,8 +1582,13 @@ public enum L10n {
     /// Checking the code…
     public static let mobile_login_checking_code = LocalizedText(key: "mobile.login.checking_code", args: [])
 
-    /// No browser is installed to sign in with.
+    /// The browser window could not be opened. Try again.
     public static let mobile_login_no_browser = LocalizedText(key: "mobile.login.no_browser", args: [])
+
+    /// The browser's answer did not fit this workspace. If its web address differs from %{server}, add the workspace with that address.
+    public static func mobile_login_not_returned(server: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.login.not_returned", args: [TextArg(name: "server", value: server.textValue)])
+    }
 
     /// Could not load the sign-in options: %{error}
     public static func mobile_login_options_failed(error: some TextArgument) -> LocalizedText {
@@ -1593,10 +1598,10 @@ public enum L10n {
     /// Loading sign-in options…
     public static let mobile_login_options_loading = LocalizedText(key: "mobile.login.options_loading", args: [])
 
-    /// The app continues by itself when the browser hands the sign-in back.
+    /// The sign-in window is closed. Open it again to go on.
     public static let mobile_login_pending_link = LocalizedText(key: "mobile.login.pending_link", args: [])
 
-    /// When you are done in the browser, return to the app.
+    /// If you have finished signing in, the app continues by itself in a moment.
     public static let mobile_login_pending_polling = LocalizedText(key: "mobile.login.pending_polling", args: [])
 
     /// Finish signing in with your browser
@@ -1604,6 +1609,9 @@ public enum L10n {
 
     /// The server no longer accepts your session. Sign in again.
     public static let mobile_login_rejected = LocalizedText(key: "mobile.login.rejected", args: [])
+
+    /// The device's secure storage cannot be used now. You will have to sign in again after the app restarts.
+    public static let mobile_login_secrets_memory = LocalizedText(key: "mobile.login.secrets_memory", args: [])
 
     /// Signing in…
     public static let mobile_login_signing_in = LocalizedText(key: "mobile.login.signing_in", args: [])
@@ -2015,6 +2023,9 @@ public enum L10n {
         LocalizedText(key: "mobile.room.not_sent_count", args: [TextArg(name: "count", value: count.textValue)])
     }
 
+    /// This test version cannot show messages yet. Nothing is marked as read.
+    public static let mobile_room_not_yet = LocalizedText(key: "mobile.room.not_yet", args: [])
+
     /// Couldn't open the room: %{error}
     public static func mobile_room_open_failed(error: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.open_failed", args: [TextArg(name: "error", value: error.textValue)])
@@ -2098,6 +2109,9 @@ public enum L10n {
 
     /// Expanded
     public static let mobile_rooms_expanded = LocalizedText(key: "mobile.rooms.expanded", args: [])
+
+    /// No room in your list matches. People and messages cannot be searched yet.
+    public static let mobile_rooms_none_match = LocalizedText(key: "mobile.rooms.none_match", args: [])
 
     /// Room list display
     public static let mobile_rooms_view_title = LocalizedText(key: "mobile.rooms.view_title", args: [])

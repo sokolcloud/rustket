@@ -234,7 +234,7 @@
     <string name="e2e_msg_waiting">Ожидание ключа шифрования комнаты…</string>
     <string name="e2e_password_label">Пароль E2E</string>
     <string name="e2e_remove_anyway">Всё равно удалить</string>
-    <string name="e2e_remove_warning_body">Вы ещё не сохранили пароль сквозного шифрования. При удалении сервера он будет удалён с этого устройства, а без него после повторного добавления сервера и входа зашифрованные сообщения прочитать не получится.</string>
+    <string name="e2e_remove_warning_body">Вы ещё не сохранили пароль сквозного шифрования. При удалении рабочего пространства он будет удалён с этого устройства, а без него после повторного добавления рабочего пространства и входа зашифрованные сообщения прочитать не получится.</string>
     <string name="e2e_reset_no_key">У комнаты ещё нет ключа шифрования</string>
     <string name="e2e_reset_not_ready">Сквозное шифрование на этом устройстве не готово</string>
     <string name="e2e_reset_room_key">Сбросить ключи шифрования</string>
@@ -419,7 +419,7 @@
     <string name="mobile_e2e_lost_password_hint">Потеряли пароль? Сбросьте ключи шифрования в веб- или настольном приложении. После этого старые зашифрованные сообщения прочитать не получится.</string>
     <string name="mobile_e2e_lost_password_reset_hint">Потеряли пароль? Вернуть доступ можно только сбросом ключей шифрования. После этого старые зашифрованные сообщения прочитать не получится.</string>
     <string name="mobile_e2e_remove_signed_out_body">На этом устройстве хранится пароль шифрования, который так и не был сохранён, и он будет удалён. Чтобы увидеть и сохранить его, отмените удаление и войдите снова.</string>
-    <string name="mobile_e2e_remove_unsure">Пароль сквозного шифрования для этого сервера, возможно, ещё не сохранён, а показать его сейчас нельзя. При удалении сервера он будет удалён с этого устройства, а без него после повторного добавления сервера и входа зашифрованные сообщения прочитать не получится.</string>
+    <string name="mobile_e2e_remove_unsure">Пароль сквозного шифрования для этого рабочего пространства, возможно, ещё не сохранён, а показать его сейчас нельзя. При удалении рабочего пространства он будет удалён с этого устройства, а без него после повторного добавления рабочего пространства и входа зашифрованные сообщения прочитать не получится.</string>
     <string name="mobile_e2e_reset_done">%1$s. %2$s</string>
     <string name="mobile_e2e_reset_failed_why">Ключи шифрования не сброшены: %1$s</string>
     <string name="mobile_e2e_reset_maybe">Ответ не получен: ключи шифрования могли быть сброшены. Если это так, вы скоро выйдете из аккаунта.</string>
@@ -513,12 +513,14 @@
     <string name="mobile_link_room_not_found">Этой комнаты нет в вашем списке: возможно, вы в ней не состоите.</string>
     <string name="mobile_login_checking_code">Проверка кода…</string>
     <string name="mobile_login_no_browser">Не найден браузер, через который можно войти.</string>
+    <string name="mobile_login_not_returned">Ответ браузера не подошёл этому рабочему пространству. Если его веб-адрес отличается от %1$s, добавьте рабочее пространство с тем адресом.</string>
     <string name="mobile_login_options_failed">Не удалось загрузить способы входа: %1$s</string>
     <string name="mobile_login_options_loading">Загрузка способов входа…</string>
     <string name="mobile_login_pending_link">Приложение продолжит само, когда браузер передаст ему вход.</string>
     <string name="mobile_login_pending_polling">Когда закончите в браузере, вернитесь в приложение.</string>
     <string name="mobile_login_pending_title">Завершите вход в браузере</string>
     <string name="mobile_login_rejected">Сервер больше не принимает ваш сеанс. Войдите снова.</string>
+    <string name="mobile_login_secrets_memory">Защищённое хранилище устройства сейчас недоступно. После перезапуска приложения потребуется войти снова.</string>
     <string name="mobile_login_signing_in">Выполняется вход…</string>
     <string name="mobile_login_tfa_email_help_unknown">Мы отправили код на ваш e-mail.</string>
     <string name="mobile_login_tfa_email_not_sent">Новое письмо не отправлялось: введите код из предыдущего письма или отправьте код ещё раз.</string>
@@ -645,6 +647,7 @@
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
     <string name="mobile_room_not_sent_count">Не отправлено сообщений: %1$s</string>
+    <string name="mobile_room_not_yet">Эта тестовая версия пока не показывает сообщения. Ничего не отмечается прочитанным.</string>
     <string name="mobile_room_open_failed">Не удалось открыть комнату: %1$s</string>
     <string name="mobile_room_quick_reaction">Реакция %1$s</string>
     <string name="mobile_room_quick_reaction_given">Убрать свою реакцию %1$s</string>
@@ -669,6 +672,7 @@
     <string name="mobile_room_mark_unread">Есть непрочитанные сообщения</string>
     <string name="mobile_rooms_collapsed">Свёрнуто</string>
     <string name="mobile_rooms_expanded">Развёрнуто</string>
+    <string name="mobile_rooms_none_match">В вашем списке нет подходящих комнат. Искать людей и сообщения пока нельзя.</string>
     <string name="mobile_rooms_view_title">Вид списка комнат</string>
     <plurals name="mobile_search_files">
         <item quantity="one">%1$d файл</item>
