@@ -60,7 +60,6 @@
     <string name="add_server_cancel">取消</string>
     <string name="add_server_connect">连接</string>
     <string name="add_server_duplicate">该工作区已添加。</string>
-    <string name="add_server_invalid_url">地址无效：%1$s</string>
     <string name="add_server_subtitle">请输入你的 Rocket.Chat 服务器地址。</string>
     <string name="add_server_title">添加工作区</string>
     <string name="add_server_url_help">可以省略 https://。</string>
@@ -101,7 +100,6 @@
     <string name="connection_reconnecting">连接已断开，正在重新连接（第 %1$s 次尝试）…</string>
     <string name="connection_reconnecting_reason">无法连接。%2$s正在重新连接（第 %1$s 次尝试）…</string>
     <string name="connection_retry">立即重试</string>
-    <string name="connection_sync_failed">无法加载工作区（%1$s），正在重试…</string>
     <string name="create_room_broadcast">广播</string>
     <string name="create_room_broadcast_help">成员只读；回复将发送到私聊</string>
     <string name="create_room_create">创建</string>
@@ -258,7 +256,6 @@
     <string name="errors_not_rocketchat">这似乎不是 Rocket.Chat 服务器。</string>
     <string name="errors_rate_limited">请求过多，请稍候。</string>
     <string name="errors_timeout">服务器未及时响应。</string>
-    <string name="errors_tls">安全连接失败：%1$s</string>
     <string name="errors_two_factor_invalid">验证码无效。</string>
     <string name="errors_unauthorized">用户名或密码错误。</string>
     <string name="later_custom_past">请选择将来的时间</string>
@@ -427,7 +424,9 @@
     <string name="mobile_error_account_stopped">此工作区已停止，请重试。</string>
     <string name="mobile_error_cancelled">已取消。</string>
     <string name="mobile_error_certificate">服务器的证书不受信任。</string>
+    <string name="mobile_error_internal">出现错误。</string>
     <string name="mobile_error_invalid_url">这不是有效的服务器地址。</string>
+    <string name="mobile_error_invalid_url_reason">这不是有效的服务器地址（%1$s）。</string>
     <string name="mobile_error_no_login">此登录已不在进行中，请重新开始。</string>
     <string name="mobile_error_not_connected">登录选项尚未加载，请稍后重试。</string>
     <string name="mobile_error_not_initialized">无法在此设备上设置安全连接。</string>
@@ -441,6 +440,7 @@
     <string name="mobile_error_server">服务器报告错误：%1$s。</string>
     <string name="mobile_error_server_generic">服务器报告了错误。</string>
     <string name="mobile_error_tls">安全连接失败。</string>
+    <string name="mobile_error_tls_reason">安全连接失败（%1$s）。</string>
     <string name="mobile_error_two_factor_attempts">错误验证码次数过多：之前发送的验证码已失效。请发送新验证码并输入。</string>
     <string name="mobile_error_unauthorized_other">服务器拒绝了登录。</string>
     <string name="mobile_error_unknown_server">此工作区已不在应用中。</string>
@@ -728,6 +728,7 @@
     <string name="mobile_status_saving">正在设置你的状态…</string>
     <string name="mobile_status_text_cut">此状态消息太长，无法在此编辑。</string>
     <string name="mobile_status_unsupported">此服务器不支持此操作。</string>
+    <string name="mobile_sync_failed">无法加载工作区。%1$s正在重试…</string>
     <string name="mobile_sync_idle">已是最新</string>
     <string name="mobile_terms_point_moderation">每个工作区由其管理员运营。你在 Rustket 中发送的举报（举报、举报用户）会送达工作区的版主，他们可以删除内容并暂停或删除账号。</string>
     <string name="mobile_terms_point_privacy">Rustket 的开发者不运营你的聊天服务器，应用也不会把你的任何消息发送给开发者。你的消息会发送到你添加的服务器；通知通过 Google 的 Firebase Cloud Messaging 送达此设备。</string>

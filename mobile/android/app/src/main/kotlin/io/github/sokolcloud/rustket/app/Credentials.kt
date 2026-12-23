@@ -484,7 +484,7 @@ object CredentialRules {
 
     /** The sentence of a code request that failed (nothing to keep: the person taps again). */
     fun codeError(e: Throwable): LocalizedText {
-        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return text("app.error")
+        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return text("mobile.error.internal")
         return when (val k = info.kind) {
             is ErrorKind.RateLimited -> {
                 val ms = k.retryAfterMs?.toSafeLong()?.takeIf { it > 0 } ?: return text("account.tfa_rate_limited_soon")
@@ -783,7 +783,7 @@ class CredentialModel(
                     },
                     onFailure = { e ->
                         log("own profile read failed: ${e.javaClass.simpleName}")
-                        val why = (e as? FfiException)?.let(ProfileRules::readFailure) ?: text("app.error")
+                        val why = (e as? FfiException)?.let(ProfileRules::readFailure) ?: text("mobile.error.internal")
                         stateFlow.value = s.copy(loading = false, readFailure = why)
                     },
                 )

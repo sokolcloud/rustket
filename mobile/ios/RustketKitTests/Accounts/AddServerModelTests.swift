@@ -74,7 +74,7 @@ final class AddServerModelTests: XCTestCase {
         let model = model()
         let errors: [(any Error, LocalizedText?)] = [
             (FfiError.Timeout, Sentences.text(FfiError.Timeout)),
-            (NoFfiError(), LocalizedText(key: "app.error", args: [])),
+            (NoFfiError(), L10n.mobile_error_internal),
             (FfiError.Cancelled, nil),
         ]
         for (error, sentence) in errors {

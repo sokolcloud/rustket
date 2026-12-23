@@ -239,7 +239,7 @@ class CallsTest {
             FfiException.Network("x") to CallProblem(null, text("errors.network"), retry = true),
             FfiException.Server("x") to CallProblem(null, text("mobile.error.server_generic"), retry = true),
             FfiException.RateLimited(3000u) to CallProblem(null, text("mobile.error.rate_limited_seconds", "count" to 3), retry = true),
-            IllegalStateException() to CallProblem(null, text("app.error"), retry = true),
+            IllegalStateException() to CallProblem(null, text("mobile.error.internal"), retry = true),
         )
         for ((e, want) in table) {
             assertEquals("$e", want, CallRules.optionsFailed(e))
@@ -305,7 +305,7 @@ class CallsTest {
                 failed("videoconf.join_failed", text("videoconf.bad_url")),
                 after(text("videoconf.bad_url")),
             ),
-            Triple(IllegalStateException(), failed("videoconf.join_failed", text("app.error")), after(text("app.error"))),
+            Triple(IllegalStateException(), failed("videoconf.join_failed", text("mobile.error.internal")), after(text("mobile.error.internal"))),
         )
         for ((e, card, started) in table) {
             assertEquals("$e", card, CallRules.joinFailed(e))

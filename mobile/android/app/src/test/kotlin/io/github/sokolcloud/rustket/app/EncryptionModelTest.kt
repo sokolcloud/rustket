@@ -587,7 +587,7 @@ class EncryptionModelTest {
         m.confirmSaved()
         val failed = m.save.await("failed") { !it.saving && it.said != null }
         assertEquals(text("e2e.save_failed"), failed.said)
-        assertEquals(text("app.error"), failed.detail)
+        assertEquals(text("mobile.error.internal"), failed.detail)
         assertTrue(failed.open)
         assertEquals(GENERATED, failed.passphrase!!.value)
         saveError = FfiException.NotConnected()

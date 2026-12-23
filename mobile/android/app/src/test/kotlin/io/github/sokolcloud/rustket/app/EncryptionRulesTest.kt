@@ -217,7 +217,7 @@ class EncryptionRulesTest {
         // A fixed text of the core is never shown.
         val server = EncryptionRules.unlockOutcome(FfiException.Server("SERVER-REASON"))
         assertEquals(text("mobile.error.server_generic"), server.detail)
-        assertEquals(text("app.error"), EncryptionRules.unlockOutcome(IllegalStateException("x")).detail)
+        assertEquals(text("mobile.error.internal"), EncryptionRules.unlockOutcome(IllegalStateException("x")).detail)
         for (o in listOf(wrong, notConnected, signedOut, notWaiting, server)) listOfNotNull(o.said, o.detail).forEach(::assertResolvable)
     }
 

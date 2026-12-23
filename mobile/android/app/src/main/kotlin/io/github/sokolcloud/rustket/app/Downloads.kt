@@ -179,7 +179,7 @@ object DownloadErrors {
 
     /** The sentence of [e]; null for a cancel (the user's own doing, or a sign-out). */
     fun text(e: Throwable): LocalizedText? {
-        if (e !is FfiException) return text("room_render.download_failed", "error" to text("app.error"))
+        if (e !is FfiException) return text("room_render.download_failed", "error" to text("mobile.error.internal"))
         val info = ErrorText.info(e)
         return when (val kind = info.kind) {
             ErrorKind.Cancelled -> null

@@ -710,7 +710,7 @@ class SearchAll(
                         throw e
                     } catch (e: Exception) {
                         log("search all: snapshot failed: ${e.javaClass.simpleName}")
-                        failed(h, mine, text("app.error"))
+                        failed(h, mine, text("mobile.error.internal"))
                         return
                     }
                     accept(h, snap)
@@ -762,7 +762,7 @@ class SearchAll(
                     h
                 }
                 else -> {
-                    val why = if (e is FfiException) ErrorText.room(e) else text("app.error")
+                    val why = if (e is FfiException) ErrorText.room(e) else text("mobile.error.internal")
                     stateFlow.value = s.copy(asking = false, problem = SearchAllProblem.Failed(why))
                     null
                 }
@@ -783,7 +783,7 @@ class SearchAll(
                 } catch (e: Exception) {
                     // A refusal, or anything else (a UniFFI internal error): Retry either way.
                     log("search all: open failed: ${e.javaClass.simpleName}")
-                    val why = if (e is FfiException) ErrorText.of(e) else text("app.error")
+                    val why = if (e is FfiException) ErrorText.of(e) else text("mobile.error.internal")
                     synchronized(lock) {
                         if (handleGen == mineHandle && !closed) {
                             openJob = null

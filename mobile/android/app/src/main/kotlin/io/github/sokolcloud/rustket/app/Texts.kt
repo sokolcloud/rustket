@@ -78,12 +78,12 @@ object ErrorText {
         val reason = info.reason?.takeIf { it.isNotBlank() }
         return when (val kind = info.kind) {
             ErrorKind.InvalidUrl ->
-                if (reason != null) text("add_server.invalid_url", "reason" to reason) else text("mobile.error.invalid_url")
+                if (reason != null) text("mobile.error.invalid_url_reason", "reason" to reason) else text("mobile.error.invalid_url")
             ErrorKind.Network -> text("errors.network")
             ErrorKind.Timeout -> text("errors.timeout")
             is ErrorKind.Certificate ->
                 kind.host?.let { text("errors.certificate", "host" to it) } ?: text("mobile.error.certificate")
-            ErrorKind.Tls -> if (reason != null) text("errors.tls", "reason" to reason) else text("mobile.error.tls")
+            ErrorKind.Tls -> if (reason != null) text("mobile.error.tls_reason", "reason" to reason) else text("mobile.error.tls")
             ErrorKind.NotRocketChat -> text("errors.not_rocketchat")
             is ErrorKind.ServerExists -> text("add_server.duplicate")
             is ErrorKind.RateLimited -> rateLimited(kind.retryAfterMs)
@@ -109,7 +109,7 @@ object ErrorText {
             // Not reachable from these screens, or the app's own mistake: no detail to give.
             ErrorKind.Internal, ErrorKind.InvalidArgument, ErrorKind.Unsupported, ErrorKind.UnknownRoom,
             ErrorKind.EncryptionRequired, is ErrorKind.MessageTooLong,
-            -> text("app.error")
+            -> text("mobile.error.internal")
         }
     }
 
@@ -292,7 +292,7 @@ object StatusText {
         is SyncStatus.Idle -> if (connection is Connection.Online) StatusLine(text("mobile.sync.idle")) else null
         is SyncStatus.Loading -> StatusLine(text("app.loading_rooms"))
         is SyncStatus.Retrying -> StatusLine(
-            text("connection.sync_failed", "error" to ErrorText.of(sync.error)),
+            text("mobile.sync.failed", "error" to ErrorText.of(sync.error)),
             nextAttempt(sync.retryInMs, elapsedMs),
         )
     }

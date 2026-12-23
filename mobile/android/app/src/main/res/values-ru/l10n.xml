@@ -60,7 +60,6 @@
     <string name="add_server_cancel">Отмена</string>
     <string name="add_server_connect">Подключиться</string>
     <string name="add_server_duplicate">Это рабочее пространство уже добавлено.</string>
-    <string name="add_server_invalid_url">Неверный адрес: %1$s</string>
     <string name="add_server_subtitle">Введите адрес вашего сервера Rocket.Chat.</string>
     <string name="add_server_title">Добавить рабочее пространство</string>
     <string name="add_server_url_help">https:// можно не вводить.</string>
@@ -101,7 +100,6 @@
     <string name="connection_reconnecting">Соединение потеряно. Переподключение (попытка %1$s)…</string>
     <string name="connection_reconnecting_reason">Не удаётся подключиться. %2$s Переподключение (попытка %1$s)…</string>
     <string name="connection_retry">Повторить</string>
-    <string name="connection_sync_failed">Не удалось загрузить рабочее пространство (%1$s). Повтор…</string>
     <string name="create_room_broadcast">Трансляция</string>
     <string name="create_room_broadcast_help">Участники только читают, ответы — в личные сообщения</string>
     <string name="create_room_create">Создать</string>
@@ -258,7 +256,6 @@
     <string name="errors_not_rocketchat">Это не похоже на сервер Rocket.Chat.</string>
     <string name="errors_rate_limited">Слишком много запросов. Подождите немного.</string>
     <string name="errors_timeout">Сервер не ответил вовремя.</string>
-    <string name="errors_tls">Ошибка защищённого соединения: %1$s</string>
     <string name="errors_two_factor_invalid">Неверный код.</string>
     <string name="errors_unauthorized">Неверное имя пользователя или пароль.</string>
     <string name="later_custom_past">Выберите время в будущем</string>
@@ -433,7 +430,9 @@
     <string name="mobile_error_account_stopped">Работа с рабочим пространством остановлена. Повторите попытку.</string>
     <string name="mobile_error_cancelled">Отменено.</string>
     <string name="mobile_error_certificate">Сертификат сервера не является доверенным.</string>
+    <string name="mobile_error_internal">Что-то пошло не так.</string>
     <string name="mobile_error_invalid_url">Это неверный адрес сервера.</string>
+    <string name="mobile_error_invalid_url_reason">Это неверный адрес сервера (%1$s).</string>
     <string name="mobile_error_no_login">Этот вход уже завершён или отменён. Начните заново.</string>
     <string name="mobile_error_not_connected">Способы входа ещё не загружены. Повторите чуть позже.</string>
     <string name="mobile_error_not_initialized">Не удалось настроить защищённые соединения на этом устройстве.</string>
@@ -453,6 +452,7 @@
     <string name="mobile_error_server">Сервер сообщил об ошибке: %1$s.</string>
     <string name="mobile_error_server_generic">Сервер сообщил об ошибке.</string>
     <string name="mobile_error_tls">Ошибка защищённого соединения.</string>
+    <string name="mobile_error_tls_reason">Ошибка защищённого соединения (%1$s).</string>
     <string name="mobile_error_two_factor_attempts">Слишком много неверных кодов: отправленный ранее код больше не действует. Отправьте новый код и введите его.</string>
     <string name="mobile_error_unauthorized_other">Сервер отклонил вход.</string>
     <string name="mobile_error_unknown_server">Этого рабочего пространства больше нет в приложении.</string>
@@ -767,6 +767,7 @@
     <string name="mobile_status_saving">Установка статуса…</string>
     <string name="mobile_status_text_cut">Этот текст статуса слишком длинный, чтобы изменить его здесь.</string>
     <string name="mobile_status_unsupported">Этот сервер такое не поддерживает.</string>
+    <string name="mobile_sync_failed">Не удалось загрузить рабочее пространство. %1$s Повтор…</string>
     <string name="mobile_sync_idle">Данные актуальны</string>
     <string name="mobile_terms_point_moderation">Каждым рабочим пространством управляют его администраторы. Жалобы из Rustket («Пожаловаться», «Пожаловаться на пользователя») получают модераторы рабочего пространства: они могут удалять контент и блокировать или удалять учётные записи.</string>
     <string name="mobile_terms_point_privacy">Разработчик Rustket не управляет вашими серверами чата, и приложение не отправляет разработчику ваши сообщения. Ваши сообщения отправляются на добавленные вами серверы; уведомления приходят на это устройство через Firebase Cloud Messaging от Google.</string>

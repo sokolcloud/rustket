@@ -1127,7 +1127,7 @@ class RoomSessionTest {
             SendText.failure(ErrorInfo(ErrorKind.EncryptionRequired, null), SendAvailability.EncryptionRequired(EncryptionBlock.WAITING_KEYS)),
         )
         // An empty text never leaves the composer; with quotes, the quoted message is what was refused.
-        assertEquals(text("app.error"), SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x")))
+        assertEquals(text("mobile.error.internal"), SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x")))
         assertEquals(
             text("mobile.composer.quote_unavailable"),
             SendText.failure(ErrorInfo(ErrorKind.InvalidArgument, "x"), quoting = true),

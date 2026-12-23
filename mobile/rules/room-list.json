@@ -75,7 +75,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "connection.offline", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, offline, saved with a time, sync idle",
      "phase": "signedIn", "connection": "offline",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -88,7 +88,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.offline", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, offline, saved without a time, sync idle",
      "phase": "signedIn", "connection": "offline",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -101,7 +101,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.offline", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, connecting, nothing saved, sync idle",
      "phase": "signedIn", "connection": "connecting",
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -112,7 +112,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "connection.connecting", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, connecting, saved with a time, sync idle",
      "phase": "signedIn", "connection": "connecting",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -123,7 +123,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": {"time": "11:04"}, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "cache.updating_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, connecting, saved without a time, sync idle",
      "phase": "signedIn", "connection": "connecting",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -134,7 +134,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": {"time": null}, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "cache.updating", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, online, nothing saved, sync idle",
      "phase": "signedIn", "connection": "online",
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -143,7 +143,7 @@
      "phase": "signedIn", "connection": "online",
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, online, saved with a time, sync idle",
      "phase": "signedIn", "connection": "online",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -154,7 +154,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": {"time": "11:04"}, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "cache.updating_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, online, saved without a time, sync idle",
      "phase": "signedIn", "connection": "online",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -165,7 +165,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": {"time": null}, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "cache.updating", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 1, nothing saved, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -176,7 +176,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting", "detail": "mobile.connection.next_attempt", "retry": true},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 1, saved with a time, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -189,7 +189,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting", "detail": "mobile.connection.next_attempt", "retry": true},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 1, saved without a time, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -202,7 +202,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting", "detail": "mobile.connection.next_attempt", "retry": true},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 2, nothing saved, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -213,7 +213,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting_reason", "detail": "mobile.connection.next_attempt", "retry": true},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 2, saved with a time, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -226,7 +226,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting_reason", "detail": "mobile.connection.next_attempt", "retry": true},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, reconnecting, attempt 2, saved without a time, sync idle",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -239,7 +239,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting_reason", "detail": "mobile.connection.next_attempt", "retry": true},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, failed, nothing saved, sync idle",
      "phase": "signedIn", "connection": {"failed": "tls"},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -250,7 +250,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "connection.failed", "detail": null, "retry": true},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, failed, saved with a time, sync idle",
      "phase": "signedIn", "connection": {"failed": "tls"},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -263,7 +263,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.failed", "detail": null, "retry": true},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "signed in, failed, saved without a time, sync idle",
      "phase": "signedIn", "connection": {"failed": "tls"},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -276,7 +276,7 @@
      "delayMs": 0, "lines": [
        {"key": "connection.failed", "detail": null, "retry": true},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, offline, nothing saved, sync idle",
      "phase": "suspended", "connection": "offline",
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -287,7 +287,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, offline, saved with a time, sync idle",
      "phase": "suspended", "connection": "offline",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -300,7 +300,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, offline, saved without a time, sync idle",
      "phase": "suspended", "connection": "offline",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -313,7 +313,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, connecting, nothing saved, sync idle",
      "phase": "suspended", "connection": "connecting",
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -324,7 +324,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, connecting, saved with a time, sync idle",
      "phase": "suspended", "connection": "connecting",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -337,7 +337,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, connecting, saved without a time, sync idle",
      "phase": "suspended", "connection": "connecting",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -350,7 +350,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, online, nothing saved, sync idle",
      "phase": "suspended", "connection": "online",
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -361,7 +361,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, online, saved with a time, sync idle",
      "phase": "suspended", "connection": "online",
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -374,7 +374,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, online, saved without a time, sync idle",
      "phase": "suspended", "connection": "online",
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -387,7 +387,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 1, nothing saved, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -398,7 +398,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 1, saved with a time, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -411,7 +411,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 1, saved without a time, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 1, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -424,7 +424,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 2, nothing saved, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -435,7 +435,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 2, saved with a time, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -448,7 +448,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, reconnecting, attempt 2, saved without a time, sync idle",
      "phase": "suspended", "connection": {"reconnecting": {"attempt": 2, "retryInMs": 1000, "reason": "network"}},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -461,7 +461,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, failed, nothing saved, sync idle",
      "phase": "suspended", "connection": {"failed": "tls"},
      "sync": "idle", "saved": null, "elapsedMs": 0,
@@ -472,7 +472,7 @@
      "sync": {"retrying": {"attempt": 1, "retryInMs": 3000, "reason": "timeout"}}, "saved": null, "elapsedMs": 0,
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, failed, saved with a time, sync idle",
      "phase": "suspended", "connection": {"failed": "tls"},
      "sync": "idle", "saved": {"time": "11:04"}, "elapsedMs": 0,
@@ -485,7 +485,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved_from", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "suspended, failed, saved without a time, sync idle",
      "phase": "suspended", "connection": {"failed": "tls"},
      "sync": "idle", "saved": {"time": null}, "elapsedMs": 0,
@@ -498,7 +498,7 @@
      "delayMs": 0, "lines": [
        {"key": "mobile.connection.suspended", "detail": null, "retry": false},
        {"key": "mobile.cache.saved", "detail": null, "retry": false},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "loading while online says nothing",
      "phase": "signedIn", "connection": "online",
      "sync": "loading", "saved": null, "elapsedMs": 0,
@@ -557,18 +557,18 @@
      "phase": "signedIn", "connection": "online",
      "sync": {"retrying": {"attempt": 2, "retryInMs": 3000, "reason": "network"}}, "saved": null, "elapsedMs": 2999,
      "delayMs": 0, "lines": [
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]},
     {"name": "the next sync is due",
      "phase": "signedIn", "connection": "online",
      "sync": {"retrying": {"attempt": 2, "retryInMs": 3000, "reason": "network"}}, "saved": null, "elapsedMs": 3000,
      "delayMs": 0, "lines": [
-       {"key": "connection.sync_failed", "detail": null, "retry": false}]},
+       {"key": "mobile.sync.failed", "detail": null, "retry": false}]},
     {"name": "each countdown ends by itself",
      "phase": "signedIn", "connection": {"reconnecting": {"attempt": 3, "retryInMs": 2000, "reason": "network"}},
      "sync": {"retrying": {"attempt": 2, "retryInMs": 5000, "reason": "timeout"}}, "saved": null, "elapsedMs": 3000,
      "delayMs": 0, "lines": [
        {"key": "connection.reconnecting_reason", "detail": null, "retry": true},
-       {"key": "connection.sync_failed", "detail": "mobile.connection.next_attempt", "retry": false}]}
+       {"key": "mobile.sync.failed", "detail": "mobile.connection.next_attempt", "retry": false}]}
   ],
   "time": [
     {"name": "this very second",

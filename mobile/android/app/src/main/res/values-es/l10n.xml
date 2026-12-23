@@ -60,7 +60,6 @@
     <string name="add_server_cancel">Cancelar</string>
     <string name="add_server_connect">Conectar</string>
     <string name="add_server_duplicate">Este espacio de trabajo ya está añadido.</string>
-    <string name="add_server_invalid_url">Dirección no válida: %1$s</string>
     <string name="add_server_subtitle">Introduce la dirección de tu servidor de Rocket.Chat.</string>
     <string name="add_server_title">Añadir un espacio de trabajo</string>
     <string name="add_server_url_help">Puedes omitir https://.</string>
@@ -101,7 +100,6 @@
     <string name="connection_reconnecting">Conexión perdida. Reconectando (intento %1$s)…</string>
     <string name="connection_reconnecting_reason">No se puede conectar. %2$s Reconectando (intento %1$s)…</string>
     <string name="connection_retry">Reintentar ahora</string>
-    <string name="connection_sync_failed">No se pudo cargar el espacio de trabajo (%1$s). Reintentando…</string>
     <string name="create_room_broadcast">Transmisión</string>
     <string name="create_room_broadcast_help">Solo lectura para los miembros; las respuestas van a mensajes directos</string>
     <string name="create_room_create">Crear</string>
@@ -258,7 +256,6 @@
     <string name="errors_not_rocketchat">Esto no parece un servidor de Rocket.Chat.</string>
     <string name="errors_rate_limited">Demasiadas solicitudes. Espera un momento.</string>
     <string name="errors_timeout">El servidor no respondió a tiempo.</string>
-    <string name="errors_tls">Error de conexión segura: %1$s</string>
     <string name="errors_two_factor_invalid">Código no válido.</string>
     <string name="errors_unauthorized">Nombre de usuario o contraseña incorrectos.</string>
     <string name="later_custom_past">Elige una hora futura</string>
@@ -431,7 +428,9 @@
     <string name="mobile_error_account_stopped">Este espacio de trabajo se ha detenido. Inténtalo de nuevo.</string>
     <string name="mobile_error_cancelled">Cancelado.</string>
     <string name="mobile_error_certificate">El certificado del servidor no es de confianza.</string>
+    <string name="mobile_error_internal">Algo salió mal.</string>
     <string name="mobile_error_invalid_url">No es una dirección de servidor válida.</string>
+    <string name="mobile_error_invalid_url_reason">No es una dirección de servidor válida (%1$s).</string>
     <string name="mobile_error_no_login">Este inicio de sesión ya no está en curso. Empieza de nuevo.</string>
     <string name="mobile_error_not_connected">Las opciones de inicio de sesión aún no se han cargado. Inténtalo de nuevo en un momento.</string>
     <string name="mobile_error_not_initialized">No se pudieron configurar las conexiones seguras en este dispositivo.</string>
@@ -449,6 +448,7 @@
     <string name="mobile_error_server">El servidor informó de un error: %1$s.</string>
     <string name="mobile_error_server_generic">El servidor informó de un error.</string>
     <string name="mobile_error_tls">Falló la conexión segura.</string>
+    <string name="mobile_error_tls_reason">Falló la conexión segura (%1$s).</string>
     <string name="mobile_error_two_factor_attempts">Demasiados códigos incorrectos: el código enviado antes ya no sirve. Envía un código nuevo e introdúcelo.</string>
     <string name="mobile_error_unauthorized_other">El servidor rechazó el inicio de sesión.</string>
     <string name="mobile_error_unknown_server">Este espacio de trabajo ya no está en la aplicación.</string>
@@ -754,6 +754,7 @@
     <string name="mobile_status_saving">Estableciendo tu estado…</string>
     <string name="mobile_status_text_cut">Este mensaje de estado es demasiado largo para editarlo aquí.</string>
     <string name="mobile_status_unsupported">Este servidor no lo admite.</string>
+    <string name="mobile_sync_failed">No se pudo cargar el espacio de trabajo. %1$s Reintentando…</string>
     <string name="mobile_sync_idle">Actualizado</string>
     <string name="mobile_terms_point_moderation">Cada espacio de trabajo lo gestionan sus administradores. Las denuncias que envías desde Rustket (Denunciar, Denunciar usuario) llegan a los moderadores del espacio de trabajo, que pueden eliminar contenido y suspender o eliminar cuentas.</string>
     <string name="mobile_terms_point_privacy">El desarrollador de Rustket no gestiona tus servidores de chat, y la aplicación no envía ninguno de tus mensajes al desarrollador. Tus mensajes van a los servidores que añadas; las notificaciones llegan a este dispositivo a través de Firebase Cloud Messaging de Google.</string>

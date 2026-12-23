@@ -118,7 +118,7 @@ object KeyRules {
      * a refusal its own sentence; anything else "could not be changed" with the error's sentence.
      */
     fun changeOutcome(e: Throwable): ChangeOutcome {
-        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return ChangeOutcome(text("mobile.e2e.change_failed"), text("app.error"))
+        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return ChangeOutcome(text("mobile.e2e.change_failed"), text("mobile.error.internal"))
         return when (val k = info.kind) {
             ErrorKind.NotConnected, ErrorKind.Network, ErrorKind.Server, ErrorKind.NotSignedIn, ErrorKind.AccountStopped ->
                 ChangeOutcome(text("mobile.e2e.change_maybe_applied"), null)

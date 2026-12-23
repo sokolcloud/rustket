@@ -343,7 +343,7 @@ class RoomListTest {
         assertEquals(listOf("cache.updating_from"), keys(ListRules.strip(state(), 0, at)))
         // A failed sync's line stays.
         val retrying = state(sync = SyncStatus.Retrying(2u, 3_000u, ErrorInfo(ErrorKind.Timeout, null)))
-        assertEquals(listOf("cache.updating_from", "connection.sync_failed"), keys(ListRules.strip(retrying, 0, at)))
+        assertEquals(listOf("cache.updating_from", "mobile.sync.failed"), keys(ListRules.strip(retrying, 0, at)))
         ListRules.strip(state(connection = Connection.Connecting), 0, at).forEach { assertResolvable(it.text) }
         ListRules.strip(state(connection = Connection.Connecting), 0, noTime).forEach { assertResolvable(it.text) }
     }
@@ -503,7 +503,7 @@ class RoomListTest {
         assertEquals("mobile.connection.next_attempt", reconnecting.detail?.key)
         assertTrue(reconnecting.retry)
         val retrying = ListRules.strip(state(sync = SyncStatus.Retrying(2u, 3_000u, ErrorInfo(ErrorKind.Timeout, null))), 0)
-        assertEquals(listOf("connection.sync_failed"), retrying.map { it.text.key })
+        assertEquals(listOf("mobile.sync.failed"), retrying.map { it.text.key })
         ListRules.strip(state(connection = Connection.Failed(ErrorInfo(ErrorKind.Tls, "x"))), 0).forEach { assertResolvable(it.text) }
     }
 

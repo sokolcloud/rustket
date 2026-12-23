@@ -48,7 +48,6 @@ add_server.url_placeholder
 add_server.url_help
 add_server.connect
 add_server.cancel
-add_server.invalid_url
 add_server.duplicate
 login.title
 login.retry
@@ -74,7 +73,6 @@ errors.login_blocked
 errors.unauthorized
 errors.two_factor_invalid
 errors.certificate
-errors.tls
 errors.timeout
 errors.rate_limited
 errors.network
@@ -85,7 +83,6 @@ connection.reconnecting_reason
 connection.offline
 connection.failed
 connection.retry
-connection.sync_failed
 deeplink.confirm_title
 deeplink.confirm_question
 deeplink.confirm_display_name

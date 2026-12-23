@@ -193,7 +193,7 @@ object ReportRules {
             kind == ErrorKind.UnknownRoom -> failed(text("mobile.room.closed_gone"))
             kind == ErrorKind.InvalidArgument ->
                 ReportEnd.Kept(ReportSaid(if (sendable) text("mobile.report.in_flight") else text("mobile.report.write_first")))
-            kind == ErrorKind.Unsupported -> failed(text("app.error"))
+            kind == ErrorKind.Unsupported -> failed(text("mobile.error.internal"))
             else -> ReportEnd.Kept(ReportSaid(text("mobile.report.maybe_sent"), unsure = true))
         }
     }

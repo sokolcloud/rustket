@@ -7,17 +7,17 @@ import XCTest
 final class SentencesTests: XCTestCase {
     /// One error of each kind.
     private let errors: [(FfiError, String)] = [
-        (.Internal(reason: "r"), "app.error"),
-        (.InvalidArgument(reason: "r"), "app.error"),
-        (.Unsupported(reason: "r"), "app.error"),
+        (.Internal(reason: "r"), "mobile.error.internal"),
+        (.InvalidArgument(reason: "r"), "mobile.error.internal"),
+        (.Unsupported(reason: "r"), "mobile.error.internal"),
         (.NotInitialized(reason: "r"), "mobile.error.not_initialized"),
-        (.InvalidUrl(reason: "r"), "add_server.invalid_url"),
+        (.InvalidUrl(reason: "r"), "mobile.error.invalid_url_reason"),
         (.InvalidUrl(reason: " "), "mobile.error.invalid_url"),
         (.Network(reason: "r"), "errors.network"),
         (.Timeout, "errors.timeout"),
         (.Certificate(host: "h"), "errors.certificate"),
         (.Certificate(host: nil), "mobile.error.certificate"),
-        (.Tls(reason: "r"), "errors.tls"),
+        (.Tls(reason: "r"), "mobile.error.tls_reason"),
         (.NotRocketChat, "errors.not_rocketchat"),
         (.RateLimited(retryAfterMs: nil), "errors.rate_limited"),
         (.RateLimited(retryAfterMs: 119_000), "mobile.error.rate_limited_seconds"),
@@ -32,10 +32,10 @@ final class SentencesTests: XCTestCase {
         (.NotSignedIn, "mobile.error.not_signed_in"),
         (.NotConnected, "mobile.error.not_connected"),
         (.UnknownServer, "mobile.error.unknown_server"),
-        (.UnknownRoom, "app.error"),
+        (.UnknownRoom, "mobile.error.internal"),
         (.ServerExists(serverId: "s"), "add_server.duplicate"),
-        (.EncryptionRequired, "app.error"),
-        (.MessageTooLong(max: 5), "app.error"),
+        (.EncryptionRequired, "mobile.error.internal"),
+        (.MessageTooLong(max: 5), "mobile.error.internal"),
         (.Cancelled, "mobile.error.cancelled"),
         (.AccountStopped, "mobile.error.account_stopped"),
         (.CleartextNotAllowed(reason: "r"), "mobile.add_server.https_only"),
@@ -73,7 +73,7 @@ final class SentencesTests: XCTestCase {
     }
 
     func testWhatIsNoErrorOfTheCoreIsTheGeneralSentence() {
-        let general = LocalizedText(key: "app.error", args: [])
+        let general = L10n.mobile_error_internal
         XCTAssertEqual(Sentences.told(NoFfiError()), general)
         XCTAssertEqual(Sentences.afterSignOut(NoFfiError()), general)
     }

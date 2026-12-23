@@ -60,7 +60,6 @@
     <string name="add_server_cancel">ยกเลิก</string>
     <string name="add_server_connect">เชื่อมต่อ</string>
     <string name="add_server_duplicate">เพิ่มเวิร์กสเปซนี้ไว้แล้ว</string>
-    <string name="add_server_invalid_url">ที่อยู่ไม่ถูกต้อง: %1$s</string>
     <string name="add_server_subtitle">ป้อนที่อยู่ของเซิร์ฟเวอร์ Rocket.Chat ของคุณ</string>
     <string name="add_server_title">เพิ่มเวิร์กสเปซ</string>
     <string name="add_server_url_help">ไม่ต้องใส่ https:// ก็ได้</string>
@@ -101,7 +100,6 @@
     <string name="connection_reconnecting">การเชื่อมต่อขาดหาย กำลังเชื่อมต่อใหม่ (ครั้งที่ %1$s)…</string>
     <string name="connection_reconnecting_reason">เชื่อมต่อไม่ได้ %2$s กำลังเชื่อมต่อใหม่ (ครั้งที่ %1$s)…</string>
     <string name="connection_retry">ลองใหม่ตอนนี้</string>
-    <string name="connection_sync_failed">โหลดเวิร์กสเปซไม่ได้ (%1$s) กำลังลองใหม่…</string>
     <string name="create_room_broadcast">กระจายข่าว</string>
     <string name="create_room_broadcast_help">สมาชิกอ่านได้อย่างเดียว การตอบกลับจะไปที่ข้อความส่วนตัว</string>
     <string name="create_room_create">สร้าง</string>
@@ -258,7 +256,6 @@
     <string name="errors_not_rocketchat">ดูเหมือนว่านี่ไม่ใช่เซิร์ฟเวอร์ Rocket.Chat</string>
     <string name="errors_rate_limited">มีคำขอมากเกินไป โปรดรอสักครู่</string>
     <string name="errors_timeout">เซิร์ฟเวอร์ไม่ตอบสนองภายในเวลาที่กำหนด</string>
-    <string name="errors_tls">การเชื่อมต่อที่ปลอดภัยล้มเหลว: %1$s</string>
     <string name="errors_two_factor_invalid">รหัสไม่ถูกต้อง</string>
     <string name="errors_unauthorized">ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง</string>
     <string name="later_custom_past">เลือกเวลาในอนาคต</string>
@@ -427,7 +424,9 @@
     <string name="mobile_error_account_stopped">เวิร์กสเปซนี้หยุดทำงานแล้ว โปรดลองอีกครั้ง</string>
     <string name="mobile_error_cancelled">ยกเลิกแล้ว</string>
     <string name="mobile_error_certificate">ใบรับรองของเซิร์ฟเวอร์ไม่น่าเชื่อถือ</string>
+    <string name="mobile_error_internal">เกิดข้อผิดพลาดบางอย่าง</string>
     <string name="mobile_error_invalid_url">ที่อยู่เซิร์ฟเวอร์นี้ไม่ถูกต้อง</string>
+    <string name="mobile_error_invalid_url_reason">ที่อยู่เซิร์ฟเวอร์นี้ไม่ถูกต้อง (%1$s)</string>
     <string name="mobile_error_no_login">การลงชื่อเข้าใช้นี้สิ้นสุดไปแล้ว โปรดเริ่มใหม่</string>
     <string name="mobile_error_not_connected">ยังโหลดตัวเลือกการลงชื่อเข้าใช้ไม่เสร็จ โปรดลองอีกครั้งในอีกสักครู่</string>
     <string name="mobile_error_not_initialized">ไม่สามารถตั้งค่าการเชื่อมต่อที่ปลอดภัยบนอุปกรณ์นี้ได้</string>
@@ -441,6 +440,7 @@
     <string name="mobile_error_server">เซิร์ฟเวอร์แจ้งข้อผิดพลาด: %1$s</string>
     <string name="mobile_error_server_generic">เซิร์ฟเวอร์แจ้งข้อผิดพลาด</string>
     <string name="mobile_error_tls">การเชื่อมต่อที่ปลอดภัยล้มเหลว</string>
+    <string name="mobile_error_tls_reason">การเชื่อมต่อที่ปลอดภัยล้มเหลว (%1$s)</string>
     <string name="mobile_error_two_factor_attempts">ใส่รหัสผิดหลายครั้งเกินไป รหัสที่ส่งไปก่อนหน้านี้ใช้ไม่ได้แล้ว โปรดส่งรหัสใหม่แล้วกรอกรหัสนั้น</string>
     <string name="mobile_error_unauthorized_other">เซิร์ฟเวอร์ปฏิเสธการลงชื่อเข้าใช้</string>
     <string name="mobile_error_unknown_server">เวิร์กสเปซนี้ไม่อยู่ในแอปแล้ว</string>
@@ -728,6 +728,7 @@
     <string name="mobile_status_saving">กำลังตั้งสถานะของคุณ…</string>
     <string name="mobile_status_text_cut">ข้อความสถานะนี้ยาวเกินกว่าจะแก้ไขที่นี่</string>
     <string name="mobile_status_unsupported">เซิร์ฟเวอร์นี้ไม่รองรับการดำเนินการนี้</string>
+    <string name="mobile_sync_failed">โหลดเวิร์กสเปซไม่ได้ %1$s กำลังลองใหม่…</string>
     <string name="mobile_sync_idle">เป็นข้อมูลล่าสุดแล้ว</string>
     <string name="mobile_terms_point_moderation">แต่ละเวิร์กสเปซดูแลโดยผู้ดูแลของเวิร์กสเปซนั้น รายงานที่คุณส่งจาก Rustket (รายงาน, รายงานผู้ใช้) จะส่งถึงผู้ดูแลของเวิร์กสเปซ ซึ่งสามารถลบเนื้อหาและระงับหรือลบบัญชีได้</string>
     <string name="mobile_terms_point_privacy">ผู้พัฒนา Rustket ไม่ได้ดูแลเซิร์ฟเวอร์แชตของคุณ และแอปไม่ได้ส่งข้อความใดๆ ของคุณไปยังผู้พัฒนา ข้อความของคุณจะส่งไปยังเซิร์ฟเวอร์ที่คุณเพิ่ม ส่วนการแจ้งเตือนจะมาถึงอุปกรณ์นี้ผ่าน Firebase Cloud Messaging ของ Google</string>

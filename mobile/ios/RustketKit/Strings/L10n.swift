@@ -190,11 +190,6 @@ public enum L10n {
     /// This workspace is already added.
     public static let add_server_duplicate = LocalizedText(key: "add_server.duplicate", args: [])
 
-    /// Invalid address: %{reason}
-    public static func add_server_invalid_url(reason: some TextArgument) -> LocalizedText {
-        LocalizedText(key: "add_server.invalid_url", args: [TextArg(name: "reason", value: reason.textValue)])
-    }
-
     /// Enter the address of your Rocket.Chat server.
     public static let add_server_subtitle = LocalizedText(key: "add_server.subtitle", args: [])
 
@@ -324,11 +319,6 @@ public enum L10n {
 
     /// Retry now
     public static let connection_retry = LocalizedText(key: "connection.retry", args: [])
-
-    /// Could not load the workspace (%{error}). Retrying…
-    public static func connection_sync_failed(error: some TextArgument) -> LocalizedText {
-        LocalizedText(key: "connection.sync_failed", args: [TextArg(name: "error", value: error.textValue)])
-    }
 
     /// Broadcast
     public static let create_room_broadcast = LocalizedText(key: "create_room.broadcast", args: [])
@@ -811,11 +801,6 @@ public enum L10n {
 
     /// The server did not answer in time.
     public static let errors_timeout = LocalizedText(key: "errors.timeout", args: [])
-
-    /// Secure connection failed: %{reason}
-    public static func errors_tls(reason: some TextArgument) -> LocalizedText {
-        LocalizedText(key: "errors.tls", args: [TextArg(name: "reason", value: reason.textValue)])
-    }
 
     /// Invalid code.
     public static let errors_two_factor_invalid = LocalizedText(key: "errors.two_factor_invalid", args: [])
@@ -1371,8 +1356,16 @@ public enum L10n {
     /// The server's certificate is not trusted.
     public static let mobile_error_certificate = LocalizedText(key: "mobile.error.certificate", args: [])
 
+    /// Something went wrong.
+    public static let mobile_error_internal = LocalizedText(key: "mobile.error.internal", args: [])
+
     /// This is not a valid server address.
     public static let mobile_error_invalid_url = LocalizedText(key: "mobile.error.invalid_url", args: [])
+
+    /// This is not a valid server address (%{reason}).
+    public static func mobile_error_invalid_url_reason(reason: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.error.invalid_url_reason", args: [TextArg(name: "reason", value: reason.textValue)])
+    }
 
     /// This sign-in is no longer in progress. Start again.
     public static let mobile_error_no_login = LocalizedText(key: "mobile.error.no_login", args: [])
@@ -1408,6 +1401,11 @@ public enum L10n {
 
     /// The secure connection failed.
     public static let mobile_error_tls = LocalizedText(key: "mobile.error.tls", args: [])
+
+    /// The secure connection failed (%{reason}).
+    public static func mobile_error_tls_reason(reason: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.error.tls_reason", args: [TextArg(name: "reason", value: reason.textValue)])
+    }
 
     /// Too many wrong codes: the code sent earlier no longer works. Send a new code and enter it.
     public static let mobile_error_two_factor_attempts = LocalizedText(key: "mobile.error.two_factor_attempts", args: [])
@@ -2322,6 +2320,11 @@ public enum L10n {
 
     /// This server does not support this.
     public static let mobile_status_unsupported = LocalizedText(key: "mobile.status.unsupported", args: [])
+
+    /// Could not load the workspace. %{error} Retrying…
+    public static func mobile_sync_failed(error: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.sync.failed", args: [TextArg(name: "error", value: error.textValue)])
+    }
 
     /// Up to date
     public static let mobile_sync_idle = LocalizedText(key: "mobile.sync.idle", args: [])

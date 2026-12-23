@@ -93,7 +93,7 @@ impl SyncStatus {
                 retry_in_ms,
                 error,
             } => Some(StatusLine {
-                text: key("connection.sync_failed").localized("error", error.text()),
+                text: key("mobile.sync.failed").localized("error", error.text()),
                 detail: next_attempt(*retry_in_ms, elapsed_ms),
                 retry: false,
             }),
@@ -147,14 +147,17 @@ impl ErrorInfo {
             None => key(without),
         };
         match &self.kind {
-            ErrorKind::InvalidUrl => reasoned("add_server.invalid_url", "mobile.error.invalid_url"),
+            ErrorKind::InvalidUrl => reasoned(
+                "mobile.error.invalid_url_reason",
+                "mobile.error.invalid_url",
+            ),
             ErrorKind::Network => key("errors.network"),
             ErrorKind::Timeout => key("errors.timeout"),
             ErrorKind::Certificate { host: Some(host) } => {
                 key("errors.certificate").text("host", host)
             }
             ErrorKind::Certificate { host: None } => key("mobile.error.certificate"),
-            ErrorKind::Tls => reasoned("errors.tls", "mobile.error.tls"),
+            ErrorKind::Tls => reasoned("mobile.error.tls_reason", "mobile.error.tls"),
             ErrorKind::NotRocketChat => key("errors.not_rocketchat"),
             ErrorKind::ServerExists { .. } => key("add_server.duplicate"),
             ErrorKind::RateLimited { retry_after_ms } => rate_limited(*retry_after_ms),
@@ -187,7 +190,7 @@ impl ErrorInfo {
             | ErrorKind::Unsupported
             | ErrorKind::UnknownRoom
             | ErrorKind::EncryptionRequired
-            | ErrorKind::MessageTooLong { .. } => key("app.error"),
+            | ErrorKind::MessageTooLong { .. } => key("mobile.error.internal"),
         }
     }
 
@@ -299,6 +302,9 @@ fn refused(refusal: Refusal) -> &'static str {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+
+    use rustket_l10n::text::Token;
+    use rustket_l10n::{Forms, LANGS};
 
     use super::*;
     use crate::dto::text::TextValue;
@@ -417,6 +423,58 @@ mod tests {
         }
     }
 
+    /// `mobile.sync.failed` and `connection.reconnecting_reason` put another
+    /// sentence after the error's. Thai ends none with a mark.
+    #[test]
+    fn a_sentence_ends_as_one_except_those_listed() {
+        const OPEN: [&str; 16] = [
+            "create_room.err_name_invalid",
+            "create_room.err_name_taken",
+            "e2e.edit_plaintext_refused",
+            "e2e.edit_unavailable",
+            "e2e.edit_unreadable",
+            "e2e.err_not_ready",
+            "e2e.file_hash_mismatch",
+            "e2e.file_key_missing",
+            "e2e.files_unencrypted_refused",
+            "e2e.image_too_large",
+            "e2e.reset_no_key",
+            "e2e.wrong_password",
+            "mobile.refusal.wrong_join_code",
+            "room_timeline.dl_error_disk",
+            "room_timeline.dl_error_disk_full",
+            "room_timeline.dl_error_permission",
+        ];
+        let exported = rustket_l10n::load(&rustket_l10n::repo_root()).unwrap();
+        let mut open = BTreeSet::new();
+        for kind in kinds() {
+            for reason in [None, Some("why")] {
+                let key = text(kind.clone(), reason).key;
+                let entries = [exported.get(&key), exported.twins.get(&key)];
+                for entry in entries.into_iter().flatten() {
+                    let texts: Vec<(usize, &Vec<Token>)> = match &entry.forms {
+                        Forms::Single(langs) => langs.iter().enumerate().collect(),
+                        Forms::Plural(langs) => langs
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(i, forms)| forms.iter().map(move |(_, t)| (i, t)))
+                            .collect(),
+                    };
+                    let ends = texts
+                        .into_iter()
+                        .filter(|(lang, _)| LANGS[*lang].code != "th")
+                        .all(|(_, t)| {
+                            matches!(t.last(), Some(Token::Char('.' | '。' | '?' | '…')))
+                        });
+                    if !ends {
+                        open.insert(key.clone());
+                    }
+                }
+            }
+        }
+        assert_eq!(open, OPEN.map(str::to_owned).into());
+    }
+
     #[test]
     fn the_errors_of_a_probe_and_a_login_each_have_their_own_sentence() {
         use ErrorKind as K;
@@ -446,7 +504,7 @@ mod tests {
             own.len(),
             "{keys:?}"
         );
-        assert!(!keys.contains(&"app.error".to_owned()));
+        assert!(!keys.contains(&"mobile.error.internal".to_owned()));
     }
 
     #[test]
@@ -475,7 +533,7 @@ mod tests {
         // Internal reasons are never shown.
         assert_eq!(
             text(K::Internal, Some("panic at x")),
-            LocalizedText::new("app.error")
+            LocalizedText::new("mobile.error.internal")
         );
     }
 
@@ -485,10 +543,10 @@ mod tests {
         for (kind, with, without) in [
             (
                 K::InvalidUrl,
-                "add_server.invalid_url",
+                "mobile.error.invalid_url_reason",
                 "mobile.error.invalid_url",
             ),
-            (K::Tls, "errors.tls", "mobile.error.tls"),
+            (K::Tls, "mobile.error.tls_reason", "mobile.error.tls"),
             (
                 K::Server,
                 "mobile.error.server",
@@ -712,7 +770,7 @@ mod tests {
                 line("app.loading_rooms")
             );
             let failed = StatusLine {
-                text: LocalizedText::new("connection.sync_failed")
+                text: LocalizedText::new("mobile.sync.failed")
                     .localized("error", LocalizedText::new("errors.network")),
                 detail: next_attempt(4_000, 1_500),
                 retry: false,

@@ -104,7 +104,7 @@ final class AppModelTests: XCTestCase {
         let app = model(core)
         XCTAssertEqual(app.screen, .starting)
         app.launch()
-        let sentence = L10n.mobile_app_start_failed(error: LocalizedText(key: "app.error", args: []))
+        let sentence = L10n.mobile_app_start_failed(error: L10n.mobile_error_internal)
         try await waitUntil("failed") { app.screen == .startFailed(sentence) }
         app.lifecycle.retryStart()
         XCTAssertEqual(app.screen, .starting)

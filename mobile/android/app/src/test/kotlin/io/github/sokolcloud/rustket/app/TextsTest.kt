@@ -71,7 +71,7 @@ class TextsTest {
             ErrorKind.NotInitialized, ErrorKind.CleartextNotAllowed,
         ).map { ErrorText.of(ErrorInfo(it, "why")).key }
         assertEquals(own.toString(), own.size, own.toSet().size)
-        assertFalse("app.error" in own)
+        assertFalse("mobile.error.internal" in own)
     }
 
     @Test
@@ -86,10 +86,10 @@ class TextsTest {
         assertEquals("errors.certificate", key(ErrorKind.Certificate("chat.example.com")))
         assertEquals(arg(ErrorText.of(ErrorInfo(ErrorKind.Certificate("chat.example.com"), null)), "host"), "chat.example.com")
         assertEquals("mobile.error.certificate", key(ErrorKind.Certificate(null)))
-        assertEquals("add_server.invalid_url", ErrorText.of(ErrorInfo(ErrorKind.InvalidUrl, "empty host")).key)
+        assertEquals("mobile.error.invalid_url_reason", ErrorText.of(ErrorInfo(ErrorKind.InvalidUrl, "empty host")).key)
         assertEquals("mobile.error.invalid_url", ErrorText.of(ErrorInfo(ErrorKind.InvalidUrl, null)).key)
         // Internal reasons are never shown.
-        assertEquals(LocalizedText("app.error", emptyList()), ErrorText.of(ErrorInfo(ErrorKind.Internal, "panic at x")))
+        assertEquals(LocalizedText("mobile.error.internal", emptyList()), ErrorText.of(ErrorInfo(ErrorKind.Internal, "panic at x")))
     }
 
     @Test
@@ -262,7 +262,7 @@ class TextsTest {
         assertEquals("mobile.sync.idle", StatusText.sync(SyncStatus.Idle, Connection.Online, 0)?.text?.key)
         assertEquals("app.loading_rooms", StatusText.sync(SyncStatus.Loading, Connection.Online, 0)?.text?.key)
         val retrying = StatusText.sync(SyncStatus.Retrying(2u, 4_000u, ErrorInfo(ErrorKind.Timeout, null)), Connection.Online, 0)
-        assertEquals("connection.sync_failed", retrying?.text?.key)
+        assertEquals("mobile.sync.failed", retrying?.text?.key)
         assertEquals(TextValue.Count(4), retrying?.detail?.args?.single()?.value)
         retrying?.let {
             assertResolvable(it.text)

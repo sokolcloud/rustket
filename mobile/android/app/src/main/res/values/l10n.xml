@@ -60,7 +60,6 @@
     <string name="add_server_cancel">Cancel</string>
     <string name="add_server_connect">Connect</string>
     <string name="add_server_duplicate">This workspace is already added.</string>
-    <string name="add_server_invalid_url">Invalid address: %1$s</string>
     <string name="add_server_subtitle">Enter the address of your Rocket.Chat server.</string>
     <string name="add_server_title">Add a workspace</string>
     <string name="add_server_url_help">You can leave out https://.</string>
@@ -101,7 +100,6 @@
     <string name="connection_reconnecting">Connection lost. Reconnecting (attempt %1$s)…</string>
     <string name="connection_reconnecting_reason">Cannot connect. %2$s Reconnecting (attempt %1$s)…</string>
     <string name="connection_retry">Retry now</string>
-    <string name="connection_sync_failed">Could not load the workspace (%1$s). Retrying…</string>
     <string name="create_room_broadcast">Broadcast</string>
     <string name="create_room_broadcast_help">Read-only for members; replies go to direct messages</string>
     <string name="create_room_create">Create</string>
@@ -258,7 +256,6 @@
     <string name="errors_not_rocketchat">This does not look like a Rocket.Chat server.</string>
     <string name="errors_rate_limited">Too many requests. Wait a moment.</string>
     <string name="errors_timeout">The server did not answer in time.</string>
-    <string name="errors_tls">Secure connection failed: %1$s</string>
     <string name="errors_two_factor_invalid">Invalid code.</string>
     <string name="errors_unauthorized">Wrong username or password.</string>
     <string name="later_custom_past">Pick a time in the future</string>
@@ -429,7 +426,9 @@
     <string name="mobile_error_account_stopped">This workspace has stopped. Try again.</string>
     <string name="mobile_error_cancelled">Cancelled.</string>
     <string name="mobile_error_certificate">The server\'s certificate is not trusted.</string>
+    <string name="mobile_error_internal">Something went wrong.</string>
     <string name="mobile_error_invalid_url">This is not a valid server address.</string>
+    <string name="mobile_error_invalid_url_reason">This is not a valid server address (%1$s).</string>
     <string name="mobile_error_no_login">This sign-in is no longer in progress. Start again.</string>
     <string name="mobile_error_not_connected">The sign-in options are not loaded yet. Try again in a moment.</string>
     <string name="mobile_error_not_initialized">Secure connections could not be set up on this device.</string>
@@ -445,6 +444,7 @@
     <string name="mobile_error_server">The server reported an error: %1$s.</string>
     <string name="mobile_error_server_generic">The server reported an error.</string>
     <string name="mobile_error_tls">The secure connection failed.</string>
+    <string name="mobile_error_tls_reason">The secure connection failed (%1$s).</string>
     <string name="mobile_error_two_factor_attempts">Too many wrong codes: the code sent earlier no longer works. Send a new code and enter it.</string>
     <string name="mobile_error_unauthorized_other">The server refused the sign-in.</string>
     <string name="mobile_error_unknown_server">This workspace is no longer in the app.</string>
@@ -741,6 +741,7 @@
     <string name="mobile_status_saving">Setting your status…</string>
     <string name="mobile_status_text_cut">This status message is too long to edit here.</string>
     <string name="mobile_status_unsupported">This server does not support this.</string>
+    <string name="mobile_sync_failed">Could not load the workspace. %1$s Retrying…</string>
     <string name="mobile_sync_idle">Up to date</string>
     <string name="mobile_terms_point_moderation">Each workspace is run by its administrators. Reports you send from Rustket (Report, Report user) go to the workspace\'s moderators, who can remove content and suspend or remove accounts.</string>
     <string name="mobile_terms_point_privacy">The developer of Rustket does not run your chat servers, and the app sends none of your messages to the developer. Your messages go to the servers you add; notifications reach this device through Google\'s Firebase Cloud Messaging.</string>

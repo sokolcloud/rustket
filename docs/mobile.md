@@ -7055,7 +7055,7 @@ is the default `values/`) and the table
 - `mobile/ios/RustketKit/Strings/L10n.swift`: `enum L10n` with one member per
   key, named as the Android resource, the English text above it. A text
   without arguments is a constant (`L10n.legal_terms_title`), any other a
-  function with labels (`L10n.add_server_invalid_url(reason:)`), `count` first
+  function with labels (`L10n.mobile_error_invalid_url_reason(reason:)`), `count` first
   and the others sorted. Each gives a `LocalizedText`, as the facade does.
 - `mobile/ios/RustketKitTests/Generated/plural-cases.json`: the desktop's
   variant for a list of counts in every language; a Swift test compares the

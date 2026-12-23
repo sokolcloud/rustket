@@ -76,7 +76,7 @@ final class LoginModelTests: XCTestCase {
             // The same sentence is another event.
             (Self.refused, Sentences.text(Self.refused), 2),
             (FfiError.Cancelled, nil, 2),
-            (NoFfiError(), LocalizedText(key: "app.error", args: []), 3),
+            (NoFfiError(), L10n.mobile_error_internal, 3),
         ]
         for (error, sentence, tries) in errors {
             account.onLogin { _, _ in throw error }

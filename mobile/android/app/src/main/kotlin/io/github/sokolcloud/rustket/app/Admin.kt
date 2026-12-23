@@ -161,7 +161,7 @@ object MemberRules {
             }
             kind == ErrorKind.NotConnected -> MemberOutcome(text("mobile.admin.not_connected"), failed = true, readAgain = false)
             kind == ErrorKind.UnknownRoom -> MemberOutcome(text("mobile.room.closed_gone"), failed = true, readAgain = false, actionsGone = true)
-            kind == ErrorKind.InvalidArgument -> MemberOutcome(text("app.error"), failed = true, readAgain = false)
+            kind == ErrorKind.InvalidArgument -> MemberOutcome(text("mobile.error.internal"), failed = true, readAgain = false)
             kind == ErrorKind.CleartextNotAllowed -> MemberOutcome(text("mobile.add_server.https_only"), failed = true, readAgain = false)
             else -> MemberOutcome(text("mobile.member.may_have_happened"), failed = true, readAgain = true, membersChanged = true)
         }
@@ -250,7 +250,7 @@ object InviteRules {
 
     /** What the room's screen says when "Add users" was left before the call ended. */
     fun away(r: InviteReport?, error: Throwable?, total: Int): LocalizedText = when {
-        r == null -> error?.let(::error) ?: text("app.error")
+        r == null -> error?.let(::error) ?: text("mobile.error.internal")
         r.failed.isEmpty() && r.unsure == null && r.notTried.isEmpty() -> text("room_panel.users_added")
         // The name whose outcome is not known is not counted as not added.
         r.unsure != null -> text("mobile.invite.partly_unsure", "added" to r.added.size, "total" to total)
@@ -388,7 +388,7 @@ class AddPeopleModel(
                     if (wait > 0) startWait(wait)
                 } else {
                     // Nothing (or not known what) was added: the chips stay for another tap.
-                    stateFlow.update { it.copy(busy = false, error = error?.let(InviteRules::error) ?: text("app.error"), tries = it.tries + 1) }
+                    stateFlow.update { it.copy(busy = false, error = error?.let(InviteRules::error) ?: text("mobile.error.internal"), tries = it.tries + 1) }
                 }
                 true
             }
@@ -453,7 +453,7 @@ object InviteLinkRules {
 
     /** Why the link could not be had (never the facade's text). */
     fun failure(e: Throwable): LocalizedText {
-        val kind = (e as? FfiException)?.let { ErrorText.info(it).kind } ?: return text("app.error")
+        val kind = (e as? FfiException)?.let { ErrorText.info(it).kind } ?: return text("mobile.error.internal")
         return when (kind) {
             is ErrorKind.Refused -> ErrorText.refusal(kind.refusal, null)
             is ErrorKind.RateLimited -> ErrorText.rateLimited(kind.retryAfterMs)

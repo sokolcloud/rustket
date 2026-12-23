@@ -136,7 +136,7 @@ final class BrowserSignInTests: XCTestCase {
         a.onBegin { _ in throw FfiError.InvalidArgument(reason: "inventedReason") }
         for tries in 1...2 {
             await login.begin(Records.service("unfinished"))
-            XCTAssertEqual(login.error?.key, "app.error")
+            XCTAssertEqual(login.error?.key, "mobile.error.internal")
             XCTAssertEqual(login.tries, tries)
         }
         XCTAssertEqual(panel, .form)

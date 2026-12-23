@@ -243,7 +243,7 @@ object SettingsRules {
             }
             // The facade's checks of a name (empty, white space where the server takes none).
             kind == ErrorKind.InvalidArgument ->
-                if (sent.name != null) SaveOutcome(notSaved, text("room_panel.err_invalid_name"), underName = true) else SaveOutcome(notSaved, text("app.error"))
+                if (sent.name != null) SaveOutcome(notSaved, text("room_panel.err_invalid_name"), underName = true) else SaveOutcome(notSaved, text("mobile.error.internal"))
             kind == ErrorKind.NotConnected -> SaveOutcome(notSaved, text("mobile.admin.not_connected"))
             kind == ErrorKind.UnknownRoom -> SaveOutcome(notSaved, text("mobile.room.closed_gone"))
             kind == ErrorKind.CleartextNotAllowed -> SaveOutcome(notSaved, text("mobile.add_server.https_only"))

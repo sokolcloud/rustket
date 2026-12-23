@@ -89,12 +89,24 @@ mobile.add_server.link_notice:
   es: "Un enlace apunta a %{server}, que aún no está añadido."
   th: "ลิงก์ชี้ไปที่ %{server} ซึ่งยังไม่ได้เพิ่มไว้"
   zh: "链接指向尚未添加的 %{server}。"
+mobile.error.internal:
+  en: "Something went wrong."
+  ru: "Что-то пошло не так."
+  es: "Algo salió mal."
+  th: "เกิดข้อผิดพลาดบางอย่าง"
+  zh: "出现错误。"
 mobile.error.invalid_url:
   en: "This is not a valid server address."
   ru: "Это неверный адрес сервера."
   es: "No es una dirección de servidor válida."
   th: "ที่อยู่เซิร์ฟเวอร์นี้ไม่ถูกต้อง"
   zh: "这不是有效的服务器地址。"
+mobile.error.invalid_url_reason:
+  en: "This is not a valid server address (%{reason})."
+  ru: "Это неверный адрес сервера (%{reason})."
+  es: "No es una dirección de servidor válida (%{reason})."
+  th: "ที่อยู่เซิร์ฟเวอร์นี้ไม่ถูกต้อง (%{reason})"
+  zh: "这不是有效的服务器地址（%{reason}）。"
 mobile.error.certificate:
   en: "The server's certificate is not trusted."
   ru: "Сертификат сервера не является доверенным."
@@ -107,6 +119,12 @@ mobile.error.tls:
   es: "Falló la conexión segura."
   th: "การเชื่อมต่อที่ปลอดภัยล้มเหลว"
   zh: "安全连接失败。"
+mobile.error.tls_reason:
+  en: "The secure connection failed (%{reason})."
+  ru: "Ошибка защищённого соединения (%{reason})."
+  es: "Falló la conexión segura (%{reason})."
+  th: "การเชื่อมต่อที่ปลอดภัยล้มเหลว (%{reason})"
+  zh: "安全连接失败（%{reason}）。"
 mobile.error.rate_limited_seconds_one:
   en: "Too many attempts. Try again in %{count} second."
   ru: "Слишком много попыток. Повторите через %{count} секунду."
@@ -364,6 +382,12 @@ mobile.sync.idle:
   es: "Actualizado"
   th: "เป็นข้อมูลล่าสุดแล้ว"
   zh: "已是最新"
+mobile.sync.failed:
+  en: "Could not load the workspace. %{error} Retrying…"
+  ru: "Не удалось загрузить рабочее пространство. %{error} Повтор…"
+  es: "No se pudo cargar el espacio de trabajo. %{error} Reintentando…"
+  th: "โหลดเวิร์กสเปซไม่ได้ %{error} กำลังลองใหม่…"
+  zh: "无法加载工作区。%{error}正在重试…"
 mobile.cache.saved:
   en: "Showing saved data"
   ru: "Показаны сохранённые данные"

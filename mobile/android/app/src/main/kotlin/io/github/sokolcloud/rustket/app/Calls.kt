@@ -267,7 +267,7 @@ object CallRules {
 
     /** The reason inside a sentence of a call that failed. */
     private fun why(info: ErrorInfo?): LocalizedText = when (info?.kind) {
-        null -> text("app.error")
+        null -> text("mobile.error.internal")
         // Not ErrorText's sentence, which speaks of the sign-in options.
         ErrorKind.NotConnected -> text("mobile.invite.not_connected")
         ErrorKind.Unsupported -> text("mobile.status.unsupported")

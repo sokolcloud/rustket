@@ -48,7 +48,7 @@ final class LabelsTests: XCTestCase {
         XCTAssertEqual(
             SyncStatus.retrying(attempt: 2, retryInMs: 4000, error: why).line(online: true, elapsedMs: 0),
             line(
-                L10n.connection_sync_failed(error: Sentences.text(why)),
+                L10n.mobile_sync_failed(error: Sentences.text(why)),
                 detail: L10n.mobile_connection_next_attempt(count: 4)))
     }
 

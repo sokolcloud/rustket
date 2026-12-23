@@ -11,7 +11,7 @@ final class LifecycleDriverTests: XCTestCase {
     private let log = FakeLog()
     private let begun = ["beginSuspended", "start"]
     private let failed = StartState.failed(
-        L10n.mobile_app_start_failed(error: LocalizedText(key: "app.error", args: [])))
+        L10n.mobile_app_start_failed(error: L10n.mobile_error_internal))
     /// What `started` was given, and the state of the driver then.
     private var startedWith: [[AccountInfo]] = []
     private var startedIn: [StartState] = []

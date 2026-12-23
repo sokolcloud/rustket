@@ -322,7 +322,7 @@ object EncryptionRules {
 
     /** The sentence of a failed encryption call: never a text of the core or the server. */
     fun detail(e: Throwable): LocalizedText {
-        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return text("app.error")
+        val info = (e as? FfiException)?.let { ErrorText.info(it) } ?: return text("mobile.error.internal")
         return when (val k = info.kind) {
             ErrorKind.NotConnected -> text("mobile.admin.not_connected")
             ErrorKind.NotSignedIn -> text("mobile.error.not_signed_in")

@@ -516,7 +516,7 @@ class AppCore(
         },
         scope = scope,
         describe = { e ->
-            val error = if (e is FfiException) ErrorText.of(e) else text("app.error")
+            val error = if (e is FfiException) ErrorText.of(e) else text("mobile.error.internal")
             text("mobile.app.start_failed", "error" to error)
         },
         log = log,

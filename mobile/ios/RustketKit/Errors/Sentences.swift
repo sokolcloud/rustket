@@ -1,11 +1,11 @@
 import RustketCore
 
 /// The one place where an error becomes a sentence. The sentences are the core's; what is no
-/// `FfiError` (a panic of the core arrives as such an error) reads `app.error`. A sentence may carry
-/// the server's own words as its `reason`: for the screen, never for a log line.
+/// `FfiError` (a panic of the core arrives as such an error) reads `mobile.error.internal`. A
+/// sentence may carry the server's own words as its `reason`: for the screen, never for a log line.
 public enum Sentences {
     public static func text(_ error: any Error) -> LocalizedText {
-        (error as? FfiError).map { text($0.info()) } ?? LocalizedText(key: "app.error", args: [])
+        (error as? FfiError).map { text($0.info()) } ?? L10n.mobile_error_internal
     }
 
     public static func text(_ info: ErrorInfo) -> LocalizedText { info.text() }

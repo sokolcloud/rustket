@@ -158,7 +158,7 @@ class PassphraseChangeTest {
         // The manager stopped after the server may have taken the new backup: maybe applied.
         assertEquals(maybe, KeyRules.changeOutcome(FfiException.NotSignedIn()))
         assertEquals(maybe, KeyRules.changeOutcome(FfiException.AccountStopped()))
-        assertEquals(ChangeOutcome(text("mobile.e2e.change_failed"), text("app.error")), KeyRules.changeOutcome(IllegalStateException("x")))
+        assertEquals(ChangeOutcome(text("mobile.e2e.change_failed"), text("mobile.error.internal")), KeyRules.changeOutcome(IllegalStateException("x")))
         assertEquals(text("mobile.e2e.change_failed"), KeyRules.changeOutcome(FfiException.Timeout()).said)
         for (k in listOf("mobile.e2e.change_maybe_applied", "mobile.e2e.change_failed", "e2e.account_changed")) assertResolvable(text(k))
     }

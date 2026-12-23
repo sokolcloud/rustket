@@ -171,7 +171,7 @@ final class BrowserFlowTests: FlowTestCase {
     func testAServiceThatCannotStart() async throws {
         try await atTheForm("services")
         await login.begin(try service("unfinished"))
-        XCTAssertEqual(login.error?.key, "app.error")
+        XCTAssertEqual(login.error?.key, "mobile.error.internal")
         XCTAssertEqual(panel, .form)
         XCTAssertEqual(window.opened.count, 0)
         phone.expectedLog = ["browser sign-in not begun: invalidArgument"]
