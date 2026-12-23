@@ -114,14 +114,16 @@ object LinkRouter {
     /**
      * `handle_url` threw [info]. An account link refused for a reason that is not transient
      * keeps its browser login pending but unable to finish: that login is cancelled, if the one
-     * that can be meant is clear ([pending]: the accounts with a browser login of ours still
-     * pending), and the user is told to start again. A transient failure is only told.
+     * that can be meant is clear, and the user is told to start again. A transient failure is
+     * only told. [before] and [after]: the accounts with a browser login of ours pending when the
+     * link came and when it had failed. The core may have ended the link's own login meanwhile:
+     * the one that is left then is another's.
      */
-    fun failed(info: ErrorInfo, pending: List<String>): LinkRoute = when {
+    fun failed(info: ErrorInfo, before: List<String>, after: List<String> = before): LinkRoute = when {
         !ErrorText.worthTelling(info) -> LinkRoute.NOTHING
         ErrorText.transient(info) -> LinkRoute(message = ErrorText.of(info))
         else -> {
-            val only = pending.singleOrNull()
+            val only = before.singleOrNull()?.takeIf { it in after }
             LinkRoute(
                 select = only,
                 cancelLogin = only,

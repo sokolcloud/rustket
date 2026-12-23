@@ -63,7 +63,7 @@
     <string name="add_server_invalid_url">ที่อยู่ไม่ถูกต้อง: %1$s</string>
     <string name="add_server_subtitle">ป้อนที่อยู่ของเซิร์ฟเวอร์ Rocket.Chat ของคุณ</string>
     <string name="add_server_title">เพิ่มเวิร์กสเปซ</string>
-    <string name="add_server_url_help">หากไม่ระบุ scheme จะใช้ https://</string>
+    <string name="add_server_url_help">ไม่ต้องใส่ https:// ก็ได้</string>
     <string name="add_server_url_label">ที่อยู่เซิร์ฟเวอร์</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
     <string name="admin_delete">ลบ</string>

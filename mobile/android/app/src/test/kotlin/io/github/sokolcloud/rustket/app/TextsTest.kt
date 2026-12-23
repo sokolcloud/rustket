@@ -26,6 +26,7 @@ import io.github.sokolcloud.rustket.ffi.TwoFactorPrompt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -292,26 +293,58 @@ class TextsTest {
 
     @Test
     fun twoFactorHelp() {
-        assertEquals("login.tfa_totp_help", LoginText.twoFactorHelp(prompt(TwoFactorMethod.TOTP)).key)
-        assertEquals("login.tfa_password_help", LoginText.twoFactorHelp(prompt(TwoFactorMethod.PASSWORD)).key)
-        val email = LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL))
+        fun help(prompt: TwoFactorPrompt) = LoginText.codeLines(prompt, spent = false, 0) { "T$it" }.help!!
+        assertEquals("login.tfa_totp_help", help(prompt(TwoFactorMethod.TOTP)).key)
+        assertEquals("login.tfa_password_help", help(prompt(TwoFactorMethod.PASSWORD)).key)
+        val email = help(prompt(TwoFactorMethod.EMAIL))
         assertEquals("login.tfa_email_help", email.key)
         assertEquals("carol@example.com", arg(email, "who"))
-        assertEquals("mobile.login.tfa_email_help_unknown", LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL, who = null)).key)
-        assertEquals("mobile.login.tfa_email_not_sent", LoginText.twoFactorHelp(prompt(TwoFactorMethod.EMAIL, sent = false)).key)
-        for (m in TwoFactorMethod.entries) assertResolvable(LoginText.twoFactorHelp(prompt(m)))
+        assertEquals("mobile.login.tfa_email_help_unknown", help(prompt(TwoFactorMethod.EMAIL, who = null)).key)
+        assertEquals("mobile.login.tfa_email_not_sent", help(prompt(TwoFactorMethod.EMAIL, sent = false)).key)
+        for (m in TwoFactorMethod.entries) assertResolvable(help(prompt(m)))
     }
 
     @Test
     fun codeExpiry() {
-        val time = { ms: Long -> "T$ms" }
-        assertNull(LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL), 0, time))
-        assertNull(LoginText.codeExpiry(prompt(TwoFactorMethod.TOTP, expires = 1_000), 0, time))
-        val valid = LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 999, time)!!
+        fun expiry(prompt: TwoFactorPrompt, now: Long) = LoginText.codeLines(prompt, spent = false, now) { "T$it" }.expiry
+        assertNull(expiry(prompt(TwoFactorMethod.EMAIL), 0))
+        assertNull(expiry(prompt(TwoFactorMethod.TOTP, expires = 1_000), 0))
+        val valid = expiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 999)!!
         assertEquals("mobile.login.tfa_expires", valid.key)
         assertEquals("T1000", arg(valid, "time"))
-        assertEquals("mobile.login.tfa_expired", LoginText.codeExpiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 1_000, time)!!.key)
+        assertEquals("mobile.login.tfa_expired", expiry(prompt(TwoFactorMethod.EMAIL, expires = 1_000), 1_000)!!.key)
         assertResolvable(valid)
+    }
+
+    @Test
+    fun aDeadCodeIsNotAskedFor() {
+        val earlier = "mobile.login.tfa_email_not_sent"
+        val mailed = "login.tfa_email_help"
+        val valid = "mobile.login.tfa_expires"
+        val over = "mobile.login.tfa_expired"
+        // sent now, spent, the time (valid until 1,000): the two lines
+        val cases = listOf(
+            listOf(false, false, 0L) to (earlier to valid),
+            listOf(false, false, 1_000L) to (null to over),
+            listOf(false, true, 0L) to (null to null),
+            listOf(false, true, 1_000L) to (null to null),
+            listOf(true, false, 0L) to (mailed to valid),
+            listOf(true, false, 1_000L) to (mailed to over),
+            listOf(true, true, 0L) to (mailed to null),
+            listOf(true, true, 1_000L) to (mailed to null),
+        )
+        for ((given, want) in cases) {
+            val (sent, spent, now) = given
+            val prompt = prompt(TwoFactorMethod.EMAIL, sent = sent as Boolean, expires = 1_000)
+            val lines = LoginText.codeLines(prompt, spent as Boolean, now as Long) { "T$it" }
+            assertEquals("$given", want, lines.help?.key to lines.expiry?.key)
+        }
+        // No code was mailed: nothing of it is dead.
+        for (m in listOf(TwoFactorMethod.TOTP, TwoFactorMethod.PASSWORD)) {
+            val lines = LoginText.codeLines(prompt(m, sent = false, expires = 1_000), spent = true, 2_000) { "T$it" }
+            assertNotNull(lines.help)
+            assertNull(lines.expiry)
+        }
     }
 
     @Test

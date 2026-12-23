@@ -278,7 +278,6 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
         val title = rememberReaderStop()
         LaunchedEffect(title) { title.takeSettled() }
         Text(str(R.string.login_tfa_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.readerStop(title).semantics { heading() })
-        Text(tr(LoginText.twoFactorHelp(prompt)), style = MaterialTheme.typography.bodyMedium)
         // The expiry is a wall-clock time; the line turns into "expired" when it passes.
         var wallNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
         LaunchedEffect(prompt.expiresAtMs) {
@@ -292,7 +291,10 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
         val locale = LocalConfiguration.current.locales[0]
         val is24 = LocalIs24.current
         val timeFormat = remember(locale, is24) { android.icu.text.DateFormat.getInstanceForSkeleton(ClockRules.hours(is24), locale) }
-        LoginText.codeExpiry(prompt, wallNow) { timeFormat.format(Date(it)) }?.let {
+        val spent by entry.codeSpent.collectAsStateWithLifecycle()
+        val lines = LoginText.codeLines(prompt, spent, wallNow) { timeFormat.format(Date(it)) }
+        lines.help?.let { Text(tr(it), style = MaterialTheme.typography.bodyMedium) }
+        lines.expiry?.let {
             // Said only when the time is up.
             val live = if (LoginRules.saysExpiry(it)) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
             Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = live)

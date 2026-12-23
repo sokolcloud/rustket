@@ -97,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Desktop and Android apps: signing in with a custom OAuth service whose
+  login style is "Popup" now works on servers with the modern OAuth flow
+  (and from Rocket.Chat 9.0 on): the server's web page opens, you press the
+  service's button there, and the sign-in comes back to the app.
+- Android app: when the code from the sign-in e-mail no longer works (too many
+  wrong tries, or it has expired), the app no longer asks for that code; it
+  only says to send a new one.
+- Android app: with sign-ins to two workspaces waiting for the browser, a
+  link that one of them refused could end the other.
 - Android app: the back gesture over an open menu (the workspace's menu, a
   file's "File actions") no longer closes the app with an error on Android 16.
 - The room list says "Video call" for a room whose last message is a started

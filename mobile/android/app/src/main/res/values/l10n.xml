@@ -63,7 +63,7 @@
     <string name="add_server_invalid_url">Invalid address: %1$s</string>
     <string name="add_server_subtitle">Enter the address of your Rocket.Chat server.</string>
     <string name="add_server_title">Add a workspace</string>
-    <string name="add_server_url_help">https:// is used when no scheme is given.</string>
+    <string name="add_server_url_help">You can leave out https://.</string>
     <string name="add_server_url_label">Server address</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
     <string name="admin_delete">Delete</string>

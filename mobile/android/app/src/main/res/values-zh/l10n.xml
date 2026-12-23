@@ -63,7 +63,7 @@
     <string name="add_server_invalid_url">地址无效：%1$s</string>
     <string name="add_server_subtitle">请输入你的 Rocket.Chat 服务器地址。</string>
     <string name="add_server_title">添加工作区</string>
-    <string name="add_server_url_help">未指定协议时使用 https://。</string>
+    <string name="add_server_url_help">可以省略 https://。</string>
     <string name="add_server_url_label">服务器地址</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
     <string name="admin_delete">删除</string>

@@ -24,11 +24,11 @@ add_server.url_placeholder:
   th: "chat.example.com"
   zh: "chat.example.com"
 add_server.url_help:
-  en: "https:// is used when no scheme is given."
-  ru: "Если схема не указана, используется https://."
-  es: "Se usa https:// si no se indica un esquema."
-  th: "หากไม่ระบุ scheme จะใช้ https://"
-  zh: "未指定协议时使用 https://。"
+  en: "You can leave out https://."
+  ru: "https:// можно не вводить."
+  es: "Puedes omitir https://."
+  th: "ไม่ต้องใส่ https:// ก็ได้"
+  zh: "可以省略 https://。"
 add_server.connect:
   en: "Connect"
   ru: "Подключиться"

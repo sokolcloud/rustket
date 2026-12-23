@@ -59,7 +59,7 @@ fun AddServerScreen(
 
     ScreenColumn(padding) {
         // The top bar carries the title.
-        Text(str(R.string.add_server_subtitle), style = MaterialTheme.typography.bodyMedium)
+        if (phase !is AddServerPhase.Found) Text(str(R.string.add_server_subtitle), style = MaterialTheme.typography.bodyMedium)
         request.linkNotice()?.let { Text(tr(it), style = MaterialTheme.typography.bodyLarge) }
         when (val p = phase) {
             is AddServerPhase.Edit, AddServerPhase.Probing -> {

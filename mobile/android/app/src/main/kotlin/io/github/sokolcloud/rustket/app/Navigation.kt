@@ -1,7 +1,9 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.AuthRejection
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginScreen
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
@@ -808,6 +810,16 @@ object LoginRules {
         LoginErrorAt.PASSWORD -> error?.key == "errors.unauthorized"
         LoginErrorAt.CODE -> error?.key == "errors.two_factor_invalid"
         LoginErrorAt.TOP, LoginErrorAt.BROWSER -> false
+    }
+
+    /**
+     * Whether the e-mailed code is dead after a try that was answered with [answer] (null: signed in),
+     * [spent] before it: too many wrong tries end it, and the next one makes the server mail another.
+     */
+    fun codeSpent(spent: Boolean, answer: ErrorKind?): Boolean = when (answer) {
+        null, ErrorKind.TwoFactorInvalid -> false
+        is ErrorKind.Unauthorized -> spent || answer.rejection == AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED
+        else -> spent
     }
 
     /** Whether the code's time line is said by itself: when the time is up, not while it is ahead. */

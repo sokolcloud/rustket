@@ -105,6 +105,20 @@ class LinkRouterTest {
         assertEquals("s1", LinkRouter.failed(ErrorInfo(ErrorKind.NotRocketChat, null), listOf("s1")).cancelLogin)
     }
 
+    /** Two logins were pending and the core ended the link's own: the other one goes on. */
+    @Test
+    fun aRefusedLinkDoesNotEndTheLoginOfAnotherAccount() {
+        val refused = ErrorInfo(ErrorKind.Unauthorized(AuthRejection.INVALID_CREDENTIALS), null)
+        val r = LinkRouter.failed(refused, before = listOf("s1", "s2"), after = listOf("s2"))
+        assertNull(r.cancelLogin)
+        assertNull(r.select)
+        assertEquals("mobile.link.browser_login_failed", r.message?.key)
+        // One that began while the link was looked at is not the link's either.
+        assertNull(LinkRouter.failed(refused, before = emptyList(), after = listOf("s2")).cancelLogin)
+        assertNull(LinkRouter.failed(refused, before = listOf("s1"), after = listOf("s2")).cancelLogin)
+        assertEquals("s1", LinkRouter.failed(refused, before = listOf("s1"), after = listOf("s1", "s2")).cancelLogin)
+    }
+
     @Test
     fun aLinkThatFailedForNowLeavesTheLoginPending() {
         for (kind in listOf(ErrorKind.Network, ErrorKind.Timeout, ErrorKind.Server, ErrorKind.RateLimited(1_000u))) {

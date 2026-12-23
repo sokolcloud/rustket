@@ -337,9 +337,30 @@ object SavedText {
     )
 }
 
+/** What the two-factor prompt says above the code's field: what to enter ([help]) and until when an e-mailed code is valid ([expiry]). */
+data class CodeLines(val help: LocalizedText?, val expiry: LocalizedText?)
+
 object LoginText {
-    /** What the two-factor prompt asks for and where the code went. */
-    fun twoFactorHelp(prompt: TwoFactorPrompt): LocalizedText = when (prompt.method) {
+    /**
+     * The lines of [prompt] at [nowMs]. A code that is dead is not asked for: [spent] by too many
+     * wrong tries ([LoginRules.codeSpent]), or an earlier mail's that has expired. [formatTime]
+     * gives the local time of day.
+     */
+    fun codeLines(prompt: TwoFactorPrompt, spent: Boolean, nowMs: Long, formatTime: (Long) -> String): CodeLines {
+        val emailed = prompt.method == TwoFactorMethod.EMAIL
+        val expires = prompt.expiresAtMs?.takeIf { emailed }
+        val expired = expires != null && nowMs >= expires
+        val dead = emailed && !prompt.codeSent && (spent || expired)
+        val expiry = when {
+            emailed && spent || expires == null -> null
+            expired -> text("mobile.login.tfa_expired")
+            else -> text("mobile.login.tfa_expires", "time" to formatTime(expires))
+        }
+        return CodeLines(if (dead) null else help(prompt), expiry)
+    }
+
+    /** What the prompt asks for and where the code went. */
+    private fun help(prompt: TwoFactorPrompt): LocalizedText = when (prompt.method) {
         TwoFactorMethod.TOTP -> text("login.tfa_totp_help")
         TwoFactorMethod.PASSWORD -> text("login.tfa_password_help")
         TwoFactorMethod.EMAIL -> when {
@@ -347,21 +368,6 @@ object LoginText {
             !prompt.codeSent -> text("mobile.login.tfa_email_not_sent")
             else -> prompt.emailOrUsername?.let { text("login.tfa_email_help", "who" to it) }
                 ?: text("mobile.login.tfa_email_help_unknown")
-        }
-    }
-
-    /**
-     * Until when an e-mailed code is valid ([nowMs] and the expiry are wall-clock times), or
-     * that it has expired; null when the prompt does not know. [formatTime] gives the local
-     * time of day.
-     */
-    fun codeExpiry(prompt: TwoFactorPrompt, nowMs: Long, formatTime: (Long) -> String): LocalizedText? {
-        if (prompt.method != TwoFactorMethod.EMAIL) return null
-        val expires = prompt.expiresAtMs ?: return null
-        return if (nowMs < expires) {
-            text("mobile.login.tfa_expires", "time" to formatTime(expires))
-        } else {
-            text("mobile.login.tfa_expired")
         }
     }
 

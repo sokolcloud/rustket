@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.AccountConfirmation
 import io.github.sokolcloud.rustket.ffi.AccountPhase
+import io.github.sokolcloud.rustket.ffi.AuthRejection
 import io.github.sokolcloud.rustket.ffi.BrowserCompletion
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
@@ -143,9 +144,23 @@ class NavigationTest {
         assertEquals(CredentialRules.autofillHint(InputKind.APP_CODE), LoginRules.codeHint(TwoFactorMethod.TOTP))
         for (m in listOf(TwoFactorMethod.EMAIL, TwoFactorMethod.TOTP)) assertFalse(LoginRules.codeHint(m).contains("password", ignoreCase = true))
         val prompt = TwoFactorPrompt(TwoFactorMethod.EMAIL, emptyList(), null, true, 1_000)
-        fun line(now: Long) = LoginText.codeExpiry(prompt, now) { "10:00" }!!
+        fun line(now: Long) = LoginText.codeLines(prompt, spent = false, now) { "10:00" }.expiry!!
         assertFalse(LoginRules.saysExpiry(line(0)))
         assertTrue(LoginRules.saysExpiry(line(2_000)))
+    }
+
+    @Test
+    fun tooManyWrongTriesEndACodeUntilTheServerMailsAnother() {
+        val over = ErrorKind.Unauthorized(AuthRejection.TWO_FACTOR_ATTEMPTS_EXCEEDED)
+        for (spent in listOf(false, true)) {
+            assertTrue(LoginRules.codeSpent(spent, over))
+            assertFalse(LoginRules.codeSpent(spent, ErrorKind.TwoFactorInvalid))
+            assertFalse(LoginRules.codeSpent(spent, null))
+            // Nothing was learnt of the code.
+            for (other in listOf(ErrorKind.Timeout, ErrorKind.Server, ErrorKind.Unauthorized(AuthRejection.OTHER))) {
+                assertEquals("$other", spent, LoginRules.codeSpent(spent, other))
+            }
+        }
     }
 
     @Test

@@ -63,7 +63,7 @@
     <string name="add_server_invalid_url">Dirección no válida: %1$s</string>
     <string name="add_server_subtitle">Introduce la dirección de tu servidor de Rocket.Chat.</string>
     <string name="add_server_title">Añadir un espacio de trabajo</string>
-    <string name="add_server_url_help">Se usa https:// si no se indica un esquema.</string>
+    <string name="add_server_url_help">Puedes omitir https://.</string>
     <string name="add_server_url_label">Dirección del servidor</string>
     <string name="add_server_url_placeholder">chat.example.com</string>
     <string name="admin_delete">Eliminar</string>

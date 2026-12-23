@@ -110,6 +110,7 @@ class AccountEntry internal constructor(
     /** What was said of this account's connection to a screen reader. */
     val connectionSaid = ConnectionSaid()
     internal val resendingFlow = MutableStateFlow(false)
+    internal val codeSpentFlow = MutableStateFlow(false)
     internal val foldedFlow = MutableStateFlow<Set<String>>(emptySet())
 
     /** The sections folded during the open search (starts empty with each search). */
@@ -216,6 +217,9 @@ class AccountEntry internal constructor(
 
     /** A `resend_email_code` of ours has not answered yet. */
     val resending: StateFlow<Boolean> = resendingFlow.asStateFlow()
+
+    /** Too many wrong tries ended the e-mailed code of the two-factor round ([LoginRules.codeSpent]). */
+    val codeSpent: StateFlow<Boolean> = codeSpentFlow.asStateFlow()
 
     /**
      * The ids of the sections folded in this account's list (for the life of the process, per
@@ -878,6 +882,9 @@ class AppCore(
         val snapshot = entry.timed.value.snapshot
         return BrowserRules.stillPending(pending, snapshot.revision, snapshot.login?.browser)
     }
+
+    /** The accounts with such a login. */
+    private fun browserLogins(): List<String> = accountsFlow.value.filter(::browserPending).map { it.serverId }
 
     // Navigation
 
@@ -2591,14 +2598,14 @@ class AppCore(
         linksTaken.incrementAndGet()
         scope.launch {
             lifecycle.state.first { it == StartState.Started }
+            val before = browserLogins()
             val route = try {
                 LinkRouter.route(rustket.handleUrl(url)) { id -> entry(id)?.info?.url ?: id }
             } catch (e: FfiException) {
                 log("link failed: ${e.javaClass.simpleName}")
                 // The error does not name the account: the browser logins of ours still
                 // pending are the candidates.
-                val pending = accountsFlow.value.filter(::browserPending).map { it.serverId }
-                LinkRouter.failed(ErrorText.info(e), pending)
+                LinkRouter.failed(ErrorText.info(e), before, browserLogins())
             }
             apply(route)
         }
@@ -2935,6 +2942,7 @@ class AppCore(
             if (forPush != lastForPush) pushTokens.accountsChanged()
             lastForPush = forPush
             if (snapshot.phase is AccountPhase.SignedIn) entry.errorFlow.value = null
+            if (snapshot.login?.twoFactor == null) entry.codeSpentFlow.value = false
             val signedIn = snapshot.phase == AccountPhase.SignedIn || snapshot.phase == AccountPhase.Suspended
             val user = snapshot.me?.userId
             // Signed out, or another user signed in between two states this saw.
@@ -3047,7 +3055,16 @@ class AppCore(
         it.account.loginPassword(user, password)
     }
 
-    fun submitCode(serverId: String, code: String) = loginCall(serverId) { it.account.submitTwoFactorCode(code) }
+    fun submitCode(serverId: String, code: String) = loginCall(serverId) {
+        val answer = try {
+            it.account.submitTwoFactorCode(code)
+            null
+        } catch (e: FfiException) {
+            e
+        }
+        it.codeSpentFlow.update { spent -> LoginRules.codeSpent(spent, answer?.let { e -> ErrorText.info(e).kind }) }
+        if (answer != null) throw answer
+    }
 
     fun reloadLoginOptions(serverId: String) =
         loginCall(serverId, showError = false) {
@@ -3066,6 +3083,7 @@ class AppCore(
         scope.launch {
             try {
                 entry.account.resendEmailCode()
+                entry.codeSpentFlow.value = false
                 post(text("login.tfa_resent"))
             } catch (e: FfiException) {
                 if (ErrorText.worthTelling(ErrorText.info(e))) entry.errorFlow.value = ErrorText.of(e)
@@ -3078,6 +3096,7 @@ class AppCore(
     fun cancelLogin(serverId: String) {
         val entry = entry(serverId) ?: return
         entry.errorFlow.value = null
+        entry.codeSpentFlow.value = false
         scope.launch { entry.account.cancelLogin() }
     }
 
