@@ -298,8 +298,10 @@ Rocket.Chat's own gateway.
 - A 406 makes the server delete the token for every user and app. The gateway answers it only
   through `decision::send_reply` (a token cached as ours that Firebase reports `UNREGISTERED`)
   and `decision::relay_reply` with `RelayBasis::Foreign` (the upstream's own 406 for a token
-  known not to be ours); whatever it could not find out is relayed with an upstream 406 turned
-  into 503. Keep the table test `the_406_rule_over_every_combination` green.
+  known not to be ours); whatever it could not find out is relayed with an upstream 406, 401
+  or 422 turned into 503. Keep the table test `the_406_rule_over_every_combination` green. A push
+  for an incoming call (`body::is_incoming_call`) is never retried by the server, so it passes an
+  open breaker (`src/breaker.rs`).
 - Rocket.Chat gives a request 20 seconds and never retries a failed or refused connection (only
   an HTTP error status): every request is answered within `limits::REQUEST_DEADLINE`, each
   outbound call fits what is left of it, and a relay keeps `limits::RELAY_RESERVE` whatever

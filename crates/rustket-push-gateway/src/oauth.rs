@@ -1,5 +1,5 @@
 //! Google OAuth for a service account: a signed JWT assertion exchanged for an access
-//! token, kept until shortly before its end.
+//! token, kept until shortly before its end and renewed earlier, beside the traffic.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,11 +12,12 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use crate::breaker::Breaker;
 use crate::clock::Clock;
 use crate::config::ServiceAccount;
 use crate::limits::{
-    ACCESS_TOKEN_MARGIN_SECS, JWT_LIFETIME_SECS, MAX_ACCESS_TOKEN_BYTES, MAX_GOOGLE_BODY,
-    REFRESH_PAUSE_SECS,
+    ACCESS_TOKEN_MARGIN_SECS, ACCESS_TOKEN_RENEW_SECS, JWT_LIFETIME_SECS, MAX_ACCESS_TOKEN_BYTES,
+    MAX_GOOGLE_BODY, REFRESH_PAUSE_SECS,
 };
 use crate::net::{budget, read_capped};
 
@@ -83,6 +84,8 @@ impl Signer {
 
 struct Held {
     value: Arc<str>,
+    /// From this monotonic time on a renewal is started beside the requests.
+    renew_from: u64,
     /// Used until this monotonic time (its end less the margin).
     use_until: u64,
 }
@@ -106,6 +109,8 @@ struct Inner {
     /// How long one refresh may take: a request's whole deadline less the margin, not
     /// what its first caller has left, since later callers wait for it too.
     bound: Duration,
+    /// Google's: a refresh that was answered tells it so, however late the answer came.
+    breaker: Arc<Breaker>,
     state: Mutex<State>,
 }
 
@@ -123,6 +128,7 @@ impl AccessTokens {
         http: reqwest::Client,
         clock: Arc<dyn Clock>,
         bound: Duration,
+        breaker: Arc<Breaker>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -131,52 +137,62 @@ impl AccessTokens {
                 http,
                 clock,
                 bound,
+                breaker,
                 state: Mutex::new(State::default()),
             }),
         }
     }
 
-    /// A valid access token, waiting at most until `deadline` less `margin`.
+    /// A valid access token, waiting at most until `deadline` less `margin`. One near
+    /// its end is still given at once, while its renewal runs; a failed renewal keeps it.
     pub async fn get(&self, deadline: Instant, margin: Duration) -> Result<Arc<str>, TokenFailure> {
+        self.token(deadline, margin, true).await
+    }
+
+    /// [`Self::get`] before any push needs the token: a failure starts no pause, so that
+    /// the first push tries for itself.
+    pub async fn get_ahead(
+        &self,
+        deadline: Instant,
+        margin: Duration,
+    ) -> Result<Arc<str>, TokenFailure> {
+        self.token(deadline, margin, false).await
+    }
+
+    async fn token(
+        &self,
+        deadline: Instant,
+        margin: Duration,
+        pause: bool,
+    ) -> Result<Arc<str>, TokenFailure> {
         let wait_until = deadline.checked_sub(margin).unwrap_or(deadline);
-        let (mut rx, refresh) = {
+        let mut rx = {
             let mut st = self.inner.lock();
             let now = self.inner.clock.mono();
+            let pausing = st
+                .failed_at
+                .is_some_and(|t| now < t.saturating_add(REFRESH_PAUSE_SECS));
             if let Some(h) = &st.held
                 && now < h.use_until
             {
-                return Ok(h.value.clone());
+                let value = h.value.clone();
+                if now >= h.renew_from && !pausing && st.inflight.is_none() {
+                    self.refresh(&mut st, pause);
+                }
+                return Ok(value);
             }
             st.held = None;
-            if let Some(t) = st.failed_at
-                && now < t.saturating_add(REFRESH_PAUSE_SECS)
-            {
-                return Err(TokenFailure::Pausing);
-            }
             match &st.inflight {
-                Some(rx) => (rx.clone(), None),
+                Some(rx) => rx.clone(),
+                None if pausing => return Err(TokenFailure::Pausing),
                 None => {
                     if budget(deadline, margin).is_none() {
                         return Err(TokenFailure::Deadline);
                     }
-                    let time = self.inner.bound;
-                    let (tx, rx) = watch::channel(None);
-                    st.inflight = Some(rx.clone());
-                    let inner = self.inner.clone();
-                    let refresh = async move {
-                        let result = inner.fetch(time).await;
-                        let shared = inner.finish(result);
-                        let _ = tx.send(Some(shared));
-                    };
-                    (rx, Some(refresh))
+                    self.refresh(&mut st, pause)
                 }
             }
         };
-        if let Some(refresh) = refresh {
-            // A task of its own: the caller that started it may give up (its deadline,
-            // its connection), the others still get its result.
-            tokio::spawn(refresh);
-        }
         let waited = tokio::time::timeout_at(wait_until, rx.wait_for(Option::is_some))
             .await
             .map(|r| r.map(|v| v.clone()));
@@ -192,6 +208,21 @@ impl AccessTokens {
             }
             Err(_) => Err(TokenFailure::Deadline),
         }
+    }
+
+    /// Starts the one refresh, in a task of its own: the caller that started it may give
+    /// up (its deadline, its connection), the others still get its result. `pause`: a
+    /// failure starts the pause.
+    fn refresh(&self, st: &mut State, pause: bool) -> watch::Receiver<Outcome> {
+        let (tx, rx) = watch::channel(None);
+        st.inflight = Some(rx.clone());
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let result = inner.fetch(inner.bound).await;
+            let shared = inner.finish(result, pause);
+            let _ = tx.send(Some(shared));
+        });
+        rx
     }
 
     /// Forgets the token after Firebase refused it (HTTP 401), unless a newer one
@@ -213,6 +244,7 @@ impl Inner {
     fn finish(
         &self,
         result: Result<(String, u64), TokenFailure>,
+        pause: bool,
     ) -> Result<Arc<str>, TokenFailure> {
         let mut st = self.lock();
         st.inflight = None;
@@ -220,16 +252,20 @@ impl Inner {
         match result {
             Ok((value, expires_in)) => {
                 let value: Arc<str> = value.into();
-                let margin = ACCESS_TOKEN_MARGIN_SECS.min(expires_in / 2);
+                let renew = ACCESS_TOKEN_RENEW_SECS.min(expires_in / 2);
+                let margin = ACCESS_TOKEN_MARGIN_SECS.min(expires_in / 4);
                 st.failed_at = None;
                 st.held = Some(Held {
                     value: value.clone(),
+                    renew_from: now.saturating_add(expires_in - renew),
                     use_until: now.saturating_add(expires_in - margin),
                 });
                 Ok(value)
             }
             Err(f) => {
-                st.failed_at = Some(now);
+                if pause {
+                    st.failed_at = Some(now);
+                }
                 tracing::warn!(kind = ?f, "access token refresh failed");
                 Err(f)
             }
@@ -260,6 +296,7 @@ impl Inner {
         let (status, body, more) = tokio::time::timeout(time, call)
             .await
             .map_err(|_| TokenFailure::Timeout)??;
+        self.breaker.answered();
         if !(200..300).contains(&status) {
             return Err(TokenFailure::Status(status));
         }

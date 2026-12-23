@@ -30,8 +30,6 @@ pub const RELAY_RESERVE: Duration = Duration::from_secs(7);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Push requests in work at once; one more is answered 503 without reading its body.
 pub const MAX_IN_WORK: usize = 256;
-/// Firebase probes in flight at once; beyond it a request is relayed as unsure.
-pub const MAX_PROBES_IN_FLIGHT: usize = 32;
 /// Open client connections at once; a further one waits in the kernel's backlog.
 pub const MAX_CONNECTIONS: usize = 1024;
 /// After a stop signal, requests in work may end for this long (each ends by its own
@@ -42,6 +40,8 @@ pub const ANSWER_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// After an answer, unread request bytes are drained for at most this long, so that
 /// closing the socket does not reset the connection before the client read the answer.
 pub const LINGER: Duration = Duration::from_secs(1);
+/// At the end of a stop, after the port is closed, the last answers get this long.
+pub const LAST_ANSWERS: Duration = Duration::from_millis(200);
 
 /// Largest push token accepted, in bytes.
 pub const MAX_TOKEN_BYTES: usize = 4096;
@@ -50,15 +50,36 @@ pub const MAX_TOKEN_BYTES: usize = 4096;
 pub const MAX_UPSTREAM_BODY: usize = 4 * 1024;
 /// Google's answers are read up to this size.
 pub const MAX_GOOGLE_BODY: usize = 64 * 1024;
+/// The body of a success from Google is read for at most this long, only so that its
+/// connection can be used again.
+pub const SUCCESS_BODY_TIME: Duration = Duration::from_secs(1);
+
+/// A Firebase call that failed in passing is made once more when at least this much of
+/// its deadline is left.
+pub const RETRY_MIN_LEFT: Duration = Duration::from_secs(5);
+/// Enough for the second try when no connection was made: nothing was sent, and a
+/// probe whose connect timed out has only 4 s of its 7 s left.
+pub const RETRY_MIN_LEFT_UNCONNECTED: Duration = Duration::from_secs(3);
+/// The wait before that second try: a random time between the two.
+pub const RETRY_WAIT: (Duration, Duration) =
+    (Duration::from_millis(300), Duration::from_millis(1000));
+
+/// Calls to one peer without an answer, in a row, after which it is not asked.
+pub const BREAKER_FAILURES: u32 = 10;
+/// For how many seconds it is then not asked; after them one call at a time tries.
+pub const BREAKER_PAUSE_SECS: u64 = 10;
 
 /// Token cache entries; the least recently used leaves first.
 pub const TOKEN_CACHE_ENTRIES: usize = 100_000;
 /// How long a token stays known as not ours, in seconds.
 pub const NOT_OURS_TTL_SECS: u64 = 24 * 3600;
 
-/// An access token is used until this many seconds before its end (at most half
+/// An access token is renewed from this many seconds before its end (at most half its
+/// lifetime), beside the requests, which go on using it.
+pub const ACCESS_TOKEN_RENEW_SECS: u64 = 300;
+/// An access token is used until this many seconds before its end (at most a quarter of
 /// its lifetime).
-pub const ACCESS_TOKEN_MARGIN_SECS: u64 = 300;
+pub const ACCESS_TOKEN_MARGIN_SECS: u64 = 30;
 /// After a failed refresh, the next attempt waits this many seconds.
 pub const REFRESH_PAUSE_SECS: u64 = 5;
 /// Lifetime asked for in the JWT assertion, in seconds.
@@ -84,7 +105,11 @@ pub const MAX_SECRET_FILE_BYTES: u64 = 4 * 1024;
 pub const CLASSIFICATION_REPORT_SECS: u64 = 3600;
 /// Refused connections and accept failures are logged at most this often.
 pub const REFUSAL_REPORT_SECS: u64 = 60;
-/// An upstream 401 or 5xx is logged at most this often per status.
+/// Requests to an unknown address are logged at most this often.
+pub const UNKNOWN_ADDRESS_REPORT_SECS: u64 = 60;
+/// What became of the pushes is logged at most this often.
+pub const TOTALS_REPORT_SECS: u64 = 600;
+/// An upstream 4xx (but 406 and 422) or 5xx is logged at most this often per status.
 pub const UPSTREAM_STATUS_REPORT_SECS: u64 = 60;
 
 /// The durations and counts the service runs with.
@@ -98,9 +123,9 @@ pub struct Limits {
     pub relay_reserve: Duration,
     pub connect_timeout: Duration,
     pub max_in_work: usize,
-    pub max_probes: usize,
     pub max_connections: usize,
     pub shutdown_grace: Duration,
+    pub retry_wait: (Duration, Duration),
 }
 
 impl Default for Limits {
@@ -114,9 +139,9 @@ impl Default for Limits {
             relay_reserve: RELAY_RESERVE,
             connect_timeout: CONNECT_TIMEOUT,
             max_in_work: MAX_IN_WORK,
-            max_probes: MAX_PROBES_IN_FLIGHT,
             max_connections: MAX_CONNECTIONS,
             shutdown_grace: SHUTDOWN_GRACE,
+            retry_wait: RETRY_WAIT,
         }
     }
 }
@@ -146,13 +171,24 @@ mod tests {
         assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(3));
         assert_eq!(SHUTDOWN_GRACE, REQUEST_DEADLINE + Duration::from_secs(3));
         assert_eq!(MAX_IN_WORK, 256);
-        assert_eq!(MAX_PROBES_IN_FLIGHT, 32);
         assert_eq!(MAX_TOKEN_BYTES, 4096);
         assert_eq!(MAX_UPSTREAM_BODY, 4096);
         assert_eq!(MAX_GOOGLE_BODY, 65_536);
         assert_eq!(TOKEN_CACHE_ENTRIES, 100_000);
         assert_eq!(NOT_OURS_TTL_SECS, 86_400);
-        assert_eq!(ACCESS_TOKEN_MARGIN_SECS, 300);
+        assert_eq!(ACCESS_TOKEN_RENEW_SECS, 300);
+        assert_eq!(ACCESS_TOKEN_MARGIN_SECS, 30);
+        assert_eq!(SUCCESS_BODY_TIME, Duration::from_secs(1));
+        assert_eq!(RETRY_MIN_LEFT, Duration::from_secs(5));
+        assert_eq!(RETRY_MIN_LEFT_UNCONNECTED, Duration::from_secs(3));
+        // a probe's connect may time out, and there is time for a second try
+        assert!(CLASSIFY_BUDGET - CONNECT_TIMEOUT > RETRY_MIN_LEFT_UNCONNECTED);
+        assert!(RETRY_MIN_LEFT_UNCONNECTED > RETRY_WAIT.1 + OUTBOUND_MARGIN);
+        assert!(RETRY_WAIT.0 < RETRY_WAIT.1 && RETRY_WAIT.1 < RETRY_MIN_LEFT);
+        assert_eq!(BREAKER_FAILURES, 10);
+        assert_eq!(BREAKER_PAUSE_SECS, 10);
+        assert_eq!(UNKNOWN_ADDRESS_REPORT_SECS, 60);
+        assert_eq!(TOTALS_REPORT_SECS, 600);
         assert_eq!(REFRESH_PAUSE_SECS, 5);
         assert_eq!(MAX_ACCESS_TOKEN_BYTES, 8192);
         assert_eq!(MAX_DATA_BYTES, 3072);
@@ -172,6 +208,6 @@ mod tests {
         assert_eq!(d.shutdown_grace, SHUTDOWN_GRACE);
         assert_eq!(d.head_read_timeout, HEAD_READ_TIMEOUT);
         assert_eq!(d.connect_timeout, CONNECT_TIMEOUT);
-        assert_eq!(d.max_probes, MAX_PROBES_IN_FLIGHT);
+        assert_eq!(d.retry_wait, RETRY_WAIT);
     }
 }

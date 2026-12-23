@@ -55,7 +55,10 @@ async fn unknown_paths_are_404_and_send_nothing() {
     ];
     for p in &paths {
         let (s, b) = post_raw(gw.addr, p, Some(b"Bearer "), &body).await;
-        assert_eq!((s, b.len()), (404, 0), "{p}");
+        // the same text for all: it does not tell a wrong secret from another path
+        let text =
+            "rustket push gateway: unknown address (check the path secret and a trailing slash)";
+        assert_eq!((s, b), (404, text.as_bytes().to_vec()), "{p}");
         let get = format!("GET {p} HTTP/1.1\r\nHost: x\r\n\r\n");
         assert_eq!(raw(gw.addr, get.as_bytes()).await.0, 404, "GET {p}");
     }
@@ -316,7 +319,9 @@ async fn foreign_workspace_is_401() {
             let (s, b) = gw
                 .post(service, Some("Bearer "), &body("w-t", opts.clone()))
                 .await;
-            assert_eq!((s, b.len()), (401, 0));
+            assert_eq!(s, 401);
+            let text = String::from_utf8(b).expect("text");
+            assert!(text.contains("workspaces") && !text.contains("other"));
         }
     }
     assert_eq!(up.count() + google.fake.count(), calls);
@@ -439,8 +444,92 @@ async fn expect_continue_is_answered() {
     assert_eq!(up.records()[0].body, b);
 }
 
+const HEALTH: &[u8] = b"GET /healthz HTTP/1.1\r\n\r\n";
+
 #[tokio::test]
 async fn stop_lets_requests_in_flight_end() {
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let up = Fake::start(move |_| Action::Hang(gate.clone())).await;
+    let gw = start_gateway(Setup {
+        upstream: up.url(),
+        limits: Some(Limits {
+            head_read_timeout: Duration::from_secs(60),
+            ..Limits::default()
+        }),
+        ..Setup::default()
+    })
+    .await;
+    let addr = gw.addr;
+    let b = fixture("dm.apn.json");
+    let body = b.clone();
+    let pending =
+        tokio::spawn(async move { post_raw(addr, &push_path("apn"), None, &body).await.0 });
+    up.wait_count(1).await;
+    // one that never sends a request
+    let _idle = TcpStream::connect(addr).await.expect("connect");
+    let stopping = tokio::spawn(gw.stop());
+    // the port stays open: once stopping, everything new is answered 503
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        match raw(addr, HEALTH).await.0 {
+            200 => assert!(tokio::time::Instant::now() < deadline, "not stopping"),
+            s => {
+                assert_eq!(s, 503);
+                break;
+            }
+        }
+    }
+    let (s, text) = post_raw(addr, &push_path("apn"), None, &b).await;
+    assert_eq!(
+        (s, &text[..]),
+        (503, &b"rustket push gateway: stopping"[..])
+    );
+    // its body is not waited for
+    let mut unsent = TcpStream::connect(addr).await.expect("connect");
+    let head = format!(
+        "POST {} HTTP/1.1\r\nContent-Length: 1000\r\n\r\n",
+        push_path("apn")
+    );
+    unsent.write_all(head.as_bytes()).await.expect("head");
+    assert_eq!(read_answer(&mut unsent).await.0, 503);
+    assert_eq!(up.count(), 1);
+    assert!(!pending.is_finished());
+    // late requests, one after another, and the idle connection do not prolong the stop
+    let late = tokio::spawn(async move {
+        loop {
+            let Ok(mut s) = TcpStream::connect(addr).await else {
+                return;
+            };
+            let _ = s.write_all(HEALTH).await;
+            let _ = read_answer(&mut s).await;
+        }
+    });
+    let started = std::time::Instant::now();
+    open.send(true).expect("open");
+    assert_eq!(pending.await.expect("task"), 200);
+    stopping.await.expect("task");
+    assert!(started.elapsed() < WAIT, "stopped by itself");
+    // then the port is closed
+    tokio::time::timeout(WAIT, late)
+        .await
+        .expect("port closed")
+        .expect("task");
+}
+
+#[tokio::test]
+async fn a_stop_with_nothing_in_work_closes_at_once() {
+    let (_up, _google, gw) = setup(None).await;
+    let addr = gw.addr;
+    let started = std::time::Instant::now();
+    gw.stop().await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+/// A connection that never sends anything keeps the stop waiting for a moment: the port
+/// is open during it.
+#[tokio::test]
+async fn the_port_stays_open_for_the_last_moment_of_a_stop() {
     let (open, gate) = tokio::sync::watch::channel(false);
     let up = Fake::start(move |_| Action::Hang(gate.clone())).await;
     let gw = start_gateway(Setup {
@@ -452,17 +541,24 @@ async fn stop_lets_requests_in_flight_end() {
     let b = fixture("dm.apn.json");
     let pending = tokio::spawn(async move { post_raw(addr, &push_path("apn"), None, &b).await.0 });
     up.wait_count(1).await;
+    let _idle = TcpStream::connect(addr).await.expect("connect");
     let stopping = tokio::spawn(gw.stop());
-    // no new connections once stopping: wait until connecting fails
     let deadline = tokio::time::Instant::now() + WAIT;
-    while TcpStream::connect(addr).await.is_ok() {
-        assert!(tokio::time::Instant::now() < deadline, "still accepting");
-        tokio::task::yield_now().await;
+    while raw(addr, HEALTH).await.0 != 503 {
+        assert!(tokio::time::Instant::now() < deadline, "not stopping");
     }
     open.send(true).expect("open");
     assert_eq!(pending.await.expect("task"), 200);
-    tokio::time::timeout(WAIT, stopping)
-        .await
-        .expect("stopped")
-        .expect("task");
+    let ended = std::time::Instant::now();
+    let mut last = Duration::ZERO;
+    while let Ok(mut s) = TcpStream::connect(addr).await {
+        let _ = s.write_all(HEALTH).await;
+        if read_answer(&mut s).await.0 == 503 {
+            last = ended.elapsed();
+        }
+        assert!(ended.elapsed() < WAIT, "stopped by itself");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(last > Duration::from_millis(300), "{last:?}");
+    stopping.await.expect("task");
 }

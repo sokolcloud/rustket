@@ -59,11 +59,11 @@ impl std::fmt::Debug for Reply {
 }
 
 impl Reply {
-    fn fixed(status: Fixed) -> Self {
+    fn text(status: Fixed, text: &'static str) -> Self {
         Self {
             status: status as u16,
-            body: Vec::new(),
-            content_type: None,
+            body: text.as_bytes().to_vec(),
+            content_type: (!text.is_empty()).then(|| "text/plain".into()),
         }
     }
 
@@ -80,15 +80,16 @@ impl Reply {
     }
 
     pub fn ok_text(text: &'static str) -> Self {
-        Self {
-            status: 200,
-            body: text.as_bytes().to_vec(),
-            content_type: Some("text/plain".into()),
-        }
+        Self::text(Fixed::Ok, text)
     }
 
     pub fn fixed_status(status: Fixed) -> Self {
-        Self::fixed(status)
+        Self::text(status, status.text())
+    }
+
+    /// A 503 of the gateway's own.
+    pub fn unavailable(why: Unavailable) -> Self {
+        Self::text(Fixed::Unavailable, why.text())
     }
 }
 
@@ -110,13 +111,76 @@ pub enum Fixed {
     Unavailable = 503,
 }
 
-/// Why a relay is being made; it decides whether an upstream 406 may pass.
+impl Fixed {
+    /// The answer's body. Rocket.Chat writes it to its log and nothing else of an
+    /// answer, not even the status, so it says what is wrong. Constant texts only.
+    fn text(self) -> &'static str {
+        match self {
+            Fixed::Ok => "",
+            Fixed::BadRequest => "rustket push gateway: malformed request",
+            Fixed::Unauthorized => {
+                "rustket push gateway: this workspace is not in the gateway's list (workspaces)"
+            }
+            Fixed::NotFound => {
+                "rustket push gateway: unknown address (check the path secret and a trailing slash)"
+            }
+            Fixed::MethodNotAllowed => "rustket push gateway: method not allowed",
+            Fixed::RequestTimeout => "rustket push gateway: the request did not arrive in time",
+            Fixed::LengthRequired => "rustket push gateway: the request has no Content-Length",
+            Fixed::PayloadTooLarge => "rustket push gateway: the request is too large",
+            Fixed::Unprocessable => "rustket push gateway: not a push request it can send",
+            Fixed::HeadersTooLarge => "rustket push gateway: the request's headers are too large",
+            Fixed::BadGateway => {
+                "rustket push gateway: no usable answer from Rocket.Chat's gateway"
+            }
+            Fixed::Unavailable => "rustket push gateway: not available now",
+        }
+    }
+}
+
+/// Why the gateway answers 503. The server tries all of them again, except a push for
+/// an incoming call, which it sends once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    Busy,
+    Stopping,
+    Deadline,
+    UpstreamTimeout,
+    UpstreamPaused,
+    /// A relay that was refused while it was not known whose token it is.
+    Unsure,
+    Firebase,
+}
+
+impl Unavailable {
+    fn text(self) -> &'static str {
+        match self {
+            Unavailable::Busy => "rustket push gateway: too many requests at once",
+            Unavailable::Stopping => "rustket push gateway: stopping",
+            Unavailable::Deadline => "rustket push gateway: not done in time",
+            Unavailable::UpstreamTimeout => {
+                "rustket push gateway: Rocket.Chat's gateway did not answer in time"
+            }
+            Unavailable::UpstreamPaused => {
+                "rustket push gateway: Rocket.Chat's gateway does not answer; not asked for now"
+            }
+            Unavailable::Unsure => {
+                "rustket push gateway: Firebase could not be asked about a token that Rocket.Chat's gateway refused"
+            }
+            Unavailable::Firebase => "rustket push gateway: Firebase did not take the push",
+        }
+    }
+}
+
+/// Why a relay is being made; it decides whether an upstream answer that ends the push
+/// (406, 401, 422) may pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayBasis {
     /// The token is not ours: relay-only mode, a token cached (or just probed) as not
-    /// ours, or an `apn` request. Upstream's 406 passes.
+    /// ours, or an `apn` request. Upstream's answer passes.
     Foreign,
-    /// The probe could not find out. Upstream's 406 becomes 503.
+    /// The probe could not find out. An upstream 406 (the server would delete the
+    /// token), 401 or 422 (it would not try again) becomes 503.
     Unsure,
 }
 
@@ -132,6 +196,8 @@ pub enum UpstreamAnswer {
     Failed,
     /// The request's deadline left no time, or ran out.
     TimedOut,
+    /// Not asked: it gave no answer several times in a row (`breaker`).
+    Paused,
 }
 
 impl std::fmt::Debug for UpstreamAnswer {
@@ -144,6 +210,7 @@ impl std::fmt::Debug for UpstreamAnswer {
                 .finish_non_exhaustive(),
             UpstreamAnswer::Failed => f.write_str("Failed"),
             UpstreamAnswer::TimedOut => f.write_str("TimedOut"),
+            UpstreamAnswer::Paused => f.write_str("Paused"),
         }
     }
 }
@@ -153,16 +220,18 @@ impl std::fmt::Debug for UpstreamAnswer {
 /// becomes 502, which it retries.
 pub fn relay_reply(answer: UpstreamAnswer, basis: RelayBasis) -> Reply {
     match answer {
-        UpstreamAnswer::Failed => Reply::fixed(Fixed::BadGateway),
-        UpstreamAnswer::TimedOut => Reply::fixed(Fixed::Unavailable),
+        UpstreamAnswer::Failed => Reply::fixed_status(Fixed::BadGateway),
+        UpstreamAnswer::TimedOut => Reply::unavailable(Unavailable::UpstreamTimeout),
+        UpstreamAnswer::Paused => Reply::unavailable(Unavailable::UpstreamPaused),
         UpstreamAnswer::Answered { status, .. }
             if !(200..=599).contains(&status) || (300..400).contains(&status) =>
         {
-            Reply::fixed(Fixed::BadGateway)
+            Reply::fixed_status(Fixed::BadGateway)
         }
-        UpstreamAnswer::Answered { status: 406, .. } if basis == RelayBasis::Unsure => {
-            Reply::fixed(Fixed::Unavailable)
-        }
+        UpstreamAnswer::Answered {
+            status: 401 | 406 | 422,
+            ..
+        } if basis == RelayBasis::Unsure => Reply::unavailable(Unavailable::Unsure),
         UpstreamAnswer::Answered {
             status,
             body,
@@ -190,8 +259,8 @@ pub enum FailKind {
     Timeout,
     NoAccessToken,
     TooLarge,
-    /// Too many probes in flight.
-    ProbeBudget,
+    /// Not asked: Google gave no answer several times in a row (`breaker`).
+    Paused,
 }
 
 impl FailKind {
@@ -209,7 +278,7 @@ impl FailKind {
             FailKind::Timeout => "timeout",
             FailKind::NoAccessToken => "no-access-token",
             FailKind::TooLarge => "message-too-large",
-            FailKind::ProbeBudget => "probe-budget",
+            FailKind::Paused => "paused",
         }
     }
 }
@@ -239,16 +308,17 @@ impl SendOutcome {
 /// The answer for a real send of a token cached ours.
 pub fn send_reply(outcome: SendOutcome) -> Reply {
     match outcome {
-        SendOutcome::Sent => Reply::fixed(Fixed::Ok),
+        SendOutcome::Sent => Reply::fixed_status(Fixed::Ok),
         // Ours and dead: the server deletes the token.
         SendOutcome::Unregistered => Reply {
             status: 406,
             body: Vec::new(),
             content_type: None,
         },
-        SendOutcome::SenderIdMismatch => Reply::fixed(Fixed::Unavailable),
-        SendOutcome::InvalidArgument => Reply::fixed(Fixed::Unprocessable),
-        SendOutcome::Failed(_) => Reply::fixed(Fixed::Unavailable),
+        SendOutcome::InvalidArgument => Reply::fixed_status(Fixed::Unprocessable),
+        SendOutcome::SenderIdMismatch | SendOutcome::Failed(_) => {
+            Reply::unavailable(Unavailable::Firebase)
+        }
     }
 }
 
@@ -328,13 +398,68 @@ mod tests {
 
     #[test]
     fn unsure_relay_never_answers_406() {
-        for s in [200, 401, 406, 422, 500] {
+        for (s, want) in [
+            (200, 200),
+            (400, 400),
+            (401, 503),
+            (406, 503),
+            (422, 503),
+            (500, 500),
+        ] {
             let r = relay_reply(answered(s), RelayBasis::Unsure);
-            assert_ne!(r.status(), 406);
-            if s != 406 {
-                assert_eq!(r.status(), s);
-            }
+            assert_eq!(r.status(), want, "{s}");
         }
+    }
+
+    #[test]
+    fn a_paused_peer_is_a_503() {
+        for basis in [RelayBasis::Foreign, RelayBasis::Unsure] {
+            assert_eq!(relay_reply(UpstreamAnswer::Paused, basis).status(), 503);
+        }
+        assert_eq!(
+            send_reply(SendOutcome::Failed(FailKind::Paused)).status(),
+            503
+        );
+    }
+
+    #[test]
+    fn refusals_say_who_and_why() {
+        let fixed = [
+            Fixed::BadRequest,
+            Fixed::Unauthorized,
+            Fixed::NotFound,
+            Fixed::MethodNotAllowed,
+            Fixed::RequestTimeout,
+            Fixed::LengthRequired,
+            Fixed::PayloadTooLarge,
+            Fixed::Unprocessable,
+            Fixed::HeadersTooLarge,
+            Fixed::BadGateway,
+            Fixed::Unavailable,
+        ];
+        let unavailable = [
+            Unavailable::Busy,
+            Unavailable::Stopping,
+            Unavailable::Deadline,
+            Unavailable::UpstreamTimeout,
+            Unavailable::UpstreamPaused,
+            Unavailable::Unsure,
+            Unavailable::Firebase,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for r in fixed
+            .map(Reply::fixed_status)
+            .into_iter()
+            .chain(unavailable.map(Reply::unavailable))
+        {
+            let text = std::str::from_utf8(r.body()).expect("text");
+            let why = text.strip_prefix("rustket push gateway: ");
+            assert!(why.is_some_and(|w| !w.is_empty()), "{r:?}");
+            assert!(text.len() < 120 && r.content_type() == Some("text/plain"));
+            assert!(seen.insert(text.to_string()), "twice: {text}");
+        }
+        assert!(Reply::fixed_status(Fixed::Ok).body().is_empty());
+        assert!(send_reply(SendOutcome::Unregistered).body().is_empty());
     }
 
     #[test]

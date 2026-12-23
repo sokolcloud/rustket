@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -17,11 +18,13 @@ use tokio::time::Instant;
 
 use crate::clock::Clock;
 use crate::config::peer_allowed;
-use crate::decision::{Fixed, Reply};
+use crate::decision::{Fixed, Reply, Unavailable};
 use crate::gateway::Gateway;
 use crate::limits::{
-    ANSWER_WRITE_TIMEOUT, LINGER, MAX_BODY_BYTES, MAX_HEAD_BYTES, MAX_HEADERS, REFUSAL_REPORT_SECS,
+    ANSWER_WRITE_TIMEOUT, LAST_ANSWERS, LINGER, MAX_BODY_BYTES, MAX_HEAD_BYTES, MAX_HEADERS,
+    REFUSAL_REPORT_SECS,
 };
+use crate::totals::Throttle;
 
 /// A parsed request head. No `Debug`: the path holds the secret and the header the
 /// server's credential.
@@ -286,9 +289,53 @@ async fn answer(stream: &mut TcpStream, reply: &Reply, drain: bool) {
     }
 }
 
+/// The requests a stop waits for: those whose head had arrived when it came.
+struct Work(watch::Sender<WorkState>);
+
+#[derive(Default)]
+struct WorkState {
+    stopping: bool,
+    open: usize,
+}
+
+struct InWork(Arc<Work>);
+
+impl Work {
+    /// `None` once a stop has begun.
+    fn begin(self: &Arc<Self>) -> Option<InWork> {
+        let mut begun = false;
+        self.0.send_modify(|s| {
+            if !s.stopping {
+                s.open += 1;
+                begun = true;
+            }
+        });
+        begun.then(|| InWork(self.clone()))
+    }
+
+    /// Lets no further request begin; the number in work.
+    fn stop(&self) -> usize {
+        self.0.send_modify(|s| s.stopping = true);
+        self.0.borrow().open
+    }
+
+    async fn ended(&self) {
+        // The sender is `self`: the wait cannot fail.
+        let _ = self.0.subscribe().wait_for(|s| s.open == 0).await;
+    }
+}
+
+impl Drop for InWork {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|s| s.open -= 1);
+    }
+}
+
 async fn serve_connection(
     mut stream: TcpStream,
+    peer: IpAddr,
     gateway: Arc<Gateway>,
+    work: Arc<Work>,
     mut force: watch::Receiver<bool>,
 ) {
     let _ = stream.set_nodelay(true);
@@ -314,6 +361,12 @@ async fn serve_connection(
         // Closed, or the head did not arrive in time: close without an answer.
         Ok(Err(HeadError::Closed)) | Err(_) => return,
     };
+    let Some(_in_work) = work.begin() else {
+        // Stopping: the server tries again (but for a call), unlike a refused connection.
+        let reply = Reply::unavailable(Unavailable::Stopping);
+        answer(&mut stream, &reply, true).await;
+        return;
+    };
     let deadline = Instant::now() + limits.request_deadline;
     let rest = buf.split_off(used);
     let mut body = Body::new(&mut stream, &head, rest);
@@ -322,11 +375,11 @@ async fn serve_connection(
         let _ = force.wait_for(|f| *f).await;
     };
     let (reply, drain) = tokio::select! {
-        reply = gateway.handle(&head, &mut body, deadline) => {
+        reply = gateway.handle(peer, &head, &mut body, deadline) => {
             let drain = !body.complete;
             (reply, drain)
         }
-        _ = forced => (Reply::fixed_status(Fixed::Unavailable), true),
+        _ = forced => (Reply::unavailable(Unavailable::Stopping), true),
     };
     answer(&mut stream, &reply, drain).await;
 }
@@ -335,22 +388,15 @@ async fn serve_connection(
 /// once per interval, each line naming only the one peer at hand.
 struct Refusals {
     clock: Arc<dyn Clock>,
-    count: u64,
-    last: Option<u64>,
+    throttle: Throttle,
 }
 
 impl Refusals {
     fn note(&mut self, what: &'static str, peer: Option<IpAddr>, kind: Option<std::io::ErrorKind>) {
-        self.count += 1;
-        let now = self.clock.mono();
-        if self
-            .last
-            .is_some_and(|t| now < t.saturating_add(REFUSAL_REPORT_SECS))
-        {
+        let Some(skipped) = self.throttle.note(self.clock.mono(), REFUSAL_REPORT_SECS) else {
             return;
-        }
-        self.last = Some(now);
-        let count = std::mem::take(&mut self.count);
+        };
+        let count = skipped + 1;
         match (peer, kind) {
             (Some(peer), _) => tracing::warn!(%peer, count, "{what}"),
             (None, Some(kind)) => tracing::warn!(?kind, count, "{what}"),
@@ -359,8 +405,10 @@ impl Refusals {
     }
 }
 
-/// Serves until `shutdown` resolves; then stops accepting, lets connections in flight
-/// end for at most the grace period, and answers what is left 503.
+/// Serves until `shutdown` resolves. Then requests in work may end for at most the
+/// grace period, and what is left of them is answered 503. The port stays open
+/// meanwhile and every request that comes is answered 503 at once: Rocket.Chat tries
+/// that again (all but a push for an incoming call), a refused connection never.
 ///
 /// A connection slot is taken before `accept()`, so a connection over the cap waits in
 /// the listen backlog instead of being reset.
@@ -381,20 +429,52 @@ where
     let (force_tx, force_rx) = watch::channel(false);
     let mut refused = Refusals {
         clock: gateway.clock().clone(),
-        count: 0,
-        last: None,
+        throttle: Throttle::default(),
     };
     let mut failed = Refusals {
         clock: gateway.clock().clone(),
-        count: 0,
-        last: None,
+        throttle: Throttle::default(),
     };
     let mut tasks = JoinSet::new();
     let mut slot: Option<OwnedSemaphorePermit> = None;
+    let work = Arc::new(Work(watch::Sender::new(WorkState::default())));
+    let connection = |stream: TcpStream, peer: IpAddr, permit: OwnedSemaphorePermit| {
+        let (gw, work, force) = (gateway.clone(), work.clone(), force_rx.clone());
+        async move {
+            serve_connection(stream, peer, gw, work, force).await;
+            drop(permit);
+        }
+    };
+    let mut stop = Stop::No;
     tokio::pin!(shutdown);
     loop {
+        // Once the old requests have ended, the port stays open while late answers have
+        // their linger: a connection that sends nothing must not close it early.
+        if matches!(stop, Stop::Linger(_)) && tasks.is_empty() {
+            break;
+        }
         tokio::select! {
-            _ = &mut shutdown => break,
+            _ = &mut shutdown, if stop == Stop::No => {
+                stop = Stop::Grace(Instant::now() + limits.shutdown_grace);
+                let open = work.stop();
+                if open > 0 {
+                    tracing::info!(in_work = open, "stopping: new requests are answered 503");
+                }
+            }
+            _ = work.ended(), if stop.waits_for_work() => {
+                // A forced stop has used its time.
+                let linger = if matches!(stop, Stop::Forced(_)) { Duration::ZERO } else { LINGER };
+                stop = Stop::Linger(Instant::now() + linger);
+            }
+            _ = tokio::time::sleep_until(stop.until()), if stop != Stop::No => match stop {
+                Stop::Grace(_) => {
+                    let open = work.0.borrow().open;
+                    tracing::warn!(open, "stop: answering requests still in work 503");
+                    let _ = force_tx.send(true);
+                    stop = Stop::Forced(Instant::now() + ANSWER_WRITE_TIMEOUT + LINGER);
+                }
+                _ => break,
+            },
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             permit = connections.clone().acquire_owned(), if slot.is_none() => {
                 // The semaphore is never closed.
@@ -403,17 +483,13 @@ where
             accepted = listener.accept(), if slot.is_some() => match accepted {
                 Ok((stream, peer)) => {
                     if !peer_allowed(allow.as_deref(), peer.ip()) {
-                        drop(stream);
+                        // The line first: who sees the connection end finds it in the log.
                         refused.note("refused a peer outside allow_from", Some(peer.ip().to_canonical()), None);
+                        drop(stream);
                         continue;
                     }
                     let Some(permit) = slot.take() else { continue };
-                    let gw = gateway.clone();
-                    let force = force_rx.clone();
-                    tasks.spawn(async move {
-                        serve_connection(stream, gw, force).await;
-                        drop(permit);
-                    });
+                    tasks.spawn(connection(stream, peer.ip(), permit));
                 }
                 Err(e) => {
                     failed.note("accept failed", None, Some(e.kind()));
@@ -422,23 +498,48 @@ where
             },
         }
     }
+    // Closing the port resets the connections still in its backlog: take them first.
+    while let Some(permit) = slot
+        .take()
+        .or_else(|| connections.clone().try_acquire_owned().ok())
+    {
+        let next = std::future::poll_fn(|cx| Poll::Ready(listener.poll_accept(cx))).await;
+        let Poll::Ready(Ok((stream, peer))) = next else {
+            break;
+        };
+        if peer_allowed(allow.as_deref(), peer.ip()) {
+            tasks.spawn(connection(stream, peer.ip(), permit));
+        }
+    }
     drop(listener);
-    let drained = tokio::time::timeout(limits.shutdown_grace, async {
-        while tasks.join_next().await.is_some() {}
-    })
-    .await;
-    if drained.is_err() {
-        tracing::warn!(
-            open = tasks.len(),
-            "stop: answering requests still in work 503"
-        );
-        let _ = force_tx.send(true);
-        let answered = tokio::time::timeout(ANSWER_WRITE_TIMEOUT + LINGER, async {
-            while tasks.join_next().await.is_some() {}
-        })
-        .await;
-        if answered.is_err() {
-            tasks.abort_all();
+    // The last answers are written; a connection that sent no request is not waited for.
+    let rest = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(LAST_ANSWERS, rest).await.is_err() {
+        tasks.abort_all();
+    }
+}
+
+/// How far a stop has come, each step with its end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    No,
+    /// The requests that were in work may end.
+    Grace(Instant),
+    /// They are being answered 503.
+    Forced(Instant),
+    /// They have ended; late answers may be read.
+    Linger(Instant),
+}
+
+impl Stop {
+    fn waits_for_work(self) -> bool {
+        matches!(self, Stop::Grace(_) | Stop::Forced(_))
+    }
+
+    fn until(self) -> Instant {
+        match self {
+            Stop::No => Instant::now(),
+            Stop::Grace(t) | Stop::Forced(t) | Stop::Linger(t) => t,
         }
     }
 }

@@ -78,6 +78,10 @@ async fn no_secret_reaches_a_log_line() {
             )
         } else if t.ends_with("-401") {
             Action::body(401, format!("echo {t}").into_bytes())
+        } else if t.ends_with("-403") {
+            Action::body(403, format!("echo {t}").into_bytes())
+        } else if t.ends_with("-422") {
+            Action::body(422, format!("echo {t}").into_bytes())
         } else if t.ends_with("-500") {
             Action::body(500, format!("echo {t}").into_bytes())
         } else if t.ends_with("-406") {
@@ -159,6 +163,22 @@ async fn no_secret_reaches_a_log_line() {
     gw.cache_set(&tok("norefresh"), Known::Ours);
     gw.post("gcm", Some(AUTH), &body(&tok("norefresh"), options("n")))
         .await;
+    // wrong paths: one line a minute, with the peer and the count between
+    for _ in 0..3 {
+        post_raw(
+            relay_only.addr,
+            &format!("/k/{SECRET}//push/gcm/send"),
+            Some(AUTH.as_bytes()),
+            b"{}",
+        )
+        .await;
+    }
+    relay_only.clock.advance(60);
+    raw(
+        relay_only.addr,
+        format!("GET /k/{SECRET}y/push/gcm/send HTTP/1.1\r\n\r\n").as_bytes(),
+    )
+    .await;
     // wrong paths, wrong method, bad body, health
     post_raw(
         gw.addr,
@@ -223,6 +243,33 @@ async fn no_secret_reaches_a_log_line() {
     relay_only
         .post("gcm", Some(AUTH), &body(&tok("d-500"), options("st")))
         .await;
+    // another 4xx has its line, a 406 and a 422 have none
+    for t in ["a-403", "b-403", "a-422", "a-406"] {
+        relay_only
+            .post("gcm", Some(AUTH), &body(&tok(t), options("st")))
+            .await;
+    }
+    // ten without an answer: a pause, one refused in it, and an answer after it
+    for i in 0..11 {
+        relay_only
+            .post(
+                "apn",
+                Some(AUTH),
+                &body(&tok(&format!("{i}-down")), options("p")),
+            )
+            .await;
+    }
+    relay_only.clock.advance(10);
+    relay_only
+        .post("apn", Some(AUTH), &body(&tok("back"), options("p")))
+        .await;
+    // the totals: with the first push ten minutes after the start
+    relay_only.clock.advance(600);
+    relay_only
+        .post("apn", Some(AUTH), &body(&tok("totals"), options("p")))
+        .await;
+    // the start's fetch of the access token
+    gw.gateway.warm_up().await;
     // the deadline, and an upstream later than it
     let quick = start_gateway(Setup {
         upstream: up.url(),
@@ -300,6 +347,42 @@ async fn no_secret_reaches_a_log_line() {
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors[0].contains("status=500 skipped=0"), "{errors:?}");
     assert!(errors[1].contains("status=500 skipped=2"), "{errors:?}");
+    let with = |what: &str| -> Vec<&str> {
+        lines
+            .iter()
+            .copied()
+            .filter(|l| l.contains(what))
+            .collect::<Vec<_>>()
+    };
+    let other = with("upstream refused the request");
+    assert_eq!(other.len(), 1, "{other:?}");
+    assert!(other[0].contains(" WARN ") && other[0].contains("status=403 skipped=0"));
+    // two of relay_only's four, one of gw's
+    let unknown = with("unknown address (404)");
+    assert_eq!(unknown.len(), 3, "{unknown:?}");
+    assert!(
+        unknown
+            .iter()
+            .all(|l| l.contains(" WARN ") && l.contains("peer=127.0.0.1"))
+    );
+    assert!(unknown[0].contains("skipped=0") && unknown[1].contains("skipped=2"));
+    let opened = with("no answer several times in a row");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(opened[0].contains(" WARN ") && opened[0].contains("Rocket.Chat's gateway"));
+    let closed = with("answers again");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert!(closed[0].contains(" INFO ") && closed[0].contains("refused=1"));
+    let totals = with("pushes since the last such line");
+    let last = totals.last().expect("a totals line");
+    assert!(last.contains(" INFO "), "{last}");
+    assert!(
+        last.contains(
+            "sent=0 relayed=3 token_gone=1 upstream_refused=9 upstream_silent=12 \
+             firebase_failed=0 refused=0 overdue=0"
+        ),
+        "{totals:?}"
+    );
+    assert!(!with("access token fetched").is_empty());
     assert!(
         lines
             .iter()

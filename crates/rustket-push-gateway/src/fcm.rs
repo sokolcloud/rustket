@@ -3,16 +3,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::body::{FcmOptions, compact_within, payload_ids};
+use crate::breaker::Breaker;
 use crate::config::Content;
 use crate::decision::{FailKind, SendOutcome};
 use crate::limits::{
     MAX_DATA_BYTES, MAX_GOOGLE_BODY, MAX_SHORT_HOST, MAX_SHORT_MESSAGE_ID, MAX_SHORT_TITLE,
-    MAX_USER_ID,
+    MAX_USER_ID, RETRY_MIN_LEFT, RETRY_MIN_LEFT_UNCONNECTED, SUCCESS_BODY_TIME,
 };
 use crate::net::{budget, read_capped};
 use crate::oauth::{AccessTokens, TokenFailure};
@@ -231,7 +233,52 @@ pub struct Firebase {
     http: reqwest::Client,
     send_url: String,
     tokens: Arc<AccessTokens>,
+    breaker: Arc<Breaker>,
+    retry_wait: (Duration, Duration),
     pub content: Content,
+}
+
+/// How an attempt at a call went, for the breaker; of two attempts the later in this
+/// order counts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Heard {
+    /// Nothing was asked: it says nothing about Google.
+    NotAsked,
+    /// No connection was made, so nothing was sent.
+    Unconnected,
+    Silence,
+    Answer,
+}
+
+/// When a failed call is worth a second try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Again {
+    /// With a new access token.
+    AtOnce,
+    AfterAWait,
+}
+
+/// Failures that may pass by themselves. Not a used-up quota, and not a call that got
+/// no answer in time: it has used its time, and Google may have taken the message.
+fn again(outcome: SendOutcome) -> Option<Again> {
+    match outcome {
+        SendOutcome::Failed(FailKind::Unauthorized) => Some(Again::AtOnce),
+        SendOutcome::Failed(FailKind::Network | FailKind::Unavailable | FailKind::Internal) => {
+            Some(Again::AfterAWait)
+        }
+        _ => None,
+    }
+}
+
+/// A random time between the two, so that a burst does not come back as one.
+fn spread((from, to): (Duration, Duration)) -> Duration {
+    let mut b = [0u8; 2];
+    // Without randomness the longer wait.
+    let part = match SystemRandom::new().fill(&mut b) {
+        Ok(()) => u32::from(u16::from_be_bytes(b)),
+        Err(_) => u32::from(u16::MAX),
+    };
+    from + to.saturating_sub(from) * part / u32::from(u16::MAX)
 }
 
 impl Firebase {
@@ -240,38 +287,99 @@ impl Firebase {
         api_base: &str,
         project_id: &str,
         tokens: Arc<AccessTokens>,
+        breaker: Arc<Breaker>,
+        retry_wait: (Duration, Duration),
         content: Content,
     ) -> Self {
         Self {
             http,
             send_url: format!("{api_base}/v1/projects/{project_id}/messages:send"),
             tokens,
+            breaker,
+            retry_wait,
             content,
         }
     }
 
-    pub async fn probe(&self, token: &str, deadline: Instant, margin: Duration) -> SendOutcome {
-        self.post(probe_body(token), deadline, margin).await
+    /// Fetches the access token ahead of the first push.
+    pub async fn fetch_access_token(&self, deadline: Instant, margin: Duration) -> bool {
+        self.tokens.get_ahead(deadline, margin).await.is_ok()
+    }
+
+    /// `urgent`: asked even while the breaker is open (also for `send`).
+    pub async fn probe(
+        &self,
+        token: &str,
+        urgent: bool,
+        deadline: Instant,
+        margin: Duration,
+    ) -> SendOutcome {
+        self.post(probe_body(token), urgent, deadline, margin).await
     }
 
     pub async fn send(
         &self,
         token: &str,
         data: &Data,
+        urgent: bool,
         deadline: Instant,
         margin: Duration,
     ) -> SendOutcome {
-        self.post(message_body(token, data), deadline, margin).await
+        self.post(message_body(token, data), urgent, deadline, margin)
+            .await
     }
 
-    async fn post(&self, body: Vec<u8>, deadline: Instant, margin: Duration) -> SendOutcome {
+    /// One call, made once more when it failed in passing and there is time.
+    async fn post(
+        &self,
+        body: Vec<u8>,
+        urgent: bool,
+        deadline: Instant,
+        margin: Duration,
+    ) -> SendOutcome {
+        let Some(pass) = self.breaker.enter(urgent) else {
+            return SendOutcome::Failed(FailKind::Paused);
+        };
+        let (mut outcome, mut heard) = self.attempt(body.clone(), deadline, margin).await;
+        let min_left = if heard == Heard::Unconnected {
+            RETRY_MIN_LEFT_UNCONNECTED
+        } else {
+            RETRY_MIN_LEFT
+        };
+        if let Some(how) = again(outcome)
+            && deadline.saturating_duration_since(Instant::now()) >= min_left
+        {
+            if how == Again::AfterAWait {
+                tokio::time::sleep(spread(self.retry_wait)).await;
+            }
+            let second = self.attempt(body, deadline, margin).await;
+            outcome = second.0;
+            heard = heard.max(second.1);
+        }
+        match heard {
+            Heard::Answer => pass.answered(),
+            Heard::Unconnected | Heard::Silence => pass.failed(),
+            Heard::NotAsked => drop(pass),
+        }
+        outcome
+    }
+
+    async fn attempt(
+        &self,
+        body: Vec<u8>,
+        deadline: Instant,
+        margin: Duration,
+    ) -> (SendOutcome, Heard) {
+        let failed = |kind, heard| (SendOutcome::Failed(kind), heard);
         let access = match self.tokens.get(deadline, margin).await {
             Ok(a) => a,
-            Err(TokenFailure::Deadline) => return SendOutcome::Failed(FailKind::Timeout),
-            Err(_) => return SendOutcome::Failed(FailKind::NoAccessToken),
+            Err(TokenFailure::Deadline) => return failed(FailKind::Timeout, Heard::Silence),
+            Err(TokenFailure::Timeout) => return failed(FailKind::NoAccessToken, Heard::Silence),
+            // A refresh that failed at once holds nobody up and has its own pause.
+            Err(_) => return failed(FailKind::NoAccessToken, Heard::NotAsked),
         };
         let Some(time) = budget(deadline, margin) else {
-            return SendOutcome::Failed(FailKind::Timeout);
+            return failed(FailKind::Timeout, Heard::NotAsked);
         };
         let mut auth = String::with_capacity(7 + access.len());
         auth.push_str("Bearer ");
@@ -287,20 +395,28 @@ impl Firebase {
             .await;
         let mut resp = match sent {
             Ok(r) => r,
-            Err(e) if e.is_timeout() => return SendOutcome::Failed(FailKind::Timeout),
-            Err(_) => return SendOutcome::Failed(FailKind::Network),
+            // A connect timeout counts as a failed connection, which is tried again.
+            Err(e) if e.is_timeout() && !e.is_connect() => {
+                return failed(FailKind::Timeout, Heard::Silence);
+            }
+            Err(e) if e.is_connect() => return failed(FailKind::Network, Heard::Unconnected),
+            Err(_) => return failed(FailKind::Network, Heard::Silence),
         };
         let status = resp.status().as_u16();
         if status == 401 {
             self.tokens.drop_token(&access);
         }
         if (200..300).contains(&status) {
-            return SendOutcome::Sent;
+            // Read to its end: a connection with an unread answer is not used again.
+            let _ =
+                tokio::time::timeout(SUCCESS_BODY_TIME, read_capped(&mut resp, MAX_GOOGLE_BODY))
+                    .await;
+            return (SendOutcome::Sent, Heard::Answer);
         }
         match read_capped(&mut resp, MAX_GOOGLE_BODY).await {
-            Ok((body, _)) => classify(status, &body),
-            Err(e) if e.is_timeout() => SendOutcome::Failed(FailKind::Timeout),
-            Err(_) => SendOutcome::Failed(FailKind::Network),
+            Ok((body, _)) => (classify(status, &body), Heard::Answer),
+            Err(e) if e.is_timeout() => failed(FailKind::Timeout, Heard::Silence),
+            Err(_) => failed(FailKind::Network, Heard::Silence),
         }
     }
 }
@@ -392,6 +508,54 @@ mod tests {
             classify(404, b.as_bytes()),
             SendOutcome::Failed(FailKind::OtherCode)
         );
+    }
+
+    #[test]
+    fn what_is_tried_again() {
+        let at_once = [FailKind::Unauthorized];
+        let later = [FailKind::Network, FailKind::Unavailable, FailKind::Internal];
+        for k in [
+            FailKind::QuotaExceeded,
+            FailKind::Unavailable,
+            FailKind::Internal,
+            FailKind::ThirdPartyAuth,
+            FailKind::Unauthorized,
+            FailKind::Forbidden,
+            FailKind::OtherCode,
+            FailKind::Unreadable,
+            FailKind::Network,
+            FailKind::Timeout,
+            FailKind::NoAccessToken,
+            FailKind::TooLarge,
+            FailKind::Paused,
+        ] {
+            let want = if at_once.contains(&k) {
+                Some(Again::AtOnce)
+            } else if later.contains(&k) {
+                Some(Again::AfterAWait)
+            } else {
+                None
+            };
+            assert_eq!(again(SendOutcome::Failed(k)), want, "{k:?}");
+        }
+        for o in [
+            SendOutcome::Sent,
+            SendOutcome::Unregistered,
+            SendOutcome::SenderIdMismatch,
+            SendOutcome::InvalidArgument,
+        ] {
+            assert_eq!(again(o), None);
+        }
+    }
+
+    #[test]
+    fn the_wait_stays_in_its_range() {
+        let (a, b) = crate::limits::RETRY_WAIT;
+        for _ in 0..200 {
+            let w = spread((a, b));
+            assert!(w >= a && w <= b, "{w:?}");
+        }
+        assert_eq!(spread((a, a)), a);
     }
 
     #[test]

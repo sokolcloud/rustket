@@ -204,7 +204,7 @@ async fn row4_probe_decides() {
             assert_eq!(google.probes_for(&t), 1);
         }
     }
-    // could not find out: relayed, 406 becomes 503, nothing cached
+    // could not find out: relayed, 406, 401 and 422 become 503, nothing cached
     let unsure = [
         Fcm::Code(503, "UNAVAILABLE"),
         Fcm::Code(429, "QUOTA_EXCEEDED"),
@@ -218,8 +218,8 @@ async fn row4_probe_decides() {
         for (s, want) in [
             (200, 200),
             (406, 503),
-            (422, 422),
-            (401, 401),
+            (422, 503),
+            (401, 503),
             (500, 500),
             (0, 502),
         ] {
@@ -260,6 +260,8 @@ async fn the_406_rule_over_every_combination() {
         CachedNotOurs,
         CachedOurs,
         Uncached,
+        /// Neither Google nor Rocket.Chat's gateway is asked.
+        Paused,
     }
     let probes: Vec<(&str, Fcm)> = vec![
         ("ok", Fcm::Ok),
@@ -284,6 +286,19 @@ async fn the_406_rule_over_every_combination() {
         ..Setup::default()
     })
     .await;
+    let paused = start_gateway(Setup {
+        upstream: up.fake.url(),
+        google: Some(google.fake.url()),
+        ..Setup::default()
+    })
+    .await;
+    paused.cache_set("silent", Known::Ours);
+    google.set_send("silent", Fcm::Close);
+    up.set("silent", 0);
+    for _ in 0..10 {
+        assert_eq!(paused.post("gcm", None, &gcm("silent")).await.0, 503);
+        assert_eq!(paused.post("apn", None, &gcm("silent")).await.0, 502);
+    }
     let mut checked = 0;
     let mut seen_406 = 0;
     for class in [
@@ -292,6 +307,7 @@ async fn the_406_rule_over_every_combination() {
         Class::CachedNotOurs,
         Class::CachedOurs,
         Class::Uncached,
+        Class::Paused,
     ] {
         for (pn, probe) in &probes {
             for (sn, send) in &sends {
@@ -302,6 +318,7 @@ async fn the_406_rule_over_every_combination() {
                     up.set(&t, us);
                     let (target, service) = match class {
                         Class::RelayOnly => (&relay_only, "gcm"),
+                        Class::Paused => (&paused, "gcm"),
                         Class::Apn => (&gw, "apn"),
                         _ => (&gw, "gcm"),
                     };
@@ -319,8 +336,22 @@ async fn the_406_rule_over_every_combination() {
                         Class::Uncached => {
                             (probe_ours && *sn == "unregistered") || (probe_not_ours && us == 406)
                         }
+                        Class::Paused => false,
                     };
                     assert_eq!(status == 406, allowed, "{t}: got {status}");
+                    // on a guess no answer ends the push either
+                    let guess = match class {
+                        Class::Uncached => !probe_ours && !probe_not_ours,
+                        Class::Paused => true,
+                        _ => false,
+                    };
+                    if guess {
+                        assert!(![401, 422].contains(&status), "{t}: got {status}");
+                    }
+                    if matches!(class, Class::Paused) {
+                        assert_eq!(status, 503, "{t}");
+                        assert_eq!(up.count_for(&t) + google.probes_for(&t), 0, "{t}");
+                    }
                     if status == 406 {
                         seen_406 += 1;
                     }
@@ -329,64 +360,50 @@ async fn the_406_rule_over_every_combination() {
             }
         }
     }
-    assert_eq!(checked, 5 * 6 * 6 * 6);
+    assert_eq!(checked, 6 * 6 * 6 * 6);
     assert!(seen_406 > 0);
 }
 
-async fn wait_until(what: &str, f: impl Fn() -> bool) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !f() {
-        assert!(tokio::time::Instant::now() < deadline, "waited for {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+#[tokio::test]
+async fn fifty_unknown_tokens_at_once_are_all_probed() {
+    let (up, google, gw) = setup().await;
+    let gw = Arc::new(gw);
+    // the access token still to fetch: every probe waits for it at the same time
+    google.set_token_mode(TokenMode::Delay(Duration::from_millis(700), 3600));
+    let mut tasks = Vec::new();
+    for i in 0..50 {
+        let gw = gw.clone();
+        tasks.push(tokio::spawn(async move {
+            gw.post("gcm", None, &gcm(&format!("cold-{i}"))).await.0
+        }));
+    }
+    for t in tasks {
+        assert_eq!(t.await.expect("task"), 200);
+    }
+    assert_eq!(up.fake.count(), 0, "none went to Rocket.Chat's gateway");
+    for i in 0..50 {
+        let t = format!("cold-{i}");
+        assert_eq!((google.probes_for(&t), google.sends_for(&t)), (1, 1));
     }
 }
 
 #[tokio::test]
-async fn probes_beyond_the_budget_relay_as_unsure() {
-    let up = Upstream::start().await;
-    let google = Google::start().await;
-    let gw = Arc::new(
-        start_gateway(Setup {
-            upstream: up.fake.url(),
-            google: Some(google.fake.url()),
-            limits: Some(Limits {
-                max_probes: 1,
-                ..Limits::default()
-            }),
-            ..Setup::default()
-        })
-        .await,
-    );
-    google.set_probe("budget-slow", Fcm::Delay(Duration::from_millis(1500)));
-    let g = gw.clone();
-    let slow = tokio::spawn(async move { g.post("gcm", None, &gcm("budget-slow")).await.0 });
-    wait_until("the slow probe", || google.probes_for("budget-slow") == 1).await;
-    up.set("budget-other", 406);
-    assert_eq!(gw.post("gcm", None, &gcm("budget-other")).await.0, 503);
-    assert_eq!(google.probes_for("budget-other"), 0);
-    assert_eq!(up.count_for("budget-other"), 1);
-    assert_eq!(gw.cache_get("budget-other"), None);
-    assert_eq!(slow.await.expect("task"), 200);
-    // the slot is free again
-    assert_eq!(gw.post("gcm", None, &gcm("budget-after")).await.0, 200);
-    assert_eq!(google.probes_for("budget-after"), 1);
-}
-
-#[tokio::test]
-async fn a_406_is_held_back_when_the_token_was_found_ours_meanwhile() {
+async fn a_refusal_is_held_back_when_the_token_was_found_ours_meanwhile() {
     use rustket_push_gateway::Gateway;
     use sha2::Digest;
     let gate: Arc<std::sync::OnceLock<Arc<Gateway>>> = Arc::new(std::sync::OnceLock::new());
     let g = gate.clone();
     let up = Fake::start(move |r| {
+        let token = r.json()["token"].as_str().unwrap_or("").to_string();
+        let (what, status) = token.split_once('-').expect("name-status");
         // a concurrent probe of the same token finds it ours while this relay runs
-        if r.json()["token"] == "race"
+        if what == "race"
             && let Some(gw) = g.get()
         {
-            gw.cache()
-                .set(sha2::Sha256::digest(b"race").into(), Known::Ours);
+            let hash = sha2::Sha256::digest(token.as_bytes()).into();
+            gw.cache().set(hash, Known::Ours);
         }
-        Action::status(406)
+        Action::status(status.parse().expect("status"))
     })
     .await;
     let google = Google::start().await;
@@ -397,11 +414,14 @@ async fn a_406_is_held_back_when_the_token_was_found_ours_meanwhile() {
     })
     .await;
     assert!(gate.set(gw.gateway.clone()).is_ok());
-    gw.cache_set("race", Known::NotOurs);
-    gw.cache_set("calm", Known::NotOurs);
-    assert_eq!(gw.post("gcm", None, &gcm("race")).await.0, 503);
-    assert_eq!(gw.cache_get("race"), Some(Known::Ours));
-    assert_eq!(gw.post("gcm", None, &gcm("calm")).await.0, 406);
+    for s in [406u16, 401, 422] {
+        let (race, calm) = (format!("race-{s}"), format!("calm-{s}"));
+        gw.cache_set(&race, Known::NotOurs);
+        gw.cache_set(&calm, Known::NotOurs);
+        assert_eq!(gw.post("gcm", None, &gcm(&race)).await.0, 503, "{s}");
+        assert_eq!(gw.cache_get(&race), Some(Known::Ours));
+        assert_eq!(gw.post("gcm", None, &gcm(&calm)).await.0, s);
+    }
 }
 
 #[tokio::test]

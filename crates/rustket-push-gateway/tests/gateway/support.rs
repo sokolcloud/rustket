@@ -350,9 +350,15 @@ pub enum Fcm {
     Raw(u16, Vec<u8>),
     Delay(Duration),
     Close,
+    /// The first for the first request, the second from then on.
+    Once(Box<Fcm>, Box<Fcm>),
 }
 
 impl Fcm {
+    pub fn once(first: Fcm, then: Fcm) -> Fcm {
+        Fcm::Once(Box::new(first), Box::new(then))
+    }
+
     fn action(&self) -> Action {
         match self {
             Fcm::Ok => Action::json(200, json!({"name": "projects/test-project/messages/1"})),
@@ -364,6 +370,7 @@ impl Fcm {
             Fcm::Raw(status, body) => Action::body(*status, body.clone()),
             Fcm::Delay(d) => Action::Delay(*d, Box::new(Action::status(200))),
             Fcm::Close => Action::Close,
+            Fcm::Once(first, _) => first.action(),
         }
     }
 }
@@ -546,12 +553,11 @@ fn google_handle(st: &GoogleState, r: &Recorded) -> Action {
             );
         }
         let table = if probe { &st.probe } else { &st.send };
-        let a = table
-            .lock()
-            .expect("lock")
-            .get(&token)
-            .cloned()
-            .unwrap_or(Fcm::Ok);
+        let mut table = table.lock().expect("lock");
+        let a = table.get(&token).cloned().unwrap_or(Fcm::Ok);
+        if let Fcm::Once(_, then) = &a {
+            table.insert(token, (**then).clone());
+        }
         return a.action();
     }
     Action::status(404)
@@ -615,10 +621,20 @@ impl Gw {
 pub struct Setup {
     pub upstream: String,
     pub google: Option<String>,
+    /// Where messages go when not to `google`.
+    pub api_base: Option<String>,
     pub content: Option<&'static str>,
     pub workspaces: Option<Vec<String>>,
     pub allow_from: Option<Vec<String>>,
     pub limits: Option<Limits>,
+}
+
+/// The binary's limits with a short wait before a second try at Google.
+pub fn quick_limits() -> Limits {
+    Limits {
+        retry_wait: (Duration::from_millis(1), Duration::from_millis(5)),
+        ..Limits::default()
+    }
 }
 
 pub async fn start_gateway(setup: Setup) -> Gw {
@@ -636,8 +652,9 @@ pub async fn start_gateway(setup: Setup) -> Gw {
     if let Some(g) = &setup.google {
         let sa = dir.join("sa.json");
         std::fs::write(&sa, service_account_json(PROJECT)).expect("write sa");
+        let api = setup.api_base.as_ref().unwrap_or(g);
         text.push_str(&format!(
-            "[fcm]\nservice_account = {}\ntoken_url = \"{g}/token\"\napi_base = \"{g}\"\n",
+            "[fcm]\nservice_account = {}\ntoken_url = \"{g}/token\"\napi_base = \"{api}\"\n",
             json!(sa.to_str().expect("utf8 path"))
         ));
         if let Some(c) = setup.content {
@@ -647,7 +664,12 @@ pub async fn start_gateway(setup: Setup) -> Gw {
     let config = Config::from_toml(&text).expect("test config");
     let clock = Arc::new(ManualClock::new(START));
     let gateway = Arc::new(
-        Gateway::new(config, setup.limits.unwrap_or_default(), clock.clone()).expect("gateway"),
+        Gateway::new(
+            config,
+            setup.limits.unwrap_or_else(quick_limits),
+            clock.clone(),
+        )
+        .expect("gateway"),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -719,6 +741,14 @@ pub fn parse_answer(out: &[u8]) -> (u16, Vec<u8>) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     (status, out[end + 4..].to_vec())
+}
+
+pub async fn wait_until(what: &str, f: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !f() {
+        assert!(tokio::time::Instant::now() < deadline, "waited for {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// An address nothing listens on.

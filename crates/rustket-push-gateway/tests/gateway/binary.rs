@@ -176,6 +176,65 @@ async fn starts_serves_and_stops_on_a_signal() {
     }
 }
 
+/// Starts the binary and reads its log until a line holds `until`.
+async fn log_until(cfg: std::path::PathBuf, until: &'static str) -> String {
+    tokio::task::spawn_blocking(move || {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let mut child = Command::new(BIN)
+            .arg(&cfg)
+            .env("RUSTKET_PUSH_GATEWAY_LOG", "info")
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let stderr = child.stderr.take().expect("stderr");
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut log = String::new();
+        let deadline = std::time::Instant::now() + WAIT;
+        while !log.contains(until) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(l) => {
+                    log.push_str(&l);
+                    log.push('\n');
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        log
+    })
+    .await
+    .expect("binary")
+}
+
+#[tokio::test]
+async fn the_start_says_whether_google_takes_the_key() {
+    let google = Google::start().await;
+    let dir = temp_dir();
+    let cfg = write_probe_config(&dir, &google.fake.url());
+    let ok = "access token fetched";
+    let log = log_until(cfg.clone(), ok).await;
+    assert!(log.contains(ok), "{log}");
+    google.set_token_mode(TokenMode::Fail(400));
+    let bad = "access token refresh failed kind=Status(400)";
+    let log = log_until(cfg, bad).await;
+    assert!(log.contains(bad) && !log.contains(ok), "{log}");
+    assert!(google.probes().is_empty() && google.sends().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn write_probe_config(dir: &Path, google: &str) -> std::path::PathBuf {
     let sa = dir.join("sa.json");
     std::fs::write(&sa, service_account_json(PROJECT)).expect("sa");
@@ -250,7 +309,9 @@ async fn probe_says_whether_a_token_is_ours() {
             !out.contains("PROBETOKEN") && !err.contains("PROBETOKEN"),
             "{out}{err}"
         );
-        assert_eq!(google.probes_for(token), 1, "{token}");
+        // a failure that may pass is asked about twice
+        let asked = if code == Some(2) { 2 } else { 1 };
+        assert_eq!(google.probes_for(token), asked, "{token}");
     }
     // nothing usable on standard input
     let long = format!("PROBETOKEN-{}", "x".repeat(5000));

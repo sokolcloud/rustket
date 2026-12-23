@@ -105,7 +105,9 @@ async fn upstream_unreachable_is_502() {
     let (s, b) = gw
         .post("gcm", Some("Bearer "), &fixture("dm.gcm.json"))
         .await;
-    assert_eq!((s, b.len()), (502, 0));
+    assert_eq!(s, 502);
+    // the gateway's own text: all that Rocket.Chat writes to its log
+    assert!(b.starts_with(b"rustket push gateway: "));
 }
 
 #[tokio::test]
@@ -166,7 +168,7 @@ async fn the_default_deadline_is_under_rocket_chats_timeout() {
 /// A loopback listener whose accept queue is full: further connects get no answer
 /// (measured on Linux, where a backlog of 0 queues one connection and drops later SYNs).
 #[cfg(target_os = "linux")]
-async fn full_listener() -> (
+pub async fn full_listener() -> (
     std::net::SocketAddr,
     Vec<tokio::net::TcpStream>,
     tokio::net::TcpListener,
@@ -242,7 +244,8 @@ async fn redirect_is_not_followed() {
         .post("gcm", Some("Bearer "), &fixture("dm.gcm.json"))
         .await;
     // Rocket.Chat would follow it itself, and fail without the Location: 502 is retried
-    assert_eq!((s, b.len()), (502, 0));
+    assert_eq!(s, 502);
+    assert!(!b.windows(5).any(|w| w == b"moved"));
     assert_eq!(up.count(), 1);
 }
 

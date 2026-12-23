@@ -47,11 +47,30 @@ What the server does with the answer:
 | 2xx | done |
 | 406 | deletes the token everywhere at once |
 | 401, 422 | logs it, no retry |
-| any other HTTP status | retries after 1, 2, 4, 8 and 16 minutes, then gives up |
+| any other HTTP status | retries after 1, 2, 4, 8 and 16 minutes, then gives up; **a push for an incoming call is never retried** |
 | a refused connection, a reset, no answer within 20 s | never retries: the push is lost |
 
 So the gateway answers within 15 s (see Bounds), and a gateway that is down loses
 every push sent meanwhile (see Running it).
+
+The push that makes a phone ring for an incoming call (sent only with the server's
+setting `VoIP_TeamCollab_Mobile_Ringing_Enabled`) goes out once: any answer but a
+2xx loses it. The body does not say so itself; the gateway knows such a push, of
+either service, by `options.payload`: `notificationType` `voip` with `type`
+`incoming_call`. The later states of a call (ended, answered elsewhere) are retried
+like any push. "Retries" below always means: all but an incoming call.
+
+Of a refusal Rocket.Chat writes only the answer's **body** to its log, not the
+status. So each refusal of the gateway's own but a 406 carries a short constant
+text that begins with `rustket push gateway: ` (nothing of the request is in it).
+
+Each Rocket.Chat process has 50 requests to its gateway under way at a time and
+holds the rest back in its queue; its retries come on top, outside that number. The
+environment variable `PUSH_GATEWAY_MAX_CONCURRENT_REQUESTS` of the Rocket.Chat
+server raises it, per process; it is worth it only for a large server whose bursts
+of pushes to the official apps take too long (at about a second per relayed push, 50
+places are some 50 pushes a second). All instances together, with room for retries,
+should stay well under the gateway's own 256.
 
 With the default settings and no enterprise licence the body carries the
 message text (up to 240 characters), the sender's names and the room's name
@@ -76,7 +95,7 @@ a 404 for every push).
 | `POST P/push/gcm/send`, `POST P/push/apn/send` | the work below |
 | `GET /healthz` | 200, body `ok` |
 | a known path with another method | 405 |
-| anything else, a wrong secret included | 404, empty body |
+| anything else, a wrong secret included | 404, always with the same text |
 
 The secret is compared by SHA-256 digests, so the time taken does not tell how
 much of a guess was right.
@@ -91,10 +110,10 @@ Named constants in `src/limits.rs`, each tested:
 | Body | `Content-Length` required (no chunked bodies), at most 64 KiB, within 10 s | 411; 413 before any of it is read; 408 |
 | A push request, from its head to its answer | 15 s (Rocket.Chat gives up after 20 s) | 503 |
 | Each outbound call (probe, send, relay) | what is left of the 15 s less 0.5 s; connect 3 s | see Relaying and The decision |
-| The token refresh (the one exception) | its own 14.5 s (the deadline less the margin), whoever started it, since other requests wait for it too | the refresh fails; the pause below |
+| The token refresh (the one exception) | its own 14.5 s (the deadline less the margin), whoever started it, since other requests may wait for it too | the refresh fails; the pause below |
 | Classifying a token not in the cache (the wait for an access token and the probe) | 7 s, and over 7 s before the deadline, so that a relay keeps at least 7 s | counts as "could not find out": relayed as unsure, nothing cached |
 | Push requests in work at once | 256 | 503 at once, the body not read |
-| Firebase probes in flight | 32 | the request is relayed as unsure (an upstream 406 becomes 503) |
+| Calls to one peer (the upstream, Google) without an answer, in a row | 10 | the peer is not asked for 10 s, see A peer that does not answer |
 | Open connections | 1024 | the next connection waits in the system's listen backlog until one closes. The backlog is the system's (128, capped by `somaxconn`): past it the kernel drops new connection attempts and the client tries again after 1, 3 and 7 s; a stop resets the connections still waiting in it |
 | Body shape | `{"token": <non-empty string ≤ 4096 bytes>, "options": <object>}` | 422 (not retried) |
 
@@ -102,8 +121,8 @@ Unknown fields anywhere are kept: a relayed request is forwarded as the exact
 bytes received. The `Authorization` value is forwarded exactly as it came,
 trailing white space included (`Bearer ` with an empty token stays so).
 
-When `workspaces` is set and `options.uniqueId` is not one of them: 401, empty
-body, nothing sent anywhere.
+When `workspaces` is set and `options.uniqueId` is not one of them: 401, nothing
+sent anywhere.
 
 Each connection carries one request and is answered with `Connection: close`
 (the server sends `Connection: close` too). The server is a small HTTP/1.1 parser
@@ -126,6 +145,41 @@ request's head (the deadline less the margin) and answered 503. Both are retried
 The relay's client keeps idle connections to the upstream and reuses them for
 later requests (idle ones close after 90 s). Besides the two headers above it
 sends `accept: */*`, `host` and `content-length`, and no `User-Agent`.
+
+### A peer that does not answer
+
+Rocket.Chat has only so many places for requests to its gateway (50 per process),
+for all pushes together. Were each push to wait out its 14.5 s for a peer that is silent,
+the pushes for the other one would wait in the server's queue behind them. So
+there are two breakers (`src/breaker.rs`), one for Rocket.Chat's gateway and one
+for Google (the token endpoint and Firebase together):
+
+- 10 calls in a row without an answer (a failed connection, a network error, no
+  answer in time) open it. Any HTTP answer, a 5xx included, counts as a sign of
+  life and starts the count anew; of a call made twice (A second try) an answer to
+  either try is enough. An access-token refresh that hangs counts once for each
+  request that gives up waiting for it, and its answer, should it still come, is a
+  sign of life too. One that fails at once is no failure here: it holds nobody up
+  and has its own pause.
+- For 10 s the peer is not asked: a relay is answered 503 at once; a token cached
+  ours is answered 503 at once, and an unknown token is relayed as unsure at once.
+- Then one request at a time tries. An answer closes the breaker, a failure
+  starts the next 10 s. A trial at a peer that hangs takes its own 14.5 s first, so
+  trials are then up to about 25 s apart, and pushes go on that much later than the
+  peer.
+- An incoming call is not refused: the peer is asked for it even while the breaker
+  is open, since the server would not try again. Its answer closes the breaker, its
+  failure changes nothing.
+
+**What it costs.** A push answered 503 is tried again by the server after 1, 2, 4,
+8 and 16 minutes and then dropped. So while Rocket.Chat's gateway is silent, a
+push for the official apps lives through these five retries, about half an hour,
+and not longer. Without the breaker the server's own queue held most of them back
+(for up to two hours) and they would have come late; in an outage longer than half
+an hour they are now lost. The same holds for Rustket's own pushes while Google is
+silent. In return the pushes for the other peer go on during it. A short network
+fault that ends ten calls in a row has its cost too: the pushes of the next 10 s
+come about a minute late.
 
 The outbound clients ignore proxy settings from the environment
 (`HTTP_PROXY` and the like): a gateway must not send tokens through a proxy it
@@ -150,8 +204,8 @@ Firebase's error answers are classified by the `errorCode` of the first
 |---|---|---|
 | 1. No `[fcm]` table | relay | upstream's, unchanged |
 | 2. Cached `NotOurs` | relay | upstream's, unchanged |
-| 3. Cached `Ours` | send through Firebase | success 200; `UNREGISTERED` **406** and the entry leaves the cache; `SENDER_ID_MISMATCH` 503 and the entry leaves; `INVALID_ARGUMENT` 422; anything else 503 (`QUOTA_EXCEEDED`, `UNAVAILABLE`, `INTERNAL`, `THIRD_PARTY_AUTH_ERROR`, HTTP 401 or 403 without a code, an unreadable answer, a network error, the deadline, no access token); after an HTTP 401 the access token is dropped |
-| 4. Not cached | a **probe**: `validate_only` with the constant message `{"token": …, "data": {"probe": "1"}}`, within 7 s (access token included) | success: cache `Ours`, go on as in 3; a "not ours" code: cache `NotOurs`, relay, upstream's answer unchanged; anything else (an error, no answer within the 7 s, or 32 probes already in flight): relay with the time that is left, nothing cached, and an upstream **406 becomes 503** |
+| 3. Cached `Ours` | send through Firebase | success 200; `UNREGISTERED` **406** and the entry leaves the cache; `SENDER_ID_MISMATCH` 503 and the entry leaves; `INVALID_ARGUMENT` 422; anything else 503 (`QUOTA_EXCEEDED`, `UNAVAILABLE`, `INTERNAL`, `THIRD_PARTY_AUTH_ERROR`, HTTP 401 or 403 without a code, an unreadable answer, a network error, the deadline, no access token, Google not asked for now); after an HTTP 401 the access token is dropped |
+| 4. Not cached | a **probe**: `validate_only` with the constant message `{"token": …, "data": {"probe": "1"}}`, within 7 s (access token included) | success: cache `Ours`, go on as in 3; a "not ours" code: cache `NotOurs`, relay, upstream's answer unchanged; anything else (an error, no answer within the 7 s, Google not asked for now): relay with the time that is left, nothing cached, and an upstream **406, 401 or 422 becomes 503** |
 
 **The 406 rule.** 406 makes the server delete the token. The gateway answers
 406 only (a) for a token cached `Ours` that Firebase reported `UNREGISTERED` on
@@ -167,10 +221,23 @@ A probe that has not answered within its 7 s is dropped with its request's work:
 its HTTP call is cancelled, so a late answer from Google is never read and never
 written to the cache. The next push of that token probes again.
 
+A 401 and a 422 end a push without deleting the token (the server does not try
+again). On a guess they are held back too: Rocket.Chat's gateway answers 422 for a
+token it cannot use, and one of ours would be such a token.
+
+**A second try.** A call to Firebase, probe or send, that fails in passing is made
+once more when at least 5 s of its time are left: after an HTTP 401 without a code
+at once, with a new access token; after a network error, `UNAVAILABLE` or `INTERNAL`
+after 0.3 to 1 s. After a failed connection (a connect timeout included), when
+nothing was sent, 3 s are enough: a probe has 7 s, of which a connect timeout takes
+3 s. Not after `QUOTA_EXCEEDED`, and not after an answer that did not come in time.
+Should Google have taken a message whose answer was lost, the phone gets it twice;
+the server's own retry does the same.
+
 Two requests for the same unknown token at once may both probe; no lock is held
 across a network call. Should their answers differ, `Ours` stays, and a `gcm`
-relay made as not ours checks the cache again before it passes a 406 on: a token
-found ours meanwhile gets 503 instead.
+relay made as not ours checks the cache again before it passes a 406, 401 or 422
+on: a token found ours meanwhile gets 503 instead.
 
 ## The Firebase message
 
@@ -212,14 +279,21 @@ limit the answer would be 422. Lengths are tested before anything is copied.
 **Access token.** A JWT signed with the service account's key (RS256, `kid` the
 key's id, `scope` `https://www.googleapis.com/auth/firebase.messaging`, valid one
 hour) is exchanged at `https://oauth2.googleapis.com/token`, whatever the key
-file's `token_uri` says. The token is used until 5 minutes before its end (or
-until half its lifetime is left, if that is shorter), measured on the monotonic
-clock, so a change of the system time moves nothing. One refresh at a time, in a
-task of its own: the requests that arrive meanwhile wait for it, each until its
-own deadline, and a request that gives up does not cancel it for the others.
-After a failed refresh the next attempt comes no sooner than 5 s later; in
-between a token cached ours gets 503 at once and an unknown token is relayed as
-unsure. Connect timeout 3 s; answers read up to 64 KiB.
+file's `token_uri` says. It is fetched once at start, before any push needs it; if
+that fails, the first push that needs it tries again without a pause.
+From 5 minutes before its end (or from half its lifetime, if that is shorter) the
+first push that comes starts its renewal and goes on with the token held, as do
+the pushes after it; a renewal that fails is tried again and the token is used
+until 30 s before its end (a quarter of a lifetime under 2 minutes). Times are
+measured on the monotonic clock, so a change of the system time moves nothing.
+One refresh at a time, in a task of its own: without a usable token the requests
+that arrive meanwhile wait for it, each until its own deadline, and a request that
+gives up does not cancel it for the others. After a failed refresh the next
+attempt comes no sooner than 5 s later; in between, without a usable token, a
+token cached ours gets 503 at once and an unknown token is relayed as unsure.
+Connect timeout 3 s; answers read up to 64 KiB. The body of a success from
+Firebase is read too, for at most 1 s and only so that its connection can be used
+again.
 
 ## Configuration
 
@@ -269,11 +343,21 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
 `tracing` to stderr; the level from `RUSTKET_PUSH_GATEWAY_LOG` (default `info`).
 
 - At start: the listen address, the upstream's host, whether Firebase is
-  configured and its `project_id`.
+  configured and its `project_id`; then `access token fetched` at `info`, or
+  `access token refresh failed` at `warn` with its kind (`Status(400)`: Google
+  refuses the key, revoked or deleted, or the host's clock is wrong; `Network` or
+  `Timeout`: Google cannot be reached).
 - At `info`, at most once an hour: how many tokens the probes found ours and not
   ours since the start. The line comes with the first token classified an hour or
   more after the start (or after the previous line), not on a timer. "ours=0" after Rustket phones have received pushes means
   the key belongs to another Firebase project (see Roll-out).
+- At `info`, at most every ten minutes and only with a push: what became of the
+  pushes since the previous such line (or the start), `seconds=` long. `sent`
+  (Firebase took it), `relayed` (Rocket.Chat's gateway took it), `token_gone`
+  (answered 406), `upstream_refused` (any other answer of Rocket.Chat's gateway),
+  `upstream_silent` (no usable answer, or not asked for now), `firebase_failed`
+  (Firebase refused it, failed or was not asked), `refused` (a body it cannot use,
+  a foreign workspace), `overdue` (the deadline, too many at once).
 - Per request at `debug`: the service, the route taken (`relay`, `probe+fcm`,
   `fcm`, `probe+relay`, `probe+relay-unsure`, `refused`), the first 8 hex digits
   of the token's SHA-256, the status answered and the time taken.
@@ -283,8 +367,14 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
 - At `warn`, at most once a minute per status, with the number of the same
   status since the previous line (`skipped=`): an upstream 401 (Rocket.Chat
   Cloud does not accept the workspace's credential: every relayed push fails
-  until the workspace is registered) and an upstream 5xx. The status only. An
-  upstream 406 or 422 has only the per-request `debug` line.
+  until the workspace is registered), any other upstream 4xx and an upstream 5xx.
+  The status only. An upstream 406 or 422 has only the per-request `debug` line.
+- At `warn`, at most once a minute, with `skipped=` likewise: a request to an
+  unknown address (404), a wrong path secret or a trailing slash in
+  `Push_gateway`. The peer only, never the path.
+- A breaker (A peer that does not answer): one `warn` line when it opens, one
+  `info` line when it closes, with the number of calls it held back (`refused=`);
+  nothing per push meanwhile.
 - Never, at any level: a push token, the `Authorization` header, the access
   token, the JWT, the private key, the path secret or the request path, a title,
   a text or a payload, a user, room or message id, a body of a request or an
@@ -301,7 +391,7 @@ empty after a restart (the first push of each token probes again).
 - To Rocket.Chat's gateway (`upstream`) goes every relayed request as received:
   the official apps' and iOS pushes, tokens that are not ours, and also an
   **own** token with its whole notification when a probe could not decide
-  (Google slow or down, the key revoked, too many probes).
+  (Google slow or down, the key revoked).
 - To Google go the probes (the token and a constant message) and, for our own
   tokens, the message's `data` (in `full` mode the title, the text and the
   payload: names, room, ids; in `id-only` mode only the host and the message id),
@@ -341,10 +431,15 @@ same `validate_only` probe and prints one line: `ours` (exit 0),
 It prints and logs nothing of the token.
 
 Exit codes of the server: 0 after a clean stop, 2 for a usage or configuration
-error, 1 when it cannot start. On a stop it no longer accepts connections and
-lets requests in work end for 18 s (the request deadline and 3 s); whatever is
-still open then is answered 503 (retried by the server) before its connection
-is closed.
+error, 1 when it cannot start. On a stop it lets the requests in work end, for at
+most 18 s (the request deadline and 3 s); whatever is still open then is answered
+503 (retried by the server) before its connection is closed. The port stays open
+until they have ended and up to 1 s longer (the last late answers are read then),
+and every request that comes meanwhile, `/healthz` included, is answered 503 at
+once. The port closes at most 0.2 s before the process ends. So a push is lost only
+between that moment and the start of the new process, and a restart under load does
+not stretch that time. An incoming call that comes during the stop is lost: its 503
+is not retried.
 
 **While the gateway is down or restarting, every push is lost**: a refused
 connection is never retried by Rocket.Chat. Run it under a supervisor that
@@ -617,15 +712,19 @@ gateway is back.
 
 ## Failure behaviour
 
+A push for an incoming call is never retried, whatever the last column says.
+
 | Situation | Answer | The server |
 |---|---|---|
 | Upstream unreachable, connect timeout, not HTTP, a status it cannot use | 502 | retries |
 | Upstream or Firebase not done within the request's 15 s | 503 | retries |
 | Firebase or the token endpoint failing for a token known ours | 503 | retries |
-| Probe failed, not answered within 7 s, or over its budget, and the upstream answered 406 | 503 | retries; the token is not deleted |
-| Upstream 401 (workspace not registered) or 5xx | passed on, a `warn` line a minute | 401 not retried, 5xx retried |
+| Probe failed or not answered within 7 s, and the upstream answered 406, 401 or 422 | 503 | retries; the token is not deleted |
+| Upstream 401 (workspace not registered), another 4xx or 5xx | passed on, a `warn` line a minute (406 and 422: none) | 401 and 422 not retried, 406 deletes the token, the others retried |
+| Upstream silent 10 times in a row | 503 at once for relays but an incoming call; one trial at a time, 10 s after the last one failed (about 25 s apart when it hangs) | retries, five times in about half an hour; then the push is lost |
+| Google silent 10 times in a row | 503 at once for tokens known ours; unknown ones relayed as unsure; trials and incoming calls as above | retries, five times in about half an hour; then the push is lost |
 | Too many requests at once | 503 | retries |
-| Stopped with the request still in work after 18 s | 503 | retries |
+| Stopping: a new request, or one still in work after 18 s | 503 | retries |
 | Bad body | 422 | does not retry |
 | Foreign workspace | 401 | does not retry |
 | Gateway down, restarting, or the port refused | no answer | does not retry: the push is lost |

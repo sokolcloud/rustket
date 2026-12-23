@@ -195,6 +195,9 @@ crates/rustket-core/src/sidebar_layout.rs: KeptThread  LOCAL  a kept thread in R
 crates/rustket-core/src/sidebar_layout.rs: SectionId  LOCAL  a sidebar section id in Rustket's config
 crates/rustket-core/src/sidebar_layout.rs: SidebarGroup  LOCAL  a user-defined sidebar section in Rustket's config
 crates/rustket-core/src/word_filter.rs: HiddenWords  LOCAL  the user's hidden words in Rustket's config
+crates/rustket-push-gateway/src/body.rs: CallOptions  TRANSPORT  the push gateway (not the client): `options` of a push request, read for the kind of its payload, within the gateway's request body cap
+crates/rustket-push-gateway/src/body.rs: CallPayload  TRANSPORT  the push gateway (not the client): the kind of a push (`notificationType`, `type`), within the gateway's request body cap
+crates/rustket-push-gateway/src/body.rs: CallTop  TRANSPORT  the push gateway (not the client): a push request's envelope, read for the kind of its payload, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: Ids  TRANSPORT  the push gateway (not the client): `host` and `messageId` of a relayed push, within the gateway's request body cap (limits::MAX_BODY_BYTES) and cut to its short-form limits
 crates/rustket-push-gateway/src/body.rs: LenientGcm  TRANSPORT  the push gateway (not the client): `options.gcm` of a push request, within the gateway's request body cap
 crates/rustket-push-gateway/src/body.rs: LenientInt  TRANSPORT  the push gateway (not the client): a number of a push request, within the gateway's request body cap

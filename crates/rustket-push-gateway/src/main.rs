@@ -147,6 +147,8 @@ async fn run(config: Config) -> ExitCode {
         Ok(addr) => tracing::info!(listen = %addr, "listening"),
         Err(_) => tracing::info!(%listen, "listening"),
     }
+    let warm = gateway.clone();
+    tokio::spawn(async move { warm.warm_up().await });
     rustket_push_gateway::http::serve(listener, gateway, stop).await;
     tracing::info!("stopped");
     ExitCode::SUCCESS

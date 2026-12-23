@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustket_push_gateway::Config;
+use rustket_push_gateway::breaker::Breaker;
 use rustket_push_gateway::cache::Known;
 use rustket_push_gateway::clock::ManualClock;
 use rustket_push_gateway::oauth::{AccessTokens, Signer, TokenFailure};
@@ -56,19 +57,91 @@ async fn fetched_once_for_many_concurrent_requests() {
 }
 
 #[tokio::test]
-async fn refreshed_five_minutes_before_its_end() {
+async fn renewed_five_minutes_before_its_end_beside_the_traffic() {
     let (_up, google, gw) = setup().await;
     gw.cache_set("ref", Known::Ours);
     assert_eq!(gw.post("gcm", None, &req("ref")).await.0, 200);
-    assert_eq!(google.token_calls(), 1);
     gw.clock.advance(3600 - 300 - 1);
     assert_eq!(gw.post("gcm", None, &req("ref")).await.0, 200);
+    // a window in which no renewal may begin
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(google.token_calls(), 1);
+    // five minutes before the end: renewed beside the pushes, once
     gw.clock.advance(1);
-    assert_eq!(gw.post("gcm", None, &req("ref")).await.0, 200);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert_eq!(gw.post("gcm", None, &req("ref")).await.0, 200);
+        let (auth, _) = google.sends().pop().expect("sent");
+        if auth == format!("Bearer {ACCESS_PREFIX}2") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still the old token");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(google.token_calls(), 2);
-    let (auth, _) = google.sends().pop().expect("sent");
-    assert_eq!(auth, format!("Bearer {ACCESS_PREFIX}2"));
+    // no push waits for a renewal: this one outlasts every request's deadline
+    google.set_token_mode(TokenMode::Delay(Duration::from_secs(60), 3600));
+    gw.clock.advance(3300);
+    for _ in 0..3 {
+        assert_eq!(gw.post("gcm", None, &req("ref")).await.0, 200);
+        let (auth, _) = google.sends().pop().expect("sent");
+        assert_eq!(auth, format!("Bearer {ACCESS_PREFIX}2"));
+    }
+    wait_until("the renewal", || google.token_calls() == 3).await;
+}
+
+#[tokio::test]
+async fn a_failed_early_renewal_keeps_the_token() {
+    let (_up, google, gw) = setup().await;
+    gw.cache_set("keep", Known::Ours);
+    assert_eq!(gw.post("gcm", None, &req("keep")).await.0, 200);
+    google.set_token_mode(TokenMode::Fail(500));
+    gw.clock.advance(3301);
+    assert_eq!(gw.post("gcm", None, &req("keep")).await.0, 200);
+    wait_until("the renewal", || google.token_calls() == 2).await;
+    // tried again after the pause, still without a push that fails
+    let mut at = 3301;
+    while google.token_calls() < 3 {
+        at += 5;
+        assert!(at < 3500, "no second renewal");
+        gw.clock.advance(5);
+        assert_eq!(gw.post("gcm", None, &req("keep")).await.0, 200);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // used until 30 s before its end
+    gw.clock.advance(3569 - at);
+    assert_eq!(gw.post("gcm", None, &req("keep")).await.0, 200);
+    gw.clock.advance(1);
+    assert_eq!(gw.post("gcm", None, &req("keep")).await.0, 503);
+    let sends = google.sends();
+    assert!(
+        sends
+            .iter()
+            .all(|(a, _)| a == &format!("Bearer {ACCESS_PREFIX}1"))
+    );
+}
+
+#[tokio::test]
+async fn fetched_at_start() {
+    let (_up, google, gw) = setup().await;
+    gw.gateway.warm_up().await;
+    assert_eq!(google.token_calls(), 1);
+    gw.cache_set("warm", Known::Ours);
+    assert_eq!(gw.post("gcm", None, &req("warm")).await.0, 200);
+    assert_eq!(google.token_calls(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_fetch_at_start_does_not_hold_the_first_push() {
+    let (up, google, gw) = setup().await;
+    google.set_token_mode(TokenMode::Fail(500));
+    gw.gateway.warm_up().await;
+    assert_eq!(google.token_calls(), 1);
+    google.set_token_mode(TokenMode::Ok { expires_in: 3600 });
+    // no time has passed on the clock
+    assert_eq!(gw.post("gcm", None, &req("first")).await.0, 200);
+    assert_eq!((google.token_calls(), google.sends_for("first")), (2, 1));
+    assert_eq!(up.count(), 0);
 }
 
 #[tokio::test]
@@ -98,15 +171,26 @@ async fn failed_refresh_answers_503_and_waits_out_the_pause() {
 #[tokio::test]
 async fn http_401_from_send_drops_the_token() {
     let (_up, google, gw) = setup().await;
+    // tried again at once with a new token
     gw.cache_set("drop", Known::Ours);
-    google.set_send("drop", Fcm::Raw(401, b"{}".to_vec()));
-    assert_eq!(gw.post("gcm", None, &req("drop")).await.0, 503);
-    assert_eq!(google.token_calls(), 1);
-    google.set_send("drop", Fcm::Ok);
+    google.set_send("drop", Fcm::once(Fcm::Raw(401, b"{}".to_vec()), Fcm::Ok));
     assert_eq!(gw.post("gcm", None, &req("drop")).await.0, 200);
     assert_eq!(google.token_calls(), 2);
-    let (auth, _) = google.sends().pop().expect("sent");
-    assert_eq!(auth, format!("Bearer {ACCESS_PREFIX}2"));
+    let auths: Vec<String> = google.sends().into_iter().map(|(a, _)| a).collect();
+    assert_eq!(
+        auths,
+        [1, 2]
+            .map(|n| format!("Bearer {ACCESS_PREFIX}{n}"))
+            .to_vec()
+    );
+    // once only: a second 401 is the answer
+    google.set_send("drop", Fcm::Raw(401, b"{}".to_vec()));
+    assert_eq!(gw.post("gcm", None, &req("drop")).await.0, 503);
+    assert_eq!(google.sends_for("drop"), 4);
+    assert_eq!(google.token_calls(), 3);
+    google.set_send("drop", Fcm::Ok);
+    assert_eq!(gw.post("gcm", None, &req("drop")).await.0, 200);
+    assert_eq!(google.token_calls(), 4);
 }
 
 #[tokio::test]
@@ -181,12 +265,14 @@ fn tokens_bounded(google: &Google, bound: Duration) -> (AccessTokens, std::path:
     let mut config = Config::from_toml(&text).expect("config");
     let fcm = config.fcm.take().expect("fcm");
     let http = rustket_push_gateway::net::client(Duration::from_secs(3)).expect("client");
+    let clock = Arc::new(ManualClock::new(START));
     let tokens = AccessTokens::new(
         Signer::new(&fcm.account),
         fcm.token_url.clone(),
         http,
-        Arc::new(ManualClock::new(START)),
+        clock.clone(),
         bound,
+        Arc::new(Breaker::new("Google", clock)),
     );
     (tokens, dir)
 }
@@ -266,13 +352,15 @@ async fn a_short_lifetime_still_serves_several_requests() {
         assert_eq!(gw.post("gcm", None, &req("short")).await.0, 200);
     }
     assert_eq!(google.token_calls(), 1);
-    // used until half its lifetime is left
+    // renewed when half its lifetime is left
     gw.clock.advance(59);
     assert_eq!(gw.post("gcm", None, &req("short")).await.0, 200);
+    // a window in which no renewal may begin
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(google.token_calls(), 1);
     gw.clock.advance(1);
     assert_eq!(gw.post("gcm", None, &req("short")).await.0, 200);
-    assert_eq!(google.token_calls(), 2);
+    wait_until("the renewal", || google.token_calls() == 2).await;
 }
 
 #[tokio::test]
@@ -297,12 +385,10 @@ async fn token_answers_that_cannot_be_read_are_failures() {
 #[tokio::test]
 async fn a_refresh_ends_at_its_own_bound() {
     let google = Google::start().await;
-    google.set_token_mode(TokenMode::Delay(Duration::from_secs(5), 3600));
+    google.set_token_mode(TokenMode::Delay(Duration::from_secs(60), 3600));
     let (tokens, dir) = tokens_bounded(&google, Duration::from_millis(300));
-    // the caller would wait 450 ms; the refresh gives up at 300 ms and says why
-    let r = tokens
-        .get(Instant::now() + Duration::from_millis(450), Duration::ZERO)
-        .await;
+    // the caller would wait longer; the refresh gives up at 300 ms and says why
+    let r = tokens.get(Instant::now() + WAIT, Duration::ZERO).await;
     assert_eq!(r.err(), Some(TokenFailure::Timeout));
     std::fs::remove_dir_all(dir).ok();
 }

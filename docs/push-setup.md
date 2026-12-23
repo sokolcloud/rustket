@@ -229,8 +229,9 @@ its directory.
   container (`restart: always`); `GET /healthz` answers `ok` for your
   monitoring.
 - **Updates**: install the newer package, or raise the version in
-  `docker-compose.yml` and run `docker compose up -d`, at a quiet moment: a
-  restart takes about a second and a push sent in it is lost.
+  `docker-compose.yml` and run `docker compose up -d`, at a quiet moment: a push
+  sent between the end of the old gateway and the start of the new one is lost
+  ([Updating](#updating)).
 - **What it sees**: every notification as the server sends it, by default with
   the message text and the names. It writes nothing to disk and none of it to
   its log. [What to know before you rely on it](#what-to-know-before-you-rely-on-it)
@@ -467,7 +468,11 @@ Then:
 sudo systemctl restart rustket-push-gateway
 ```
 
-The log now says `Firebase configured` with the project's id.
+The log now says `Firebase configured` with the project's id, and a moment later
+`access token fetched`: Google accepts the key. `access token refresh failed`
+instead says that it does not, or that Google cannot be reached
+([When something does not work](#when-something-does-not-work)). Gateways up to 0.1.1
+fetch the token only with the first push and write no line for a success.
 
 By default the title and the text of a notification pass through Google on the
 way to the phone, as they do for the official apps. With `content = "id-only"`
@@ -493,26 +498,40 @@ the lines, restart).
 
 ## When something does not work
 
+The rows about texts that begin with `rustket push gateway:`, about "no answer
+several times in a row" and about the access token at the start describe gateways
+after 0.1.1.
+
 | What you see | Why, and what to do |
 |---|---|
 | No push for anybody after step 3, nothing in the gateway's log | The server does not reach the gateway. `Push_enable` was not switched off and on; the address or port in `Push_gateway` is wrong; a firewall or `allow_from` refuses the server (a `warn` line counts refused peers). The Rocket.Chat log shows the failed request, with the gateway's whole address in it. |
-| The gateway logs nothing, Rocket.Chat logs 404 | A trailing slash in `Push_gateway`, or a wrong secret. A wrong path is answered 404 with an empty body and is not logged. |
+| No push for anybody; Rocket.Chat logs "Error sending push to gateway" with `rustket push gateway: unknown address`, the gateway warns about "a request to an unknown address (404)" | A trailing slash in `Push_gateway`, or a wrong secret. Gateways up to 0.1.1 log nothing and Rocket.Chat's line is empty (`err: ""`): Rocket.Chat writes only the text of an answer, never its status. |
+| Rocket.Chat logs another text that begins with `rustket push gateway:` | The gateway's own refusal, with its reason. "Error sending push to gateway" is tried again after 1, 2, 4, 8 and 16 minutes; only the push for an incoming call never is. |
+| The gateway warns `access token refresh failed kind=Status(400)`, at its start or later | Google refuses the key: it was revoked or deleted, or the clock of the gateway's host is wrong by minutes. Check the clock (`timedatectl`), then get a new key. With `kind=Network` or `kind=Timeout` the host does not reach `oauth2.googleapis.com`: check outbound HTTPS. |
+| The gateway warns "no answer several times in a row" | Rocket.Chat's gateway or Google (`peer=`) is silent or cannot be reached. The gateway asks it only now and then until it answers (every 10 s, or about every 25 s when it hangs) and answers the pushes for it 503 meanwhile, so that the other kind of push goes on. The server tries such a push again after 1, 2, 4, 8 and 16 minutes: **in an outage of Rocket.Chat's gateway longer than about half an hour, pushes for the official apps are lost**, they do not come late; the same holds for Rustket's pushes when Google is the silent one. The push for an incoming call is still passed on at once, since the server sends it only once; it is lost if the peer does not take it. |
 | Official apps get nothing, the gateway warns about an upstream 401 | Rocket.Chat's gateway does not accept the workspace: it is not registered with Rocket.Chat Cloud, or the registration is broken. The same would happen without Rustket's gateway. |
 | Official apps get nothing, upstream 5xx or 502 in the log | Rocket.Chat's gateway is failing or cannot be reached from the gateway's host (DNS, outbound HTTPS, a proxy that is required: the gateway ignores proxy variables on purpose). The server retries these after 1, 2, 4, 8 and 16 minutes. |
 | A Rustket phone gets nothing, its pushes log `route="probe+relay"` | The key is of another Firebase project, or the app is a build for another project. Run `--probe` with that phone's token. The hourly `info` line "ours=0" says the same. |
 | A Rustket phone gets nothing, no line at all for it | The server has no token for that user: notifications are off in the app or in the system's settings, the build has no push, or the user is signed out. Or Rustket was not opened since the gateway was changed: it registers no token while `Push_gateway` holds Rocket.Chat's own address, and asks again only when it comes back to the foreground. Open it once; if it was open during the change, leave it and open it again. The same holds for a server that sends without a gateway but still has Rocket.Chat's address in `Push_gateway`: it gets no token until that setting is changed. The server also sends no push to a user who is reading that room. |
 | A push comes two minutes late | Rocket.Chat holds a push for 120 s while the receiver counts as online, and a phone that has just left the app still counts as online for up to half a minute. A message sent later than that arrives in seconds. |
-| `route="probe+relay-unsure"` | Google could not be asked in time about a token the gateway did not know yet (slow, down, a revoked key). The push was relayed as a precaution; had Rocket.Chat's gateway asked to delete the token, the answer became 503 and the server tries again: nothing is deleted on a guess. Repeated lines: check outbound HTTPS to Google and the key. |
+| `route="probe+relay-unsure"` | Google could not be asked in time about a token the gateway did not know yet (slow, down, a revoked key). The push was relayed as a precaution; had Rocket.Chat's gateway refused the token, the answer became 503 and the server tries again: nothing is deleted or given up on a guess. Repeated lines: check outbound HTTPS to Google and the key. |
 | The service does not start, exit status 2 | A configuration error; the journal names the key and the rule (never a secret's value). Fix it and run `--check`. |
 | The service is "inactive" after a start, no error | `/etc/rustket-push-gateway/config.toml` does not exist: the unit starts only with a configuration. |
 
 ## Updating
 
 Install the newer package (the service is restarted by the package), or pull the
-newer image and recreate the container. A restart takes about a second; a push
-the server sends in that moment is lost, so update at a quiet time. The token
-cache is in memory: after a restart the first push of each phone is classified
-again, which costs one extra request to Google.
+newer image and recreate the container. The gateway lets the pushes in work end
+(up to 18 s) and meanwhile answers new ones 503, which the server tries again a
+minute later. Only a push sent after that, until the new gateway listens, is
+lost: a moment for the service, the time to recreate the container with Docker.
+An incoming call that begins during the update does not ring on the phone, since
+the server sends its push only once. So update at a quiet time. (A gateway up to
+0.1.1 closes its port first: when it is the old one, pushes are lost from the
+beginning of its stop.)
+
+The token cache is in memory: after a restart the first push of each phone is
+classified again, which costs one extra request to Google.
 
 ## Roll-back
 
@@ -537,6 +556,17 @@ stay until you delete them).
   connection fails; treat that log like the setting.
 - **A stopped gateway loses pushes** for all apps, official ones included. The
   unit restarts it within a second, forever; in Docker use `restart: always`.
+- **A long outage of Rocket.Chat's gateway loses pushes of the official apps**:
+  each is tried for about half an hour, then dropped. Rustket's pushes go on
+  during it; in an outage of Google it is the other way round.
+- **A push for an incoming call is sent only once.** Rocket.Chat does not try it
+  again after any failure: one that meets a stopping gateway, or an outage of
+  Google or of Rocket.Chat's gateway, is lost and the phone does not ring.
+- **A large server** may want more than Rocket.Chat's 50 pushes under way at a
+  time: the server's environment variable `PUSH_GATEWAY_MAX_CONCURRENT_REQUESTS`
+  (for example 100). It counts for each Rocket.Chat instance: all of them together
+  should stay well under the 256 the gateway takes at once, since retries come on
+  top.
 - **Tokens are never deleted on a guess**: the answer that makes Rocket.Chat
   forget a token is given only for a token known to be Rustket's that Google
   reports as unregistered, or passed on from Rocket.Chat's gateway for a token

@@ -40,6 +40,33 @@ pub fn parse_routing(bytes: &[u8], want_unique_id: bool) -> Option<Routing> {
     })
 }
 
+/// Whether the push is for an incoming call, the one kind that Rocket.Chat sends with
+/// no retry (`maxRetries` 0 for `useVoipToken`, which the body does not carry). The
+/// payload's `type` tells it for both services; the later states of a call have other
+/// types and are tried again. `false` for a body that cannot be read.
+pub fn is_incoming_call(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct CallTop {
+        options: CallOptions,
+    }
+    #[derive(Deserialize)]
+    struct CallOptions {
+        payload: CallPayload,
+    }
+    #[derive(Deserialize)]
+    struct CallPayload {
+        #[serde(rename = "notificationType")]
+        notification_type: LenientStr,
+        #[serde(rename = "type")]
+        kind: LenientStr,
+    }
+    serde_json::from_slice::<CallTop>(bytes).is_ok_and(|t| {
+        let p = t.options.payload;
+        p.notification_type.0.as_deref() == Some("voip")
+            && p.kind.0.as_deref() == Some("incoming_call")
+    })
+}
+
 struct Top {
     token: Option<String>,
     options_seen: bool,
@@ -456,6 +483,37 @@ mod tests {
         let title =
             br##"{"token":"t","options":{"title":"#r\ud83d...","payload":{"a":"\udc00"}}}"##;
         assert!(parse_routing(title, true).is_some());
+    }
+
+    #[test]
+    fn incoming_calls_are_known_by_their_payload() {
+        // the payload of sendVoipPushNotification.ts, a cut caller's name included
+        let call = |notification: &str, kind: &str| {
+            format!(
+                r#"{{"token":"t","options":{{"topic":"chat.rocket.ios.voip","payload":{{"host":"h/","notificationType":{notification},"type":{kind},"caller":{{"type":"user","name":"x\ud83d"}},"callId":"c"}},"userId":"u","text":"\ud83d"}}}}"#
+            )
+        };
+        assert!(is_incoming_call(
+            call(r#""voip""#, r#""incoming_call""#).as_bytes()
+        ));
+        for (n, k) in [
+            (r#""voip""#, r#""remoteEnded""#),
+            (r#""voip""#, r#""answeredElsewhere""#),
+            (r#""message""#, r#""incoming_call""#),
+            ("5", r#""incoming_call""#),
+            (r#""voip""#, "null"),
+        ] {
+            assert!(!is_incoming_call(call(n, k).as_bytes()), "{n} {k}");
+        }
+        for other in [
+            &br#"{"token":"t","options":{}}"#[..],
+            br#"{"token":"t","options":{"payload":"x"}}"#,
+            br#"{"token":"t","options":{"text":"notificationType voip incoming_call"}}"#,
+            b"not json",
+            LONE,
+        ] {
+            assert!(!is_incoming_call(other));
+        }
     }
 
     #[test]

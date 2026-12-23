@@ -4,6 +4,7 @@
 //! `docs/push-gateway.md`.
 
 pub mod body;
+pub mod breaker;
 pub mod cache;
 pub mod clock;
 pub mod config;
@@ -14,6 +15,7 @@ pub mod http;
 pub mod limits;
 pub mod net;
 pub mod oauth;
+pub mod totals;
 pub mod upstream;
 
 pub use config::{Config, ConfigError};
