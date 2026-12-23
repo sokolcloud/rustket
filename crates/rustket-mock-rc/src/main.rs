@@ -13,6 +13,7 @@ mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
 mod pages;
+mod reading;
 mod rows;
 mod scenes;
 mod services;
@@ -51,22 +52,53 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              me         /api/v1/me: whose the token of a link is; a session asks it too
              rooms      rooms.get and subscriptions.get, the first load and the later ones
              avatars    the pictures of people and rooms
+             history    rooms.history, the pages of a room
+             read       subscriptions.read
+             sync       chat.syncMessages: an open room after a reconnect, and when its
+                        unread state is not explained by the messages the app has
+             info       rooms.info
+             message    chat.getMessage
         how  ok         as the scene does; also lets go what is held
-             hold       the answer waits for ok (the request is listed at once);
-                        the app gives up after 60 seconds, so let it go before
+             hold       the answer waits for ok (the request is listed at once, and has
+                        its effect at once: a held read marks the room and tells the
+                        sockets); the app gives up after 60 seconds, so let it go before
              cut        the connection breaks off without an answer
-             not-found  a 404
+             not-found  a 404 that is not the API's; refused for history, where the
+                        client then asks an older method
+             error      a 500
+             limit      the next request only: a 429 that asks for 2 seconds (by the
+                        machine's clock); then ok
+    GET  /__mock/reads?id=1            the subscriptions.read that the server handled, in
+                                       order: {\"reads\":[{\"rid\",\"readThreads\",\"newest\",
+                                       \"atMs\"}]}. newest: the id of the room's newest
+                                       message then; atMs: when it came, by the machine's
+                                       clock. Not those cut, failed or limited
 
 The next three change what the server holds and tell the live sockets. They work in the
 scenes with rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode
 the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
-                                       a message, the room's last one from now on. It counts
+                                       a message, the room's last one from now on:
+                                       {\"id\":\"<message id>\"}. It counts
                                        in a direct message; a channel or group is only marked
                                        unread. &mention=me or &mention=all puts @<the user> or
                                        @all before the text, and it counts everywhere.
+                                       The text is taken as it is, a paragraph for each
+                                       line: no markup, no other mention, unlike the
+                                       real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
+                                       (refused in \"reading\" and \"many-messages\", which
+                                       have a clock of their own)
+    POST /__mock/rooms?id=1&do=edit&rid=<rid>&id=<message id>&text=<text>
+                                       its author gives a message another text, taken as
+                                       it is too; its mentions go. The first id is the
+                                       server's, the second the message's
+    POST /__mock/rooms?id=1&do=delete&rid=<rid>&id=<message id>
+                                       a message goes; not one of a thread
+    POST /__mock/rooms?id=1&do=typing&rid=<rid>&from=<username>&on=1|0
+                                       somebody begins or stops typing; the app forgets
+                                       it by itself after 15 seconds
     POST /__mock/rooms?id=1&do=read&rid=<rid>
                                        the user read the room and its threads elsewhere
     POST /__mock/rooms?id=1&do=remove&rid=<rid>
@@ -85,7 +117,8 @@ Those whose name starts with \"services\" have login services, and the server ha
 to sign in on: the web app at /home?loginClient=desktop and a page for each service. They
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
-messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do.
+messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
+messages of \"reading\" (example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

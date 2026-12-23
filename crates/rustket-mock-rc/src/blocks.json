@@ -1,0 +1,124 @@
+{
+  "text": {
+    "msg": "Plain, **bold**, _italic_, ~struck~ and `code`; **bold with _italic, ~struck and `code`~_**\nThe second line :tada: and one of our own :party_parrot: too",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Plain, "},{"type":"BOLD","value":[{"type":"PLAIN_TEXT","value":"bold"}]},{"type":"PLAIN_TEXT","value":", "},{"type":"ITALIC","value":[{"type":"PLAIN_TEXT","value":"italic"}]},{"type":"PLAIN_TEXT","value":", "},{"type":"STRIKE","value":[{"type":"PLAIN_TEXT","value":"struck"}]},{"type":"PLAIN_TEXT","value":" and "},{"type":"INLINE_CODE","value":{"type":"PLAIN_TEXT","value":"code"}},{"type":"PLAIN_TEXT","value":"; "},{"type":"BOLD","value":[{"type":"PLAIN_TEXT","value":"bold with "},{"type":"ITALIC","value":[{"type":"PLAIN_TEXT","value":"italic, "},{"type":"STRIKE","value":[{"type":"PLAIN_TEXT","value":"struck and "},{"type":"INLINE_CODE","value":{"type":"PLAIN_TEXT","value":"code"}}]}]}]}]},
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The second line "},{"type":"EMOJI","value":{"type":"PLAIN_TEXT","value":"tada"},"shortCode":"tada"},{"type":"PLAIN_TEXT","value":" and one of our own "},{"type":"EMOJI","value":{"type":"PLAIN_TEXT","value":"party_parrot"},"shortCode":"party_parrot"},{"type":"PLAIN_TEXT","value":" too"}]}
+    ]
+  },
+  "headings": {
+    "msg": "# Plan for the week\n## Monday\n### Morning\n#### Coffee",
+    "md": [
+      {"type":"HEADING","level":1,"value":[{"type":"PLAIN_TEXT","value":"Plan for the week"}]},
+      {"type":"HEADING","level":2,"value":[{"type":"PLAIN_TEXT","value":"Monday"}]},
+      {"type":"HEADING","level":3,"value":[{"type":"PLAIN_TEXT","value":"Morning"}]},
+      {"type":"HEADING","level":4,"value":[{"type":"PLAIN_TEXT","value":"Coffee"}]}
+    ]
+  },
+  "lists": {
+    "msg": "- Pack the boxes\n- Label the shelves\n- Water the plants\n3. Third stop\n4. Fourth stop",
+    "md": [
+      {"type":"UNORDERED_LIST","value":[{"type":"LIST_ITEM","value":[{"type":"PLAIN_TEXT","value":"Pack the boxes"}]},{"type":"LIST_ITEM","value":[{"type":"PLAIN_TEXT","value":"Label the shelves"}]},{"type":"LIST_ITEM","value":[{"type":"PLAIN_TEXT","value":"Water the plants"}]}]},
+      {"type":"ORDERED_LIST","value":[{"type":"LIST_ITEM","value":[{"type":"PLAIN_TEXT","value":"Third stop"}],"number":3},{"type":"LIST_ITEM","value":[{"type":"PLAIN_TEXT","value":"Fourth stop"}],"number":4}]}
+    ]
+  },
+  "tasks": {
+    "msg": "- [x] Book the room\n- [ ] Order the cake",
+    "md": [
+      {"type":"TASKS","value":[{"type":"TASK","status":true,"value":[{"type":"PLAIN_TEXT","value":"Book the room"}]},{"type":"TASK","status":false,"value":[{"type":"PLAIN_TEXT","value":"Order the cake"}]}]}
+    ]
+  },
+  "code": {
+    "msg": "```rust\nfn next_train(minutes: u32) -> &'static str {\n    match minutes {\n        0 => \"now\",\n        1..=5 => \"run\",\n        6..=20 => \"walk\",\n        _ => \"tea\",\n    }\n}\n\n// one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, .\n#[test]\nfn tea_takes_time() { assert_eq!(next_train(30), \"tea\"); }\n```",
+    "md": [
+      {"type":"CODE","language":"rust","value":[{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"fn next_train(minutes: u32) -> &'static str {"}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"    match minutes {"}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"        0 => \"now\","}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"        1..=5 => \"run\","}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"        6..=20 => \"walk\","}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"        _ => \"tea\","}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"    }"}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"}"}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":""}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"// one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, one line that does not fit, ."}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"#[test]"}},{"type":"CODE_LINE","value":{"type":"PLAIN_TEXT","value":"fn tea_takes_time() { assert_eq!(next_train(30), \"tea\"); }"}}]}
+    ]
+  },
+  "quote": {
+    "msg": "> The door is green\n>> And who painted it?\n> Nobody knows",
+    "md": [
+      {"type":"QUOTE","value":[{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The door is green"}]},{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"> And who painted it?"}]},{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Nobody knows"}]}]}
+    ]
+  },
+  "spoiler": {
+    "msg": "It was ||the gardener|| all along\n||\nThe key lies under the mat\nThe lamp is broken\n||",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"It was "},{"type":"SPOILER","value":[{"type":"PLAIN_TEXT","value":"the gardener"}]},{"type":"PLAIN_TEXT","value":" all along"}]},
+      {"type":"SPOILER_BLOCK","value":[{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The key lies under the mat"}]},{"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The lamp is broken"}]}]}
+    ]
+  },
+  "links": {
+    "msg": "[docs.example.org](https://example.com/guide) is a named link\nhttps://example.org/handbook\nWrite to [the team](mailto:team@example.com)\n[A message of release-planning]({url}/channel/release-planning?msg=demo-long-h200)\n[A message of guests]({url}/channel/guests?msg=demo-outside-h010)\n[A message of leads]({url}/group/leads?msg=demo-closed-h001)\n[A message that is not there]({url}/channel/release-planning?msg=demo-long-h999)",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"https://example.com/guide"},"label":[{"type":"PLAIN_TEXT","value":"docs.example.org"}]}},{"type":"PLAIN_TEXT","value":" is a named link"}]},
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"https://example.org/handbook"},"label":[{"type":"PLAIN_TEXT","value":"https://example.org/handbook"}]}}]},
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Write to "},{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"mailto:team@example.com"},"label":[{"type":"PLAIN_TEXT","value":"the team"}]}}]},
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/channel/release-planning?msg=demo-long-h200"},"label":[{"type":"PLAIN_TEXT","value":"A message of release-planning"}]}}]},
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/channel/guests?msg=demo-outside-h010"},"label":[{"type":"PLAIN_TEXT","value":"A message of guests"}]}}]},
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/group/leads?msg=demo-closed-h001"},"label":[{"type":"PLAIN_TEXT","value":"A message of leads"}]}}]},
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/channel/release-planning?msg=demo-long-h999"},"label":[{"type":"PLAIN_TEXT","value":"A message that is not there"}]}}]}
+    ]
+  },
+  "mentions": {
+    "msg": "@maya and @priya, @all of you: see #standup",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"MENTION_USER","value":{"type":"PLAIN_TEXT","value":"maya"}},{"type":"PLAIN_TEXT","value":" and "},{"type":"MENTION_USER","value":{"type":"PLAIN_TEXT","value":"priya"}},{"type":"PLAIN_TEXT","value":", "},{"type":"MENTION_USER","value":{"type":"PLAIN_TEXT","value":"all"}},{"type":"PLAIN_TEXT","value":" of you: see "},{"type":"MENTION_CHANNEL","value":{"type":"PLAIN_TEXT","value":"standup"}}]}
+    ]
+  },
+  "emoji": {
+    "msg": ":tada: :rocket: :wave:",
+    "md": [
+      {"type":"BIG_EMOJI","value":[{"type":"EMOJI","value":{"type":"PLAIN_TEXT","value":"tada"},"shortCode":"tada"},{"type":"EMOJI","value":{"type":"PLAIN_TEXT","value":"rocket"},"shortCode":"rocket"},{"type":"EMOJI","value":{"type":"PLAIN_TEXT","value":"wave"},"shortCode":"wave"}]}
+    ]
+  },
+  "rule": {
+    "msg": "Above the line\n---\nBelow the line",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Above the line"}]},
+      {"type":"HORIZONTAL_RULE","value":null,"fallback":[15,18]},
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Below the line"}]}
+    ]
+  },
+  "time": {
+    "msg": "The doors open at <t:1797850800:f>",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The doors open at "},{"type":"TIMESTAMP","value":{"timestamp":"1797850800","format":"f"},"fallback":[18,34]}]}
+    ]
+  },
+  "table": {
+    "msg": "| Task | Days |\n|:--|--:|\n| Paint the wall | 3 |\n| Hang the lamps | 1 |",
+    "md": [
+      {"type":"TABLE","value":{"header":[{"type":"TABLE_CELL","align":"left","value":[{"type":"PLAIN_TEXT","value":"Task"}]},{"type":"TABLE_CELL","align":"right","value":[{"type":"PLAIN_TEXT","value":"Days"}]}],"rows":[{"type":"TABLE_ROW","value":[{"type":"TABLE_CELL","align":"left","value":[{"type":"PLAIN_TEXT","value":"Paint the wall"}]},{"type":"TABLE_CELL","align":"right","value":[{"type":"PLAIN_TEXT","value":"3"}]}]},{"type":"TABLE_ROW","value":[{"type":"TABLE_CELL","align":"left","value":[{"type":"PLAIN_TEXT","value":"Hang the lamps"}]},{"type":"TABLE_CELL","align":"right","value":[{"type":"PLAIN_TEXT","value":"1"}]}]}]},"fallback":[0,71]}
+    ]
+  },
+  "file": {
+    "msg": "The floor plan, _second draft_",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"The floor plan, "},{"type":"ITALIC","value":[{"type":"PLAIN_TEXT","value":"second draft"}]}]}
+    ]
+  },
+  "reply": {
+    "msg": "[ ]({url}/channel/release-planning?msg=demo-long-h280) Good point",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/channel/release-planning?msg=demo-long-h280"},"label":[{"type":"PLAIN_TEXT","value":" "}]}},{"type":"PLAIN_TEXT","value":" Good point"}]}
+    ]
+  },
+  "reply-here": {
+    "msg": "[ ]({url}/channel/formatting?msg=demo-blocks-text) As written above",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"{url}/channel/formatting?msg=demo-blocks-text"},"label":[{"type":"PLAIN_TEXT","value":" "}]}},{"type":"PLAIN_TEXT","value":" As written above"}]}
+    ]
+  },
+  "preview": {
+    "msg": "Worth a look: https://example.org/garden",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"Worth a look: "},{"type":"LINK","value":{"src":{"type":"PLAIN_TEXT","value":"https://example.org/garden"},"label":[{"type":"PLAIN_TEXT","value":"https://example.org/garden"}]}}]}
+    ]
+  },
+  "rtl": {
+    "msg": "مرحبا بالجميع \u202eabc 123 شكرا",
+    "md": [
+      {"type":"PARAGRAPH","value":[{"type":"PLAIN_TEXT","value":"مرحبا بالجميع \u202eabc 123 شكرا"}]}
+    ]
+  }
+}

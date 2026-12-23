@@ -76,7 +76,9 @@ pub fn message(id: &str, rid: &str, from: &User, at: &str, what: &What) -> Value
     match what {
         What::Text(text) => {
             m["msg"] = json!(text);
-            m["md"] = json!([{"type": "PARAGRAPH", "value": [plain(text)]}]);
+            if !text.is_empty() {
+                m["md"] = paragraphs(text);
+            }
         }
         What::Encrypted => {
             // Zeroes: nobody has a key for it.
@@ -94,7 +96,7 @@ pub fn message(id: &str, rid: &str, from: &User, at: &str, what: &What) -> Value
                               "format": format, "typeGroup": group});
             let mut a = json!({"title": name, "title_link": link, "title_link_download": true,
                                "type": "file", "fileId": file_id});
-            if matches!(group, "image" | "audio") {
+            if matches!(group, "image" | "audio" | "video") {
                 a[format!("{group}_url")] = json!(link);
                 a[format!("{group}_type")] = json!(mime);
                 a[format!("{group}_size")] = json!(48_213);
@@ -138,10 +140,27 @@ pub fn mention_before(m: &mut Value, who: Mention, me: &User, rest: &str) {
     m["msg"] = json!(format!("@{name}{rest}"));
     m["mentions"] = json!([entry]);
     let mut line = vec![json!({"type": "MENTION_USER", "value": plain(name)})];
-    if !rest.is_empty() {
-        line.push(plain(rest));
+    let (same_line, others) = rest.split_once('\n').unwrap_or((rest, ""));
+    if !same_line.is_empty() {
+        line.push(plain(same_line));
     }
-    m["md"] = json!([{"type": "PARAGRAPH", "value": line}]);
+    let mut md = json!([{"type": "PARAGRAPH", "value": line}]);
+    if let (Some(md), Value::Array(others)) = (md.as_array_mut(), paragraphs(others)) {
+        md.extend(others);
+    }
+    m["md"] = md;
+}
+
+/// The tree of a text without markup: a paragraph for each line.
+pub fn paragraphs(text: &str) -> Value {
+    let line = |line: &str| {
+        if line.is_empty() {
+            json!({"type": "LINE_BREAK", "value": null})
+        } else {
+            json!({"type": "PARAGRAPH", "value": [plain(line)]})
+        }
+    };
+    text.lines().map(line).collect()
 }
 
 fn plain(text: &str) -> Value {
@@ -158,7 +177,7 @@ pub fn merge(into: &mut Value, from: &Value) {
 #[derive(Clone)]
 pub struct Row {
     pub room: Value,
-    /// `None`: the user was removed from the room.
+    /// `None`: the user is not in the room.
     pub sub: Option<Value>,
     pub messages: Vec<Value>,
 }
@@ -180,13 +199,13 @@ impl Row {
         Self::of(room, &names)
     }
 
-    fn channel(name: &str) -> Self {
+    pub fn channel(name: &str) -> Self {
         Self::new("c", name, 6)
     }
 
     /// Maya's direct messages with `others`, in the order of their names
     /// (`services/room/getNameForDMs.ts`).
-    fn direct(others: &[User]) -> Self {
+    pub fn direct(others: &[User]) -> Self {
         let join = |f: fn(&User) -> &str, by: &str| {
             let all: Vec<_> = others.iter().map(f).collect();
             all.join(by)
@@ -217,7 +236,7 @@ impl Row {
     }
 
     /// Fields that go over those of the room.
-    fn room(mut self, more: &Value) -> Self {
+    pub fn room(mut self, more: &Value) -> Self {
         merge(&mut self.room, more);
         self
     }
@@ -232,6 +251,48 @@ impl Row {
             }
         }
         self
+    }
+
+    /// These messages, the oldest first, read up to `seen`; `None`: the user
+    /// never opened the room.
+    pub fn holds(mut self, messages: Vec<Value>, seen: Option<&str>) -> Self {
+        self.messages = messages;
+        self.set_last();
+        let at = self.messages.last().map(|m| m["ts"].clone());
+        let more = json!({"lm": self.room["lastMessage"]["ts"], "msgs": self.messages.len(),
+                          "_updatedAt": at});
+        let row = self.room(&more).sub(&json!({"_updatedAt": at}));
+        match seen {
+            Some(seen) => row.sub(&json!({"ls": seen})),
+            None => row,
+        }
+    }
+
+    /// Another name than the one its id is made from.
+    pub fn named(self, name: &str) -> Self {
+        let names = json!({"name": name, "fname": name});
+        self.room(&names).sub(&names)
+    }
+
+    /// The user is not in the room.
+    pub fn left(self) -> Self {
+        Self { sub: None, ..self }
+    }
+
+    /// The room's last message is its newest that is no system message and is
+    /// shown in the room.
+    pub fn set_last(&mut self) {
+        let of_room = |m: &&Value| {
+            (m["t"].is_null() || m["t"] == "e2e") && (m["tmid"].is_null() || m["tshow"] == true)
+        };
+        let last = self.messages.iter().filter(of_room);
+        let last = last.max_by_key(|m| m["ts"].as_str()).cloned();
+        if let Some(room) = self.room.as_object_mut() {
+            match last {
+                Some(m) => room.insert("lastMessage".into(), m),
+                None => room.remove("lastMessage"),
+            };
+        }
     }
 
     /// The last message, and everything read up to it.
@@ -261,11 +322,14 @@ impl Row {
 }
 
 fn platform_team() -> Row {
-    // Without the key's id the app would take the room for one that needs a
-    // key made.
-    Row::new("p", "platform-team", 4)
-        .last(&TOMAS, "2026-12-20T15:20:00.000Z", &What::Encrypted)
-        .room(&json!({"encrypted": true, "e2eKeyId": NOBODYS_KEY}))
+    let row = Row::new("p", "platform-team", 4);
+    encrypted(row.last(&TOMAS, "2026-12-20T15:20:00.000Z", &What::Encrypted))
+}
+
+/// `row` as an encrypted room. Without the key's id the app would take it for
+/// one that needs a key made.
+pub fn encrypted(row: Row) -> Row {
+    row.room(&json!({"encrypted": true, "e2eKeyId": NOBODYS_KEY}))
         .sub(&json!({"encrypted": true}))
 }
 

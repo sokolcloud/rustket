@@ -3,7 +3,9 @@
 //! change it and tell the live sockets, as Rocket.Chat 8.9.1 does
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
-//! `lib/rooms`).
+//! `lib/rooms`). The requests and controls of single messages: `messages`.
+
+mod messages;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,7 +16,7 @@ use url::form_urlencoded;
 
 use crate::avatars::{self, Look};
 use crate::mock_rc::{MockRc, Reply, Request};
-use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message};
+use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
 
 /// A `from` of `users.presence` older than this is answered in full.
 const PRESENCE_WINDOW: TimeDelta = TimeDelta::minutes(10);
@@ -65,6 +67,9 @@ pub struct Start {
     pub looks: Vec<(User, Look)>,
     /// `UI_Allow_room_names_with_special_chars`.
     pub special_names: bool,
+    /// The scene's clock: the time it shows now. It runs on with the real
+    /// one. `None`: the machine's time.
+    pub clock: Option<DateTime<Utc>>,
 }
 
 struct State {
@@ -75,7 +80,13 @@ struct State {
     rows: Vec<Row>,
     /// The ids of the subscriptions that went, and when.
     gone: Vec<(Value, DateTime<Utc>)>,
+    /// The deleted messages: room, message, when.
+    deleted: Vec<(String, Value, DateTime<Utc>)>,
+    /// The answer of [`World::reads`].
+    reads: Vec<Value>,
     special_names: bool,
+    /// How far the scene's clock is from the machine's; `None`: it has none.
+    shift: Option<TimeDelta>,
     /// The newest `_updatedAt` given out: no two changes share one.
     stamp: DateTime<Utc>,
     made: u32,
@@ -114,7 +125,10 @@ impl World {
             people: people.collect(),
             rows: start.rows,
             gone: vec![],
+            deleted: vec![],
+            reads: vec![],
             special_names: start.special_names,
+            shift: start.clock.map(|clock| clock - Utc::now()),
             stamp: DateTime::UNIX_EPOCH,
             made: 0,
         })));
@@ -128,6 +142,14 @@ impl World {
         route("/api/v1/subscriptions.get", State::subscriptions_get);
         route("/api/v1/users.presence", State::users_presence);
         route("/api/v1/rooms.history", State::rooms_history);
+        route("/api/v1/chat.syncMessages", State::sync_messages);
+        route("/api/v1/chat.getMessage", State::get_message);
+        route("/api/v1/rooms.info", State::rooms_info);
+        route("/api/v1/subscriptions.getOne", State::subscription);
+        let reader = world.clone();
+        mock.route_fn("POST", "/api/v1/subscriptions.read", move |r| {
+            reader.lock().subscriptions_read(r)
+        });
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -142,6 +164,18 @@ impl World {
         self.lock().me()
     }
 
+    /// The time of a message sent now, where the scene has a clock.
+    pub fn clock(&self) -> Option<String> {
+        let mut state = self.lock();
+        state.shift?;
+        Some(iso(state.now()))
+    }
+
+    /// `GET /__mock/reads`: the `subscriptions.read` that came in, in order.
+    pub fn reads(&self) -> Value {
+        json!({"reads": self.lock().reads})
+    }
+
     /// `POST /__mock/rooms`.
     pub fn change_room(&self, r: &Request) -> Result<Value, Refused> {
         let param = |name| r.query_param(name).filter(|v| !v.trim().is_empty());
@@ -152,8 +186,12 @@ impl World {
                 let rid = state.add(&name()?)?;
                 return Ok(json!({"rid": rid}));
             }
-            Some("message" | "read" | "remove" | "rename") => {}
-            _ => return Err("do must be message, read, remove, add or rename"),
+            Some("message" | "edit" | "delete" | "typing" | "read" | "remove" | "rename") => {}
+            _ => {
+                return Err(
+                    "do must be message, edit, delete, typing, read, remove, add or rename",
+                );
+            }
         }
         let rid = param("rid").unwrap_or_default();
         let row = state
@@ -161,15 +199,34 @@ impl World {
             .iter()
             .position(|row| row.rid() == rid && row.sub.is_some())
             .ok_or("rid must be a room of the user's list")?;
+        let text = || param("text").ok_or("text must be the message's text");
+        // The first `id` is the server's.
+        let id = || {
+            let all = form_urlencoded::parse(r.query.as_bytes());
+            let mut ids = all.filter(|(k, _)| k == "id").skip(1);
+            let id = ids
+                .next()
+                .ok_or("a second id must be a message of the room")?;
+            Ok::<_, Refused>(id.1.into_owned())
+        };
         match param("do").as_deref() {
-            Some("read") => state.read(row),
+            Some("edit") => state.edit(row, &id()?, &text()?)?,
+            Some("delete") => state.delete(row, &id()?)?,
+            Some("typing") => {
+                let from = state.author(row, param("from"))?;
+                let on = match param("on").as_deref() {
+                    Some("1") => true,
+                    Some("0") => false,
+                    _ => return Err("on must be 1 or 0"),
+                };
+                state.typing(row, &from, on);
+            }
+            Some("read") => state.read(row, true),
             Some("remove") => state.remove(row)?,
             Some("rename") => state.rename(row, &name()?)?,
             _ => {
-                let from = param("from").unwrap_or_default();
-                let from = state.person(&from).ok_or("from must be a user name")?;
-                let from = state.people[from].user.clone();
-                let text = param("text").ok_or("text must be the message's text")?;
+                let from = state.author(row, param("from"))?;
+                let text = text()?;
                 let who = match param("mention").as_deref() {
                     None => None,
                     Some("me") => Some(Mention::Me),
@@ -178,9 +235,13 @@ impl World {
                 };
                 let at = match param("at") {
                     None => None,
+                    Some(_) if state.shift.is_some() => {
+                        return Err("at is refused: this scene has a clock of its own");
+                    }
                     Some(at) => Some(time(&at).ok_or("at must be a time: 2026-12-21T11:59:00Z")?),
                 };
-                state.message(row, &from, &text, who, at)?;
+                let id = state.message(row, &from, &text, who, at);
+                return Ok(json!({"id": id}));
             }
         }
         Ok(json!({}))
@@ -292,7 +353,10 @@ impl State {
             .flat_map(|(_, v)| v.split(',').map(str::to_owned).collect::<Vec<_>>())
             .collect();
         let from = r.query_param("from").and_then(|from| time(&from));
-        let from = from.filter(|from| Utc::now() - from < PRESENCE_WINDOW);
+        // By the scene's clock: the app's `from` is the newest `_updatedAt`
+        // of its last sync, less 30 seconds.
+        let now = Utc::now() + self.shift.unwrap_or_default();
+        let from = from.filter(|from| now - from < PRESENCE_WINDOW);
         let there = |p: &Person| p.status != Status::Offline;
         let people = self.people.iter().enumerate();
         let people = people.filter(|(i, p)| {
@@ -316,15 +380,6 @@ impl State {
             .collect();
         let full = ids.is_empty() && from.is_none();
         Reply::json(200, json!({"users": users, "full": full, "success": true}))
-    }
-
-    /// Every message a room has here, the newest first.
-    fn rooms_history(&self, r: &Request) -> Reply {
-        let rid = r.query_param("roomId").unwrap_or_default();
-        let row = self.rows.iter().find(|row| row.rid() == rid);
-        let mut messages: Vec<_> = row.into_iter().flat_map(|row| &row.messages).collect();
-        messages.sort_by_key(|m| std::cmp::Reverse(m["ts"].as_str()));
-        Reply::json(200, json!({"messages": messages, "success": true}))
     }
 
     fn avatar(&self, r: &Request) -> Reply {
@@ -388,11 +443,27 @@ impl State {
         self.person(&user).ok_or("user must be a user name")
     }
 
-    /// The time of a change: the real clock's, later than every earlier one.
+    /// The person of a `from`, who can write into the room.
+    fn author(&self, row: usize, from: Option<String>) -> Result<User, Refused> {
+        let from = from.and_then(|from| self.person(&from));
+        let from = &self.people[from.ok_or("from must be a user name")?].user;
+        let room = &self.rows[row].room;
+        if room["t"] == "d" {
+            let members = room["uids"].as_array();
+            if !members.is_some_and(|m| m.iter().any(|id| *id == json!(from.id))) {
+                return Err("from must be a member of the direct message");
+            }
+        }
+        Ok(from.clone())
+    }
+
+    /// The time of a change by the scene's clock, later than every earlier
+    /// one.
     fn now(&mut self) -> DateTime<Utc> {
         let next = self.stamp + TimeDelta::milliseconds(1);
         // Whole milliseconds, as the records have them.
-        self.stamp = Utc::now().trunc_subsecs(3).max(next);
+        let now = Utc::now() + self.shift.unwrap_or_default();
+        self.stamp = now.trunc_subsecs(3).max(next);
         self.stamp
     }
 
@@ -440,16 +511,10 @@ impl State {
         text: &str,
         who: Option<Mention>,
         at: Option<DateTime<Utc>>,
-    ) -> Result<(), Refused> {
+    ) -> String {
         let me = self.people[0].user.clone();
         let own = from.id == me.id;
         let direct = self.rows[row].room["t"] == "d";
-        if direct {
-            let members = self.rows[row].room["uids"].as_array();
-            if !members.is_some_and(|m| m.iter().any(|id| *id == json!(from.id))) {
-                return Err("from must be a member of the direct message");
-            }
-        }
         let now = self.now();
         let (n, rid) = (self.next(), self.rows[row].rid().to_owned());
         let id = format!("{rid}-m{n}");
@@ -491,18 +556,27 @@ impl State {
         );
         self.tell_message(&self.rows[row].room, &m);
         self.tell_room("updated", &self.rows[row].room);
-        Ok(())
+        id
     }
 
-    /// Read to its end, the threads too.
-    fn read(&mut self, row: usize) {
+    /// Read to its end. Without `threads` its unread ones stay, and with them
+    /// the alert.
+    fn read(&mut self, row: usize, threads: bool) {
+        let mut alert = false;
         if let Some(sub) = self.rows[row].sub.as_mut().and_then(Value::as_object_mut) {
-            for key in ["tunread", "tunreadUser", "tunreadGroup"] {
-                sub.remove(key);
+            if threads {
+                for key in ["tunread", "tunreadUser", "tunreadGroup"] {
+                    sub.remove(key);
+                }
             }
+            let unread = sub.get("tunread").and_then(Value::as_array);
+            let unread = unread.is_some_and(|ids| !ids.is_empty());
+            alert = unread && sub.get("alert") == Some(&json!(true));
         }
         let now = self.now();
-        let (_, sub) = self.update_sub(row, &as_read(now));
+        let mut change = as_read(now);
+        change["alert"] = json!(alert);
+        let (_, sub) = self.update_sub(row, &change);
         self.tell_sub("updated", &sub);
     }
 
@@ -541,7 +615,7 @@ impl State {
         let rid = row.rid().to_owned();
         self.rows.push(row);
         let text = format!("Welcome to {name}");
-        self.message(self.rows.len() - 1, &TOMAS, &text, None, None)?;
+        self.message(self.rows.len() - 1, &TOMAS, &text, None, None);
         Ok(rid)
     }
 
@@ -642,7 +716,10 @@ fn in_event(record: &Value) -> Value {
         Value::Array(all) => all.iter().map(in_event).collect(),
         Value::Object(all) => {
             let field = |(k, v): (&String, &Value)| {
-                let date = matches!(k.as_str(), "ts" | "ls" | "lm" | "lr" | "_updatedAt");
+                let date = matches!(
+                    k.as_str(),
+                    "ts" | "ls" | "lm" | "lr" | "tlm" | "editedAt" | "_updatedAt"
+                );
                 let at = v.as_str().filter(|_| date).and_then(time);
                 let v = at.map(|at| json!({"$date": at.timestamp_millis()}));
                 (k.clone(), v.unwrap_or_else(|| in_event(&all[k])))
@@ -672,6 +749,7 @@ mod tests {
             statuses: vec![],
             looks: vec![],
             special_names: false,
+            clock: time("2026-12-21T12:00:00Z"),
         };
         let world = World::install(&mock, start);
         let request = |query: String| Request {
@@ -694,6 +772,7 @@ mod tests {
             let state = world.lock();
             let at = state.people[1].changed.unwrap();
             assert!(Some(at) != before, "{query}");
+            assert_eq!(at, at.trunc_subsecs(3), "{query}");
             let count = |from| {
                 let answer = state.users_presence(&request(format!("from={}", iso(from))));
                 let answer: Value = serde_json::from_str(&answer.body).unwrap();

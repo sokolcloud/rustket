@@ -10,6 +10,8 @@
 //! | `sign-in` | `demo` with the passwords below |
 //! | `rooms` | `sign-in` with one room of every kind and mark, below |
 //! | `many-rooms` | `sign-in` with 300 channels and 60 direct messages, below |
+//! | `reading` | `sign-in` with rooms that have a history, below |
+//! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
 //! | `two-factor-mail-old` | the mail is there already, valid 10 minutes from the first login |
@@ -25,7 +27,8 @@
 //! itself knows the addresses of Google and GitHub. Their services open pages
 //! that do not exist. The messages, rooms and profile of these three are
 //! captured ones and do name others (`example.com`, `rocket.chat`,
-//! `localhost:3000`): a test must not open a link of theirs.
+//! `localhost:3000`): a test must not open a link of theirs. The messages of
+//! `demo-blocks` in `reading` name `example.com` and `example.org`: the same.
 //!
 //! The rows of `rooms` (`rows.rs`). An id is `demo-` and the name, or what
 //! stands here in brackets; times are UTC, of December 2026 unless said:
@@ -59,22 +62,74 @@
 //! "Release notes", `room-030` by 300 characters, `room-040` with U+202E in its
 //! name, `room-050` by emoji alone, `room-060` in Cyrillic, `room-070` in Thai.
 //!
+//! The rooms of `reading` (`reading.rs`). The ids of the messages are
+//! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
+//! `reading` and `many-messages` have a clock: it shows 21 December 2026
+//! 12:00:00 UTC when the server starts and runs on with the real one:
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-long`, "release-planning" | channel, 400 messages from the 1st 08:00 to the 21st 11:00, six authors in runs of three (`h001`-`h003`, …), 40 seconds apart. System rows at `h020`, `h060`, `h100`, … `h380`; 15 to 40 lines at `h005`, `h015`, … `h395`, the others 1 to 4. Unread without a number from `h280` on, the first of three of Leo's; none of the unread ones is Maya's. `h200` is "The date stays the 18th.", `h280` "Shall we close the list today?", `h400` "See you at the stand-up." |
+//! | `demo-short`, "standup" | channel, 12 lines of the 21st from 09:00 to 09:55, unread without a number from `h009` on |
+//! | `demo-dm-priya`, "Priya Raman" | direct, 130 messages, the last on the 21st 11:20; 30 unread from `h101` on, all Priya's, of 1 or 2 lines; `h081` to `h100` have 6 to 10 |
+//! | `demo-blocks`, "formatting" | channel, read, 41 messages, below; Maya ignores Tomás here |
+//! | `demo-quiet`, "quiet-corner" | channel, read, 5 messages of the 19th and 20th |
+//! | `demo-empty`, "new-room" | channel, no message |
+//! | `demo-invited`, "offsite" | private, 40 messages, never opened: no last seen time, 1 unread mention, as the server marks a room one was added to |
+//! | `demo-hidden`, "arrivals" | channel, 10 messages; the room hides `uj`, and the only one after the last seen time is a `uj`. As on the server `rooms.history` leaves it out: the app asks `chat.syncMessages` after 3 seconds and then marks the room |
+//! | `demo-threads`, "roadmap" | channel, 6 messages and a reply each to `h002` and `h004` that the room does not show; read, but for these two threads |
+//! | `demo-notices`, "notices" | read-only channel, read, 3 messages |
+//! | `demo-secret`, "platform-team" | private, encrypted, read, 3 messages with a key nobody has |
+//! | `demo-outside`, "guests" | a channel Maya is not in, 30 messages |
+//! | `demo-closed`, "leads" | a private room Maya is not in, 3 messages |
+//!
+//! The messages `demo-blocks-<word>`, four minutes apart on the 21st from
+//! 07:00, in this order; the trees are those of the server's parser
+//! (`blocks.json`):
+//!
+//! | Word | What it is |
+//! |---|---|
+//! | `text` | bold, italic, struck, code, all of them nested; a second line with `:tada:` and `:party_parrot:`, which the server does not have |
+//! | `headings`, `lists`, `tasks` | levels 1 to 4; three bullets and the numbers 3 and 4; one done, one not |
+//! | `code` | `rust`, 12 lines, one of 200 characters |
+//! | `quote` | `>` and `>>`; the server's parser makes one quote of it, with the second `>` in its text |
+//! | `spoiler` | one in a line, one of two lines |
+//! | `links` | "docs.example.org" that leads to example.com, a bare one, a `mailto:`, and links to `demo-long-h200`, `demo-outside-h010`, `demo-closed-h001` and `demo-long-h999`, which does not exist. As sent with `parseUrls: false`: no quotes |
+//! | `mentions` | Maya, Priya, `@all`, `#standup` |
+//! | `emoji`, `rule`, `time`, `table` | three emoji alone; a line between two; the 21st 11:00 UTC; two columns, two rows |
+//! | `image`, `audio`, `video`, `file` | uploads whose addresses answer 404; `file` has a caption |
+//! | `file-removed`, `encrypted`, `call` | a removed file; a key nobody has; the row of a video call |
+//! | `reply`, `reply-here` | Maya's, with a quote of `demo-long-h280` and of `demo-blocks-text` |
+//! | `card`, `preview`, `many` | an integration's card; a link with its preview; 35 cards |
+//! | `reactions`, `reactions-many` | 3, one of them Maya's too; 52 |
+//! | `thread` | 3 replies: `thread-r1` and `thread-r2`, which the room does not show, and `in-thread` |
+//! | `in-thread`, `in-thread-far` | replies shown in the room; the parent of the second (`demo-blocks-far`) does not exist |
+//! | `edited`, `alias`, `system`, `removed` | by Inês at 10:30; "Build Bot" with a picture of its own; Sam joined; deleted by its author |
+//! | `long`, `line` | 20,000 characters in many lines; a word of 3,000 characters |
+//! | `rtl`, `tall` | Arabic with an U+202E; a letter with 200 combining marks |
+//! | `ignored` | by Tomás |
+//!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
 //! `/__mock/presence` and `/__mock/avatar` change it and tell the live sockets:
 //!
 //! | | |
 //! |---|---|
-//! | `rooms.get`, `subscriptions.get` | with `updatedSince` only rows whose `_updatedAt` is greater. A change is stamped with the real clock. The app asks from 30 seconds before the newest row it knows, so some rows come again |
+//! | `rooms.get`, `subscriptions.get` | with `updatedSince` only rows whose `_updatedAt` is greater. A change is stamped with the real clock, or that of the scene. The app asks from 30 seconds before the newest row it knows, so some rows come again |
 //! | `remove` of `subscriptions.get` | the id of the **subscription** (`<rid>-sub`) of a room the user was removed from. In `rooms.get` such a room is only missing |
 //! | `users.presence` with `ids` | those who are not offline; `full` false |
-//! | with a `from` of less than 10 minutes ago | who changed since, the offline too, without the user; `full` false |
+//! | with a `from` of less than 10 minutes ago, by the scene's clock where it has one | who changed since, the offline too, without the user; `full` false |
 //! | with an older `from` or none | everybody who is not offline; `full` true |
 //! | People | Maya is online. `demo` and the scenes on top of it: Priya online, Leo away. `rooms`: as above. The others are offline. In `empty` the user is `alice`; the people are there and can write into a room that a control added |
 //! | `/api/v1/me`, the answer of a login | the user's status is the one of now |
-//! | `chat.sendMessage` | the message as sent, with its mention when it begins with `@maya`; the rows do not change |
+//! | `chat.sendMessage` | the message as sent, with its mention when it begins with `@maya`; the rows do not change. In a scene with a clock its time is that of the clock |
 //! | `/avatar/<username>`, `/avatar/uid/<id>`, `/avatar/room/<rid>` | the server's SVG with one letter, a discussion's that of its parent. Leo has a PNG, Sam a 404 (but not in `empty`). Unlike the real server's they need no credentials |
-//! | `rooms.history` | the room's last message and those of the controls, whatever part is asked for |
+//! | The messages of a room | in the scenes without a history its last one, and those of the controls |
+//! | `rooms.history` | the server's pages: `count` (20 without, at most 100), `previous` or `next` in milliseconds, without the message of that time; `cursor`; `firstUnread` and `unreadNotLoaded` after `lastSeen`; no replies that the room does not show with `showThreadMessages=false`; never a type that the room hides. 404 for an unknown room, 403 for a private one Maya is not in. `aroundId` is refused |
+//! | `subscriptions.read` | reads the room; without `readThreads` unread threads stay, and the mark with them. Told to the sockets; listed by `/__mock/reads`. 400 without a subscription |
+//! | `chat.syncMessages` | what is newer than `lastUpdate`, of any type, and the messages that `do=delete` removed since |
+//! | `chat.getMessage`, `rooms.info` (`roomId`, `roomName`) | also of a channel Maya is not in; 400 for what is unknown or private |
+//! | `subscriptions.getOne` | `null` for a room without a subscription |
 //!
 //! What the sign-ins of Maya's workspace do, as Rocket.Chat 8.9.1 unless said
 //! otherwise:
@@ -132,11 +187,13 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::avatars::Look;
 use crate::login::{self, Factor, OldMail};
 use crate::mock_rc::{MockRc, Reply, Request, TOKEN, UID, fixture};
+use crate::reading;
 use crate::rows::{
     self, INES, LEO, MAYA, Mention, PRIYA, Row, SAM, TOMAS, User, What, mention_before, merge,
     message,
@@ -147,7 +204,7 @@ use crate::world::{Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 16] = [
+const SCENES: [(&str, Setup); 18] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -165,15 +222,21 @@ const SCENES: [(&str, Setup); 16] = [
             (LEO, Status::Busy),
             (SAM, Status::Away),
         ];
-        let world = workspace(m, rows::rooms(), statuses, vec![], false);
+        let world = workspace(m, rows::rooms(), statuses, vec![], false, None);
         with_form(m, &world, Factor::None);
         Some(world)
     }),
     ("many-rooms", |m| {
         let people = (1..=60).map(rows::person).collect();
-        let world = workspace(m, rows::many_rooms(), vec![], people, true);
+        let world = workspace(m, rows::many_rooms(), vec![], people, true, None);
         with_form(m, &world, Factor::None);
         Some(world)
+    }),
+    ("reading", |m| {
+        Some(with_history(m, reading::reading(&m.url())))
+    }),
+    ("many-messages", |m| {
+        Some(with_history(m, reading::many_messages()))
     }),
     ("two-factor-app", |m| sign_in(m, Factor::App)),
     ("two-factor-mail", |m| {
@@ -235,6 +298,7 @@ fn empty(mock: &MockRc) -> World {
         statuses: vec![],
         looks: vec![],
         special_names: false,
+        clock: None,
     };
     let world = World::install(mock, start);
     let state = world.clone();
@@ -333,18 +397,32 @@ fn accept(token: &str, world: &World) -> Reply {
 }
 
 fn demo(mock: &MockRc) -> World {
-    let statuses = vec![(PRIYA, Status::Online), (LEO, Status::Away)];
-    workspace(mock, rows::demo(), statuses, vec![], false)
+    workspace(mock, rows::demo(), statuses(), vec![], false, None)
+}
+
+/// Those of `demo`.
+fn statuses() -> Vec<(User, Status)> {
+    vec![(PRIYA, Status::Online), (LEO, Status::Away)]
+}
+
+/// The people of `demo` with other rows, on the clock of `reading.rs`.
+fn with_history(mock: &MockRc, rows: Vec<Row>) -> World {
+    let clock = DateTime::parse_from_rfc3339(reading::CLOCK).ok();
+    let clock = clock.map(|at| at.to_utc());
+    let world = workspace(mock, rows, statuses(), vec![], false, clock);
+    with_form(mock, &world, Factor::None);
+    world
 }
 
 /// Maya's workspace with these rows, the statuses of those who are not
-/// offline and `more` people.
+/// offline, `more` people and a clock of its own.
 fn workspace(
     mock: &MockRc,
     rows: Vec<Row>,
     statuses: Vec<(User, Status)>,
     more: Vec<User>,
     special_names: bool,
+    clock: Option<DateTime<Utc>>,
 ) -> World {
     mock.set_user(&MAYA.id);
     // The one that every server knows.
@@ -384,6 +462,7 @@ fn workspace(
         statuses,
         looks: vec![(LEO, Look::Png), (SAM, Look::NotFound)],
         special_names,
+        clock,
     };
     let world = World::install(mock, start);
     let (server, state) = (mock.clone(), world.clone());
@@ -391,15 +470,13 @@ fn workspace(
         accept(&server.new_token(), &state)
     });
 
-    // The defaults would answer another workspace's messages and sign-in
-    // buttons.
-    let none = json!({"result": {"updated": [], "deleted": []}, "success": true});
-    mock.route("GET", "/api/v1/chat.syncMessages", Reply::json(200, none));
+    // The default would answer another workspace's messages.
     // A second apart: the app orders messages of one time by their random ids.
-    let count = AtomicU32::new(0);
+    let (count, state) = (AtomicU32::new(0), world.clone());
     mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r: &Request| {
         let n = count.fetch_add(1, Ordering::Relaxed);
         let at = format!("2026-12-21T10:{:02}:{:02}.000Z", n / 60 % 60, n % 60);
+        let at = state.clock().unwrap_or(at);
         let sent = &r.json()["message"];
         let text = sent["msg"].as_str().unwrap_or_default();
         let rid = sent["rid"].as_str().unwrap_or_default();
@@ -412,6 +489,7 @@ fn workspace(
         merge(&mut m, sent);
         Reply::json(200, json!({"message": m, "success": true}))
     });
+    // And its sign-in buttons.
     let none = json!({"services": [], "success": true});
     mock.route("GET", "/api/v1/settings.oauth", Reply::json(200, none));
     world

@@ -11,6 +11,8 @@ use rustket_ffi::{
 
 use super::*;
 
+mod reading;
+
 /// Room lists come only while somebody observes.
 #[derive(Default)]
 struct Observer {
@@ -429,6 +431,8 @@ fn told(frame: &Value) -> String {
         "__my_messages__" => format!("{} {}", text(&args[0]["rid"]), text(&args[0]["t"])),
         "userData" => format!("{} {}", text(&args[0]["type"]), args[0]["diff"]),
         "user-status" => format!("{} {}", text(&args[0][1]), args[0][2]),
+        "demo-quiet/deleteMessage" => text(&args[0]["_id"]),
+        "demo-quiet/user-activity" => format!("{} {} {}", text(&args[0]), args[1], args[2]),
         "updateAvatar" => format!(
             "{} {}",
             text(&args[0]["username"]),
@@ -444,7 +448,7 @@ fn has_event_dates(v: &Value) -> bool {
     match v {
         Value::Array(all) => all.iter().all(has_event_dates),
         Value::Object(all) => all.iter().all(|(k, v)| match k.as_str() {
-            "ts" | "ls" | "lm" | "lr" | "_updatedAt" => v["$date"].is_i64(),
+            "ts" | "ls" | "lm" | "lr" | "tlm" | "editedAt" | "_updatedAt" => v["$date"].is_i64(),
             _ => has_event_dates(v),
         }),
         _ => true,

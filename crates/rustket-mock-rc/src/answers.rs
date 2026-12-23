@@ -1,8 +1,10 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
-//! of the room list and of the pictures from now on.
+//! of the room list, of an open room and of the pictures from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::json;
 
 use crate::login;
 use crate::mock_rc::{Gate, MockRc, Reply, Request, Take};
@@ -18,16 +20,28 @@ pub enum On {
     /// `rooms.get` and `subscriptions.get`, the first load's and later ones.
     Rooms,
     Avatars,
+    History,
+    Read,
+    Sync,
+    Info,
+    Message,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum How {
     #[default]
     Ok,
     Hold,
     Cut,
     NotFound,
+    /// The server failed.
+    Error,
+    /// Too many requests, once; then `Ok`.
+    Limit,
 }
+
+/// How long the server asks for after too many requests.
+const LIMIT_MS: i64 = 2_000;
 
 /// How one kind of request is answered, and the gate its held ones wait for.
 #[derive(Default)]
@@ -50,28 +64,41 @@ impl Answers {
         answers
     }
 
-    pub fn set(&self, on: On, how: How) {
+    /// Refused: the client takes a 404 that is not the API's for a server
+    /// without the endpoint and asks an older method instead.
+    pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
+        if (on, how) == (On::History, How::NotFound) {
+            return Err("how must not be not-found for history");
+        }
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kind = all.entry(on).or_default();
         kind.how = how;
         if let How::Ok = how {
             std::mem::take(&mut kind.gate).open();
         }
+        Ok(())
     }
 
     fn take(&self, on: On) -> Take {
-        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match all.get(&on) {
-            None | Some(Kind { how: How::Ok, .. }) => Take::Route,
-            Some(Kind {
-                how: How::Hold,
-                gate,
-            }) => Take::Hold(gate.clone()),
-            Some(Kind { how: How::Cut, .. }) => Take::Instead(Reply::cut()),
-            Some(Kind {
-                how: How::NotFound, ..
-            }) => Take::Instead(Reply::not_found()),
-        }
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(kind) = all.get_mut(&on) else {
+            return Take::Route;
+        };
+        Take::Instead(match kind.how {
+            How::Ok => return Take::Route,
+            How::Hold => return Take::Hold(kind.gate.clone()),
+            How::Cut => Reply::cut(),
+            How::NotFound => Reply::not_found(),
+            How::Error => {
+                let error = "Internal server error";
+                Reply::json(500, json!({"success": false, "error": error}))
+            }
+            How::Limit => {
+                kind.how = How::Ok;
+                std::mem::take(&mut kind.gate).open();
+                Reply::rate_limited(LIMIT_MS)
+            }
+        })
     }
 }
 
@@ -85,6 +112,11 @@ impl On {
             "me" => Self::Me,
             "rooms" => Self::Rooms,
             "avatars" => Self::Avatars,
+            "history" => Self::History,
+            "read" => Self::Read,
+            "sync" => Self::Sync,
+            "info" => Self::Info,
+            "message" => Self::Message,
             _ => return None,
         })
     }
@@ -102,6 +134,11 @@ impl On {
             ("POST", "/api/v1/users.2fa.sendEmailCode") => Self::Mail,
             ("GET", "/api/v1/me") => Self::Me,
             ("GET", "/api/v1/rooms.get" | "/api/v1/subscriptions.get") => Self::Rooms,
+            ("GET", "/api/v1/rooms.history") => Self::History,
+            ("POST", "/api/v1/subscriptions.read") => Self::Read,
+            ("GET", "/api/v1/chat.syncMessages") => Self::Sync,
+            ("GET", "/api/v1/rooms.info") => Self::Info,
+            ("GET", "/api/v1/chat.getMessage") => Self::Message,
             ("GET", path) if path.starts_with("/avatar/") => Self::Avatars,
             _ => return None,
         })
@@ -115,6 +152,8 @@ impl How {
             "hold" => Self::Hold,
             "cut" => Self::Cut,
             "not-found" => Self::NotFound,
+            "error" => Self::Error,
+            "limit" => Self::Limit,
             _ => return None,
         })
     }

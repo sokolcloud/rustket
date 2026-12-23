@@ -96,11 +96,18 @@ pub fn start() -> MockRc {
     });
     on_server(&control, &servers, "POST", "answer", |s, r| {
         let param = |name| r.query_param(name).unwrap_or_default();
-        let on = On::named(&param("on"))
-            .ok_or("on must be options, login, code, mail, me, rooms or avatars")?;
-        let how = How::named(&param("how")).ok_or("how must be ok, hold, cut or not-found")?;
-        s.answers.set(on, how);
+        let on = On::named(&param("on")).ok_or(
+            "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
+             info or message",
+        )?;
+        let how = How::named(&param("how"))
+            .ok_or("how must be ok, hold, cut, not-found, error or limit")?;
+        s.answers.set(on, how)?;
         Ok(json!({}))
+    });
+    on_server(&control, &servers, "GET", "reads", |s, _| {
+        let world = s.world.as_ref();
+        Ok(world.ok_or("this scene has no rows of its own")?.reads())
     });
     let changes: [(&str, Change); 3] = [
         ("rooms", World::change_room),

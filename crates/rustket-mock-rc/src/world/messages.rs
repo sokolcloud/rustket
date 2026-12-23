@@ -1,0 +1,320 @@
+//! The messages of the rooms: the pages of `rooms.history` and the other
+//! requests about one room or message (`lib/messages/loadRoomHistory.ts`,
+//! `api/v1/chat.ts`, `api/v1/rooms.ts`, `api/v1/subscriptions.ts`), and the
+//! controls that edit and delete one or say who is typing.
+
+use super::*;
+use crate::mock_rc::fixture;
+
+/// `API_Upper_Count_Limit`.
+const MOST: usize = 100;
+
+/// The time and id of a message; the id breaks a tie.
+fn place(m: &Value) -> Option<(DateTime<Utc>, &str)> {
+    Some((m["ts"].as_str().and_then(time)?, m["_id"].as_str()?))
+}
+
+/// A parameter; an empty one counts as none, as on the server.
+fn param(r: &Request, name: &str) -> Option<String> {
+    r.query_param(name).filter(|v| !v.is_empty())
+}
+
+/// A refusal of the server's that names a kind.
+fn refused(kind: &str, text: &str) -> Reply {
+    let error = format!("{text} [{kind}]");
+    Reply::json(
+        400,
+        json!({"success": false, "error": error, "errorType": kind}),
+    )
+}
+
+fn failure(status: u16, error: &str) -> Reply {
+    Reply::json(status, json!({"success": false, "error": error}))
+}
+
+fn not_allowed() -> Reply {
+    refused("error-not-allowed", "Not allowed")
+}
+
+/// Whether the user may read the room: a member, or it is a channel.
+fn readable(row: &Row) -> bool {
+    row.sub.is_some() || row.room["t"] == "c"
+}
+
+/// The requests.
+impl State {
+    fn room(&self, rid: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.rid() == rid)
+    }
+
+    /// One page, the newest first.
+    pub(super) fn rooms_history(&self, r: &Request) -> Reply {
+        let invalid = |what: &str| refused("invalid-params", what);
+        let Some(rid) = param(r, "roomId") else {
+            return invalid("must have required property 'roomId'");
+        };
+        let count = param(r, "count").map_or(Ok(20), |c| c.parse::<usize>());
+        let Some(count) = count.ok().filter(|c| *c > 0) else {
+            return invalid("must be a count of messages");
+        };
+        let last_seen = param(r, "lastSeen").map(|at| time(&at));
+        if last_seen == Some(None) {
+            return invalid("must match format \"iso-date-time\"");
+        }
+        let around = param(r, "aroundId").is_some();
+        let (next, previous) = (param(r, "next"), param(r, "previous"));
+        let cursors = [around, next.is_some(), previous.is_some()];
+        if cursors.iter().filter(|there| **there).count() > 1 {
+            let text = "Only one of \"next\", \"previous\" and \"aroundId\" can be provided";
+            return refused("error-cursor-conflict", text);
+        }
+        let Some(row) = self.room(&rid) else {
+            return failure(404, "Resource not found");
+        };
+        if !readable(row) {
+            return failure(403, "unauthorized");
+        }
+        if around {
+            return failure(400, "this mock has no aroundId");
+        }
+        let forward = next.is_some();
+        let decode = |cursor: &String| {
+            let digits = cursor.bytes().all(|b| b.is_ascii_digit());
+            let ms = cursor.parse().ok().filter(|_| digits)?;
+            DateTime::from_timestamp_millis(ms)
+        };
+        let bound = match next.as_ref().or(previous.as_ref()).map(decode) {
+            Some(None) => return refused("error-invalid-cursor", "Invalid pagination cursor"),
+            Some(bound) => bound,
+            None => None,
+        };
+
+        let threads = param(r, "showThreadMessages").as_deref() != Some("false");
+        let hidden = row.room["sysMes"].as_array();
+        let shown = row.messages.iter().filter(|m| {
+            let of_type = |types: &Vec<Value>| types.contains(&m["t"]);
+            (threads || m["tmid"].is_null() || m["tshow"] == true) && !hidden.is_some_and(of_type)
+        });
+        let mut all: Vec<_> = shown.filter_map(|m| Some((place(m)?, m))).collect();
+        all.sort_by_key(|(place, _)| *place);
+        let in_reach = |(at, _): &(DateTime<Utc>, &str)| {
+            bound.is_none_or(|bound| if forward { *at > bound } else { *at < bound })
+        };
+        let there: Vec<_> = all.iter().filter(|(p, _)| in_reach(p)).collect();
+        let count = count.min(MOST);
+        let more = there.len() > count;
+        let page = if forward {
+            &there[..there.len().min(count)]
+        } else {
+            &there[there.len().saturating_sub(count)..]
+        };
+
+        let cursor = |end: Option<&&((DateTime<Utc>, &str), &Value)>, more: bool| {
+            end.filter(|_| more)
+                .map(|((at, _), _)| at.timestamp_millis().to_string())
+        };
+        let newer = if forward { more } else { previous.is_some() };
+        let mut answer = json!({
+            "messages": page.iter().rev().map(|(_, m)| m).collect::<Vec<_>>(),
+            "cursor": {"next": cursor(page.last(), newer),
+                       "previous": cursor(page.first(), forward || more)},
+            "unreadNotLoaded": 0,
+            "success": true,
+        });
+        if let (Some(Some(seen)), Some(((oldest, _), _))) = (last_seen, page.first()) {
+            let mut unread = all
+                .iter()
+                .filter(|((at, _), _)| *at > seen && at < oldest)
+                .peekable();
+            if let Some((_, first)) = unread.peek() {
+                answer["firstUnread"] = json!(first);
+                answer["unreadNotLoaded"] = json!(unread.count());
+            }
+        }
+        Reply::json(200, answer)
+    }
+
+    pub(super) fn subscriptions_read(&mut self, r: &Request) -> Reply {
+        let sent = r.json();
+        let rid = sent["rid"].as_str().or_else(|| sent["roomId"].as_str());
+        let rid = rid.unwrap_or_default().to_owned();
+        let threads = sent["readThreads"] == true;
+        let row = self.rows.iter().position(|row| row.rid() == rid);
+        let messages = row.map(|row| &self.rows[row].messages);
+        let newest = messages.into_iter().flatten().filter_map(place).max();
+        let came = Utc::now() - r.at.elapsed();
+        self.reads.push(
+            json!({"rid": rid, "readThreads": threads, "newest": newest.map(|(_, id)| id),
+                   "atMs": came.timestamp_millis()}),
+        );
+        match row.filter(|row| self.rows[*row].sub.is_some()) {
+            Some(row) => {
+                self.read(row, threads);
+                Reply::json(200, json!({"success": true}))
+            }
+            None => failure(400, "error-invalid-subscription"),
+        }
+    }
+
+    /// What changed in the room, of any type, the newest first.
+    pub(super) fn sync_messages(&self, r: &Request) -> Reply {
+        let Some(rid) = param(r, "roomId") else {
+            let text = "The required \"roomId\" query param is missing";
+            return refused("error-param-required", text);
+        };
+        let Some(since) = param(r, "lastUpdate") else {
+            let text = "The \"type\" or \"lastUpdate\" parameters must be provided";
+            return refused("error-param-required", text);
+        };
+        let Some(since) = time(&since) else {
+            return bad_since("error-lastUpdate-param-invalid", "lastUpdate");
+        };
+        let Some(row) = self.room(&rid).filter(|row| readable(row)) else {
+            return not_allowed();
+        };
+        let updated = row.messages.iter().filter(|m| newer(m, Some(since)));
+        let mut updated: Vec<_> = updated.collect();
+        updated.sort_by_key(|m| std::cmp::Reverse(place(m)));
+        let deleted = self.deleted.iter();
+        let deleted = deleted.filter(|(room, _, at)| *room == rid && *at > since);
+        let deleted: Vec<_> = deleted
+            .map(|(_, id, at)| json!({"_id": id, "_deletedAt": iso(*at)}))
+            .collect();
+        Reply::json(
+            200,
+            json!({"result": {"updated": updated, "deleted": deleted}, "success": true}),
+        )
+    }
+
+    pub(super) fn get_message(&self, r: &Request) -> Reply {
+        let Some(id) = param(r, "msgId") else {
+            return failure(400, "The \"msgId\" query parameter must be provided.");
+        };
+        let of = |row: &Row| row.messages.iter().find(|m| m["_id"] == id).cloned();
+        let Some((row, m)) = self.rows.iter().find_map(|row| Some((row, of(row)?))) else {
+            return Reply::json(400, json!({"success": false}));
+        };
+        if !readable(row) {
+            return not_allowed();
+        }
+        Reply::json(200, json!({"message": m, "success": true}))
+    }
+
+    pub(super) fn rooms_info(&self, r: &Request) -> Reply {
+        let row = match (param(r, "roomId"), param(r, "roomName")) {
+            (Some(rid), _) => self.room(&rid),
+            (_, Some(name)) => self.rows.iter().find(|row| row.room["name"] == name),
+            _ => {
+                let kind = "error-roomid-param-not-provided";
+                return refused(kind, "The parameter \"roomId\" or \"roomName\" is required");
+            }
+        };
+        let Some(row) = row else {
+            return Reply::raw(400, "application/json", fixture("error_invalid_room.json"));
+        };
+        if !readable(row) {
+            // The server's own order: the text is in the kind's place.
+            let error =
+                json!({"success": false, "error": "not-allowed", "errorType": "Not Allowed"});
+            return Reply::json(400, error);
+        }
+        let mut answer = json!({"room": row.room, "success": true});
+        if let Some(parent) = row.room["prid"].as_str().and_then(|prid| self.room(prid)) {
+            let mut about = json!({});
+            for key in ["_id", "name", "fname", "t", "prid", "u"] {
+                if let Some(v) = parent.room.get(key) {
+                    about[key] = v.clone();
+                }
+            }
+            answer["parent"] = about;
+        }
+        Reply::json(200, answer)
+    }
+
+    pub(super) fn subscription(&self, r: &Request) -> Reply {
+        let Some(rid) = param(r, "roomId") else {
+            return failure(400, "The 'roomId' param is required");
+        };
+        let sub = self.room(&rid).and_then(|row| row.sub.as_ref());
+        Reply::json(200, json!({"subscription": sub, "success": true}))
+    }
+}
+
+/// The controls.
+impl State {
+    fn message_of(&self, row: usize, id: &str) -> Result<usize, Refused> {
+        let mut all = self.rows[row].messages.iter();
+        all.position(|m| m["_id"] == id)
+            .ok_or("the second id must be a message of the room")
+    }
+
+    /// Its author gives a message another text.
+    pub(super) fn edit(&mut self, row: usize, id: &str, text: &str) -> Result<(), Refused> {
+        let i = self.message_of(row, id)?;
+        if self.rows[row].messages[i].get("t").is_some() {
+            return Err("the second id must be a message with a text to edit");
+        }
+        let now = iso(self.now());
+        let r = &mut self.rows[row];
+        let m = &mut r.messages[i];
+        let by = json!({"_id": m["u"]["_id"], "username": m["u"]["username"]});
+        merge(
+            m,
+            &json!({"msg": text, "md": paragraphs(text), "mentions": [], "channels": [],
+                    "urls": [], "editedAt": now, "editedBy": by, "_updatedAt": now}),
+        );
+        // The quotes were links of the old text.
+        if let Some(all) = m["attachments"].as_array_mut() {
+            all.retain(|a| a["message_link"].is_null());
+        }
+        let m = m.clone();
+        let last = r.room["lastMessage"]["_id"] == id;
+        if last {
+            let now = self.now();
+            let room = &mut self.rows[row].room;
+            merge(room, &json!({"lastMessage": m, "_updatedAt": iso(now)}));
+        }
+        self.tell_message(&self.rows[row].room, &m);
+        if last {
+            self.tell_room("updated", &self.rows[row].room);
+        }
+        Ok(())
+    }
+
+    /// The server keeps the place of a message with replies and counts the
+    /// replies of a thread anew: neither is done here.
+    pub(super) fn delete(&mut self, row: usize, id: &str) -> Result<(), Refused> {
+        let i = self.message_of(row, id)?;
+        let m = &self.rows[row].messages[i];
+        if m.get("tmid").is_some() || m.get("tcount").is_some() {
+            return Err("the second id must not be a message of a thread");
+        }
+        let now = self.now();
+        let r = &mut self.rows[row];
+        let m = r.messages.remove(i);
+        let rid = r.rid().to_owned();
+        if r.room["lastMessage"]["_id"] == id {
+            r.set_last();
+        }
+        r.room["msgs"] = json!(r.room["msgs"].as_u64().unwrap_or(0).saturating_sub(1));
+        r.room["_updatedAt"] = json!(iso(now));
+        let event = format!("{rid}/deleteMessage");
+        let args = json!([{"_id": m["_id"]}]);
+        self.deleted.push((rid, m["_id"].clone(), now));
+        self.mock.stream("stream-notify-room", &event, args);
+        self.tell_room("updated", &self.rows[row].room);
+        Ok(())
+    }
+
+    /// `UI_Use_Real_Name` is on, so the event has the real name.
+    pub(super) fn typing(&self, row: usize, from: &User, on: bool) {
+        let event = format!("{}/user-activity", self.rows[row].rid());
+        let what = if on {
+            json!(["user-typing"])
+        } else {
+            json!([])
+        };
+        let args = json!([from.name, what, {}]);
+        self.mock.stream("stream-notify-room", &event, args);
+    }
+}

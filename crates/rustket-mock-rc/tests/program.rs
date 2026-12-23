@@ -233,6 +233,8 @@ fn unknown_scenes_ids_and_values_are_refused() {
                 "sign-in",
                 "rooms",
                 "many-rooms",
+                "reading",
+                "many-messages",
                 "two-factor-app",
                 "two-factor-mail",
                 "two-factor-mail-old",
@@ -249,6 +251,7 @@ fn unknown_scenes_ids_and_values_are_refused() {
     for (method, name) in [
         ("GET", "requests"),
         ("GET", "sockets"),
+        ("GET", "reads"),
         ("POST", "kill"),
         ("POST", "refuse"),
         ("POST", "revoke"),
@@ -276,8 +279,9 @@ fn unknown_scenes_ids_and_values_are_refused() {
         "",
         "&on=login",
         "&how=cut",
-        "&on=info&how=cut",
+        "&on=team&how=cut",
         "&on=login&how=late",
+        "&on=history&how=not-found",
     ] {
         let path = format!("/__mock/answer?id={id}{query}");
         assert_eq!(p.call("POST", &path).0, 400, "{path}");
@@ -1497,7 +1501,7 @@ fn no_login_service_or_page_names_an_address_outside_the_loopback() {
     let p = Program::start();
     let (_, scenes) = p.call("POST", "/__mock/start");
     let scenes = scenes["scenes"].as_array().unwrap();
-    assert_eq!(scenes.len(), 16);
+    assert_eq!(scenes.len(), 18);
     let mut started = 0;
     for scene in scenes {
         let scene = scene.as_str().unwrap();
@@ -1535,7 +1539,7 @@ fn no_login_service_or_page_names_an_address_outside_the_loopback() {
         }
     }
     // Three with six services, 5 + 7 + 5 with pages, and each the web app.
-    assert_eq!(started, 3 * 6 + 5 + 7 + 5 + 16);
+    assert_eq!(started, 3 * 6 + 5 + 7 + 5 + 18);
 }
 
 #[test]
