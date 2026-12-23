@@ -200,28 +200,30 @@ done < <(jq -r '.jobs[] | select([.steps[]? | select(.conclusion == "success" or
     | [.id, (.name | ascii_downcase | gsub("[^a-z0-9]+"; "-") | gsub("^-|-$"; ""))] | @tsv' "$work/jobs.json")
 
 get "$api/runs/$run/artifacts?per_page=100" "$work/artifacts.json"
-if jq -e 'any(.artifacts[]; .name == "ios-pictures" and (.expired | not))' "$work/artifacts.json" >/dev/null; then
+jq -r '.artifacts[] | select((.name | startswith("ios-pictures")) and (.expired | not)) | .name' \
+    "$work/artifacts.json" | sort -u >"$work/pictures"
+[ -s "$work/pictures" ] || { say "the run left no ios-pictures"; missing=1; }
+# One of each Mac of the run.
+while read -r artifact; do
+    into="$out/pictures/$artifact"
     fetched=
     for try in 1 2 3; do
-        rm -rf "$out/pictures"
-        if gh run download "$run" --name ios-pictures --dir "$out/pictures" >&2; then
+        rm -rf "$into"
+        if gh run download "$run" --name "$artifact" --dir "$into" >&2 </dev/null; then
             fetched=1
             break
         fi
         [ "$try" = 3 ] || sleep "$poll"
     done
     if [ -z "$fetched" ]; then
-        rm -rf "$out/pictures"
-        say "ios-pictures could not be downloaded"
+        rm -rf "$into"
+        say "$artifact could not be downloaded"
         missing=1
-    elif ! python3 -I "$root/dev/ios_sheet.py" "$out/pictures" >&2; then
+    elif ! python3 -I "$root/dev/ios_sheet.py" "$into" >&2; then
         say "not every sheet could be made"
         missing=1
     fi
-else
-    say "the run left no ios-pictures"
-    missing=1
-fi
+done <"$work/pictures"
 
 if [ "$result" != 0 ]; then
     say "what did not end well:"
