@@ -42,6 +42,7 @@ mod push;
 pub mod room;
 mod runtime;
 mod secrets;
+mod sentences;
 mod server;
 #[cfg(test)]
 mod test_dirs;
