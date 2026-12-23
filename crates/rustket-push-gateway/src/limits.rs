@@ -7,7 +7,10 @@ use std::time::Duration;
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// Most headers in one request head.
 pub const MAX_HEADERS: usize = 64;
-/// The request head must arrive within this time (Rocket.Chat writes it at once).
+/// The request head must arrive within this time. Rocket.Chat writes it as soon as its
+/// event loop hears of the connection; the time covers a few retransmissions and a busy
+/// server, which never repeats a push whose connection was closed. It holds up nobody:
+/// at the cap the oldest connection without a head makes room for a new one.
 pub const HEAD_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest request body; a longer one is answered 413.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -30,8 +33,21 @@ pub const RELAY_RESERVE: Duration = Duration::from_secs(7);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Push requests in work at once; one more is answered 503 without reading its body.
 pub const MAX_IN_WORK: usize = 256;
-/// Open client connections at once; a further one waits in the kernel's backlog.
+/// Open client connections at once. For a further one the oldest that has not shown the
+/// path secret is closed; if all have, it waits for the next that ends. A process with
+/// a low limit of open files takes fewer ([`connection_cap`]).
 pub const MAX_CONNECTIONS: usize = 1024;
+/// Connections accepted beyond the cap while others are closed for them: several at once,
+/// so that a flood does not fill the short backlog.
+pub const ACCEPT_AHEAD: usize = 64;
+/// Files the process holds besides its connections: the log, the runtime, the port, a
+/// name lookup.
+pub const OWN_FILES: usize = 32;
+/// Outbound connections a request in work may stand for: its own, and an idle one kept
+/// to the other peer.
+pub const OUTBOUND_PER_REQUEST: usize = 2;
+/// The longest wait after an accept that failed for want of files or memory.
+pub const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 /// After a stop signal, requests in work may end for this long (each ends by its own
 /// deadline); whatever is still open then is answered 503.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(15 + 3);
@@ -112,6 +128,41 @@ pub const TOTALS_REPORT_SECS: u64 = 600;
 /// An upstream 4xx (but 406 and 422) or 5xx is logged at most this often per status.
 pub const UPSTREAM_STATUS_REPORT_SECS: u64 = 60;
 
+/// How many of `wanted` client connections a process may hold that can open `files`
+/// files, so that those accepted ahead and the outbound calls find one too. Without
+/// this the files ran out before the cap was reached and no connection was closed for a
+/// new one.
+pub fn connection_cap(wanted: usize, files: usize) -> usize {
+    let room = files.saturating_sub(ACCEPT_AHEAD + OWN_FILES);
+    let outbound = OUTBOUND_PER_REQUEST * MAX_IN_WORK;
+    let cap = if room >= MAX_IN_WORK + outbound {
+        room - outbound
+    } else {
+        room / (1 + OUTBOUND_PER_REQUEST)
+    };
+    wanted.min(cap.max(1))
+}
+
+/// The process's limit of open files; `None` where it is not known or there is none.
+pub fn open_files() -> Option<usize> {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        soft_open_files(&std::fs::read_to_string("/proc/self/limits").ok()?)
+    } else {
+        None
+    }
+}
+
+/// The soft limit of open files in the text of `/proc/<pid>/limits`.
+fn soft_open_files(limits: &str) -> Option<usize> {
+    limits
+        .lines()
+        .find_map(|l| l.strip_prefix("Max open files"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// The durations and counts the service runs with.
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -160,6 +211,40 @@ mod tests {
 
     // Rocket.Chat gives up after 20 s without a retry.
     const _: () = assert!(REQUEST_DEADLINE.as_secs() < 20);
+
+    #[test]
+    fn the_connection_cap_leaves_files_for_the_rest() {
+        // a container's usual limit, the unit's, and none to speak of
+        assert_eq!(connection_cap(MAX_CONNECTIONS, 1024), 416);
+        assert_eq!(connection_cap(MAX_CONNECTIONS, 4096), 1024);
+        assert_eq!(connection_cap(MAX_CONNECTIONS, usize::MAX), 1024);
+        assert_eq!(connection_cap(4, 1024), 4);
+        assert_eq!(connection_cap(MAX_CONNECTIONS, 0), 1);
+        let mut last = 0;
+        for files in 100..5000 {
+            let cap = connection_cap(MAX_CONNECTIONS, files);
+            let in_work = cap.min(MAX_IN_WORK);
+            let used = cap + ACCEPT_AHEAD + OWN_FILES + OUTBOUND_PER_REQUEST * in_work;
+            assert!(used <= files, "{files}: {used}");
+            assert!(cap >= last, "{files}");
+            last = cap;
+        }
+    }
+
+    #[test]
+    fn the_soft_limit_is_read_from_proc() {
+        let text = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                    Max processes             255905               255905               processes \n\
+                    Max open files            1024                 524288               files     \n";
+        assert_eq!(soft_open_files(text), Some(1024));
+        assert_eq!(
+            soft_open_files("Max open files            unlimited            unlimited  files"),
+            None
+        );
+        assert_eq!(soft_open_files(""), None);
+        #[cfg(target_os = "linux")]
+        assert!(open_files().is_some());
+    }
 
     #[test]
     fn constants_are_as_specified() {

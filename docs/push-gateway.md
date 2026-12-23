@@ -114,7 +114,7 @@ Named constants in `src/limits.rs`, each tested:
 | Classifying a token not in the cache (the wait for an access token and the probe) | 7 s, and over 7 s before the deadline, so that a relay keeps at least 7 s | counts as "could not find out": relayed as unsure, nothing cached |
 | Push requests in work at once | 256 | 503 at once, the body not read |
 | Calls to one peer (the upstream, Google) without an answer, in a row | 10 | the peer is not asked for 10 s, see A peer that does not answer |
-| Open connections | 1024 | the next connection waits in the system's listen backlog until one closes. The backlog is the system's (128, capped by `somaxconn`): past it the kernel drops new connection attempts and the client tries again after 1, 3 and 7 s; a stop resets the connections still waiting in it |
+| Open connections | 1024; fewer when the process may open few files (see Connections) | up to 64 more are accepted, and for each the oldest connection that has not shown the path secret is closed (see Connections). Further ones wait in the system's listen backlog. The backlog is the system's (128, capped by `somaxconn`): past it the kernel drops new connection attempts and the client tries again after 1, 3 and 7 s; a stop resets the connections still waiting in it |
 | Body shape | `{"token": <non-empty string ≤ 4096 bytes>, "options": <object>}` | 422 (not retried) |
 
 Unknown fields anywhere are kept: a relayed request is forwarded as the exact
@@ -123,6 +123,39 @@ trailing white space included (`Bearer ` with an empty token stays so).
 
 When `workspaces` is set and `options.uniqueId` is not one of them: 401, nothing
 sent anywhere.
+
+### Connections
+
+When all connections are taken, a new one gets the place of the oldest (by its
+accept) that has not shown the path secret: one whose request head is not whole yet,
+or one already answered (an unknown address, `/healthz`, a head it cannot use) of
+which only the unread rest is still read. So a client that opens connections and
+sends nothing does not keep pushes out. A head that has arrived is looked for once
+more before the connection is closed, and a request with the right path is never cut
+for another one. A connection closed without a whole head is answered 503 first: were
+it a Rocket.Chat server slow to write, it tries that push again. If every connection
+carries a request with the right path, the new ones wait until one ends. The log has
+one `warn` line a minute at most.
+
+This needs the cap to be reached before the open files run out: each connection is a
+file, and so is every outbound call. On Linux the gateway reads its limit at the start
+and takes fewer connections when it is low: 416 with the 1024 files a container
+usually gets, all 1024 from 1632 files on. An `info` line says so (`the limit of open
+files is low`). `LimitNOFILE=4096`, or `ulimits` in Compose, gives it the whole
+number.
+
+A head has 5 s although Rocket.Chat writes it at once: its event loop may be busy
+when the connection is made, a lost packet is sent again after 0.2, 0.6 and 1.4 s,
+and a push whose connection was closed is never repeated. A shorter time would win
+nothing, since a connection without a head goes as soon as its place is needed.
+
+A failed accept pauses the next one (at most 50 ms) only when files or memory ran out,
+and the oldest connection without the path secret is closed then too. Every other
+error belongs to one connection, and its peer must not hold up the rest.
+
+`allow_from` (Configuration) keeps other peers from taking a place at all. Behind a
+reverse proxy on the same host every peer is `127.0.0.1`: the proxy has to limit its
+clients itself.
 
 Each connection carries one request and is answered with `Connection: close`
 (the server sends `Connection: close` too). The server is a small HTTP/1.1 parser
@@ -372,6 +405,10 @@ service_account = "/run/secrets/fcm.json"  # Google's service-account JSON, at m
 - At `warn`, at most once a minute, with `skipped=` likewise: a request to an
   unknown address (404), a wrong path secret or a trailing slash in
   `Push_gateway`. The peer only, never the path.
+- At `warn`, at most once a minute, with the number since the previous line
+  (`count=`): `every connection is taken: closing the oldest without a valid
+  request`, with the address of one of them (Connections); `accept failed` with its
+  kind.
 - A breaker (A peer that does not answer): one `warn` line when it opens, one
   `info` line when it closes, with the number of calls it held back (`refused=`);
   nothing per push meanwhile.
@@ -438,15 +475,17 @@ until they have ended and up to 1 s longer (the last late answers are read then)
 and every request that comes meanwhile, `/healthz` included, is answered 503 at
 once. The port closes at most 0.2 s before the process ends. So a push is lost only
 between that moment and the start of the new process, and a restart under load does
-not stretch that time. An incoming call that comes during the stop is lost: its 503
-is not retried.
+not stretch that time. In it another program on the host can take the port and would
+receive the pushes with the path secret; the new gateway then logs `cannot listen`.
+An incoming call that comes during the stop is lost: its 503 is not retried.
 
 **While the gateway is down or restarting, every push is lost**: a refused
 connection is never retried by Rocket.Chat. Run it under a supervisor that
 restarts it at once (systemd `Restart=always`, `RestartSec=1`), and give it a file
-limit above its connection cap (`LimitNOFILE=4096`): the unit of the packages
-does both (Packages and the service). The host needs the system's
-CA certificates: Google and Rocket.Chat's gateway are verified through them.
+limit well above its connection cap (`LimitNOFILE=4096`; with less it takes fewer
+connections, see Connections): the unit of the packages does both (Packages and the
+service). The host needs the system's CA certificates: Google and Rocket.Chat's
+gateway are verified through them.
 
 On the Rocket.Chat server (Administration, Push):
 
@@ -627,6 +666,8 @@ services:
     image: ghcr.io/sokolcloud/rustket-push-gateway:<version>   # or @sha256:<digest> from the release notes
     restart: always
     stop_grace_period: 20s
+    ulimits:
+      nofile: 4096
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -657,7 +698,7 @@ mounts="-v $PWD/push-gateway/config.toml:/etc/rustket-push-gateway/config.toml:r
   -v $PWD/push-gateway/fcm.json:/run/secrets/fcm.json:ro"
 docker run --rm $mounts "$img" --check /etc/rustket-push-gateway/config.toml   # prints ok
 docker run --rm -i $mounts "$img" --probe /etc/rustket-push-gateway/config.toml < token.txt
-docker run -d --name push-gateway --restart always --stop-timeout 20 \
+docker run -d --name push-gateway --restart always --stop-timeout 20 --ulimit nofile=4096 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --network <the push network> $mounts "$img"
 ```

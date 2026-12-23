@@ -3,16 +3,21 @@
 //! A deliberately small server on `httparse`: the request head is bounded in size,
 //! header count and time; a body needs `Content-Length` (no chunked bodies) and is
 //! read only when the handler asks for it, up to a limit and within a time.
+//!
+//! When every connection slot is taken, a new connection gets the slot of the oldest one
+//! that has not shown the path secret ([`Lobby`]).
 
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::net::IpAddr;
-use std::sync::Arc;
-use std::task::Poll;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -21,8 +26,8 @@ use crate::config::peer_allowed;
 use crate::decision::{Fixed, Reply, Unavailable};
 use crate::gateway::Gateway;
 use crate::limits::{
-    ANSWER_WRITE_TIMEOUT, LAST_ANSWERS, LINGER, MAX_BODY_BYTES, MAX_HEAD_BYTES, MAX_HEADERS,
-    REFUSAL_REPORT_SECS,
+    ACCEPT_AHEAD, ACCEPT_PAUSE, ANSWER_WRITE_TIMEOUT, LAST_ANSWERS, LINGER, MAX_BODY_BYTES,
+    MAX_HEAD_BYTES, MAX_HEADERS, REFUSAL_REPORT_SECS, connection_cap, open_files,
 };
 use crate::totals::Throttle;
 
@@ -264,28 +269,152 @@ pub fn encode(reply: &Reply) -> Vec<u8> {
     out
 }
 
-async fn answer(stream: &mut TcpStream, reply: &Reply, drain: bool) {
+/// Writes the answer; whether it went out whole.
+async fn write_answer(stream: &mut TcpStream, reply: &Reply) -> bool {
     let written = tokio::time::timeout(ANSWER_WRITE_TIMEOUT, async {
         stream.write_all(&encode(reply)).await?;
         stream.flush().await?;
         stream.shutdown().await
     })
     .await;
-    if !matches!(written, Ok(Ok(()))) {
-        return;
-    }
-    if drain {
-        let mut sink = [0u8; 8192];
-        let mut left = MAX_BODY_BYTES * 2;
-        let _ = tokio::time::timeout(LINGER, async {
-            while left > 0 {
-                match stream.read(&mut sink).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => left = left.saturating_sub(n),
-                }
+    matches!(written, Ok(Ok(())))
+}
+
+/// Reads what the client still sends after its answer, up to a size and a time.
+async fn linger(stream: &mut TcpStream) {
+    let mut sink = [0u8; 8192];
+    let mut left = MAX_BODY_BYTES * 2;
+    let _ = tokio::time::timeout(LINGER, async {
+        while left > 0 {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left = left.saturating_sub(n),
             }
-        })
-        .await;
+        }
+    })
+    .await;
+}
+
+async fn answer(stream: &mut TcpStream, reply: &Reply, drain: bool) {
+    if write_answer(stream, reply).await && drain {
+        linger(stream).await;
+    }
+}
+
+/// The connections that have not shown the path secret: their head is not whole yet, or
+/// it was refused and only what they still send is read. When no slot is free, the
+/// oldest of them (by its accept) is asked to go.
+#[derive(Default)]
+struct Lobby {
+    state: Mutex<LobbyState>,
+    /// A guest came, or one that was asked has gone or stays.
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct LobbyState {
+    guests: BTreeMap<u64, Guest>,
+    /// Asked and not decided yet.
+    leaving: usize,
+}
+
+struct Guest {
+    peer: IpAddr,
+    ask: oneshot::Sender<Asked>,
+}
+
+/// Held by a guest that was asked to go, until its slot is free or its head turned out to
+/// be whole.
+struct Asked(Arc<Lobby>);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.state().leaving -= 1;
+        self.0.changed.notify_one();
+    }
+}
+
+/// A connection's place in the lobby, left with its drop.
+struct Seat {
+    lobby: Arc<Lobby>,
+    id: u64,
+    asked: oneshot::Receiver<Asked>,
+}
+
+impl Lobby {
+    fn state(&self) -> MutexGuard<'_, LobbyState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `id` is the connection's number in the order of the accepts.
+    fn enter(self: &Arc<Self>, id: u64, peer: IpAddr) -> Seat {
+        let (ask, asked) = oneshot::channel();
+        self.state().guests.insert(id, Guest { peer, ask });
+        self.changed.notify_one();
+        Seat {
+            lobby: self.clone(),
+            id,
+            asked,
+        }
+    }
+
+    /// Asks the oldest guest to go, unless `wanted` are leaving already; its address.
+    fn ask_oldest(self: &Arc<Self>, wanted: usize) -> Option<IpAddr> {
+        let guest = {
+            let mut state = self.state();
+            if state.leaving >= wanted {
+                return None;
+            }
+            let (_, guest) = state.guests.pop_first()?;
+            state.leaving += 1;
+            guest
+        };
+        // With no lock held: a guest that has just left drops `Asked` here.
+        let _ = guest.ask.send(Asked(self.clone()));
+        Some(guest.peer)
+    }
+}
+
+impl Seat {
+    async fn asked(&mut self) -> Asked {
+        match (&mut self.asked).await {
+            Ok(asked) => asked,
+            // The lobby drops a guest only by asking it or with its seat.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.lobby.state().guests.remove(&self.id);
+    }
+}
+
+/// Before a connection is closed for a new one: whether the kernel holds the rest of its
+/// head already. The runtime may not have reported those bytes yet, so the socket is
+/// read directly. If not, the client is told 503: were it a Rocket.Chat server slow to
+/// write its head, it tries that push again, but never one whose connection just closed.
+fn last_look(stream: TcpStream, buf: &mut Vec<u8>) -> Option<(TcpStream, Head, usize)> {
+    let mut stream = stream.into_std().ok()?;
+    let mut chunk = [0u8; 4096];
+    loop {
+        // A partial head over the limit is an error, so this ends.
+        if let Some((head, used)) = try_parse(buf).ok()? {
+            return Some((TcpStream::from_std(stream).ok()?, head, used));
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    // Nothing was written before: it fits, or the client is gone.
+                    let _ = stream.write(&encode(&Reply::unavailable(Unavailable::Busy)));
+                }
+                return None;
+            }
+        }
     }
 }
 
@@ -331,37 +460,68 @@ impl Drop for InWork {
     }
 }
 
+/// What a connection needs of the service.
+struct Shared {
+    gateway: Arc<Gateway>,
+    work: Arc<Work>,
+    lobby: Arc<Lobby>,
+}
+
+enum Arrived {
+    Head(Result<Result<(Head, usize), HeadError>, tokio::time::error::Elapsed>),
+    Asked(Asked),
+}
+
 async fn serve_connection(
     mut stream: TcpStream,
     peer: IpAddr,
-    gateway: Arc<Gateway>,
-    work: Arc<Work>,
+    shared: Arc<Shared>,
+    mut seat: Seat,
+    permit: OwnedSemaphorePermit,
     mut force: watch::Receiver<bool>,
 ) {
     let _ = stream.set_nodelay(true);
+    let gateway = &shared.gateway;
     let limits = gateway.limits().clone();
+    let id = seat.id;
     let mut buf = Vec::with_capacity(1024);
-    let head =
-        tokio::time::timeout(limits.head_read_timeout, read_head(&mut stream, &mut buf)).await;
-    let (head, used) = match head {
-        Ok(Ok(h)) => h,
-        Ok(Err(HeadError::TooLarge)) => {
-            answer(
-                &mut stream,
-                &Reply::fixed_status(Fixed::HeadersTooLarge),
-                true,
-            )
-            .await;
-            return;
+    let arrived = tokio::select! {
+        biased;
+        head = tokio::time::timeout(limits.head_read_timeout, read_head(&mut stream, &mut buf)) => {
+            Arrived::Head(head)
         }
-        Ok(Err(HeadError::Malformed)) => {
-            answer(&mut stream, &Reply::fixed_status(Fixed::BadRequest), true).await;
+        asked = seat.asked() => Arrived::Asked(asked),
+    };
+    let (head, used) = match arrived {
+        Arrived::Head(Ok(Ok(h))) => h,
+        Arrived::Head(Ok(Err(e @ (HeadError::TooLarge | HeadError::Malformed)))) => {
+            let fixed = if e == HeadError::TooLarge {
+                Fixed::HeadersTooLarge
+            } else {
+                Fixed::BadRequest
+            };
+            refuse(stream, &Reply::fixed_status(fixed), seat, permit).await;
             return;
         }
         // Closed, or the head did not arrive in time: close without an answer.
-        Ok(Err(HeadError::Closed)) | Err(_) => return,
+        Arrived::Head(Ok(Err(HeadError::Closed)) | Err(_)) => return,
+        Arrived::Asked(asked) => match last_look(stream, &mut buf) {
+            Some((whole, head, used)) => {
+                stream = whole;
+                drop(asked);
+                (head, used)
+            }
+            None => {
+                // The slot is free before `serve` hears of it.
+                drop(permit);
+                drop(asked);
+                return;
+            }
+        },
     };
-    let Some(_in_work) = work.begin() else {
+    // From here on the connection is not closed for another one.
+    drop(seat);
+    let Some(_in_work) = shared.work.begin() else {
         // Stopping: the server tries again (but for a call), unlike a refused connection.
         let reply = Reply::unavailable(Unavailable::Stopping);
         answer(&mut stream, &reply, true).await;
@@ -381,7 +541,35 @@ async fn serve_connection(
         }
         _ = forced => (Reply::unavailable(Unavailable::Stopping), true),
     };
-    answer(&mut stream, &reply, drain).await;
+    // With its body unread, a 404 is the gateway's own: a wrong secret or path.
+    let guest = reply.status() == 404 || head.path == "/healthz";
+    if drain && guest {
+        let seat = shared.lobby.enter(id, peer);
+        refuse(stream, &reply, seat, permit).await;
+    } else {
+        answer(&mut stream, &reply, drain).await;
+    }
+}
+
+/// Answers a connection without the path secret. While the rest of its request is read,
+/// its slot goes to a new connection that needs it.
+async fn refuse(
+    mut stream: TcpStream,
+    reply: &Reply,
+    mut seat: Seat,
+    permit: OwnedSemaphorePermit,
+) {
+    if !write_answer(&mut stream, reply).await {
+        return;
+    }
+    let asked = tokio::select! {
+        biased;
+        asked = seat.asked() => Some(asked),
+        _ = linger(&mut stream) => None,
+    };
+    drop(stream);
+    drop(permit);
+    drop(asked);
 }
 
 /// Counts refusals (peers outside `allow_from`, failed accepts) and logs them at most
@@ -410,10 +598,67 @@ impl Refusals {
 /// meanwhile and every request that comes is answered 503 at once: Rocket.Chat tries
 /// that again (all but a push for an incoming call), a refused connection never.
 ///
-/// A connection slot is taken before `accept()`, so a connection over the cap waits in
-/// the listen backlog instead of being reset.
+/// At the cap of connections up to `ACCEPT_AHEAD` more are accepted, and each gets the
+/// slot of the oldest one that has not shown the path secret. If all have, they wait until
+/// one closes, and those after them wait in the listen backlog. The cap is lower when the
+/// process may open few files.
 pub async fn serve<F>(listener: TcpListener, gateway: Arc<Gateway>, shutdown: F)
 where
+    F: Future<Output = ()>,
+{
+    serve_from(listener, gateway, shutdown).await;
+}
+
+/// Where connections come from: the listener, or a test's stand-in.
+trait Accept {
+    fn local_addr(&self) -> std::io::Result<SocketAddr>;
+    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<std::io::Result<(TcpStream, SocketAddr)>>;
+}
+
+impl Accept for TcpListener {
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        TcpListener::local_addr(self)
+    }
+
+    fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<std::io::Result<(TcpStream, SocketAddr)>> {
+        TcpListener::poll_accept(self, cx)
+    }
+}
+
+/// Whether an accept failed for want of files or memory. Every other error belongs to
+/// the one connection (Linux hands a new socket's pending network errors to `accept`),
+/// so its peer must not be able to hold up the others.
+fn out_of_resources(e: &std::io::Error) -> bool {
+    /// ENOMEM, ENFILE, EMFILE, ENOBUFS.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CODES: [i32; 4] = [12, 23, 24, 105];
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    const CODES: [i32; 4] = [12, 23, 24, 55];
+    /// WSAEMFILE, WSAENOBUFS.
+    #[cfg(windows)]
+    const CODES: [i32; 2] = [10024, 10055];
+    e.kind() == std::io::ErrorKind::OutOfMemory
+        || e.raw_os_error().is_some_and(|c| CODES.contains(&c))
+}
+
+/// Errors of single connections passed over in the backlog at the end of a stop.
+const BACKLOG_ERRORS: usize = 128;
+
+/// The next connection that is in the backlog already.
+async fn next_in_backlog<L: Accept>(listener: &L) -> Option<(TcpStream, SocketAddr)> {
+    for _ in 0..BACKLOG_ERRORS {
+        match std::future::poll_fn(|cx| Poll::Ready(listener.poll_accept(cx))).await {
+            Poll::Ready(Ok(accepted)) => return Some(accepted),
+            Poll::Ready(Err(e)) if !out_of_resources(&e) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+async fn serve_from<L, F>(listener: L, gateway: Arc<Gateway>, shutdown: F)
+where
+    L: Accept,
     F: Future<Output = ()>,
 {
     let limits = gateway.limits().clone();
@@ -425,7 +670,20 @@ where
             "the listen address is not loopback: keep its port reachable by the Rocket.Chat server only"
         );
     }
-    let connections = Arc::new(Semaphore::new(limits.max_connections));
+    let files = open_files();
+    let cap = files.map_or(limits.max_connections, |files| {
+        connection_cap(limits.max_connections, files)
+    });
+    if let Some(files) = files
+        && cap < limits.max_connections
+    {
+        tracing::info!(
+            files,
+            connections = cap,
+            "the limit of open files is low: fewer connections at once"
+        );
+    }
+    let connections = Arc::new(Semaphore::new(cap));
     let (force_tx, force_rx) = watch::channel(false);
     let mut refused = Refusals {
         clock: gateway.clock().clone(),
@@ -435,19 +693,42 @@ where
         clock: gateway.clock().clone(),
         throttle: Throttle::default(),
     };
-    let mut tasks = JoinSet::new();
-    let mut slot: Option<OwnedSemaphorePermit> = None;
-    let work = Arc::new(Work(watch::Sender::new(WorkState::default())));
-    let connection = |stream: TcpStream, peer: IpAddr, permit: OwnedSemaphorePermit| {
-        let (gw, work, force) = (gateway.clone(), work.clone(), force_rx.clone());
-        async move {
-            serve_connection(stream, peer, gw, work, force).await;
-            drop(permit);
-        }
+    let mut evicted = Refusals {
+        clock: gateway.clock().clone(),
+        throttle: Throttle::default(),
     };
+    let mut tasks = JoinSet::new();
+    let work = Arc::new(Work(watch::Sender::new(WorkState::default())));
+    let lobby = Arc::new(Lobby::default());
+    let shared = Arc::new(Shared {
+        gateway: gateway.clone(),
+        work: work.clone(),
+        lobby: lobby.clone(),
+    });
+    let mut next_id = 0u64;
+    let mut connection = |stream: TcpStream, peer: IpAddr, permit: OwnedSemaphorePermit| {
+        let seat = lobby.enter(next_id, peer);
+        next_id += 1;
+        serve_connection(stream, peer, shared.clone(), seat, permit, force_rx.clone())
+    };
+    // Accepted without a slot, in their order.
+    let mut waiting: VecDeque<(TcpStream, IpAddr)> = VecDeque::new();
     let mut stop = Stop::No;
     tokio::pin!(shutdown);
     loop {
+        while !waiting.is_empty()
+            && let Ok(permit) = connections.clone().try_acquire_owned()
+            && let Some((stream, peer)) = waiting.pop_front()
+        {
+            tasks.spawn(connection(stream, peer, permit));
+        }
+        while let Some(guest) = lobby.ask_oldest(waiting.len()) {
+            evicted.note(
+                "every connection is taken: closing the oldest without a valid request",
+                Some(guest.to_canonical()),
+                None,
+            );
+        }
         // Once the old requests have ended, the port stays open while late answers have
         // their linger: a connection that sends nothing must not close it early.
         if matches!(stop, Stop::Linger(_)) && tasks.is_empty() {
@@ -476,11 +757,10 @@ where
                 _ => break,
             },
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
-            permit = connections.clone().acquire_owned(), if slot.is_none() => {
-                // The semaphore is never closed.
-                slot = permit.ok();
-            }
-            accepted = listener.accept(), if slot.is_some() => match accepted {
+            // The slot itself is taken at the top of the loop.
+            _ = connections.acquire(), if !waiting.is_empty() => {}
+            _ = lobby.changed.notified(), if !waiting.is_empty() => {}
+            accepted = std::future::poll_fn(|cx| listener.poll_accept(cx)), if waiting.len() < ACCEPT_AHEAD => match accepted {
                 Ok((stream, peer)) => {
                     if !peer_allowed(allow.as_deref(), peer.ip()) {
                         // The line first: who sees the connection end finds it in the log.
@@ -488,23 +768,26 @@ where
                         drop(stream);
                         continue;
                     }
-                    let Some(permit) = slot.take() else { continue };
-                    tasks.spawn(connection(stream, peer.ip(), permit));
+                    waiting.push_back((stream, peer.ip()));
                 }
                 Err(e) => {
                     failed.note("accept failed", None, Some(e.kind()));
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    if out_of_resources(&e) {
+                        // A guest that goes gives its file back.
+                        lobby.ask_oldest(waiting.len() + 1);
+                        let _ = tokio::time::timeout(ACCEPT_PAUSE, lobby.changed.notified()).await;
+                    }
                 }
             },
         }
     }
     // Closing the port resets the connections still in its backlog: take them first.
-    while let Some(permit) = slot
-        .take()
-        .or_else(|| connections.clone().try_acquire_owned().ok())
-    {
-        let next = std::future::poll_fn(|cx| Poll::Ready(listener.poll_accept(cx))).await;
-        let Poll::Ready(Ok((stream, peer))) = next else {
+    while let Ok(permit) = connections.clone().try_acquire_owned() {
+        if let Some((stream, peer)) = waiting.pop_front() {
+            tasks.spawn(connection(stream, peer, permit));
+            continue;
+        }
+        let Some((stream, peer)) = next_in_backlog(&listener).await else {
             break;
         };
         if peer_allowed(allow.as_deref(), peer.ip()) {
@@ -600,6 +883,229 @@ mod tests {
         let mut big = b"GET / HTTP/1.1\r\nX: ".to_vec();
         big.extend(std::iter::repeat_n(b'a', MAX_HEAD_BYTES));
         assert_eq!(parse(&big).err(), Some(HeadError::TooLarge));
+    }
+
+    /// The runtime here has no turn between the client's write and the look.
+    #[tokio::test]
+    async fn the_last_look_finds_a_head_the_runtime_has_not_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        for (rest, whole) in [("st: x\r\n\r\n", true), ("st: x\r\n", false)] {
+            let mut client = std::net::TcpStream::connect(addr).expect("connect");
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::new();
+            client.write_all(b"GET /a HTTP/1.1\r\nHo").expect("part");
+            while buf.is_empty() {
+                stream.read_buf(&mut buf).await.expect("read");
+            }
+            // the socket is empty, and the runtime knows it
+            assert!(stream.try_read(&mut [0u8]).is_err());
+            client.write_all(rest.as_bytes()).expect("rest");
+            assert!(stream.try_read(&mut [0u8]).is_err(), "not reported yet");
+            let stream = stream.into_std().expect("std");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !matches!(stream.peek(&mut [0u8; 64]), Ok(n) if n == rest.len()) {
+                assert!(std::time::Instant::now() < deadline, "the rest arrives");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let stream = TcpStream::from_std(stream).expect("tokio");
+            let found = last_look(stream, &mut buf);
+            assert_eq!(found.is_some(), whole);
+            if !whole {
+                let mut told = String::new();
+                client.read_to_string(&mut told).expect("told, then closed");
+                assert!(told.starts_with("HTTP/1.1 503 "), "{told}");
+            }
+            if let Some((mut stream, head, used)) = found {
+                assert_eq!((&head.path[..], used), ("/a", buf.len()));
+                // and the stream still works
+                client.write_all(b"b").expect("body");
+                let mut body = [0u8];
+                stream.read_exact(&mut body).await.expect("body");
+                assert_eq!(&body, b"b");
+            }
+        }
+    }
+
+    /// A listener whose first accepts fail as when a peer broke its connection.
+    struct Failing {
+        listener: TcpListener,
+        left: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Accept for Failing {
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            self.listener.local_addr()
+        }
+
+        fn poll_accept(
+            &self,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<(TcpStream, SocketAddr)>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            let left = self.left.load(Relaxed);
+            if left > 0 {
+                self.left.store(left - 1, Relaxed);
+                return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
+            }
+            self.listener.poll_accept(cx)
+        }
+    }
+
+    fn gateway(limits: crate::Limits) -> Arc<Gateway> {
+        let config = crate::Config::from_toml(
+            "listen = \"127.0.0.1:0\"\npath_secret = \"0123456789012345678901234567890123456789\"",
+        )
+        .expect("config");
+        let clock = Arc::new(crate::clock::SystemClock);
+        Arc::new(Gateway::new(config, limits, clock).expect("gateway"))
+    }
+
+    /// A process whose files are used up by two connections, until one of them is closed.
+    struct Full {
+        listener: TcpListener,
+        accepted: std::sync::atomic::AtomicUsize,
+        freed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Accept for Full {
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            self.listener.local_addr()
+        }
+
+        fn poll_accept(
+            &self,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<(TcpStream, SocketAddr)>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.accepted.load(SeqCst) == 2 && !self.freed.load(SeqCst) {
+                let emfile = if cfg!(windows) { 10024 } else { 24 };
+                return Poll::Ready(Err(std::io::Error::from_raw_os_error(emfile)));
+            }
+            let accepted = self.listener.poll_accept(cx);
+            if matches!(accepted, Poll::Ready(Ok(_))) {
+                self.accepted.fetch_add(1, SeqCst);
+            }
+            accepted
+        }
+    }
+
+    /// Below the cap: the files run out first.
+    #[tokio::test]
+    async fn want_of_files_closes_the_oldest_silent_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let freed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let full = Full {
+            listener,
+            accepted: 0.into(),
+            freed: freed.clone(),
+        };
+        let limits = crate::Limits {
+            head_read_timeout: Duration::from_secs(600),
+            ..crate::Limits::default()
+        };
+        let served = tokio::spawn(serve_from(full, gateway(limits), std::future::pending()));
+        let all = async {
+            let mut oldest = TcpStream::connect(addr).await.expect("connect");
+            let _second = TcpStream::connect(addr).await.expect("connect");
+            let mut next = TcpStream::connect(addr).await.expect("connect");
+            let mut told = Vec::new();
+            oldest.read_to_end(&mut told).await.expect("told");
+            assert!(told.starts_with(b"HTTP/1.1 503 "));
+            freed.store(true, std::sync::atomic::Ordering::SeqCst);
+            next.write_all(b"GET /healthz HTTP/1.1\r\n\r\n")
+                .await
+                .expect("request");
+            let mut out = Vec::new();
+            next.read_to_end(&mut out).await.expect("answer");
+            assert!(out.starts_with(b"HTTP/1.1 200"));
+        };
+        tokio::time::timeout(Duration::from_secs(20), all)
+            .await
+            .expect("in time");
+        served.abort();
+    }
+
+    #[tokio::test]
+    async fn a_peer_error_does_not_end_the_last_sweep() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let failing = Failing {
+            listener,
+            left: usize::MAX.into(),
+        };
+        // an error that does not end is given up
+        assert!(next_in_backlog(&failing).await.is_none());
+        let client = TcpStream::connect(addr).await.expect("connect");
+        let swept = async {
+            loop {
+                failing.left.store(3, Relaxed);
+                if let Some((_, peer)) = next_in_backlog(&failing).await {
+                    break peer;
+                }
+                // the runtime has not heard of the connection yet
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let peer = tokio::time::timeout(Duration::from_secs(10), swept)
+            .await
+            .expect("found behind the errors");
+        assert_eq!(peer, client.local_addr().expect("addr"));
+    }
+
+    #[tokio::test]
+    async fn a_peer_error_does_not_pause_accept() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        // with the pause after each of them: 100 s
+        let failing = Failing {
+            listener,
+            left: 2000.into(),
+        };
+        let served = tokio::spawn(serve_from(
+            failing,
+            gateway(crate::Limits::default()),
+            std::future::pending(),
+        ));
+        let mut out = Vec::new();
+        let asked = async {
+            let mut s = TcpStream::connect(addr).await.expect("connect");
+            s.write_all(b"GET /healthz HTTP/1.1\r\n\r\n")
+                .await
+                .expect("request");
+            s.read_to_end(&mut out).await.expect("answer");
+        };
+        tokio::time::timeout(Duration::from_secs(20), asked)
+            .await
+            .expect("in time");
+        assert!(out.starts_with(b"HTTP/1.1 200"));
+        served.abort();
+    }
+
+    #[test]
+    fn only_want_of_files_or_memory_pauses_accept() {
+        use std::io::{Error, ErrorKind};
+        #[cfg(target_os = "linux")]
+        let (pause, go_on) = (
+            [12, 23, 24, 105],
+            // EPERM, EPROTO, EOPNOTSUPP, ENETDOWN, ENETUNREACH, ECONNABORTED, ECONNRESET,
+            // ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH
+            [1, 71, 95, 100, 101, 103, 104, 110, 112, 113],
+        );
+        #[cfg(target_os = "macos")]
+        let (pause, go_on) = ([12, 23, 24, 55], [22, 53, 54]);
+        #[cfg(windows)]
+        let (pause, go_on) = ([10024, 10055], [10053, 10054]);
+        for code in pause {
+            assert!(out_of_resources(&Error::from_raw_os_error(code)), "{code}");
+        }
+        for code in go_on {
+            assert!(!out_of_resources(&Error::from_raw_os_error(code)), "{code}");
+        }
+        assert!(out_of_resources(&ErrorKind::OutOfMemory.into()));
+        assert!(!out_of_resources(&ErrorKind::ConnectionAborted.into()));
     }
 
     #[test]

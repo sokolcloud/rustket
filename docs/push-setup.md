@@ -85,6 +85,7 @@ sudo install -m 0640 -g rustket-push-gateway ~/fcm.json $d/fcm.json
 openssl rand -hex 24 | sudo tee $d/path_secret >/dev/null
 sudo tee $d/config.toml >/dev/null <<'EOF'
 listen = "127.0.0.1:8787"
+allow_from = ["127.0.0.1"]
 path_secret_file = "/etc/rustket-push-gateway/path_secret"
 
 [fcm]
@@ -105,6 +106,11 @@ It prints `ok` twice (the configuration is valid, the service answers), then the
 line for the server's setting, then the service's first log lines, among them
 `Firebase configured project_id=…` with the project of your key. If a line is
 missing, stop: nothing on the server has changed yet.
+
+`allow_from` names who may connect: here this host only, on another layout the
+Rocket.Chat server's address. Behind a proxy on the same host (nginx, for TLS)
+every request comes from `127.0.0.1`, whoever sent it, so there the proxy itself
+has to admit only the Rocket.Chat server.
 
 ### B. Rocket.Chat runs in Docker
 
@@ -135,6 +141,8 @@ services:
     image: ghcr.io/sokolcloud/rustket-push-gateway:$v
     restart: always
     stop_grace_period: 20s
+    ulimits:
+      nofile: 4096
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -346,6 +354,7 @@ d=/etc/rustket-push-gateway
 openssl rand -hex 24 | sudo tee $d/path_secret >/dev/null
 sudo tee $d/config.toml >/dev/null <<'EOF'
 listen = "127.0.0.1:8787"
+allow_from = ["127.0.0.1"]
 path_secret_file = "/etc/rustket-push-gateway/path_secret"
 EOF
 sudo chown root:rustket-push-gateway $d/path_secret $d/config.toml
@@ -357,9 +366,11 @@ commands name the files by their whole path instead of changing into it.)
 
 `listen` is the address the Rocket.Chat server will connect to: `127.0.0.1` when
 both run on one host. If the server is on another machine, use the gateway
-host's private address, add `allow_from = ["<the server's address>"]` and close
+host's private address, set `allow_from = ["<the server's address>"]` and close
 the port to everything else with a firewall: the gateway is not a public
-service, and the secret in its address travels in clear on that path.
+service, and the secret in its address travels in clear on that path. Behind a
+proxy on the gateway's host all requests come from `127.0.0.1`: the proxy has to
+do the limiting then.
 
 Check and start:
 
@@ -499,13 +510,15 @@ the lines, restart).
 ## When something does not work
 
 The rows about texts that begin with `rustket push gateway:`, about "no answer
-several times in a row" and about the access token at the start describe gateways
-after 0.1.1.
+several times in a row", about "every connection is taken" and about the access
+token at the start describe gateways after 0.1.1.
 
 | What you see | Why, and what to do |
 |---|---|
 | No push for anybody after step 3, nothing in the gateway's log | The server does not reach the gateway. `Push_enable` was not switched off and on; the address or port in `Push_gateway` is wrong; a firewall or `allow_from` refuses the server (a `warn` line counts refused peers). The Rocket.Chat log shows the failed request, with the gateway's whole address in it. |
 | No push for anybody; Rocket.Chat logs "Error sending push to gateway" with `rustket push gateway: unknown address`, the gateway warns about "a request to an unknown address (404)" | A trailing slash in `Push_gateway`, or a wrong secret. Gateways up to 0.1.1 log nothing and Rocket.Chat's line is empty (`err: ""`): Rocket.Chat writes only the text of an answer, never its status. |
+| The gateway warns "every connection is taken: closing the oldest without a valid request" | Something other than the Rocket.Chat server opens connections by the hundred or thousand; `peer=` is one of them. Pushes still pass. Close the port to that address: firewall, `allow_from`. If it is your own proxy's address, leave `allow_from` as it is (without the proxy no push arrives) and let the proxy admit only the Rocket.Chat server. |
+| The gateway warns `accept failed kind=TooManyOpenFiles` | It ran out of open files, and pushes can be late or fail. Raise its limit to 4096: `ulimits` with `nofile: 4096` in the Compose file, as in layout B, or `LimitNOFILE=4096` in a unit of your own (the packages' unit has it). |
 | Rocket.Chat logs another text that begins with `rustket push gateway:` | The gateway's own refusal, with its reason. "Error sending push to gateway" is tried again after 1, 2, 4, 8 and 16 minutes; only the push for an incoming call never is. |
 | The gateway warns `access token refresh failed kind=Status(400)`, at its start or later | Google refuses the key: it was revoked or deleted, or the clock of the gateway's host is wrong by minutes. Check the clock (`timedatectl`), then get a new key. With `kind=Network` or `kind=Timeout` the host does not reach `oauth2.googleapis.com`: check outbound HTTPS. |
 | The gateway warns "no answer several times in a row" | Rocket.Chat's gateway or Google (`peer=`) is silent or cannot be reached. The gateway asks it only now and then until it answers (every 10 s, or about every 25 s when it hangs) and answers the pushes for it 503 meanwhile, so that the other kind of push goes on. The server tries such a push again after 1, 2, 4, 8 and 16 minutes: **in an outage of Rocket.Chat's gateway longer than about half an hour, pushes for the official apps are lost**, they do not come late; the same holds for Rustket's pushes when Google is the silent one. The push for an incoming call is still passed on at once, since the server sends it only once; it is lost if the peer does not take it. |
@@ -554,6 +567,10 @@ stay until you delete them).
   keep the port unreachable for everything but the Rocket.Chat server.
   Rocket.Chat writes the gateway's whole address into its own error log when a
   connection fails; treat that log like the setting.
+- **During a restart nobody holds the port for a moment**, and another program on
+  the same host could take it and receive the pushes: if the log says `cannot
+  listen` after a restart and other people can run programs there, stop that
+  program and change the path secret.
 - **A stopped gateway loses pushes** for all apps, official ones included. The
   unit restarts it within a second, forever; in Docker use `restart: always`.
 - **A long outage of Rocket.Chat's gateway loses pushes of the official apps**:

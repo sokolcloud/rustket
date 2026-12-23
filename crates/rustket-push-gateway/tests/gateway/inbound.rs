@@ -155,21 +155,8 @@ async fn the_default_head_timeout_is_five_seconds() {
     assert_eq!(Limits::default().head_read_timeout, Duration::from_secs(5));
 }
 
-#[tokio::test]
-async fn connections_over_the_cap_wait_instead_of_being_reset() {
-    let limits = Limits {
-        max_connections: 4,
-        ..Limits::default()
-    };
-    let (up, _google, gw) = setup(Some(limits)).await;
-    let mut idle = Vec::new();
-    for _ in 0..4 {
-        idle.push(TcpStream::connect(gw.addr).await.expect("connect"));
-    }
+fn push_request() -> Vec<u8> {
     let body = fixture("dm.apn.json");
-    let mut s = TcpStream::connect(gw.addr)
-        .await
-        .expect("connect over the cap");
     let mut req = format!(
         "POST {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
         push_path("apn"),
@@ -177,23 +164,222 @@ async fn connections_over_the_cap_wait_instead_of_being_reset() {
     )
     .into_bytes();
     req.extend_from_slice(&body);
-    s.write_all(&req).await.expect("request");
+    req
+}
+
+/// Limits under which a connection without a head goes only when it is made to.
+fn cap(max_connections: usize) -> Limits {
+    Limits {
+        max_connections,
+        head_read_timeout: Duration::from_secs(600),
+        ..Limits::default()
+    }
+}
+
+#[tokio::test]
+async fn a_connection_over_the_cap_takes_the_place_of_the_oldest_silent_one() {
+    let (up, _google, gw) = setup(Some(cap(4))).await;
+    let mut idle = Vec::new();
+    for i in 0..4 {
+        let mut s = TcpStream::connect(gw.addr).await.expect("connect");
+        // a part of a head is as good as none
+        if i % 2 == 0 {
+            s.write_all(b"POST /k/").await.expect("part");
+        }
+        idle.push(s);
+    }
+    assert_eq!(raw(gw.addr, &push_request()).await.0, 200);
+    // the oldest is told to try again: it could be a Rocket.Chat server slow to write
+    let mut oldest = idle.remove(0);
+    assert_eq!(read_answer(&mut oldest).await.0, 503);
+    // the others were left alone: each can still send its request
+    for (i, mut s) in idle.into_iter().enumerate() {
+        let request = push_request();
+        let sent = if i % 2 == 0 { 0 } else { "POST /k/".len() };
+        s.write_all(&request[sent..]).await.expect("request");
+        assert_eq!(read_answer(&mut s).await.0, 200, "{i}");
+    }
+    assert_eq!(up.count(), 4);
+}
+
+#[tokio::test]
+async fn a_push_passes_a_thousand_silent_connections() {
+    let (up, _google, gw) = setup(Some(cap(64))).await;
+    let all = async {
+        // Only the newest are kept: the gateway has closed the others, and the test's
+        // process may open few files.
+        let mut silent = std::collections::VecDeque::new();
+        for i in 0..1000 {
+            silent.push_back(TcpStream::connect(gw.addr).await.expect("connect"));
+            if silent.len() > 200 {
+                silent.pop_front();
+            }
+            if i % 100 == 99 {
+                assert_eq!(raw(gw.addr, &push_request()).await.0, 200, "after {i}");
+            }
+        }
+        // the newest of them still has its place
+        let mut newest = silent.pop_back().expect("one");
+        newest.write_all(&push_request()).await.expect("request");
+        assert_eq!(read_answer(&mut newest).await.0, 200);
+    };
+    tokio::time::timeout(WAIT * 3, all).await.expect("in time");
+    assert_eq!(up.count(), 11);
+}
+
+/// The binary with fewer files than its connection cap, as in a container: it takes fewer
+/// connections instead of running out, and a flood leaves one line in the log.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pushes_pass_silent_connections_with_few_files() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let up = Fake::start(|_| Action::status(200)).await;
+    let dir = temp_dir();
+    let config = dir.join("gateway.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "listen = \"127.0.0.1:0\"\npath_secret = \"{SECRET}\"\nupstream = \"{}\"\n",
+            up.url()
+        ),
+    )
+    .expect("config");
+    struct Killed(std::process::Child);
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let child = std::process::Command::new("sh")
+        .args(["-c", "ulimit -n 120 && exec \"$0\" \"$1\""])
+        .arg(env!("CARGO_BIN_EXE_rustket-push-gateway"))
+        .arg(&config)
+        .env("RUSTKET_PUSH_GATEWAY_LOG", "info")
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create(dir.join("log")).expect("log"),
+        ))
+        .spawn()
+        .map(Killed)
+        .expect("spawn");
+    let read_log = || std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    let all = async {
+        let addr: std::net::SocketAddr = loop {
+            let log = read_log();
+            if let Some((_, rest)) = log.split_once("listen=")
+                && let Some((addr, _)) = rest.split_once(char::is_whitespace)
+            {
+                break addr.parse().expect("addr");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let mut silent = Vec::new();
+        for i in 0..300 {
+            let mut s = TcpStream::connect(addr).await.expect("connect");
+            let part = format!("POST /k/{SECRET}/push");
+            // it may be closed already
+            let _ = s.write_all(part.as_bytes()).await;
+            silent.push(s);
+            if i % 50 == 49 {
+                assert_eq!(raw(addr, &push_request()).await.0, 200, "after {i}");
+            }
+        }
+        // the first was told; its line comes from the same moment
+        let mut told = String::new();
+        let _ = BufReader::new(&mut silent[0]).read_line(&mut told).await;
+        assert!(told.starts_with("HTTP/1.1 503 "), "{told}");
+    };
+    let done = tokio::time::timeout(WAIT * 3, all).await;
+    drop(child);
+    let log = read_log();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(done.is_ok(), "in time: {log}");
+    assert!(log.contains("files=120 connections=8"), "{log}");
+    assert!(!log.contains("accept failed"), "{log}");
+    // one line within a minute, whatever the number closed
+    let closed: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("closing the oldest"))
+        .collect();
+    assert_eq!(closed.len(), 1, "{log}");
+    assert!(closed[0].contains("WARN") && closed[0].contains("peer=127.0.0.1 count=1"));
+    assert!(!log.contains(SECRET) && !log.contains("/k/"), "{log}");
+}
+
+/// Clients without the path secret whose request was refused, the rest of it never sent.
+#[tokio::test]
+async fn refused_requests_hold_no_place_either() {
+    let (up, _google, gw) = setup(Some(cap(4))).await;
+    let all = async {
+        let mut refused = Vec::new();
+        for i in 0..200 {
+            let (head, status) = match i % 3 {
+                0 => ("POST /x HTTP/1.1\r\nContent-Length: 1000\r\n\r\n", 404),
+                1 => ("GET /healthz HTTP/1.1\r\nContent-Length: 1000\r\n\r\n", 200),
+                _ => ("NOT HTTP AT ALL\r\n\r\n", 400),
+            };
+            let mut s = TcpStream::connect(gw.addr).await.expect("connect");
+            s.write_all(head.as_bytes()).await.expect("head");
+            assert_eq!(read_answer(&mut s).await.0, status, "{i}");
+            refused.push(s);
+        }
+        assert_eq!(raw(gw.addr, &push_request()).await.0, 200);
+    };
+    // were each to keep its place while its rest is waited for, this took 50 s
+    tokio::time::timeout(WAIT * 2, all).await.expect("in time");
+    assert_eq!(up.count(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_in_work_is_not_closed_for_another() {
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let up = Fake::start(move |_| Action::Hang(gate.clone())).await;
+    let gw = start_gateway(Setup {
+        upstream: up.url(),
+        limits: Some(cap(4)),
+        ..Setup::default()
+    })
+    .await;
+    let addr = gw.addr;
+    let tasks: Vec<_> = (0..4)
+        .map(|_| tokio::spawn(async move { raw(addr, &push_request()).await.0 }))
+        .collect();
+    up.wait_count(4).await;
     // While the four hold every slot, the fifth is neither served nor reset.
-    let mut first = [0u8; 1];
+    let mut s = TcpStream::connect(addr).await.expect("connect");
+    s.write_all(&push_request()).await.expect("request");
     let early = tokio::time::timeout(
         Duration::from_millis(300),
-        tokio::io::AsyncReadExt::read(&mut s, &mut first),
+        tokio::io::AsyncReadExt::read(&mut s, &mut [0u8]),
     )
     .await;
-    assert!(
-        early.is_err(),
-        "answered or closed while over the cap: {early:?}"
-    );
-    assert_eq!(up.count(), 0);
-    // One idle connection closes: the waiting one is accepted and served.
-    drop(idle.pop());
-    let (status, _) = read_answer(&mut s).await;
-    assert_eq!(status, 200);
+    assert!(early.is_err(), "answered or closed: {early:?}");
+    assert_eq!(up.count(), 4);
+    open.send(true).expect("open");
+    for t in tasks {
+        assert_eq!(t.await.expect("task"), 200);
+    }
+    assert_eq!(read_answer(&mut s).await.0, 200);
+}
+
+/// The gateway runs only when this test waits: it finds all the connections at once and
+/// asks each to go before it has read its head.
+#[tokio::test]
+async fn a_whole_head_not_read_yet_keeps_its_place() {
+    let (up, _google, gw) = setup(Some(cap(1))).await;
+    let clients: Vec<_> = (0..20)
+        .map(|_| {
+            let mut s = std::net::TcpStream::connect(gw.addr).expect("connect");
+            std::io::Write::write_all(&mut s, &push_request()).expect("request");
+            s.set_nonblocking(true).expect("nonblocking");
+            s
+        })
+        .collect();
+    for (i, s) in clients.into_iter().enumerate() {
+        let mut s = TcpStream::from_std(s).expect("stream");
+        assert_eq!(read_answer(&mut s).await.0, 200, "{i}");
+    }
+    assert_eq!(up.count(), 20);
 }
 
 #[tokio::test]
