@@ -99,7 +99,13 @@ impl RestClient {
         ]);
         let result = HistoryResult::new(self.element_cap());
         let result = self
-            .method_call_into("loadHistory", params, false, result)
+            .method_call_into(
+                "loadHistory",
+                params,
+                false,
+                record::METHOD_BODY_MAX,
+                result,
+            )
             .await?;
         match result.found {
             HistoryFound::Null => Ok(History::default()),
@@ -348,6 +354,7 @@ impl RestClient {
                 "rocketchatSearch.search",
                 json!([text, context, payload]),
                 false,
+                record::METHOD_BODY_MAX,
                 result,
             )
             .await?;

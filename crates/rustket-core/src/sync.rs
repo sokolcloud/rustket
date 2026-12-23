@@ -16,23 +16,51 @@
 //! empty account on the first load) the local start time minus
 //! [`CLOCK_SKEW_MARGIN`] is used. Re-applying an already known change is harmless
 //! because every apply method is idempotent.
+//!
+//! Permissions and custom emoji are asked from a `since` of their own
+//! ([`SyncSince`]), which only their own success moves.
+//!
+//! # Optional parts
+//!
+//! Subscriptions and rooms (at the start also `/me`) are essential: without
+//! them a sync fails. Every other part may fail, or still be missing
+//! [`OPTIONAL_WAIT`] after the essential ones and the room syncs are in: it
+//! is `None`, replaces nothing and is owed ([`Owed`]).
 
 use rocketchat::models::{
-    CustomEmoji, CustomUserStatus, Message, Permission, Removed, Role, Room, ServerInfo, Setting,
-    Subscription, UpdatedSince, User, UserSummary,
+    CustomEmoji, CustomUserStatus, Message, Permission, Presence, Removed, Role, Room, ServerInfo,
+    Setting, Subscription, UpdatedSince, User, UserSummary,
 };
 use rocketchat::{RcDate, RestClient};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub mod driver;
+pub mod owed;
+#[cfg(test)]
+mod parts_tests;
 
 pub use driver::{After, Fetch, SyncDriver};
+pub use owed::{Owed, OwedDriver, OwedRetry, Parts, SyncSince};
 
 /// Subtracted from the newest server timestamp seen.
 pub const SAFETY_MARGIN: chrono::Duration = chrono::Duration::seconds(30);
 /// Subtracted from the local clock when no server timestamp is available.
 pub const CLOCK_SKEW_MARGIN: chrono::Duration = chrono::Duration::minutes(10);
 
-/// A non-essential request that failed during a sync.
+/// How long a sync waits for its optional parts once everything else is in.
+pub const OPTIONAL_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a full load whose settings failed or were late waits for the few
+/// encryption goes by, asked apart.
+const E2E_SETTINGS_WAIT: Duration = Duration::from_secs(3);
+
+/// How long owed parts asked alone wait for one another once one is in: more
+/// than `settings_public_all` takes to give up its first request.
+const OWED_WAIT: Duration = Duration::from_secs(20);
+
+/// A non-essential request that failed, or was late, during a sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncWarning {
     /// Endpoint or data set, e.g. `permissions.listAll`.
@@ -40,17 +68,21 @@ pub struct SyncWarning {
     pub error: String,
 }
 
+/// `None` for a part that did not arrive: what was known stays.
 #[derive(Debug, Clone, Default)]
 pub struct InitialData {
     pub me: User,
     pub server_info: Option<ServerInfo>,
-    pub settings: Vec<Setting>,
-    pub permissions: Vec<Permission>,
-    pub roles: Vec<Role>,
+    pub settings: Option<Vec<Setting>>,
+    /// Without `settings`: the settings encryption goes by, asked apart;
+    /// empty when those failed too.
+    pub e2e_settings: Vec<Setting>,
+    pub permissions: Option<Vec<Permission>>,
+    pub roles: Option<Vec<Role>>,
     pub subscriptions: Vec<Subscription>,
     pub rooms: Vec<Room>,
-    pub custom_emoji: Vec<CustomEmoji>,
-    pub custom_statuses: Vec<CustomUserStatus>,
+    pub custom_emoji: Option<Vec<CustomEmoji>>,
+    pub custom_statuses: Option<Vec<CustomUserStatus>>,
     /// Presence of DM partners: every requested partner, the ones the server
     /// left out (it only lists users who are not offline) as offline.
     pub presence: Vec<UserSummary>,
@@ -60,16 +92,25 @@ pub struct InitialData {
     /// this instant win over the snapshot; `None`: after the previous snapshot.
     pub started_at: Option<std::time::Instant>,
     pub warnings: Vec<SyncWarning>,
+    pub owed: Owed,
 }
 
+/// A delta, or the owed parts alone ([`fetch_owed`]). `None` for a part that
+/// did not arrive or was not asked.
 #[derive(Debug, Clone, Default)]
 pub struct DeltaData {
     pub me: Option<User>,
+    /// Asked only when owed.
+    pub server_info: Option<ServerInfo>,
     pub subscriptions: UpdatedSince<Subscription>,
     pub rooms: UpdatedSince<Room>,
     pub permissions: Option<UpdatedSince<Permission>>,
+    /// `permissions` was asked without a `since`: it is the whole table.
+    pub permissions_full: bool,
     pub custom_emoji: Option<UpdatedSince<CustomEmoji>>,
-    /// All public settings (there is no delta endpoint; ~4 pages).
+    /// `custom_emoji` was asked without a `since`: it is the whole table.
+    pub custom_emoji_full: bool,
+    /// All public settings (there is no delta endpoint).
     pub settings: Option<Vec<Setting>>,
     pub roles: Option<Vec<Role>>,
     pub custom_statuses: Option<Vec<CustomUserStatus>>,
@@ -78,12 +119,17 @@ pub struct DeltaData {
     /// it does for a `from` older than 10 minutes): it lists every user who is not
     /// offline, so everyone missing from it is offline.
     pub presence_full: bool,
-    /// `since` for the next [`delta_sync`] (always set by this module).
+    /// `since` for the next [`delta_sync`] (always set by [`delta_sync`],
+    /// `None` from [`fetch_owed`]).
     pub next_since: Option<RcDate>,
+    /// `since` for the next request of permissions and custom emoji, for
+    /// those of the two that arrived (always set by this module).
+    pub parts_since: Option<RcDate>,
     /// When the requests were sent (set by this module). Realtime events after
     /// this instant win over the snapshot; `None`: after the previous snapshot.
     pub started_at: Option<std::time::Instant>,
     pub warnings: Vec<SyncWarning>,
+    pub owed: Owed,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -154,22 +200,84 @@ fn next_since(
     }
 }
 
-fn warn<T>(
-    what: &'static str,
-    r: rocketchat::Result<T>,
-    warnings: &mut Vec<SyncWarning>,
-) -> Option<T> {
-    match r {
-        Ok(v) => Some(v),
-        Err(e) => {
+/// The optional parts of one sync: what failed, and until when to wait.
+struct Optional {
+    /// The moment the parts still missing are given up, once it is known.
+    until: watch::Sender<Option<Instant>>,
+    warnings: Vec<SyncWarning>,
+    owed: Owed,
+}
+
+impl Optional {
+    fn new() -> Self {
+        Self {
+            until: watch::channel(None).0,
+            warnings: Vec::new(),
+            owed: Owed::default(),
+        }
+    }
+
+    /// What arrived of `part`; a failure is noted.
+    fn take<T>(&mut self, part: Parts, what: &'static str, r: rocketchat::Result<T>) -> Option<T> {
+        r.inspect_err(|e| {
             tracing::warn!(what, error = %e, "sync: non-essential request failed");
-            warnings.push(SyncWarning {
+            self.warnings.push(SyncWarning {
                 what,
                 error: e.to_string(),
             });
-            None
-        }
+            self.owed.note(part, e);
+        })
+        .ok()
     }
+}
+
+/// `request`, given up at the moment `until` names.
+async fn in_time<T>(
+    until: &watch::Sender<Option<Instant>>,
+    request: impl Future<Output = rocketchat::Result<T>>,
+) -> rocketchat::Result<T> {
+    let late = async {
+        let mut until = until.subscribe();
+        let at = until.wait_for(Option::is_some).await.map(|at| *at);
+        match at {
+            Ok(Some(at)) => tokio::time::sleep_until(at).await,
+            _ => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        r = request => r,
+        () = late => Err(rocketchat::Error::Timeout("optional part of a sync")),
+    }
+}
+
+/// The essential part of a sync is over: the optional ones get `wait` more,
+/// or nothing when it failed.
+fn essential_over(until: &watch::Sender<Option<Instant>>, ok: bool, wait: Duration) {
+    let now = Instant::now();
+    until.send_replace(Some(if ok { now + wait } else { now }));
+}
+
+/// `request` when `asked`, else `None`; given up at the moment `until`
+/// names. With `rest`, the first success names it: that much later.
+async fn asked<T>(
+    asked: bool,
+    until: &watch::Sender<Option<Instant>>,
+    rest: Option<Duration>,
+    request: impl Future<Output = rocketchat::Result<T>>,
+) -> Option<rocketchat::Result<T>> {
+    if !asked {
+        return None;
+    }
+    let answer = in_time(until, request).await;
+    if let (Some(rest), Ok(_)) = (rest, &answer) {
+        until.send_if_modified(|at| {
+            let first = at.is_none();
+            at.get_or_insert_with(|| Instant::now() + rest);
+            first
+        });
+    }
+    Some(answer)
 }
 
 /// DM partners' user ids (from `uids`, or derived from the rid of 1:1 DMs).
@@ -207,27 +315,76 @@ fn with_offline_fallback(requested: &[&str], mut users: Vec<UserSummary>) -> Vec
     users
 }
 
+/// The presence of `partners`, asked in chunks (a short query string).
+async fn partner_presence(
+    rest: &RestClient,
+    until: &watch::Sender<Option<Instant>>,
+    partners: &[String],
+) -> (Vec<UserSummary>, rocketchat::Result<()>) {
+    let ids: Vec<&str> = partners.iter().map(String::as_str).collect();
+    let mut users = Vec::new();
+    let mut result = Ok(());
+    for chunk in ids.chunks(100) {
+        match in_time(until, rest.users_presence(None, chunk)).await {
+            Ok(p) => users.extend(with_offline_fallback(chunk, p.users)),
+            Err(e) => result = Err(e),
+        }
+    }
+    (users, result)
+}
+
 /// Everything a freshly logged-in workspace needs. `me`, `subscriptions.get` and
 /// `rooms.get` are essential (their failure fails the load, also a `me` refused
 /// past the element cap: `RestClient::me`); everything else is fetched
-/// concurrently and failures become [`SyncWarning`]s.
+/// concurrently, and what fails or is late ([`OPTIONAL_WAIT`]) is owed.
 pub async fn initial_load(rest: &RestClient) -> rocketchat::Result<InitialData> {
+    initial_load_within(rest, OPTIONAL_WAIT).await
+}
+
+async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::Result<InitialData> {
     let started_at = Some(std::time::Instant::now());
     let local_start = RcDate::now();
-    let (me, subs, rooms, info, settings, perms, roles, emoji, statuses) = tokio::join!(
-        rest.me(),
-        rest.subscriptions_get(None),
-        rest.rooms_get(None),
-        rest.info(),
-        rest.settings_public_all(),
-        rest.permissions_list_all(None),
-        rest.roles_list(),
-        rest.emoji_custom_list(None),
-        rest.custom_user_status_list(),
+    let mut opt = Optional::new();
+    let until = &opt.until;
+    let essential = async {
+        let (me, subs, rooms) = tokio::join!(
+            rest.me(),
+            rest.subscriptions_get(None),
+            rest.rooms_get(None)
+        );
+        let ok = me.is_ok() && subs.is_ok() && rooms.is_ok();
+        essential_over(until, ok, wait);
+        let (me, subs, rooms) = (me?, subs?, rooms?);
+        let partners = dm_partner_ids(&me.id, &subs.update, &rooms.update);
+        let presence = partner_presence(rest, until, &partners).await;
+        Ok::<_, rocketchat::Error>((me, subs, rooms, presence))
+    };
+    let (essential, info, settings, perms, roles, emoji, statuses) = tokio::join!(
+        essential,
+        in_time(until, rest.info()),
+        in_time(until, rest.settings_public_all()),
+        in_time(until, rest.permissions_list_all(None)),
+        in_time(until, rest.roles_list()),
+        in_time(until, rest.emoji_custom_list(None)),
+        in_time(until, rest.custom_user_status_list()),
     );
-    let me = me?;
-    let subs = subs?;
-    let rooms = rooms?;
+    let (me, subs, rooms, (presence, all_present)) = essential?;
+    // At least the E2E settings (one small request): until `E2E_Enable` is
+    // known, encrypted rooms stay blocked (fail closed) and the app keeps
+    // fetching them with backoff.
+    let e2e_settings = if settings.is_err() {
+        let some = rest.settings_public_by_ids(&crate::e2e::E2E_SETTING_IDS);
+        match tokio::time::timeout(E2E_SETTINGS_WAIT, some).await {
+            Ok(Ok(some)) => some,
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "E2E settings not available");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     if subs.dropped + rooms.dropped > 0 {
         tracing::warn!(
             subscriptions = subs.dropped,
@@ -242,110 +399,228 @@ pub async fn initial_load(rest: &RestClient) -> rocketchat::Result<InitialData> 
             "initial load: refused entries over the client's bounds"
         );
     }
-    let mut warnings = Vec::new();
-    let server_info = warn("info", info, &mut warnings);
-    let settings = match warn("settings.public", settings, &mut warnings) {
-        Some(s) => s,
-        // At least the E2E settings (one small request): until `E2E_Enable`
-        // is known, encrypted rooms stay blocked (fail closed) and the app
-        // keeps fetching them with backoff.
-        None => rest
-            .settings_public_by_ids(&crate::e2e::E2E_SETTING_IDS)
-            .await
-            .inspect_err(|e| tracing::debug!(error = %e, "E2E settings not available"))
-            .unwrap_or_default(),
-    };
-    let permissions = warn("permissions.listAll", perms, &mut warnings)
-        .map(|p| p.update)
-        .unwrap_or_default();
-    let roles = warn("roles.list", roles, &mut warnings).unwrap_or_default();
-    let custom_emoji = warn("emoji-custom.list", emoji, &mut warnings)
-        .map(|e| e.update)
-        .unwrap_or_default();
-    let custom_statuses =
-        warn("custom-user-status.list", statuses, &mut warnings).unwrap_or_default();
-
-    let partners = dm_partner_ids(&me.id, &subs.update, &rooms.update);
-    let presence = if partners.is_empty() {
-        Vec::new()
-    } else {
-        let ids: Vec<&str> = partners.iter().map(String::as_str).collect();
-        let mut users = Vec::new();
-        // Keep the query string short.
-        for chunk in ids.chunks(100) {
-            if let Some(p) = warn(
-                "users.presence",
-                rest.users_presence(None, chunk).await,
-                &mut warnings,
-            ) {
-                users.extend(with_offline_fallback(chunk, p.users));
-            }
-        }
-        users
-    };
+    let server_info = opt.take(Parts::SERVER_INFO, "info", info);
+    let settings = opt.take(Parts::SETTINGS, "settings.public", settings);
+    let permissions = opt.take(Parts::PERMISSIONS, "permissions.listAll", perms);
+    let roles = opt.take(Parts::ROLES, "roles.list", roles);
+    let custom_emoji = opt.take(Parts::CUSTOM_EMOJI, "emoji-custom.list", emoji);
+    let custom_statuses = opt.take(Parts::CUSTOM_STATUSES, "custom-user-status.list", statuses);
+    opt.take(Parts::PRESENCE, "users.presence", all_present);
 
     let next = next_since(None, &subs, &rooms, local_start);
     Ok(InitialData {
         me,
         server_info,
         settings,
-        permissions,
+        e2e_settings,
+        permissions: permissions.map(|p| p.update),
         roles,
         subscriptions: subs.update,
         rooms: rooms.update,
-        custom_emoji,
+        custom_emoji: custom_emoji.map(|e| e.update),
         custom_statuses,
         presence,
         next_since: Some(next),
         started_at,
-        warnings,
+        warnings: opt.warnings,
+        owed: opt.owed,
     })
 }
 
-/// Changes since `since` (from [`InitialData::next_since`] or the previous
-/// [`DeltaData::next_since`]). Subscriptions and rooms are essential.
-pub async fn delta_sync(rest: &RestClient, since: RcDate) -> rocketchat::Result<DeltaData> {
+/// Changes since `since`: [`SyncSince::of`] the workspace, or one time for
+/// everything ([`InitialData::next_since`] or the previous
+/// [`DeltaData::next_since`]). Subscriptions and rooms are essential; what
+/// else fails or is late ([`OPTIONAL_WAIT`]) is owed.
+pub async fn delta_sync(
+    rest: &RestClient,
+    since: impl Into<SyncSince>,
+) -> rocketchat::Result<DeltaData> {
+    delta_beside(rest, since.into(), OPTIONAL_WAIT, std::future::ready(()))
+        .await
+        .0
+}
+
+/// [`delta_sync`] with `beside`, asked at the same time and waited for like
+/// the essential parts.
+async fn delta_beside<T>(
+    rest: &RestClient,
+    from: SyncSince,
+    wait: Duration,
+    beside: impl Future<Output = T>,
+) -> (rocketchat::Result<DeltaData>, T) {
     let started_at = Some(std::time::Instant::now());
     let local_start = RcDate::now();
-    let (me, subs, rooms, perms, emoji, settings, roles, statuses, presence) = tokio::join!(
-        rest.me(),
-        rest.subscriptions_get(Some(since)),
-        rest.rooms_get(Some(since)),
-        rest.permissions_list_all(Some(since)),
-        rest.emoji_custom_list(Some(since)),
-        rest.settings_public_all(),
-        rest.roles_list(),
-        rest.custom_user_status_list(),
-        rest.users_presence(Some(since), &[]),
-    );
-    let subs = subs?;
-    let rooms = rooms?;
-    let mut warnings = Vec::new();
-    let me = warn("me", me, &mut warnings);
-    let permissions = warn("permissions.listAll", perms, &mut warnings);
-    let custom_emoji = warn("emoji-custom.list", emoji, &mut warnings);
-    let settings = warn("settings.public", settings, &mut warnings);
-    let roles = warn("roles.list", roles, &mut warnings);
-    let custom_statuses = warn("custom-user-status.list", statuses, &mut warnings);
-    let (presence, presence_full) = warn("users.presence", presence, &mut warnings)
-        .map(|p| (p.users, p.full))
-        .unwrap_or_default();
-    let next = next_since(Some(since), &subs, &rooms, local_start);
-    Ok(DeltaData {
-        me,
-        subscriptions: subs,
-        rooms,
-        permissions,
-        custom_emoji,
-        settings,
-        roles,
-        custom_statuses,
-        presence,
-        presence_full,
-        next_since: Some(next),
+    let since = from.since;
+    let opt = Optional::new();
+    let until = &opt.until;
+    let essential = async {
+        let (subs, rooms, beside) = tokio::join!(
+            rest.subscriptions_get(Some(since)),
+            rest.rooms_get(Some(since)),
+            beside,
+        );
+        essential_over(until, subs.is_ok() && rooms.is_ok(), wait);
+        (subs, rooms, beside)
+    };
+    let parts = Parts::ME
+        | Parts::SETTINGS
+        | Parts::PERMISSIONS
+        | Parts::ROLES
+        | Parts::CUSTOM_EMOJI
+        | Parts::CUSTOM_STATUSES
+        | Parts::PRESENCE
+        | from.owed;
+    let ((subs, rooms, beside), answers) =
+        tokio::join!(essential, optional_parts(rest, from, parts, until, None));
+    let essential = subs.and_then(|subs| rooms.map(|rooms| (subs, rooms)));
+    let delta = essential.map(|(subs, rooms)| {
+        let next = next_since(Some(since), &subs, &rooms, local_start);
+        DeltaData {
+            subscriptions: subs,
+            rooms,
+            next_since: Some(next),
+            parts_since: Some(next),
+            started_at,
+            ..answers.into_data(from, opt)
+        }
+    });
+    (delta, beside)
+}
+
+/// The parts `from` names as owed, alone. Apply it with
+/// [`Workspace::apply_owed`](crate::Workspace::apply_owed), unless a sync
+/// started since ([`OwedDriver::is_current`]). Once one part is in, one
+/// that hangs holds it no longer than `OWED_WAIT`.
+pub async fn fetch_owed(rest: &RestClient, from: SyncSince) -> DeltaData {
+    fetch_owed_within(rest, from, OWED_WAIT).await
+}
+
+async fn fetch_owed_within(rest: &RestClient, from: SyncSince, wait: Duration) -> DeltaData {
+    let started_at = Some(std::time::Instant::now());
+    let opt = Optional::new();
+    let answers = optional_parts(rest, from, from.owed, &opt.until, Some(wait)).await;
+    DeltaData {
+        // A server time no later than this request: that of the last sync.
+        parts_since: Some(from.since),
         started_at,
-        warnings,
-    })
+        ..answers.into_data(from, opt)
+    }
+}
+
+/// The answers of the optional parts asked, `None` for the others.
+struct Answers {
+    me: Option<rocketchat::Result<User>>,
+    info: Option<rocketchat::Result<ServerInfo>>,
+    settings: Option<rocketchat::Result<Vec<Setting>>>,
+    permissions: Option<rocketchat::Result<UpdatedSince<Permission>>>,
+    roles: Option<rocketchat::Result<Vec<Role>>>,
+    emoji: Option<rocketchat::Result<UpdatedSince<CustomEmoji>>>,
+    statuses: Option<rocketchat::Result<Vec<CustomUserStatus>>>,
+    presence: Option<rocketchat::Result<Presence>>,
+}
+
+/// Asks `parts`; `until` and `wait` as in [`asked`].
+async fn optional_parts(
+    rest: &RestClient,
+    from: SyncSince,
+    parts: Parts,
+    until: &watch::Sender<Option<Instant>>,
+    wait: Option<Duration>,
+) -> Answers {
+    let has = |p| parts.contains(p);
+    // A presence that was missed: everyone's, not only the changes.
+    let presence_since = (!from.owed.contains(Parts::PRESENCE)).then_some(from.since);
+    let (me, info, settings, permissions, roles, emoji, statuses, presence) = tokio::join!(
+        asked(has(Parts::ME), until, wait, rest.me()),
+        asked(has(Parts::SERVER_INFO), until, wait, rest.info()),
+        asked(
+            has(Parts::SETTINGS),
+            until,
+            wait,
+            rest.settings_public_all()
+        ),
+        asked(
+            has(Parts::PERMISSIONS),
+            until,
+            wait,
+            rest.permissions_list_all(from.permissions)
+        ),
+        asked(has(Parts::ROLES), until, wait, rest.roles_list()),
+        asked(
+            has(Parts::CUSTOM_EMOJI),
+            until,
+            wait,
+            rest.emoji_custom_list(from.custom_emoji)
+        ),
+        asked(
+            has(Parts::CUSTOM_STATUSES),
+            until,
+            wait,
+            rest.custom_user_status_list()
+        ),
+        asked(
+            has(Parts::PRESENCE),
+            until,
+            wait,
+            rest.users_presence(presence_since, &[])
+        ),
+    );
+    Answers {
+        me,
+        info,
+        settings,
+        permissions,
+        roles,
+        emoji,
+        statuses,
+        presence,
+    }
+}
+
+impl Answers {
+    /// What arrived, with what is owed; the rest at its default.
+    fn into_data(self, from: SyncSince, mut opt: Optional) -> DeltaData {
+        let me = self.me.and_then(|r| opt.take(Parts::ME, "me", r));
+        let server_info = self
+            .info
+            .and_then(|r| opt.take(Parts::SERVER_INFO, "info", r));
+        let settings = self
+            .settings
+            .and_then(|r| opt.take(Parts::SETTINGS, "settings.public", r));
+        let permissions = self
+            .permissions
+            .and_then(|r| opt.take(Parts::PERMISSIONS, "permissions.listAll", r));
+        let roles = self
+            .roles
+            .and_then(|r| opt.take(Parts::ROLES, "roles.list", r));
+        let custom_emoji = self
+            .emoji
+            .and_then(|r| opt.take(Parts::CUSTOM_EMOJI, "emoji-custom.list", r));
+        let custom_statuses = self
+            .statuses
+            .and_then(|r| opt.take(Parts::CUSTOM_STATUSES, "custom-user-status.list", r));
+        let (presence, presence_full) = self
+            .presence
+            .and_then(|r| opt.take(Parts::PRESENCE, "users.presence", r))
+            .map(|p| (p.users, p.full))
+            .unwrap_or_default();
+        DeltaData {
+            me,
+            server_info,
+            permissions,
+            permissions_full: from.permissions.is_none(),
+            custom_emoji,
+            custom_emoji_full: from.custom_emoji.is_none(),
+            settings,
+            roles,
+            custom_statuses,
+            presence,
+            presence_full,
+            warnings: opt.warnings,
+            owed: opt.owed,
+            ..DeltaData::default()
+        }
+    }
 }
 
 /// Messages of a room changed or deleted since `last_update` (use

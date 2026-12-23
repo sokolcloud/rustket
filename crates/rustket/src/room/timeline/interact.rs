@@ -1107,11 +1107,11 @@ mod tests {
                 updated_at: ts,
                 ..Default::default()
             }],
-            settings: vec![Setting {
+            settings: Some(vec![Setting {
                 id: "Threads_enabled".into(),
                 value: json!(true),
                 ..Default::default()
-            }],
+            }]),
             next_since: ts,
             ..Default::default()
         });

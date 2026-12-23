@@ -7,7 +7,7 @@ use rocketchat::session::{ChangeKind, SessionEvent};
 use rocketchat::{RcDate, RestClient};
 use rust_i18n::t;
 use rustket_core::notify::large_room;
-use rustket_core::sync::{After, Fetch, driver};
+use rustket_core::sync::{After, Fetch, SyncSince, driver};
 use rustket_core::workspace::ConnectionState;
 use rustket_core::{ServerId, sync};
 use rustket_ui::widget::BannerKind;
@@ -15,7 +15,7 @@ use rustket_ui::widget::BannerKind;
 use super::{App, Screen};
 use crate::error::Failure;
 use crate::message::Message;
-use crate::room;
+use crate::room::{self, RoomView};
 use crate::session::{self, Followup, ServerEvent};
 use crate::workspace::ServerState;
 
@@ -275,7 +275,18 @@ impl App {
         let rest = s.session.as_ref().map(|h| h.rest().clone());
         let last_sync = s.workspace.last_sync();
         let fetch = s.drive_sync(|d| d.resync(last_sync, rest.is_some()));
-        start_sync(sid, s, fetch, rest)
+        // Rooms without a watch (the server refused it) get theirs beside
+        // the sync, and their room syncs wait for it: a deletion is in the
+        // one or on the other.
+        let watches = if matches!(fetch, Fetch::Delta(_)) {
+            self.for_rooms(sid, None, |rv, ctx| rv.ensure_watch(ctx))
+        } else {
+            Task::none()
+        };
+        let Some(s) = self.servers.get_mut(sid) else {
+            return watches;
+        };
+        Task::batch([watches, start_sync(sid, s, fetch, rest)])
     }
 
     /// Common tail of a finished sync: retry on failure, run a pending resync.
@@ -286,7 +297,7 @@ impl App {
         match s.drive_sync(|d| d.finished(error.as_ref().map(Failure::error))) {
             After::Idle => {
                 s.sync_error = None;
-                Task::none()
+                retry_owed_later(sid, s)
             }
             After::Resync => {
                 s.sync_error = None;
@@ -304,6 +315,46 @@ impl App {
                 })
             }
         }
+    }
+
+    /// The delay of [`retry_owed_later`] is over: asks the owed parts, unless
+    /// a sync started since (it asked them itself).
+    pub(super) fn on_retry_owed(&mut self, sid: ServerId, epoch: u64, seq: u64) -> Task<Message> {
+        let Some(s) = self.servers.get(&sid) else {
+            return Task::none();
+        };
+        if !s.is_current(epoch) || !s.owed_sync.is_current(seq) {
+            return Task::none();
+        }
+        // Without a session the next one's sync asks them.
+        let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
+            return Task::none();
+        };
+        let Some(from) = SyncSince::owed_by(&s.workspace) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move { Box::new(sync::fetch_owed(&rest, from).await) },
+            move |d| Message::OwedLoaded(sid.clone(), epoch, seq, d),
+        )
+    }
+
+    pub(super) fn on_owed_loaded(
+        &mut self,
+        sid: ServerId,
+        epoch: u64,
+        seq: u64,
+        data: Box<sync::DeltaData>,
+    ) -> Task<Message> {
+        let Some(s) = self.servers.get_mut(&sid) else {
+            return Task::none();
+        };
+        // Older than what a sync started since brings.
+        if !s.is_current(epoch) || !s.owed_sync.is_current(seq) {
+            return Task::none();
+        }
+        s.workspace.apply_owed(*data);
+        retry_owed_later(&sid, s)
     }
 
     pub(super) fn on_initial_loaded(
@@ -404,6 +455,18 @@ impl App {
     }
 }
 
+/// Asks what the last sync did not bring again after a while, if anything.
+fn retry_owed_later(sid: &ServerId, s: &mut ServerState) -> Task<Message> {
+    let Some(retry) = s.owed_sync.schedule(s.workspace.owed()) else {
+        return Task::none();
+    };
+    tracing::debug!(server = %sid, delay = ?retry.delay, "parts of the sync are owed");
+    let (sid, epoch) = (sid.clone(), s.generation);
+    Task::perform(tokio::time::sleep(retry.delay), move |()| {
+        Message::RetryOwed(sid.clone(), epoch, retry.seq)
+    })
+}
+
 /// Starts what `fetch` asks for on `s`; its result comes back as
 /// `InitialLoaded` / `Resynced` tagged with the session generation.
 fn start_sync(
@@ -417,6 +480,9 @@ fn start_sync(
     };
     let sid = sid.clone();
     let epoch = s.generation;
+    if fetch != Fetch::Nothing {
+        s.owed_sync.cancel();
+    }
     match fetch {
         Fetch::Nothing => Task::none(),
         Fetch::Initial => {
@@ -434,9 +500,12 @@ fn start_sync(
         Fetch::Delta(since) => {
             s.threads.sync_started(&s.workspace);
             let rooms = driver::room_marks(&mut s.workspace, s.rooms.keys().map(String::as_str));
+            let since = SyncSince::of(&s.workspace, since);
+            let watches = s.rooms.values().filter_map(RoomView::watch_pending);
+            let ready = driver::watches_ready(watches.collect());
             Task::perform(
                 async move {
-                    let (delta, rooms) = driver::fetch_resync(&rest, since, rooms).await;
+                    let (delta, rooms) = driver::fetch_resync(&rest, since, rooms, ready).await;
                     let delta = delta.map(Box::new).map_err(Failure::from);
                     let rooms = rooms
                         .into_iter()

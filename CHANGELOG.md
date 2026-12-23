@@ -216,6 +216,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message before its text in the room list, in thread titles and excerpts and
   in notifications. Only its text is shown now, and a reply that only quotes
   is listed by what it quotes.
+- Desktop and Android apps: after a reconnect the messages you missed appear
+  sooner. They no longer wait for the server's settings, permissions and
+  emoji, and one of these that fails or hangs is asked again by itself while
+  what was known before stays in use. All settings now come in one request.
 
 ## [0.5.4] - 2026-12-24
 

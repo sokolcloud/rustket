@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::config::ServerEntry;
-use rustket_core::sync::SyncDriver;
+use rustket_core::sync::{OwedDriver, SyncDriver};
 use rustket_core::{ServerId, Workspace};
 
 use crate::room::RoomView;
@@ -156,6 +156,8 @@ pub struct ServerState {
     /// Consecutive failed syncs (backoff) and the last error (banner).
     pub sync_attempt: u32,
     pub sync_error: Option<String>,
+    /// Retries of what the last sync did not bring (`Workspace::owed`).
+    pub owed_sync: OwedDriver,
     /// A room deep link waiting for the initial load: (rid, path, stamp).
     pub pending_room: Option<(Option<String>, Option<String>, u64)>,
     /// The last session start failed with a non-auth error.
@@ -227,6 +229,7 @@ impl ServerState {
             resync_pending: false,
             sync_attempt: 0,
             sync_error: None,
+            owed_sync: OwedDriver::default(),
             pending_room: None,
             start_error: None,
             restoring: true,
@@ -343,6 +346,7 @@ impl ServerState {
         // The last query and results belong to the account signed out.
         self.search = Default::default();
         self.set_sync_driver(SyncDriver::default());
+        self.owed_sync = OwedDriver::default();
         self.sync_error = None;
         self.start_error = None;
         // The next session starts under the certificate rule in force.

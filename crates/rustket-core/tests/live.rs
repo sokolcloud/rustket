@@ -283,9 +283,9 @@ async fn initial_delta_and_room_sync() {
         let data = sync::initial_load(&ra).await.unwrap();
         assert!(data.warnings.is_empty(), "{:?}", data.warnings);
         assert_eq!(data.me.id, a.id);
-        assert!(data.settings.len() > 100);
-        assert!(!data.permissions.is_empty());
-        assert!(!data.roles.is_empty());
+        assert!(data.settings.as_ref().unwrap().len() > 100);
+        assert!(!data.permissions.as_ref().unwrap().is_empty());
+        assert!(!data.roles.as_ref().unwrap().is_empty());
         assert!(data.subscriptions.iter().any(|s| s.rid == room1.id));
         let since = data.next_since.unwrap();
         assert!(since <= RcDate::now());

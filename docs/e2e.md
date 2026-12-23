@@ -711,8 +711,9 @@ Rustket mapping:
   prompt, while a failed `e2e.fetchMyKeys` is retried with backoff and on resync). The public key
   can be cached unencrypted. A room entry without its room object (only the subscription is known)
   counts as possibly encrypted and is blocked while E2E is on.
-- Until `E2E_Enable` is known (`settings.public` failed), encrypted rooms are blocked (text,
-  uploads, edits, slash commands); the E2E settings are fetched again with backoff.
+- Until `E2E_Enable` is known (the settings did not arrive with the full load, or with a catch-up
+  while E2E was known as off), encrypted rooms are blocked (text, uploads, edits, slash commands);
+  the E2E settings are fetched again with backoff.
 - Always reconcile with `e2e.fetchMyKeys`: if the server's `public_key` differs from the cached one
   (keys were reset on another device), drop the cached private key and go to `ENTER_PASSWORD`
   (or key creation if the server has none). The web does not do this (it trusts local storage).

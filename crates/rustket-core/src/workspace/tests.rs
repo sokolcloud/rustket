@@ -268,7 +268,7 @@ fn realtime_config_survives_snapshots() {
     );
     let data = InitialData {
         me: me("me", "me"),
-        settings: vec![
+        settings: Some(vec![
             Setting {
                 id: "Site_Name".into(),
                 value: serde_json::json!("Stale"),
@@ -279,17 +279,17 @@ fn realtime_config_survives_snapshots() {
                 value: serde_json::json!("snapshot"),
                 ..Default::default()
             },
-        ],
-        permissions: vec![Permission {
+        ]),
+        permissions: Some(vec![Permission {
             id: "create-c".into(),
             roles: vec!["admin".into()],
             ..Default::default()
-        }],
-        roles: vec![Role {
+        }]),
+        roles: Some(vec![Role {
             id: "moderator".into(),
             name: "Moderator".into(),
             ..Default::default()
-        }],
+        }]),
         started_at: Some(started),
         ..Default::default()
     };
@@ -304,11 +304,11 @@ fn realtime_config_survives_snapshots() {
     // A later snapshot (started after those changes) wins again.
     let data = InitialData {
         me: me("me", "me"),
-        settings: vec![Setting {
+        settings: Some(vec![Setting {
             id: "Site_Name".into(),
             value: serde_json::json!("Fresh"),
             ..Default::default()
-        }],
+        }]),
         started_at: Some(Instant::now()),
         ..Default::default()
     };

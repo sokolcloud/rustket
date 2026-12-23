@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use rocketchat::RcDate;
 use rocketchat::models::{
-    CustomUserStatus, Message, Role, Room, RoomType, ServerInfo, Setting, Subscription, User,
-    UserStatus,
+    CustomEmoji, CustomUserStatus, Message, Role, Room, RoomType, ServerInfo, Setting,
+    Subscription, User, UserStatus,
 };
 
 use crate::emoji::EmojiRegistry;
@@ -323,6 +323,13 @@ pub struct Workspace {
     realtime: RealtimeMarks,
     connection: ConnectionState,
     last_sync: Option<RcDate>,
+    /// From where permissions are asked next: moved only by their own
+    /// success; `None` asks for all of them.
+    permissions_since: Option<RcDate>,
+    /// As `permissions_since`, for custom emoji.
+    emoji_since: Option<RcDate>,
+    /// What the last sync did not bring.
+    owed: crate::sync::Owed,
     /// Signs of missed events for the open rooms' catch-up times.
     catch_up: catch_up::CatchUp,
     changes: Changes,
@@ -416,6 +423,8 @@ struct RealtimeMarks {
     settings: HashMap<String, (Mark, Option<Setting>)>,
     permissions: HashMap<String, (Mark, Option<Vec<String>>)>,
     roles: HashMap<String, (Mark, Option<Role>)>,
+    /// Custom emoji changed in realtime, by id: likewise.
+    emoji: HashMap<String, (Mark, Change, CustomEmoji)>,
 }
 
 /// Marks older than this are forgotten (no sync runs that long).
@@ -448,6 +457,7 @@ impl RealtimeMarks {
         self.permissions
             .retain(|_, (m, _)| m.at.elapsed() < MARK_TTL);
         self.roles.retain(|_, (m, _)| m.at.elapsed() < MARK_TTL);
+        self.emoji.retain(|_, (m, ..)| m.at.elapsed() < MARK_TTL);
     }
 }
 
@@ -701,6 +711,17 @@ impl Workspace {
     /// `since` for the next delta sync (server clock; see [`crate::sync`]).
     pub fn last_sync(&self) -> Option<RcDate> {
         self.last_sync
+    }
+
+    /// The optional parts the last sync did not bring: they are as they were
+    /// before it ([`crate::sync::owed`]).
+    pub fn owed(&self) -> crate::sync::Owed {
+        self.owed
+    }
+
+    /// From where permissions and custom emoji are asked next.
+    pub(crate) fn part_sinces(&self) -> (Option<RcDate>, Option<RcDate>) {
+        (self.permissions_since, self.emoji_since)
     }
 
     /// Real names vs usernames: the local override wins over `UI_Use_Real_Name`.

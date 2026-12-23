@@ -1053,23 +1053,26 @@ mod tests {
                 ..Default::default()
             }],
             rooms: vec![room],
-            permissions: w
-                .perms
-                .iter()
-                .map(|(p, r)| Permission {
-                    id: (*p).into(),
-                    roles: r.iter().map(|s| (*s).to_owned()).collect(),
-                    updated_at: None,
-                })
-                .collect(),
-            settings: settings
-                .into_iter()
-                .map(|(k, v)| Setting {
-                    id: k.into(),
-                    value: v,
-                    ..Default::default()
-                })
-                .collect(),
+            permissions: Some(
+                w.perms
+                    .iter()
+                    .map(|(p, r)| Permission {
+                        id: (*p).into(),
+                        roles: r.iter().map(|s| (*s).to_owned()).collect(),
+                        updated_at: None,
+                    })
+                    .collect(),
+            ),
+            settings: Some(
+                settings
+                    .into_iter()
+                    .map(|(k, v)| Setting {
+                        id: k.into(),
+                        value: v,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             ..Default::default()
         });
         ws

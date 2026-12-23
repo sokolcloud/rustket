@@ -100,11 +100,11 @@ mod tests {
                 updated_at: RcDate::from_millis(NOW),
                 ..Default::default()
             }],
-            settings: vec![Setting {
+            settings: Some(vec![Setting {
                 id: "Site_Url".into(),
                 value: serde_json::json!("https://site.example/"),
                 ..Default::default()
-            }],
+            }]),
             next_since: RcDate::from_millis(NOW),
             ..Default::default()
         });

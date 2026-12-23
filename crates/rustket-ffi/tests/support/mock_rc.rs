@@ -38,7 +38,8 @@
 //! - **DDP**: `connect` → `connected`; the resume `login` → user [`UID`] (see
 //!   Credentials);
 //!   `sub` → `ready` (held until a gate opens for the subs that
-//!   [`MockRc::hold_ready`] names; `connected` too, for the `connect`
+//!   [`MockRc::hold_ready`] names, `nosub` for those of
+//!   [`MockRc::refuse_subs`]; `connected` too, for the `connect`
 //!   frames after [`MockRc::hold_connected`]); `ping` → `pong`; other methods →
 //!   [`MockRc::method_result`] or `null` (none for those of
 //!   [`MockRc::never_answer`]). [`MockRc::push`] and
@@ -361,6 +362,8 @@ struct State {
     freeze_after: Option<FramePred>,
     /// `sub` frames matching a predicate get their `ready` once its gate opens.
     held_ready: Vec<(FramePred, Gate)>,
+    /// `sub` frames matching it are refused as over the rate limit.
+    refused_subs: Option<FramePred>,
     /// `connect` frames get their `connected` once this gate opens.
     held_connected: Option<Gate>,
     ddp_connections: usize,
@@ -461,6 +464,7 @@ impl MockRc {
                 conns: Vec::new(),
                 freeze_after: None,
                 held_ready: Vec::new(),
+                refused_subs: None,
                 held_connected: None,
                 ddp_connections: 0,
                 spans: Vec::new(),
@@ -734,6 +738,12 @@ impl MockRc {
             .lock()
             .held_ready
             .push((Box::new(pred), gate.clone()));
+    }
+
+    /// Every later `sub` frame matching `pred` is refused as by the DDP rate
+    /// limiter (until the next call of this).
+    pub fn refuse_subs(&self, pred: impl Fn(&Value) -> bool + Send + 'static) {
+        self.shared.lock().refused_subs = Some(Box::new(pred));
     }
 
     /// Every later `connect` frame is answered with `connected` only once
@@ -1347,6 +1357,16 @@ fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {
             }
             let result = st.methods.get(name).map_or(Value::Null, |f| f(v));
             Some(json!({"msg": "result", "id": id, "result": result}))
+        }
+        "sub" if st.refused_subs.as_ref().is_some_and(|pred| pred(v)) => {
+            let reason = "Error, too many requests. Please slow down.";
+            Some(json!({
+                "msg": "nosub", "id": id,
+                "error": {"isClientSafe": true, "error": "too-many-requests", "reason": reason,
+                          "details": {"timeToReset": 1000},
+                          "message": format!("{reason} [too-many-requests]"),
+                          "errorType": "Meteor.Error"}
+            }))
         }
         "sub" => Some(json!({"msg": "ready", "subs": [id]})),
         _ => None,

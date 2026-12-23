@@ -890,7 +890,7 @@ The full documents come from the Meteor method **`private-settings/get`**
 - Authorisation: `view-privileged-setting` or `edit-privileged-setting` → everything;
   otherwise `manage-selected-settings` → only settings whose `change-setting-<id>` permission the
   user has; otherwise `[]` (no error).
-- Works over DDP (`Session::call`) and over REST `POST /api/v1/method.call/private-settings%2Fget`
+- Works over DDP (`Session::call`) and over REST `POST /api/v1/method.call/private-settings:get`
   with body `{"message": "<EJSON of {msg:'method', id, method, params}>"}` (verified via REST: 919
   entries, ~650–710 KB of JSON, the result is a string in `message` that must be parsed again).
   Dates are EJSON `{"$date": ms}` → `RcDate`.

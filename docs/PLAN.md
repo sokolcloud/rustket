@@ -139,7 +139,7 @@ Toolchain, workspace, dev docker stack, reference sources, `CLAUDE.md`, seed scr
 - Timeline per room: ordering by `ts`, dedup by `_id`, edits, deletes, pagination
   cursors, thread reply aggregation, temporary (pending/failed) local messages.
 - Sync engine: initial load (`subscriptions.get`, `rooms.get`, `permissions.listAll`,
-  `settings.public`, `emoji-custom.list`, `custom-user-status.list`), delta sync via
+  `public-settings/get`, `emoji-custom.list`, `custom-user-status.list`), delta sync via
   `updatedSince` after reconnects, realtime event application.
 - Permission checks (`has_permission(perm, rid)` with global + room roles).
 - Emoji tables: Unicode shortcodes (`emojis` crate) + custom emoji registry.

@@ -1154,6 +1154,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::RetryOwed(sid, epoch, seq) => self.on_retry_owed(sid, epoch, seq),
+            Message::OwedLoaded(sid, epoch, seq, data) => {
+                self.on_owed_loaded(sid, epoch, seq, data)
+            }
             Message::RoomLinkResolved(sid, mid, fallback, r) => {
                 self.room_link_resolved(&sid, mid, fallback, *r)
             }

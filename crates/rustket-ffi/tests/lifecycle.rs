@@ -293,6 +293,193 @@ fn visible_room_is_marked_read_after_resume() {
     wait_until("the room marked read", || reads() == 1);
 }
 
+/// The path of the one request for every public setting.
+const SETTINGS: &str = "/api/v1/method.call/public-settings:get";
+
+fn sync_asked(mock: &MockRc) -> usize {
+    mock.requests_to("GET", "/api/v1/chat.syncMessages").len()
+}
+
+/// `chat.syncMessages` answers "m-away", written while the app was away.
+fn away_message(mock: &MockRc) {
+    let m = message(MAIN, "m-away", T0 + 900_000, (BOB, "bob"), "while away");
+    let result = json!({"updated": [m], "deleted": []});
+    mock.route(
+        "GET",
+        "/api/v1/chat.syncMessages",
+        Reply::json(200, json!({"result": result, "success": true})),
+    );
+}
+
+/// The settings hang after a resume: the open room's missed messages are
+/// asked beside them, and shown once the sync's bound for its optional parts
+/// (`sync::OPTIONAL_WAIT`) is over.
+#[test]
+fn missed_messages_do_not_wait_for_the_settings() {
+    if proxied() {
+        return;
+    }
+    let s = setup("life-optional");
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    assert_eq!(suspend(&s.rk), Ok(()));
+    away_message(&s.mock);
+    s.mock.route("POST", SETTINGS, Reply::hang());
+    s.rk.resume();
+    s.mock.wait_request(|r| r.is("POST", SETTINGS));
+    s.mock
+        .wait_request(|r| r.is("GET", "/api/v1/chat.syncMessages"));
+    let shown = || {
+        let seen = obs.seen.lock().unwrap();
+        let last = seen.timelines.last();
+        last.is_some_and(|t| row(t, "m-away").is_some())
+    };
+    // Longer than `WAIT`: half of that is the bound itself.
+    let until = std::time::Instant::now() + 4 * WAIT;
+    while !shown() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the message is not shown"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(room);
+}
+
+/// After a resume the room sync waits for the room's `deleteMessage`
+/// stream: a deletion is in the one or on the other. Nothing else of the
+/// catch-up waits.
+#[test]
+fn the_room_sync_waits_for_the_watch() {
+    if proxied() {
+        return;
+    }
+    let s = setup("life-watch-first");
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    assert_eq!(suspend(&s.rk), Ok(()));
+    let gate = Gate::new();
+    s.mock
+        .hold_ready(|f| f["params"][0] == format!("{MAIN}/deleteMessage"), &gate);
+    let before = sync_asked(&s.mock);
+    s.rk.resume();
+    let delta = s.mock.wait_request(|r| {
+        r.is("GET", "/api/v1/subscriptions.get") && r.query_param("updatedSince").is_some()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let opened = std::time::Instant::now();
+    gate.open();
+    wait_until("the room sync", || sync_asked(&s.mock) > before);
+    let sync = s.mock.requests_to("GET", "/api/v1/chat.syncMessages")[before].at;
+    // Or, on a machine that slow, after the bound of the wait.
+    assert!(
+        sync >= opened || sync.duration_since(delta.at) >= Duration::from_secs(1),
+        "asked before the watch was up"
+    );
+    drop(room);
+}
+
+/// A room whose watch the server refused has none when the connection comes
+/// back: it is asked before the room sync, which waits for it.
+#[test]
+fn the_room_sync_waits_for_a_watch_refused_before() {
+    if proxied() {
+        return;
+    }
+    let logs = logs();
+    let s = setup("life-watch-refused");
+    let of_room = |f: &serde_json::Value| {
+        let event = f["params"][0].as_str().unwrap_or_default();
+        event.starts_with(&format!("{MAIN}/"))
+    };
+    s.mock.refuse_subs(of_room);
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    wait_log(&logs, &s.account.server_id(), "room watch failed");
+    s.mock.refuse_subs(|_| false);
+    let gate = Gate::new();
+    s.mock
+        .hold_ready(|f| f["params"][0] == format!("{MAIN}/deleteMessage"), &gate);
+    let before = sync_asked(&s.mock);
+    s.mock.kill();
+    let delta = s.mock.wait_request(|r| {
+        r.is("GET", "/api/v1/subscriptions.get") && r.query_param("updatedSince").is_some()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let opened = std::time::Instant::now();
+    gate.open();
+    wait_until("the room sync", || sync_asked(&s.mock) > before);
+    let sync = s.mock.requests_to("GET", "/api/v1/chat.syncMessages")[before].at;
+    // Or, on a machine that slow, after the bound of the wait.
+    assert!(
+        sync >= opened || sync.duration_since(delta.at) >= Duration::from_secs(1),
+        "asked before the watch was up"
+    );
+    drop(room);
+}
+
+/// A watch that is never answered does not hold the missed messages.
+#[test]
+fn a_silent_watch_does_not_hold_the_room_sync() {
+    if proxied() {
+        return;
+    }
+    let s = setup("life-watch-silent");
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the first page", first_page);
+    assert_eq!(suspend(&s.rk), Ok(()));
+    away_message(&s.mock);
+    let gate = Gate::new();
+    s.mock
+        .hold_ready(|f| f["params"][0] == format!("{MAIN}/deleteMessage"), &gate);
+    s.rk.resume();
+    obs.wait_timeline("the missed message", |t| row(t, "m-away").is_some());
+    drop(room);
+}
+
+/// Permissions that fail with the first load are asked again by
+/// themselves, in full, until they arrive; the load is not repeated.
+#[test]
+fn a_failed_part_is_asked_again_alone() {
+    if proxied() {
+        return;
+    }
+    const PERMISSIONS: &str = "/api/v1/permissions.listAll";
+    let mock = MockRc::start();
+    mock.route("GET", PERMISSIONS, Reply::json(502, json!({})));
+    let (_rk, account, _dirs) = account_on(&mock, "life-owed");
+    account.set_sync_retry_delay_for_tests(Duration::from_millis(50));
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let asked = || mock.requests_to("GET", PERMISSIONS);
+    wait_until("two retries", || asked().len() >= 3);
+    mock.route(
+        "GET",
+        PERMISSIONS,
+        Reply::fixture(200, "permissions_list_all.json"),
+    );
+    // Nothing asks any more once one was answered: a count that stays.
+    let settled = || {
+        let n = asked().len();
+        std::thread::sleep(Duration::from_millis(500));
+        asked().len() == n
+    };
+    wait_until("the end of the retries", settled);
+    let asked = asked();
+    assert!(
+        asked
+            .iter()
+            .all(|r| r.query_param("updatedSince").is_none())
+    );
+    assert_eq!(loads(&mock), (1, 0));
+    assert_eq!(account.state().sync, SyncStatus::Idle);
+}
+
 #[test]
 fn late_sync_result_after_suspend_is_dropped() {
     if proxied() {

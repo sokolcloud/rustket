@@ -27,7 +27,7 @@
 //!
 //! A response that is one record as a whole (`me`, an admin room, a video
 //! call) is read by [`RootSlot`]: the whole top-level value is the element.
-//! A `method.call` body is read whole (to [`METHOD_BODY_MAX`]); past
+//! A `method.call` body is read whole (to [`METHOD_BODY_MAX`] at most); past
 //! [`PARSE_IN_PLACE_MAX`] its parses run on a blocking thread.
 
 use std::fmt;
@@ -56,7 +56,7 @@ use crate::models::admin::{
 use crate::models::lenient::{Counted, DropLog, LoggedId, raw_time};
 use crate::models::{
     Contact, ContactChannel, DirectoryEntry, History, Inquiry, JoinableCall, LivechatAgent,
-    Message, Paginated, ReadReceipt, Removed, Room, RoomParent, RoomRole, RoomSummary,
+    Message, Paginated, ReadReceipt, Removed, Room, RoomParent, RoomRole, RoomSummary, Setting,
     Subscription, SyncMessages, Team, TeamAutocompleteItem, TeamListItem, TeamMember,
     TeamRoomOfUser, UpdatedSince, User, UserSummary, UserTeam, VideoConference,
 };
@@ -352,7 +352,7 @@ macro_rules! typed_records {
     };
 }
 
-typed_records!(bool, TeamRoomOfUser);
+typed_records!(bool, TeamRoomOfUser, Setting);
 
 fn log_refused<T>() {
     let ty = std::any::type_name::<T>();
@@ -2711,9 +2711,9 @@ impl RestClient {
     }
 
     /// A Meteor method over REST (`method.call`/`method.callAnon`), its body
-    /// read to [`METHOD_BODY_MAX`] and its DDP frame (a JSON string inside
-    /// the body) parsed once, its `result` into `result`; a body past
-    /// [`PARSE_IN_PLACE_MAX`] is parsed on a blocking thread. Errors as before:
+    /// read to `body_max` ([`METHOD_BODY_MAX`] for one that may hold messages)
+    /// and its DDP frame (a JSON string inside the body) parsed once, its
+    /// `result` into `result`; a body past [`PARSE_IN_PLACE_MAX`] is parsed on a blocking thread. Errors as before:
     /// a frame's `error` is a method error; a body without a frame is the
     /// error its status and body make; lists of `result` that keep more than
     /// [`super::RestConfig::answer_kept_cap`] bytes are
@@ -2723,6 +2723,7 @@ impl RestClient {
         name: &str,
         params: Value,
         anonymous: bool,
+        body_max: usize,
         result: R,
     ) -> Result<R> {
         let frame = serde_json::json!({
@@ -2736,9 +2737,11 @@ impl RestClient {
         } else {
             "method.call"
         };
+        // The server takes the method from the frame. A `/` goes as `:`, as
+        // the web client sends it: proxies refuse or decode a `%2F`.
         let url = self.server().api(&format!(
             "{endpoint}/{}",
-            crate::server_url::encode_segment(name)
+            crate::server_url::encode_segment(&name.replace('/', ":"))
         ));
         let body = serde_json::json!({ "message": frame.to_string() });
         let resp = self
@@ -2752,7 +2755,7 @@ impl RestClient {
         let status = resp.status().as_u16();
         let ok_status = resp.status().is_success();
         let bytes = if ok_status {
-            read_capped(resp, METHOD_BODY_MAX).await?
+            read_capped(resp, body_max).await?
         } else {
             error_body(resp).await?
         };

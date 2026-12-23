@@ -105,8 +105,37 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
 - `settings.public` is paginated, and `count` is capped at 100 (`API_Upper_Count_Limit`). `count=0`
   returned everything on the dev server, but that depends on `API_Allow_Infinite_Count`, so the client
   fetches pages of 100. 393 public settings on the dev server.
+- All of them come in one request: `POST /api/v1/method.call/public-settings:get` without params
+  answers a method result with the array of the same entries; 46 KB for the 393 of the dev server.
+  The method's name counts only in the body; in the path its slash goes as a colon, as the web
+  client sends it (`ddpOverREST.ts`): a plain slash is not found, and reverse proxies refuse or
+  decode a `%2F`. The route has no REST rate limit, only the DDP limiter's per token and method.
+  `settings_public_all` asks this, for at most 10 s (a sixth of the API timeout) and 64 MiB, and
+  then the pages whenever it brought no list: the method unknown or refused, a proxy's block page
+  with whatever status, no answer. Only a server out of reach or not trusted, or an answer too
+  large, is an error at once.
 - Filtering by ids: `settings.public?_id=Site_Name,CAS_login_url` (comma separated).
 - Entries: `{_id, value, enterprise, invalidValue?, modules?}`. `type` is not included.
+
+## Sync
+
+- A sync (`rustket-core`, `sync.rs`) has essential parts: subscriptions, rooms, at the full load
+  `/me`, and the open rooms' `chat.syncMessages`. Everything else is optional: settings,
+  permissions, roles, custom emoji and statuses, the server's version, presence, and `/me` in a
+  catch-up. All are asked at the same time; the rooms' times are read before, and the rooms'
+  messages are applied after the rooms.
+- Once the essential parts are in, the optional ones get 5 s more (`sync::OPTIONAL_WAIT`). One that
+  failed or is late is owed: what was known stays, and it is asked again by itself, not the whole
+  sync, after the server's `retry_after` or 30 s, doubling to 10 min (`sync::OwedDriver`). One the
+  server refused (a 4xx other than 408 and 429, an endpoint it does not have) is owed to the
+  next sync only. The one exception to "what was known stays": the E2E settings are forgotten when
+  they do not arrive with a full load, or with a catch-up while E2E is known as off, so that
+  encrypted rooms fail closed (`docs/e2e.md`).
+- `permissions.listAll` and `emoji-custom.list` take `updatedSince`. Each has a time of its own,
+  the `since` computed by the last sync in which it succeeded (the newest server time of its rooms
+  and subscriptions minus 30 s, or the one before); without one it is asked in full and the answer
+  replaces the table, but for what events said meanwhile. Subscriptions and rooms go by the last
+  sync.
 
 ## History
 
@@ -305,8 +334,9 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `/me` fails the initial load), and kept past 64 MiB of body when its weight fits (streamed
     past 8 MiB, no whole-body limit). A login answer is read in place to 8 MiB (`authToken` and
     `userId` whole, `me` as an element; `Error::BodyTooLarge` past it); a real one is about 2 KB.
-  - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB (its DDP frame is
-    parsed once, on a blocking thread past 8 MiB); past it, or when the decoded length is known
+  - Every other JSON body is read to 64 MiB, a `method.call` body to 256 MiB
+    (`public-settings/get` to 64 MiB; its DDP frame is parsed once, on a blocking thread past
+    8 MiB); past it, or when the decoded length is known
     to be larger, `Error::BodyTooLarge`.
     Neither error carries anything the server sent. A 2xx `method.call` frame that is not a JSON
     object is an invalid-JSON error without content. An error answer keeps `error`,

@@ -512,6 +512,23 @@ async fn method_call_bodies_past_256_mib_are_too_large() {
     assert_too_large(&e);
 }
 
+/// Every public setting in one answer has the bound of one page.
+#[tokio::test]
+async fn public_settings_past_64_mib_are_too_large() {
+    let (port, _) = serve_stream(|req| {
+        if req.starts_with("POST ") {
+            long_body(65 << 20, None)
+        } else {
+            let page = r#"{"settings":[],"count":0,"offset":0,"total":0,"success":true}"#;
+            let page = std::iter::once(page.as_bytes().to_vec());
+            ("200 OK".into(), Vec::new(), Box::new(page))
+        }
+    })
+    .await;
+    let e = client(port).settings_public_all().await.unwrap_err();
+    assert_too_large(&e);
+}
+
 /// When the streamed parse fails part way, the call ends with the error and
 /// the connection is dropped (the body never ends).
 #[tokio::test]

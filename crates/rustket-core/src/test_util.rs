@@ -104,7 +104,7 @@ pub fn fixture_workspace() -> Workspace {
         me,
         subscriptions: subs.update,
         rooms: rooms.update,
-        permissions: perms.update,
+        permissions: Some(perms.update),
         next_since: Some(ts(1)),
         ..Default::default()
     });

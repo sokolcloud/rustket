@@ -32,6 +32,7 @@ use rustket_core::{ServerId, Workspace};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::widget::{BannerKind, empty_state, modal_keyed, vertical_divider};
+use tokio::sync::watch;
 
 use crate::error::{Failure, Res};
 use crate::images::Images;
@@ -450,6 +451,8 @@ pub struct RoomView {
     open_epoch: Option<(u64, u64)>,
     /// A `watch_room` call is in flight.
     watching: bool,
+    /// Ends (its sender goes) once the watch asked last was answered.
+    watch_answered: Option<watch::Receiver<()>>,
     /// The first history page waits for the room watch (read receipts on,
     /// [`page_waits_for_watch`]): started by `Watched`, by
     /// `WatchWaited` or by whatever else loads a page first.
@@ -502,6 +505,7 @@ impl RoomView {
             dismissed_ls: None,
             open_epoch: ctx.workspace.timeline(&rid).map(|t| t.epoch()),
             watching: false,
+            watch_answered: None,
             page_after_watch: false,
             open_tag: {
                 static TAGS: AtomicU64 = AtomicU64::new(0);
@@ -786,6 +790,20 @@ impl RoomView {
         self.watch.is_some()
     }
 
+    /// Before a resync: asks the room watch if it is missing.
+    pub fn ensure_watch(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        if self.watch.is_none() && !self.watching && ctx.session.is_some() {
+            Action::task(self.watch_task(ctx))
+        } else {
+            Action::none()
+        }
+    }
+
+    /// While the room watch is asked: ends with its answer.
+    pub fn watch_pending(&self) -> Option<watch::Receiver<()>> {
+        self.watch_answered.clone().filter(|_| self.watching)
+    }
+
     /// After a (re)connect or resync: re-subscribe the room watch if it is
     /// missing and reload the history when the first page never arrived or
     /// failed (a first page waiting for the watch starts now).
@@ -818,10 +836,16 @@ impl RoomView {
 
     fn watch_task(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
         self.watching = true;
+        let (answering, answered) = watch::channel(());
+        self.watch_answered = Some(answered);
         let rid = self.rid.clone();
         let tag = self.open_tag;
         ctx.session_task(
-            move |s| async move { s.session().watch_room(&rid).await },
+            move |s| async move {
+                let result = s.session().watch_room(&rid).await;
+                drop(answering);
+                result
+            },
             move |r| Message::Watched(tag, r.map(|w| WatchGuard(Arc::new(w)))),
         )
     }

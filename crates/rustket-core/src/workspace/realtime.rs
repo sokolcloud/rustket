@@ -214,7 +214,32 @@ impl Workspace {
         }
     }
 
+    /// A custom emoji changed in realtime.
     pub fn apply_custom_emoji(&mut self, change: Change, e: CustomEmoji) {
+        let key = if e.id.is_empty() { &e.name } else { &e.id };
+        let mark = self.realtime.next();
+        self.realtime
+            .emoji
+            .insert(key.clone(), (mark, change, e.clone()));
+        self.set_custom_emoji(change, e);
+    }
+
+    /// Emoji events received after `started` win over a list read before.
+    pub(super) fn reapply_realtime_emoji(&mut self, started: Option<Instant>) {
+        let marks = &self.realtime;
+        let mut later: Vec<_> = marks
+            .emoji
+            .values()
+            .filter(|(m, ..)| marks.after(Some(m), started))
+            .cloned()
+            .collect();
+        later.sort_by_key(|(m, ..)| m.seq);
+        for (_, change, e) in later {
+            self.set_custom_emoji(change, e);
+        }
+    }
+
+    pub(super) fn set_custom_emoji(&mut self, change: Change, e: CustomEmoji) {
         match change {
             Change::Removed => {
                 if !self.emoji.remove(&e.id) && !self.emoji.remove(&e.name) {

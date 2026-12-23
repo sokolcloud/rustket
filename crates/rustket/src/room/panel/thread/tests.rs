@@ -57,11 +57,11 @@ impl Env {
                 name: Some("general".into()),
                 ..Default::default()
             }],
-            settings: vec![Setting {
+            settings: Some(vec![Setting {
                 id: "Threads_enabled".into(),
                 value: json!(true),
                 ..Default::default()
-            }],
+            }]),
             ..Default::default()
         });
         ws.open_room("R1");

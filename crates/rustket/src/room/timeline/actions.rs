@@ -348,22 +348,26 @@ mod tests {
                 updated_at: RcDate::from_millis(NOW),
                 ..Default::default()
             }],
-            permissions: perms
-                .iter()
-                .map(|(p, r)| Permission {
-                    id: (*p).into(),
-                    roles: r.iter().map(|s| (*s).to_owned()).collect(),
-                    updated_at: None,
-                })
-                .collect(),
-            settings: settings
-                .iter()
-                .map(|(k, v)| Setting {
-                    id: (*k).into(),
-                    value: v.clone(),
-                    ..Default::default()
-                })
-                .collect(),
+            permissions: Some(
+                perms
+                    .iter()
+                    .map(|(p, r)| Permission {
+                        id: (*p).into(),
+                        roles: r.iter().map(|s| (*s).to_owned()).collect(),
+                        updated_at: None,
+                    })
+                    .collect(),
+            ),
+            settings: Some(
+                settings
+                    .iter()
+                    .map(|(k, v)| Setting {
+                        id: (*k).into(),
+                        value: v.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             next_since: RcDate::from_millis(NOW),
             ..Default::default()
         });

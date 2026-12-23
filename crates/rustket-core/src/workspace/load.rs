@@ -5,7 +5,7 @@ use rocketchat::RcDate;
 use rocketchat::models::{Message, Room, Subscription, User, UserStatus};
 
 use crate::settings::Settings;
-use crate::sync::{DeltaData, InitialData, RoomSync};
+use crate::sync::{DeltaData, InitialData, Parts, RoomSync};
 use crate::timeline::TimelineItem;
 
 use super::{Change, Dirty, ParentSource, RealtimeMarks, Workspace, is_newer};
@@ -14,7 +14,10 @@ impl Workspace {
     // --- bulk loads -----------------------------------------------------------
 
     /// Applies a fresh [`InitialData`]. Settings, permissions, roles, custom emoji
-    /// and statuses are replaced. Rooms and subscriptions are merged: a snapshot
+    /// and statuses are replaced, each if it arrived; one that did not stays
+    /// as it was and is owed ([`Self::owed`]), except the settings encryption
+    /// goes by: they count as unknown until the server says them again
+    /// (encrypted rooms fail closed, `e2e::outgoing::mode`). Rooms and subscriptions are merged: a snapshot
     /// entry replaces a stored one only when strictly newer, entries the realtime
     /// stream removed after the snapshot started stay removed, and stored entries
     /// missing from the snapshot are dropped (with their timelines, recorded in
@@ -27,6 +30,7 @@ impl Workspace {
             me,
             server_info,
             settings,
+            e2e_settings,
             permissions,
             roles,
             subscriptions,
@@ -37,14 +41,30 @@ impl Workspace {
             next_since,
             started_at,
             warnings: _,
+            owed,
         } = data;
         self.snapshot_me(me, started_at);
         if server_info.is_some() {
             self.server_info = server_info;
         }
-        self.settings = Settings::from_list(settings);
-        self.permissions = permissions.into_iter().map(|p| (p.id, p.roles)).collect();
-        self.roles = roles.into_iter().map(|r| (r.id.clone(), r)).collect();
+        if let Some(settings) = settings {
+            self.settings = Settings::from_list(settings);
+        } else {
+            self.forget_e2e_settings();
+            for s in e2e_settings {
+                self.settings.set(s);
+            }
+        }
+        // Without an answer now, the next request asks for the whole table.
+        self.permissions_since = next_since.filter(|_| permissions.is_some());
+        self.emoji_since = next_since.filter(|_| custom_emoji.is_some());
+        self.owed = owed;
+        if let Some(permissions) = permissions {
+            self.permissions = permissions.into_iter().map(|p| (p.id, p.roles)).collect();
+        }
+        if let Some(roles) = roles {
+            self.roles = roles.into_iter().map(|r| (r.id.clone(), r)).collect();
+        }
         self.reapply_realtime_config(started_at);
 
         let newest_sub = subscriptions.iter().filter_map(|s| s.updated_at).max();
@@ -90,11 +110,13 @@ impl Workspace {
         for (rid, label) in gone {
             self.remove_room_labelled(&rid, label);
         }
-        self.emoji.set_all(custom_emoji);
-        self.custom_statuses = custom_statuses
-            .into_iter()
-            .map(|s| (s.id.clone(), s))
-            .collect();
+        if let Some(custom_emoji) = custom_emoji {
+            self.emoji.set_all(custom_emoji);
+            self.reapply_realtime_emoji(started_at);
+        }
+        if let Some(statuses) = custom_statuses {
+            self.custom_statuses = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
+        }
         self.snapshot_presence(&presence, false, started_at);
         // Loaded timelines may have missed messages while no stream was
         // connected (a reload over an earlier session): load them again. So
@@ -270,17 +292,24 @@ impl Workspace {
         self.outbox.values()
     }
 
+    /// Encryption counts as unknown until the server says these again.
+    fn forget_e2e_settings(&mut self) {
+        for id in crate::e2e::E2E_SETTING_IDS {
+            self.settings.remove(id);
+        }
+    }
+
     /// Merges a [`DeltaData`] (after a reconnect), with the same guards as
     /// [`Self::apply_initial`].
-    pub fn apply_delta(&mut self, d: DeltaData) {
+    pub fn apply_delta(&mut self, mut d: DeltaData) {
         let started = d.started_at;
-        if let Some(me) = d.me {
+        if let Some(me) = d.me.take() {
             self.snapshot_me(me, started);
         }
-        for s in d.subscriptions.update {
+        for s in std::mem::take(&mut d.subscriptions.update) {
             self.snapshot_subscription(s, started);
         }
-        for removed in d.subscriptions.remove {
+        for removed in std::mem::take(&mut d.subscriptions.remove) {
             let rid = removed.rid.clone().or_else(|| {
                 self.rooms
                     .values()
@@ -298,10 +327,10 @@ impl Workspace {
                 self.remove_subscription(&rid);
             }
         }
-        for r in d.rooms.update {
+        for r in std::mem::take(&mut d.rooms.update) {
             self.snapshot_room(r, started);
         }
-        for removed in d.rooms.remove {
+        for removed in std::mem::take(&mut d.rooms.remove) {
             let recreated = self
                 .room(&removed.id)
                 .and_then(|e| e.room.as_ref())
@@ -313,28 +342,84 @@ impl Workspace {
                 self.remove_room(&removed.id);
             }
         }
+        // A room may have become encrypted since: with E2E off as last known
+        // its texts would go out plain. Unknown blocks encrypted rooms only,
+        // until the app's fetch of these few settings or the owed one.
+        if d.settings.is_none()
+            && d.owed.parts.contains(Parts::SETTINGS)
+            && self.settings.bool("E2E_Enable") == Some(false)
+        {
+            self.forget_e2e_settings();
+            self.mark(Dirty::SETTINGS);
+        }
+        let next_since = d.next_since;
+        self.apply_parts(d);
+        if next_since.is_some() {
+            self.last_sync = next_since;
+        }
+        self.realtime.snapshot_applied();
+        self.mark(Dirty::SYNC);
+    }
+
+    /// Applies the owed parts asked alone (`sync::fetch_owed`): no sync
+    /// (rooms, subscriptions and [`Self::last_sync`] stay).
+    pub fn apply_owed(&mut self, mut d: DeltaData) {
+        if let Some(me) = d.me.take() {
+            self.snapshot_me(me, d.started_at);
+        }
+        // The owed parts not asked now.
+        let left = self.owed.parts.without(self.owed.retry);
+        self.apply_parts(d);
+        self.owed.parts = self.owed.parts | left;
+    }
+
+    /// The optional parts of a delta but `me`: each that arrived; what did
+    /// not is owed.
+    fn apply_parts(&mut self, d: DeltaData) {
+        let started = d.started_at;
+        self.owed = d.owed;
+        if d.server_info.is_some() {
+            self.server_info = d.server_info;
+            self.mark(Dirty::SERVER_INFO);
+        }
         if let Some(p) = d.permissions {
-            for perm in p.update {
-                if self.permissions.get(&perm.id) != Some(&perm.roles) {
-                    self.permissions.insert(perm.id, perm.roles);
+            if d.permissions_full {
+                let all = p.update.into_iter().map(|p| (p.id, p.roles)).collect();
+                if self.permissions != all {
+                    self.permissions = all;
                     self.mark(Dirty::PERMISSIONS);
                 }
-            }
-            for removed in p.remove {
-                if self.permissions.remove(&removed.id).is_some() {
-                    self.mark(Dirty::PERMISSIONS);
+            } else {
+                for perm in p.update {
+                    if self.permissions.get(&perm.id) != Some(&perm.roles) {
+                        self.permissions.insert(perm.id, perm.roles);
+                        self.mark(Dirty::PERMISSIONS);
+                    }
+                }
+                for removed in p.remove {
+                    if self.permissions.remove(&removed.id).is_some() {
+                        self.mark(Dirty::PERMISSIONS);
+                    }
                 }
             }
+            self.permissions_since = self.permissions_since.max(d.parts_since);
         }
         if let Some(e) = d.custom_emoji {
-            for emoji in e.update {
-                self.apply_custom_emoji(Change::Updated, emoji);
-            }
-            for removed in e.remove {
-                if self.emoji.remove(&removed.id) {
-                    self.mark(Dirty::EMOJI);
+            if d.custom_emoji_full {
+                self.emoji.set_all(e.update);
+                self.mark(Dirty::EMOJI);
+            } else {
+                for emoji in e.update {
+                    self.set_custom_emoji(Change::Updated, emoji);
+                }
+                for removed in e.remove {
+                    if self.emoji.remove(&removed.id) {
+                        self.mark(Dirty::EMOJI);
+                    }
                 }
             }
+            self.reapply_realtime_emoji(started);
+            self.emoji_since = self.emoji_since.max(d.parts_since);
         }
         if let Some(settings) = d.settings {
             self.settings = Settings::from_list(settings);
@@ -350,11 +435,6 @@ impl Workspace {
         }
         self.reapply_realtime_config(started);
         self.snapshot_presence(&d.presence, d.presence_full, started);
-        if d.next_since.is_some() {
-            self.last_sync = d.next_since;
-        }
-        self.realtime.snapshot_applied();
-        self.mark(Dirty::SYNC);
     }
 
     /// A subscription from a REST snapshot: skipped when realtime removed the

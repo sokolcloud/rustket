@@ -2733,8 +2733,9 @@ const GAP_GROUPS: &[GapGroup] = &[
         who: "livechat managers and monitors: the public livechat texts (the widget's title, \
               offline message, conversation-finished text) they set through \
               livechat/appearance, with no length limit",
-        size: "a page of public settings up to 64 MiB (JSON_BODY_MAX); every setting for the \
-               administrators' editor (private-settings/get) up to 256 MiB (METHOD_BODY_MAX); \
+        size: "every public setting (public-settings/get), or a page of them (settings.public, the \
+               fallback), up to 64 MiB (JSON_BODY_MAX); every setting for the administrators' \
+               editor (private-settings/get) up to 256 MiB (METHOD_BODY_MAX); \
                one changed setting on the public-settings or private-settings stream in a DDP \
                frame of up to 16 MiB (SessionOptions::max_message_size) of text, built into at \
                most 512 MiB (ELEMENT_HARD_CAP) of weight",
@@ -3739,6 +3740,11 @@ const RECORDS_NOT_A_GATE: &[(&str, &str)] = &[
     (
         "TeamRoomOfUser",
         "the derive: its `room` (flatten) goes through Room's gate, the rest is a flag",
+    ),
+    (
+        "Setting",
+        "the derive: settings_public_all reads public-settings/get one setting at a time, each \
+         within the element cap and all within the answer's kept bytes; Setting is a GAP type",
     ),
     (
         "ServiceRecovery",

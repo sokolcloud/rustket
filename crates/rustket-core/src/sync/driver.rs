@@ -5,8 +5,9 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use rocketchat::{RcDate, RestClient};
+use tokio::sync::watch;
 
-use super::{DeltaData, InitialData, RoomSync, delta_sync, sync_room};
+use super::{DeltaData, InitialData, OPTIONAL_WAIT, RoomSync, SyncSince, delta_beside, sync_room};
 use crate::Workspace;
 
 /// The sync state of one server session.
@@ -119,22 +120,61 @@ pub fn room_marks<'a>(
         .collect()
 }
 
-/// The delta since `since`, then the room syncs of `rooms` (concurrently).
+/// How long a resync's room syncs wait for the open rooms' watches.
+const WATCH_WAIT: Duration = Duration::from_secs(2);
+
+/// The `rooms_ready` of [`fetch_resync`]: over once every watch being
+/// obtained was answered, at most after 2 s; at once when none is. The
+/// sender of each of `answered` goes with the answer.
+pub fn watches_ready(
+    answered: Vec<watch::Receiver<()>>,
+) -> impl Future<Output = ()> + Send + 'static {
+    let all = futures::future::join_all(
+        answered
+            .into_iter()
+            .map(|mut w| async move { while w.changed().await.is_ok() {} }),
+    );
+    async move {
+        let _ = tokio::time::timeout(WATCH_WAIT, all).await;
+    }
+}
+
+/// The delta since `since` ([`SyncSince::of`]) and, at the same time, the
+/// room syncs of `rooms`, which start once `rooms_ready` is over (the room
+/// watches a caller wants to be up first, so that a deletion is in one of
+/// the two; bounded by the caller). Read the rooms' times ([`room_marks`])
+/// before. Optional parts of the delta are waited for at most
+/// [`OPTIONAL_WAIT`] once everything else is in.
 pub async fn fetch_resync(
     rest: &RestClient,
-    since: RcDate,
+    since: impl Into<SyncSince>,
     rooms: Vec<(String, RcDate)>,
+    rooms_ready: impl Future<Output = ()>,
 ) -> (
     rocketchat::Result<DeltaData>,
     Vec<rocketchat::Result<RoomSync>>,
 ) {
-    let delta = delta_sync(rest, since).await;
-    let rooms = futures::future::join_all(rooms.into_iter().map(|(rid, ts)| {
-        let rest = rest.clone();
-        async move { sync_room(&rest, &rid, ts).await }
-    }))
-    .await;
-    (delta, rooms)
+    fetch_resync_within(rest, since.into(), rooms, rooms_ready, OPTIONAL_WAIT).await
+}
+
+pub(super) async fn fetch_resync_within(
+    rest: &RestClient,
+    since: SyncSince,
+    rooms: Vec<(String, RcDate)>,
+    rooms_ready: impl Future<Output = ()>,
+    wait: Duration,
+) -> (
+    rocketchat::Result<DeltaData>,
+    Vec<rocketchat::Result<RoomSync>>,
+) {
+    let rooms = async {
+        if rooms.is_empty() {
+            return Vec::new();
+        }
+        rooms_ready.await;
+        futures::future::join_all(rooms.iter().map(|(rid, ts)| sync_room(rest, rid, *ts))).await
+    };
+    delta_beside(rest, since, wait, rooms).await
 }
 
 /// Applies a resync: the delta if it arrived, and every room sync that did

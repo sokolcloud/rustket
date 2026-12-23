@@ -27,11 +27,11 @@ use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::indicators::IndicatorScheme;
 use rustket_core::permissions;
 use rustket_core::reads::{mark_clears, newest_from_others};
-use rustket_core::sync::RoomSync;
+use rustket_core::sync::{RoomSync, driver};
 use rustket_core::timeline::{DeliveryState, PageTicket};
 use rustket_core::typing::TypingLabel;
 use rustket_core::workspace::{Changes, ConnectionState};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 
 use super::Account;
@@ -555,6 +555,8 @@ struct OpenRoom {
     lists: BTreeMap<u64, lists::OpenList>,
     /// The watch and the session generation it belongs to.
     watch: Option<(u64, RoomWatch)>,
+    /// Ends (its sender goes) once the watch asked last was answered.
+    watch_answered: Option<watch::Receiver<()>>,
     /// A watch is being obtained under this session generation.
     watching: Option<u64>,
     /// The error of the last history page, while the timeline shows it failed.
@@ -1590,15 +1592,35 @@ fn ensure_watch(actor: &mut Actor, rid: &str) {
         return;
     }
     room.watching = Some(generation);
+    let (answering, answered) = watch::channel(());
+    room.watch_answered = Some(answered);
     let (tx, rid) = (actor.done_tx.clone(), rid.to_owned());
     tokio::spawn(async move {
         let result = Box::new(session.session().watch_room(&rid).await);
+        drop(answering);
         let _ = tx.send(Done::Room(RoomDone::Watched {
             generation,
             rid,
             result,
         }));
     });
+}
+
+/// Asks the watch of every open room that has none, and is over once every
+/// watch being obtained was answered, at most after 2 s
+/// (`driver::watches_ready`): what a resync's room syncs wait for.
+pub(super) fn watches_ready(actor: &mut Actor) -> impl Future<Output = ()> + Send + 'static {
+    for rid in open_rids(actor) {
+        ensure_watch(actor, &rid);
+    }
+    let generation = actor.session.generation;
+    let rooms = actor.rooms.rooms.values();
+    driver::watches_ready(
+        rooms
+            .filter(|r| r.watching == Some(generation))
+            .filter_map(|r| r.watch_answered.clone())
+            .collect(),
+    )
 }
 
 fn watched(actor: &mut Actor, generation: u64, rid: &str, result: rocketchat::Result<RoomWatch>) {

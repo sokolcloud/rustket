@@ -607,6 +607,56 @@ async fn sync_failure_retries_and_resync_coalesces() {
     assert!(s.sync_error.is_none());
 }
 
+/// What a load did not bring is asked again after a while; the answer is
+/// applied, unless a sync has started since.
+#[tokio::test]
+async fn owed_parts_of_a_load_are_retried() {
+    use rocketchat::models::Permission;
+    use rustket_core::sync::{DeltaData, Owed, Parts};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid, _) = app_with(dir.path(), Some("A"), vec![]);
+    // The first load starts more than a later one.
+    let _ = app.update(loaded(&app, &sid, initial(user("A", "alice"), &[])));
+    let whole = app.update(loaded(&app, &sid, initial(user("A", "alice"), &[])));
+    let mut data = initial(user("A", "alice"), &[]);
+    data.owed = Owed {
+        parts: Parts::PERMISSIONS,
+        retry: Parts::PERMISSIONS,
+        retry_after: None,
+    };
+    let t = app.update(loaded(&app, &sid, data));
+    assert_eq!(t.units(), whole.units() + 1, "retry scheduled");
+    let s = &app.servers[&sid];
+    assert!(s.sync_error.is_none(), "no banner");
+    let epoch = s.generation;
+    let seq = (0..100).find(|n| s.owed_sync.is_current(*n)).unwrap();
+    let answer = |seq| {
+        let p = rocketchat::models::UpdatedSince {
+            update: vec![Permission {
+                id: "pin-message".into(),
+                roles: vec!["user".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let data = DeltaData {
+            permissions: Some(p),
+            permissions_full: true,
+            ..Default::default()
+        };
+        Message::OwedLoaded(sid.clone(), epoch, seq, Box::new(data))
+    };
+    let _ = app.update(answer(seq - 1));
+    let known = |app: &App| {
+        let ws = &app.servers[&sid].workspace;
+        ws.permission_roles("pin-message").is_some()
+    };
+    assert!(!known(&app), "an answer older than a sync was applied");
+    let _ = app.update(answer(seq));
+    assert!(known(&app));
+    assert!(app.servers[&sid].workspace.owed().parts.is_empty());
+}
+
 // --- rooms (review #19) -----------------------------------------------------------------
 
 #[tokio::test]

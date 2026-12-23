@@ -1349,3 +1349,192 @@ async fn push_token_remove_other_errors_stay_errors() {
     let c = client(&format!("http://127.0.0.1:{port}"));
     assert!(c.push_token_remove("tok").await.is_err());
 }
+
+// --- every public setting ---------------------------------------------------
+
+/// `n` settings as `settings.public` serves them: at most 100 a page.
+fn settings_page(req: &str, n: usize) -> String {
+    let offset: usize = req
+        .split_once("offset=")
+        .and_then(|(_, r)| r.split(['&', ' ']).next())
+        .and_then(|o| o.parse().ok())
+        .unwrap();
+    let page: Vec<Value> = (offset..n.min(offset + 100))
+        .map(|i| json!({"_id": format!("s{i}"), "value": i, "enterprise": false}))
+        .collect();
+    let body = json!({"settings": page, "count": page.len(), "offset": offset, "total": n,
+                      "success": true});
+    json_ok(&body.to_string())
+}
+
+/// The whole list in the frame of `public-settings/get`, as Rocket.Chat 8.9
+/// sends it.
+fn settings_frame(n: usize) -> String {
+    let all: Vec<Value> = (0..n)
+        .map(|i| json!({"_id": format!("s{i}"), "value": i, "enterprise": false}))
+        .collect();
+    let frame = json!({"msg": "result", "id": "1", "result": all});
+    json_ok(&json!({"message": frame.to_string()}).to_string())
+}
+
+const SETTINGS_METHOD: &str = "POST /api/v1/method.call/public-settings:get ";
+
+/// One request brings every public setting, the same list as the pages.
+#[tokio::test]
+async fn all_public_settings_come_in_one_request() {
+    let (pa, log) = serve(|req| {
+        Some(if req.starts_with(SETTINGS_METHOD) {
+            settings_frame(393)
+        } else {
+            settings_page(req, 393)
+        })
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let one = c.settings_public_all().await.unwrap();
+    {
+        let reqs = log.lock().unwrap();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert!(reqs[0].starts_with(SETTINGS_METHOD), "{}", reqs[0]);
+        let frame: Value =
+            serde_json::from_str(body_json(&reqs[0])["message"].as_str().unwrap()).unwrap();
+        assert_eq!(frame["method"], "public-settings/get");
+        assert_eq!(frame["params"], json!([]));
+    }
+    // A server without the method: the pages, the same list.
+    let (pb, log) = serve(|req| {
+        Some(if req.starts_with("POST ") {
+            http_response("404 Not Found", &[], "Not Found")
+        } else {
+            settings_page(req, 393)
+        })
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pb}"));
+    assert_eq!(c.settings_public_all().await.unwrap(), one);
+    assert_eq!(one.len(), 393);
+    assert_eq!(log.lock().unwrap().len(), 5);
+}
+
+/// The answer of the dev server (8.9.1), cut to a few settings.
+#[tokio::test]
+async fn the_settings_method_as_the_server_answers_it() {
+    let (pa, _) = serve(|_| {
+        Some(json_ok(include_str!(
+            "fixtures/method_call_public_settings.json"
+        )))
+    })
+    .await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let all = c.settings_public_all().await.unwrap();
+    assert_eq!(all.len(), 8);
+    let of = |id: &str| all.iter().find(|s| s.id == id).unwrap();
+    assert!(of("Site_Name").as_str().is_some());
+    assert!(of("E2E_Enable").as_bool().is_some());
+    assert!(of("Assets_logo").value.is_object());
+    assert!(of("AI_Intelligent_Search_Enabled").modules.is_some());
+}
+
+/// Every answer that brings no list leads to the pages: the method unknown,
+/// not allowed or limited, a proxy that blocks it (with any status), an
+/// answer that is no list or an empty one.
+#[tokio::test]
+async fn a_refused_settings_method_falls_back_to_the_pages() {
+    let method = |error: Value| {
+        let frame = json!({"msg": "result", "id": "1", "error": error});
+        bad_request(&json!({"message": frame.to_string(), "success": false}).to_string())
+    };
+    let result = |result: Value| {
+        let frame = json!({"msg": "result", "id": "1", "result": result});
+        json_ok(&json!({"message": frame.to_string()}).to_string())
+    };
+    for (what, answer) in [
+        (
+            "unknown",
+            method(json!({"isClientSafe": true, "error": 404,
+                "reason": "Method 'public-settings/get' not found",
+                "message": "Method 'public-settings/get' not found [404]",
+                "errorType": "Meteor.Error"})),
+        ),
+        (
+            "not allowed",
+            method(json!({"error": "error-not-allowed", "errorType": "Meteor.Error"})),
+        ),
+        (
+            "limited",
+            method(json!({"error": "too-many-requests", "details": {"timeToReset": 5000}})),
+        ),
+        ("blocked", http_response("403 Forbidden", &[], "no")),
+        ("no session", http_response("401 Unauthorized", &[], "")),
+        (
+            "a block page",
+            http_response(
+                "200 OK",
+                &[("content-type", "text/html")],
+                "<html>Rejected</html>",
+            ),
+        ),
+        ("nothing", http_response("200 OK", &[], "")),
+        ("no frame", json_ok(r#"{"success":true}"#)),
+        (
+            "not implemented",
+            http_response("501 Not Implemented", &[], ""),
+        ),
+        (
+            "filtered",
+            http_response("503 Service Unavailable", &[], "no"),
+        ),
+        ("null", result(Value::Null)),
+        ("a delta", result(json!({"update": [], "remove": []}))),
+        ("empty", result(json!([]))),
+    ] {
+        let (pa, log) = serve(move |req| {
+            Some(if req.starts_with("POST ") {
+                answer.clone()
+            } else {
+                settings_page(req, 3)
+            })
+        })
+        .await;
+        let c = client(&format!("http://127.0.0.1:{pa}"));
+        let all = c.settings_public_all().await;
+        assert_eq!(all.unwrap().len(), 3, "{what}");
+        assert_eq!(log.lock().unwrap().len(), 2, "{what}");
+    }
+}
+
+/// A proxy that swallows the method's request: the pages after a sixth of
+/// the API timeout.
+#[tokio::test]
+async fn a_silent_settings_method_falls_back_to_the_pages() {
+    let (pa, log) = serve(|req| (!req.starts_with("POST ")).then(|| settings_page(req, 3))).await;
+    let config = RestConfig {
+        api_timeout: Duration::from_secs(12),
+        ..RestConfig::default()
+    };
+    let c = client_with(&format!("http://127.0.0.1:{pa}"), config);
+    let all = tokio::time::timeout(Duration::from_secs(10), c.settings_public_all());
+    assert_eq!(all.await.unwrap().unwrap().len(), 3);
+    assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+/// A server that fails both ways is an error, and one out of reach or an
+/// answer past the client's bounds is one without the pages.
+#[tokio::test]
+async fn failed_settings_are_an_error() {
+    let (pa, log) = serve(|_| Some(http_response("502 Bad Gateway", &[], "bad"))).await;
+    let c = client(&format!("http://127.0.0.1:{pa}"));
+    let e = c.settings_public_all().await.unwrap_err();
+    assert!(matches!(e, Error::Status { status: 502, .. }), "{e:?}");
+    assert_eq!(log.lock().unwrap().len(), 2);
+
+    let (pa, log) = serve(|_| Some(settings_frame(200))).await;
+    let config = RestConfig {
+        answer_kept_cap: 10_000,
+        ..RestConfig::default()
+    };
+    let c = client_with(&format!("http://127.0.0.1:{pa}"), config);
+    let e = c.settings_public_all().await.unwrap_err();
+    assert!(matches!(e, Error::BodyTooLarge), "{e:?}");
+    assert_eq!(log.lock().unwrap().len(), 1);
+}

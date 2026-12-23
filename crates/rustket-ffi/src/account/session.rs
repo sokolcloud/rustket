@@ -15,7 +15,7 @@ use rustket_core::session::{
     Followup, SessionHandle, SessionSpec, apply_event_for, parse_pins, tls_for,
 };
 use rustket_core::sync::driver::{self, After, Fetch, SyncDriver};
-use rustket_core::sync::{DeltaData, InitialData, RoomSync};
+use rustket_core::sync::{DeltaData, InitialData, OwedDriver, RoomSync, SyncSince, fetch_owed};
 use rustket_core::workspace::ConnectionState;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
@@ -58,7 +58,12 @@ pub(super) struct SessionState {
     /// so that one which comes after its retry ran or was replaced (a
     /// network change runs it at once) does nothing.
     retry_seq: u64,
-    /// Replaces the retry delay of a failed sync (the facade's tests).
+    /// Retries of what the last sync did not bring (`Workspace::owed`).
+    owed: OwedDriver,
+    /// The timer of `owed`.
+    owed_timer: Option<AbortHandle>,
+    /// Replaces the retry delays of a failed sync and of its owed parts (the
+    /// facade's tests).
     retry_delay: Option<Duration>,
 }
 
@@ -66,6 +71,15 @@ impl SessionState {
     fn clear_retry(&mut self) {
         self.retry = None;
         if let Some(timer) = self.retry_timer.take() {
+            timer.abort();
+        }
+    }
+
+    /// The owed parts are asked by the sync that starts now, or the session
+    /// ends: a retry waiting or running for them counts no more.
+    fn cancel_owed(&mut self) {
+        self.owed.cancel();
+        if let Some(timer) = self.owed_timer.take() {
             timer.abort();
         }
     }
@@ -124,7 +138,9 @@ pub(super) fn set_retry_delay_for_tests(actor: &mut Actor, delay: Duration) {
 /// For the facade's own tests (Rust only, not exported to the apps).
 impl Account {
     /// Sets the delay before a failed sync of this account's actor is
-    /// retried (`sync::driver::backoff` by default) for every later failure.
+    /// retried (`sync::driver::backoff` by default), and before what a sync
+    /// did not bring is asked again (`sync::OwedDriver`), for every later
+    /// failure.
     #[doc(hidden)]
     pub fn set_sync_retry_delay_for_tests(&self, delay: Duration) {
         let _ = self.send(Cmd::Life(lifecycle::LifeCmd::TestRetryDelay(delay)));
@@ -152,6 +168,18 @@ pub(crate) enum SessionDone {
         generation: u64,
         /// `SessionState::retry_seq` when the timer was armed.
         seq: u64,
+    },
+    /// The delay before the owed parts are asked again is over.
+    RetryOwed {
+        generation: u64,
+        /// `OwedRetry::seq`.
+        seq: u64,
+    },
+    /// The answers to the owed parts asked alone.
+    Owed {
+        generation: u64,
+        seq: u64,
+        data: Box<DeltaData>,
     },
 }
 
@@ -259,6 +287,7 @@ fn stop_with(actor: &mut Actor, away: bool) -> Option<Closing> {
     s.reconnect = None;
     s.error = None;
     s.clear_retry();
+    s.cancel_owed();
     s.generation += 1;
     s.driver.restart();
     let handle = s.handle.take().or(queued)?;
@@ -492,6 +521,9 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
         return;
     };
     let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
+    if fetch != Fetch::Nothing {
+        actor.session.cancel_owed();
+    }
     match fetch {
         Fetch::Nothing => {}
         Fetch::Initial => {
@@ -512,8 +544,13 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             let open = rooms::open_rids(actor);
             let marks = driver::room_marks(&mut actor.ws, open.iter().map(String::as_str));
             let synced = marks.iter().map(|(rid, _)| rid.clone()).collect();
+            let since = SyncSince::of(&actor.ws, since);
+            // Rooms without a watch (after a resume, or where the server
+            // refused it) get theirs beside the sync, and their room syncs
+            // wait for it: a deletion is in the one or on the other.
+            let ready = rooms::watches_ready(actor);
             tokio::spawn(async move {
-                let (delta, rooms) = driver::fetch_resync(&rest, since, marks).await;
+                let (delta, rooms) = driver::fetch_resync(&rest, since, marks, ready).await;
                 let _ = tx.send(Done::Session(SessionDone::Resynced {
                     generation,
                     started,
@@ -576,7 +613,61 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
                 resync(actor);
             }
         }
+        SessionDone::RetryOwed { generation, seq } => {
+            if owed_is_current(actor, generation, seq) {
+                actor.session.owed_timer = None;
+                ask_owed(actor, seq);
+            }
+        }
+        SessionDone::Owed {
+            generation,
+            seq,
+            data,
+        } => {
+            // Else older than what a sync started since brings.
+            if owed_is_current(actor, generation, seq) {
+                actor.ws.apply_owed(*data);
+                retry_owed_later(actor);
+            }
+        }
     }
+}
+
+fn owed_is_current(actor: &Actor, generation: u64, seq: u64) -> bool {
+    generation == actor.session.generation
+        && actor.session.owed.is_current(seq)
+        && actor.is_signed_in()
+}
+
+/// Asks what the last sync did not bring again after a while, if anything.
+fn retry_owed_later(actor: &mut Actor) {
+    let Some(retry) = actor.session.owed.schedule(actor.ws.owed()) else {
+        return;
+    };
+    let delay = actor.session.retry_delay.unwrap_or(retry.delay);
+    tracing::debug!(server = %actor.sid, ?delay, "parts of the sync are owed");
+    let (tx, generation, seq) = (actor.done_tx.clone(), actor.session.generation, retry.seq);
+    let timer = actor.timers.spawn(async move {
+        tokio::time::sleep(delay).await;
+        let _ = tx.send(Done::Session(SessionDone::RetryOwed { generation, seq }));
+    });
+    actor.session.owed_timer = Some(timer);
+}
+
+/// Asks the owed parts alone. Without a session the next one's sync does.
+fn ask_owed(actor: &Actor, seq: u64) {
+    let (Some(rest), Some(from)) = (session_rest(actor), SyncSince::owed_by(&actor.ws)) else {
+        return;
+    };
+    let (tx, generation) = (actor.done_tx.clone(), actor.session.generation);
+    tokio::spawn(async move {
+        let data = Box::new(fetch_owed(&rest, from).await);
+        let _ = tx.send(Done::Session(SessionDone::Owed {
+            generation,
+            seq,
+            data,
+        }));
+    });
 }
 
 /// The user name on the server entry follows the loaded `/me`.
@@ -609,7 +700,10 @@ fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
         super::push::session_synced(actor);
     }
     match actor.session.driver.finished(error) {
-        After::Idle => actor.session.clear_retry(),
+        After::Idle => {
+            actor.session.clear_retry();
+            retry_owed_later(actor);
+        }
         After::Resync => {
             actor.session.clear_retry();
             resync(actor);
@@ -794,5 +888,65 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Permissions that failed are asked again by a timer; a sync that
+    /// starts meanwhile asks them itself, and an older answer to the retry
+    /// is dropped.
+    #[test]
+    fn an_owed_answer_older_than_a_sync_is_dropped() {
+        use rocketchat::models::Permission;
+        use rustket_core::sync::{Owed, Parts};
+        let (_rk, _listener, mut actor) = signed_in_actor();
+        let _rt = runtime::runtime().unwrap().enter();
+        set_retry_delay_for_tests(&mut actor, Duration::ZERO);
+        let owed = Owed {
+            parts: Parts::PERMISSIONS,
+            retry: Parts::PERMISSIONS,
+            retry_after: None,
+        };
+        let generation = actor.session.generation;
+        actor.session.driver.syncing = true;
+        done(
+            &mut actor,
+            SessionDone::Resynced {
+                generation,
+                started: rooms::SyncStart::default(),
+                delta: Box::new(Ok(DeltaData {
+                    next_since: Some(rocketchat::RcDate::now()),
+                    owed,
+                    ..DeltaData::default()
+                })),
+                synced: Vec::new(),
+                rooms: Vec::new(),
+            },
+        );
+        let Done::Session(SessionDone::RetryOwed { seq, .. }) = next_done(&mut actor) else {
+            panic!("no retry of the owed parts");
+        };
+        let answer = |role: &str| {
+            let mut data = DeltaData {
+                permissions_full: true,
+                permissions: Some(Default::default()),
+                ..DeltaData::default()
+            };
+            data.permissions.as_mut().unwrap().update = vec![Permission {
+                id: "pin-message".into(),
+                roles: vec![role.into()],
+                ..Default::default()
+            }];
+            SessionDone::Owed {
+                generation,
+                seq,
+                data: Box::new(data),
+            }
+        };
+        done(&mut actor, answer("user"));
+        assert_eq!(actor.ws.owed(), Owed::default());
+        assert!(actor.ws.permission_roles("pin-message").is_some());
+        // As when a sync started: `seq` is no longer the current one.
+        done(&mut actor, answer("stale"));
+        let roles = actor.ws.permission_roles("pin-message").unwrap();
+        assert_eq!(roles, ["user".to_owned()]);
     }
 }

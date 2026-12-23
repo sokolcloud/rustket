@@ -209,6 +209,10 @@ pub enum Message {
     Resynced(ServerId, u64, Res<Box<DeltaData>>, Vec<Res<RoomSync>>),
     /// Retry a failed initial load / delta sync.
     RetrySync(ServerId, u64),
+    /// Ask the parts the last sync did not bring again: session generation,
+    /// `OwedRetry::seq`.
+    RetryOwed(ServerId, u64, u64),
+    OwedLoaded(ServerId, u64, u64, Box<DeltaData>),
     /// A queued room link was not resolved in time.
     RoomLinkExpired(ServerId, u64),
     /// The room of a link the workspace did not have (a channel the user

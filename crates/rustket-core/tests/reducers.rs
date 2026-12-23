@@ -445,7 +445,7 @@ fn apply_delta_merges_everything() {
         me: me(UserStatus::Online),
         subscriptions: vec![sub("r1", "s1", 1_000)],
         rooms: vec![room("r1", 1_000)],
-        permissions: vec![
+        permissions: Some(vec![
             Permission {
                 id: "p-keep".into(),
                 roles: vec!["user".into()],
@@ -456,12 +456,12 @@ fn apply_delta_merges_everything() {
                 roles: vec!["user".into()],
                 updated_at: None,
             },
-        ],
-        custom_emoji: vec![CustomEmoji {
+        ]),
+        custom_emoji: Some(vec![CustomEmoji {
             id: "e1".into(),
             name: "parrot".into(),
             ..Default::default()
-        }],
+        }]),
         next_since: Some(ts(1)),
         ..Default::default()
     });

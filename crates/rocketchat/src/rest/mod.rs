@@ -551,7 +551,13 @@ impl RestClient {
         anonymous: bool,
     ) -> Result<Value> {
         let result = self
-            .method_call_into(name, params, anonymous, record::ValueSlot::new("result"))
+            .method_call_into(
+                name,
+                params,
+                anonymous,
+                record::METHOD_BODY_MAX,
+                record::ValueSlot::new("result"),
+            )
             .await?;
         Ok(result.found.unwrap_or(Value::Null))
     }
