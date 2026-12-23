@@ -21,7 +21,7 @@ use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, PostBlock};
 use rustket_core::room_list::{self as core_list, Avatar};
 use rustket_core::system_text::{self, Arg};
-use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem};
+use rustket_core::timeline::{DeliveryState, Timeline, TimelineItem, continues_author};
 use rustket_core::typing::TypingLabel;
 use rustket_core::workspace::RoomEntry;
 
@@ -358,6 +358,17 @@ pub struct MessageRow {
     /// holds.
     #[uniffi(default)]
     pub call: Option<VideoCallCard>,
+    /// The row continues the group of the row before it in
+    /// `TimelineSnapshot.rows`, as the desktop groups messages, by the
+    /// server's `Message_GroupingPeriod`: draw it without avatar and name.
+    /// The host still starts a group under a day line and under the unread
+    /// divider it draws (both hang on the device). `false` for the first
+    /// row, so for a thread's first loaded reply, and for a thread's parent.
+    /// The oldest row can turn `true` when an older page arrives, and a row
+    /// either way when the one before it comes, goes or changes, or when the
+    /// server's period changes: its `revision` changes with it.
+    #[uniffi(default = false)]
+    pub follows_previous: bool,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -727,14 +738,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         shown: input.shown,
         calls: input.calls,
     };
-    // The newest rows, which a room shows first, draw on the pool first.
-    let pool = Cell::new(PUBLISH_POOL);
-    let mut rows: Vec<MessageRow> = items
-        .iter()
-        .rev()
-        .map(|i| message_row(i, &cx, &pool))
-        .collect();
-    rows.reverse();
+    let rows = message_rows(&items, &cx);
     let (id, resets) = t.epoch();
     let pagination = &t.pagination;
     let history_error = pagination.error.as_deref().map(|e| {
@@ -812,18 +816,17 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
         shown: input.shown,
         calls: input.calls,
     };
-    let pool = Cell::new(PUBLISH_POOL);
-    let mut rows: Vec<MessageRow> = t
-        .iter()
-        .rev()
-        .filter(|i| shown(&i.message))
-        .map(|i| message_row(i, &cx, &pool))
-        .collect();
-    rows.reverse();
-    let parent = t
-        .parent()
-        .filter(|p| shown(p))
-        .map(|p| row_of(p, &DeliveryState::Sent, &cx, &Cell::new(MAX_ROW_WEIGHT)));
+    let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
+    let rows = message_rows(&items, &cx);
+    let parent = t.parent().filter(|p| shown(p)).map(|p| {
+        row_of(
+            p,
+            None,
+            &DeliveryState::Sent,
+            &cx,
+            &Cell::new(MAX_ROW_WEIGHT),
+        )
+    });
     let sent_replies = t.iter().filter(|i| !i.is_pending()).count() as u64;
     let replies = t
         .parent()
@@ -1213,18 +1216,32 @@ fn thread_summary(m: &Message, cx: &RowContext<'_>) -> Option<ThreadSummary> {
     })
 }
 
-/// The row of `item`. Its content weighs at most [`MAX_ROW_WEIGHT`] and
+/// The rows of `items`, the shown messages of a timeline, oldest first. The
+/// newest, which a room shows first, draw on the snapshot's pool first.
+fn message_rows(items: &[&TimelineItem], cx: &RowContext<'_>) -> Vec<MessageRow> {
+    let pool = Cell::new(PUBLISH_POOL);
+    let mut rows: Vec<MessageRow> = items
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, item)| {
+            let prev = i.checked_sub(1).map(|p| &items[p].message);
+            row_of(&item.message, prev, &item.state, cx, &pool)
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+/// The row of message `m` in delivery state `state`; `prev`: the message of
+/// the row before it. Its content weighs at most [`MAX_ROW_WEIGHT`] and
 /// [`ROW_ALLOWANCE`] plus what is left of `pool`, which takes what it
 /// weighs above the allowance. The attachments without their texts come
 /// first, within half of that limit; then the body, from what is left (at
 /// least the other half); then the attachments' texts.
-fn message_row(item: &TimelineItem, cx: &RowContext<'_>, pool: &Cell<usize>) -> MessageRow {
-    row_of(&item.message, &item.state, cx, pool)
-}
-
-/// [`message_row`] of message `m` in delivery state `state`.
 fn row_of(
     m: &Message,
+    prev: Option<&Message>,
     state: &DeliveryState,
     cx: &RowContext<'_>,
     pool: &Cell<usize>,
@@ -1275,6 +1292,8 @@ fn row_of(
         encrypted: encryption::mark(cx.shown, m),
         collapsed: author_mark(cx.ws, &m.rid, m).map(Collapsed::from),
         call: calls::card(m, cx.ws, cx.url, cx.calls),
+        follows_previous: prev
+            .is_some_and(|p| continues_author(p, m, cx.ws.settings().grouping_period_secs())),
         delivery: match state {
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
@@ -3997,6 +4016,137 @@ mod tests {
             format!("{a:?}"),
             "Asset { bytes: 3, content_type: Some(\"image/png\"), letter: true }"
         );
+    }
+
+    fn follows(s: &TimelineSnapshot) -> Vec<(&str, bool)> {
+        s.rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.follows_previous))
+            .collect()
+    }
+
+    /// The groups go by the rows shown: a hidden system message between two
+    /// messages does not part them, a shown one does; so do another author,
+    /// an alias and a message that is not groupable.
+    #[test]
+    fn rows_follow_the_row_before_them() {
+        let mut ws = open();
+        for m in [
+            msg("a1", 0, "bob", json!({})),
+            msg("a2", 1_000, "bob", json!({})),
+            // `ul` is hidden by the room, `uj` is not.
+            msg("hidden", 2_000, "bob", json!({"t": "ul"})),
+            msg("a3", 3_000, "bob", json!({})),
+            msg("shown", 4_000, "bob", json!({"t": "uj"})),
+            msg("a4", 5_000, "bob", json!({})),
+            msg("bot1", 6_000, "bob", json!({"alias": "Build"})),
+            msg("bot2", 7_000, "bob", json!({"alias": "Build"})),
+            msg("bot3", 8_000, "bob", json!({"alias": "Deploy"})),
+            msg("c1", 9_000, "carol", json!({})),
+            msg("c2", 10_000, "carol", json!({"groupable": false})),
+            msg("c3", 309_999, "carol", json!({})),
+            msg("c4", 609_998, "carol", json!({})),
+            msg("c5", 909_998, "carol", json!({})),
+        ] {
+            ws.apply_message(m);
+        }
+        let s = snap(&ws);
+        assert_eq!(
+            follows(&s),
+            [
+                ("a1", false),
+                ("a2", true),
+                ("a3", true),
+                ("shown", false),
+                ("a4", false),
+                ("bot1", false),
+                ("bot2", true),
+                ("bot3", false),
+                ("c1", false),
+                ("c2", false),
+                ("c3", false),
+                ("c4", true),
+                ("c5", false),
+            ]
+        );
+        // The device's own lines are the host's: the row under the divider
+        // still says what the two messages say.
+        assert_eq!(s.unread_divider_id.as_deref(), Some("a3"));
+    }
+
+    /// Only the row whose neighbour changed gets a new `revision`.
+    #[test]
+    fn a_neighbour_changes_follows_previous_and_the_revision() {
+        let mut ws = open();
+        for (id, at) in [("b", 2_000), ("c", 3_000), ("d", 63_000)] {
+            ws.apply_message(msg(id, at, "bob", json!({})));
+        }
+        let revisions = |s: &TimelineSnapshot| -> HashMap<String, u64> {
+            s.rows.iter().map(|r| (r.id.clone(), r.revision)).collect()
+        };
+        let before = snap(&ws);
+        assert_eq!(follows(&before), [("b", false), ("c", true), ("d", true)]);
+        // An older message above the first row.
+        ws.apply_message(msg("a", 1_000, "bob", json!({})));
+        let older = snap(&ws);
+        assert_eq!(
+            follows(&older),
+            [("a", false), ("b", true), ("c", true), ("d", true)]
+        );
+        let (old, new) = (revisions(&before), revisions(&older));
+        assert_ne!(old["b"], new["b"]);
+        assert_eq!((old["c"], old["d"]), (new["c"], new["d"]));
+        // The server's period.
+        setting(&mut ws, "Message_GroupingPeriod", json!(60));
+        let short = snap(&ws);
+        assert_eq!(
+            follows(&short),
+            [("a", false), ("b", true), ("c", true), ("d", false)]
+        );
+        let (old, new) = (new, revisions(&short));
+        assert_ne!(old["d"], new["d"]);
+        for id in ["a", "b", "c"] {
+            assert_eq!(old[id], new[id], "{id}");
+        }
+    }
+
+    /// In a thread: neither the parent nor the first reply continues
+    /// anything, though one author wrote them all within the period.
+    #[test]
+    fn thread_rows_follow_the_reply_before_them() {
+        let mut ws = open();
+        ws.open_thread("r", "p");
+        ws.apply_message(msg("p", 0, "bob", json!({"tcount": 3})));
+        for (id, at, user) in [
+            ("r1", 1_000, "bob"),
+            ("r2", 2_000, "bob"),
+            ("r3", 3_000, "carol"),
+        ] {
+            ws.apply_message(msg(id, at, user, json!({"tmid": "p"})));
+        }
+        // Hidden in this room.
+        ws.apply_message(msg("r0", 1_500, "carol", json!({"tmid": "p", "t": "ul"})));
+        let shown = Shown::new();
+        let s = thread_snapshot(&ThreadInput {
+            ws: &ws,
+            url: &server(),
+            rid: "r",
+            tmid: "p",
+            failed: &HashMap::new(),
+            history_error: None,
+            parent_error: None,
+            real_names: None,
+            now: Instant::now(),
+            scheme: IndicatorScheme::Rustket,
+            title: thread_title(None, &shown),
+            also_send_default: None,
+            shown: &shown,
+            calls: &CallCards::default(),
+        })
+        .unwrap();
+        assert_eq!(follows(&s), [("r1", false), ("r2", true), ("r3", false)]);
+        let parent = s.thread.unwrap().parent.unwrap();
+        assert!(!parent.follows_previous);
     }
 
     /// A thread snapshot: the parent on its own pool (a heavy parent never

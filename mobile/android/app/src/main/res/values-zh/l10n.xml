@@ -623,13 +623,16 @@
     <string name="mobile_room_closed_gone">该聊天室已不可用：它已被删除，或你已不再是成员。</string>
     <string name="mobile_room_closed_signed_out">由于你已退出登录，聊天室已关闭。</string>
     <string name="mobile_room_discarded">消息已丢弃</string>
+    <string name="mobile_room_encryption_later">此测试版本暂时无法解锁加密消息。</string>
     <string name="mobile_room_image_failed">图片未能加载。轻触重试。</string>
     <string name="mobile_room_load_older">加载更早的消息</string>
+    <string name="mobile_room_mark_read_failed">该聊天室在服务器上仍为未读：%1$s</string>
     <string name="mobile_room_marked_read">已标记为已读</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">没有可以打开此链接的应用。</string>
     <string name="mobile_room_not_sent_count">未发送的消息：%1$s</string>
     <string name="mobile_room_not_yet">此测试版本暂时无法显示消息。不会将任何内容标记为已读。</string>
+    <string name="mobile_room_only_reading">此测试版本只能显示消息。发送消息、加入聊天室、讨论串、文件和通话功能将在以后提供。</string>
     <string name="mobile_room_open_failed">无法打开聊天室：%1$s</string>
     <string name="mobile_room_quick_reaction">用 %1$s 回应</string>
     <string name="mobile_room_quick_reaction_given">移除你的回应 %1$s</string>

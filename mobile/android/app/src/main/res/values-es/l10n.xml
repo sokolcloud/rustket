@@ -635,13 +635,16 @@
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
     <string name="mobile_room_closed_signed_out">La sala se cerró porque se cerró tu sesión.</string>
     <string name="mobile_room_discarded">Mensaje descartado</string>
+    <string name="mobile_room_encryption_later">Esta versión de prueba todavía no puede desbloquear los mensajes cifrados.</string>
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
     <string name="mobile_room_load_older">Cargar mensajes anteriores</string>
+    <string name="mobile_room_mark_read_failed">La sala sigue como no leída en el servidor: %1$s</string>
     <string name="mobile_room_marked_read">Marcado como leído</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Ninguna aplicación puede abrir este enlace.</string>
     <string name="mobile_room_not_sent_count">Mensajes no enviados: %1$s</string>
     <string name="mobile_room_not_yet">Esta versión de prueba todavía no puede mostrar mensajes. Nada se marca como leído.</string>
+    <string name="mobile_room_only_reading">Esta versión de prueba solo muestra mensajes. Escribir, unirse a salas, los hilos, los archivos y las llamadas llegarán más adelante.</string>
     <string name="mobile_room_open_failed">No se pudo abrir la sala: %1$s</string>
     <string name="mobile_room_quick_reaction">Reaccionar con %1$s</string>
     <string name="mobile_room_quick_reaction_given">Quitar tu reacción %1$s</string>

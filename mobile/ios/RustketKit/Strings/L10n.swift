@@ -2001,11 +2001,19 @@ public enum L10n {
     /// Message discarded
     public static let mobile_room_discarded = LocalizedText(key: "mobile.room.discarded", args: [])
 
+    /// This test version cannot unlock encrypted messages yet.
+    public static let mobile_room_encryption_later = LocalizedText(key: "mobile.room.encryption_later", args: [])
+
     /// The picture did not load. Tap to try again.
     public static let mobile_room_image_failed = LocalizedText(key: "mobile.room.image_failed", args: [])
 
     /// Load older messages
     public static let mobile_room_load_older = LocalizedText(key: "mobile.room.load_older", args: [])
+
+    /// The room is still unread on the server: %{error}
+    public static func mobile_room_mark_read_failed(error: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.mark_read_failed", args: [TextArg(name: "error", value: error.textValue)])
+    }
 
     /// Marked as read
     public static let mobile_room_marked_read = LocalizedText(key: "mobile.room.marked_read", args: [])
@@ -2025,6 +2033,9 @@ public enum L10n {
 
     /// This test version cannot show messages yet. Nothing is marked as read.
     public static let mobile_room_not_yet = LocalizedText(key: "mobile.room.not_yet", args: [])
+
+    /// This test version only shows messages. Writing, joining, threads, files and calls come later.
+    public static let mobile_room_only_reading = LocalizedText(key: "mobile.room.only_reading", args: [])
 
     /// Couldn't open the room: %{error}
     public static func mobile_room_open_failed(error: some TextArgument) -> LocalizedText {

@@ -864,6 +864,16 @@ the notice.
   search results, quotes and the room list's preview show such messages
   as they are, as on the desktop (a push's text is the server's, which
   sends none for an ignored sender).
+  `MessageRow.follows_previous`: the row continues the group of the row
+  before it in `rows` (draw it without avatar and name), by the desktop's rule
+  on the two messages: same author, alias, avatar and emoji, the same thread
+  or none, neither a system message nor ungroupable, less than the server's
+  `Message_GroupingPeriod` apart. The host adds what hangs on the device: a
+  group also starts under a day line and under the unread divider it draws.
+  `false` on the first row, a thread's first loaded reply and its parent. It
+  is part of `revision`: the oldest row can turn `true` when the page above
+  arrives, and rows turn when the server's setting changes. Android does not
+  read it yet: `GroupingRules` groups with Rocket.Chat's default, 300 s.
   A text too large for the row is cut (Sizes of a row, below). System types
   hidden by the server's or the room's settings, `command` messages, and
   messages whose id is longer than 255 bytes are not in `rows`; a sender
@@ -1316,7 +1326,11 @@ the notice.
     has been in view. Unlike the desktop, which marks only while the view is
     at the bottom, the facade has no viewport: a list that opens at the
     divider, or jumps to it, is marked as soon as the first unread row is
-    reported, the rows below the first screen included.
+    reported, the rows below the first screen included. A host can be
+    stricter about a fast scroll: after a movement that passed rows without
+    showing them it begins a new viewing (`set_visible(false)`, then
+    `set_visible(true)`) before it reports, while `reading` is `FirstUnread`
+    or `OlderMessages`. The iPhone app is to do so.
 
     The range starts over whenever it could bracket a first unread it
     never showed: when the room becomes visible again (reports of hidden
@@ -1474,8 +1488,10 @@ the notice.
   in the timeline, a pending row or a hidden handle's report changes
   nothing): call it for every row as it becomes visible, in any order
   (Compose: the list's visible items, e.g. from
-  `LazyListState.layoutInfo`; SwiftUI: `onAppear`), and again for the rows
-  on screen right after `set_visible(true)`.
+  `LazyListState.layoutInfo`; iOS: the frames of the list's rows while it is
+  settled or under a finger, never `onAppear`, which also runs for rows made
+  ahead of the screen), and again for the rows on screen right after
+  `set_visible(true)`.
   `mark_read(include_threads)` marks now under either rule (under rule B
   the room then waits for nothing until its last seen time changes, also
   when the call fails: the bar goes, the room stays unread on the server
@@ -5882,7 +5898,21 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   scene); for that `fixtures`, `empty` and `wrong-password` have the modern
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
-  of theirs.
+  of theirs. The same goes for the messages of `demo-blocks` in `reading`
+  (`example.com`, `example.org`).
+- **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
+  and message stands at the head of `scenes.rs`): `reading` has a room for each
+  way a room can be unread (more than a page, less than a screen, a number, no
+  last seen time, only a hidden system row, only threads), one with every kind
+  of message and block (`demo-blocks`, ids `demo-blocks-<word>`), an empty, a
+  read-only and an encrypted one, and two the user is not in: a channel to
+  preview and a private room that refuses. `many-messages` has a room of 3,000
+  messages. The two have a clock that shows 21 December 2026 12:00 UTC when the
+  server starts and runs on: every date of a change is of it, and the
+  presence goes by it too, since the `from` the app sends is the newest
+  `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
+  are the output of the server's own parser (`packages/message-parser`) for
+  the text beside them: a new text needs its tree from there, not from hand.
 - **The mock's scenes with login services** (`services.rs`, `pages.rs`):
   `services` (the form through LDAP, custom OAuth in the legacy flow, SAML that
   is flagged `offer_browser_continue`, CAS, GitLab, a long label, a service
@@ -5912,16 +5942,22 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `requests`, `sockets`, `kill`, `refuse`; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars&how=ok|hold|cut|not-found`
-  sets how these requests are answered from then on. A held request is in
-  `requests` at once and gets its answer with `ok`; let it go within 60
-  seconds, then the app gives up and the call fails. One that is cut or not
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message`
+  with `&how=ok|hold|cut|not-found|error|limit` sets how these requests are
+  answered from then on. A held request is in `requests` at once and gets its
+  answer with `ok`; let it go within 60 seconds, then the app gives up and the call fails. One that is cut or not
   found changes nothing on the server (no code is counted, no mail goes out).
   `me` is the look-up of a token link's account, but a session asks it too.
   `login` covers the login of a browser's return and the polls as well.
   `rooms` are `rooms.get` and `subscriptions.get`, of the first load and of every
-  catch-up; `avatars` everything below `/avatar/`. What is held is answered as
-  it was when it was asked for.
+  catch-up; `avatars` everything below `/avatar/`, `history` `rooms.history`,
+  `read` `subscriptions.read`, `sync` `chat.syncMessages`, `info` `rooms.info` and
+  `message` `chat.getMessage`. `limit` refuses the next request only, for 2
+  seconds; `not-found` is refused for `history`, since the client then asks an
+  older method. A held `read` marks the room at once, only its answer waits.
+  `reads` lists the `subscriptions.read` that reached the server, with the
+  newest message of the room then and the machine's time. What is held is
+  answered as it was when it was asked for.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -5936,13 +5972,21 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   has a PNG, Sam a 404 (in `empty` letters only).
 - **The controls of that state** change it and send the events of the server to
   the live sockets (`rooms-changed`, `subscriptions-changed`,
-  `__my_messages__`, `user-status`, `updateAvatar`):
-  `rooms?do=message|read|remove|add|rename`, `presence?user=…&status=…`,
+  `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
+  `updateAvatar`):
+  `rooms?do=message|edit|delete|typing|read|remove|add|rename`,
+  `presence?user=…&status=…`,
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
-  (`&mention=me|all`). Changes are stamped with the real clock, the scenes'
-  rows with days in December 2026; `&at=…` sets only the time a message shows.
+  (`&mention=me|all`). Changes are stamped with the real clock (in `reading` and
+  `many-messages` with the scene's), the scenes' rows with days in December
+  2026; `&at=…` sets only the time a message shows (refused in a scene with a
+  clock). The text of `message` and `edit` is taken as it is, a paragraph for
+  each line, without markup or mentions, where a real server parses it: only
+  `&mention=` makes a mention. `message` answers the id of the message;
+  `edit` and `delete` take it as a second `id` after the server's. A message of
+  a thread cannot be deleted here.
   A rename marks the room unread, as on the server.
 - With `RUSTKET_TEST_SERVER=http://localhost:3000` one more flow signs in to
   the dev server.
@@ -5976,7 +6020,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `login_two_factor.rs` | The two-factor round (a refusal that mailed a new code, too many wrong codes), resending a code, cancelling, reloading the login options, no code in snapshots or logs |
 | `restore.rs` | Restoring at start, a token missing or unreadable (`WaitingForSecrets`), a rejected token, a login racing a token read, no login options asked for while suspended, two running fetches of the options with one losing its connection halfway |
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
-| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
+| `rooms.rs` | Opening, live messages, paging, sending, retry and discard, reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages within it or replaced the timeline, also on both sides of the newest report, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing into it, nor at the ready event after a resume), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
@@ -7098,6 +7142,7 @@ rule changes, change the table and both rules.
 | Table | The rules | Its readers |
 |---|---|---|
 | `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`; written for the iPhone's Kit tests as well |
+| `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -7152,6 +7197,77 @@ into both readers with the table.
   newest list's; `rows`, in the list's order: `{"rid", "roomName", "name"}`,
   the row's own name and the one it shows.
 - `then`: `"wait"`, `"notFound"` or `{"open": rid}`.
+
+`reading.json` has seven lists. Ids are message ids, and rows and lines are
+oldest first (Android's list is the other way round). Unless said otherwise, no
+member is null.
+
+`visible`, which messages count as on screen (`VisibleRows.of`):
+
+- `top`, `bottom`: the edges of the list's free area; `lines`: `{"id", "y",
+  "height"}`, `y` being a line's upper edge, all in one unit and one direction
+  (down). They may be negative; `bottom` may be `top` or less. A null `id`: a
+  day, the divider or the top, which never count.
+- `shown`: the ids that count, in the order of `lines`: at least half of the
+  row is inside, or half of the area when the row is taller than it. A row or
+  an area without a height counts nothing. Heights and `bottom - top` are even
+  numbers, because Android halves whole pixels.
+
+`bar`, the bar above an unread room (`UnreadBarRules.bar`):
+
+- `kind`: `"channel"`, `"private"`, `"direct"`, `"groupDirect"`,
+  `"discussion"`, `"team"` (public or private), `"omnichannel"`, or null when
+  the room list has no row for the room. `count`: that row's number, 0 without
+  a number or a row.
+- `reading`: `"notWaiting"`, `"firstUnread"`, `"olderMessages"`,
+  `"catchingUp"` or `"askingServer"` (`RoomReading`); `hasFirst`:
+  `first_unread_id` names a row.
+- `visible`: the room is on screen; `loadingBefore`, `firstPageLoaded`,
+  `savedRows`: the timeline's.
+- `firstBelow`, `firstShown`: the first unread row is newer than every row on
+  screen, or among them; `waitedLong`: the short wait has lasted, or the bar
+  stood there when it began. The rule takes the three as they are, both places
+  at once included.
+- `shows`: null for no bar, else `{"count", "canJump"}`; a null `count`: the
+  bar says "Unread messages" without a number.
+- `ReadingRulesTest` demands every `reading` with every value of the last
+  three for `"channel"` and for `"direct"`.
+
+`jump`, the next step to the first unread message (`JumpRules.next`):
+
+- `reading` as in `bar`; `hasMoreBefore`; `rows`: the loaded ids; `first`:
+  `first_unread_id`, or null.
+- `then`: `"loadOlder"`, `"oldest"` (go to the oldest loaded row) or
+  `{"scrollTo": id}`.
+
+`below`, the number on the button to the newest message (`BelowCounter`):
+
+- `rows`: `{"id", "mine", "delivery"}`, `delivery` being `"sent"`,
+  `"sending"` or `"failed"`; `seen`: the newest message when the list was last
+  at the bottom, null when it never was.
+- `count`: the number, 0 for none.
+
+`top`, what stands above the oldest message (`TimelineView.top`):
+
+- `loadingBefore`, `hasMoreBefore`; `failed`: there is a `history_error`.
+- `shows`: `"loading"`, `"failed"`, `"more"` (older messages exist, none are
+  loading) or `"start"`.
+
+`lines`, the lines of a room's list (`TimelineView.of`), not of a thread:
+
+- `zone`, and `at` in `rows`: `{"id", "at"}`, as in `time`; `divider`: the row
+  the divider is drawn above, or null. A row that is not loaded has no divider.
+- `lines`: `"top"`, always there; `"d:<yyyy-MM-dd>"`, a day in `zone`, and
+  `"d:<yyyy-MM-dd>/<n>"` when that day comes back for the n-th time (from 1),
+  because rows may be out of order; `"unread:<id>"`; `"m:<id>"`.
+- Which messages form a group is not in the table.
+
+`opens`, whether an address of a message opens (`LinkRules.opens`):
+
+- `url`, or null; `opens`: true or false. The addresses hold white space and
+  control characters as JSON escapes; one of them anywhere means false. Meant
+  are Unicode's categories Zs, Zl, Zp and Cc. Format characters (Cf), such as
+  U+200B and U+2060, do not count: such an address opens.
 
 `letter-avatar.json` has one member, `letter`:
 
@@ -7784,13 +7900,11 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   the server (seen live): the facade does not hold it, and in the modern
   flow it is the user's own fresh login. Only a login the facade obtained
   for a confirmation (a SAML link's) is revoked.
-- Not in the records yet: the server's `Message_GroupingPeriod` (the
-  Android app groups messages with Rocket.Chat's default, 300 s), whether
-  the server counts every message of a room in `unread` (the app's unread bar
-  gives a number only for direct conversations), the display format of a
-  message timestamp (only the point in time, `TextSpan.timestamp_ms`), and
-  the desktop's own texts of omnichannel system messages (the facade shows
-  the core's texts for them).
+- Not in the records yet: whether the server counts every message of a room
+  in `unread` (the app's unread bar gives a number only for direct
+  conversations), the display format of a message timestamp (only the point
+  in time, `TextSpan.timestamp_ms`), and the desktop's own texts of
+  omnichannel system messages (the facade shows the core's texts for them).
 - Attachments, what the desktop shows and the records do not (yet):
   pictures of other hosts (an integration card's `image_url` or
   `thumb_url`, a link preview's image; the desktop fetches them anonymously

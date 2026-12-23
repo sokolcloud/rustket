@@ -629,13 +629,16 @@
     <string name="mobile_room_closed_gone">The room is no longer available: it was deleted, or you are no longer a member.</string>
     <string name="mobile_room_closed_signed_out">The room was closed because you were signed out.</string>
     <string name="mobile_room_discarded">Message discarded</string>
+    <string name="mobile_room_encryption_later">This test version cannot unlock encrypted messages yet.</string>
     <string name="mobile_room_image_failed">The picture did not load. Tap to try again.</string>
     <string name="mobile_room_load_older">Load older messages</string>
+    <string name="mobile_room_mark_read_failed">The room is still unread on the server: %1$s</string>
     <string name="mobile_room_marked_read">Marked as read</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">No app can open this link.</string>
     <string name="mobile_room_not_sent_count">Messages not sent: %1$s</string>
     <string name="mobile_room_not_yet">This test version cannot show messages yet. Nothing is marked as read.</string>
+    <string name="mobile_room_only_reading">This test version only shows messages. Writing, joining, threads, files and calls come later.</string>
     <string name="mobile_room_open_failed">Couldn\'t open the room: %1$s</string>
     <string name="mobile_room_quick_reaction">React with %1$s</string>
     <string name="mobile_room_quick_reaction_given">Remove your reaction %1$s</string>

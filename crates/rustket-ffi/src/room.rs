@@ -334,8 +334,10 @@ impl Room {
 
     /// Reports that message `message_id` (a row's `id`) is on screen in this
     /// handle's list. Report every row as it becomes visible, in any order
-    /// (Compose: the list's visible items; SwiftUI: `onAppear`), and again the
-    /// rows on screen right after `set_visible(true)`: reports made while the
+    /// (Compose: the list's visible items; iOS: the frames of the list's rows
+    /// while it is settled or under a finger, never `onAppear`, which also
+    /// runs for rows made ahead of the screen), and again the rows on screen
+    /// right after `set_visible(true)`: reports made while the
     /// handle is hidden are ignored, and those made before the room was last
     /// hidden, before a suspension or a reconnect, or before a sync that filled
     /// in messages among them count no more (a first unread they showed stays

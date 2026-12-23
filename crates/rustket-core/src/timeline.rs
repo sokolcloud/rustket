@@ -1026,10 +1026,9 @@ pub fn is_new_day<Tz: TimeZone>(prev: Option<&Message>, cur: &Message, tz: &Tz) 
     local_day(p.0, tz) != local_day(c.0, tz)
 }
 
-/// Whether `cur` continues `prev`'s group (no avatar/name header): same author,
-/// alias, avatar and emoji, within `grouping_period_secs`, same local day, neither
-/// is a system message, both in the same thread (or neither) and `cur` is not the
-/// first unread message.
+/// Whether `cur` continues `prev`'s group (no avatar/name header):
+/// [`continues_author`], on the same local day, and `cur` is not the first unread
+/// message.
 pub fn is_sequential<Tz: TimeZone>(
     prev: &Message,
     cur: &Message,
@@ -1037,9 +1036,16 @@ pub fn is_sequential<Tz: TimeZone>(
     tz: &Tz,
     unread_divider: Option<&str>,
 ) -> bool {
-    if unread_divider == Some(cur.id.as_str()) {
-        return false;
-    }
+    unread_divider != Some(cur.id.as_str())
+        && continues_author(prev, cur, grouping_period_secs)
+        && !is_new_day(Some(prev), cur, tz)
+}
+
+/// The part of [`is_sequential`] that hangs on the two messages alone: same
+/// author, alias, avatar and emoji, `cur` less than `grouping_period_secs` after
+/// `prev` and not before it, neither a system message nor ungroupable, both in the
+/// same thread (or neither). An empty author id continues nothing.
+pub fn continues_author(prev: &Message, cur: &Message, grouping_period_secs: i64) -> bool {
     if prev.is_system() || cur.is_system() {
         return false;
     }
@@ -1062,10 +1068,7 @@ pub fn is_sequential<Tz: TimeZone>(
         return false;
     };
     let diff = c.timestamp_millis().saturating_sub(p.timestamp_millis());
-    if diff < 0 || diff >= grouping_period_secs.saturating_mul(1000) {
-        return false;
-    }
-    local_day(p.0, tz) == local_day(c.0, tz)
+    diff >= 0 && diff < grouping_period_secs.saturating_mul(1000)
 }
 
 #[cfg(test)]
@@ -1644,6 +1647,72 @@ mod tests {
             !is_sequential(&first, &second, 300, &utc, None),
             "emptied author ids of one username"
         );
+    }
+
+    /// Each field on either side: a difference breaks the group, and where both
+    /// messages may carry the value, the same value on both does not.
+    #[test]
+    fn continues_author_field_by_field() {
+        type Set = fn(&mut Message);
+        const PERIOD: i64 = 300;
+        let a = msg("a", "r", 1_000_000, "u");
+        let b = msg("b", "r", 1_060_000, "u");
+        assert!(continues_author(&a, &b, PERIOD));
+
+        // (field, change, whether two messages that both carry it continue)
+        let fields: [(&str, Set, bool); 10] = [
+            ("t", |m| m.t = Some("uj".into()), false),
+            ("removed", |m| m.t = Some("rm".into()), false),
+            ("groupable", |m| m.groupable = Some(false), false),
+            ("author", |m| m.u.id = "v".into(), true),
+            ("empty author", |m| m.u.id = String::new(), false),
+            ("alias", |m| m.alias = Some("bot".into()), true),
+            ("avatar", |m| m.avatar = Some("/a.png".into()), true),
+            ("emoji", |m| m.emoji = Some(":x:".into()), true),
+            ("tmid", |m| m.tmid = Some("p".into()), true),
+            ("no time", |m| m.ts = None, false),
+        ];
+        for (name, set, both) in fields {
+            let (mut a2, mut b2) = (a.clone(), b.clone());
+            set(&mut a2);
+            assert!(!continues_author(&a2, &b, PERIOD), "{name} on the first");
+            set(&mut b2);
+            assert!(!continues_author(&a, &b2, PERIOD), "{name} on the second");
+            assert_eq!(continues_author(&a2, &b2, PERIOD), both, "{name} on both");
+        }
+
+        // What takes no part: the name, an encrypted type, `groupable` true.
+        let mut c = b.clone();
+        c.u.username = Some("renamed".into());
+        c.u.name = Some("Renamed".into());
+        c.t = Some("e2e".into());
+        c.groupable = Some(true);
+        assert!(continues_author(&a, &c, PERIOD));
+        assert!(continues_author(&c, &c, PERIOD));
+
+        // The time: from the same moment to just under the period, never back.
+        let at = |ms| msg("b", "r", ms, "u");
+        assert!(continues_author(&a, &at(1_000_000), PERIOD));
+        assert!(continues_author(&a, &at(1_299_999), PERIOD));
+        assert!(!continues_author(&a, &at(1_300_000), PERIOD));
+        assert!(!continues_author(&a, &at(999_999), PERIOD));
+        assert!(!continues_author(&a, &at(1_000_000), 0));
+        assert!(!continues_author(&a, &b, -1));
+        assert!(continues_author(&a, &b, i64::MAX));
+    }
+
+    /// The day and the divider are `is_sequential`'s own.
+    #[test]
+    fn continues_author_knows_no_day_and_no_divider() {
+        // 2026-01-01 23:59:30 and 2026-01-02 00:00:30 UTC.
+        let a = msg("a", "r", 1_767_311_970_000, "u");
+        let b = msg("b", "r", 1_767_312_030_000, "u");
+        assert!(continues_author(&a, &b, 300));
+        assert!(!is_sequential(&a, &b, 300, &Utc, None));
+        let moscow = FixedOffset::east_opt(3 * 3600).unwrap();
+        assert!(is_sequential(&a, &b, 300, &moscow, None));
+        assert!(!is_sequential(&a, &b, 300, &moscow, Some("b")));
+        assert!(is_sequential(&a, &b, 300, &moscow, Some("a")));
     }
 
     #[test]

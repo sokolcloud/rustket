@@ -146,6 +146,57 @@ fn paging_until_start() {
     });
 }
 
+/// The groups follow a page above and the server's period, each published
+/// with new revisions for the rows that changed and no other.
+#[test]
+fn groups_follow_pages_and_the_grouping_period() {
+    if proxied() {
+        return;
+    }
+    let s = setup("groups");
+    // All of one author, a second apart; the last one a minute after the
+    // one before it.
+    s.rooms
+        .history
+        .lock()
+        .unwrap()
+        .get_mut(MAIN)
+        .unwrap()
+        .push((
+            T0 + 179_000,
+            message(MAIN, "m-late", T0 + 179_000, (BOB, "bob"), "late"),
+        ));
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    let first = obs.wait_timeline("the first page", first_page);
+    let oldest = first.rows[0].id.clone();
+    assert!(!first.rows[0].follows_previous);
+    assert!(first.rows[1..].iter().all(|r| r.follows_previous));
+
+    assert_eq!(older(&room), Ok(true));
+    let paged = room.snapshot();
+    assert!(paged.rows.len() > first.rows.len());
+    assert!(!paged.rows[0].follows_previous);
+    assert!(paged.rows[1..].iter().all(|r| r.follows_previous));
+    for r in &first.rows {
+        let now = row(&paged, &r.id).unwrap();
+        assert_eq!(now.revision != r.revision, r.id == oldest, "{}", r.id);
+    }
+
+    s.mock.stream(
+        "stream-notify-all",
+        "public-settings-changed",
+        json!(["updated", {"_id": "Message_GroupingPeriod", "value": 60}]),
+    );
+    let short = obs.wait_timeline("the shorter period", |t| {
+        row(t, "m-late").is_some_and(|r| !r.follows_previous)
+    });
+    for r in &paged.rows {
+        let now = row(&short, &r.id).unwrap();
+        assert_eq!(now.revision != r.revision, r.id == "m-late", "{}", r.id);
+    }
+}
+
 #[test]
 fn hidden_thread_page_continues() {
     if proxied() {

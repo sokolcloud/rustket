@@ -623,13 +623,16 @@
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
     <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
     <string name="mobile_room_discarded">ทิ้งข้อความแล้ว</string>
+    <string name="mobile_room_encryption_later">เวอร์ชันทดสอบนี้ยังปลดล็อกข้อความที่เข้ารหัสไม่ได้</string>
     <string name="mobile_room_image_failed">โหลดรูปภาพไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
     <string name="mobile_room_load_older">โหลดข้อความก่อนหน้า</string>
+    <string name="mobile_room_mark_read_failed">บนเซิร์ฟเวอร์ ห้องนี้ยังอยู่ในสถานะยังไม่ได้อ่าน: %1$s</string>
     <string name="mobile_room_marked_read">ทำเครื่องหมายว่าอ่านแล้วเรียบร้อย</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">ไม่มีแอปที่เปิดลิงก์นี้ได้</string>
     <string name="mobile_room_not_sent_count">ข้อความที่ส่งไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_not_yet">เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว</string>
+    <string name="mobile_room_only_reading">เวอร์ชันทดสอบนี้แสดงได้เฉพาะข้อความ การเขียนข้อความ การเข้าร่วมห้อง เธรด ไฟล์ และการโทรจะมาภายหลัง</string>
     <string name="mobile_room_open_failed">เปิดห้องไม่สำเร็จ: %1$s</string>
     <string name="mobile_room_quick_reaction">แสดงความรู้สึกด้วย %1$s</string>
     <string name="mobile_room_quick_reaction_given">นำความรู้สึก %1$s ของคุณออก</string>

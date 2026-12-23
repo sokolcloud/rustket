@@ -641,13 +641,16 @@
     <string name="mobile_room_closed_gone">Комната недоступна: её удалили или вас в ней больше нет.</string>
     <string name="mobile_room_closed_signed_out">Комната закрыта: выполнен выход из аккаунта.</string>
     <string name="mobile_room_discarded">Сообщение удалено</string>
+    <string name="mobile_room_encryption_later">Эта тестовая версия пока не может открыть зашифрованные сообщения.</string>
     <string name="mobile_room_image_failed">Изображение не загрузилось. Нажмите, чтобы повторить.</string>
     <string name="mobile_room_load_older">Загрузить более ранние сообщения</string>
+    <string name="mobile_room_mark_read_failed">На сервере комната осталась непрочитанной: %1$s</string>
     <string name="mobile_room_marked_read">Отмечено прочитанным</string>
     <string name="mobile_room_more_reactions">+%1$s</string>
     <string name="mobile_room_no_app_for_link">Нет приложения, чтобы открыть эту ссылку.</string>
     <string name="mobile_room_not_sent_count">Не отправлено сообщений: %1$s</string>
     <string name="mobile_room_not_yet">Эта тестовая версия пока не показывает сообщения. Ничего не отмечается прочитанным.</string>
+    <string name="mobile_room_only_reading">Эта тестовая версия только показывает сообщения. Отправка сообщений, присоединение к комнатам, треды, файлы и звонки появятся позже.</string>
     <string name="mobile_room_open_failed">Не удалось открыть комнату: %1$s</string>
     <string name="mobile_room_quick_reaction">Реакция %1$s</string>
     <string name="mobile_room_quick_reaction_given">Убрать свою реакцию %1$s</string>
