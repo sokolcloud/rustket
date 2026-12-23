@@ -89,6 +89,8 @@ builds the sandboxed Mac App Store flavor; it refuses `self-update` at compile t
   all builds by `[patch.crates-io]` and excluded from the workspace (fmt and clippy skip it).
   Do not edit it beyond that patch; to update, re-copy the release iced uses and re-apply the
   diff in `vendor/winit/README.rustket.md`; drop it once iced's winit has no such symbols.
+- `vendor/cosmic-text` (all builds, wired the same way) is the text engine iced uses, with
+  cures for texts that ended or froze the client; not edited beyond the diff in its `README.rustket.md`.
 - Entitlements (`packaging/macos/rustket-mas.entitlements`) are exactly app-sandbox,
   network.client, files.user-selected.read-write and the identity keys; adding one is a review
   decision.

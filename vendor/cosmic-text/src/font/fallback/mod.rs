@@ -269,6 +269,11 @@ impl<'a> FontFallbackIter<'a> {
         &mut self.font_system.shape_buffer
     }
 
+    /// Rustket patch: for the search of a fallback font (`shape::draw_missing`).
+    pub(crate) fn font_system(&mut self) -> &mut FontSystem {
+        self.font_system
+    }
+
     fn face_contains_family(&self, id: fontdb::ID, family_name: &str) -> bool {
         self.font_system
             .db()

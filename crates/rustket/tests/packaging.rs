@@ -1626,6 +1626,59 @@ fn winit_patch() {
     assert!(read("vendor/winit/README.rustket.md").contains("```diff\n"));
 }
 
+#[test]
+fn cosmic_text_patch() {
+    let manifest: toml::Table = toml::from_str(&read("Cargo.toml")).unwrap();
+    assert_eq!(
+        manifest["patch"]["crates-io"]["cosmic-text"]["path"].as_str(),
+        Some("vendor/cosmic-text")
+    );
+    let exclude = manifest["workspace"]["exclude"].as_array().unwrap();
+    assert!(
+        exclude
+            .iter()
+            .any(|e| e.as_str() == Some("vendor/cosmic-text"))
+    );
+
+    let vendored: toml::Table = toml::from_str(&read("vendor/cosmic-text/Cargo.toml")).unwrap();
+    let version = vendored["package"]["version"].as_str().unwrap();
+    // One version in the whole program, and that is the copy.
+    let lock: toml::Table = toml::from_str(&read("Cargo.lock")).unwrap();
+    let entries: Vec<_> = lock["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"].as_str() == Some("cosmic-text"))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["version"].as_str(), Some(version));
+    assert!(
+        entries[0].get("source").is_none(),
+        "Cargo.lock uses the path source"
+    );
+
+    assert!(read("vendor/cosmic-text/LICENSE-APACHE").contains("Apache License"));
+    assert!(read("vendor/cosmic-text/LICENSE-MIT").contains("System76"));
+    let readme = read("vendor/cosmic-text/README.rustket.md");
+    assert!(readme.contains(&format!("cosmic-text {version}")));
+    assert!(readme.contains("```diff\n"));
+    // Changed files say so, as their licence asks, and the README has each.
+    for file in [
+        "src/shape.rs",
+        "src/font/system.rs",
+        "src/font/fallback/mod.rs",
+    ] {
+        assert!(
+            read(&format!("vendor/cosmic-text/{file}")).contains("Rustket patch"),
+            "{file}"
+        );
+        assert!(
+            readme.contains(&format!("+++ vendor/cosmic-text/{file}\n")),
+            "{file}"
+        );
+    }
+}
+
 /// The asset catalog icon set renders the same squircle tile as the icns
 /// (examples/gen_icons.rs `--appiconset`).
 #[test]
