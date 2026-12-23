@@ -980,7 +980,8 @@ the notice.
     another type: an SVG behind a PNG thumbnail). Decode by
     `Asset.content_type`, not by `mime`: never hand `image/svg+xml` to a
     decoder that renders it (the desktop never parses SVG), and bound the
-    decode (the desktop caps at 10000 px a side). `size` is the original's
+    decode (the desktop caps at 10000 px a side; Android at the memory the
+    decode holds, by the file's header: `PictureFrames`). `size` is the original's
     bytes, `name` the file name, `caption` the uploader's description as rich
     text, only for an upload as on the desktop (`descriptionMd`, else
     `description`, else `image_alt`, where Rocket.Chat 8 keeps it, when the
@@ -1182,6 +1183,17 @@ the notice.
   - the user's own message on its way: its quote lines are looked for in its
     whole text;
   - the room list's previews (the core's `room_list::preview`, Open items).
+
+  What a host lays out. These bounds are in bytes, and a text of line breaks
+  only is small and very tall: a host bounds the height as well before it lays
+  a row out. Android counts a line break as much as a block (Rule tables,
+  `row-texts.json`: about 300 lines of a body), and so a link, a mention, a
+  spoiler and a time, each of which costs a layout more than its characters
+  (a text may hold thousands); any other span after a block's first counts as
+  eight characters, for the layout's work grows with the square of their
+  number. It offers the rest, bounded
+  too, with "Show more"; it draws at most eight quote bars beside a text
+  (`quote_depth` goes up to 255), and never fixes a text's height.
 
   Threads. A room's row carries a `thread` summary whose `participants` are
   the first three followers with an id of at most 255 bytes (longer ones
@@ -7716,6 +7728,7 @@ rule changes, change the table and both rules.
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
+| `row-texts.json` | How much of a message's texts a row draws, in Kotlin (`TextBudget`) | `RowTextsTest`; written for the iPhone's rows as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -7979,6 +7992,26 @@ its room was read elsewhere (`ReadElsewhere`):
   "kind"}`: when the push service took it (null: not known) and what it is:
   `message`, `thread` (a thread's reply), `call` or `idOnly`.
 - `goes`: `true` or `false` (it stays).
+
+`row-texts.json` has one member, `texts`, how much of a text is drawn
+(`RichRules.bounded`, `TextBudget`):
+
+- `place`: `"body"` or `"attachments"` (the texts of all of a message's
+  attachments share one budget); `opened`: the person asked for more of the
+  message ("Show more").
+- `blocks`: the text's blocks, each a list of `{"text", "times", "as", "spans"}`:
+  `spans` spans in a row, each of that text repeated `times` times, as `"text"`,
+  `"link"` (one the app opens), `"mention"`, `"spoiler"` or `"time"` (a
+  timestamp, whose text here is its stand-in).
+- `kept`: the characters (UTF-16 units) drawn of each block, up to the one
+  where the text ends, without the `…` it ends with; `cut`: something was
+  left out.
+- The budget is 12 000 for a body and 8 000 for the attachments, opened 48 000
+  and 32 000. A character takes 1 of it, a block 40, and what ends a line
+  (U+000A to U+000D, U+0085, U+2028, U+2029; a CR and its LF together once) 40
+  as well. A span that is a link, a mention, a part of a spoiler or a time takes
+  40 besides its characters, any other span after the first of its block 8; where
+  that much is not left, the text ends before it.
 
 `letter-avatar.json` has one member, `letter`:
 

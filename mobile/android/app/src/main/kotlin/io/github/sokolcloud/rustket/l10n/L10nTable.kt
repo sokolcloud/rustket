@@ -1021,6 +1021,7 @@ object L10nTable {
         "room_render.role_leader" to L10nEntry(R.string.room_render_role_leader, false, listOf()),
         "room_render.role_moderator" to L10nEntry(R.string.room_render_role_moderator, false, listOf()),
         "room_render.role_owner" to L10nEntry(R.string.room_render_role_owner, false, listOf()),
+        "room_render.show_more" to L10nEntry(R.string.room_render_show_more, false, listOf()),
         "room_render.sys.abac_removed" to L10nEntry(R.string.room_render_sys_abac_removed, false, listOf("user")),
         "room_render.sys.added_room_to_team" to L10nEntry(R.string.room_render_sys_added_room_to_team, false, listOf("name", "user")),
         "room_render.sys.added_user_to_team" to L10nEntry(R.string.room_render_sys_added_user_to_team, false, listOf("target", "user")),

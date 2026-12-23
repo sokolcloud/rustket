@@ -37,7 +37,10 @@ data class RichRun(
     val emoji: Boolean = false,
     /** A timestamp: [text] is only a stand-in, the screen formats this in the device's zone and locale. */
     val timestampMs: Long? = null,
-)
+) {
+    /** It costs the screen more than its characters: a tap of its own (a link, a mention, a spoiler), or a time's text. */
+    val extra: Boolean get() = link != null || mention != null || spoiler || timestampMs != null
+}
 
 /** What a block is drawn as. */
 sealed interface RichKind {
@@ -88,10 +91,15 @@ object RichRules {
     fun blocks(rich: RichText, myUsername: String?, formatTime: (Long) -> String): List<RichBlock> =
         rich.blocks.map { block(it, myUsername, formatTime) }
 
+    /** The most bars drawn beside a quote, and the most steps a list item is moved in: a deeper one keeps its text's width. */
+    const val MAX_INDENT = 8
+
     /**
      * [rich] as it is drawn, at most what [budget] still allows (each block costs
-     * [TextBudget.BLOCK_COST] besides its characters): a text past it is cut at a character and
-     * ends with a run `…`, as the facade cuts. Timestamps keep [RichRun.timestampMs] and are
+     * [TextBudget.BLOCK_COST] besides its characters, each line break in a text and each run that is
+     * more than text ([RichRun.extra]) as much, any other after a block's first
+     * [TextBudget.RUN_COST]): a text past it is cut at a character and ends with a run `…`, as the facade cuts, and the budget
+     * says so ([TextBudget.wasCut]). Timestamps keep [RichRun.timestampMs] and are
      * formatted where they are drawn, so that this runs off the main thread without the
      * device's formats.
      */
@@ -99,6 +107,7 @@ object RichRules {
         val out = ArrayList<RichBlock>()
         for (b in rich.blocks) {
             if (!budget.take(TextBudget.BLOCK_COST)) {
+                budget.noteCut()
                 out.lastOrNull()?.let { out[out.lastIndex] = it.copy(runs = it.runs + RichRun(ELLIPSIS)) }
                     ?: out.add(RichBlock(RichKind.Paragraph, 0, listOf(RichRun(ELLIPSIS))))
                 break
@@ -107,12 +116,15 @@ object RichRules {
             val runs = ArrayList<RichRun>(full.runs.size)
             var cut = false
             for (run in full.runs) {
-                val keep = budget.cut(run.text)
-                if (keep == run.text.length) {
+                val cost = if (run.extra) TextBudget.BLOCK_COST else if (runs.isEmpty()) 0 else TextBudget.RUN_COST
+                val room = budget.take(cost)
+                val keep = if (room) budget.cut(run.text) else 0
+                if (room && keep == run.text.length) {
                     runs += run
                 } else {
                     if (keep > 0) runs += run.copy(text = run.text.substring(0, keep), timestampMs = null)
                     runs += RichRun(ELLIPSIS)
+                    budget.noteCut()
                     cut = true
                     break
                 }
@@ -210,9 +222,13 @@ object RichRules {
 }
 
 /**
- * How many characters of a row's texts are still laid out (a row of the facade may carry up to
- * 512 KiB): shared by the texts of one row in order, so that a hostile row costs the screen at
- * most this much. Not thread-safe; one per row being built.
+ * How much of a row's texts is still laid out (a row of the facade may carry up to 512 KiB), in
+ * characters; a block and a line break count as [BLOCK_COST] of them, for the line they make, and so
+ * does a run that is more than text ([RichRun.extra]): what a tap of its own costs grows with their number.
+ * Any other run after a block's first counts as [RUN_COST]: the layout's work grows with the square of the runs.
+ * Shared by the texts of one row in order, so that a row costs the screen at most this much
+ * whatever it holds. Not thread-safe; one per row being built. The table `mobile/rules/row-texts.json`
+ * holds the rule.
  */
 class TextBudget(private var left: Int) {
     /** Takes [n] characters if they are left. */
@@ -227,26 +243,52 @@ class TextBudget(private var left: Int) {
 
     /** How much of [text] fits (never splitting a surrogate pair); that much is taken. */
     fun cut(text: String): Int {
-        if (text.length <= left) {
-            left -= text.length
-            return text.length
+        var keep = 0
+        while (keep < text.length) {
+            val cost = if (breaksLine(text, keep)) BLOCK_COST else 1
+            if (cost > left) {
+                left = 0
+                if (keep > 0 && Character.isHighSurrogate(text[keep - 1])) keep--
+                return keep
+            }
+            left -= cost
+            keep++
         }
-        var keep = left.coerceAtLeast(0)
-        if (keep in 1 until text.length && Character.isHighSurrogate(text[keep - 1])) keep--
-        left = 0
         return keep
     }
 
-    val exhausted: Boolean get() = left <= 0
+    /** Something of the row was left out for want of room. */
+    var wasCut = false
+        private set
+
+    fun noteCut() {
+        wasCut = true
+    }
 
     companion object {
+        /** Whether a line ends at [at] of [text]: Unicode's mandatory breaks, CR LF once. */
+        private fun breaksLine(text: String, at: Int): Boolean = when (text[at]) {
+            '\n', '\u000B', '\u000C', '\u0085', '\u2028', '\u2029' -> true
+            '\r' -> at + 1 == text.length || text[at + 1] != '\n'
+            else -> false
+        }
+
         /** What a block costs besides its characters (a line of its own on screen). */
         const val BLOCK_COST = 40
+
+        /** What a run costs besides its characters: 300 styled parts in a text of 5000 characters still fit [BODY]. */
+        const val RUN_COST = 8
 
         /** A message's own text: the server's default limit is 5000 characters. */
         const val BODY = 12_000
 
         /** The texts of a message's attachments together (captions, quotes, cards, previews). */
         const val ATTACHMENTS = 8_000
+
+        /** [BODY] once the user asked for more of the message ("Show more"). */
+        const val BODY_OPENED = 48_000
+
+        /** [ATTACHMENTS] once the user asked for more of the message. */
+        const val ATTACHMENTS_OPENED = 32_000
     }
 }

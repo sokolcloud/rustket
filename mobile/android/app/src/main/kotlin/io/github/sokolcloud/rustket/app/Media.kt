@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
@@ -186,8 +187,8 @@ object ViewerRules {
     /** The longest side the viewer decodes to. */
     const val MAX_DECODED = 4096
 
-    /** A picture claiming more pixels is not decoded. */
-    const val MAX_PIXELS = 100_000_000L
+    /** The most bytes of a bitmap that is drawn: the system ends an app that draws one over 100 MiB. Only a 16-bit PNG gets there. */
+    const val MAX_DRAWN = 96L shl 20
 
     /** The original the viewer downloads to decode is at most this large. */
     const val MAX_BYTES = 64L shl 20
@@ -200,7 +201,7 @@ object ViewerRules {
 
     /**
      * [contentType]'s file decoded for the viewer through [decoder]: by its type first (never an
-     * SVG, never what is not a picture), then by its bounds ([plan]). One the decoder cannot
+     * SVG, never what is not a picture), then by its header ([PictureHeader.opens]) and its bounds ([plan]). One the decoder cannot
      * read, too large, or that runs out of memory is [fileOnly] (its actions); a file no longer
      * on the disk is [gone]. Nothing of it ends the process.
      */
@@ -208,8 +209,10 @@ object ViewerRules {
         if (!decodable(contentType)) return fileOnly
         return try {
             if (!decoder.exists()) return gone
+            val header = decoder.header() ?: PictureHeader.ofType(contentType)
+            if (!header.opens()) return fileOnly
             val (w, h) = decoder.bounds() ?: return fileOnly
-            val plan = plan(contentType, w, h) as? ViewerDecode.Decode ?: return fileOnly
+            val plan = plan(contentType, w, h, header) as? ViewerDecode.Decode ?: return fileOnly
             decoder.decode(plan) ?: fileOnly
         } catch (_: FileNotFoundException) {
             gone
@@ -228,22 +231,30 @@ object ViewerRules {
 
     /**
      * What to do with a picture of [contentType] whose header claims [width]×[height] (from
-     * `inJustDecodeBounds`): a side over [PictureRoutes.MAX_SIDE], more than [MAX_PIXELS] or no
-     * size at all is not decoded; otherwise sampled down by powers of two until neither side
-     * passes [MAX_DECODED].
+     * `inJustDecodeBounds`) and whose bytes say [header]: one that is not within
+     * [PictureFrames]' limits, or has no size at all, is not decoded; otherwise sampled down by
+     * powers of two until neither side passes [MAX_DECODED].
      */
-    fun plan(contentType: String?, width: Int, height: Int): ViewerDecode {
+    fun plan(
+        contentType: String?,
+        width: Int,
+        height: Int,
+        header: PictureHeader = PictureHeader.ofType(contentType),
+        limit: Long = PictureFrames.limit(),
+    ): ViewerDecode {
         if (!decodable(contentType)) return ViewerDecode.FileActions
-        if (width <= 0 || height <= 0) return ViewerDecode.FileActions
-        if (width > PictureRoutes.MAX_SIDE || height > PictureRoutes.MAX_SIDE) return ViewerDecode.FileActions
-        if (width.toLong() * height > MAX_PIXELS) return ViewerDecode.FileActions
-        return ViewerDecode.Decode(sample(width, height), animated(contentType))
+        if (!header.fits(width, height, limit)) return ViewerDecode.FileActions
+        return ViewerDecode.Decode(sample(width, height, header.output), animated(contentType))
     }
 
-    /** The smallest power of two that brings both sides (rounded up, as decoders do) to [MAX_DECODED] or less. */
-    fun sample(width: Int, height: Int): Int {
+    /**
+     * The smallest power of two that brings both sides (rounded up, as decoders do) to [MAX_DECODED]
+     * or less, and a bitmap of [perPixel] bytes a pixel to [MAX_DRAWN].
+     */
+    fun sample(width: Int, height: Int, perPixel: Int = 4): Int {
+        fun side(side: Int, s: Int) = (side.toLong() + s - 1) / s
         var s = 1
-        while ((max(width, height) + s - 1) / s > MAX_DECODED) s *= 2
+        while (side(max(width, height), s) > MAX_DECODED || side(width, s) * side(height, s) * perPixel > MAX_DRAWN) s *= 2
         return s
     }
 }
@@ -256,8 +267,41 @@ interface ViewerDecoder<T : Any> {
     /** Its width and height from the header, without decoding it; null when unreadable. */
     fun bounds(): Pair<Int, Int>?
 
+    /** What its bytes say of the memory a decode holds; null: judged by its type. */
+    fun header(): PictureHeader? = null
+
     /** The picture decoded as [plan] says; null when it cannot be. */
     fun decode(plan: ViewerDecode.Decode): T?
+}
+
+/** The bytes of a file on the disk, read a window at a time. */
+class FileBytes(private val file: RandomAccessFile) : PictureBytes {
+    private val window = ByteArray(64 shl 10)
+    private var from = 0L
+    private var held = 0
+
+    override val size: Long = file.length()
+
+    override fun at(at: Long): Int {
+        if (at !in 0 until size) return -1
+        if (at < from || at >= from + held) {
+            from = at - at % window.size
+            file.seek(from)
+            held = 0
+            while (held < window.size) {
+                val n = file.read(window, held, window.size - held)
+                if (n <= 0) break
+                held += n
+            }
+            // Shorter than it was.
+            if (at >= from + held) return -1
+        }
+        return window[(at - from).toInt()].toInt() and 0xFF
+    }
+
+    companion object {
+        fun header(path: String): PictureHeader = RandomAccessFile(path, "r").use { PictureHeader.read(FileBytes(it)) }
+    }
 }
 
 /**

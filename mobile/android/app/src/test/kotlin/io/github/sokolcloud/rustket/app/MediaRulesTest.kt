@@ -100,11 +100,14 @@ class MediaRulesTest {
     private class FakeDecoder(
         val there: Boolean = true,
         val bounds: () -> Pair<Int, Int>? = { 800 to 600 },
+        val header: PictureHeader? = null,
         val decode: (ViewerDecode.Decode) -> String? = { "picture/${it.sample}" },
     ) : ViewerDecoder<String> {
         override fun exists() = there
 
         override fun bounds() = bounds.invoke()
+
+        override fun header() = header
 
         override fun decode(plan: ViewerDecode.Decode) = decode.invoke(plan)
     }
@@ -122,7 +125,14 @@ class MediaRulesTest {
         assertEquals("file", viewer("image/png", FakeDecoder(decode = { null })))
         assertEquals("file", viewer("image/png", FakeDecoder(decode = { throw java.io.IOException("broken") })))
         assertEquals("file", viewer("image/png", FakeDecoder(bounds = { null })))
-        assertEquals("file", viewer("image/png", FakeDecoder(bounds = { 20_000 to 10 })))
+        assertEquals("file", viewer("image/png", FakeDecoder(bounds = { 20_001 to 20_000 })))
+        // Its bytes say what a decode holds, not its type: a PNG in passes over 100 million pixels.
+        val passes = PictureHeader.read(PictureBytes.of(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(17) + byteArrayOf(6, 0, 0, 1)))
+        assertEquals("file", viewer("image/png", FakeDecoder(bounds = { 10_000 to 10_000 }, header = passes)))
+        assertEquals("picture/4", viewer("image/png", FakeDecoder(bounds = { 10_000 to 10_000 })))
+        // What must not be opened is not asked for its size either.
+        val raw = PictureHeader.read(PictureBytes.of(byteArrayOf(0x49, 0x49, 0x2A, 0) + ByteArray(50)))
+        assertEquals("file", viewer("image/png", FakeDecoder(bounds = { throw AssertionError("opened") }, header = raw)))
         assertEquals("file", viewer("image/svg+xml", FakeDecoder(decode = { throw AssertionError("an SVG decoded") })))
         // A file that went: its own answer, also when it goes between the steps.
         assertEquals("gone", viewer("image/png", FakeDecoder(there = false)))
@@ -362,14 +372,20 @@ class MediaRulesTest {
         // Moving pictures where the platform can.
         assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/gif", 10, 10))
         assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/webp", 10, 10))
-        // By bounds: no size, a side over 10 000 px, more than 100 million pixels.
+        // By bounds: no size, more than 100 million pixels, of a JPEG 400.
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 0, 100))
         assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", -1, -1))
-        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 10_001, 10))
-        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 10, 10_001))
-        // The largest it decodes: 10 000 px a side, 100 million pixels, sampled by 4.
+        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/png", 10_001, 10_000))
+        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/jpeg", 20_001, 20_000))
+        // The largest it decodes; the photos of any phone.
         assertEquals(ViewerDecode.Decode(4, false), ViewerRules.plan("image/png", 10_000, 10_000))
-        assertEquals(ViewerDecode.Decode(4, false), ViewerRules.plan("image/png", 10_000, 10))
+        assertEquals(ViewerDecode.Decode(8, false), ViewerRules.plan("image/jpeg", 20_000, 20_000))
+        assertEquals(ViewerDecode.Decode(4, false), ViewerRules.plan("image/jpeg", 16_320, 12_240))
+        // One kept whole in memory by what it holds, against the phone's limit.
+        val limit = PictureFrames.limit(heap = 1)
+        assertEquals(ViewerDecode.Decode(1, true), ViewerRules.plan("image/gif", 4_000, 4_000, limit = limit))
+        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/gif", 5_000, 5_000, limit = limit))
+        assertEquals(ViewerDecode.FileActions, ViewerRules.plan("image/jpeg", 5_000, 5_000, PictureHeader.ofType("image/gif"), limit))
     }
 
     @Test
@@ -378,6 +394,10 @@ class MediaRulesTest {
         assertEquals(2, ViewerRules.sample(4097, 10))
         assertEquals(2, ViewerRules.sample(10, 8192))
         assertEquals(4, ViewerRules.sample(8193, 8193))
+        // What is drawn has twice the bytes with 16 bits: under the system's 100 MiB, a photo of 12 megapixels whole.
+        assertEquals(1, ViewerRules.sample(4000, 3000, perPixel = 8))
+        assertEquals(2, ViewerRules.sample(4096, 4096, perPixel = 8))
+        assertEquals(1, ViewerRules.sample(4096, 100, perPixel = 8))
         for (w in listOf(1, 4095, 4096, 4097, 5000, 8191, 8192, 8193, 9999, 10_000)) {
             val s = ViewerRules.sample(w, 7)
             assertTrue("$w", (w + s - 1) / s <= ViewerRules.MAX_DECODED)

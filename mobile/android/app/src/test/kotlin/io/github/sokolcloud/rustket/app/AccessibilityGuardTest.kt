@@ -194,7 +194,15 @@ class AccessibilityGuardTest {
         assertTrue(function(rows, "fun DaySeparator(").contains("semantics { heading() }"))
         assertTrue(function(rows, "fun UnreadDivider(").contains("semantics { heading() }"))
         assertEquals(2, Regex("""heading\(\)""").findAll(rows).count())
-        assertTrue(function(rows, "private fun RichBlockLine(").contains("if (level == 0) Modifier.semantics { contentDescription = quote } else Modifier"))
+        assertTrue(function(rows, "private fun RichBlockLine(").contains("Barred(Modifier.fillMaxWidth(), count = block.quoteDepth.coerceAtMost(RichRules.MAX_INDENT), spoken = quote) {"))
+        // Its words are on a node beside the text: on one that holds it, they would be read in its place.
+        val barred = function(rows, "internal fun Barred(").substringAfter("{\n").replace(Regex("""\s+"""), " ").trim()
+        assertEquals(
+            "Box(modifier) { if (spoken != null) Spacer(Modifier.size(BAR_WIDTH, 8.dp).semantics { contentDescription = spoken }) " +
+                "Box(Modifier.bars(MaterialTheme.colorScheme.outlineVariant, count, radius)) { content() } }",
+            barred,
+        )
+        assertEquals(3, Regex("""\bBarred\(""").findAll(ui("Attachments.kt")).count())
         assertTrue(function(rows, "private fun BlockKindContent(").contains("modifier = Modifier.clearAndSetSemantics { contentDescription = mark })"))
         assertTrue(function(rows, "private fun BlockKindContent(").contains("Box(Modifier.clearAndSetSemantics { this.text = text }.keyScroll(scroll, Orientation.Horizontal) { scroll.viewportSize }.horizontalScroll(scroll)) {"))
         // For a screen reader nothing scrolls inside a row (a table wraps): its swipes would never leave it.
@@ -264,7 +272,16 @@ class AccessibilityGuardTest {
         assertTrue(failed.contains("val inField = toField()\n                    if (input.inputMode == InputMode.Keyboard && !inField) focus.moveFocus(FocusDirection.Next)\n                    session.discard(row.id)\n                    say(discarded)"))
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")
         // "Show message": a screen reader goes on to the message that took the line's place; said only where it cannot.
-        assertTrue(line.contains(Regex("""toRow\(\)\s+if \(!here\.take\(\)\) say\(spoken\(null\)\)\s+showing = false""")))
+        assertTrue(line.contains(Regex("""toRow\(\)\s+if \(!here\.take\(\)\) \{\s+say\(spoken\(null\)\)\s+opening\?\.show\(linesBack\)\s+\}\s+showing = false\s+opening = null""")))
+        // "Show more" likewise, under the text that was cut; without a reader the place where it was cut stays.
+        assertTrue(line.contains("if (showing && collapsed == null || opening != null && model.opened) {"))
+        assertTrue(line.contains(Regex("""session\.showMore\(row\.id\)\s+opening = at\s""")))
+        for ((place, end) in listOf("BODY" to "bodyEnd", "ATTACHMENTS" to "attachmentsEnd")) {
+            assertTrue(line.contains(Regex("if \\(model\\.more == MorePlace\\.$place\\) ShowMore \\{ more\\($end\\) \\}\\s+MessageModels\\.cutNote\\(row, model, MorePlace\\.$place\\)")))
+            assertTrue(line.contains("Modifier.cutPlace($end, isCut = model.more == MorePlace.$place)"))
+        }
+        assertTrue(line.indexOf("ShowMore { more(bodyEnd) }") in line.indexOf("Body(row, model.body")..line.indexOf("Attachments("))
+        assertTrue(line.indexOf("ShowMore { more(attachmentsEnd) }") > line.indexOf("Attachments("))
         assertEquals(2, Regex("""Failed\(session, row, toRow, toField\)""").findAll(line).count())
         assertTrue(ui("RoomScreen.kt").contains("toField = composerFocus::goOn,"))
         // A spoiler, in the text and in what is attached: what it hid.

@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -557,8 +558,14 @@ class RoomSession(
         clock = clock,
     )
 
-    /** Each row's model by id with the revision and user name it was built for; only the view builder uses it. */
-    private val models = HashMap<String, Triple<ULong, String?, MessageModel>>()
+    /** A row's model and what it was built for. */
+    private class Built(val revision: ULong, val name: String?, val model: MessageModel)
+
+    /** Each row's model by id; only the view builder uses it. */
+    private val models = HashMap<String, Built>()
+
+    /** The rows the user asked to see more of ([showMore]), forgotten with the timeline. */
+    private val openedFlow = MutableStateFlow<Set<String>>(emptySet())
 
     val phase: StateFlow<RoomPhase> = phaseFlow.asStateFlow()
 
@@ -623,12 +630,13 @@ class RoomSession(
             }
         }
         scope.launch {
-            flows.timeline.filterNotNull().conflate().collect { snapshot ->
+            combine(flows.timeline.filterNotNull(), openedFlow) { snapshot, _ -> snapshot }.conflate().collect { snapshot ->
                 val divider = synchronized(lock) {
                     val same = epoch == snapshot.epoch
                     if (epoch != null && !same) {
                         // A new timeline: nothing of it is on screen until its list is laid out.
                         onScreen = emptySet()
+                        openedFlow.value = emptySet()
                     }
                     epoch = snapshot.epoch
                     drawnDivider = DividerRules.drawn(snapshot, drawnDivider, same)
@@ -664,22 +672,27 @@ class RoomSession(
         }
     }
 
+    /** "Show more" on row [id]: its texts are drawn with the larger bounds, until the timeline is new. */
+    fun showMore(id: String) = openedFlow.update { it + id }
+
     /**
      * The model of each row of [snapshot] ([MessageModels]), built again only for rows whose
-     * revision (or the user's name) changed; rows no longer there are forgotten. Off the main
-     * thread, on the view builder's coroutine.
+     * revision (or the user's name) changed or that were opened ([showMore]); rows no longer there
+     * are forgotten. Off the main thread, on the view builder's coroutine.
      */
     private fun model(snapshot: TimelineSnapshot): (MessageRow) -> MessageModel {
         val name = me()
+        val opened = openedFlow.value
         val ids = snapshot.rows.mapTo(HashSet(snapshot.rows.size + 1)) { it.id }
         snapshot.thread?.parent?.let { ids += it.id }
         models.keys.retainAll(ids)
         return { row ->
             val kept = models[row.id]
-            if (kept != null && kept.first == row.revision && kept.second == name) {
-                kept.third
+            val open = row.id in opened
+            if (kept != null && kept.revision == row.revision && kept.name == name && kept.model.opened == open) {
+                kept.model
             } else {
-                MessageModels.of(row, name).also { models[row.id] = Triple(row.revision, name, it) }
+                MessageModels.of(row, name, open).also { models[row.id] = Built(row.revision, name, it) }
             }
         }
     }

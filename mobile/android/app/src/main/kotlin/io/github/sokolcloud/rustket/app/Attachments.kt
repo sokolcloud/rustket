@@ -103,12 +103,32 @@ sealed interface Shown {
  */
 data class AttachmentNode(val shown: Shown?, val children: List<AttachmentNode> = emptyList())
 
+/** Under which text of a row "Show more" stands. */
+enum class MorePlace { BODY, ATTACHMENTS }
+
 /** What a message row draws besides its record's plain fields, built off the main thread. */
 data class MessageModel(
     /** The body's blocks (a bounded prefix), null when it is not text. */
     val body: List<RichBlock>?,
     val attachments: List<AttachmentNode>,
+    /** The body, or a text of the attachments, was cut by the app's own bounds ([TextBudget]). */
+    val bodyCut: Boolean = false,
+    val attachmentsCut: Boolean = false,
+    /** Built with the larger bounds, after "Show more". */
+    val opened: Boolean = false,
 ) {
+    /** Where "Show more" stands: under the text that was cut first; null when there is nothing more to show. */
+    val more: MorePlace?
+        get() = when {
+            opened -> null
+            bodyCut -> MorePlace.BODY
+            attachmentsCut -> MorePlace.ATTACHMENTS
+            else -> null
+        }
+
+    /** Even the larger bounds left something of [place] out: it says there that only the beginning is shown. */
+    fun endsShort(place: MorePlace): Boolean = opened && if (place == MorePlace.BODY) bodyCut else attachmentsCut
+
     companion object {
         val EMPTY = MessageModel(null, emptyList())
     }
@@ -118,13 +138,20 @@ object MessageModels {
     /**
      * The model of [row] ([me]: the signed-in user's name, whose mentions stand out): its body and
      * attachments as drawn, each text bounded ([TextBudget]), so that a row of any size costs the
-     * screen a bounded layout.
+     * screen a bounded layout. [opened]: the user asked for more of it, the bounds are larger.
      */
-    fun of(row: MessageRow, me: String?): MessageModel {
-        val body = (row.body as? MessageBody.Rich)?.let { RichRules.bounded(it.text, me, TextBudget(TextBudget.BODY)) }
-        val budget = TextBudget(TextBudget.ATTACHMENTS)
-        return MessageModel(body, AttachmentRules.tree(row.attachments) { AttachmentRules.shown(it, me, budget) })
+    fun of(row: MessageRow, me: String?, opened: Boolean = false): MessageModel {
+        val text = TextBudget(if (opened) TextBudget.BODY_OPENED else TextBudget.BODY)
+        val body = (row.body as? MessageBody.Rich)?.let { RichRules.bounded(it.text, me, text) }
+        val budget = TextBudget(if (opened) TextBudget.ATTACHMENTS_OPENED else TextBudget.ATTACHMENTS)
+        val attachments = AttachmentRules.tree(row.attachments) { AttachmentRules.shown(it, me, budget) }
+        return MessageModel(body, attachments, text.wasCut, budget.wasCut, opened)
     }
+
+    /** The note under [place] of a row when only its beginning is shown: the core cut the body, or it is too long even after "Show more". */
+    fun cutNote(row: MessageRow, model: MessageModel, place: MorePlace): LocalizedText? =
+        RowTexts.textCut(row.body).takeIf { place == MorePlace.BODY }
+            ?: if (model.endsShort(place)) text("room_render.text_cut") else null
 }
 
 object AttachmentRules {
@@ -187,10 +214,16 @@ object AttachmentRules {
     /** A size the screen can count with; none above [Long.MAX_VALUE] (a hostile `u64`). */
     fun size(bytes: ULong?): Long? = bytes?.takeIf { it <= Long.MAX_VALUE.toULong() }?.toLong()
 
-    /** What of [text] the [budget] still allows, ending in `…` when cut; null when nothing is left. */
+    /**
+     * What of a preview's description [text] the [budget] still allows, ending in `…` when cut;
+     * null when nothing is left. Only that counts as cut: a few lines of it are drawn in any case.
+     */
     private fun cut(text: String, budget: TextBudget): String? {
         val keep = budget.cut(text)
-        if (keep == 0) return null
+        if (keep == 0) {
+            budget.noteCut()
+            return null
+        }
         return if (keep < text.length) text.substring(0, keep) + RichRules.ELLIPSIS else text
     }
 

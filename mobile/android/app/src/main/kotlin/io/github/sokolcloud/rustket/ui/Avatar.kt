@@ -46,6 +46,8 @@ import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.LetterAvatar
 import io.github.sokolcloud.rustket.app.LetterAvatars
 import io.github.sokolcloud.rustket.app.PictureDecoding
+import io.github.sokolcloud.rustket.app.PictureFrames
+import io.github.sokolcloud.rustket.app.PictureHeader
 import io.github.sokolcloud.rustket.app.PictureKind
 import io.github.sokolcloud.rustket.app.PictureLoader
 import io.github.sokolcloud.rustket.app.PictureRoute
@@ -81,18 +83,23 @@ sealed interface Picture {
             if (key.kind == PictureKind.AVATAR) {
                 if (route != PictureRoute.RASTER) return LetterAvatars.parse(fetched.bytes)?.let(::Letter)
                 return LetterAvatars.parse(fetched.bytes)?.let(::Letter) ?: try {
-                    decodeAvatar(fetched.bytes, key.sizePx)?.let(::Bitmap)
+                    decodeAvatar(fetched, key.sizePx)?.let(::Bitmap)
                 } catch (_: OutOfMemoryError) {
                     null
                 }
             }
             return PictureDecoding.image(fetched, NotRaster) {
-                decodeFit(it.bytes, key.sizePx, opaque = it.contentType == "image/jpeg")?.let(::Bitmap)
+                decodeFit(it, key.sizePx, opaque = it.contentType == "image/jpeg")?.let(::Bitmap)
             }
         }
 
         fun sizeOf(picture: Picture): Int = when (picture) {
-            is Bitmap -> picture.image.width * picture.image.height * if (picture.image.config == ImageBitmapConfig.Rgb565) 2 else 4
+            is Bitmap -> picture.image.width * picture.image.height * when (picture.image.config) {
+                ImageBitmapConfig.Rgb565 -> 2
+                // A 16-bit PNG.
+                ImageBitmapConfig.F16 -> 8
+                else -> 4
+            }
             is Letter, NotRaster -> 64
         }
     }
@@ -101,14 +108,23 @@ sealed interface Picture {
 /** The app's picture loader (one per process, [io.github.sokolcloud.rustket.RustketApp]). */
 val LocalPictures = staticCompositionLocalOf<PictureLoader<Picture>?> { null }
 
-/** Decodes [bytes] at about [sizePx] square (never much larger); null when it is not an image Android decodes. */
-fun decodeAvatar(bytes: ByteArray, sizePx: Int): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || sizePx <= 0) return null
-    if (bounds.outWidth > PictureRoutes.MAX_SIDE || bounds.outHeight > PictureRoutes.MAX_SIDE) return null
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
+/** The size of [fetched] as the platform reads it; null, and nothing of it read, when it must not see it ([PictureHeader.opens]). */
+private fun boundsOf(fetched: Fetched): BitmapFactory.Options? {
+    if (!fetched.header.opens()) return null
+    return BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(fetched.bytes, 0, fetched.bytes.size, this)
+    }
+}
+
+/**
+ * Decodes [fetched] at about [sizePx] square (never much larger); null when it is not an image
+ * Android decodes, or one too large for an avatar ([PictureFrames.avatarSample]).
+ */
+fun decodeAvatar(fetched: Fetched, sizePx: Int): ImageBitmap? {
+    val bytes = fetched.bytes
+    val bounds = boundsOf(fetched) ?: return null
+    val sample = PictureFrames.avatarSample(fetched.header, bounds.outWidth, bounds.outHeight, sizePx) ?: return null
     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: return null
     val shorter = minOf(decoded.width, decoded.height)
@@ -124,18 +140,14 @@ fun decodeAvatar(bytes: ByteArray, sizePx: Int): ImageBitmap? {
 }
 
 /**
- * Decodes [bytes] so that its longer side is at most [sizePx] (a message's picture, drawn to fit
- * its place); [opaque] (a JPEG) takes half the memory. Null when Android cannot decode it or it
- * claims a side above [PictureRoutes.MAX_SIDE].
+ * Decodes [fetched] so that its longer side is at most [sizePx] (a message's picture, drawn to fit
+ * its place); [opaque] (a JPEG) takes half the memory. Null when Android cannot decode it or the
+ * decoding would hold too much memory ([PictureFrames.sample]).
  */
-fun decodeFit(bytes: ByteArray, sizePx: Int, opaque: Boolean): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    val w = bounds.outWidth
-    val h = bounds.outHeight
-    if (w <= 0 || h <= 0 || sizePx <= 0 || w > PictureRoutes.MAX_SIDE || h > PictureRoutes.MAX_SIDE) return null
-    var sample = 1
-    while (maxOf(w, h) / (sample * 2) >= sizePx) sample *= 2
+fun decodeFit(fetched: Fetched, sizePx: Int, opaque: Boolean): ImageBitmap? {
+    val bytes = fetched.bytes
+    val bounds = boundsOf(fetched) ?: return null
+    val sample = PictureFrames.sample(fetched.header, bounds.outWidth, bounds.outHeight, sizePx) ?: return null
     val options = BitmapFactory.Options().apply {
         inSampleSize = sample
         if (opaque) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565

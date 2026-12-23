@@ -949,6 +949,27 @@ class RoomSessionTest {
     }
 
     @Test
+    fun aMessageTheUserOpenedStaysOpenUntilTheTimelineIsNew() = runBlocking<Unit> {
+        val s = opened()
+        val long = { epoch: ULong, revision: ULong ->
+            timeline(message("m", 1, body = plain("a\n".repeat(1_000))).copy(revision = revision), message("n", 2, body = plain("b\n".repeat(1_000))), epoch = epoch)
+        }
+        fun model(v: TimelineView, id: String) = v.items.filterIsInstance<TimelineItem.Message>().single { it.row.id == id }.model
+        room.publish(long(1u, 1u))
+        val cut = s.view.await("cut") { it.messages == 2 }
+        assertEquals(MorePlace.BODY, model(cut, "m").more)
+        s.showMore("m")
+        val open = s.view.await("opened") { model(it, "m").opened }
+        assertEquals(1_000, model(open, "m").body!!.single().runs.single().text.count { it == '\n' })
+        // The other row is as it was, and an edit or a reaction leaves the first open.
+        assertEquals(MorePlace.BODY, model(open, "n").more)
+        room.publish(long(1u, 2u))
+        assertTrue(model(s.view.await("changed") { v -> v.items.any { it is TimelineItem.Message && it.row.revision == 2uL && it.row.id == "m" } }, "m").opened)
+        room.publish(long(2u, 1u))
+        assertFalse(model(s.view.await("a new timeline") { it.epoch == 2uL }, "m").opened)
+    }
+
+    @Test
     fun savedRowsReplacedByThePageAreReportedAgain() = runBlocking<Unit> {
         val s = opened()
         s.screen(true)

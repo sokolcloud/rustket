@@ -3393,6 +3393,9 @@ public enum L10n {
     /// owner
     public static let room_render_role_owner = LocalizedText(key: "room_render.role_owner", args: [])
 
+    /// Show more
+    public static let room_render_show_more = LocalizedText(key: "room_render.show_more", args: [])
+
     /// %{user} was removed by access rules
     public static func room_render_sys_abac_removed(user: some TextArgument) -> LocalizedText {
         LocalizedText(key: "room_render.sys.abac_removed", args: [TextArg(name: "user", value: user.textValue)])

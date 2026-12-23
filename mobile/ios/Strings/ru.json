@@ -995,6 +995,7 @@
     "room_render.role_leader": "лидер",
     "room_render.role_moderator": "модератор",
     "room_render.role_owner": "владелец",
+    "room_render.show_more": "Показать ещё",
     "room_render.sys.abac_removed": "%{user} удалён правилами доступа",
     "room_render.sys.added_room_to_team": "%{user} добавил %{name} в команду",
     "room_render.sys.added_user_to_team": "%{user} добавил %{target} в команду",

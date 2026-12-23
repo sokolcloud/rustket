@@ -362,6 +362,102 @@ class PictureLoaderTest {
     }
 
     @Test
+    fun aPictureThatFailedOverItsCertificateIsAskedAgainOnceTheAccountIsBackOnline() = runBlocking<Unit> {
+        val l = loader()
+        val tls = FfiException.Tls("certificate")
+        assertEquals(PictureFailure.TRANSIENT, PictureErrors.classify(tls))
+        answers["/avatar/bob"] = tls
+        answers["/file-upload/a.png"] = tls
+        // Tried again soon by itself, and a message's picture by a tap: no file in its place.
+        assertEquals(PictureLoader.Result.Failed(15_000), l.load(key("/avatar/bob")))
+        assertEquals(PictureLoader.Result.Failed(null, lasting = false), l.load(image("/file-upload/a.png")))
+        answers.clear()
+        l.retry("s1")
+        l.load(key("/avatar/bob")).image()
+        l.load(image("/file-upload/a.png")).image()
+        assertEquals(4, l.downloads)
+    }
+
+    @Test
+    fun largePicturesAreDecodedOneAtATime() = runBlocking<Unit> {
+        val decoding = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val entered = CopyOnWriteArrayList<String>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        // 5000 × 5000 as a GIF, and a small one, by their headers.
+        fun gif(side: Int) = "GIF89a".toByteArray() + ByteArray(4) { i -> (side shr 8 * (i % 2)).toByte() }
+        val l = PictureLoader(
+            scope = scope,
+            fetch = { _, url ->
+                if (url.startsWith("letter")) Fetched(LETTER_SVG.toByteArray(), PictureRoutes.SVG)
+                else Fetched(gif(if (url.startsWith("large")) 5_000 else 50), "image/gif")
+            },
+            decode = { f, k ->
+                if (f.header.width == 5_000) {
+                    entered += k.url
+                    most.accumulateAndGet(decoding.incrementAndGet(), ::maxOf)
+                    release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                    decoding.decrementAndGet()
+                }
+                k.url
+            },
+            sizeOf = { 1 },
+            classify = PictureErrors::classify,
+            maxBytes = 1_000,
+            clock = clock::get,
+        )
+        // More of them than there are places for downloads.
+        val large = (1..8).map { i -> async(Dispatchers.Default) { l.load(image("large$i")) } }
+        waitUntil("all fetched, one decoding") { l.downloads == 8 && entered.size == 1 }
+        // The small ones and the letter avatars pass them.
+        for (url in List(6) { "small$it" }) assertEquals(PictureLoader.Result.Loaded(url), withTimeout(20_000) { l.load(image(url)) })
+        val letters = (1..6).map { "letter$it" }
+        assertEquals(letters.map { PictureLoader.Result.Loaded(it) }, withTimeout(20_000) { letters.map { async(Dispatchers.Default) { l.load(key(it)) } }.awaitAll() })
+        assertEquals(1, entered.size)
+        release.countDown()
+        assertEquals((1..8).map { PictureLoader.Result.Loaded("large$it") }, withTimeout(20_000) { large.awaitAll() })
+        assertEquals(1, most.get())
+        // Two kept their bytes, the six others were downloaded again at their turn.
+        assertEquals(6 + 6 + 8 + 6, l.downloads)
+    }
+
+    @Test
+    fun aLargePictureGivesItsTurnBackHoweverItEnds() = runBlocking<Unit> {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = CopyOnWriteArrayList<String>()
+        val l = PictureLoader(
+            scope = scope,
+            fetch = { _, url -> Fetched(url.toByteArray(), null) },
+            decode = { _, k ->
+                entered += k.url
+                if (k.url == "first") release.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                if (k.url.startsWith("broken")) throw java.io.IOException("broken")
+                k.url
+            },
+            sizeOf = { 1 },
+            classify = PictureErrors::classify,
+            maxBytes = 1_000,
+            clock = clock::get,
+            heavy = { true },
+        )
+        val first = async(Dispatchers.Default) { l.load(image("first")) }
+        waitUntil("the first is decoding") { entered.size == 1 }
+        // One that waits with its bytes, others without: gone before their turn.
+        val gone = (1..5).map { i -> async(Dispatchers.Default) { l.load(image("gone$i")) } }
+        waitUntil("all fetched") { l.downloads == 6 }
+        gone.forEach { it.cancel() }
+        gone.forEach { it.join() }
+        release.countDown()
+        first.await()
+        // Failed ones, as many as there are turns.
+        val broken = List(PictureLoader.HEAVY_HELD) { "broken$it" }
+        for (url in broken) assertEquals(PictureLoader.Result.Failed(null, lasting = true), withTimeout(20_000) { l.load(image(url)) })
+        // Every turn is there again.
+        for (i in 1..4) assertEquals(PictureLoader.Result.Loaded("next$i"), withTimeout(20_000) { l.load(image("next$i")) })
+        assertEquals(listOf("first") + broken + listOf("next1", "next2", "next3", "next4"), entered.toList())
+    }
+
+    @Test
     fun aPictureOverTheFacadesLimitIsLastingAndAPassingFailureIsNot() = runBlocking<Unit> {
         val l = loader()
         // `fetch_asset` answers `Unsupported` above 8 MiB.

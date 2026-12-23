@@ -7,14 +7,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,8 +96,8 @@ private fun Modifier.tap(cx: AttachmentContext, label: String? = null, onClick: 
 
 /** A message's attachments in the facade's order, nested ones inside their quote or card. */
 @Composable
-fun Attachments(nodes: List<AttachmentNode>, cx: AttachmentContext) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+fun Attachments(nodes: List<AttachmentNode>, cx: AttachmentContext, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (node in nodes) AttachmentView(node, cx)
     }
 }
@@ -386,17 +383,6 @@ internal fun EncryptedMark(description: String) {
 @Composable
 internal fun fileSize(bytes: Long): String = sizeText(bytes)
 
-/** A bar on the side, as the desktop sets a quote, a card and a link preview apart; read out as [spoken] before what is beside it. */
-@Composable
-private fun Barred(modifier: Modifier = Modifier, spoken: String? = null, content: @Composable () -> Unit) {
-    Row(modifier = modifier.height(IntrinsicSize.Min)) {
-        val said = if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier
-        Box(said.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)))
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f, fill = false)) { content() }
-    }
-}
-
 /**
  * A quoted message: who wrote it and when, its text, its own attachments. A tap shows the quoted
  * message where it lives (the facade finds it: its room, its thread, older pages); a quote that
@@ -418,7 +404,7 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
     ) {
         // "Quote of …" in the author's place, "Quote, <time>" in the time's, else the bar says it.
         val quoteOf = q.author?.let { str(R.string.room_composer_quoting, it) }
-        Barred(Modifier.padding(6.dp), spoken = if (q.author == null && q.tsMs == null) str(R.string.room_composer_format_quote) else null) {
+        Barred(Modifier.padding(6.dp), radius = 2.dp, spoken = if (q.author == null && q.tsMs == null) str(R.string.room_composer_format_quote) else null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (q.author != null || q.tsMs != null) {
                     // At a large font the date goes under the author instead of being cut to nothing.
@@ -463,7 +449,7 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
 /** An integration's card: title (a link when it has one), who it is from, its text, and what nests in it. */
 @Composable
 private fun CardView(c: Shown.Card, children: List<AttachmentNode>, cx: AttachmentContext) {
-    Barred {
+    Barred(radius = 2.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             c.author?.let {
                 Text(it, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -478,7 +464,7 @@ private fun CardView(c: Shown.Card, children: List<AttachmentNode>, cx: Attachme
 /** A link preview: the site, the title (the link) and the description. No picture of another host. */
 @Composable
 private fun LinkPreviewView(l: Shown.LinkPreview, cx: AttachmentContext) {
-    Barred(Modifier.widthIn(max = 480.dp)) {
+    Barred(Modifier.widthIn(max = 480.dp), radius = 2.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             l.site?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

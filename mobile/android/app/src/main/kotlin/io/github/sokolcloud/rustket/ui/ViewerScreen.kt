@@ -94,9 +94,11 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Decoding
 import io.github.sokolcloud.rustket.app.DownloadState
 import io.github.sokolcloud.rustket.app.FileAction
+import io.github.sokolcloud.rustket.app.FileBytes
 import io.github.sokolcloud.rustket.app.FileRef
 import io.github.sokolcloud.rustket.app.LocalFile
 import io.github.sokolcloud.rustket.app.OpenMedia
+import io.github.sokolcloud.rustket.app.PictureHeader
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.ViewedPicture
 import io.github.sokolcloud.rustket.app.ViewerDecode
@@ -142,7 +144,11 @@ private class TooLarge : RuntimeException()
  * or when that one fails.
  */
 private class PlatformViewerDecoder(private val file: LocalFile) : ViewerDecoder<Decoded> {
+    private val header by lazy { FileBytes.header(file.path) }
+
     override fun exists(): Boolean = File(file.path).isFile
+
+    override fun header(): PictureHeader = header
 
     override fun bounds(): Pair<Int, Int>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -154,7 +160,7 @@ private class PlatformViewerDecoder(private val file: LocalFile) : ViewerDecoder
         if (plan.animated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(File(file.path))) { decoder, info, _ ->
-                    if (ViewerRules.plan(file.contentType, info.size.width, info.size.height) !is ViewerDecode.Decode) throw TooLarge()
+                    if (ViewerRules.plan(file.contentType, info.size.width, info.size.height, header) !is ViewerDecode.Decode) throw TooLarge()
                     decoder.setTargetSampleSize(plan.sample)
                 }
                 when (drawable) {

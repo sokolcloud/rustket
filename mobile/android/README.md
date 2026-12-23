@@ -170,7 +170,9 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   the notes on what the core cut, saved rows instead of the first page's spinner),
   `RoomReadingTest` (rows on screen and their reports, paging, staying in place, the unread bar, the
   jump), `RoomSessionTest` (the open room over a fake handle: visibility, detaching once, sending,
-  retry and discard, mark read, the jump, a new epoch, saved rows replaced by the page, the core's draft, the uploads beside the timeline), `AttachmentsTest` (each
+  retry and discard, mark read, the jump, a new epoch, saved rows replaced by the page, the core's draft, the uploads beside the timeline), `RowTextsTest` (how much of a
+  row's texts is drawn, against `mobile/rules/row-texts.json`, and "Show more"), `PictureFramesTest` (which pictures
+  are decoded, by their headers alone), `AttachmentsTest` (each
   attachment kind to what is drawn, with missing fields, the nesting, a picture's place, sizes, the
   bounds of a row's texts, a file's address), `DownloadsTest` (one request per address for two
   askers, progress from another thread, cancel and its late progress, a failure kept until asked
@@ -429,7 +431,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   another app starts it for a result (`MainActivityTest`), a browser login's return as the
   result of an Auth Tab (`SignInTabTest`: the test package stands in as the default browser,
   Android 10 and later, and the browser of before is put back), what "Save to phone" writes to
-  (`SaveTargetTest`), a TLS handshake with a
+  (`SaveTargetTest`), quotes and cards taller than Compose lets a height be fixed and the place kept
+  after "Show more" (`TallRowsTest`), a TLS handshake with a
   self-signed server on 127.0.0.1 run by the test (`assets/tls-test-server.p12`, which the
   platform verifier must reject: this proves the JNI path works offline; `TlsHandshakeLoopTest`
   repeats it many times and from several threads with the app's debug-level log sink), and
@@ -1197,8 +1200,8 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   with a retry; its Save, Share and "Open with" download the original without that cap
   (`ViewerRules.cap`: the cap is for decoding only). Decoding (`ViewerRules.decode`) goes by the
   download's `content_type` with `PictureRoutes`' rules (SVG and non-images are never decoded:
-  the file's actions instead), then by the bounds read first (`inJustDecodeBounds`: over
-  10 000 px a side or 100 million pixels is not decoded), sampled down by powers of two so that
+  the file's actions instead), then by what the file's header says of the memory a decode holds
+  (`PictureFrames`, below) and the bounds read after it (`inJustDecodeBounds`), sampled down by powers of two so that
   neither side passes 4096 px. GIF and WebP play through `ImageDecoder` from API 28, still below.
   A decode that runs out of memory (here, in the send sheet's small pictures and in the
   timeline's loader) shows the file instead and never ends the process; the file is read through
@@ -1909,18 +1912,19 @@ helpers are in `ui/Common.kt`:
   other `reverseLayout` list needs the same.
 - A message's row is one stop (`MessageLine`): its description is the author, in a grouped row
   with the time (`SpokenRules.rowLabel`), then its texts are read. Stops of their own inside: the
-  author's name, links, pictures, file cards, a quote that leads somewhere, reaction chips, the
+  author's name, links, pictures, file cards, a quote that leads somewhere, "Show more", reaction chips, the
   thread's lines, Retry and Discard. The avatar is none: the name does the same. A collapsed row
   is not merged; its line is the stop. A block with a hidden spoiler is a button that says
   "Spoiler" in the spoiler's place and shows it; shown from there, it stays a stop with its text. The
-  stops inside go from top to bottom (`isTraversalGroup`). Nothing inside a row may scroll for a screen
+  stops inside go from top to bottom (`isTraversalGroup`). "Quote" is said by a small node beside the text
+  (`Barred`): a description on what holds a text is read in place of the text. Nothing inside a row may scroll for a screen
   reader, or its swipes never leave it: a wide code block is only its text (`clearAndSetSemantics`).
 - The row takes the keyboard's focus in the keyboard's input mode only (`messageKeys`), so that a
   touch leaves the focus in the composer. Enter opens the message's menu while the row itself has
   the focus, the menu key also from a link inside (`MenuKeys`). Left and Right scroll a wide code
   block.
 - What takes its own button away is said, and the keyboard goes on to the row: Retry, a hidden spoiler
-  (what it hid is said), "Show message" (a screen reader goes to the message instead); after Discard to the composer, or to the next stop
+  (what it hid is said), "Show message" and "Show more" (a screen reader goes to the message instead); after Discard to the composer, or to the next stop
   where there is none. A reaction given in the menu or the picker is said once the server took it.
 - A card's download or sound that fails while it is on screen is said once (`SayFailure`,
   `FailureWatch`); an old failure that scrolls into view is not. Only for a try made on a card, and
@@ -2125,7 +2129,32 @@ helpers are in `ui/Common.kt`:
   message picture's is tried again only on a tap or when the account reconnects; the cache is
   emptied when the app's screens are hidden, `onTrimMemory`). The answer's
   `content_type` decides the decoder (`PictureRoutes`): SVG is never decoded, an unknown type only by
-  the raster decoder; Android decodes PNG, JPEG, GIF and WebP, sampled down to the size drawn.
+  the raster decoder; Android decodes PNG, JPEG, GIF, WebP, HEIF, AVIF and BMP, sampled down to the size
+  drawn. Anything else (a raw photo, an icon) is the file it is, an avatar its letter, and no decoder sees it.
+  Before the system's decoder sees a picture, be it only for its size, its header is read
+  (`PictureHeader`, by the bytes): a picture the system
+  reads a few rows at a time is shown up to 100 million pixels (a plain PNG, a WebP with loss and
+  without transparency: every pixel is unpacked) or 400 million (a plain
+  JPEG, shrunk while it is read); one that needs its whole frame in memory (a GIF, an interlaced
+  PNG, a progressive JPEG, any other WebP, a HEIF, an AVIF, a BMP) only when that fits the
+  heap the system gives the app, at least 64 and at most 256 MiB (`PictureFrames.limit`), else it is
+  the file it is. The texts and the colour profile of a PNG, and those of the picture inside it, count
+  besides, at the most they can unpack to, wherever in the file they stand: the system's library keeps them
+  unpacked from the reading of the header on. Nor is a PNG decoded with a chunk over 2 MiB that is not
+  pixels (4 MiB for its gain map), which that library collects in time that grows with the square of its length.
+  A picture inside the picture counts as well, for the system opens it: the gain map of an HDR photo or
+  screenshot (a JPEG's from Android 14 on; from 16 on a PNG's `gdAT` chunk, a HEIF's and an AVIF's too). The system shrinks it
+  only by as much as the outer one, so one with more pixels than that counts four bytes a pixel; an honest one
+  is never larger. One of a 16-bit PNG counts eight, as such a PNG itself does in the cache; the viewer keeps its
+  bitmap under the 100 MiB the system draws. The XMP texts of a JPEG, which the system reads into a tree from Android 14 on,
+  count 256 bytes for each element and attribute (each `<` and `=`) and twice the length a longer text claims, all of it twice when the file has a
+  list of pictures. For a HEIF or AVIF the sizes in its boxes are read, those of composed pictures included, and what its
+  lists take: each item, for each whose bytes are in the `idat` box a copy of that box, and for each byte that says who has
+  which property a copy of the longest properties (Android 16). A picture whose frame fills the limit may take 8 MiB more for its lists. What the
+  header check cannot follow is refused: a JPEG whose gain map is cut into `HDR_GAIN_MAP` segments, one that claims a
+  longer text than the file, has a text with a declaration (`<!`) or lists more than 16 pictures, a HEIF or AVIF with more than 10,000 items in a list, a
+  composed picture whose size is not in one piece. Large ones are decoded one at a time (`PictureLoader`, `heavy`) and no other
+  picture waits for them; of those that wait only the next keeps its bytes, the others are downloaded again.
   Rocket.Chat's default letter avatars are read for their colour and letter, `LetterAvatars`, and
   drawn by the app; an empty avatar address draws the placeholder without a download. A
   `rocketchat://room` link opens its room by id, or by the path's room name against the rows'
@@ -2138,7 +2167,12 @@ helpers are in `ui/Common.kt`:
   list lines off the main thread (`app/Timeline`: grouping as the desktop, day separators, the
   unread divider, the top line), rich text to styled runs (`app/Rich`), each row's body and
   attachments to a model with bounded texts (`app/Attachments`: `MessageModels`, kept per row
-  revision). Attachments (`ui/Attachments`): a picture in a place reserved from its claimed size
+  revision; `TextBudget` counts characters, blocks, line breaks and what is tapped or formatted in a text: about
+  300 lines, or 300 links, of a body). A
+  text cut there ends with "Show more" (`RoomSession.showMore`, forgotten with the timeline), which
+  draws up to four times as much and goes on from where the text was cut (`CutPlace`: the list keeps a
+  row's lower edge); what is still left out is said under the same text, as the core's cut is. The bars of quotes, cards and previews are painted behind the text
+  (`Modifier.bars`), never measured: no `IntrinsicSize` in a row (`RowTextsTest`). Attachments (`ui/Attachments`): a picture in a place reserved from its claimed size
   (`ImageBox`, as the desktop's `fit_size`), so nothing moves when it arrives; an SVG, a non-image
   answer or one Android cannot decode (or runs out of memory) shows as a file in that place, a failed download says so and
   a tap retries (an answer that cannot be shown, too large for the facade or not a picture, shows

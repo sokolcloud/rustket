@@ -995,6 +995,7 @@
     "room_render.role_leader": "ผู้นำ",
     "room_render.role_moderator": "ผู้ดูแล",
     "room_render.role_owner": "เจ้าของ",
+    "room_render.show_more": "แสดงเพิ่มเติม",
     "room_render.sys.abac_removed": "%{user} ถูกนำออกตามกฎการเข้าถึง",
     "room_render.sys.added_room_to_team": "%{user} เพิ่ม %{name} เข้าทีม",
     "room_render.sys.added_user_to_team": "%{user} เพิ่ม %{target} เข้าทีม",

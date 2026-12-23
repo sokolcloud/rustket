@@ -995,6 +995,7 @@
     "room_render.role_leader": "负责人",
     "room_render.role_moderator": "版主",
     "room_render.role_owner": "所有者",
+    "room_render.show_more": "显示更多",
     "room_render.sys.abac_removed": "%{user} 已被访问规则移除",
     "room_render.sys.added_room_to_team": "%{user} 将 %{name} 添加到团队",
     "room_render.sys.added_user_to_team": "%{user} 将 %{target} 添加到团队",

@@ -1052,6 +1052,7 @@
     <string name="room_render_role_leader">负责人</string>
     <string name="room_render_role_moderator">版主</string>
     <string name="room_render_role_owner">所有者</string>
+    <string name="room_render_show_more">显示更多</string>
     <string name="room_render_sys_abac_removed">%1$s 已被访问规则移除</string>
     <string name="room_render_sys_added_room_to_team">%2$s 将 %1$s 添加到团队</string>
     <string name="room_render_sys_added_user_to_team">%2$s 将 %1$s 添加到团队</string>

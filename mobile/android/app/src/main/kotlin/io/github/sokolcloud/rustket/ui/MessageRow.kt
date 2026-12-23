@@ -23,10 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,9 +32,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -61,6 +63,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -96,6 +101,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -118,6 +125,9 @@ import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import io.github.sokolcloud.rustket.app.BusyReaction
 import io.github.sokolcloud.rustket.app.DayLabel
 import io.github.sokolcloud.rustket.app.DayRules
@@ -128,6 +138,8 @@ import io.github.sokolcloud.rustket.app.MenuKey
 import io.github.sokolcloud.rustket.app.MenuKeys
 import io.github.sokolcloud.rustket.app.MenuRules
 import io.github.sokolcloud.rustket.app.MessageActions
+import io.github.sokolcloud.rustket.app.MessageModels
+import io.github.sokolcloud.rustket.app.MorePlace
 import io.github.sokolcloud.rustket.app.ReactRules
 import io.github.sokolcloud.rustket.app.ReactionGlyph
 import io.github.sokolcloud.rustket.app.ReactionRules
@@ -225,7 +237,7 @@ private val AUTHOR_BOX = 48.dp
  *
  * To a screen reader the row is one stop (its author and time, then its texts), and so it is to a
  * keyboard, whose Enter and menu key open the menu ([messageKeys]); links, the author, pictures,
- * files, a quote that leads somewhere, reactions, the thread's line and a failed row's buttons
+ * files, a quote that leads somewhere, "Show more", reactions, the thread's line and a failed row's buttons
  * are stops of their own. A collapsed row has only its line.
  */
 @Composable
@@ -334,13 +346,26 @@ fun MessageLine(
         say(text)
         if (!stays) toRow()
     }
-    LaunchedEffect(showing, collapsed == null) {
-        if (showing && collapsed == null) {
+    // "Show more" was tapped: the longer text comes with the session's next view.
+    val bodyEnd = remember(row.id) { CutPlace() }
+    val attachmentsEnd = remember(row.id) { CutPlace() }
+    var opening by remember(row.id) { mutableStateOf<CutPlace?>(null) }
+    val more = { at: CutPlace ->
+        session.showMore(row.id)
+        opening = at
+    }
+    val linesBack = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(showing, opening, collapsed == null, model.opened) {
+        if (showing && collapsed == null || opening != null && model.opened) {
             toRow()
-            // The line gave way to the message: the reader goes on to it.
-            if (!here.take()) say(spoken(null))
+            // The line or the button gave way to the message: the reader goes on to it.
+            if (!here.take()) {
+                say(spoken(null))
+                opening?.show(linesBack)
+            }
             // Last: this effect starts again with it.
             showing = false
+            opening = null
         }
     }
     val keys = if (openMenu != null) Modifier.messageKeys(rowFocus, openMenu) else Modifier
@@ -408,7 +433,7 @@ fun MessageLine(
                     // A person's mention opens their card; a room's opens the room over this one (Back returns here).
                     // A grouped row has no header: its lock sits at the end of its text, never on a line of its own.
                     val groupedLock = item.grouped && EncryptionRules.locked(row)
-                    Row(verticalAlignment = Alignment.Top) {
+                    Row(verticalAlignment = Alignment.Top, modifier = Modifier.cutPlace(bodyEnd, isCut = model.more == MorePlace.BODY)) {
                         Box(Modifier.weight(1f, fill = false)) {
                             Body(row, model.body, revealed, reveal, formats, openLink, onUnlock, encryptedExplained) { target, label ->
                                 core.tapMention(session.key, target, label)
@@ -419,7 +444,8 @@ fun MessageLine(
                             LockMark(Modifier.padding(top = 4.dp))
                         }
                     }
-                    RowTexts.textCut(row.body)?.let { Note(tr(it)) }
+                    if (model.more == MorePlace.BODY) ShowMore { more(bodyEnd) }
+                    MessageModels.cutNote(row, model, MorePlace.BODY)?.let { Note(tr(it)) }
                     // Decrypted, but the server's copy also carried unencrypted content.
                     EncryptionRules.note(row)?.let { PlaintextNote(tr(it)) }
                     if (item.grouped && (row.edited || pending)) Marks(row, lock = false)
@@ -438,8 +464,11 @@ fun MessageLine(
                                 longPressLabel = menuLabel.takeIf { openMenu != null },
                                 media = remember(core, session, row.id) { MediaContext(core, MediaPlace(session.key, session.thread), row.id) },
                             ),
+                            Modifier.cutPlace(attachmentsEnd, isCut = model.more == MorePlace.ATTACHMENTS),
                         )
                     }
+                    if (model.more == MorePlace.ATTACHMENTS) ShowMore { more(attachmentsEnd) }
+                    MessageModels.cutNote(row, model, MorePlace.ATTACHMENTS)?.let { Note(tr(it)) }
                     RowTexts.hidden(row).forEach { Note(tr(it)) }
                     if (RowPart.REACTIONS in parts) {
                         Reactions(serverId, row, canReact, busy, actions)
@@ -668,6 +697,32 @@ private fun PlaintextNote(text: String) {
     }
 }
 
+/**
+ * Where a text that was cut ended. The list keeps a row's lower edge in its place, so once the rest is
+ * there the reader would stand at the end of all of it: [show] goes back to where it was cut.
+ */
+internal class CutPlace {
+    val requester = BringIntoViewRequester()
+    var height = 0
+
+    /** [linesBack]: how much of what was read before is shown above. */
+    suspend fun show(linesBack: Float) {
+        // The longer text is laid out with the frame this comes from.
+        withFrameNanos {}
+        requester.bringIntoView(Rect(0f, (height - linesBack).coerceAtLeast(0f), 1f, height.toFloat()))
+    }
+}
+
+/** The text [place] is about; its height counts while it [isCut]. */
+internal fun Modifier.cutPlace(place: CutPlace, isCut: Boolean): Modifier =
+    bringIntoViewRequester(place.requester).onSizeChanged { if (isCut) place.height = it.height }
+
+/** The rest of a long message's text, as far as the app draws it. */
+@Composable
+private fun ShowMore(onClick: () -> Unit) {
+    TextButton(onClick = onClick) { Text(str(R.string.room_render_show_more)) }
+}
+
 /** A dimmed line about what the core left out of the row (a cut text, hidden attachments). */
 @Composable
 private fun Note(text: String) {
@@ -775,19 +830,41 @@ private fun RichBlockLine(
         BlockContent(block, revealed, onReveal, formatTime, onLink, onMention)
         return
     }
-    val bar = MaterialTheme.colorScheme.outlineVariant
     val quote = str(R.string.room_composer_format_quote)
-    // Only a quote measures its text twice (its bars are as tall as the text).
-    Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-        repeat(block.quoteDepth) { level ->
-            // The first bar says what the bars show.
-            val said = if (level == 0) Modifier.semantics { contentDescription = quote } else Modifier
-            Box(said.width(3.dp).fillMaxHeight().background(bar))
-            Spacer(Modifier.width(8.dp))
-        }
-        Box(modifier = Modifier.weight(1f)) { BlockContent(block, revealed, onReveal, formatTime, onLink, onMention) }
+    Barred(Modifier.fillMaxWidth(), count = block.quoteDepth.coerceAtMost(RichRules.MAX_INDENT), spoken = quote) {
+        BlockContent(block, revealed, onReveal, formatTime, onLink, onMention)
     }
 }
+
+private val BAR_WIDTH = 3.dp
+private val BAR_STEP = 11.dp
+
+/**
+ * [content] beside [count] bars, as the desktop sets a quote, a card and a link preview apart; read out as [spoken]
+ * before what is beside them, once. The words are on a small node of their own over the first bar: a description on
+ * what holds the text would be read in place of the text.
+ */
+@Composable
+internal fun Barred(modifier: Modifier = Modifier, count: Int = 1, radius: Dp = 0.dp, spoken: String? = null, content: @Composable () -> Unit) {
+    Box(modifier) {
+        if (spoken != null) Spacer(Modifier.size(BAR_WIDTH, 8.dp).semantics { contentDescription = spoken })
+        Box(Modifier.bars(MaterialTheme.colorScheme.outlineVariant, count, radius)) { content() }
+    }
+}
+
+/**
+ * [count] bars beside what this stands on, which moves in by them. They are painted at the height
+ * it came out at: a height is never asked for beforehand or fixed, which Compose refuses for a
+ * tall text (a constraint holds at most 18 bits of pixels).
+ */
+private fun Modifier.bars(color: Color, count: Int = 1, radius: Dp = 0.dp): Modifier = drawBehind {
+    val bar = Size(BAR_WIDTH.toPx(), size.height)
+    repeat(count) { i ->
+        val start = (BAR_STEP * i).toPx()
+        val x = if (layoutDirection == LayoutDirection.Ltr) start else size.width - start - bar.width
+        drawRoundRect(color, Offset(x, 0f), bar, CornerRadius(radius.toPx()))
+    }
+}.padding(start = BAR_STEP * count)
 
 /** A hidden spoiler is shown: its text as it is said, and whether what was tapped stays (a screen reader's stop). */
 internal typealias Reveal = (said: String, stays: Boolean) -> Unit
@@ -858,7 +935,7 @@ private fun BlockKindContent(block: RichBlock, text: AnnotatedString, styles: Ty
                 }
             }
         }
-        is RichKind.Item -> Row(modifier = Modifier.padding(start = (k.level * 16).dp)) {
+        is RichKind.Item -> Row(modifier = Modifier.padding(start = (k.level.coerceAtMost(RichRules.MAX_INDENT) * 16).dp)) {
             Text(k.marker, style = styles.bodyMedium, modifier = Modifier.widthIn(min = 18.dp))
             Spacer(Modifier.width(4.dp))
             LinkedText(text, style = styles.bodyMedium)
@@ -891,22 +968,47 @@ private fun annotated(
     val spoilerLabel = str(R.string.mobile_room_spoiler)
     val reveal by rememberUpdatedState(onReveal)
     return remember(runs, revealed, colors, formatTime, onMention != null) {
-        buildAnnotatedString {
-            for (run in runs) {
-                val hidden = run.spoiler && !revealed
-                val link = run.link
-                val target = run.target?.takeIf { onMention != null }
-                val style = runStyle(run, hidden, colors, taps = target != null)
-                val clicked = focusedLink(style, colors)
-                val shown = run.timestampMs?.let(formatTime) ?: run.text
-                when {
-                    hidden -> withLink(LinkAnnotation.Clickable(spoilerLabel, clicked) { reveal() }) { append(shown) }
-                    link != null -> withLink(LinkAnnotation.Clickable(link, clicked) { onLink(link) }) { append(shown) }
-                    target != null -> withLink(LinkAnnotation.Clickable(shown, clicked) { onMention?.invoke(target, shown) }) { append(shown) }
-                    else -> withStyle(style) { append(shown) }
+        linkedRuns(runs, revealed, spoilerLabel, colors, { reveal() }, formatTime, onLink, onMention)
+    }
+}
+
+/** [annotated] without the composition: what a test reads. */
+internal fun linkedRuns(
+    runs: List<RichRun>,
+    revealed: Boolean,
+    spoilerLabel: String,
+    colors: ColorScheme,
+    onReveal: () -> Unit,
+    formatTime: (Long) -> String,
+    onLink: (String) -> Unit,
+    onMention: ((AppTarget, String) -> Unit)?,
+): AnnotatedString = buildAnnotatedString {
+    fun shown(run: RichRun) = run.timestampMs?.let(formatTime) ?: run.text
+    var at = 0
+    while (at < runs.size) {
+        val run = runs[at]
+        if (run.spoiler && !revealed) {
+            // The styled parts of a hidden spoiler are one link.
+            val clicked = focusedLink(runStyle(RichRun("", spoiler = true), hidden = true, colors), colors)
+            withLink(LinkAnnotation.Clickable(spoilerLabel, clicked) { onReveal() }) {
+                while (at < runs.size && runs[at].spoiler) {
+                    withStyle(runStyle(runs[at], hidden = true, colors)) { append(shown(runs[at])) }
+                    at++
                 }
             }
+            continue
         }
+        val link = run.link
+        val target = run.target?.takeIf { onMention != null }
+        val style = runStyle(run, hidden = false, colors, taps = target != null)
+        val clicked = focusedLink(style, colors)
+        val shown = shown(run)
+        when {
+            link != null -> withLink(LinkAnnotation.Clickable(link, clicked) { onLink(link) }) { append(shown) }
+            target != null -> withLink(LinkAnnotation.Clickable(shown, clicked) { onMention?.invoke(target, shown) }) { append(shown) }
+            else -> withStyle(style) { append(shown) }
+        }
+        at++
     }
 }
 

@@ -1090,6 +1090,7 @@
     <string name="room_render_role_leader">líder</string>
     <string name="room_render_role_moderator">moderador</string>
     <string name="room_render_role_owner">propietario</string>
+    <string name="room_render_show_more">Mostrar más</string>
     <string name="room_render_sys_abac_removed">%1$s fue quitado por las reglas de acceso</string>
     <string name="room_render_sys_added_room_to_team">%2$s añadió %1$s al equipo</string>
     <string name="room_render_sys_added_user_to_team">%2$s añadió a %1$s al equipo</string>

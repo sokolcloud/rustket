@@ -268,8 +268,9 @@ room_panel.last_reply
 room_panel.followers
 room_panel.no_threads
 # What the core's bounds cut from a message (MessageBody::Rich.text_cut, MessageRow.more_attachments,
-# MessageRow.part_hidden) and the copy of a cut text.
+# MessageRow.part_hidden) and the copy of a cut text; "Show more" of a text the app itself cuts.
 room_render.text_cut
+room_render.show_more
 room_render.attachments_hidden
 room_render.part_hidden
 room_timeline.copied_beginning
