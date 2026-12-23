@@ -5422,6 +5422,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustket-mock-rc"
+version = "0.5.3"
+dependencies = [
+ "futures",
+ "rcgen",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
 name = "rustket-push-gateway"
 version = "0.1.1"
 dependencies = [

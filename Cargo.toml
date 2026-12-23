@@ -10,6 +10,7 @@ members = [
     "crates/rustket-uniffi-bindgen",
     "crates/rustket-l10n",
     "crates/rustket-push-gateway",
+    "crates/rustket-mock-rc",
 ]
 # Patched dependencies (vendor/*/README.rustket.md) are not workspace members.
 exclude = ["vendor/winit"]
