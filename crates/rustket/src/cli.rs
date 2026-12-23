@@ -12,6 +12,9 @@ use rust_i18n::t;
 pub const BIN: &str = "rustket";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Internal flag of a relaunch after an update (`updater::relaunch`).
+pub const WAIT_PARENT_FLAG: &str = "--wait-parent";
+
 /// What `main` should do with the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -103,7 +106,10 @@ where
 }
 
 /// Whether `flag` is among the flags of the command line.
-#[cfg_attr(not(feature = "self-update"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "self-update", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) fn has_flag<I, S>(args: I, flag: &str) -> bool
 where
     I: IntoIterator<Item = S>,

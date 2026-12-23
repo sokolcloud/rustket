@@ -17,9 +17,9 @@ use semver::Version;
 
 use super::UpdateError;
 use super::detect::InstallKind;
+pub use crate::cli::WAIT_PARENT_FLAG;
 use crate::renderer;
 
-pub const WAIT_PARENT_FLAG: &str = "--wait-parent";
 /// How long a relaunched process waits for the old one to exit.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Written next to the downloaded file by the macOS helper (`ok` or

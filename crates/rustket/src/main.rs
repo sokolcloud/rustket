@@ -9,8 +9,11 @@ use rustket::single_instance::{self, Instance, ListenerSlot};
 /// off (by policy, else by preference). Returns only when no restart is
 /// needed or it failed (the error). Never in the Mac App Store flavor: a
 /// sandboxed exec of itself is not supported there (and the switch is
-/// hidden).
-fn software_reexec(policy: &rustket_core::policy::Policy) -> Option<std::io::Error> {
+/// hidden). On Linux `links` stay out of the arguments (`link_handover`).
+fn software_reexec(
+    policy: &rustket_core::policy::Policy,
+    links: &[String],
+) -> Option<std::io::Error> {
     let backend_set = std::env::var_os(renderer::BACKEND_VAR).is_some();
     let marker_set = std::env::var_os(renderer::REEXEC_MARKER).is_some();
     let restart = renderer::software_restart_wanted(
@@ -33,17 +36,27 @@ fn software_reexec(policy: &rustket_core::policy::Policy) -> Option<std::io::Err
     let mut args = std::env::args_os();
     let arg0 = args.next();
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(args)
-        .env(renderer::BACKEND_VAR, renderer::SOFTWARE_BACKEND)
+    #[cfg(target_os = "linux")]
+    if links.is_empty() {
+        cmd.args(args);
+    } else if rustket::link_handover::give_links(&mut cmd, links).is_err() {
+        cmd.args(links);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = links;
+        cmd.args(args);
+    }
+    cmd.env(renderer::BACKEND_VAR, renderer::SOFTWARE_BACKEND)
         .env(renderer::REEXEC_MARKER, "1");
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::CommandExt as _;
         if let Some(arg0) = arg0 {
             cmd.arg0(arg0);
         }
         // Replaces this process; returns only on failure.
-        Some(cmd.exec())
+        Some(rustket::reexec::exec(&mut cmd))
     }
     #[cfg(not(unix))]
     {
@@ -102,6 +115,11 @@ fn main() -> iced::Result {
         }
         rustket::cli::Action::Run => {}
     }
+    // As early as possible: until then the links stand in the arguments.
+    #[cfg(target_os = "linux")]
+    let (urls, hand_over_error) = rustket::link_handover::take_links();
+    #[cfg(not(target_os = "linux"))]
+    let urls = rustket::cli::links(std::env::args_os().skip(1));
     // Before logging and the renderer restart: no side effects, cheap (the
     // restarted process resolves it again).
     let (policy_sources, policy) = rustket::policy::load_with_sources();
@@ -109,7 +127,7 @@ fn main() -> iced::Result {
     #[cfg(feature = "self-update")]
     let waited = rustket::updater::relaunch::wait_for_parent_if_requested();
     // Before anything else: the restarted process redoes all of it.
-    let reexec_error = software_reexec(&policy);
+    let reexec_error = software_reexec(&policy, &urls);
     let user_filter = std::env::var("RUST_LOG").ok();
     // Read like the renderer preference: no side effects, any error is off.
     let sink = rustket::logging::start_sink(
@@ -125,11 +143,14 @@ fn main() -> iced::Result {
     if let Some(e) = reexec_error {
         tracing::warn!(error = %e, "cannot restart with the software renderer; using the default");
     }
+    #[cfg(target_os = "linux")]
+    if let Some(e) = hand_over_error {
+        tracing::warn!(error = %e, "the link stays in the arguments of this process");
+    }
     tracing::info!(renderer = ?renderer::active(), "renderer requested");
     #[cfg(target_os = "macos")]
     rustket::desktop::sandbox::check_flavor();
 
-    let urls = rustket::cli::links(std::env::args_os().skip(1));
     let endpoint = single_instance::endpoint();
     // Kept until `main` returns; on unix dropping it removes the socket, then
     // releases the instance lock.

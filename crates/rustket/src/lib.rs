@@ -44,6 +44,8 @@ pub mod inbox;
 pub mod keymap;
 pub mod later;
 pub mod legal;
+#[cfg(target_os = "linux")]
+pub mod link_handover;
 pub mod locales;
 pub mod logging;
 #[cfg(target_os = "macos")]
@@ -56,6 +58,8 @@ mod overflow_shots;
 pub mod policy;
 pub mod quiet;
 pub mod reads;
+#[cfg(unix)]
+pub mod reexec;
 pub mod renderer;
 pub mod room;
 pub mod screens;

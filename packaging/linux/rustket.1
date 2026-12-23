@@ -16,7 +16,10 @@ default browser and return through \fBrocketchat://\fR links.
 Only one instance runs per user: \fBrocketchat://\fR and
 \fBhttps://go.rocket.chat/\fR links given on the command line are forwarded to
 the running instance, which opens them; other arguments are ignored. Options go
-before links: nothing after a link is read as an option.
+before links: nothing after a link is read as an option. A start with a link
+restarts itself in place, so that a sign-in link does not stay among the
+arguments of the process, which other users of the computer can read. The
+AppImage's own mount process keeps the arguments it was started with.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help

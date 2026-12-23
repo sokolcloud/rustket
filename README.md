@@ -95,6 +95,11 @@ with Rustket" action in the app (it registers the AppImage file itself, so keep
 it at a stable path). Third-party licenses are in
 `usr/share/doc/rustket/THIRD-PARTY-NOTICES` inside the image.
 
+While Rustket runs, the AppImage's own mount process keeps the arguments it was
+started with, a sign-in link included, and every user of the computer can read
+them. The deb, the rpm and the plain program take the link out of theirs: prefer
+them on a computer with several users.
+
 The AppImage uses the glibc of the system it runs on and needs at least the
 version it was built against: 2.35 for the release builds (Ubuntu 22.04). When
 building it yourself, build on the oldest distribution you want to support.
