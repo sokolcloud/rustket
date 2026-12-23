@@ -3,20 +3,21 @@
 //! When a message is decrypted, the URLs of its encrypted attachments are
 //! rewritten to `<absolute url>#rustket-e2e-<token>` and the file key is
 //! recorded in the account's [`FileRegistry`] under the token. The token is
-//! derived from the server, the room, the message and the attachment slot,
-//! so one message can never replace the key another message registered for
-//! the same upload. A download of a marked URL fetches the ciphertext and
-//! decrypts it as it arrives ([`Decryptor`]: AES-256-CTR, 64-bit counter),
-//! then checks `hashes.sha256`. One registry per account: two accounts of
-//! one process never read each other's file keys.
+//! a hash of a random secret of the registry (a new one in every run), the
+//! room, the message and the attachment's place, so only the registry can
+//! name one and one message can never replace the key another message
+//! registered for the same upload. A download of a marked URL fetches the
+//! ciphertext and decrypts it as it arrives ([`Decryptor`]: AES-256-CTR,
+//! 64-bit counter), then checks `hashes.sha256`. One registry per account:
+//! two accounts of one process never read each other's file keys.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rocketchat::bound::text;
 use rocketchat::e2e::{
-    DecryptedMessage, E2eError, FileCipher, FileKey, FileMetadata, RoomKey, Sha256Hasher,
-    random_upload_name,
+    AttachmentEncryption, DecryptedMessage, E2eError, FileCipher, FileKey, FileMetadata, RoomKey,
+    Sha256Hasher, random_upload_name,
 };
 use rocketchat::models::{FileInfo, FileItem, Message, MessageAttachment, UploadedFile};
 use rocketchat::rest::{EncryptedMediaConfirm, ProgressFn, UploadSource};
@@ -28,8 +29,20 @@ use crate::Workspace;
 /// Starts the marker appended to the URLs of encrypted files.
 pub const FRAGMENT: &str = "#rustket-e2e-";
 
-/// Most files remembered per registry (oldest dropped first).
+/// Most file keys remembered per registry (oldest dropped first).
 const MAX_FILES: usize = 4096;
+
+/// Most dropped keys whose message is still known
+/// ([`FileRegistry::missing_key`]).
+const MAX_DROPPED: usize = 32 * 1024;
+
+/// Most files of one message whose keys are remembered. A file beyond them
+/// is marked all the same, so that its ciphertext is never taken for the
+/// file; it cannot be opened.
+pub const MAX_FILES_PER_MESSAGE: usize = 32;
+
+/// A file with a longer address is not remembered.
+const MAX_URL_BYTES: usize = 8 * 1024;
 
 /// A decrypted file name is cut to this many bytes, as the gate cuts a
 /// file name the server sends (`FILE_INFO`, `FILE_ITEM`).
@@ -43,56 +56,133 @@ pub fn strip(url: &str) -> Option<&str> {
     url.rsplit_once(FRAGMENT).map(|(base, _)| base)
 }
 
+/// The absolute form of `url` without a marker or any other fragment.
+fn unmarked(server: &ServerUrl, url: &str) -> String {
+    let mut abs = server.absolute(strip(url).unwrap_or(url));
+    abs.truncate(abs.find('#').unwrap_or(abs.len()));
+    abs
+}
+
+/// A type that may be remembered with a file's key.
+fn usable_mime(mime: &str) -> Option<String> {
+    (!mime.is_empty() && mime.len() <= MAX_MIME_BYTES).then(|| mime.to_owned())
+}
+
 /// Whether `url` carries the encrypted-file marker.
 pub fn is_marked(url: &str) -> bool {
     strip(url).is_some()
 }
 
-#[derive(Clone)]
+/// A remembered file.
+struct File {
+    /// Its addresses without the marker (at most one for each URL field),
+    /// each with the decrypted type the payload named for it.
+    urls: Vec<(String, Option<String>)>,
+    key: FileKey,
+    /// `hashes.sha256`; empty (it matches nothing) when it is no hash.
+    sha256: Option<String>,
+}
+
+/// A decrypted message a file belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileOwner {
+    pub rid: String,
+    pub mid: String,
+}
+
 struct Entry {
-    /// The file URL without the marker.
-    url: String,
-    /// `encryption` and `hashes` only.
-    keys: MessageAttachment,
-    /// The decrypted type, when the payload named one.
-    mime: Option<String>,
     seq: u64,
+    /// `None`: an entry of a files list.
+    owner: Option<FileOwner>,
+    /// `None`: dropped to make room.
+    file: Option<File>,
 }
 
 #[derive(Default)]
 struct Registry {
     files: HashMap<String, Entry>,
+    /// The tokens of the remembered files, by [`Entry::seq`].
+    kept: BTreeMap<u64, String>,
+    /// The tokens of the dropped ones.
+    dropped: BTreeMap<u64, String>,
     seq: u64,
-    /// Entries were dropped since the shown messages were last re-marked.
-    evicted: bool,
+    /// Entries looked at to make room.
+    #[cfg(test)]
+    looked_at: u64,
+}
+
+impl Registry {
+    fn insert(&mut self, token: String, owner: Option<FileOwner>, file: File) {
+        self.seq += 1;
+        let entry = Entry {
+            seq: self.seq,
+            owner,
+            file: Some(file),
+        };
+        if let Some(old) = self.files.insert(token.clone(), entry) {
+            self.kept.remove(&old.seq);
+            self.dropped.remove(&old.seq);
+        }
+        self.kept.insert(self.seq, token);
+        while self.kept.len() > MAX_FILES
+            && let Some((seq, token)) = self.kept.pop_first()
+        {
+            #[cfg(test)]
+            {
+                self.looked_at += 1;
+            }
+            match self.files.get_mut(&token) {
+                Some(e) if e.owner.is_some() => {
+                    e.file = None;
+                    self.dropped.insert(seq, token);
+                }
+                _ => {
+                    self.files.remove(&token);
+                }
+            }
+        }
+        while self.dropped.len() > MAX_DROPPED
+            && let Some((_, token)) = self.dropped.pop_first()
+        {
+            self.files.remove(&token);
+        }
+    }
 }
 
 /// The file keys of one account's decrypted messages and files lists, by
 /// the token of their marked URLs. Its lock is held only inside its own
 /// methods (a leaf).
-#[derive(Default)]
 pub struct FileRegistry {
+    /// Random and never shown: without it no token can be computed.
+    secret: String,
     inner: Mutex<Registry>,
+}
+
+impl Default for FileRegistry {
+    fn default() -> Self {
+        Self {
+            // 32 random bytes as hex.
+            secret: random_upload_name(),
+            inner: Mutex::default(),
+        }
+    }
 }
 
 /// Key material: never in a `Debug` output.
 impl std::fmt::Debug for FileRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileRegistry")
-            .field("files", &self.lock().files.len())
+            .field("files", &self.lock().kept.len())
             .finish_non_exhaustive()
     }
 }
 
-fn token(server: &ServerUrl, rid: &str, owner: &str, slot: usize) -> String {
-    let mut h = Sha256Hasher::new();
-    for part in [server.as_str(), rid, owner, &slot.to_string()] {
-        h.update(part.as_bytes());
-        h.update(&[0]);
-    }
-    let mut hex = h.finish_hex();
-    hex.truncate(32);
-    hex
+/// Whose file a mark is for: attachment `index` of message `id`, or the
+/// upload `id` of a files list.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Message { id: &'a str, index: usize },
+    Upload { id: &'a str },
 }
 
 /// What became of an entry of a files list ([`FileRegistry::process_file_items`]).
@@ -118,49 +208,58 @@ impl FileRegistry {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records `keys` for `url` (any fragment dropped) in the slot `slot`
-    /// of `owner` (a message or upload id) and returns the marked absolute
-    /// URL.
-    #[allow(clippy::too_many_arguments)]
+    fn token(&self, server: &ServerUrl, rid: &str, place: Place<'_>) -> String {
+        let index;
+        let (kind, id, slot) = match place {
+            Place::Message { id, index: i } => {
+                index = i.to_string();
+                ("message", id, index.as_str())
+            }
+            Place::Upload { id } => ("upload", id, ""),
+        };
+        let mut h = Sha256Hasher::new();
+        for part in [&self.secret, server.as_str(), rid, kind, id, slot] {
+            h.update(part.as_bytes());
+            h.update(&[0]);
+        }
+        let mut hex = h.finish_hex();
+        hex.truncate(32);
+        hex
+    }
+
+    /// Marks `urls` (absolute, without a fragment; each with its type) as
+    /// the addresses of one encrypted file and records its key. A file
+    /// whose key cannot be used, one over [`MAX_FILES_PER_MESSAGE`] and one
+    /// with an over-long address are marked without a record.
     fn register(
         &self,
         server: &ServerUrl,
         rid: &str,
-        owner: &str,
-        slot: usize,
-        url: &str,
-        keys: &MessageAttachment,
-        mime: Option<&str>,
+        place: Place<'_>,
+        encryption: &AttachmentEncryption,
+        sha256: Option<&str>,
+        urls: Vec<(String, Option<String>)>,
     ) -> String {
-        let abs = server.absolute(url);
-        let abs = abs.split('#').next().unwrap_or_default().to_owned();
-        let token = token(server, rid, owner, slot);
-        let mime = mime
-            .filter(|m| !m.is_empty() && m.len() <= MAX_MIME_BYTES)
-            .map(str::to_owned);
-        let mut reg = self.lock();
-        reg.seq += 1;
-        let seq = reg.seq;
-        reg.files.insert(
-            token.clone(),
-            Entry {
-                url: abs.clone(),
-                keys: keys.clone(),
-                mime,
-                seq,
-            },
-        );
-        if reg.files.len() > MAX_FILES {
-            let mut by_age: Vec<(u64, String)> =
-                reg.files.iter().map(|(k, e)| (e.seq, k.clone())).collect();
-            by_age.sort();
-            let excess = reg.files.len() - MAX_FILES;
-            for (_, k) in by_age.into_iter().take(excess) {
-                reg.files.remove(&k);
-            }
-            reg.evicted = true;
+        let token = self.token(server, rid, place);
+        let (owner, over) = match place {
+            Place::Message { id, index } => (
+                Some(FileOwner {
+                    rid: rid.to_owned(),
+                    mid: id.to_owned(),
+                }),
+                index >= MAX_FILES_PER_MESSAGE,
+            ),
+            Place::Upload { .. } => (None, false),
+        };
+        if over || urls.iter().any(|(u, _)| u.len() > MAX_URL_BYTES) {
+            return token;
         }
-        format!("{abs}{FRAGMENT}{token}")
+        if let Ok(key) = FileKey::from_attachment(encryption) {
+            let sha256 = sha256.map(|h| if h.len() == 64 { h } else { "" }.to_owned());
+            let file = File { urls, key, sha256 };
+            self.lock().insert(token.clone(), owner, file);
+        }
+        token
     }
 
     /// Records the key of `a` (attachment `index` of the decrypted message
@@ -175,67 +274,99 @@ impl FileRegistry {
         mid: &str,
         index: usize,
     ) {
-        if a.e2e_encryption().is_none() {
+        let Some(encryption) = a.e2e_encryption() else {
             return;
-        }
+        };
         if a.e2e_sha256().is_none() {
             tracing::warn!("encrypted attachment without hashes.sha256: not verified");
         }
-        let keys = MessageAttachment {
-            encryption: a.encryption.clone(),
-            hashes: a.hashes.clone(),
-            ..Default::default()
-        };
         let types = [
-            a.image_type.clone(),
-            a.audio_type.clone(),
-            a.video_type.clone(),
+            a.image_type.as_deref(),
+            a.audio_type.as_deref(),
+            a.video_type.as_deref(),
         ];
-        for (n, field) in [
+        let named = types.iter().flatten().next().copied();
+        // The fields with a type of their own first: `title_link` is mostly
+        // the address of one of them.
+        let mut urls: Vec<(String, Option<String>)> = Vec::new();
+        for (url, own) in [
+            (&a.image_url, types[0]),
+            (&a.audio_url, types[1]),
+            (&a.video_url, types[2]),
+            (&a.title_link, None),
+        ] {
+            let Some(url) = url.as_deref().map(|u| unmarked(server, u)) else {
+                continue;
+            };
+            if !urls.iter().any(|(u, _)| *u == url) {
+                urls.push((url, own.or(named).and_then(usable_mime)));
+            }
+        }
+        if urls.is_empty() {
+            return;
+        }
+        let place = Place::Message { id: mid, index };
+        let token = self.register(server, rid, place, &encryption, a.e2e_sha256(), urls);
+        let fields = [
             &mut a.title_link,
             &mut a.image_url,
             &mut a.audio_url,
             &mut a.video_url,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let Some(u) = field.as_deref() else {
-                continue;
-            };
-            let base = strip(u).unwrap_or(u);
-            // The type of the field's own kind, else the first one named.
-            let own = n.checked_sub(1).and_then(|i| types[i].as_deref());
-            let mime = own.or_else(|| types.iter().flatten().next().map(String::as_str));
-            *field = Some(self.register(server, rid, mid, index * 4 + n, base, &keys, mime));
+        ];
+        for u in fields.into_iter().flatten() {
+            *u = format!("{}{FRAGMENT}{token}", unmarked(server, u));
         }
     }
 
-    /// The key material of an encrypted file URL (with the marker).
-    fn lookup(&self, url: &str) -> Option<Entry> {
+    /// `read` of the remembered file of `url` (with the marker) and of the
+    /// type it has under this address.
+    fn lookup<T>(&self, url: &str, read: impl FnOnce(&File, Option<&str>) -> T) -> Option<T> {
         let (base, token) = url.rsplit_once(FRAGMENT)?;
         let reg = self.lock();
-        let e = reg.files.get(token)?;
-        (e.url == base).then(|| e.clone())
+        let file = reg.files.get(token)?.file.as_ref()?;
+        let (_, mime) = file.urls.iter().find(|(u, _)| u == base)?;
+        Some(read(file, mime.as_deref()))
     }
 
     /// A decryptor for `url` if it is a known encrypted file URL. `None`
     /// for a marked URL whose key is not known: see [`Self::missing_key`].
     pub fn decryptor(&self, url: &str) -> Option<Decryptor> {
-        Decryptor::from_attachment(&self.lookup(url)?.keys)
+        self.lookup(url, |f, _| Decryptor::new(&f.key, f.sha256.clone()))
     }
 
     /// The decrypted type of the file of `url` (at most 255 bytes, as the
     /// payload named it: not checked), when the registry knows one.
     pub fn mime(&self, url: &str) -> Option<String> {
-        self.lookup(url)?.mime
+        self.lookup(url, |_, mime| mime.map(str::to_owned))?
     }
 
-    /// An encrypted URL could not be resolved: whether entries were evicted
-    /// since the last call (the caller then marks the shown messages again,
-    /// `Shown::forget_files`, and their keys come back).
-    pub fn missing_key(&self) -> bool {
-        std::mem::take(&mut self.lock().evicted)
+    /// A name for the file of `url` that is the same in every run (its mark
+    /// is not): a hash over what its key makes, its hash and its type. `None`
+    /// for an address whose key the registry does not hold.
+    pub fn disk_id(&self, url: &str) -> Option<String> {
+        self.lookup(url, |f, mime| {
+            let mut stream = [0u8; 64];
+            f.key.apply(&mut stream);
+            let mut h = Sha256Hasher::new();
+            h.update(&stream);
+            for part in [f.sha256.as_deref(), mime] {
+                h.update(&[u8::from(part.is_some())]);
+                h.update(part.unwrap_or_default().as_bytes());
+                h.update(&[0]);
+            }
+            h.finish_hex()
+        })
+    }
+
+    /// The message of a marked `url` whose key was dropped to make room: the
+    /// caller has it marked again (`Shown::forget_file`), which brings its
+    /// keys back. `None` for an address this registry did not mark, one
+    /// whose key it still has, and a file of a files list.
+    pub fn missing_key(&self, url: &str) -> Option<FileOwner> {
+        let (_, token) = url.rsplit_once(FRAGMENT)?;
+        let reg = self.lock();
+        let entry = reg.files.get(token).filter(|e| e.file.is_none())?;
+        entry.owner.clone()
     }
 
     /// Forgets every key (a sign-out, another user's workspace).
@@ -268,34 +399,34 @@ impl FileRegistry {
                 content.and_then(|c| mgr.and_then(|m| m.decrypt_file_metadata(rid, &c).ok()));
             let url = f.download_path().map(str::to_owned);
             match (meta, url) {
-                (Some(meta), Some(url)) if meta.encryption.is_some() => {
-                    let keys = MessageAttachment {
-                        encryption: meta
-                            .encryption
-                            .as_ref()
-                            .and_then(|e| serde_json::to_value(e).ok()),
-                        hashes: meta
-                            .hashes
-                            .as_ref()
-                            .and_then(|h| serde_json::to_value(h).ok()),
-                        ..Default::default()
-                    };
-                    f.path = Some(self.register(
+                (
+                    Some(FileMetadata {
+                        name,
+                        type_,
+                        type_group,
+                        encryption: Some(encryption),
+                        hashes,
+                        ..
+                    }),
+                    Some(url),
+                ) => {
+                    let url = unmarked(server, &url);
+                    let token = self.register(
                         server,
                         rid,
-                        &format!("upload:{}", f.id),
-                        0,
-                        &url,
-                        &keys,
-                        Some(meta.type_.as_str()),
-                    ));
+                        Place::Upload { id: &f.id },
+                        &encryption,
+                        hashes.as_ref().map(|h| h.sha256.as_str()),
+                        vec![(url.clone(), usable_mime(&type_))],
+                    );
+                    f.path = Some(format!("{url}{FRAGMENT}{token}"));
                     f.url = None;
-                    f.name = meta.name;
+                    f.name = name;
                     if let Some(at) = text::label_cut_bytes(&f.name, FILE_NAME_BYTES) {
                         text::cut_owned(&mut f.name, at, Some(text::ELLIPSIS));
                     }
-                    f.mime = Some(meta.type_).filter(|t| !t.is_empty());
-                    f.type_group = Some(meta.type_group).filter(|t| !t.is_empty());
+                    f.mime = Some(type_).filter(|t| !t.is_empty());
+                    f.type_group = Some(type_group).filter(|t| !t.is_empty());
                     states.push(FileItemState::Decrypted);
                 }
                 _ => {
@@ -322,15 +453,18 @@ pub struct Decryptor {
 }
 
 impl Decryptor {
-    /// A decryptor for the key and hash of `a` (`encryption`, `hashes`).
-    pub fn from_attachment(a: &MessageAttachment) -> Option<Self> {
-        let enc = a.e2e_encryption()?;
-        let key = FileKey::from_attachment(&enc).ok()?;
-        Some(Self {
+    fn new(key: &FileKey, expected: Option<String>) -> Self {
+        Self {
             cipher: key.cipher(),
             hasher: Sha256Hasher::new(),
-            expected: a.e2e_sha256().map(str::to_owned),
-        })
+            expected,
+        }
+    }
+
+    /// A decryptor for the key and hash of `a` (`encryption`, `hashes`).
+    pub fn from_attachment(a: &MessageAttachment) -> Option<Self> {
+        let key = FileKey::from_attachment(&a.e2e_encryption()?).ok()?;
+        Some(Self::new(&key, a.e2e_sha256().map(str::to_owned)))
     }
 
     /// Decrypts `chunk` into a new buffer.
@@ -719,30 +853,151 @@ mod tests {
             one.decryptor(&format!("http://localhost:3000/other{FRAGMENT}{token}"))
                 .is_none()
         );
-        assert!(!one.missing_key());
+        assert!(one.missing_key(&url).is_none());
         one.clear();
         assert!(one.decryptor(&url).is_none());
         assert!(!format!("{one:?}").contains(token));
     }
 
-    /// Past the limit the oldest keys go and the next miss says so once.
+    /// The same message marked in two runs gets two marks: a mark of one
+    /// run opens nothing in the next.
     #[test]
-    fn eviction_is_reported_once() {
+    fn marks_differ_between_runs() {
+        let server = ServerUrl::parse("http://localhost:3000").unwrap();
+        let (a, _) = encrypted_attachment(b"x");
+        let mark = |reg: &FileRegistry| {
+            let mut a = a.clone();
+            reg.mark_attachment(&mut a, &server, "r", "m1", 0);
+            a.image_url.unwrap()
+        };
+        let (one, two) = (FileRegistry::new(), FileRegistry::new());
+        let (first, second) = (mark(&one), mark(&two));
+        assert_eq!(strip(&first), strip(&second));
+        assert_ne!(first, second);
+        assert_eq!(first, mark(&one), "one run keeps its marks");
+        assert!(one.decryptor(&first).is_some() && two.decryptor(&first).is_none());
+    }
+
+    /// A file has the same [`FileRegistry::disk_id`] in every run, another
+    /// one with another key, hash or type, and none without a held key.
+    #[test]
+    fn a_file_keeps_its_disk_id_between_runs() {
+        let server = ServerUrl::parse("http://localhost:3000").unwrap();
+        let (a, _) = encrypted_attachment(b"x");
+        let id = |a: &MessageAttachment| {
+            let (reg, mut a) = (FileRegistry::new(), a.clone());
+            reg.mark_attachment(&mut a, &server, "r", "m1", 0);
+            reg.disk_id(a.image_url.as_ref().unwrap()).unwrap()
+        };
+        let first = id(&a);
+        assert_eq!(first, id(&a));
+        let (other_key, _) = encrypted_attachment(b"x");
+        let mut other_type = a.clone();
+        other_type.image_type = Some("image/other".into());
+        let hashed = |v: serde_json::Value| MessageAttachment {
+            hashes: Some(v),
+            ..a.clone()
+        };
+        let mut ids = vec![
+            first,
+            id(&other_key),
+            id(&other_type),
+            id(&hashed(serde_json::json!({ "sha256": "0".repeat(64) }))),
+            id(&hashed(serde_json::json!({ "sha256": "short" }))),
+            id(&hashed(serde_json::json!({}))),
+        ];
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 6);
+        let unknown = format!("http://localhost:3000/f{FRAGMENT}{}", "0".repeat(32));
+        assert_eq!(FileRegistry::new().disk_id(&unknown), None);
+    }
+
+    fn mark_nth(reg: &FileRegistry, a: &MessageAttachment, i: usize) -> String {
+        let server = ServerUrl::parse("http://localhost:3000").unwrap();
+        let mut a = a.clone();
+        reg.mark_attachment(&mut a, &server, "r", &format!("m{i}"), 0);
+        a.title_link.unwrap()
+    }
+
+    /// Making room looks at the entry that goes, not at all of them, and a
+    /// file takes one place however many of its fields carry its address.
+    #[test]
+    fn registering_is_linear() {
+        let reg = FileRegistry::new();
+        let (a, _) = encrypted_attachment(b"x");
+        let urls: Vec<String> = (0..2 * MAX_FILES).map(|i| mark_nth(&reg, &a, i)).collect();
+        assert_eq!(reg.lock().kept.len(), MAX_FILES);
+        assert_eq!(reg.lock().looked_at, MAX_FILES as u64);
+        for (i, url) in urls.iter().enumerate() {
+            assert_eq!(reg.decryptor(url).is_some(), i >= MAX_FILES, "{i}");
+            assert_eq!(reg.missing_key(url).is_some(), i < MAX_FILES, "{i}");
+        }
+    }
+
+    /// A dropped key names its message, and only as long as it is dropped;
+    /// what is remembered about dropped keys has an end.
+    #[test]
+    fn a_dropped_key_names_its_message() {
+        let reg = FileRegistry::new();
+        let (a, _) = encrypted_attachment(b"x");
+        let first = mark_nth(&reg, &a, 0);
+        for i in 1..=MAX_FILES {
+            mark_nth(&reg, &a, i);
+        }
+        assert!(reg.decryptor(&first).is_none());
+        let owner = FileOwner {
+            rid: "r".into(),
+            mid: "m0".into(),
+        };
+        assert_eq!(reg.missing_key(&first), Some(owner));
+        assert_eq!(mark_nth(&reg, &a, 0), first);
+        assert!(reg.decryptor(&first).is_some() && reg.missing_key(&first).is_none());
+        for i in 0..MAX_DROPPED + MAX_FILES {
+            mark_nth(&reg, &a, i + 10_000);
+        }
+        let r = reg.lock();
+        assert_eq!((r.kept.len(), r.dropped.len()), (MAX_FILES, MAX_DROPPED));
+        assert_eq!(r.files.len(), MAX_FILES + MAX_DROPPED);
+    }
+
+    /// One message has 32 places. A file beyond them, and one whose key is
+    /// none, is marked without a record: it does not open, and its address
+    /// is not taken for a plain file's.
+    #[test]
+    fn a_message_has_32_places() {
         let server = ServerUrl::parse("http://localhost:3000").unwrap();
         let reg = FileRegistry::new();
         let (a, _) = encrypted_attachment(b"x");
-        let mut first = String::new();
-        for i in 0..=MAX_FILES {
+        for i in 0..100 {
             let mut a = a.clone();
-            a.image_url = None;
-            reg.mark_attachment(&mut a, &server, "r", &format!("m{i}"), 0);
-            if i == 0 {
-                first = a.title_link.unwrap();
-            }
+            reg.mark_attachment(&mut a, &server, "r", "m", i);
+            let url = a.image_url.unwrap();
+            assert!(is_marked(&url));
+            assert_eq!(reg.decryptor(&url).is_some(), i < MAX_FILES_PER_MESSAGE);
         }
-        assert!(reg.decryptor(&first).is_none());
-        assert!(reg.missing_key());
-        assert!(!reg.missing_key());
+        assert_eq!(reg.lock().files.len(), MAX_FILES_PER_MESSAGE);
+        let mut none = a.clone();
+        none.encryption = Some(serde_json::json!({}));
+        reg.mark_attachment(&mut none, &server, "r", "none", 0);
+        assert!(none.image_url.as_deref().is_some_and(is_marked));
+        assert_eq!(reg.lock().files.len(), MAX_FILES_PER_MESSAGE);
+    }
+
+    /// Each address of an attachment keeps its own type under the one mark.
+    #[test]
+    fn addresses_of_one_file_keep_their_types() {
+        let server = ServerUrl::parse("http://localhost:3000").unwrap();
+        let reg = FileRegistry::new();
+        let (mut a, _) = encrypted_attachment(b"x");
+        a.audio_url = Some("/file-upload/f1/sound".into());
+        a.audio_type = Some("audio/ogg".into());
+        a.title_link = a.audio_url.clone();
+        reg.mark_attachment(&mut a, &server, "r", "m", 0);
+        let mime = |u: &Option<String>| reg.mime(u.as_deref().unwrap());
+        assert_eq!(mime(&a.image_url).as_deref(), Some("image/png"));
+        assert_eq!(mime(&a.audio_url).as_deref(), Some("audio/ogg"));
+        assert_eq!(mime(&a.title_link).as_deref(), Some("audio/ogg"));
     }
 
     /// The streaming encryptor and the one-shot path agree with the

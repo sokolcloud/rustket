@@ -3,9 +3,9 @@
 //! When a message is decrypted, the URLs of its encrypted attachments are
 //! rewritten to `<absolute url>#rustket-e2e-<token>` and the file key is
 //! recorded in the desktop's one `FileRegistry` (the core's) under the
-//! token. The token is derived from the server, the
-//! room, the message and the attachment slot, so one message can never
-//! replace the key another message registered for the same upload. The image
+//! token. Only the registry can name a token (it hashes a random secret of
+//! this run), and one message can never replace the key another message
+//! registered for the same upload. The image
 //! loader and the download path recognise the marker, fetch the ciphertext,
 //! decrypt it (AES-256-CTR, 64-bit counter) and check `hashes.sha256`.
 //! Decrypted bytes are never written to the image disk cache; only the
@@ -53,11 +53,11 @@ pub fn mark_attachment(
     registry().mark_attachment(a, server, rid, mid, index);
 }
 
-/// An encrypted URL could not be resolved: when entries were evicted, the
-/// shown messages are marked again (their keys come back).
-fn missing_key() {
-    if registry().missing_key() {
-        super::shown::forget_files();
+/// An encrypted URL could not be resolved: when its key was dropped to make
+/// room, its message is marked again (the key comes back).
+fn missing_key(url: &str) {
+    if let Some(owner) = registry().missing_key(url) {
+        super::shown::forget_file(&owner.rid, &owner.mid);
     }
 }
 
@@ -152,9 +152,7 @@ impl Decryptor {
     /// A decryptor for `url` if it is a known encrypted file URL.
     pub fn for_url(url: &str) -> Option<Self> {
         let Some(d) = registry().decryptor(url) else {
-            if is_marked(url) {
-                missing_key();
-            }
+            missing_key(url);
             return None;
         };
         Some(Self(d))

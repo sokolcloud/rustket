@@ -530,9 +530,12 @@ pub(crate) fn own_asset_marked(url: &ServerUrl, raw: &str) -> Option<String> {
 /// [`own_asset`] of an attachment's file at `depth`: a marked address (an
 /// encrypted file's) only at the top of a message shown decrypted
 /// ([`AttachmentContext::decrypted`]), where its decrypted payload's own
-/// attachments are; the pass marks no nested one.
+/// attachments are; the pass marks no nested one. Only an address `raw` that
+/// carries the mark as the pass writes it: parsing an address drops tabs and
+/// line breaks, so one marked only afterwards was not marked by the pass.
 fn file_asset(cx: &AttachmentContext<'_>, depth: u8, raw: &str) -> Option<String> {
-    own_asset_marked(cx.url, raw).filter(|u| (cx.decrypted && depth == 0) || !files::is_marked(u))
+    let marked = cx.decrypted && depth == 0 && files::is_marked(raw);
+    own_asset_marked(cx.url, raw).filter(|u| marked || !files::is_marked(u))
 }
 
 /// An attachment's content without its text, and the texts that go into it

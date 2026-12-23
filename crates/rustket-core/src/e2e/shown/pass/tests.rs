@@ -869,3 +869,72 @@ async fn wanted_quotes_come_with_their_rooms() {
         }]
     );
 }
+
+/// More files than the registry holds: a pass drops the keys of the first
+/// message. Asked for one of them, the next pass marks that message again
+/// and no other, and its keys are back.
+#[tokio::test]
+async fn a_missing_key_marks_one_message() {
+    use crate::e2e::files::{FileRegistry, MAX_FILES_PER_MESSAGE as FILES};
+    const MESSAGES: usize = 4096 / FILES + 2;
+    let shown = Shown::new();
+    let registry = FileRegistry::new();
+    let (mgr, key, server) = manager_with_key("r-files").await;
+    let mut ws = Workspace::new();
+    ws.set_e2e(Some(mgr));
+    let marked = std::cell::Cell::new(0);
+    let hook = |a: &mut MessageAttachment, s: &ServerUrl, rid: &str, mid: &str, i: usize| {
+        marked.set(marked.get() + 1);
+        registry.mark_attachment(a, s, rid, mid, i);
+    };
+    let env = Env::new(&ws, &server, &NoQuotes).with_hooks(Hooks {
+        mark_attachment: Some(&hook),
+        ..Hooks::default()
+    });
+    let file_key = rocketchat::e2e::FileKey::generate().to_attachment();
+    let mut list: Vec<Message> = (0..MESSAGES)
+        .map(|n| {
+            let files: Vec<Value> = (0..FILES)
+                .map(|i| {
+                    serde_json::json!({"type": "file", "encryption": file_key,
+                        "title_link": format!("/file-upload/f{n}-{i}/x")})
+                })
+                .collect();
+            let content = key
+                .encrypt_json(&serde_json::json!({"msg": "", "attachments": files}))
+                .unwrap()
+                .to_json();
+            let mut m = msg(
+                &format!("m{n}"),
+                serde_json::json!({"t": "e2e", "content": content}),
+            );
+            m.rid = "r-files".into();
+            m
+        })
+        .collect();
+    let pass = |list: &mut [Message]| {
+        marked.set(0);
+        let changed = list.iter_mut().map(|m| shown.process(m, &env));
+        (changed.filter(|c| *c).count(), marked.get())
+    };
+    let url = |list: &[Message], n: usize| {
+        list[n].attachments.as_ref().unwrap()[0]
+            .title_link
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(pass(&mut list), (MESSAGES, MESSAGES * FILES));
+    let first = url(&list, 0);
+    assert!(registry.decryptor(&first).is_none());
+    assert!(registry.missing_key(&url(&list, MESSAGES - 1)).is_none());
+    let owner = registry.missing_key(&first).unwrap();
+    assert_eq!((owner.rid.as_str(), owner.mid.as_str()), ("r-files", "m0"));
+
+    let before = shown.epoch();
+    shown.forget_file(&owner.rid, &owner.mid);
+    assert_ne!(shown.epoch(), before, "a caller sees that a pass is due");
+    assert_eq!(pass(&mut list), (1, FILES));
+    assert_eq!(url(&list, 0), first);
+    assert!(registry.decryptor(&first).is_some());
+    assert_eq!(pass(&mut list), (0, 0));
+}

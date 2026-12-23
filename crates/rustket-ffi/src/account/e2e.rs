@@ -94,8 +94,9 @@ pub(crate) enum E2eCmd {
     Pending { reply: Reply<bool> },
     /// The key calls (`keys`).
     Keys(keys::KeysCmd),
-    /// A marked file address had no key in the registry (`files`).
-    FileKeyMissing,
+    /// The registry dropped the key of a marked file address that was asked
+    /// for (`files`): the message it belongs to.
+    FileKeyMissing(rustket_core::e2e::files::FileOwner),
 }
 
 /// Results of the manager's tasks, tagged with its generation.
@@ -966,7 +967,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: E2eCmd) {
         }
         E2eCmd::Pending { reply } => pending(actor, reply),
         E2eCmd::Keys(cmd) => keys::handle(actor, cmd),
-        E2eCmd::FileKeyMissing => files::key_missing(actor),
+        E2eCmd::FileKeyMissing(owner) => files::key_missing(actor, owner),
     }
 }
 

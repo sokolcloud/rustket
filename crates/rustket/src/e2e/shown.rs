@@ -50,10 +50,10 @@ pub fn keys_changed() {
     shown().keys_changed();
 }
 
-/// File keys were dropped from the registry: decrypted messages are
-/// processed again so their attachments are registered again.
-pub fn forget_files() {
-    shown().forget_files();
+/// A file key of message `mid` was dropped from the registry: the message
+/// is processed again so its attachments are registered again.
+pub fn forget_file(rid: &str, mid: &str) {
+    shown().forget_file(rid, mid);
 }
 
 /// The current epoch (see [`keys_changed`]).

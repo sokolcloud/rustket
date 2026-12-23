@@ -90,6 +90,8 @@ pub struct Shown {
     seen: Mutex<HashMap<(String, String), Versions>>,
     /// Bumped whenever keys, the account state or fetched quotes change.
     epoch: AtomicU64,
+    /// Messages to be marked again ([`Shown::forget_file`]).
+    forgotten: AtomicU64,
     /// Lookup counter for [`Seen::used`].
     uses: AtomicU64,
     tag: u64,
@@ -330,6 +332,7 @@ impl Shown {
         Self {
             seen: Mutex::default(),
             epoch: AtomicU64::new(1),
+            forgotten: AtomicU64::new(0),
             uses: AtomicU64::new(1),
             tag: NEXT_TAG.fetch_add(1, Ordering::Relaxed),
         }
@@ -350,8 +353,8 @@ impl Shown {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// File keys were dropped by the caller's registry: decrypted messages
-    /// are processed again so their attachments are marked again
+    /// The caller's registry forgot every file key: decrypted messages are
+    /// processed again so their attachments are marked again
     /// ([`Hooks::mark_attachment`]).
     pub fn forget_files(&self) {
         for s in self.seen_lock().values_mut().flatten() {
@@ -360,10 +363,24 @@ impl Shown {
         self.keys_changed();
     }
 
-    /// The current epoch (see [`Self::keys_changed`]): a caller that skips
-    /// a pass when nothing changed compares it with the last one it saw.
+    /// The caller's registry dropped a file key of message `mid` in `rid`:
+    /// the next pass processes this message again, so its attachments are
+    /// marked again; the others are left alone.
+    pub fn forget_file(&self, rid: &str, mid: &str) {
+        if let Some(versions) = self.seen_lock().get_mut(&(rid.to_owned(), mid.to_owned())) {
+            for s in versions {
+                s.done = false;
+                s.epoch = 0;
+            }
+        }
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A number that grows with every [`Self::keys_changed`] and
+    /// [`Self::forget_file`]: a caller that skips a pass when nothing
+    /// changed compares it with the last one it saw.
     pub fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::SeqCst)
+        self.epoch.load(Ordering::SeqCst) + self.forgotten.load(Ordering::SeqCst)
     }
 
     /// The marker of `m` if this instance wrote it: it carries this
@@ -744,8 +761,8 @@ impl Shown {
     ///
     /// [`Self::keys_changed`] and [`Self::forget_files`] act on the whole
     /// instance, but this form processes only the rooms passed: after an
-    /// account state change, new keys of a room, a fetched quote or
-    /// `forget_files`, the caller passes the rooms concerned (or calls
+    /// account state change, new keys of a room, a fetched quote,
+    /// `forget_files` or [`Self::forget_file`], the caller passes the rooms concerned (or calls
     /// [`Self::process_workspace`]), else their messages wait for their
     /// next change.
     pub fn process_rooms(

@@ -4007,8 +4007,11 @@ Received: when a pass decrypts a message, each encrypted attachment's key
 goes into the account's file registry (the core's
 `e2e::files::FileRegistry`, `AccountShared::e2e_files`: one per account,
 at most 4096 keys, emptied when the workspace is replaced) and its
-addresses are marked: `<address>#rustket-e2e-<token>`, the token derived
-from the server, the room, the message and the slot. Only an `Image` or
+addresses are marked: `<address>#rustket-e2e-<token>`, the token a hash of
+a random secret of the registry (a new one in every run, so nobody else can
+name a token and an address does not outlive the process), the room, the
+message and the attachment's place. One message has 32 places: a file
+beyond them is marked, but its key is not kept. Only an `Image` or
 `File` at the top of a message this account shows decrypted
 (`AttachmentContext::decrypted`, where the decrypted payload's own
 attachments are) and a decrypted entry of the files list give such an
@@ -4035,12 +4038,15 @@ thumbnail.
   before a sign-out) is `Refused { FileKeyMissing }` before any request.
   The same address and name answer from the disk, as any download; the
   disk's file is the plaintext, removed as every download is (sign-out,
-  another user, 24 hours unused).
+  another user, 24 hours unused). Its directory is named from the address
+  without the mark and an id of the file (the core's
+  `FileRegistry::disk_id`), so it answers after a restart too.
 - `Room.files`: an encrypted upload whose metadata decrypts here gets its
   name, type and a marked `url`; one that does not keeps `encrypted` with
   an empty `name`, no `mime` and no `url`.
-- When the registry dropped keys (its limit) and an address misses, the
-  account's next pass marks the shown messages again.
+- When the registry dropped the key of an address (its limit) and the
+  address is asked for, the account's next pass marks that one message
+  again.
 
 Sent: `RoomEncryption.files_encrypted` says a file sent now goes out
 encrypted; `RoomHeader.upload` follows the core's `e2e::outgoing::upload_mode`

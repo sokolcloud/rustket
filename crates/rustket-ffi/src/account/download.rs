@@ -8,7 +8,8 @@
 //!   segment, cleaned and cut to 240 bytes by the core's `safe_file_name`
 //!   (which keeps the extension).
 //! - `<key>` is the hex of SHA-256 over the signed-in user's id (its length
-//!   first), the address (credentials removed), a zero byte and the file
+//!   first), the address (credentials removed, an encrypted file's mark
+//!   replaced by its `FileRegistry::disk_id`), a zero byte and the file
 //!   name: one user's file is never another's key, also when a removal
 //!   failed.
 //! - Beside the file, `.type` holds its type as the first answer gave it;
@@ -997,7 +998,8 @@ impl Account {
             let grant = rx.await.map_err(|_| FfiError::AccountStopped)??;
             let url = asset_url(grant.rest.server(), &url)?;
             let name = file_name(name.as_deref(), &url);
-            let dir = account_dir.join(key(&grant.uid, &url, &name));
+            let address = e2e_files::disk_address(&shared, &url);
+            let dir = account_dir.join(key(&grant.uid, &address, &name));
             let cut = shared.downloads.cut.subscribe();
             Job {
                 rest: grant.rest,

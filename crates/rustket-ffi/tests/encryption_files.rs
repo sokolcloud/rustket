@@ -144,8 +144,11 @@ struct Reader {
 }
 
 fn reader(mock: &MockRc, name: &str, cached: bool) -> Reader {
-    let store = Arc::new(HostStore::default());
-    let (rk, account, dirs) = account_with_store(mock, name, &store);
+    reader_with(mock, name, cached, &Arc::new(HostStore::default()))
+}
+
+fn reader_with(mock: &MockRc, name: &str, cached: bool, store: &Arc<HostStore>) -> Reader {
+    let (rk, account, dirs) = account_with_store(mock, name, store);
     if cached {
         let sid = rustket_core::ServerId(account.server_id());
         store.map.lock().unwrap().insert(
@@ -442,6 +445,62 @@ fn a_received_file_shows_and_downloads_decrypted() {
         &s.cipher[..64]
     ));
     r.room.detach();
+}
+
+/// The mark of an address is another one in every run, the file's place on
+/// the disk is not: after a restart the download answers without a request.
+#[test]
+fn a_downloaded_file_is_found_after_a_restart() {
+    if proxied() {
+        return;
+    }
+    let (mock, rooms) = mock();
+    let link = captured_link();
+    let s = seal(b"hedgewick-again");
+    let m = upload_message(
+        "file-1",
+        T0 + 1_000,
+        &room_key(),
+        &payload(&link, "g.bin", "application/octet-stream", 15, &s),
+    );
+    history(&rooms, vec![m]);
+    mock.route(
+        "GET",
+        &link,
+        Reply::bytes(200, "application/octet-stream", s.cipher.clone()),
+    );
+    let store = Arc::new(HostStore::default());
+    let r = reader_with(&mock, "e2e-files-again", true, &store);
+    let url = file_url(&r.row("file-1"));
+    let first = download(&r.account, &url, Some("g.bin")).unwrap();
+    assert_eq!(gets(&mock, &link), 1);
+    r.room.detach();
+    let sid = r.account.server_id();
+    let dirs = r.dirs.clone();
+    wait_until("the saved user", || {
+        let config = rustket_core::AppConfig::load(Path::new(&dirs.config_dir)).ok();
+        config.is_some_and(|c| {
+            c.server(&rustket_core::ServerId(sid.clone()))
+                .is_some_and(|e| e.user_id.is_some())
+        }) && store.entries().contains_key(&token_entry(&sid))
+    });
+    drop(r);
+
+    let rk = start_with_store(&dirs, &store);
+    let account = rk.account(sid).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    rec.wait_state("online", online);
+    wait_encryption(&rec, Encryption::Ready);
+    let obs = RoomRec::new();
+    let room = open(&account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the decrypted row", |t| decrypted(t, "file-1"));
+    let again = file_url(support::rooms::row(&t, "file-1").unwrap());
+    assert_ne!(again, url, "the mark of the run before");
+    assert_eq!(download(&account, &again, Some("g.bin")).unwrap(), first);
+    assert_eq!(std::fs::read(&first.path).unwrap(), b"hedgewick-again");
+    assert_eq!(gets(&mock, &link), 1, "a second request");
+    room.detach();
 }
 
 /// A file that does not match its hash, a body cut short (by the server's
@@ -1960,5 +2019,53 @@ fn a_marker_under_a_marker_gives_no_address() {
         "an unencrypted attachment offers a marked address"
     );
     assert!(row.attachments.iter().all(|a| !a.encrypted));
+    r.room.detach();
+}
+
+/// An unencrypted attachment of a decrypted payload whose address becomes a
+/// marked one only when it is parsed (parsing drops tabs and line breaks)
+/// gives no marked address. Seen red with the mark looked for only after
+/// the parsing.
+#[test]
+fn a_mark_that_appears_when_parsed_gives_no_address() {
+    if proxied() {
+        return;
+    }
+    let (mock, rooms) = mock();
+    let small = content("hedgewick-png", 20_000);
+    let s_small = seal(&small);
+    history(
+        &rooms,
+        vec![upload_message(
+            "img-1",
+            T0 + 1_000,
+            &room_key(),
+            &payload(
+                "/file-upload/i1/aa",
+                "p.png",
+                "image/png",
+                small.len(),
+                &s_small,
+            ),
+        )],
+    );
+    let r = reader(&mock, "e2e-files-parsed-marker", true);
+    let url = file_url(&r.row("img-1"));
+    for (i, gap) in ["\t", "\n", "\r"].into_iter().enumerate() {
+        let split = url.replace(MARK, &format!("#rustket-{gap}e2e-"));
+        assert_ne!(split, url);
+        let id = format!("enc-{i}");
+        let payload = json!({"msg": "see", "attachments": [
+            {"type": "file", "title": "other.bin", "title_link": split},
+            {"title": "other.png", "image_url": split},
+        ]});
+        support::rooms::push_message(
+            &mock,
+            upload_message(&id, T0 + 4_000 + i as i64, &room_key(), &payload),
+        );
+        let row = r.row(&id);
+        assert!(!format!("{row:?}").contains(MARK), "{gap:?}");
+        assert!(row.attachments.iter().all(|a| !a.encrypted), "{gap:?}");
+    }
     r.room.detach();
 }

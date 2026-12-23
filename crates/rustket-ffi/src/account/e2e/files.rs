@@ -20,6 +20,7 @@
 //! Nothing of a file key, a decrypted name, type or description reaches a
 //! log line, an error text or a `Debug` output.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +28,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rocketchat::RestClient;
 use rocketchat::models::Message;
 use rocketchat::rest::{Bytes, ProgressFn, UploadSource};
-use rustket_core::e2e::files::{self as core_files, Decryptor, FileEncryptor, UploadError};
+use rustket_core::e2e::files::{
+    self as core_files, Decryptor, FileEncryptor, FileOwner, UploadError,
+};
 use rustket_core::e2e::{E2eManager, E2eManagerError};
 use tokio::sync::Semaphore;
 
@@ -54,14 +57,12 @@ pub(in crate::account) fn workspace_replaced(actor: &mut Actor) {
     actor.e2e.shown.forget_files();
 }
 
-/// `E2eCmd::FileKeyMissing`: a marked address had no key. When the registry
-/// dropped keys (its limit), the shown messages are marked again in this
-/// batch's pass, which brings their keys back.
-pub(super) fn key_missing(actor: &mut Actor) {
-    if actor.shared.e2e_files.missing_key() {
-        actor.e2e.shown.forget_files();
-        actor.e2e.all = true;
-    }
+/// `E2eCmd::FileKeyMissing`: the registry dropped (its limit) the key of an
+/// address that was asked for. Its message is marked again in this batch's
+/// pass, which brings the key back.
+pub(super) fn key_missing(actor: &mut Actor, owner: FileOwner) {
+    actor.e2e.shown.forget_file(&owner.rid, &owner.mid);
+    actor.e2e.waiting.insert(owner.rid);
 }
 
 /// The decryptor of `url` (an address `asset_url` returned) when it is an
@@ -78,8 +79,9 @@ pub(in crate::account) fn decryptor(
     match shared.e2e_files.decryptor(url) {
         Some(d) => Ok(Some(d)),
         None => {
-            // The actor looks at the registry's evictions.
-            let _ = shared.send(Cmd::E2e(E2eCmd::FileKeyMissing));
+            if let Some(owner) = shared.e2e_files.missing_key(url) {
+                let _ = shared.send(Cmd::E2e(E2eCmd::FileKeyMissing(owner)));
+            }
             Err(refused(Refusal::FileKeyMissing))
         }
     }
@@ -88,6 +90,16 @@ pub(in crate::account) fn decryptor(
 /// The address a marked `url` is fetched from (the marker removed).
 pub(in crate::account) fn request_url(url: &str) -> &str {
     core_files::strip(url).unwrap_or(url)
+}
+
+/// `url` as the name of its place in the download directory is made from
+/// it: for an encrypted file whose key is held with an id of the file in
+/// place of the mark, which is another one in every run.
+pub(in crate::account) fn disk_address<'a>(shared: &AccountShared, url: &'a str) -> Cow<'a, str> {
+    match (core_files::strip(url), shared.e2e_files.disk_id(url)) {
+        (Some(base), Some(id)) => format!("{base}{}{id}", core_files::FRAGMENT).into(),
+        _ => url.into(),
+    }
 }
 
 /// The type of an encrypted file: as its decrypted message names it (a
