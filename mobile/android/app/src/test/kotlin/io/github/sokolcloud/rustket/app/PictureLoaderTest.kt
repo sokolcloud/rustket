@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -101,8 +102,9 @@ class PictureLoaderTest {
     fun aDownloadNobodyWaitsForIsCancelled() = runBlocking<Unit> {
         val l = loader()
         gates["/avatar/room/slow"] = CompletableDeferred()
-        val a = async(Dispatchers.Default) { l.load(key("/avatar/room/slow")) }
-        val b = async(Dispatchers.Default) { l.load(key("/avatar/room/slow")) }
+        // Both wait before the first goes, at any speed of the machine.
+        val a = async(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { l.load(key("/avatar/room/slow")) }
+        val b = async(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { l.load(key("/avatar/room/slow")) }
         waitUntil("the download started") { fetched.size == 1 }
         a.cancel()
         // One still waits: the download goes on.
