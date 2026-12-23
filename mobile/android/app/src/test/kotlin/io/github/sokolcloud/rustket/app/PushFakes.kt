@@ -204,6 +204,9 @@ class FakePushCalls : PushCalls {
 
     @Volatile var answer: (Map<String, String>) -> PushNote? = { null }
 
+    /** Whether an account is here that a push can be for. */
+    @Volatile var anAccount = true
+
     override suspend fun setToken(token: String) {
         given += token
     }
@@ -217,6 +220,8 @@ class FakePushCalls : PushCalls {
     }
 
     override fun note(data: Map<String, String>): PushNote? = answer(data)
+
+    override fun expected(): Boolean = anAccount
 }
 
 class FakeShelf : NotificationShelf {
@@ -274,8 +279,10 @@ fun note(
     roomName: String? = null,
     sender: String? = null,
     encrypted: Boolean = false,
+    accountName: String? = "Work chat",
 ) = PushNote(
     accountId = account,
+    accountName = accountName.takeIf { account != null },
     kind = kind,
     roomId = room,
     roomKind = null,
@@ -295,7 +302,7 @@ fun note(
  * class; nothing taken from a push or a token (not a part of it, not its length or hash).
  */
 private val PUSH_LOG = Regex(
-    "push (token (given|cleared)|token: [A-Za-z]+|\\d+ (dropped: the core has not started|(not )?shown \\((MESSAGE|ID_ONLY|PLAIN|null)\\)|: [A-Za-z]+))",
+    "push (token (given|cleared)|token: [A-Za-z]+|notice (UNREAD|MISSED) (not )?shown|\\d+( (not )?shown \\((MESSAGE|ID_ONLY|PLAIN|null)\\)|: [A-Za-z]+))",
 )
 
 fun assertPushLogsPlain(logs: List<String>) {

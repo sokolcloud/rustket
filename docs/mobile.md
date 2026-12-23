@@ -6820,28 +6820,35 @@ iOS code yet.
   suspended; the resume's session start asks the gateway again and registers
   (within the hour only when the token or the login changed).
 - **`Rustket.push_note(data) -> PushNote?`**: synchronous, no network, no
-  session started; works while suspended and before the accounts are
-  restored (after `start`: it reads the configured servers as `accounts()`
-  does). It is the one place that decides which account a push is for: the
-  account with a user whose server address equals the push's `host`
-  (normalised as an added server's address is). A signed-out account,
-  whose config entry has no user (a sign-out, also when its revoke did not
-  reach the server, or the server's), gets no push; an account that waits
-  for a new sign-in (its stored token was missing at the start) keeps its
-  user and still does, and a host that opens it lands on its sign-in. With a
-  `userId` key that is not empty the account's user must be that one (an
-  empty one counts as absent); without it the only such account on that
-  server (two: `None`). `None` too for data over 8 KiB, an `ejson` that is
-  not a JSON object or whose `host` is no server address (one with
+  session started; works while suspended, before the accounts are restored
+  and before `start`, also when that failed: while the config is not loaded
+  the servers come from the one early read of `config.toml` that
+  `app_settings()` makes, by the same rules (a file it cannot read has no
+  account, and its terms count as pending). It is the one place that decides
+  which account a push is for: the account with a user whose server address
+  equals the push's `host` (normalised as an added server's address is). A
+  signed-out account, whose config entry has no user (a sign-out, also when
+  its revoke did not reach the server, or the server's), gets no push, nor
+  does one that is being removed; an account that waits for a new sign-in
+  (its stored token was missing at the start) keeps its user and still does,
+  and a host that opens it lands on its sign-in. With a `userId` key that is
+  not empty the account's user must be that one (an empty one counts as
+  absent). Without it the push is taken only when the device has exactly one
+  account with a user, on whatever server: a sender that names no user
+  cannot pick among several. Rustket's gateway passes on the `userId` that
+  the server always sends. `account_name` is the workspace's name (its
+  address when it has none or shares it), so that a host needs no
+  `AccountInfo` to show the push. `None` too for data over 8 KiB, an `ejson`
+  that is not a JSON object or whose `host` is no server address (one with
   credentials in it included), a server no account has, and a map without
   `ejson` that has neither a title nor a text. `None` also for a video
   call's push that says the ringing is over (`notificationType` `videoconf`
   with a `status` other than 0); one that rings is an ordinary `Message`
-  until calls ring here (Video calls). Every string is bounded where
-  the record is built (names and the title as labels of 300 characters, the
-  text as one line of 1000, without the links of quoted messages, ids over
-  255 bytes absent); an escaped lone
-  surrogate in `ejson` reads as U+FFFD. What a host does with each kind:
+  until calls ring here (Video calls). Every string is bounded where the
+  record is built (names and the title as labels of 300 characters, the text
+  as one line of 1000, without the links of quoted messages, ids over 255
+  bytes absent); an escaped lone surrogate in `ejson` reads as U+FFFD. What
+  a host does with each kind:
   - `Message`: show `title` and `text` (the server's, already shortened by
     it; for an encrypted room, `encrypted` is true and the text is the
     server's placeholder), group by `group` (the server's `notId`, the same
@@ -6861,6 +6868,10 @@ iOS code yet.
   address or file path from its ids without encoding them, and opens a room
   only by the account's normal path (`open_room` with the id), which asks
   the account's own server.
+- **`Rustket.push_expected() -> bool`**: whether an account is here that a
+  push can be for, by the same rules and from the same source as
+  `push_note`, also before `start`. Without one a host shows no notice of
+  its own about pushes it could not read or never got.
 
 ### Facts that still constrain the design
 
@@ -6963,23 +6974,38 @@ pieces and the emulator's debug hook):
   by the AndroidX library, with none of the app's data in it.
 - **A process started for a push opens no session**: `begin_suspended()`
   before `start`; the first activity's start resumes.
+- **No push is lost to a slow or failed start**: a push is read at once, and
+  before the core's start `push_note` answers from the config file. Only when
+  that throws, or the file names no account (`push_expected`), the push waits
+  for the start and is read once more: until 15 s after the process began, all
+  pushes together (Firebase hands over one message at a time and gives each 20
+  s), and not at all after a start that failed. A push that the facade still
+  fails to read is shown as one notice, "New message". When Firebase says that
+  it dropped the messages it kept for the phone (`onDeletedMessages`), one
+  notice says "You may have missed messages". Both notices open the app as it
+  is, need an account that a push can be for, the switch on, the terms accepted
+  and the app in the background, and go when it comes to the foreground.
 - **Showing**: a data message goes to `push_note`; a room's message is not
-  shown while the app is in the foreground; one notification per room
-  (tag `<account id>|<room id>`) with its last 8 lines; title and text as
-  plain text; marked private with a public version ("New message"), which
-  Android shows on a secured lock screen only when the person has chosen
-  there to hide sensitive content (the system's notification settings; by
-  default the lock screen shows the content); channels "Messages" and
-  "Other". A tap opens the room by the room list's normal path (its extras
-  are checked: the app's action, ids of at most 255 bytes, an account of
-  the app); a room the list lacks is not asked of the server: the tap
-  waits up to 15 s for it to arrive with the list (the first message of a
-  new conversation), then shows the account's list. The app's
-  log lines about a push carry a counter and the note's kind only; Android
-  itself writes a notification's key, the tag with the account and room
-  ids included, to its own events log when the notification is posted,
-  tapped or cancelled (seen on the emulator). These ids are not secrets,
-  and that log is not readable by other apps.
+  shown while the app is in the foreground; one notification per room (tag
+  `<account id>|<room id>`) with its last 8 lines, each with the time its
+  message was sent (Firebase's; now when that is missing or in the future) and
+  in that order, one per message id (a push delivered twice while its line is
+  shown changes nothing); the notification's own time is its newest line's, but
+  at most 13 days back, since Android 16 drops one older than 14 days without
+  an error; title and text as plain text; marked private with a public version
+  ("New message"), which Android shows on a secured lock screen only when the
+  person has chosen there to hide sensitive content (the system's notification
+  settings; by default the lock screen shows the content); channels "Messages"
+  and "Other". A tap opens the room by the room list's normal path (its extras
+  are checked: the app's action, ids of at most 255 bytes, an account of the
+  app); a room the list lacks is not asked of the server: the tap waits up to
+  15 s for it to arrive with the list (the first message of a new
+  conversation), then shows the account's list. The app's log lines about a
+  push carry a counter and the note's kind, or a notice's name, only; Android
+  itself writes a notification's key, the tag with the account and room ids
+  included, to its own events log when the notification is posted, tapped or
+  cancelled (seen on the emulator). These ids are not secrets, and that log is
+  not readable by other apps.
 - **Settings**: a "Notifications" section with the switch, the build's and
   the system's state and each signed-in account's `push` state in words.
 

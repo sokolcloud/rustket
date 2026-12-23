@@ -5,7 +5,8 @@
 //! read of `<config_dir>/config.toml` with the core's parser, made once and
 //! cached; after it the loaded config answers. The early read creates
 //! nothing, writes nothing and fails into the defaults. `Rustket.terms_pending`
-//! (`legal`) answers from the same read.
+//! (`legal`), `Rustket.push_note` and `push_expected` (`push`: whose push it
+//! is) answer from the same read.
 
 use std::io::Read;
 use std::path::Path;
@@ -15,6 +16,7 @@ use rustket_core::config::{AppConfig, CONFIG_FILE};
 
 use crate::Rustket;
 use crate::dto::app_settings::AppSettings;
+use crate::push::{PushAccount, push_accounts};
 
 /// Most bytes the early read takes; a longer file gives the defaults. The
 /// core's loader has no bound; a config file is a few KiB.
@@ -24,10 +26,10 @@ pub(crate) const MAX_EARLY_READ: u64 = 4 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct EarlySettings(OnceLock<Early>);
 
-#[derive(Clone, Copy)]
 struct Early {
     settings: AppSettings,
     terms_pending: bool,
+    accounts: Vec<PushAccount>,
 }
 
 impl Default for Early {
@@ -35,23 +37,29 @@ impl Default for Early {
         Self {
             settings: AppSettings::default(),
             terms_pending: true,
+            accounts: Vec::new(),
         }
     }
 }
 
 impl EarlySettings {
-    fn get(&self, config_dir: &str) -> Early {
-        *self.0.get_or_init(|| read_early(Path::new(config_dir)))
+    fn get(&self, config_dir: &str) -> &Early {
+        self.0.get_or_init(|| read_early(Path::new(config_dir)))
     }
 
     /// Whether the terms are pending by the early read.
     pub(crate) fn terms_pending(&self, config_dir: &str) -> bool {
         self.get(config_dir).terms_pending
     }
+
+    /// The accounts a push can be for by the early read.
+    pub(crate) fn push_accounts(&self, config_dir: &str) -> Vec<PushAccount> {
+        self.get(config_dir).accounts.clone()
+    }
 }
 
-/// The settings of `dir/config.toml` and whether its terms are pending, or
-/// the defaults (pending) when the file is missing, not a plain file, longer
+/// The settings of `dir/config.toml`, whether its terms are pending and its
+/// accounts, or the defaults (pending, no account) when the file is missing, not a plain file, longer
 /// than [`MAX_EARLY_READ`], not UTF-8 or not TOML. The parser's own warnings
 /// are not logged: they may quote the file.
 fn read_early(dir: &Path) -> Early {
@@ -80,6 +88,7 @@ fn read_early(dir: &Path) -> Early {
     .map(|c| Early {
         settings: AppSettings::from(&c.ui),
         terms_pending: rustket_core::legal::terms_pending(&c),
+        accounts: push_accounts(&c),
     })
     .unwrap_or_default()
 }

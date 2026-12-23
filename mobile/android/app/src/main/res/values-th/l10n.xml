@@ -578,6 +578,7 @@
     <string name="mobile_push_blocked">การแจ้งเตือนของแอปนี้ถูกบล็อกในการตั้งค่าระบบ</string>
     <string name="mobile_push_channel_messages">ข้อความ</string>
     <string name="mobile_push_channel_other">อื่นๆ</string>
+    <string name="mobile_push_missed">คุณอาจพลาดข้อความบางรายการ</string>
     <string name="mobile_push_not_in_build">แอปรุ่นบิลด์นี้ไม่สามารถรับการแจ้งเตือนได้</string>
     <string name="mobile_push_official_gateway">เซิร์ฟเวอร์นี้ส่งการแจ้งเตือนไปยังแอปทางการของ Rocket.Chat เท่านั้น</string>
     <string name="mobile_push_open_system">เปิดการตั้งค่าระบบ</string>

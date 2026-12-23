@@ -560,6 +560,7 @@
     "mobile.push.blocked": "此应用的通知已在系统设置中被阻止。",
     "mobile.push.channel_messages": "消息",
     "mobile.push.channel_other": "其他",
+    "mobile.push.missed": "你可能错过了一些消息",
     "mobile.push.not_in_build": "此版本的应用无法接收通知。",
     "mobile.push.official_gateway": "此服务器只向 Rocket.Chat 官方应用发送通知。",
     "mobile.push.open_system": "打开系统设置",

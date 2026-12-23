@@ -15,6 +15,7 @@ import io.github.sokolcloud.rustket.ffi.LegalLinks
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginService
 import io.github.sokolcloud.rustket.ffi.MessagePlace
+import io.github.sokolcloud.rustket.ffi.PushNote
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomListPrefs
 import io.github.sokolcloud.rustket.ffi.RoomRow
@@ -338,7 +339,7 @@ class AppCore(
     private val lifeCalls: LifeCalls = LifeCalls.of(rustket),
     /** The facade's terms calls (tests answer them). */
     private val termsCalls: TermsCalls = TermsCalls.of(rustket),
-    /** How long a push waits for the core's start before it is dropped. */
+    /** How long after the process's start a push that cannot be read yet waits for the core's ([awaitStartForPush]). */
     private val pushStartWaitMs: Long = PUSH_START_WAIT_MS,
     /** How long a tapped notification's room may take to arrive in its account's list. */
     private val pushRoomWaitMs: Long = PUSH_ROOM_WAIT_MS,
@@ -560,6 +561,9 @@ class AppCore(
     private val pushCancels = PushCancels(push.shelf)
     private val pushCount = AtomicLong()
 
+    /** Until when (on [clock]) pushes that cannot be read yet wait for the core's start: one bound for them all. */
+    private val pushWaitEndsAt = clock() + pushStartWaitMs
+
     /** Whether this build can receive notifications (it was given a Firebase project). */
     val pushConfigured: Boolean get() = push.configured
 
@@ -764,6 +768,7 @@ class AppCore(
     fun toForeground() {
         foregroundFlow.value = true
         lifecycle.foreground()
+        pushCancels.notices()
         pushAllowedFlow.value = push.allowed()
         pushTokens.check()
     }
@@ -784,30 +789,76 @@ class AppCore(
     fun pushTokenRenewed() = pushTokens.newToken()
 
     /**
-     * A push arrived (the messaging service, or the debug receiver): read by the facade, shown
-     * by the rules of [PushRules]. Waits for the core's start at most [pushStartWaitMs] (5 s), then
-     * drops it. Logs a counter and the note's kind, nothing of the push.
+     * Waits until the core's start succeeded or failed, at most until [pushWaitEndsAt]: Firebase
+     * delivers one message after the other and gives each 20 s, so a slow start must not cost
+     * every one of them a wait of its own.
      */
-    suspend fun pushArrived(data: Map<String, String>) {
+    private suspend fun awaitStartForPush() {
+        val left = pushWaitEndsAt - clock()
+        if (left > 0) withTimeoutOrNull(left) { lifecycle.state.first { it != StartState.Starting } }
+    }
+
+    /**
+     * A push arrived (the messaging service, or the debug receiver), sent at [sentMs] (0: not
+     * known): read by the facade, shown by the rules of [PushRules]. It is read at once, also
+     * while the core has not started: the facade then takes the accounts from the config file.
+     * Only when that fails, or names no account at all, the start is waited for and the push read
+     * once more. One the facade still fails to read is shown as [PushNotice.UNREAD]. Logs a
+     * counter and the note's kind, nothing of the push.
+     */
+    suspend fun pushArrived(data: Map<String, String>, sentMs: Long = 0) {
         val n = pushCount.incrementAndGet()
-        val started = withTimeoutOrNull(pushStartWaitMs) { lifecycle.state.first { it == StartState.Started } } != null
-        if (!started) {
-            log("push $n dropped: the core has not started")
+        var read = readPush(data)
+        if (read.isFailure || read.getOrNull() == null && !pushExpected()) {
+            awaitStartForPush()
+            read = readPush(data)
+        }
+        val now = wallClock()
+        val at = PushRules.sentAt(sentMs, now)
+        val note = read.getOrElse { e ->
+            log("push $n: ${e.javaClass.simpleName}")
+            showNotice(PushNotice.UNREAD, at, now)
             return
         }
-        val note = try {
-            pushCalls.note(data)
-        } catch (e: FfiException) {
-            log("push $n: ${e.javaClass.simpleName}")
-            null
-        }
-        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications) { id -> entry(id)?.let(::label) }
+        val shown = PushRules.decide(note, foregroundFlow.value, appSettings.value.notifications, at, now)
         if (shown == null) {
             log("push $n not shown (${note?.kind})")
             return
         }
         log("push $n shown (${note?.kind})")
         push.show(shown)
+    }
+
+    /**
+     * Firebase dropped the pushes it kept while the phone was away (too many, or too old): said
+     * once by [PushNotice.MISSED].
+     */
+    suspend fun pushesDropped() {
+        if (!pushExpected()) awaitStartForPush()
+        val now = wallClock()
+        showNotice(PushNotice.MISSED, now, now)
+    }
+
+    /** Any exception is a failure: a panic in the core arrives as UniFFI's InternalException. */
+    private fun readPush(data: Map<String, String>): Result<PushNote?> = try {
+        Result.success(pushCalls.note(data))
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** Whether an account is here that a push can be for; true when the facade fails to say. */
+    private fun pushExpected(): Boolean = try {
+        pushCalls.expected()
+    } catch (_: Exception) {
+        true
+    }
+
+    /** [notice] by the rules of [PushRules.notice]; none when nobody here gets pushes. */
+    private fun showNotice(notice: PushNotice, at: Long, now: Long) {
+        val shown = PushRules.notice(notice, foregroundFlow.value, appSettings.value.notifications, termsModel.pending, at, now)
+            ?.takeIf { pushExpected() }
+        log("push notice ${notice.name} ${if (shown == null) "not shown" else "shown"}")
+        shown?.let(push::show)
     }
 
     /**
@@ -3169,8 +3220,8 @@ class AppCore(
         /** A search is sent this long after the last keystroke. */
         const val SEARCH_PAUSE_MS = 300L
 
-        /** How long a push waits for the core's start before it is dropped. */
-        const val PUSH_START_WAIT_MS = 5_000L
+        /** How long after the process's start a push that cannot be read yet waits for the core's (Firebase gives each push 20 s). */
+        const val PUSH_START_WAIT_MS = 15_000L
 
         /** How long a tapped notification waits for its room to arrive in the account's list. */
         const val PUSH_ROOM_WAIT_MS = 15_000L

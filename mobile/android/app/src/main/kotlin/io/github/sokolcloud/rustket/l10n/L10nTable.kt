@@ -573,6 +573,7 @@ object L10nTable {
         "mobile.push.blocked" to L10nEntry(R.string.mobile_push_blocked, false, listOf()),
         "mobile.push.channel_messages" to L10nEntry(R.string.mobile_push_channel_messages, false, listOf()),
         "mobile.push.channel_other" to L10nEntry(R.string.mobile_push_channel_other, false, listOf()),
+        "mobile.push.missed" to L10nEntry(R.string.mobile_push_missed, false, listOf()),
         "mobile.push.not_in_build" to L10nEntry(R.string.mobile_push_not_in_build, false, listOf()),
         "mobile.push.official_gateway" to L10nEntry(R.string.mobile_push_official_gateway, false, listOf()),
         "mobile.push.open_system" to L10nEntry(R.string.mobile_push_open_system, false, listOf()),

@@ -590,6 +590,7 @@
     <string name="mobile_push_blocked">Las notificaciones de esta aplicación están bloqueadas en los ajustes del sistema.</string>
     <string name="mobile_push_channel_messages">Mensajes</string>
     <string name="mobile_push_channel_other">Otros</string>
+    <string name="mobile_push_missed">Es posible que te hayas perdido mensajes</string>
     <string name="mobile_push_not_in_build">Esta compilación de la aplicación no puede recibir notificaciones.</string>
     <string name="mobile_push_official_gateway">Este servidor solo envía notificaciones a las aplicaciones oficiales de Rocket.Chat.</string>
     <string name="mobile_push_open_system">Abrir los ajustes del sistema</string>

@@ -94,6 +94,11 @@ pub struct PushNote {
     /// The account (`Account.server_id`) the push is for; absent for
     /// `Plain`.
     pub account_id: Option<String>,
+    /// That account's workspace name as the app lists it: the server's name,
+    /// or its address when it has none or another server here has the same
+    /// one. Present with `account_id`; also before `start`, when there is no
+    /// `AccountInfo` to ask.
+    pub account_name: Option<String>,
     pub kind: PushNoteKind,
     pub room_id: Option<String>,
     pub room_kind: Option<RoomKind>,

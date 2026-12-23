@@ -22,6 +22,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.LanguageRules
 import io.github.sokolcloud.rustket.app.NotificationShelf
 import io.github.sokolcloud.rustket.app.PushChannel
+import io.github.sokolcloud.rustket.app.PushLine
 import io.github.sokolcloud.rustket.app.PushMessaging
 import io.github.sokolcloud.rustket.app.PushPlatform
 import io.github.sokolcloud.rustket.app.PushPrefs
@@ -37,7 +38,8 @@ import java.util.Locale
 /**
  * Android's side of push: whether notifications are allowed, the permission's state, the
  * notifications themselves (one per room, tag `<account>|<room>`, id 0; a further message adds
- * a line to the messaging style read back from the active notification) and Firebase's token
+ * a line to the messaging style read back from the active notification, whose lines carry their
+ * message's id, so that a push delivered twice adds none) and Firebase's token
  * calls. Texts are the app's language ([language]); a push's own title and text are shown as
  * plain text.
  */
@@ -100,10 +102,8 @@ class AndroidPush(
             is PushText.Plain -> t.text
             is PushText.Localized -> texts.resolve(t.text)
         }
-        ensureChannel(shown.channel, texts.resolve(text(shown.channel.nameKey)))
         val title = shown.title?.let(::resolve)
         val line = resolve(shown.line)
-        val now = System.currentTimeMillis()
         val appName = local.getString(R.string.app_name)
         val user = Person.Builder().setName(shown.accountName ?: appName).build()
         val sender = Person.Builder().setName(title ?: appName).build()
@@ -114,9 +114,15 @@ class AndroidPush(
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?.messages
             .orEmpty()
-            .map { (it.text?.toString() ?: "") to it.timestamp }
+            .map { PushLine(it.text?.toString().orEmpty(), it.timestamp, it.extras.getString(EXTRA_MESSAGE_ID)) }
+        val lines = PushRules.lines(previous, PushLine(line, shown.at, shown.lineId)) ?: return
+        ensureChannel(shown.channel, texts.resolve(text(shown.channel.nameKey)))
         val style = NotificationCompat.MessagingStyle(user)
-        for ((text, at) in PushRules.lines(previous, line to now)) style.addMessage(text, at, sender)
+        for (l in lines) {
+            val message = NotificationCompat.MessagingStyle.Message(l.text, l.at, sender)
+            l.id?.let { message.extras.putString(EXTRA_MESSAGE_ID, it) }
+            style.addMessage(message)
+        }
         val hidden = texts.resolve(text("desktop.hidden_body"))
         val public = NotificationCompat.Builder(context, shown.channel.id)
             .setSmallIcon(R.drawable.ic_stat_notify)
@@ -126,12 +132,13 @@ class AndroidPush(
         val notification = NotificationCompat.Builder(context, shown.channel.id)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)
-            .setContentText(line)
+            .setContentText(lines.last().text)
             .setStyle(style)
-            .setWhen(now)
+            .setWhen(PushRules.shownTime(lines, shown.now))
             .setCategory(if (shown.channel == PushChannel.MESSAGES) NotificationCompat.CATEGORY_MESSAGE else null)
             .setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            // A notice of the app's own holds nothing private.
+            .setVisibility(if (shown.kind == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setContentIntent(tapIntent(shown))
             .build()
@@ -186,6 +193,8 @@ class AndroidPush(
     }
 
     private companion object {
+        /** A line's message, in the extras of its message in the style. */
+        const val EXTRA_MESSAGE_ID = "io.github.sokolcloud.rustket.extra.PUSH_MESSAGE"
         const val PLAY_SERVICES = "com.google.android.gms"
         const val PREFS = "push"
         const val KEY_ASKED = "permission_asked"

@@ -649,10 +649,10 @@ fn the_token_never_reaches_a_log_a_state_or_an_error() {
 
 /// `push_note` through the `Rustket`: a message for the configured account
 /// (found by the server address and its user), while suspended and right
-/// after a restart, before the account is restored; nobody's for another
-/// server or another scheme. Seen red with the config's servers not
-/// matched, and with the address filter of `push_note` accepting every
-/// server.
+/// after a restart, before `start` and before the account is restored;
+/// nobody's for another server or another scheme. Seen red with the
+/// config's servers not matched, with the address filter of `push_note`
+/// accepting every server, and without the early read.
 #[test]
 fn a_push_names_the_configured_account() {
     let Some(s) = setup("push-note", true, |_| {}) else {
@@ -705,12 +705,19 @@ fn a_push_names_the_configured_account() {
     drop(s.account);
     drop(s.rk);
     let rk = Rustket::with_memory_secrets(dirs).unwrap();
+    // Before `start`: the same answers from the early read of the config.
+    let early = rk.push_note(data(Some(UID))).unwrap();
+    assert_eq!(early, note);
+    assert!(early.account_name.is_some());
+    assert!(rk.push_note(data(None)).is_some());
+    assert!(rk.push_note(data(Some("SomeoneElse12345"))).is_none());
+    assert!(
+        rk.push_note(other("https://chat.example.com".to_owned()))
+            .is_none()
+    );
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
-    assert_eq!(
-        rk.push_note(data(Some(UID))).unwrap().account_id.as_deref(),
-        Some(sid.as_str())
-    );
+    assert_eq!(rk.push_note(data(Some(UID))).unwrap(), note);
 }
 
 /// The retry after a failed registration of the token this login already
@@ -919,8 +926,51 @@ fn a_signed_out_account_gets_no_push() {
         json!({"host": s.mock.url(), "rid": "r1", "messageId": "m1"}).to_string(),
     )]);
     assert!(s.rk.push_note(data.clone()).is_some());
+    assert!(s.rk.push_expected());
     s.logout();
-    assert!(s.rk.push_note(data).is_none());
+    assert!(s.rk.push_note(data.clone()).is_none());
+    assert!(!s.rk.push_expected());
+    // Nor in the next process, before its `start`.
+    s.suspend();
+    let dirs = s.rk.dirs();
+    drop(s.account);
+    drop(s.rk);
+    let rk = Rustket::with_memory_secrets(dirs).unwrap();
+    assert!(rk.push_note(data).is_none());
+    assert!(!rk.push_expected());
+}
+
+/// Before `start`: a removed account gets no push, and neither does anybody
+/// when the config's file is missing or broken.
+#[test]
+fn before_the_start_a_push_needs_a_configured_account() {
+    const ENTRY: &str = "[[servers]]\nid = \"s1\"\nurl = \"https://chat.example.com\"\n\
+                         display_name = \"Work\"\nuser_id = \"u1\"\n";
+    let data = HashMap::from([
+        (
+            "ejson".to_owned(),
+            json!({"host": "https://chat.example.com/", "rid": "r1", "messageId": "m1"})
+                .to_string(),
+        ),
+        ("userId".to_owned(), "u1".to_owned()),
+    ]);
+    let read = |config: Option<&str>| {
+        let dirs = dirs("push-note-early");
+        if let Some(text) = config {
+            let file = std::path::Path::new(&dirs.config_dir).join("config.toml");
+            std::fs::write(file, text).unwrap();
+        }
+        let rk = Rustket::with_memory_secrets(dirs).unwrap();
+        let note = rk.push_note(data.clone());
+        assert_eq!(rk.push_expected(), note.is_some());
+        note
+    };
+    let note = read(Some(ENTRY)).unwrap();
+    assert_eq!(note.account_id.as_deref(), Some("s1"));
+    assert_eq!(note.account_name.as_deref(), Some("Work"));
+    assert_eq!(read(Some("version = 1\n")), None, "removed");
+    assert_eq!(read(Some(&format!("{ENTRY}["))), None, "broken");
+    assert_eq!(read(None), None, "missing");
 }
 
 /// A registration of the already registered token is in flight when the

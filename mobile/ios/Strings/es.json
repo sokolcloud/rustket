@@ -560,6 +560,7 @@
     "mobile.push.blocked": "Las notificaciones de esta aplicación están bloqueadas en los ajustes del sistema.",
     "mobile.push.channel_messages": "Mensajes",
     "mobile.push.channel_other": "Otros",
+    "mobile.push.missed": "Es posible que te hayas perdido mensajes",
     "mobile.push.not_in_build": "Esta compilación de la aplicación no puede recibir notificaciones.",
     "mobile.push.official_gateway": "Este servidor solo envía notificaciones a las aplicaciones oficiales de Rocket.Chat.",
     "mobile.push.open_system": "Abrir los ajustes del sistema",

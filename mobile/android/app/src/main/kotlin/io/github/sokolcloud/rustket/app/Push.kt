@@ -55,6 +55,9 @@ interface PushCalls {
     /** `Rustket.push_note`: the push read for display and the account it is for; null: not shown. */
     fun note(data: Map<String, String>): PushNote?
 
+    /** `Rustket.push_expected`: whether an account is here that a push can be for. */
+    fun expected(): Boolean
+
     companion object {
         /** [appName]: the app's package name, which Rustket's gateway routes by. */
         fun of(rustket: Rustket, appName: String): PushCalls = object : PushCalls {
@@ -63,6 +66,8 @@ interface PushCalls {
             override suspend fun clearToken() = rustket.clearPushToken()
 
             override fun note(data: Map<String, String>): PushNote? = rustket.pushNote(data)
+
+            override fun expected(): Boolean = rustket.pushExpected()
         }
     }
 }
@@ -133,7 +138,7 @@ interface PushPlatform {
 
     val prefs: PushPrefs
 
-    /** Shows [shown] (the line added to its room's notification). */
+    /** Shows [shown] (the line added to its room's notification, unless that shows its message already). */
     fun show(shown: PushShown)
 
     companion object {
@@ -495,9 +500,30 @@ enum class PushChannel(val id: String, val nameKey: String) {
     OTHER("other", "mobile.push.channel_other"),
 }
 
+/** One line of a notification. */
+class PushLine(
+    val text: String,
+    /** When its message was sent (wall clock, ms). */
+    val at: Long,
+    /** Its message, when known: it has one line only. */
+    val id: String?,
+) {
+    override fun toString(): String = "PushLine"
+}
+
+/** A notice of the app's own about pushes, not one push's note: at most one of each kind is shown. */
+enum class PushNotice(val tag: String, val key: String) {
+    /** A push came and could not be read. */
+    UNREAD("notice-new-message", "desktop.hidden_body"),
+
+    /** Firebase dropped the pushes it kept for the phone. */
+    MISSED("notice-missed", "mobile.push.missed"),
+}
+
 /** One notification to show or extend (one per room: [tag], id 0). */
 class PushShown(
-    val kind: PushNoteKind,
+    /** What the push is; null for a [PushNotice]. */
+    val kind: PushNoteKind?,
     val channel: PushChannel,
     val tag: String,
     val title: PushText?,
@@ -506,8 +532,14 @@ class PushShown(
     val target: PushTarget?,
     /** The account's name, for the conversation's "user" (null for a plain note). */
     val accountName: String?,
+    /** When its message was sent ([PushRules.sentAt]). */
+    val at: Long,
+    /** Now (wall clock, ms), for [PushRules.shownTime]. */
+    val now: Long,
+    /** [PushLine.id]. */
+    val lineId: String?,
 ) {
-    override fun toString(): String = "PushShown($kind)"
+    override fun toString(): String = "PushShown(${kind ?: "notice"})"
 }
 
 /** Which pushes become notifications, and how (decision 5 of the push brief). */
@@ -517,49 +549,75 @@ object PushRules {
 
     const val PLAIN_TAG = "plain"
 
+    /**
+     * How far back a notification's own time may lie: Android 16 drops, without an error, one that
+     * is more than 14 days old when it is posted.
+     */
+    const val MAX_AGE_MS = 13L * 24 * 3_600_000
+
     fun tag(accountId: String, roomId: String?): String = "$accountId|${roomId.orEmpty()}"
 
     /**
      * [note] as a notification, or null: no note, notifications [on] off, or a room message
      * ([PushNoteKind.MESSAGE], [PushNoteKind.ID_ONLY]) while the app is in the [foreground] (it
-     * shows unread itself). [accountName] names an account; an id-only note of an account it
-     * does not know is not shown.
+     * shows unread itself). [at] is when it was sent ([sentAt]).
      */
-    fun decide(note: PushNote?, foreground: Boolean, on: Boolean, accountName: (String) -> String?): PushShown? {
+    fun decide(note: PushNote?, foreground: Boolean, on: Boolean, at: Long, now: Long): PushShown? {
         if (note == null || !on) return null
         val plain = { s: String? -> s?.takeIf { it.isNotBlank() }?.let { PushText.Plain(it) } }
         if (note.kind == PushNoteKind.PLAIN) {
             val title = plain(note.title)
             val body = plain(note.text)
             val line = body ?: title ?: return null
-            return PushShown(note.kind, PushChannel.OTHER, PLAIN_TAG, if (body == null) null else title, line, null, null)
+            return PushShown(note.kind, PushChannel.OTHER, PLAIN_TAG, if (body == null) null else title, line, null, null, at, now, note.messageId)
         }
         if (foreground) return null
         val account = note.accountId ?: return null
-        val name = accountName(account)
+        val name = note.accountName
         val target = PushTarget(account, note.roomId, note.roomId?.let { note.threadId })
         val tag = tag(account, note.roomId)
         return when (note.kind) {
             PushNoteKind.ID_ONLY -> {
                 val n = name ?: return null
-                PushShown(note.kind, PushChannel.MESSAGES, tag, PushText.Plain(n), PushText.Localized(text("desktop.hidden_body")), target, n)
+                PushShown(note.kind, PushChannel.MESSAGES, tag, PushText.Plain(n), PushText.Localized(text("desktop.hidden_body")), target, n, at, now, note.messageId)
             }
             else -> {
                 val title = plain(note.title) ?: plain(note.roomName) ?: plain(note.senderName) ?: name?.let { PushText.Plain(it) }
                 val line = plain(note.text)
                     ?: PushText.Localized(text(if (note.encrypted) "desktop.encrypted_body" else "desktop.hidden_body"))
-                PushShown(note.kind, PushChannel.MESSAGES, tag, title, line, target, name)
+                PushShown(note.kind, PushChannel.MESSAGES, tag, title, line, target, name, at, now, note.messageId)
             }
         }
     }
 
-    /** The lines of a room's notification: those it showed, then [new]; the last [MAX_LINES]. */
-    fun <T> lines(previous: List<T>, new: T): List<T> = (previous + new).takeLast(MAX_LINES)
+    /**
+     * [notice] as a notification that opens the app as it is, or null: notifications [on] off, the
+     * terms of use pending, or the app in the [foreground]. A second one of a kind changes nothing
+     * while the first is shown (its line's id is the tag).
+     */
+    fun notice(notice: PushNotice, foreground: Boolean, on: Boolean, termsPending: Boolean, at: Long, now: Long): PushShown? {
+        if (!on || termsPending || foreground) return null
+        return PushShown(null, PushChannel.MESSAGES, notice.tag, null, PushText.Localized(text(notice.key)), null, null, at, now, notice.tag)
+    }
+
+    /** When a push was sent, by Firebase's [sentMs]; [nowMs] when that is not known (0) or in the future. */
+    fun sentAt(sentMs: Long, nowMs: Long): Long = if (sentMs in 1..nowMs) sentMs else nowMs
+
+    /**
+     * The lines of a room's notification: those it showed and [new] by their time (a push may come
+     * after a later one), the last [MAX_LINES]. Null when [new]'s message has its line already (the same push delivered twice): nothing to show.
+     */
+    fun lines(previous: List<PushLine>, new: PushLine): List<PushLine>? =
+        if (new.id != null && previous.any { it.id == new.id }) null else (previous + new).sortedBy { it.at }.takeLast(MAX_LINES)
+
+    /** The time of a notification with [lines]: its newest line's, at most [MAX_AGE_MS] before [now]. */
+    fun shownTime(lines: List<PushLine>, now: Long): Long = maxOf(lines.maxOf { it.at }, now - MAX_AGE_MS)
 }
 
 /**
  * Which notifications go (decision 5): the room on screen in the foreground cancels its own, an
- * account's sign-out (or removal) cancels the account's, switching notifications off cancels all.
+ * account's sign-out (or removal) cancels the account's, the app coming to the foreground cancels its
+ * own notices, switching notifications off cancels all.
  */
 class PushCancels(private val shelf: NotificationShelf) {
     fun room(accountId: String, roomId: String) = shelf.cancel(PushRules.tag(accountId, roomId))
@@ -568,6 +626,8 @@ class PushCancels(private val shelf: NotificationShelf) {
         val prefix = PushRules.tag(accountId, null)
         shelf.activeTags().filter { it.startsWith(prefix) }.forEach(shelf::cancel)
     }
+
+    fun notices() = PushNotice.entries.forEach { shelf.cancel(it.tag) }
 
     fun all() = shelf.activeTags().forEach(shelf::cancel)
 }

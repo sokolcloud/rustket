@@ -560,6 +560,7 @@
     "mobile.push.blocked": "การแจ้งเตือนของแอปนี้ถูกบล็อกในการตั้งค่าระบบ",
     "mobile.push.channel_messages": "ข้อความ",
     "mobile.push.channel_other": "อื่นๆ",
+    "mobile.push.missed": "คุณอาจพลาดข้อความบางรายการ",
     "mobile.push.not_in_build": "แอปรุ่นบิลด์นี้ไม่สามารถรับการแจ้งเตือนได้",
     "mobile.push.official_gateway": "เซิร์ฟเวอร์นี้ส่งการแจ้งเตือนไปยังแอปทางการของ Rocket.Chat เท่านั้น",
     "mobile.push.open_system": "เปิดการตั้งค่าระบบ",

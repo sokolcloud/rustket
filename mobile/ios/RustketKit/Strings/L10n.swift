@@ -1860,6 +1860,9 @@ public enum L10n {
     /// Other
     public static let mobile_push_channel_other = LocalizedText(key: "mobile.push.channel_other", args: [])
 
+    /// You may have missed messages
+    public static let mobile_push_missed = LocalizedText(key: "mobile.push.missed", args: [])
+
     /// This build of the app cannot receive notifications.
     public static let mobile_push_not_in_build = LocalizedText(key: "mobile.push.not_in_build", args: [])
 

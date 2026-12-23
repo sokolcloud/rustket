@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use rocketchat::ServerUrl;
 use rocketchat::models::without_quote_links;
+use rustket_core::config::AppConfig;
 use serde_json::Value;
 
 use crate::account::Cmd;
@@ -22,7 +23,7 @@ use crate::account::push::PushCmd;
 use crate::dto::push::{PushNote, PushNoteKind, PushTokenKind};
 use crate::dto::rich::MAX_URL_LEN;
 use crate::dto::room_list::RoomKind;
-use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label};
+use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, MAX_LINE, label, sanitize_bidi};
 use crate::{FfiError, Rustket};
 
 /// The longest token value taken, in bytes.
@@ -160,15 +161,19 @@ impl Rustket {
 
     /// Reads the data of an incoming push (the platform's data map, every
     /// value a string) into what to show and which account it is for.
-    /// Synchronous: no network, no session started; works while suspended
-    /// and before the accounts are restored (after `start`: it reads the
-    /// configured servers as `accounts()` does). `None` when the data is not
+    /// Synchronous: no network, no session started; works while suspended,
+    /// before the accounts are restored and before `start` (also when that
+    /// failed): while the config is not loaded, the configured servers come
+    /// from the one early read of its file that `app_settings` makes (a file
+    /// it cannot read has none), by the same rules. `None` when the data is not
     /// a push of ours to show: more than 8 KiB in all; an `ejson` that is
     /// not a JSON object or whose `host` is no server address; a `host` that
     /// no account with a user here has (a signed-out account, whose config
-    /// entry has no user, gets none; one waiting for a new sign-in after its
-    /// stored token was missing keeps its user and does), or that two share when the push names no user (`userId`; an empty one
-    /// counts as absent); a `userId` that the account's user is not; a map
+    /// entry has no user, gets none, nor does one being removed; one waiting
+    /// for a new sign-in after its stored token was missing keeps its user
+    /// and does); a `userId` that the account's user is not; no `userId` (an
+    /// empty one counts as absent) unless exactly one account with a user is
+    /// configured here, on any server; a map
     /// without `ejson` that has neither a title nor a text; a video call's
     /// push (`notificationType` `videoconf`) that says the ringing is over (a
     /// `status` other than 0: somebody joined, or it was given up), which is
@@ -176,27 +181,78 @@ impl Rustket {
     /// note is untrusted input even when it names an account: whoever holds the
     /// device token can send one.
     pub fn push_note(&self, data: HashMap<String, String>) -> Option<PushNote> {
-        let servers = |url: &str| {
-            self.shared
-                .config
-                .read(|c| {
-                    c.servers
-                        .iter()
-                        .filter(|e| e.url == url)
-                        .map(|e| (e.id.as_str().to_owned(), e.user_id.clone()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
-        read_note(&data, servers)
+        read_note(&data, || self.push_accounts())
+    }
+
+    /// Whether a push can be for anybody here: an account with a user is
+    /// configured, by the same rules and from the same source as `push_note`
+    /// (before `start` the early read; false for a file it cannot read).
+    /// Synchronous. Without one a host shows no notice of its own about
+    /// pushes it could not read or never got.
+    pub fn push_expected(&self) -> bool {
+        !self.push_accounts().is_empty()
     }
 }
 
-/// [`Rustket::push_note`]: `servers` gives the configured servers at a
-/// normalised address, as (server id, user id).
+impl Rustket {
+    /// Every account of the device a push can be for now.
+    fn push_accounts(&self) -> Vec<PushAccount> {
+        let mut list = self
+            .shared
+            .config
+            .read(push_accounts)
+            .unwrap_or_else(|_| self.early_settings.push_accounts(&self.dirs.config_dir));
+        let removing = self.shared.removing_lock();
+        list.retain(|a| !removing.iter().any(|sid| sid.as_str() == a.id));
+        list
+    }
+}
+
+/// An account a push can be for: a configured server with a user.
+#[derive(Clone)]
+pub(crate) struct PushAccount {
+    /// `Account.server_id`.
+    id: String,
+    /// The server's normalised address.
+    url: String,
+    user: String,
+    /// `PushNote.account_name`.
+    name: String,
+}
+
+/// The accounts of `config` a push can be for: a signed-out one, whose entry
+/// has no user, is none.
+pub(crate) fn push_accounts(config: &AppConfig) -> Vec<PushAccount> {
+    // Compared as the app shows them (`AccountInfo.name`).
+    let names: Vec<_> = config
+        .servers
+        .iter()
+        .map(|e| sanitize_bidi(&e.display_name))
+        .collect();
+    config
+        .servers
+        .iter()
+        .zip(&names)
+        .filter_map(|(e, shown)| {
+            let user = e.user_id.clone().filter(|u| !u.is_empty())?;
+            let name = Some(shown)
+                .filter(|n| names.iter().filter(|other| other == n).count() == 1)
+                .and_then(|n| some(label(n, MAX_LABEL)));
+            Some(PushAccount {
+                id: e.id.as_str().to_owned(),
+                url: e.url.clone(),
+                user,
+                name: name.unwrap_or_else(|| label(&e.url, MAX_LABEL)),
+            })
+        })
+        .collect()
+}
+
+/// [`Rustket::push_note`]: `accounts` gives every account of the device a
+/// push can be for.
 pub(crate) fn read_note(
     data: &HashMap<String, String>,
-    servers: impl FnOnce(&str) -> Vec<(String, Option<String>)>,
+    accounts: impl FnOnce() -> Vec<PushAccount>,
 ) -> Option<PushNote> {
     let mut size = 0usize;
     for (k, v) in data {
@@ -216,6 +272,7 @@ pub(crate) fn read_note(
         }
         return Some(PushNote {
             account_id: None,
+            account_name: None,
             kind: PushNoteKind::Plain,
             room_id: None,
             room_kind: None,
@@ -246,17 +303,17 @@ pub(crate) fn read_note(
         Some(u) => Some(id(u)?),
         None => None,
     };
-    let found = servers(url.as_str());
-    // Only a signed-in account (its config entry has a user); with a
-    // `userId`, that user.
-    let mine = |uid: &Option<String>| {
-        uid.as_deref()
-            .filter(|have| !have.is_empty())
-            .is_some_and(|have| user.is_none_or(|u| have == u))
-    };
-    let mut matching = found.into_iter().filter(|(_, uid)| mine(uid));
-    let account_id = match (matching.next(), matching.next()) {
-        (Some((sid, _)), None) => sid,
+    let accounts = accounts();
+    // Without a `userId` the push says nothing of whom it is for: taken only
+    // when there is no choice.
+    if user.is_none() && accounts.len() != 1 {
+        return None;
+    }
+    let mut matching = accounts
+        .into_iter()
+        .filter(|a| a.url == url.as_str() && user.is_none_or(|u| a.user == u));
+    let account = match (matching.next(), matching.next()) {
+        (Some(a), None) => a,
         _ => return None,
     };
     let kind = if field("notificationType") == Some("message-id-only") {
@@ -269,7 +326,8 @@ pub(crate) fn read_note(
     let name = |n: &str| some(label(n, MAX_LABEL));
     let owned_id = |s: &str| id(s).map(str::to_owned);
     Some(PushNote {
-        account_id: Some(account_id),
+        account_id: Some(account.id),
+        account_name: Some(account.name),
         kind,
         room_id: field("rid").and_then(owned_id),
         room_kind: field("type").and_then(room_kind),
@@ -372,6 +430,7 @@ fn mend_surrogates(json: &str) -> Cow<'_, str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use rustket_core::config::{ServerEntry, ServerId};
     use serde_json::json;
 
     use super::*;
@@ -388,11 +447,23 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), v.clone()))
             .collect();
-        let list: Vec<(String, Option<String>)> = list
-            .iter()
-            .map(|(sid, uid)| ((*sid).to_owned(), uid.map(str::to_owned)))
-            .collect();
-        read_note(&map, |url| if url == HOST { list } else { Vec::new() })
+        let list: Vec<_> = list.iter().map(|(sid, uid)| (*sid, HOST, *uid)).collect();
+        read_note(&map, || push_accounts(&config(&list)))
+    }
+
+    /// A config of (server id, address, user id), each server named by its id.
+    fn config(list: &[(&str, &str, Option<&str>)]) -> AppConfig {
+        let mut c = AppConfig::default();
+        for (sid, url, uid) in list {
+            c.servers.push(ServerEntry {
+                id: ServerId((*sid).to_owned()),
+                url: (*url).to_owned(),
+                display_name: format!("name of {sid}"),
+                user_id: uid.map(str::to_owned),
+                ..Default::default()
+            });
+        }
+        c
     }
 
     fn ejson(fields: Value) -> (&'static str, String) {
@@ -452,6 +523,7 @@ mod tests {
             n,
             PushNote {
                 account_id: Some("s1".into()),
+                account_name: Some("name of s1".into()),
                 kind: PushNoteKind::Message,
                 room_id: Some("r1".into()),
                 room_kind: Some(RoomKind::Private),
@@ -518,7 +590,7 @@ mod tests {
 
         let n = note(&[("title", "Test".into()), ("message", "It works".into())]).unwrap();
         assert_eq!(n.kind, PushNoteKind::Plain);
-        assert_eq!(n.account_id, None);
+        assert_eq!((n.account_id, n.account_name), (None, None));
         assert_eq!(n.title.as_deref(), Some("Test"));
         assert_eq!(n.text.as_deref(), Some("It works"));
         // Neither a message nor a title: nothing to show.
@@ -683,6 +755,90 @@ mod tests {
         e.push(("userId", String::new()));
         assert_eq!(note_on(&e, &one).unwrap().account_id.as_deref(), Some("s2"));
         assert_eq!(note_on(&e, &two), None, "an empty user id names nobody");
+    }
+
+    /// F118: a push that names no user is taken only when the device has one
+    /// account, whatever server the others are on. Seen red with the count
+    /// over the push's own server.
+    #[test]
+    fn a_push_without_a_user_needs_a_device_with_one_account() {
+        const OTHER: &str = "https://other.example.com";
+        let read = |user: Option<&str>, list: &[(&str, &str, Option<&str>)]| {
+            let mut d: HashMap<String, String> =
+                full().into_iter().map(|(k, v)| (k.into(), v)).collect();
+            if let Some(u) = user {
+                d.insert("userId".into(), u.into());
+            }
+            read_note(&d, || push_accounts(&config(list))).and_then(|n| n.account_id)
+        };
+        let two = [("s1", HOST, Some("u1")), ("s2", OTHER, Some("u2"))];
+        assert_eq!(read(None, &two), None);
+        assert_eq!(read(Some(""), &two), None);
+        assert_eq!(read(Some("u1"), &two).as_deref(), Some("s1"));
+        assert_eq!(read(Some("u2"), &two), None, "the other server's user");
+        assert_eq!(read(None, &two[..1]).as_deref(), Some("s1"));
+        // A signed-out server beside it is no account.
+        let out = [two[0], ("s2", OTHER, None)];
+        assert_eq!(read(None, &out).as_deref(), Some("s1"));
+        // The one account is on another server: an unknown one.
+        assert_eq!(read(None, &two[1..]), None);
+    }
+
+    /// The account's name, or its address when it has none or shares it with
+    /// another server (a signed-out one too).
+    #[test]
+    fn the_account_is_named_as_the_app_names_it() {
+        let named = |names: &[&str]| {
+            let list: Vec<_> = (0..names.len())
+                .map(|i| (["s1", "s2"][i], HOST, (i == 0).then_some("u1")))
+                .collect();
+            let mut c = config(&list);
+            for (e, n) in c.servers.iter_mut().zip(names) {
+                e.display_name = (*n).to_owned();
+            }
+            push_accounts(&c).remove(0).name
+        };
+        assert_eq!(named(&["Work"]), "Work");
+        assert_eq!(named(&["Work", "Home"]), "Work");
+        assert_eq!(named(&["Work", "Work"]), HOST);
+        // The same name once shown, without its direction control.
+        assert_eq!(named(&["Work", "Work\u{202e}"]), HOST);
+        assert_eq!(named(&["Work\u{202e}", "Home"]), "Work");
+        assert_eq!(named(&[" "]), HOST);
+        assert_eq!(
+            named(&["w".repeat(5000).as_str()]).chars().count(),
+            MAX_LABEL
+        );
+    }
+
+    /// An account whose removal has begun gets no push, though its entry is
+    /// still in the config. Seen red without the look at `removing`.
+    #[test]
+    fn an_account_being_removed_gets_no_push() {
+        let base = crate::test_dirs::base("push-removing");
+        let dir = |n: &str| {
+            let d = base.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            d.to_string_lossy().into_owned()
+        };
+        let dirs = crate::HostDirs {
+            config_dir: dir("config"),
+            data_dir: dir("data"),
+            cache_dir: dir("cache"),
+        };
+        config(&[("s1", HOST, Some("u1"))])
+            .save(std::path::Path::new(&dirs.config_dir))
+            .unwrap();
+        let rk = Rustket::with_memory_secrets(dirs).unwrap();
+        let data = || {
+            let owned = full().into_iter().map(|(k, v)| (k.to_owned(), v));
+            owned.collect::<HashMap<_, _>>()
+        };
+        assert!(rk.push_note(data()).is_some());
+        assert!(rk.push_expected());
+        rk.shared.removing_lock().insert(ServerId("s1".to_owned()));
+        assert_eq!(rk.push_note(data()), None);
+        assert!(!rk.push_expected());
     }
 
     #[test]

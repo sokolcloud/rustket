@@ -578,6 +578,7 @@
     <string name="mobile_push_blocked">此应用的通知已在系统设置中被阻止。</string>
     <string name="mobile_push_channel_messages">消息</string>
     <string name="mobile_push_channel_other">其他</string>
+    <string name="mobile_push_missed">你可能错过了一些消息</string>
     <string name="mobile_push_not_in_build">此版本的应用无法接收通知。</string>
     <string name="mobile_push_official_gateway">此服务器只向 Rocket.Chat 官方应用发送通知。</string>
     <string name="mobile_push_open_system">打开系统设置</string>

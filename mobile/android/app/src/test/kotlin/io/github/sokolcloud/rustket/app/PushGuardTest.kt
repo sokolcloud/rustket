@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,6 +50,21 @@ class PushGuardTest {
         val push = source("push/AndroidPush.kt")
         assertTrue(push.contains("getApplicationInfo(PLAY_SERVICES, 0).enabled"))
         assertTrue(push.contains("PLAY_SERVICES = \"com.google.android.gms\""))
+    }
+
+    @Test
+    fun aMessagesTimeAndItsIdReachTheNotification() {
+        val service = source("push/PushService.kt")
+        assertTrue(service.contains("pushArrived(message.data, message.sentTime)"))
+        assertTrue(Regex("""override fun onDeletedMessages\(\) \{[^}]*pushesDropped\(\)""").containsMatchIn(service))
+        val push = source("push/AndroidPush.kt")
+        assertTrue(push.contains("PushLine(line, shown.at, shown.lineId)) ?: return"))
+        assertTrue(push.contains("it.extras.getString(EXTRA_MESSAGE_ID)"))
+        assertTrue(push.contains("message.extras.putString(EXTRA_MESSAGE_ID, it)"))
+        assertTrue(push.contains(".setWhen(PushRules.shownTime(lines, shown.now))"))
+        assertTrue(push.contains(".setContentText(lines.last().text)"))
+        assertTrue(push.contains("if (shown.kind == null) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE"))
+        assertFalse(push.contains("currentTimeMillis"))
     }
 
     @Test

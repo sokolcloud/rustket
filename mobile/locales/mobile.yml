@@ -2489,6 +2489,12 @@ mobile.push.official_gateway:
   es: "Este servidor solo envía notificaciones a las aplicaciones oficiales de Rocket.Chat."
   th: "เซิร์ฟเวอร์นี้ส่งการแจ้งเตือนไปยังแอปทางการของ Rocket.Chat เท่านั้น"
   zh: "此服务器只向 Rocket.Chat 官方应用发送通知。"
+mobile.push.missed:
+  en: "You may have missed messages"
+  ru: "Возможно, вы пропустили сообщения"
+  es: "Es posible que te hayas perdido mensajes"
+  th: "คุณอาจพลาดข้อความบางรายการ"
+  zh: "你可能错过了一些消息"
 mobile.push.channel_messages:
   en: "Messages"
   ru: "Сообщения"

@@ -156,8 +156,8 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   of notes; `PushTapTest`: the tap's extras with hostile values, one data address per room, no
   replay from Recents; `PushSettingsTest`: the settings' lines, the permission's rules, the
   cancels; `PushCoreTest`: `AppCore` over a real `Rustket`, a start that resumes nothing until an
-  activity starts, a push waiting for the start, the wiring of the token, the tap (a room the list
-  lacks asks the server nothing), the ask after a sign-in, the cancels and the section; none of
+  activity starts, a push shown without the start, one that cannot be read yet waiting for it, the
+  notices, the wiring of the token, the tap (a room the list lacks asks the server nothing), the ask after a sign-in, the cancels and the section; none of
   them lets a marker token or text reach the log, and every push log line has a fixed form), `AppCoreTest` (the app's core object over the REST stub: a login call's error, a
   sign-out's error, a refused link ending the pending browser login, a queued browser URL of an
   ended login, the reading rule, the server's version), `RoomListTest` (each field of a row to what
@@ -1579,28 +1579,43 @@ described here.
   sign-in, when the restored accounts become known, when the switch is turned on or the permission
   given, at each return to the foreground and with Firebase's `onNewToken`; it goes to
   `setPushToken(FCM, token, <package name>)`. It is never logged, stored or kept in a state; every
-  push log line has one of a few fixed forms (a counter, the note's kind, an exception's class),
-  which the tests check.
+  push log line has one of a few fixed forms (a counter, the note's kind, an exception's class, a
+  notice's name), which the tests check.
 - The permission (Android 13 and later) is asked when the person turns the switch on, and once
   after a sign-in while the switch is on and it was never asked (`permission_asked` in the shared
   preferences `push`, set when an activity shows the system's dialog, so an ask made in a process
   with no activity waits for one). Refused, the settings say that
   notifications are blocked and offer the system's notification settings of the app.
 - `PushService` (`FirebaseMessagingService`, not exported) hands a message's data to
-  `AppCore.pushArrived`: it waits for the core's start (at most 5 s, else the push is dropped),
-  reads it with `pushNote` and shows it by `PushRules`: nothing for a room message while the app
-  is in the foreground; one notification per room (tag `<account id>|<room id>`, id 0) whose
-  messaging style keeps the last 8 lines, read back from the active notification; title and text
-  as plain text; an id-only push shows the account's name and "New message", an encrypted one
-  without text "Encrypted message"; each notification is marked private and carries a public
-  version (the app's name and "New message"), which Android shows on a secured lock screen only
-  when the person has chosen to hide sensitive content there in the system's notification
-  settings (with the default, the lock screen shows the full title and text); channels "Messages" (high) and "Other" (default, for a
-  plain note such as the server's test push), made when first needed. The app's log gets a
-  counter and the note's kind, never a title, text, name, id or token. The notification's tag is
-  `<account id>|<room id>`, and Android writes a notification's key, tag included, to its own
-  events log when it is posted, tapped or cancelled; these ids are not secrets, and that log is
-  not readable by other apps.
+  `AppCore.pushArrived`: it reads it at once with `pushNote`, which before the core's start answers
+  from the config file; only when that throws, or the file names no account (`pushExpected`), it
+  waits for the start and reads once more (until 15 s after the process began, one deadline for all
+  its pushes, since Firebase hands over one at a time and gives each 20 s; not at all after a failed
+  start). It shows it by `PushRules`: nothing for a room message while the app is in the foreground;
+  one notification per room (tag `<account id>|<room id>`, id 0) whose messaging style keeps the
+  last 8 lines, read back from the active notification, each dated with the time its message was
+  sent (`RemoteMessage.sentTime`; now when it is 0 or in the future), in that order, and carrying
+  the message's id in its extras, so that a push delivered twice adds no second line; the
+  notification's own time is its newest line's, but at most 13 days back (`PushRules.shownTime`:
+  Android 16 drops one older than 14 days without an error); title and text as plain text; an
+  id-only push shows the account's name and "New message", an encrypted one without text "Encrypted
+  message"; each notification is marked private and carries a public version (the app's name and
+  "New message"), which Android shows on a secured lock screen only when the person has chosen to
+  hide sensitive content there in the system's notification settings (with the default, the lock
+  screen shows the full title and text); channels "Messages" (high) and "Other" (default, for a
+  plain note such as the server's test push), made when first needed. The app's log gets a counter
+  and the note's kind (`push 2 shown (MESSAGE)`, written before the check for a message that has its
+  line already) and a notice's name (`push notice MISSED shown`), never a title, text, name, id or
+  token. The notification's tag is `<account id>|<room id>`, and Android writes a notification's
+  key, tag included, to its own events log when it is posted, tapped or cancelled; these ids are not
+  secrets, and that log is not readable by other apps.
+- Two notices of the app's own (`PushNotice`, tags without an account, one of each kind at most):
+  "New message" when the facade throws on reading a push, and "You may have missed messages" when
+  Firebase dropped the messages it kept for the phone (`onDeletedMessages` →
+  `AppCore.pushesDropped`). They hold nothing private and are shown whole on a locked phone. Both
+  only with an account that a push can be for (`pushExpected`), the switch on, the terms accepted
+  and the app in the background; a tap opens the app as it is, and coming to the foreground cancels
+  them.
 - A tap opens `MainActivity` with the action `io.github.sokolcloud.rustket.action.OPEN_PUSH` and
   the account, room and thread ids as extras (an immutable pending intent, request code 0; its
   data address `rustket-push:<SHA-256 of the tag in hex>` makes each room's intent its own, so two
@@ -1634,6 +1649,9 @@ adb shell "am broadcast -n io.github.sokolcloud.rustket/.push.PushFeedReceiver \
   --es ejson '{\"host\":\"http://10.0.2.2:3000\",\"rid\":\"<room id>\",\"type\":\"c\",\"messageId\":\"m1\",\"sender\":{\"_id\":\"u2\",\"username\":\"bob\",\"name\":\"Bob\"}}' \
   --es title general --es message 'Bob: hello'"
 ```
+
+Each message needs a `messageId` of its own: the same one again, while its line is shown, changes
+nothing (which is how to try a push delivered twice).
 
 A plain note (`--es title Test --es message Hello`, no `ejson`) is shown also in the
 foreground. The `host` must be the server address of a signed-in account as the app stores it.

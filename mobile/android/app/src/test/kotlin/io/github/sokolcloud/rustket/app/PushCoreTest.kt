@@ -5,13 +5,17 @@ import io.github.sokolcloud.rustket.RestStub
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.HostDirs
+import io.github.sokolcloud.rustket.ffi.PushNote
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.waitUntil
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +37,16 @@ import org.junit.Test
 /**
  * [AppCore]'s wiring of push over a real `Rustket` (the facade's push and lifecycle calls
  * recorded, Android's side faked): the core starts suspended and only an activity's start
- * resumes it; a push waits for the start (bounded) and is shown by the rules; the token follows
+ * resumes it; a push is shown without the start and by the rules, one that cannot be read yet waits for it (all of them to one deadline); the token follows
  * the start, the switch and the foreground; a tap only navigates; the cancels; the settings'
  * section. Nothing of a push or of the token reaches the log.
  */
 class PushCoreTest {
+    private companion object {
+        /** The wall clock of [core]. */
+        const val WALL = 1_700_000_000_000L
+    }
+
     private val stubs = CopyOnWriteArrayList<RestStub>()
     private val rustkets = CopyOnWriteArrayList<Rustket>()
     private val logs = CopyOnWriteArrayList<String>()
@@ -69,8 +78,17 @@ class PushCoreTest {
         assertPushLogsPlain(logs)
     }
 
-    private fun core(waitMs: Long = AppCore.PUSH_START_WAIT_MS, roomWaitMs: Long = 300): AppCore {
-        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+    /** The next starts of the core throw. */
+    @Volatile private var startFails = false
+
+    private fun core(
+        waitMs: Long = AppCore.PUSH_START_WAIT_MS,
+        roomWaitMs: Long = 300,
+        dirs: HostDirs = HostLibrary.tempDirs(),
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+        pushes: (Rustket) -> PushCalls = { calls },
+    ): AppCore {
+        val r = Rustket.withMemorySecrets(dirs).also { rustkets += it }
         val real = LifeCalls.of(r)
         val recorded = object : LifeCalls {
             override fun beginSuspended() {
@@ -81,6 +99,7 @@ class PushCoreTest {
             override suspend fun start() {
                 life += "start"
                 gate.await()
+                if (startFails) throw java.io.IOException("the start failed")
                 real.start()
             }
 
@@ -102,10 +121,11 @@ class PushCoreTest {
         return AppCore(
             r,
             debug = false,
-            clock = { System.nanoTime() / 1_000_000 },
+            clock = clock,
+            wallClock = { WALL },
             log = { logs += it },
             push = platform,
-            pushCalls = calls,
+            pushCalls = pushes(r),
             lifeCalls = recorded,
             pushStartWaitMs = waitMs,
             pushRoomWaitMs = roomWaitMs,
@@ -171,29 +191,197 @@ class PushCoreTest {
     }
 
     @Test
-    fun aPushBeforeTheStartWaitsForIt() = runBlocking<Unit> {
+    fun aPushThatCannotBeReadYetIsReadAgainAfterTheStart() = runBlocking<Unit> {
+        // Without the start: the facade throws, or it knows no account.
+        for (throws in listOf(true, false)) {
+            life.clear()
+            platform.shown.clear()
+            gate = CompletableDeferred()
+            val core = core(waitMs = 600_000)
+            val reads = AtomicInteger()
+            calls.anAccount = throws
+            calls.answer = {
+                reads.incrementAndGet()
+                when {
+                    gate.isCompleted -> note()
+                    throws -> throw IllegalStateException()
+                    else -> null
+                }
+            }
+            core.launch()
+            val arriving = scope.async { core.pushArrived(emptyMap()) }
+            waitUntil("read before the start") { reads.get() == 1 && life.contains("start") }
+            assertTrue(platform.shown.isEmpty())
+            gate.complete(Unit)
+            withTimeout(30_000) { arriving.await() }
+            assertEquals("acc|r1", platform.shown.single().tag)
+            assertEquals(2, reads.get())
+        }
+    }
+
+    /** Directories as an earlier process left them: the terms accepted, one account of user `u1`. */
+    private fun savedAccount(config: String = "", acceptTerms: Boolean = true): HostDirs = HostLibrary.tempDirs(acceptTerms).also { dirs ->
+        File(dirs.configDir, "config.toml").appendText(
+            config + "[[servers]]\nid = \"s1\"\nurl = \"https://chat.example.com\"\ndisplay_name = \"Work\"\nuser_id = \"u1\"\n",
+        )
+    }
+
+    /** A message of room `r1` as the gateway sends it, for [user]. */
+    private fun message(id: String, user: String = "u1") = mapOf(
+        "ejson" to """{"host":"https://chat.example.com/","rid":"r1","type":"c","messageId":"$id"}""",
+        "title" to "Bob",
+        "message" to MARKER_TEXT,
+        "userId" to user,
+    )
+
+    /** The facade itself reads the push here: at once, from the config file, while the start hangs. */
+    @Test
+    fun aPushIsShownWithoutTheStart() = runBlocking<Unit> {
         gate = CompletableDeferred()
-        val core = core()
-        calls.answer = { note(kind = PushNoteKind.PLAIN, account = null, room = null) }
+        val core = core(waitMs = 600_000, dirs = savedAccount(), pushes = { PushCalls.of(it, "") })
         core.launch()
-        val arriving = scope.async { core.pushArrived(emptyMap()) }
-        waitUntil("the start under way") { life.contains("start") }
-        assertTrue(platform.shown.isEmpty())
+        withTimeout(30_000) { core.pushArrived(message("m1"), sentMs = WALL - 60_000) }
+        val shown = platform.shown.single()
+        assertEquals("s1|r1", shown.tag)
+        assertEquals("Work", shown.accountName)
+        assertEquals(PushTarget("s1", "r1", null), shown.target)
+        assertEquals(WALL - 60_000, shown.at)
+        assertEquals("m1", shown.lineId)
+        // Another user's: nothing, and no notice either.
+        withTimeout(30_000) { core.pushArrived(message("m2", user = "u2")) }
+        assertEquals(1, platform.shown.size)
+        // Nor does the notice about dropped ones wait.
+        withTimeout(30_000) { core.pushesDropped() }
+        assertEquals(PushNotice.MISSED.tag, platform.shown.last().tag)
+        assertEquals(StartState.Starting, core.lifecycle.state.value)
+        assertTrue(logs.any { it == "push 1 shown (MESSAGE)" })
+        assertTrue(logs.any { it == "push 2 not shown (null)" })
         gate.complete(Unit)
-        withTimeout(10_000) { arriving.await() }
+    }
+
+    @Test
+    fun waitingPushesShareOneWait() = runBlocking<Unit> {
+        gate = CompletableDeferred()
+        val now = AtomicLong(1_000)
+        val core = core(waitMs = 60_000, clock = now::get)
+        calls.answer = { throw IllegalStateException() }
+        core.launch()
+        // The process is 59.9 s old: the first waits what is left, the others not at all.
+        now.addAndGet(59_900)
+        withTimeout(30_000) { core.pushArrived(emptyMap()) }
+        now.addAndGet(100)
+        withTimeout(30_000) { repeat(2) { core.pushArrived(emptyMap()) } }
+        assertEquals(3, platform.shown.size)
+        assertEquals(StartState.Starting, core.lifecycle.state.value)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun aFailedStartIsNotWaitedFor() = runBlocking<Unit> {
+        startFails = true
+        val core = core(waitMs = 600_000)
+        calls.answer = { throw IllegalStateException() }
+        core.launch()
+        withTimeout(30_000) { core.pushArrived(emptyMap()) }
+        assertEquals(PushNotice.UNREAD.tag, platform.shown.single().tag)
+        // No time given: now.
+        assertEquals(WALL, platform.shown.single().at)
+        assertTrue(core.lifecycle.state.value is StartState.Failed)
+    }
+
+    @Test
+    fun aSwitchedOffPhoneShowsNothingWithoutTheStart() = runBlocking<Unit> {
+        startFails = true
+        val core = core(dirs = savedAccount("[ui]\ndesktop_notifications = false\n"), pushes = { PushCalls.of(it, "") })
+        core.launch()
+        core.pushArrived(message("m1"))
+        core.pushesDropped()
+        assertTrue(platform.shown.isEmpty())
+        assertTrue(logs.any { it == "push 1 not shown (MESSAGE)" })
+        assertTrue(logs.any { it == "push notice MISSED not shown" })
+    }
+
+    @Test
+    fun aPushThatCannotBeReadBecomesANotice() = runBlocking<Unit> {
+        val core = core()
+        withAccount(core)
+        calls.answer = { throw IllegalStateException(MARKER_TEXT) }
+        core.pushArrived(emptyMap(), sentMs = WALL - 5)
+        val shown = platform.shown.single()
+        assertEquals(PushNotice.UNREAD.tag, shown.tag)
+        assertEquals("desktop.hidden_body", (shown.line as PushText.Localized).text.key)
+        assertEquals(WALL - 5, shown.at)
+        assertTrue(logs.any { it == "push 1: IllegalStateException" })
+        // The app comes to the foreground: the notice goes, and none is shown there.
+        core.toForeground()
+        assertTrue(platform.shelf.tags.isEmpty())
+        core.pushArrived(emptyMap())
+        assertEquals(1, platform.shown.size)
+        core.toBackground()
+        core.setNotifications(false)
+        core.pushArrived(emptyMap())
         assertEquals(1, platform.shown.size)
     }
 
     @Test
-    fun aPushIsDroppedWhenTheStartTakesTooLong() = runBlocking<Unit> {
-        gate = CompletableDeferred()
-        val core = core(waitMs = 200)
-        calls.answer = { note(kind = PushNoteKind.PLAIN, account = null, room = null) }
+    fun droppedPushesAreSaidOnceSomebodyIsSignedIn() = runBlocking<Unit> {
+        val core = core()
+        withAccount(core)
+        // Nobody is signed in: nothing was missed.
+        calls.anAccount = false
+        core.pushesDropped()
+        assertTrue(platform.shown.isEmpty())
+        calls.anAccount = true
+        core.pushesDropped()
+        val shown = platform.shown.single()
+        assertEquals(PushNotice.MISSED.tag, shown.tag)
+        assertEquals("mobile.push.missed", (shown.line as PushText.Localized).text.key)
+        core.toForeground()
+        assertTrue(platform.shelf.tags.isEmpty())
+        core.pushesDropped()
+        assertEquals(1, platform.shown.size)
+    }
+
+    /** Neither notice on a phone where nobody is signed in, whatever the start came to; asked of the facade itself. */
+    @Test
+    fun noNoticeWithoutAnAccount() = runBlocking<Unit> {
+        fun throwing(r: Rustket) = object : PushCalls by PushCalls.of(r, "") {
+            override fun note(data: Map<String, String>): PushNote? = throw IllegalStateException()
+        }
+        for (fails in listOf(true, false)) {
+            startFails = fails
+            val core = core(pushes = ::throwing)
+            // Its account, where it has one, was never signed in.
+            if (fails) core.launch() else withAccount(core)
+            core.pushArrived(emptyMap())
+            core.pushesDropped()
+            assertTrue("$fails", platform.shown.isEmpty())
+        }
+        // The terms are not what held them back.
+        startFails = true
+        val core = core(dirs = savedAccount(), pushes = ::throwing)
         core.launch()
         core.pushArrived(emptyMap())
+        core.pushesDropped()
+        assertEquals(PushNotice.entries.map { it.tag }, platform.shown.map { it.tag })
+    }
+
+    /** With the core not started too: the terms are read from the config file. */
+    @Test
+    fun noNoticeWhileTheTermsArePending() = runBlocking<Unit> {
+        startFails = true
+        val core = core(dirs = savedAccount(acceptTerms = false))
+        core.launch()
+        assertTrue(core.terms.value.pending)
+        calls.answer = { throw IllegalStateException() }
+        core.pushArrived(emptyMap())
+        core.pushesDropped()
         assertTrue(platform.shown.isEmpty())
-        assertTrue(logs.any { it == "push 1 dropped: the core has not started" })
-        gate.complete(Unit)
+        // Accepted before: the notice comes without the start.
+        val other = core(dirs = savedAccount())
+        other.launch()
+        other.pushesDropped()
+        assertEquals(PushNotice.MISSED.tag, platform.shown.single().tag)
     }
 
     @Test
