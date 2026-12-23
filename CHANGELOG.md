@@ -184,6 +184,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encryption passphrase, the password and e-mail sheets) no longer gives
   its value to accessibility services; they read dots, as for any password
   field, until it is shown. Password managers fill and save as before.
+- Android app: notifications are no longer lost or held back when the app
+  starts slowly or fails to start, they show when the message was sent, a
+  message delivered twice is shown once, and the app says so when Google
+  dropped waiting notifications.
+- Android app: with a screen reader, "Quote" pressed on a keyboard and "Edit"
+  lead to the text field, and closing a sheet or menu over the open keyboard
+  keeps the place in the room.
 - Desktop and Android apps: when the connection broke halfway through loading
   a server's sign-in options, the sign-in screen showed only the password
   form, without the sign-in services or LDAP and without an error, until the
