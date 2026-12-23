@@ -23,8 +23,41 @@ use tokio::sync::oneshot;
 use crate::account::browser::{BrowserCmd, LinkAction};
 use crate::account::{AccountShared, Cmd};
 use crate::dto::account::{AccountNotice, LinkOutcome, LoginOutcome};
-use crate::dto::text::sanitize_bidi;
+use crate::dto::find::RoomTarget;
+use crate::dto::rich::MAX_URL_LEN;
+use crate::dto::text::{MAX_ID_LEN, sanitize_bidi};
 use crate::{AppShared, FfiError, Rustket, runtime};
+
+/// The room the path of a link names (`link_room`). No `Debug`: a link's
+/// values are never written out.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LinkRoom {
+    /// The room's name or id, percent-decoded: compare it with
+    /// `RoomRow.rid`, then `room_name`, then `name`. Not for display.
+    pub name: String,
+    /// What `Account.open_target` opens when the account's list has no such
+    /// room: a `Name`, only for a channel or private group whose name is at
+    /// most 255 bytes long.
+    pub target: Option<RoomTarget>,
+}
+
+/// The room that `path` of `LinkOutcome.OpenRoom` names
+/// (`channel/<name>`, `group/<name>?msg=…`, `direct/<user name or room id>`).
+/// `None` for a path that names none or is over 8 KiB. It looks nothing up
+/// and asks nothing.
+#[uniffi::export]
+pub fn link_room(path: String) -> Option<LinkRoom> {
+    if path.len() > MAX_URL_LEN {
+        return None;
+    }
+    let (kind, segment) = deeplink::room_name_from_path(&path)?;
+    let name = deeplink::percent_decode(segment);
+    let by_name = matches!(kind, "channel" | "group") && name.len() <= MAX_ID_LEN;
+    Some(LinkRoom {
+        target: by_name.then(|| RoomTarget::Name { name: name.clone() }),
+        name,
+    })
+}
 
 /// A pending browser login and the id its account knows it by.
 struct Entry {
@@ -337,6 +370,12 @@ async fn handle(app: &Arc<AppShared>, url: &str) -> Routed {
             .into();
         }
         Decision::OpenInvite { .. } => return Ok(LinkOutcome::Unsupported).into(),
+        // The host shows the address whole.
+        Decision::OfferAddServer { url } | Decision::OtherOrigin { url, .. }
+            if url.as_str().len() > MAX_URL_LEN =>
+        {
+            return Ok(LinkOutcome::Ignored).into();
+        }
         Decision::OfferAddServer { url } => {
             return Ok(LinkOutcome::OfferAddServer {
                 url: url.as_str().to_owned(),
@@ -545,6 +584,58 @@ mod tests {
 
     fn link(s: &str) -> DeepLink {
         parse_deep_link(s).unwrap()
+    }
+
+    /// The name `link_room` gives, and the name of its target.
+    fn room_of(path: &str) -> Option<(String, Option<String>)> {
+        link_room(path.to_owned()).map(|room| {
+            let target = room.target.map(|t| match t {
+                RoomTarget::Name { name } => name,
+                _ => panic!("a target that is no name"),
+            });
+            (room.name, target)
+        })
+    }
+
+    /// `RuleParityTest.kt` compares the same rule with the Android app's.
+    #[test]
+    fn a_path_names_a_room_and_only_a_channel_or_group_is_a_target() {
+        for (path, name, target) in [
+            ("channel/general", "general", true),
+            ("/group/a%20b/", "a b", true),
+            ("group/x?msg=abc", "x", true),
+            ("group/news/more?msg=m", "news", true),
+            ("channel/a+b&c%2Fd", "a+b&c/d", true),
+            ("channel/100%", "100%", true),
+            ("direct/bob", "bob", false),
+            ("Channel/x", "x", false),
+            // An emoji beside an escape: Android's decoder gives `??` for it.
+            ("channel/\u{1F600}%20x", "\u{1F600} x", true),
+        ] {
+            let wanted = (name.to_owned(), target.then(|| name.to_owned()));
+            assert_eq!(room_of(path), Some(wanted), "{path}");
+        }
+        // Half a surrogate pair, encoded, is no text: Android gives one
+        // replacement character for it.
+        let half = room_of("direct/%ED%A0%80").map(|r| r.0);
+        assert_eq!(half.as_deref(), Some("\u{FFFD}\u{FFFD}\u{FFFD}"));
+        for path in ["", "/", "channel", "channel/", "channel//x", "?channel/x"] {
+            assert_eq!(room_of(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_long_path_names_no_room_and_a_long_name_is_no_target() {
+        let of = |n| room_of(&format!("group/{}", "x".repeat(n)));
+        let longest = "x".repeat(MAX_ID_LEN);
+        assert_eq!(of(MAX_ID_LEN), Some((longest.clone(), Some(longest))));
+        assert_eq!(of(MAX_ID_LEN + 1), Some(("x".repeat(MAX_ID_LEN + 1), None)));
+        // The limit is on the decoded name's bytes.
+        let cyrillic = "%D0%96".repeat(MAX_ID_LEN / 2);
+        assert!(room_of(&format!("group/{cyrillic}")).is_some_and(|r| r.1.is_some()));
+        assert!(room_of(&format!("group/{cyrillic}%D0%96")).is_some_and(|r| r.1.is_none()));
+        assert!(of(MAX_URL_LEN - "group/".len()).is_some());
+        assert!(of(MAX_URL_LEN - "group/".len() + 1).is_none());
     }
 
     fn token_link(token: &str) -> DeepLink {

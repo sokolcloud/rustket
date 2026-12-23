@@ -202,7 +202,7 @@ pub(super) fn spawn(
         search: SearchState::default(),
         own: OwnState::default(),
         push: PushAcct::new(app.push.token()),
-        life: LifeState::new(app.net.is_suspended()),
+        life: LifeState::starting(&app.net),
         view: ViewState::new(shared.filter()),
         cache: CacheState::default(),
         e2e: E2eState::default(),
@@ -565,7 +565,7 @@ pub(super) mod tests {
 
     const WAIT: Duration = Duration::from_secs(10);
 
-    fn wait_until(what: &str, f: impl Fn() -> bool) {
+    pub(in crate::account) fn wait_until(what: &str, f: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + WAIT;
         while !f() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");

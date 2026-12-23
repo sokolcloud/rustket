@@ -33,6 +33,7 @@ mod cleartext;
 mod config;
 pub mod dto;
 mod error;
+mod first_start;
 mod legal;
 mod links;
 mod logging;
@@ -82,6 +83,7 @@ pub use dto::find::{
     DirectoryKind, DirectoryPage, DirectoryQuery, DirectoryRow, DirectoryRowKind, DirectorySort,
     FindResults, FoundPerson, FoundRoom, NameCheck, NewRoom, RoomTarget, UserRow,
 };
+pub use dto::letter_avatar::LetterAvatar;
 pub use dto::own::{
     AccountDeletion, AvatarRights, ClearAfter, CredentialFactor, CredentialRights, CustomStatus,
     DeletionConfirm, DeletionOutcome, FieldError, FieldState, OwnEmail, OwnProfile, PasswordCheck,
@@ -117,10 +119,12 @@ pub use dto::timeline::{
 pub use dto::upload::{FileOptions, FileToSend, UploadRow, UploadState};
 pub use error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal, StorageFailure};
 pub use legal::{LegalLinks, legal_links};
+pub use links::{LinkRoom, link_room};
 pub use logging::{LogLevel, LogSink, set_log_sink};
 pub use message_search::{MessageSearch, MessageSearchObserver};
 pub use room::{Room, RoomObserver};
 pub use secrets::{HostSecretStore, HostSecretStoreError, SecretsBackend, SecretsStatus};
+pub use sentences::StatusLine;
 pub use server::{ServerCandidate, ServerInfo};
 pub use thread_list::{ThreadList, ThreadListObserver};
 
@@ -232,12 +236,14 @@ pub(crate) struct AppShared {
     pub(crate) purge: Mutex<account::signout::PurgeState>,
     /// Held by a purge from reading the pending deletions until its config
     /// edit is done, and by a write of a token or of an encryption key or
-    /// passphrase around its `set`. So a purge never deletes a token written
-    /// after it read its list, and never takes a user off the list of kept
-    /// passphrases (`ServerEntry.e2e_kept_passphrases`) whose passphrase was
-    /// written after its lookup: released between the deletes and the edit,
-    /// it would. An async lock: it is held across the store calls on blocking
-    /// threads.
+    /// passphrase around its `set`; also by the deletion of an earlier
+    /// installation's secrets (`first_start`). So a purge never deletes a
+    /// token written after it read its list, and never takes a user off the
+    /// list of kept passphrases (`ServerEntry.e2e_kept_passphrases`) whose
+    /// passphrase was written after its lookup: released between the deletes
+    /// and the edit, it would. An async lock: it is held across the store
+    /// calls on blocking threads. Never await `Secrets::status` with it held:
+    /// the deletion runs in that call's job.
     pub(crate) secret_writes: Arc<tokio::sync::Mutex<()>>,
     /// Held by `accept_terms` from its first read of the config until its
     /// save is confirmed or reverted, so that a second call waits for the
@@ -306,6 +312,7 @@ impl Rustket {
             offline: account::cache::OfflineShared::new(Path::new(&dirs.data_dir).join("offline")),
             push: push::PushShared::default(),
         });
+        shared.secrets.attach(&shared);
         Ok(Arc::new(Self {
             dirs,
             listener: Arc::default(),
@@ -357,7 +364,7 @@ impl AppShared {
     /// `Secrets::status` (which opens the store, or retries the platform
     /// store while secrets are in memory), then [`Self::secrets_reported`].
     /// Holds the shared state only for the synchronous parts, never across
-    /// the await.
+    /// the await. Not with `secret_writes` held (`Secrets::status`).
     pub(crate) async fn check_secrets(app: &Weak<Self>) -> Result<SecretsStatus, FfiError> {
         let closing = || FfiError::internal("the app is closing");
         let secrets = app.upgrade().ok_or_else(closing)?.secrets.clone();

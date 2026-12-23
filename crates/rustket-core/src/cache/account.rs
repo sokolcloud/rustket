@@ -158,6 +158,11 @@ impl PurgedDirs {
         self.0.contains_key(dir)
     }
 
+    /// Whether no directory is busy.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// A deletion of `dir` the caller runs itself starts; it reports its
     /// end with [`Self::deleted`]. Never for a directory whose cache is open
     /// or being opened.

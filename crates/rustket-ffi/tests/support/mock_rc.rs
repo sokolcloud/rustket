@@ -14,8 +14,9 @@
 //! - **Routes**: `(method, path)` without the query → a [`Reply`]. The
 //!   defaults answer what a session start and an initial load ask for, from
 //!   `crates/rocketchat/tests/fixtures/`; [`MockRc::route`] and
-//!   [`MockRc::route_fn`] replace or add one. Any other path is a plain-text
-//!   404, like a server without that route.
+//!   [`MockRc::route_fn`] replace or add one, [`MockRc::route_prefix`] answers
+//!   every path that starts alike and has no route of its own. Any other path
+//!   is a plain-text 404, like a server without that route.
 //! - **Login**: `POST /api/v1/login` takes the next scripted reply
 //!   ([`MockRc::push_login`]), then `login_success.json` (user [`UID`]).
 //! - **Credentials**: every `/api/v1/` route but login and the public
@@ -23,6 +24,8 @@
 //!   DDP resume `login` needs [`TOKEN`]; otherwise REST answers 401
 //!   (`error_not_logged_in.json`) and DDP a 403, as Rocket.Chat 8.9 does.
 //!   [`MockRc::accept_token`] revokes the token (the server logged it out).
+//!   [`MockRc::new_token`] makes further tokens, each valid until it is
+//!   dropped or the user's are revoked, and only on this server.
 //! - **Meteor methods over REST**: route [`method_path`]`(name)` (`POST`)
 //!   and answer with [`Reply::method_result`] or [`Reply::method_error`];
 //!   [`Request::method_frame`] reads the method's parameters.
@@ -52,6 +55,8 @@
 //!   nothing and notice only their end.
 //! - **Sockets over time**: when each DDP socket was accepted and when the
 //!   mock saw it end ([`MockRc::ddp_spans`], [`MockRc::ddp_overlap`]).
+//! - **Interception**: [`MockRc::intercept`] sees every REST request before
+//!   its route and may answer in its place or hold the route's answer.
 //! - **Log**: every REST request ([`MockRc::requests`]) and every client DDP
 //!   frame ([`MockRc::ddp_frames`]), with bounded waits that fail the test
 //!   instead of hanging.
@@ -59,6 +64,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -219,7 +225,8 @@ impl Reply {
         .header("x-ratelimit-reset", &reset.to_string())
     }
 
-    fn not_found() -> Self {
+    /// The answer of a path without a route.
+    pub fn not_found() -> Self {
         Self::raw(404, "text/plain", "Not Found")
     }
 
@@ -303,10 +310,25 @@ impl Request {
 }
 
 type Handler = Arc<dyn Fn(&Request) -> Reply + Send + Sync>;
+type Interceptor = Arc<dyn Fn(&Request) -> Take + Send + Sync>;
+
+/// What an interceptor ([`MockRc::intercept`]) does with a request.
+pub enum Take {
+    /// Its route answers.
+    Route,
+    /// This is the answer; the route does not see the request.
+    Instead(Reply),
+    /// Its route answers, and the answer is sent once the gate opens.
+    Hold(Gate),
+}
+
 type MethodHandler = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
 struct State {
     routes: HashMap<(String, String), Handler>,
+    /// By method and the start of the path.
+    prefixes: Vec<(String, String, Handler)>,
+    intercept: Option<Interceptor>,
     logins: VecDeque<Reply>,
     settings: BTreeMap<String, Value>,
     methods: HashMap<String, MethodHandler>,
@@ -319,6 +341,12 @@ struct State {
     stall: bool,
     /// [`TOKEN`] is accepted (REST and the DDP resume).
     token_ok: bool,
+    /// The tokens of [`MockRc::new_token`] that are still valid.
+    tokens: Vec<String>,
+    /// 16 random hex digits: the part of its tokens no other server has.
+    mark: String,
+    /// How many tokens [`MockRc::new_token`] made.
+    tokens_made: usize,
     /// The user [`TOKEN`] belongs to ([`UID`] unless [`MockRc::set_user`]).
     uid: String,
     requests: Vec<Request>,
@@ -341,6 +369,24 @@ struct State {
     /// The most bytes seen waiting unread on a frozen or stalled DDP
     /// socket, by index (at most [`UNREAD_PEEK`]).
     unread: HashMap<usize, usize>,
+}
+
+impl State {
+    /// The route of exactly this path, else that of its longest prefix.
+    fn handler(&self, method: &str, path: &str) -> Option<Handler> {
+        let exact = self.routes.get(&(method.to_owned(), path.to_owned()));
+        let by_prefix = || {
+            let all = self.prefixes.iter();
+            all.filter(|(m, prefix, _)| m == method && path.starts_with(prefix.as_str()))
+                .max_by_key(|(_, prefix, _)| prefix.len())
+                .map(|(_, _, f)| f)
+        };
+        exact.or_else(by_prefix).cloned()
+    }
+
+    fn accepts(&self, token: &str) -> bool {
+        (self.token_ok && token == TOKEN) || self.tokens.iter().any(|t| t == token)
+    }
 }
 
 type FramePred = Box<dyn Fn(&Value) -> bool + Send>;
@@ -395,6 +441,8 @@ impl MockRc {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 routes: HashMap::new(),
+                prefixes: Vec::new(),
+                intercept: None,
                 logins: VecDeque::new(),
                 settings: default_settings(),
                 methods: HashMap::new(),
@@ -403,6 +451,9 @@ impl MockRc {
                 no_websocket: false,
                 stall: false,
                 token_ok: true,
+                tokens: Vec::new(),
+                mark: format!("{:016x}", RandomState::new().build_hasher().finish()),
+                tokens_made: 0,
                 uid: UID.to_owned(),
                 requests: Vec::new(),
                 abandoned: 0,
@@ -575,6 +626,25 @@ impl MockRc {
             .insert((method.to_owned(), path.to_owned()), Arc::new(f));
     }
 
+    /// Answers `method` on every path that starts with `prefix` and has no
+    /// route of its own (a token at its end); of two prefixes the longer one.
+    pub fn route_prefix(
+        &self,
+        method: &str,
+        prefix: &str,
+        f: impl Fn(&Request) -> Reply + Send + Sync + 'static,
+    ) {
+        self.shared
+            .lock()
+            .prefixes
+            .push((method.to_owned(), prefix.to_owned(), Arc::new(f)));
+    }
+
+    /// `f` decides about every later REST request before its route sees it.
+    pub fn intercept(&self, f: impl Fn(&Request) -> Take + Send + Sync + 'static) {
+        self.shared.lock().intercept = Some(Arc::new(f));
+    }
+
     /// Queues the answer to the next `POST /api/v1/login` (2FA, a wrong code,
     /// rate limiting); after the queue, logins succeed.
     pub fn push_login(&self, reply: Reply) {
@@ -711,9 +781,45 @@ impl MockRc {
 
     /// While off, [`TOKEN`] is refused like a revoked token: REST answers 401
     /// and the DDP resume login a 403 (live sockets stay; [`Self::kill`]
-    /// makes them resume).
+    /// makes them resume). Turning it off also revokes every token of
+    /// [`Self::new_token`]; turning it on brings back [`TOKEN`] only.
     pub fn accept_token(&self, on: bool) {
-        self.shared.lock().token_ok = on;
+        let mut st = self.shared.lock();
+        st.token_ok = on;
+        if !on {
+            st.tokens.clear();
+        }
+    }
+
+    /// What this server's own credentials carry: random, so that one of another
+    /// server, an earlier one on the same port too, is refused.
+    pub fn mark(&self) -> String {
+        self.shared.lock().mark.clone()
+    }
+
+    /// Another valid token of the user, unlike every earlier one and those of
+    /// every other server, as a login of Rocket.Chat makes it.
+    pub fn new_token(&self) -> String {
+        let mut st = self.shared.lock();
+        st.tokens_made += 1;
+        let own = format!("{}{:04}", st.mark, st.tokens_made);
+        let token = format!("{}{own}", &TOKEN[..TOKEN.len() - own.len()]);
+        st.tokens.push(token.clone());
+        token
+    }
+
+    /// Revokes this one token (a logout).
+    pub fn drop_token(&self, token: &str) {
+        let mut st = self.shared.lock();
+        st.tokens.retain(|t| t != token);
+        if token == TOKEN {
+            st.token_ok = false;
+        }
+    }
+
+    /// The user the tokens belong to.
+    pub fn user(&self) -> String {
+        self.shared.lock().uid.clone()
     }
 
     /// The user the next logins sign in, and the only one [`TOKEN`] is
@@ -872,20 +978,22 @@ async fn serve_http<S: AsyncRead + AsyncWrite + Unpin>(server: &Arc<Shared>, mut
     let Some(req) = read_request(&mut s).await else {
         return;
     };
-    let (handler, token_ok, uid) = {
+    let (handler, credentials, intercept) = {
         let st = server.lock();
-        let handler = st
-            .routes
-            .get(&(req.method.clone(), req.path.clone()))
-            .cloned();
-        (handler, st.token_ok, st.uid.clone())
+        let handler = st.handler(&req.method, &req.path);
+        (handler, has_credentials(&req, &st), st.intercept.clone())
     };
-    let reply = match handler {
+    let route = || match handler {
         None => Reply::not_found(),
-        Some(_) if needs_credentials(&req.path) && !has_credentials(&req, token_ok, &uid) => {
+        Some(_) if needs_credentials(&req.path) && !credentials => {
             Reply::fixture(401, "error_not_logged_in.json")
         }
         Some(h) => h(&req),
+    };
+    let reply = match intercept.map_or(Take::Route, |f| f(&req)) {
+        Take::Route => route(),
+        Take::Instead(reply) => reply,
+        Take::Hold(gate) => route().held(&gate),
     };
     {
         let mut st = server.lock();
@@ -950,8 +1058,9 @@ fn needs_credentials(path: &str) -> bool {
         )
 }
 
-fn has_credentials(req: &Request, token_ok: bool, uid: &str) -> bool {
-    token_ok && req.header("x-user-id") == Some(uid) && req.header("x-auth-token") == Some(TOKEN)
+fn has_credentials(req: &Request, st: &State) -> bool {
+    req.header("x-user-id") == Some(st.uid.as_str())
+        && req.header("x-auth-token").is_some_and(|t| st.accepts(t))
 }
 
 fn reason_phrase(status: u16) -> &'static str {
@@ -1216,10 +1325,11 @@ fn reply_to(server: &Shared, idx: usize, v: &Value) -> Option<Value> {
         "connect" => Some(json!({"msg": "connected", "session": format!("s{idx}")})),
         "ping" => Some(json!({"msg": "pong", "id": id})),
         "method" if v["method"] == "login" => {
-            if st.token_ok && v["params"][0]["resume"] == TOKEN {
+            let token = v["params"][0]["resume"].as_str().unwrap_or_default();
+            if st.accepts(token) {
                 Some(json!({
                     "msg": "result", "id": id,
-                    "result": {"id": st.uid, "token": TOKEN, "type": "resume"}
+                    "result": {"id": st.uid, "token": token, "type": "resume"}
                 }))
             } else {
                 let reason = "You've been logged out by the server. Please log in again.";

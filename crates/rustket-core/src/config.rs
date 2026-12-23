@@ -762,6 +762,11 @@ pub struct AppConfig {
     /// read back as a login ([`Self::mark_secret_deletion`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_secret_deletions: Vec<String>,
+    /// The platform secret store still holds what an earlier installation left
+    /// there: delete it, except the secrets of the servers in this config
+    /// (`KeyringStore::delete_leftovers`). Set by the mobile facade alone.
+    #[serde(skip_serializing_if = "is_false")]
+    pub secret_leftovers_pending: bool,
     /// Notifications paused by hand (`crate::quiet`).
     pub pause: crate::quiet::PauseState,
     /// Version of the in-app terms of use the user accepted (0: none).
@@ -783,6 +788,7 @@ impl Default for AppConfig {
             window: None,
             device_id: None,
             pending_secret_deletions: Vec::new(),
+            secret_leftovers_pending: false,
             pause: crate::quiet::PauseState::default(),
             accepted_terms: 0,
             unknown: Unknown::default(),
@@ -798,6 +804,10 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Keys of each table this version understands (the rest is preserved).
 const APP_KEYS: &[&str] = &[
     "version",
@@ -809,6 +819,7 @@ const APP_KEYS: &[&str] = &[
     "window",
     "device_id",
     "pending_secret_deletions",
+    "secret_leftovers_pending",
     "pause",
     "accepted_terms",
 ];
@@ -934,6 +945,22 @@ impl AppConfig {
         directories::ProjectDirs::from("", "", "rustket")
             .map(|d| d.config_dir().to_owned())
             .ok_or(ConfigError::NoConfigDir)
+    }
+
+    /// Whether no config was ever kept in `dir`: there is neither a
+    /// `config.toml` nor a `config.toml.broken-*`. `false` when that cannot be
+    /// told. Ask before [`Self::load`], which moves a broken file aside.
+    pub fn never_saved(dir: &Path) -> bool {
+        match fs::symlink_metadata(dir.join(CONFIG_FILE)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return false,
+        }
+        let broken = format!("{CONFIG_FILE}.broken-");
+        match fs::read_dir(dir) {
+            Ok(mut entries) => entries
+                .all(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().starts_with(&broken))),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
     }
 
     /// Loads `dir/config.toml`. A missing file yields defaults; an unparsable one
@@ -1068,6 +1095,10 @@ impl AppConfig {
                 cfg.mark_secret_deletion(key);
             }
         }
+        cfg.secret_leftovers_pending = doc
+            .get("secret_leftovers_pending")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         dirty |= cfg.sanitize();
         cfg.unknown = Unknown(Some(doc));
         (cfg, dirty)
@@ -1649,6 +1680,7 @@ mod tests {
         c.ui.theme_name = Some("forest".into());
         c.ui.clock_follows_device = false;
         c.accepted_terms = 1;
+        c.secret_leftovers_pending = true;
         crate::sidebar_layout::apply(
             &mut c.ui,
             crate::sidebar_layout::LayoutEdit::AddGroup {
@@ -2332,6 +2364,54 @@ mod tests {
         back.save(dir.path()).unwrap();
         let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
         assert!(!text.contains("pending_secret_deletions"), "{text}");
+    }
+
+    #[test]
+    fn secret_leftovers_pending_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = AppConfig {
+            secret_leftovers_pending: true,
+            ..AppConfig::default()
+        };
+        c.save(dir.path()).unwrap();
+        let back = AppConfig::load(dir.path()).unwrap();
+        assert!(back.secret_leftovers_pending);
+        c = back;
+        c.secret_leftovers_pending = false;
+        c.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(!text.contains("secret_leftovers_pending"), "{text}");
+        for text in ["", "secret_leftovers_pending = 1"] {
+            assert!(!AppConfig::parse(text).unwrap().secret_leftovers_pending);
+        }
+    }
+
+    #[test]
+    fn never_saved_only_without_any_trace_of_a_config() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(AppConfig::never_saved(&dir.path().join("missing")));
+        assert!(AppConfig::never_saved(dir.path()));
+        fs::write(dir.path().join("other"), "").unwrap();
+        assert!(AppConfig::never_saved(dir.path()));
+        for name in [CONFIG_FILE, "config.toml.broken-1"] {
+            let path = dir.path().join(name);
+            // Also as a directory, which cannot be read as a file.
+            fs::write(&path, "").unwrap();
+            assert!(!AppConfig::never_saved(dir.path()), "{name}");
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(!AppConfig::never_saved(dir.path()), "{name}");
+            fs::remove_dir(&path).unwrap();
+        }
+        // The directory is a file.
+        fs::write(dir.path().join("file"), "").unwrap();
+        assert!(!cfg!(unix) || !AppConfig::never_saved(&dir.path().join("file")));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join(CONFIG_FILE);
+            std::os::unix::fs::symlink(dir.path().join("gone"), link).unwrap();
+            assert!(!AppConfig::never_saved(dir.path()));
+        }
     }
 
     #[test]

@@ -649,6 +649,434 @@ fn suspend_is_answered_after_the_pass_of_its_batch() {
     );
 }
 
+/// The end of `actor`'s batch.
+fn end_batch(actor: &mut Actor) {
+    let _rt = runtime::runtime().unwrap().enter();
+    actor.after_batch();
+}
+
+/// The app resumed, then a `Resume` handled by `actor` and its batch ended.
+fn resume_cmd(app: &AppShared, actor: &mut Actor) {
+    use crate::account::lifecycle::{self, LifeCmd};
+
+    app.net.set_suspended_for_tests(false);
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        assert!(lifecycle::handle(actor, LifeCmd::Resume).is_continue());
+    }
+    end_batch(actor);
+}
+
+/// The next cache result `actor` gets (at most [`WAIT`]); results of other
+/// work before it are dropped.
+fn skip_to_cache(actor: &mut Actor) -> CacheDone {
+    loop {
+        if let Done::Cache(d) = next_done(actor) {
+            return d;
+        }
+    }
+}
+
+/// The open `actor` asked for ends and is installed; the batch ends.
+fn finish_open(actor: &mut Actor) {
+    let opened = skip_to_cache(actor);
+    assert!(matches!(opened, CacheDone::Opened { .. }));
+    done(actor, opened);
+    end_batch(actor);
+    assert!(actor.cache.cache.is_open());
+}
+
+/// A suspension taken in the batch of the sign-in, before its pass: the
+/// answer comes at once, and the pass that follows opens nothing. The resume
+/// opens the cache and fills it.
+#[test]
+fn a_suspension_in_the_batch_of_the_sign_in_opens_no_cache() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "suspend-batch");
+    let dir = app.offline.dir(&actor.sid);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    assert!(ack.try_recv().expect("the answer waited").cache.is_none());
+    end_batch(&mut actor);
+    assert!(!is_opening(&actor), "opened after the answer");
+    assert!(done_within(&mut actor, QUIET).is_none());
+    assert!(!dir.exists());
+
+    go_live(&mut actor);
+    resume_cmd(&app, &mut actor);
+    finish_open(&mut actor);
+    let handle = actor.cache.cache.handle().unwrap();
+    assert!(handle.flush_blocking(WAIT));
+    assert!(saved_now(&dir, |s| s
+        .subscriptions
+        .iter()
+        .any(|x| x.rid == "r1")));
+}
+
+/// Signs `uid` in on `actor` as a finished login does.
+fn log_in(actor: &mut Actor, uid: &str) {
+    let client = rocketchat::RestClient::new(
+        actor.url.clone(),
+        &rustket_core::session::tls_for(&[]).unwrap(),
+    )
+    .unwrap();
+    let result = rocketchat::rest::LoginResult {
+        user_id: uid.into(),
+        auth_token: "token-1".into(),
+        me: None,
+    };
+    let _rt = runtime::runtime().unwrap().enter();
+    drop(crate::account::login::logged_in(actor, client, result));
+}
+
+/// A login that ends while the account is at rest signs in and opens
+/// nothing; the resume does.
+#[test]
+fn a_sign_in_while_suspended_opens_its_cache_at_the_resume() {
+    let (_rk, app, _listener) = app();
+    let sid = configure(&app, None);
+    let (mut actor, _cmd) = bare_actor(&app, sid, "http://127.0.0.1:1");
+    let dir = app.offline.dir(&actor.sid);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    assert!(ack.try_recv().is_ok());
+    end_batch(&mut actor);
+
+    log_in(&mut actor, "u1");
+    end_batch(&mut actor);
+    // The sign-in deletes what another user may have left.
+    wait_free(&app.offline, &dir);
+    end_batch(&mut actor);
+    assert!(actor.is_signed_in());
+    assert!(!is_opening(&actor) && !actor.cache.waiting);
+    assert!(!dir.exists());
+
+    resume_cmd(&app, &mut actor);
+    finish_open(&mut actor);
+}
+
+/// The account's directory becomes free after the answer: nothing opens
+/// until the resume.
+#[test]
+fn a_directory_free_while_suspended_is_opened_at_the_resume() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "suspend-free");
+    let dir = app.offline.dir(&actor.sid);
+    app.offline.lock().deleting(dir.clone());
+    end_batch(&mut actor);
+    assert!(actor.cache.waiting);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    assert!(ack.try_recv().is_ok());
+    end_batch(&mut actor);
+
+    app.offline.deleted(&dir);
+    let free = skip_to_cache(&mut actor);
+    assert!(matches!(free, CacheDone::Free));
+    done(&mut actor, free);
+    end_batch(&mut actor);
+    assert!(!is_opening(&actor));
+    assert!(!dir.exists());
+
+    resume_cmd(&app, &mut actor);
+    finish_open(&mut actor);
+}
+
+/// A sign-out while the cache is being opened: the open goes on and may make
+/// the directory again, so the answer waits for its end all the same.
+#[test]
+fn a_suspension_waits_for_an_open_purged_meanwhile() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "suspend-purged");
+    let dir = app.offline.dir(&actor.sid);
+    pass(&mut actor);
+    assert!(is_opening(&actor));
+    actor.credentials = None;
+    purge(&mut actor);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    assert!(ack.try_recv().is_err(), "answered while the open ran");
+
+    let late = skip_to_cache(&mut actor);
+    assert!(matches!(late, CacheDone::Opened { .. }));
+    done(&mut actor, late);
+    end_batch(&mut actor);
+    let ack = ack.try_recv().expect("no answer after the late open");
+    assert!(ack.cache.is_none());
+    wait_free(&app.offline, &dir);
+    assert!(!dir.exists());
+}
+
+/// The own user's name in the saved data of `dir`, once what `actor` queued
+/// is written.
+fn saved_name(actor: &Actor, dir: &Path) -> Option<String> {
+    if let Some(handle) = actor.cache.cache.handle() {
+        assert!(handle.flush_blocking(WAIT));
+    }
+    let (db, _) = CacheDb::open(dir, "u1").unwrap();
+    db.load_state().unwrap().me.and_then(|m| m.name)
+}
+
+/// The own user is called `name` from now on.
+fn rename(actor: &mut Actor, name: &str) {
+    actor.ws.apply_me(rocketchat::models::User {
+        id: "u1".into(),
+        username: Some("ann".into()),
+        name: Some(name.into()),
+        ..Default::default()
+    });
+}
+
+/// `actor` suspended, answered and its batch ended.
+fn suspended_actor(app: &Arc<AppShared>, name: &str) -> Actor {
+    let mut actor = live_actor(app, name);
+    rename(&mut actor, "before");
+    let mut ack = suspend_cmd(app, &mut actor);
+    end_batch(&mut actor);
+    assert!(ack.try_recv().unwrap().cache.is_some());
+    actor
+}
+
+/// What an open cache would get while the account is at rest, also through a
+/// second suspension, is written at the resume and not before.
+#[test]
+fn changes_while_suspended_are_written_at_the_resume() {
+    let (_rk, app, _listener) = app();
+    let mut actor = suspended_actor(&app, "suspend-changes");
+    let dir = app.offline.dir(&actor.sid);
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("before"));
+
+    rename(&mut actor, "during");
+    actor.ws.set_later_tracking(true);
+    actor.ws.set_message_starred(&message("m-later"), true);
+    end_batch(&mut actor);
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("before"));
+    let mut again = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    assert!(again.try_recv().unwrap().cache.is_some());
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("before"));
+    assert!(
+        !saved_now(&dir, |s| !s.later.messages.is_empty()),
+        "the second suspension wrote its last batch"
+    );
+
+    resume_cmd(&app, &mut actor);
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("during"));
+    // Later changes go out as ever.
+    rename(&mut actor, "after");
+    end_batch(&mut actor);
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("after"));
+}
+
+/// A suspension after a resume writes its last batch as the first one did.
+#[test]
+fn a_second_suspension_writes_its_last_batch() {
+    let (_rk, app, _listener) = app();
+    let mut actor = suspended_actor(&app, "suspend-twice");
+    let dir = app.offline.dir(&actor.sid);
+    resume_cmd(&app, &mut actor);
+    rename(&mut actor, "second");
+    let mut ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    assert!(ack.try_recv().unwrap().cache.is_some());
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("second"));
+}
+
+/// What was held for a user who signed out while suspended never reaches
+/// the saved data of the next one.
+#[test]
+fn a_sign_out_while_suspended_drops_what_was_held() {
+    let (_rk, app, _listener) = app();
+    let mut actor = suspended_actor(&app, "suspend-next-user");
+    let dir = app.offline.dir(&actor.sid);
+    rename(&mut actor, "the first user");
+    actor.ws.open_room("r1");
+    end_batch(&mut actor);
+    assert!(!actor.cache.held.is_empty());
+    assert_eq!(actor.cache.held_asks.len(), 1);
+
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        crate::account::signout::logged_out(&mut actor, "");
+    }
+    end_batch(&mut actor);
+    assert!(actor.cache.held_asks.is_empty());
+    log_in(&mut actor, "u2");
+    end_batch(&mut actor);
+    wait_free(&app.offline, &dir);
+    resume_cmd(&app, &mut actor);
+    finish_open(&mut actor);
+    let handle = actor.cache.cache.handle().unwrap();
+    assert!(handle.flush_blocking(WAIT));
+    let (db, _) = CacheDb::open(&dir, "u2").unwrap();
+    let state = db.load_state().unwrap();
+    assert!(state.me.is_none(), "the first user's record was saved");
+    assert!(state.subscriptions.is_empty() && state.rooms.is_empty());
+}
+
+/// The account ends while at rest: its cache closes without a write.
+#[test]
+fn a_shutdown_while_suspended_writes_nothing() {
+    use crate::account::lifecycle::{self, LifeCmd};
+
+    let (_rk, app, _listener) = app();
+    let mut actor = suspended_actor(&app, "suspend-shutdown");
+    let dir = app.offline.dir(&actor.sid);
+    let handle = actor.cache.cache.handle().unwrap().clone();
+    rename(&mut actor, "during");
+    actor.ws.set_later_tracking(true);
+    actor.ws.set_message_starred(&message("m-later"), true);
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        assert!(lifecycle::handle(&mut actor, LifeCmd::Shutdown).is_break());
+    }
+    end_batch(&mut actor);
+    assert!(!actor.cache.cache.is_open());
+    assert!(handle.flush_blocking(WAIT));
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("before"));
+    assert!(!saved_now(&dir, |s| !s.later.messages.is_empty()));
+}
+
+/// Reading saved rows stamps them as used, a write: a room opened while the
+/// account is at rest gets them at the resume.
+#[test]
+fn saved_rows_wanted_while_suspended_come_at_the_resume() {
+    let (_rk, app, _listener) = app();
+    let mut actor = live_actor(&app, "suspend-seeds");
+    save_rows(&actor, &["m1"]);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    assert!(ack.try_recv().is_ok());
+
+    actor.ws.open_room("r1");
+    end_batch(&mut actor);
+    assert_eq!(actor.cache.held_asks.len(), 1);
+    assert!(seeded(&actor).is_empty());
+
+    resume_cmd(&app, &mut actor);
+    let seed = skip_to_cache(&mut actor);
+    assert!(matches!(seed, CacheDone::Seed { .. }));
+    done(&mut actor, seed);
+    assert_eq!(seeded(&actor), ["m1"]);
+}
+
+/// `suspend` gave up waiting for the open: its late end installs the cache
+/// and writes nothing before the resume.
+#[test]
+fn an_open_that_outlasts_the_suspension_writes_nothing() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "suspend-given-up");
+    let dir = app.offline.dir(&actor.sid);
+    go_live(&mut actor);
+    pass(&mut actor);
+    let ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    drop(ack);
+    finish_open(&mut actor);
+    let handle = actor.cache.cache.handle().unwrap().clone();
+    assert!(handle.flush_blocking(WAIT));
+    assert!(!saved_now(&dir, |s| s.me.is_some()), "written after it");
+    end_batch(&mut actor);
+
+    resume_cmd(&app, &mut actor);
+    assert!(handle.flush_blocking(WAIT));
+    assert!(saved_now(&dir, |s| s.me.is_some()));
+}
+
+/// `suspend` gave up waiting for the open and was called again: the batch
+/// that ends the open is written for the second answer.
+#[test]
+fn an_open_that_a_second_suspension_awaits_is_written() {
+    let (_rk, app, _listener) = app();
+    let mut actor = signed_in(&app, "suspend-again");
+    let dir = app.offline.dir(&actor.sid);
+    go_live(&mut actor);
+    pass(&mut actor);
+    drop(suspend_cmd(&app, &mut actor));
+    end_batch(&mut actor);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    finish_open(&mut actor);
+    let cache = ack.try_recv().expect("no answer after the open").cache;
+    assert!(cache.unwrap().flush_blocking(WAIT));
+    assert!(saved_now(&dir, |s| s.me.is_some()), "not saved");
+}
+
+/// A `Resume` that finds the app suspended again suspends the account
+/// without an answer: its batches are still written, for the `Suspend` that
+/// follows, whose answer covers them.
+#[test]
+fn a_suspension_without_a_reply_still_writes_until_it_is_answered() {
+    use crate::account::lifecycle::{self, LifeCmd};
+
+    let (_rk, app, _listener) = app();
+    let mut actor = live_actor(&app, "suspend-no-reply");
+    let dir = app.offline.dir(&actor.sid);
+    app.net.set_suspended_for_tests(true);
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        assert!(lifecycle::handle(&mut actor, LifeCmd::Resume).is_continue());
+    }
+    assert!(lifecycle::is_suspended(&actor));
+    rename(&mut actor, "between");
+    end_batch(&mut actor);
+    let mut ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    assert!(ack.try_recv().unwrap().cache.is_some());
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("between"));
+    rename(&mut actor, "during");
+    end_batch(&mut actor);
+    assert_eq!(saved_name(&actor, &dir).as_deref(), Some("between"));
+}
+
+/// An account that starts after a `suspend` reads its token and opens its
+/// cache at the resume, also in a process that began suspended; one that
+/// only began suspended opens it at once.
+#[test]
+fn an_account_started_while_suspended_opens_its_cache_at_the_resume() {
+    use rustket_core::secrets::{SecretStore as _, secret_key};
+
+    use crate::account::restore::StartMode;
+    use crate::dto::account::AccountPhase;
+
+    let rt = runtime::runtime().unwrap();
+    let start = |app: &Arc<AppShared>| {
+        rt.block_on(app.secrets.status()).unwrap();
+        let sid = configure(app, Some("u1"));
+        let store = app.secrets.store().unwrap();
+        store.set(&secret_key(&sid, "u1"), "token-1").unwrap();
+        let account = app.spawn_account(sid.clone(), StartMode::Restore).unwrap();
+        (account, app.offline.dir(&sid))
+    };
+    let wait_opened = |dir: &Path| {
+        let deadline = Instant::now() + WAIT;
+        while !dir.join("cache.sqlite").exists() {
+            assert!(Instant::now() < deadline, "the cache was not opened");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    for began in [false, true] {
+        let (rk, app, _listener) = app();
+        if began {
+            app.net.begin_for_tests();
+        }
+        rt.block_on(rk.suspend()).unwrap();
+        let (account, dir) = start(&app);
+        let deadline = Instant::now() + WAIT;
+        while account.state().phase != AccountPhase::Suspended {
+            assert!(Instant::now() < deadline, "the token was not read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(QUIET);
+        assert!(!dir.exists(), "opened while suspended, began: {began}");
+        rk.resume();
+        wait_opened(&dir);
+    }
+
+    let (rk, app, _listener) = app();
+    app.net.begin_for_tests();
+    let (_account, dir) = start(&app);
+    wait_opened(&dir);
+    drop(rk);
+}
+
 /// Without an open cache the answer comes at once, as before the cache,
 /// and carries none.
 #[test]

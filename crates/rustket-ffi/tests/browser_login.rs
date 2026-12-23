@@ -933,6 +933,46 @@ fn other_origin_is_reported() {
     }
 }
 
+/// The host shows the address of these two answers whole: a longer one is ignored.
+#[test]
+fn an_address_of_a_link_is_shown_only_up_to_a_limit() {
+    if proxied() {
+        return;
+    }
+    const LIMIT: usize = 8 * 1024;
+    let mock = MockRc::start();
+    let (rk, account, _dirs) = account_on(&mock, "bl-long");
+    let port = mock.port();
+    let other = if port == u16::MAX { port - 1 } else { port + 1 };
+    let of_len = |origin: &str, len: usize| {
+        let path = "a".repeat(len - origin.len() - 1);
+        format!("{origin}/{path}")
+    };
+    let link = |host: &str| handle(&rk, &format!("rocketchat://room?host={host}&rid=R1"));
+
+    let unknown = "https://chat.example.com";
+    let fits = of_len(unknown, LIMIT);
+    assert_eq!(
+        link(&fits),
+        Ok(LinkOutcome::OfferAddServer { url: fits.clone() })
+    );
+    assert_eq!(link(&of_len(unknown, LIMIT + 1)), Ok(LinkOutcome::Ignored));
+
+    let elsewhere = format!("http://127.0.0.1:{other}");
+    let fits = of_len(&elsewhere, LIMIT);
+    assert_eq!(
+        link(&fits),
+        Ok(LinkOutcome::OtherOrigin {
+            server_id: account.server_id(),
+            url: fits.clone(),
+        })
+    );
+    assert_eq!(
+        link(&of_len(&elsewhere, LIMIT + 1)),
+        Ok(LinkOutcome::Ignored)
+    );
+}
+
 #[test]
 fn begin_browser_login_replaces_the_previous_one_and_ends_a_password_login() {
     if proxied() {

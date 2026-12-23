@@ -111,7 +111,8 @@ fun ConfirmDialog(core: AppCore, entry: AccountEntry, confirmation: AccountConfi
         text = {
             DialogText {
                 Text(str(R.string.deeplink_confirm_question), style = MaterialTheme.typography.bodyLarge)
-                confirmation.username?.let { Text(str(R.string.mobile_confirm_username, it)) }
+                // Always there: the other name is free text of whoever owns the account.
+                Text(str(R.string.mobile_confirm_username, confirmation.username ?: "—"))
                 confirmation.name?.let { Text(str(R.string.deeplink_confirm_display_name, it)) }
                 Text(str(R.string.mobile_confirm_server, entry.info.url))
                 Text(

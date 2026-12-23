@@ -135,7 +135,11 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   secret-store calls (on blocking threads) of a token write (`login::store_token`) and a purge
   (`signout::purge_once`), so that a purge never deletes a token written after it read its list;
   it is taken with no other lock held, and the config and the secret store are taken inside it,
-  never the other way round. The async lock `AppShared::terms_accept` is held by one
+  never the other way round. It is held too across the deletion of an earlier installation's secrets
+  (`first_start::delete_leftovers`, asked for by `clean_first_start`, done also by a later process
+  without the call; it spares the servers in the config). That deletion runs in the secret store's
+  own status job, so never await `Secrets::status` (`check_secrets`, `check_secrets_of`) with
+  `secret_writes` held. The async lock `AppShared::terms_accept` is held by one
   `accept_terms` from its first read of the config until its save is confirmed or reverted (a
   blocking flush included); it is taken with no other lock held, the config only inside it, and
   never together with `secret_writes`. Lock order: `secret_writes` (or `terms_accept`), then the
@@ -230,6 +234,10 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   Android or the Play Store (a test checks).
 - An error's sentence stands twice: `rustket-ffi/src/sentences.rs` (iOS) and `ErrorText` in
   Android's `Texts.kt`; change both, `RuleParityTest` compares them.
+- A rule both apps need stands twice as well, in the facade or in Swift for iOS and in Kotlin for
+  Android (`link_room`, `Asset.letter`, the room list's rows): the tables of cases in `mobile/rules`
+  (`docs/mobile.md`, Rule tables) hold the two together. A changed rule changes the table and both
+  apps; an unknown member or word fails the test that reads it.
 - Type-check the mobile targets on Linux with the fake C tools of `dev/cross`, plus an
   existing absolute `SDKROOT` for iOS (otherwise cc runs `xcrun`):
   `t=aarch64-apple-ios; tu=$(echo $t | tr - _); env SDKROOT=$PWD/dev/cross CC_$tu=$PWD/dev/cross/fakecc

@@ -95,8 +95,10 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 (`Unavailable`, `Failure`). Inside records the same error travels as
 `ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
 text; `FfiError.info()` makes one, `ErrorInfo.text()` is its sentence and
-`worth_telling()` is false for a cancel (Sentences of errors, under
-Localisation). Text fields are always named `reason`. `rocketchat::Error` maps to
+`worth_telling()` is false for a cancel (Sentences of errors and of the
+connection, under Localisation). `transient()` is true for a failure that may pass by itself:
+`Network`, `Timeout`, `Server`, `RateLimited`; an account link that failed so
+in `handle_url` can be opened again. Text fields are always named `reason`. `rocketchat::Error` maps to
 `FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
@@ -105,7 +107,8 @@ below) carry no text at all. `InvalidUrl` never echoes the
 input: an address with `user:password@` gets a fixed reason, other parse
 errors only the parser's text.
 
-Functions: `hello`, `ffi_version`, `set_log_sink`.
+Functions: `hello`, `ffi_version`, `set_log_sink`, `link_room` (The room list,
+below).
 
 `Rustket`, besides the calls of the sections below:
 
@@ -137,7 +140,8 @@ has succeeded, network calls return `NotInitialized`.
    A debug build then calls `set_allow_cleartext(true)` (the dev server is
    plain HTTP), before `start`. Android also calls `begin_suspended()` before
    `start`, since its process may be started for a push with no activity
-   (Lifecycle, below).
+   (Lifecycle, below). iOS calls `clean_first_start()` before `start`, since
+   the keychain may outlive a deleted app (Secrets, below).
 2. A constructor, then `start()`. It loads `<config_dir>/config.toml` (the
    desktop's `AppConfig` format; a missing file gives the defaults, an
    unparsable one is moved aside), opens the secret store, starts one
@@ -337,7 +341,9 @@ for anything else; `None` while a running session reconnects. The desktop
 shows it from the second attempt on, so that a one-off failure does not
 flash an error; a screen can do the same, with the attempt count, the
 countdown and the retry button as before. Choose the screen from `phase` and the
-connection banner from `connection`.
+connection banner from `connection`. `Connection.line`, `SyncStatus.line` and
+`SignedOutReason.text()` give the sentences by these rules (Sentences of errors
+and of the connection, under Localisation).
 `sync` is `Idle`, `Loading` (the initial load or a catch-up) or
 `Retrying { attempt, retry_in_ms, error }`. Both `retry_in_ms` count from
 when the snapshot was published. `me` is the signed-in user with presence
@@ -636,7 +642,7 @@ the notice.
 | `OfferAddServer { url }` | A server that is not configured | Asks, then probes |
 | `OtherOrigin { server_id, url }` | A configured host under another scheme or port | Warns; never adds it |
 | `Unsupported` | An invite | |
-| `Ignored` | Not a link, or a login link nothing waits for | |
+| `Ignored` | Not a link, a login link nothing waits for, or a server's address over 8 KiB | |
 
 - `handle_url` fails with `NotInitialized` before `start`, with the error of
   a link's login request or of its account's lookup, or with `Cancelled`
@@ -736,6 +742,19 @@ the notice.
   real names for direct messages), so a link naming a full name the list
   does not show is not found on the phone. Decide only once `loaded` is
   true (before, wait); no row then: the room is not in the account's list.
+  `link_room(path) -> Option<LinkRoom { name, target }>` does the reading of
+  the path: `name` is that decoded segment, `None` when the path names no room
+  or is over 8 KiB. `target` is what `Account.open_target` opens when the list
+  lacks the room: a `RoomTarget::Name` for the kinds `channel` and `group`
+  with a name of at most 255 bytes, `None` for any other path. It looks
+  nothing up and asks nothing. Both types have no `Debug` in Rust; the
+  bindings' text form of `LinkRoom` prints the name, so do not log it. The
+  iPhone app uses it; Android reads the path in Kotlin (`RoomRequestRules`),
+  and `RuleParityTest` compares the two. They differ in two cases on purpose: an
+  emoji in a segment that also has a `%XX` (Android gets `??`), and an
+  encoded half of a surrogate pair (`%ED%A0%80`: one replacement character
+  on Android, three here), which no room name holds. Android has neither of
+  the two limits, the 255 bytes and the 8 KiB.
 - `set_room_filter(filter)`: a case-insensitive name filter, kept across a
   restart of the actor.
 - `Rustket.room_list_prefs()` and `set_room_list_prefs(prefs)`:
@@ -1472,7 +1491,19 @@ the notice.
   host. `Asset.content_type` comes without parameters and in lower case, so
   compare it exactly (`image/svg+xml`); it is absent when the server's value
   is invalid or longer than 127 bytes, and absent means unknown: decode only
-  with a raster decoder that cannot render SVG, or show the file card. An
+  with a raster decoder that cannot render SVG, or show the file card.
+  `Asset.letter` (`LetterAvatar { background, foreground, text }`, colours
+  `0xAARRGGBB`) is set when the bytes have the form of the server's own
+  picture of a user or room without one, an SVG with a letter, whatever the
+  content type says. For a picture asked for as an avatar draw the colours and
+  the one to three letters, and give the SVG to no decoder and no web view.
+  The form does not say who made the bytes: a member can upload such an SVG,
+  encrypted too. Use `letter` for avatars only; a message's picture of that
+  form is shown as the file card, as on Android. `Asset`'s `Debug` in Rust
+  says only whether there is a letter; the bindings' text form prints it, so
+  do not log an `Asset`.
+  The iPhone app uses it; Android reads the bytes itself (`LetterAvatars`), by
+  the same rule (Rule tables, below). An
   empty avatar address (a room id longer than 255 bytes) is no picture: show
   the placeholder.
 - Threads: `Account.open_thread(rid, message_id, observer)` returns a
@@ -1903,6 +1934,21 @@ so that a cold start without a network shows the room list at once
   write; the next start shows the data as last committed, and the first load
   replaces it. Nothing in the suspension's write asks for a session: while
   suspended, nothing connects (Lifecycle).
+- Once an account has answered `suspend` (or `suspend` gave its answer up),
+  it neither opens nor writes its cache until `resume`: iOS can kill a
+  suspended app for it, and a host may have deleted the directory. A sign-in
+  or a token read that ends meanwhile opens the cache at the resume, what the
+  account collects meanwhile is held in memory and written then, and a room
+  or thread opened meanwhile gets its saved rows then (reading them is a
+  write too: it marks them as used). An account that ends while suspended
+  closes its cache without that write. A deletion under way (below: a
+  sign-out, a sign-in, a removal, the start's sweep; it first writes what was
+  queued) is waited for before `suspend` returns, inside the same bound. Not
+  held back: a deletion that a sign-out, a sign-in or a removal starts while
+  suspended, and an open, a write or a deletion that was still running when
+  `suspend` gave up waiting. A
+  process that `begin_suspended` opens its caches as at any start, until a
+  `suspend`.
 - When it is read: when a user is signed in, the account opens that user's
   cache (in a task of its own, local disk only). At a cold start this
   happens right after the stored token was read: the saved state is applied
@@ -5380,7 +5426,8 @@ On iOS the data directory is in Application Support, which the system backs
 up by default: the app excludes `<data_dir>/offline` from backups
 (`isExcludedFromBackup`) at every start, before the core starts; the core
 deletes only the servers' own directories below it, so the mark stays. Config and data may later be shared with an app extension
-(an App Group container on iOS); the cache stays private to the app. The apps
+(an App Group container on iOS; `config.toml` moves first, see "Clean first
+start" below); the cache stays private to the app. The apps
 create the directories before the constructor. Android app backups are off
 (`allowBackup="false"` and the backup rules), because the secret entries are
 encrypted with a key that never leaves the device.
@@ -5425,6 +5472,47 @@ encrypted with a key that never leaves the device.
   items never migrate to another device. The policy applies when an item is
   created; changing it or the access group later needs a migration. The app
   passes no access group yet.
+- **Clean first start (iOS).** The keychain may keep the entries of a deleted
+  app. `Rustket.clean_first_start()`, called before `start`, deletes them
+  when `start` finds no config file; without the call nothing goes. It is not
+  part of `start`, since a core with directories of its own (a test, a
+  preview) uses the same keychain and would sign the app out: such a host
+  does not call it. In detail (`first_start.rs`):
+  - A first start means neither `config.toml` nor a `config.toml.broken-*` in
+    the config directory (`AppConfig::never_saved`). A file that cannot be
+    read, or a directory that cannot be listed, is none.
+  - The load of the config records the duty in it
+    (`secret_leftovers_pending`), so the first start writes the file. The
+    duty is done before the accounts start, or, while the platform store
+    cannot be used, at the first `secrets_status` (also of a later process,
+    whether it calls `clean_first_start` or not) that finds it usable, before
+    the entries kept in memory move into it. The store is probed first: a
+    locked keychain may list nothing without an error.
+  - Every entry of the service `rustket` goes, the encryption ones too, but
+    those of the servers in the config. Their random ids are in the entries'
+    keys, so an account added and signed in meanwhile keeps its secrets.
+    `secret_writes` is held from before the servers are read until the duty is
+    out of the config. The job that answers `Secrets::status` takes it, so no
+    code of the facade awaits a status with that lock held: both would wait
+    for ever, and every later status, login and purge with them.
+  - Search and deletes are one job of the keyring thread, waited for at most
+    5 s. One that ends later spares what is written after the wait, since the
+    write queues behind it.
+  - A failure is one log line without a name. `start` goes on, the platform
+    store is used, and each later `secrets_status` and token write tries
+    again.
+  - A host that changes its config directory (an App Group container) moves
+    `config.toml` there before `start`, and does not call `clean_first_start`
+    while the old directory still has one: an empty new directory looks like
+    a first start, and the secrets of every account would go.
+  - A host that calls it keeps one `Rustket` at a time over its directories:
+    while the deletion is pending each one, also one made later without the
+    call, spares only the servers of the config it holds in memory. One that
+    was dropped deletes nothing more, unless its deletion had begun.
+  - A second call, and one after `start` has loaded the config, does nothing.
+    A host store (Android) cannot list its entries and memory has no platform
+    store: nothing is deleted, no error. The desktop never sets the duty, and
+    its platform store is never searched.
 - **Fallback:** when the platform store fails its probe, secrets live in
   memory (`SecretsBackend::Memory`) and each later `secrets_status` retries
   the platform store (`SwitchableStore::retry_keyring`), moving the memory
@@ -5572,7 +5660,10 @@ encrypted with a key that never leaves the device.
   sink itself runs on `rustket-log`; the rule keeps the sections short) and
   no host call inside them. The async lock `secret_writes`
   serialises a token write and the purge around their secret-store calls
-  (the purge until its config edit is done);
+  (the purge until its config edit is done), and the deletion of an earlier
+  installation's secrets (`first_start`), also until its config edit. That
+  deletion runs in the secret store's status job, so `Secrets::status` is
+  never awaited with `secret_writes` held;
   the async lock `terms_accept` serialises `accept_terms` from its first
   read of the config until its save is confirmed or reverted (taken with no
   other lock held, the config only inside it, never together with
@@ -5772,6 +5863,87 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   tests, below) as a program with a control server, from which each test gets a
   server of its own with a named scene (`rustket-mock-rc --help`). The script
   starts it, gives its address in `RUSTKET_MOCK` and ends it.
+- **The mock's scenes** (`crates/rustket-mock-rc/src/scenes.rs`; the table at
+  its head says what each request is answered): `fixtures`, `empty` and
+  `wrong-password` with the facade tests' defaults; `demo`, the invented
+  workspace of the pictures, where every login succeeds; and on top of `demo`
+  the scenes of the sign-in: `sign-in`, `two-factor-app`, `two-factor-mail`,
+  `two-factor-mail-old`, `two-factor-mail-expired`, `two-factor-password` and
+  `new-keys` (encryption on, a user without keys). In these any user name goes,
+  the password `wrong` is refused, the code `123456` is right. They answer in
+  the server's shapes and by its rules: the answer that says a code was mailed
+  names no expiry; the first request that meets an expired code is refused with
+  the past expiry, also with the right code, and the next one is refused with a
+  new mail, whose code is right after that; the fifth wrong code of a mail is
+  `totp-max-attempts`, and the next code only brings the next mail. Each login
+  of Maya's workspace gets a token of its own, and a logout revokes that one.
+  Such a token is refused by every other server. No login service and no page
+  names an address outside 127.0.0.1 (a test goes over every service of every
+  scene); for that `fixtures`, `empty` and `wrong-password` have the modern
+  OAuth flow on. Their captured messages, rooms and profile do name others
+  (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
+  of theirs.
+- **The mock's scenes with login services** (`services.rs`, `pages.rs`):
+  `services` (the form through LDAP, custom OAuth in the legacy flow, SAML that
+  is flagged `offer_browser_continue`, CAS, GitLab, a long label, a service
+  without a client id, a hidden one), `services-modern` (the same with
+  `Accounts_OAuth_Use_Modern_Flow` on, and a custom service in `popup` style)
+  and `services-only` (`services` without the form). The server is its own
+  identity provider: plain HTML pages with links that a UI test finds by their
+  text and that a real browser runs, from the address `begin_browser_login`
+  gives to the return of Rocket.Chat 8.9.1 (a link opened by a script, a `302`,
+  or a page that closes itself while the app polls). The web app
+  (`/home?loginClient=desktop`) keeps its session in the browser's
+  `localStorage` and hands it over without a tap the next time; that session is
+  the token of the link, so a sign-out in the app ends it. `localStorage`
+  belongs to the server's port, and a new server refuses the sessions of an
+  earlier one on the same port: it has a browser that never signed in. The
+  paths and texts stand at the head of `scenes.rs`. Most tests only read the
+  pages' scripts; `the_pages_work_in_a_real_browser` runs them in a headless
+  Chrome or Chromium and skips itself where none is installed and on every
+  system but Linux: a change of `pages.rs` needs a run where it does not skip.
+  It starts the browser without a `PATH`, a display or a session bus, so that
+  no link reaches an app of the desktop. A real browser started by hand on a
+  desktop where an app has the scheme `rocketchat` hands it the links.
+- **The mock's controls** (`rustket-mock-rc --help`): `start` answers the
+  server's `id` and `url`, and `user` and `token` for a token link of a test
+  (the token is good until a session made from it signs out: a test that
+  needs it after that starts a new server);
+  `requests`, `sockets`, `kill`, `refuse`; `revoke` ends every token,
+  `force-logout` does so and tells the live sessions
+  (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars&how=ok|hold|cut|not-found`
+  sets how these requests are answered from then on. A held request is in
+  `requests` at once and gets its answer with `ok`; let it go within 60
+  seconds, then the app gives up and the call fails. One that is cut or not
+  found changes nothing on the server (no code is counted, no mail goes out).
+  `me` is the look-up of a token link's account, but a session asks it too.
+  `login` covers the login of a browser's return and the polls as well.
+  `rooms` are `rooms.get` and `subscriptions.get`, of the first load and of every
+  catch-up; `avatars` everything below `/avatar/`. What is held is answered as
+  it was when it was asked for.
+- **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
+  scene but `fixtures` and `wrong-password` has one state of rooms,
+  subscriptions and people. `rooms` has one room of every kind and mark (the
+  table at the head of `scenes.rs`), `many-rooms` 300 channels and 60 direct
+  messages. The requests read that state by the server's rules:
+  `updatedSince` brings only rows with a greater `_updatedAt`; a room the user
+  was removed from stands in `remove` of `subscriptions.get` with the id of the
+  subscription, and in `rooms.get` it is only missing; `users.presence` has its
+  three forms (`ids`: without the offline; a `from` of less than 10 minutes
+  ago: who changed, the offline too; else everybody who is not offline, with
+  `full`). A user without a picture has the server's SVG with one letter; Leo
+  has a PNG, Sam a 404 (in `empty` letters only).
+- **The controls of that state** change it and send the events of the server to
+  the live sockets (`rooms-changed`, `subscriptions-changed`,
+  `__my_messages__`, `user-status`, `updateAvatar`):
+  `rooms?do=message|read|remove|add|rename`, `presence?user=…&status=…`,
+  `avatar?user=…&how=letter|png|not-found`. A change made while the app is
+  suspended reaches it only by its catch-up. Unread numbers follow the server's
+  defaults: a direct message counts, in a channel only a mention does
+  (`&mention=me|all`). Changes are stamped with the real clock, the scenes'
+  rows with days in December 2026; `&at=…` sets only the time a message shows.
+  A rename marks the room unread, as on the server.
 - With `RUSTKET_TEST_SERVER=http://localhost:3000` one more flow signs in to
   the dev server.
 - The proxy variables are unset for `swift test`: a proxy would carry the
@@ -6903,10 +7075,93 @@ own language setting, else the first of the system's preferred languages that
 the app has (Ukrainian, then Russian gives Russian, unlike on Android), else
 English. Traditional Chinese is not one of them.
 
-**Sentences of errors** are chosen in two places: for iOS in
+**Sentences of errors and of the connection** are chosen in two places: for iOS in
 `crates/rustket-ffi/src/sentences.rs` (`FfiError::info`, `ErrorInfo::text`,
-`ErrorInfo::worth_telling`), for Android in `ErrorText` (`app/Texts.kt`).
-Change both; the JVM test `RuleParityTest` compares them.
+`ErrorInfo::worth_telling`, and `ErrorInfo::transient` beside them), for
+Android in `ErrorText` (`app/Texts.kt`). Change both; the JVM test `RuleParityTest` compares them.
+So are the lines about the connection: `Connection.line(suspended, elapsed_ms)`
+and `SyncStatus.line(online, elapsed_ms)` give a `StatusLine { text, detail,
+retry }` (`detail`: "next attempt in N s", counted down from `elapsed_ms`, the
+time since the state arrived; none once it is due), and
+`SignedOutReason.text()` the sentence above the login form. Android has them in
+`StatusText` and `Countdown`. Which lines stand on the screen, and after what
+wait, each app decides (`strip` in Rule tables). The facade gives a text's
+arguments in the order of their names; Android's own texts may have another.
+
+## Rule tables
+
+Rules that are written twice, in two languages, are held to one table in
+`mobile/rules`. Android reads them with a small JSON reader in the test sources
+(`Json.kt`, `RuleTable.kt`). To add a case, add an object to its list; when a
+rule changes, change the table and both rules.
+
+| Table | The rules | Its readers |
+|---|---|---|
+| `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`; written for the iPhone's Kit tests as well |
+| `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
+
+A file is UTF-8 JSON, one object with exactly the members below, each a
+list of cases. A case has a `name`, unique in its list, and every member
+named for it; `null` is written, never left out. **Whatever a reader does not
+know fails its test**: another member at any depth, a missing one, another
+word, a number that is not whole. A new list, member or word therefore goes
+into both readers with the table.
+
+`content`, what the list's area shows (`ListRules.content`):
+
+- `filter`, `revision`, `loaded`: the newest `RoomListSnapshot`'s; `rooms`:
+  how many rooms its sections hold; `wanted`: the filter the screen asks for,
+  `""` without a search. The two filters are compared without the white space
+  around them, their letter case included.
+- `shows`: `searching` (the answer to `wanted` is awaited), `loading`,
+  `rooms`, `nothingFound`, `noRooms`.
+
+`strip`, the lines above the list (`ListRules.stripDelayMs` and `strip`):
+
+- `phase`: `"signedIn"` or `"suspended"`.
+- `connection`: `"offline"`, `"connecting"`, `"online"`, `{"reconnecting":
+  {"attempt", "retryInMs", "reason"}}` or `{"failed": reason}`. A null
+  `retryInMs`: the time of the next attempt is not known; a null `reason`:
+  none is known.
+- `sync`: `"idle"`, `"loading"` or `{"retrying": {"attempt", "retryInMs",
+  "reason"}}`, none of them null.
+- A reason is an `ErrorKind`: `"network"`, `"timeout"` or `"tls"`, without
+  further detail.
+- `saved`: null when nothing saved is shown, else `{"time"}`: the time as it
+  is shown, or null when it is not known.
+- `elapsedMs`: since the state arrived; the countdowns run from there. It may
+  be negative, which counts as 0.
+- `delayMs`: how long there must have been something to show before the strip
+  appears. It is 0 also when `lines` is empty.
+- `lines`, in order: `key` is the text's key; `detail` the key of the second
+  line or null; `retry` whether the line has the button. The texts' arguments
+  are not in the table.
+
+`time`, in which form a room's time is shown (`RoomTime.format`):
+
+- `at`, `now`: always `yyyy-MM-ddTHH:mm:ss+HH:MM` (or `-HH:MM`), never `Z` or
+  a fraction. The offset only names the moment; the days are those of `zone`,
+  an IANA name, in the Gregorian calendar.
+- `shows`: `time` (the time of day), `yesterday`, `weekday_0` (Monday) to
+  `weekday_6` (Sunday), `dayMonth`, `full` (with the year).
+
+`link`, what a link to a room does (`RoomRequestRules.decide`):
+
+- `rid`, `path`: the link's (`LinkOutcome.OpenRoom`), each may be null.
+- `signedIn`: whether the account is signed in; `filter` and `loaded`: the
+  newest list's; `rows`, in the list's order: `{"rid", "roomName", "name"}`,
+  the row's own name and the one it shows.
+- `then`: `"wait"`, `"notFound"` or `{"open": rid}`.
+
+`letter-avatar.json` has one member, `letter`:
+
+- `svg` (a string, its UTF-8 bytes are meant) or `base64` (for bytes that are
+  no text): exactly one of the two is there, the other is left out.
+- `shows`: null when the bytes are no letter avatar, else `{"background",
+  "foreground", "text"}`, a colour as eight capital hex digits `AARRGGBB`.
+- What counts as a letter differs between Java and Rust for signs such as `²`
+  and for vowel signs: no such case belongs in the table (a test in
+  `letter_avatar.rs` pins the facade's answer).
 
 ## Lifecycle
 
@@ -6919,6 +7174,7 @@ actor drives them as the desktop app does.
 | The app goes to the background (iOS `applicationDidEnterBackground`, inside a background task; Android process-lifecycle `onStop`) | `Rustket.suspend()`, after `Room.set_visible(false)` for rooms on screen |
 | The app returns to the foreground | `Rustket.resume()`, `Rustket.secrets_status()`, then `Room.set_visible(true)` for the room on screen |
 | The platform's reachability callback | `Rustket.network_changed(online)` |
+| Before `start`, where the secure storage outlives the app (iOS), but not in a test or a preview | `Rustket.clean_first_start()` (Secrets, above) |
 | A process that may start without a screen (Android: always, since the system starts it to deliver a push), before `start` | `Rustket.begin_suspended()`; the first activity's start is then a return to the foreground (`resume()`) |
 
 A visible room means one on screen with the app in the foreground. A host
@@ -6965,7 +7221,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   answered too late; what is held back after a failed write and a thread
   timeline that write carried are not in it: Offline cache); one killed
   without a suspension can lose the batches still queued, the last moments'
-  changes (Offline cache). A sign-in's token still on its way to the secret
+  changes (Offline cache). The saved data of an account that signed out or
+  was removed just before is waited for until it is deleted, inside the same
+  bound. A sign-in's token still on its way to the secret
   store is waited for too, inside the same bound: every write of the account
   under way, also one that a sign-out meanwhile makes store nothing. A store
   that hangs (a locked keychain) costs the bound and no more: the debug line
@@ -7044,8 +7302,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   expired meanwhile.
   A browser login started while suspended polls from the resume on.
 - **Shutdown** (the `Rustket` dropped): each account queues what its last
-  batch changed and the "Later" list, then its offline cache closes; its
-  thread writes the queue and stops. Nothing waits for it.
+  batch changed and the "Later" list (nothing after a `suspend`: Offline
+  cache), then its offline cache closes; its thread writes the queue and
+  stops. Nothing waits for it.
 - **Cold start.** `start` restores each saved account from its stored token
   and runs the full initial load: `last_sync` is not persisted. The data
   saved for offline reading shows first when the load has not arrived yet,
@@ -7513,7 +7772,12 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   authentication session's browser already holds a signed-in web app of
   that server, that hook may open a Token link with the browser session's
   account while the page still redeems the code: the confirmation then
-  shows that account, and the redeemed token stays valid and unused. An
+  shows that account, and the redeemed token stays valid and unused. The
+  same hook runs on the last page of a SAML login with the modern flow on
+  (`/saml/<token>?...&loginClient=desktop`); there `handle_url` answers the
+  Token link with `Ignored`, since a pending SAML login takes none, so a
+  session that ends with its first link would lose the SAML one. Which of
+  the two links comes first is not known. An
   ephemeral authentication session avoids it, but "Continue from browser"
   needs a shared one; which a host uses for which service is not decided.
 - A refused confirmation of a Token link leaves the link's token valid on

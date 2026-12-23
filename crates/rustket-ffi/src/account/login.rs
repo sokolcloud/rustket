@@ -1032,7 +1032,8 @@ impl Drop for TokenWriting {
 /// only to wake the accounts waiting for the store. Holds `writes` (the
 /// app's `secret_writes`) around the write, so that a purge that read its
 /// list before this login cleared the token's mark has finished deleting
-/// first. Skipped when the account signed out since the login: the sign-out
+/// first. Takes it only once the store's status is known, whose job may take
+/// it itself (`first_start`). Skipped when the account signed out since the login: the sign-out
 /// marked the key, and a purge would have to delete the token again.
 async fn store_token(
     secrets: &Arc<Secrets>,
@@ -1300,6 +1301,43 @@ mod tests {
         actor.login.end_for_sign_in().cancel();
         assert!(none_run(&actor));
         assert_eq!(waiting.try_recv(), Ok(Err(FfiError::Cancelled)));
+    }
+
+    /// A login while the secrets of an earlier installation still have to go:
+    /// they go, then its token is stored.
+    #[test]
+    fn a_login_stores_its_token_after_the_leftovers_are_gone() {
+        use crate::account::actor::tests::{bare_actor, wait_until};
+        use crate::first_start::tests::{Device, OLD};
+
+        let device = Device::new();
+        let rk = device.app();
+        rk.clean_first_start();
+        let app = rk.shared.clone();
+        let rt = crate::runtime::runtime().unwrap();
+        rt.block_on(app.config.load()).unwrap();
+        assert!(crate::first_start::is_pending(&app));
+        let url = "http://127.0.0.1:1";
+        let entry = rustket_core::config::ServerEntry::new(url, "Chat");
+        let sid = app.config.edit(|c| c.add_server(entry)).unwrap();
+        let (mut actor, _cmds) = bare_actor(&app, sid.clone(), url);
+        {
+            let _rt = rt.enter();
+            let client = session::client(&actor).unwrap();
+            let result = LoginResult {
+                user_id: "u".into(),
+                auth_token: "token-1".into(),
+                me: None,
+            };
+            drop(logged_in(&mut actor, client, result));
+        }
+        let key = secret_key(&sid, "u");
+        wait_until("the token alone in the keychain", || {
+            device.keychain.keys() == [key.clone()]
+        });
+        let mut done = device.keychain.done.lock().unwrap().clone();
+        assert_eq!(done.pop(), Some(format!("set {key}")));
+        assert_eq!(done, OLD.map(|k| format!("delete {k}")));
     }
 
     /// A token write whose login is older than the account's last sign-out

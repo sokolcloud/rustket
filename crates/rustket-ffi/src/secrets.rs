@@ -6,7 +6,7 @@
 //! memory (never in a file) until a later `secrets_status` finds it usable.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use rustket_core::secrets::{
     FilePolicy, HostSecretError, HostSecrets, HostStore, KeyringStore, MemoryStore, SecretBackend,
@@ -14,7 +14,7 @@ use rustket_core::secrets::{
 };
 use tokio::sync::watch;
 
-use crate::FfiError;
+use crate::{AppShared, FfiError, first_start};
 
 /// Failure of a [`HostSecretStore`] call. A `reason` never holds a secret value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -188,6 +188,8 @@ struct State {
 /// The secret store of one `Rustket` object.
 pub(crate) struct Secrets {
     source: Source,
+    /// Whose config says what a first start has to delete ([`Self::attach`]).
+    app: OnceLock<Weak<AppShared>>,
     state: Mutex<State>,
 }
 
@@ -195,8 +197,67 @@ impl Secrets {
     pub(crate) fn new(source: Source) -> Arc<Self> {
         Arc::new(Self {
             source,
+            app: OnceLock::new(),
             state: Mutex::default(),
         })
+    }
+
+    /// Names the app this store belongs to; once, before its first use.
+    pub(crate) fn attach(&self, app: &Arc<AppShared>) {
+        let _ = self.app.set(Arc::downgrade(app));
+    }
+
+    fn leftovers_pending(&self) -> bool {
+        self.app
+            .get()
+            .and_then(Weak::upgrade)
+            .is_some_and(|app| first_start::is_pending(&app))
+    }
+
+    /// Opens the store. The leftovers of an earlier installation go before
+    /// anybody can write into it. Blocking.
+    fn open(&self) -> SwitchableStore {
+        let store = self.source.open();
+        // The platform store that failed its probe is not asked again.
+        if store.backend() != SecretBackend::MemoryForced && self.leftovers_pending() {
+            self.delete_leftovers();
+        }
+        store
+    }
+
+    /// Asks an opened store again: leftovers still pending go first, then
+    /// what memory holds moves into a platform store that became usable.
+    /// Blocking.
+    fn check(&self, store: &SwitchableStore) {
+        let memory = store.backend().is_memory();
+        if self.leftovers_pending() {
+            // A locked keychain may list nothing without an error.
+            if memory
+                && let Some(probed) = self
+                    .source
+                    .keyring()
+                    .map(|k| k.and_then(|k| k.probe_store()))
+                && let Err(e) = probed
+            {
+                tracing::info!(error = %e, "platform secret store still unavailable");
+                return;
+            }
+            self.delete_leftovers();
+        }
+        if memory {
+            self.source.retry(store);
+        }
+    }
+
+    /// The platform store has to be usable. Blocking.
+    fn delete_leftovers(&self) {
+        let Some(app) = self.app.get() else {
+            return;
+        };
+        match self.source.keyring().transpose() {
+            Ok(keyring) => first_start::delete_leftovers(app, keyring.as_ref()),
+            Err(e) => tracing::info!(error = %e, "platform secret store unavailable"),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -210,16 +271,23 @@ impl Secrets {
     }
 
     /// Opens the store on first use; afterwards retries the platform store
-    /// while secrets are in memory. Concurrent calls share one blocking job;
-    /// the state lock is never held while the store is called. Needs a tokio
-    /// runtime.
+    /// while secrets are in memory, and deletes what an earlier installation
+    /// left there while that is pending (`first_start`). Concurrent calls
+    /// share one blocking job; the state lock is never held while the store is
+    /// called. Never await it with `AppShared::secret_writes` held: while the
+    /// deletion is pending the job takes that lock itself, and both would wait
+    /// for ever. Needs a tokio runtime.
     pub(crate) async fn status(self: &Arc<Self>) -> Result<SecretsStatus, FfiError> {
+        // Reads the config, so before the state's lock.
+        let leftovers = self.leftovers_pending();
         let mut rx = {
             let mut state = self.lock();
             match (&state.pending, &state.store) {
                 (Some(rx), _) => rx.clone(),
                 (None, Some(store))
-                    if !store.backend().is_memory() || matches!(self.source, Source::Memory) =>
+                    if !leftovers
+                        && (!store.backend().is_memory()
+                            || matches!(self.source, Source::Memory)) =>
                 {
                     return Ok(store.backend().into());
                 }
@@ -230,13 +298,13 @@ impl Secrets {
                     // Clears `pending` even if the job panics or never runs.
                     let guard = PendingGuard(self.clone());
                     tokio::task::spawn_blocking(move || {
-                        let source = &guard.0.source;
+                        let secrets = &guard.0;
                         let store = match store {
                             Some(store) => {
-                                source.retry(&store);
+                                secrets.check(&store);
                                 store
                             }
-                            None => Arc::new(source.open()),
+                            None => Arc::new(secrets.open()),
                         };
                         let status = SecretsStatus::from(store.backend());
                         guard.finish(store);

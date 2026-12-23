@@ -101,11 +101,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   login style is "Popup" now works on servers with the modern OAuth flow
   (and from Rocket.Chat 9.0 on): the server's web page opens, you press the
   service's button there, and the sign-in comes back to the app.
+- Desktop and Android apps: a two-factor code typed with a keyboard whose
+  digits are not 0 to 9 (Arabic, Persian, Hindi, Thai and others) is
+  accepted; the server refused it.
 - Android app: when the code from the sign-in e-mail no longer works (too many
   wrong tries, or it has expired), the app no longer asks for that code; it
   only says to send a new one.
 - Android app: with sign-ins to two workspaces waiting for the browser, a
   link that one of them refused could end the other.
+- Android app: the "Sign in as …?" question always has a line for the user
+  name, also for an account that has none.
 - Android app: the back gesture over an open menu (the workspace's menu, a
   file's "File actions") no longer closes the app with an error on Android 16.
 - The room list says "Video call" for a room whose last message is a started

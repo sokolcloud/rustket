@@ -40,7 +40,11 @@ jni = { version = "0.22.4", default-features = false }
 workspace = true
 
 [dev-dependencies]
+# Bytes that are no text in a rule table (mobile/rules).
+base64 = "0.23.1"
 futures = "0.3.34"
+# A credential store of the tests' own that can list its entries.
+keyring-core = "1.0.1"
 # The mobile apps' string export: every key the facade emits must be in it.
 rustket-l10n = { path = "../rustket-l10n" }
 # The self-signed test server, made as crates/rocketchat's tests make it.
@@ -49,6 +53,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 # Tests hold a lock on an account's offline cache file (as rustket-core uses it).
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # test-util: a paused clock for the unit tests of time limits.
 tokio = { version = "1.54.1", features = ["net", "io-util", "test-util"] }

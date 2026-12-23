@@ -14,6 +14,7 @@ pub mod calls;
 pub mod details;
 pub mod encryption;
 pub mod find;
+pub mod letter_avatar;
 pub mod own;
 pub mod people;
 pub mod push;

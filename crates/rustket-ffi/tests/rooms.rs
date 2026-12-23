@@ -1234,6 +1234,23 @@ fn fetch_asset_downloads_with_credentials() {
     assert_eq!(req.header("x-auth-token"), Some(TOKEN));
     assert_eq!(req.query, "etag=1");
     assert!(!format!("{asset:?}").contains("PNG"));
+    assert!(asset.letter.is_none());
+    // A letter avatar is known by its bytes, whatever its type says.
+    s.mock.route(
+        "GET",
+        "/avatar/zoe",
+        Reply::raw(
+            200,
+            "image/png",
+            "<svg><rect fill=\"#7F1B9F\"/><text>Z</text></svg>",
+        ),
+    );
+    let asset = fetch(&s.account, format!("{}/avatar/zoe", s.mock.url())).unwrap();
+    assert!(!format!("{asset:?}").contains('Z'));
+    let letter = asset.letter.unwrap();
+    let colours = (letter.background, letter.foreground);
+    assert_eq!(colours, (0xFF7F_1B9F, 0xFFFF_FFFF));
+    assert_eq!(letter.text, "Z");
     // A missing file.
     let e = fetch(&s.account, format!("{}/avatar/nobody", s.mock.url())).unwrap_err();
     assert!(matches!(e, FfiError::Server { .. }), "{e:?}");

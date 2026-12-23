@@ -31,12 +31,14 @@ impl std::fmt::Debug for TwoFactorCode {
 }
 
 impl TwoFactorCode {
-    /// A TOTP or e-mail code; spaces and dashes (`435-478` in e-mails) are removed.
+    /// A TOTP or e-mail code; spaces and dashes (`435-478` in e-mails) are removed, and digits
+    /// of another script, which some keyboards type, become the 0 to 9 the server reads.
     pub fn new(code: &str, method: TwoFactorMethod) -> Self {
         Self {
             code: code
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != '-')
+                .map(ascii_digit)
                 .collect(),
             method,
         }
@@ -58,6 +60,22 @@ impl TwoFactorCode {
             method: TwoFactorMethod::Password,
         }
     }
+}
+
+/// The zeros of scripts whose digits a keyboard can type (Arabic and Persian, the scripts of
+/// India, Thai, Lao, Tibetan, Burmese, Khmer, full width); the other nine follow each.
+const ZEROS: [char; 17] = [
+    '\u{660}', '\u{6f0}', '\u{966}', '\u{9e6}', '\u{a66}', '\u{ae6}', '\u{b66}', '\u{be6}',
+    '\u{c66}', '\u{ce6}', '\u{d66}', '\u{e50}', '\u{ed0}', '\u{f20}', '\u{1040}', '\u{17e0}',
+    '\u{ff10}',
+];
+
+fn ascii_digit(c: char) -> char {
+    ZEROS
+        .iter()
+        .filter_map(|zero| u32::from(c).checked_sub(u32::from(*zero)))
+        .find_map(|n| char::from_digit(n, 10))
+        .unwrap_or(c)
 }
 
 pub fn sha256_hex(s: &str) -> String {
@@ -92,6 +110,35 @@ mod tests {
     fn code_normalisation() {
         assert_eq!(TwoFactorCode::email(" 435-478 ").code, "435478");
         assert_eq!(TwoFactorCode::password("abc").code, sha256_hex("abc"));
+        assert_eq!(
+            TwoFactorCode::password("\u{661}").code,
+            sha256_hex("\u{661}")
+        );
         assert!(!format!("{:?}", TwoFactorCode::totp("123456")).contains("123456"));
+    }
+
+    #[test]
+    fn a_code_in_the_digits_of_another_script() {
+        for code in [
+            "\u{661}\u{662}\u{663}\u{664}\u{665}\u{660}",
+            "\u{6f1}\u{6f2}\u{6f3} \u{6f4}\u{6f5}\u{6f0}",
+            "\u{967}\u{968}\u{969}-\u{96a}\u{96b}\u{966}",
+            "\u{e51}\u{e52}\u{e53}\u{e54}\u{e55}\u{e50}",
+            "\u{ff11}2\u{ff13}\u{ff14}5\u{ff10}",
+        ] {
+            assert_eq!(TwoFactorCode::email(code).code, "123450");
+        }
+        // Every zero has its nine, and what is beside them stays; so does a backup code.
+        for zero in ZEROS {
+            let at = |n: u32| char::from_u32(u32::from(zero) + n).unwrap();
+            assert_eq!(ascii_digit(at(0)), '0');
+            assert_eq!(ascii_digit(at(9)), '9');
+            assert_eq!(ascii_digit(at(10)), at(10));
+            assert!((0..10).all(|n| at(n).is_numeric()));
+        }
+        assert_eq!(
+            TwoFactorCode::totp("aB3d-9Z\u{e9}\u{b2}").code,
+            "aB3d9Z\u{e9}\u{b2}"
+        );
     }
 }

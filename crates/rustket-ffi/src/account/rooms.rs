@@ -53,6 +53,7 @@ mod targets;
 mod threads;
 mod uploads;
 
+use crate::dto::letter_avatar::LetterAvatar;
 use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::thread_list::ThreadFilter;
 use crate::dto::timeline::{self as dto, Asset, RoomClosedReason, TimelineInput, TimelineSnapshot};
@@ -3288,6 +3289,7 @@ async fn download(rest: &RestClient, url: &str) -> Result<Asset, FfiError> {
         bytes.extend_from_slice(&chunk);
     }
     Ok(Asset {
+        letter: LetterAvatar::read(&bytes),
         bytes,
         content_type,
     })
@@ -3431,8 +3433,10 @@ impl Account {
                 }
                 other => other?,
             };
+            let bytes = super::e2e::files::decrypt_asset(d, asset.bytes)?;
             Ok(Asset {
-                bytes: super::e2e::files::decrypt_asset(d, asset.bytes)?,
+                letter: LetterAvatar::read(&bytes),
+                bytes,
                 content_type: super::e2e::files::decrypted_type(&shared, &url, None),
             })
         })

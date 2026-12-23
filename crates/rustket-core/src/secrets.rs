@@ -78,6 +78,8 @@ pub const BACKEND_FILE: &str = "secret-backend";
 pub const KEYRING_TIMEOUT: Duration = Duration::from_secs(60);
 /// Time limit of the startup probe.
 pub const KEYRING_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Time limit of [`KeyringStore::delete_leftovers`]: it runs inside the start.
+pub const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
@@ -105,6 +107,15 @@ pub type Result<T, E = SecretError> = std::result::Result<T, E>;
 /// Key under which the auth token of `user_id` on `server` is stored.
 pub fn secret_key(server: &ServerId, user_id: &str) -> String {
     format!("{SERVICE}:{server}:{user_id}")
+}
+
+/// Whether `key` is a secret (token or E2E secret) of an account of `server`.
+fn is_secret_of(key: &str, server: &ServerId) -> bool {
+    [SERVICE, crate::e2e::E2E_SECRET_PREFIX]
+        .into_iter()
+        .filter_map(|prefix| key.strip_prefix(prefix)?.strip_prefix(':'))
+        .filter_map(|rest| rest.strip_prefix(server.as_str()))
+        .any(|rest| rest.starts_with(':'))
 }
 
 pub trait SecretStore: Send + Sync {
@@ -253,6 +264,16 @@ fn kr_err(e: keyring_core::Error) -> SecretError {
     }
 }
 
+/// As [`kr_err`], without the texts that may quote an entry.
+fn leftover_err(e: keyring_core::Error) -> SecretError {
+    match e {
+        e @ (keyring_core::Error::PlatformFailure(_)
+        | keyring_core::Error::NoStorageAccess(_)
+        | keyring_core::Error::NoEntry) => kr_err(e),
+        _ => SecretError::Keyring("an entry cannot be listed or deleted".into()),
+    }
+}
+
 /// Windows Credential Manager holds at most 2560 bytes per credential and the
 /// password API stores UTF-16, which an E2E private key (JWK) exceeds: values
 /// are stored as UTF-8 bytes there.
@@ -393,6 +414,56 @@ impl KeyringStore {
     pub fn probe_store(&self) -> Result<()> {
         let source = self.source.clone();
         on_worker(KEYRING_PROBE_TIMEOUT, move || source.probe())
+    }
+
+    /// Deletes every entry of the service [`SERVICE`] from a supplied store,
+    /// except those of the accounts of `keep`. Returns how many; `None` when
+    /// the store cannot list its entries (a [`HostStore`]; the platform store
+    /// of the desktop is never asked). Every entry is tried, the first failure
+    /// is returned; its text names no entry.
+    ///
+    /// Search and deletes are one job of the keyring thread. So also one that
+    /// goes on after [`LEFTOVERS_TIMEOUT`] never deletes an entry whose `set`
+    /// was called after this returned.
+    pub fn delete_leftovers(&self, keep: Vec<ServerId>) -> Result<Option<usize>> {
+        self.delete_leftovers_within(LEFTOVERS_TIMEOUT, keep)
+    }
+
+    fn delete_leftovers_within(
+        &self,
+        timeout: Duration,
+        keep: Vec<ServerId>,
+    ) -> Result<Option<usize>> {
+        let store = match &self.source {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Source::Platform => return Ok(None),
+            Source::Supplied { store, .. } => store.clone(),
+        };
+        on_worker(timeout, move || {
+            let found = match store.search(&HashMap::from([("service", SERVICE)])) {
+                Ok(found) => found,
+                Err(keyring_core::Error::NotSupportedByStore(_)) => return Ok(None),
+                Err(e) => return Err(leftover_err(e)),
+            };
+            let (mut deleted, mut first) = (0, None);
+            for entry in found {
+                // A store may match more loosely than by the whole name.
+                let ours = entry.get_specifiers().is_some_and(|(service, key)| {
+                    service == SERVICE && !keep.iter().any(|s| is_secret_of(&key, s))
+                });
+                if !ours {
+                    continue;
+                }
+                match entry.delete_credential() {
+                    Ok(()) => deleted += 1,
+                    Err(keyring_core::Error::NoEntry) => {}
+                    Err(e) => {
+                        first.get_or_insert(leftover_err(e));
+                    }
+                }
+            }
+            first.map_or(Ok(Some(deleted)), Err)
+        })
     }
 }
 
@@ -2612,6 +2683,139 @@ mod tests {
             host.stored(),
             entries(&[("rustket:a:u", "A3"), ("rustket:b:u", "B")])
         );
+    }
+
+    #[test]
+    fn secrets_belong_to_their_server() {
+        let sid = ServerId("s1".into());
+        assert!(is_secret_of(&secret_key(&sid, "u"), &sid));
+        assert!(is_secret_of("rustket-e2e:s1:u:private_key", &sid));
+        for key in ["rustket:s12:u", "rustket:s1", "rustket:probe:s1", "s1:u"] {
+            assert!(!is_secret_of(key, &sid), "{key}");
+        }
+    }
+
+    /// The mock store's search finds every service that contains the text.
+    #[test]
+    fn leftovers_go_and_nothing_else() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        let entry = |service: &str, key: &str| {
+            use keyring_core::api::CredentialStoreApi as _;
+            store.build(service, key, None).unwrap()
+        };
+        let keyring = KeyringStore::with_store(store.clone(), HashMap::new());
+        let old = [
+            "rustket:old:u",
+            "rustket-e2e:old:u:private_key",
+            "rustket-e2e:old:u:pending_passphrase",
+            "unknown",
+        ];
+        let kept = ["rustket:new:u", "rustket-e2e:new:u:private_key"];
+        for key in old.iter().chain(&kept) {
+            keyring.set(key, "x").unwrap();
+        }
+        entry("rustket.other", "rustket:old:u")
+            .set_password("x")
+            .unwrap();
+        let keep = vec![ServerId("new".into())];
+        assert_eq!(keyring.delete_leftovers(keep.clone()).unwrap(), Some(4));
+        for key in old {
+            assert_eq!(keyring.get(key).unwrap(), None, "{key}");
+        }
+        for key in kept {
+            assert_eq!(keyring.get(key).unwrap().as_deref(), Some("x"), "{key}");
+        }
+        assert!(
+            entry("rustket.other", "rustket:old:u")
+                .get_password()
+                .is_ok()
+        );
+        assert_eq!(keyring.delete_leftovers(keep).unwrap(), Some(0));
+    }
+
+    /// One entry that cannot be deleted does not keep the others.
+    #[test]
+    fn a_leftover_that_stays_is_reported_without_its_name() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        let keyring = KeyringStore::with_store(store.clone(), HashMap::new());
+        keyring.set("rustket:NAME-1:u", "x").unwrap();
+        keyring.set("rustket:NAME-2:u", "x").unwrap();
+        {
+            use keyring_core::api::CredentialStoreApi as _;
+            let entry = store.build(SERVICE, "rustket:NAME-1:u", None).unwrap();
+            let cred: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+            cred.set_error(keyring_core::Error::Invalid("NAME-1".into(), "x".into()));
+        }
+        let e = keyring.delete_leftovers(Vec::new()).unwrap_err();
+        assert!(!e.to_string().contains("NAME"), "{e}");
+        assert!(keyring.get("rustket:NAME-1:u").unwrap().is_some());
+        assert_eq!(keyring.get("rustket:NAME-2:u").unwrap(), None);
+        assert_eq!(keyring.delete_leftovers(Vec::new()).unwrap(), Some(1));
+    }
+
+    /// A store whose search waits for the test.
+    struct SlowSearch {
+        inner: Arc<keyring_core::mock::Store>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl keyring_core::api::CredentialStoreApi for SlowSearch {
+        fn vendor(&self) -> String {
+            "slow".into()
+        }
+        fn id(&self) -> String {
+            "slow".into()
+        }
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<keyring_core::Entry> {
+            self.inner.build(service, user, modifiers)
+        }
+        fn search(
+            &self,
+            spec: &HashMap<&str, &str>,
+        ) -> keyring_core::Result<Vec<keyring_core::Entry>> {
+            let _ = self.release.lock().unwrap().recv();
+            self.inner.search(spec)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// A deletion that goes on after its time limit spares what is written
+    /// after the call returned.
+    #[test]
+    fn a_late_deletion_of_leftovers_spares_a_later_entry() {
+        let (release, held) = mpsc::channel();
+        let store = Arc::new(SlowSearch {
+            inner: keyring_core::mock::Store::new().unwrap(),
+            release: Mutex::new(held),
+        });
+        let keyring = KeyringStore::with_store(store, HashMap::new());
+        keyring.set("rustket:old:u", "x").unwrap();
+        let r = keyring.delete_leftovers_within(Duration::from_millis(20), Vec::new());
+        assert!(matches!(r, Err(SecretError::Timeout)), "{r:?}");
+        let later = keyring.clone();
+        let write = std::thread::spawn(move || later.set("rustket:new:u", "T"));
+        // Time for the write to queue up; correct code passes without it too.
+        std::thread::sleep(Duration::from_millis(50));
+        release.send(()).unwrap();
+        write.join().unwrap().unwrap();
+        assert_eq!(keyring.get("rustket:new:u").unwrap().as_deref(), Some("T"));
+        assert_eq!(keyring.get("rustket:old:u").unwrap(), None);
+    }
+
+    #[test]
+    fn a_store_that_cannot_list_keeps_its_entries() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let keyring = host_keyring(&secrets);
+        keyring.set("rustket:a:u", "T").unwrap();
+        assert_eq!(keyring.delete_leftovers(Vec::new()).unwrap(), None);
+        assert_eq!(keyring.get("rustket:a:u").unwrap().as_deref(), Some("T"));
     }
 
     /// Talks to the real Secret Service; opt-in because it may prompt to unlock.

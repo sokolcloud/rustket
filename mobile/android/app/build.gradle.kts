@@ -390,6 +390,16 @@ class FixturesDir(
 
 val fixturesDir: File = repoRoot.dir("crates/rocketchat/tests/fixtures").asFile
 
+// RuleTable reads the rule tables both apps are tested with (docs/mobile.md, Rule tables) in
+// place: a changed table runs the tests again.
+class RulesDir(
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) val dir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("-Drustket.rulesDir=${dir.absolutePath}")
+}
+
+val rulesDir: File = repoRoot.dir("mobile/rules").asFile
+
 // NoticeBlocksTest cuts the generated third-party notices (noticesFile; checkNoticesAsset
 // ensures they exist).
 class NoticesFile(
@@ -422,6 +432,7 @@ tasks.withType<Test>().configureEach {
         .optional()
     jvmArgumentProviders.add(FixturesDir(fixturesDir))
     jvmArgumentProviders.add(NoticesFile(noticesFile))
+    jvmArgumentProviders.add(RulesDir(rulesDir))
     // GeneratedStringsTest reads the locale files in place: a change to them runs it again.
     inputs.dir(repoRoot.dir("crates/rustket/locales"))
         .withPropertyName("desktopLocales")

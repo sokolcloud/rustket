@@ -13,6 +13,12 @@
 //! suspended too. Told to suspend or resume, an actor matches the flag as it
 //! is then, so calls racing each other end with every account agreeing with
 //! it.
+//!
+//! Once an account has answered a suspension it is at rest ([`at_rest`]):
+//! until the resume it neither opens nor writes its offline cache
+//! (`cache::pass`). An account that starts while the app is suspended is at
+//! rest from the start, but not in a process that `begin_suspended`: nothing
+//! was answered there, and its saved data is opened.
 
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -101,6 +107,8 @@ pub(super) struct LifeState {
     /// When the app was suspended; `None` in the foreground. Wall clock: the
     /// monotonic clock stops while the device sleeps on Apple platforms.
     suspended: Option<SystemTime>,
+    /// This suspension was answered ([`at_rest`]).
+    answered: bool,
     /// The session the last suspension closed, while it may still be
     /// closing: no new session starts before it is gone.
     closing: Option<Closing>,
@@ -133,6 +141,16 @@ impl LifeState {
             ..Self::default()
         }
     }
+
+    /// [`Self::new`] for the app as it is now. The flags are read apart: a
+    /// `suspend` between the two reads tells the account too.
+    pub(super) fn starting(net: &NetState) -> Self {
+        let suspended = net.is_suspended();
+        Self {
+            answered: suspended && !net.begun.load(Ordering::SeqCst),
+            ..Self::new(suspended)
+        }
+    }
 }
 
 /// The app's side: whether it is suspended, and the debounce of
@@ -144,6 +162,8 @@ pub(crate) struct NetState {
     /// `accounts` lock or the account's link, which the telling takes too:
     /// `AccountShared::send_life`) and when an actor is told.
     suspended: AtomicBool,
+    /// Suspended by `begin_suspended` only: no `suspend` was called since.
+    begun: AtomicBool,
     /// The app-wide debounce. A leaf lock.
     net: Mutex<NetDebounce>,
     /// The next guarded call panics with `net` locked.
@@ -254,6 +274,13 @@ impl NetState {
     pub(crate) fn set_suspended_for_tests(&self, on: bool) {
         self.suspended.store(on, Ordering::SeqCst);
     }
+
+    /// Sets the app's flags as `begin_suspended` does.
+    #[cfg(test)]
+    pub(crate) fn begin_for_tests(&self) {
+        self.begun.store(true, Ordering::SeqCst);
+        self.suspended.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
@@ -298,6 +325,8 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
                 // awaited).
                 actor.life.acks.push((reply, closing));
             } else {
+                // The pass of this batch opens nothing (`at_rest`).
+                actor.life.answered = true;
                 let _ = reply.send(SuspendAck {
                     closing,
                     cache: None,
@@ -350,6 +379,7 @@ pub(super) fn answer_suspends(actor: &mut Actor) {
         return;
     }
     let cache = cache::suspended(actor);
+    actor.life.answered = true;
     for (reply, closing) in std::mem::take(&mut actor.life.acks) {
         let _ = reply.send(SuspendAck {
             closing,
@@ -385,6 +415,17 @@ fn follow_app(actor: &mut Actor, app_suspended: bool) -> Option<Closing> {
 /// matched it).
 pub(super) fn is_suspended(actor: &Actor) -> bool {
     actor.life.suspended.is_some()
+}
+
+/// Whether the account's suspension was answered, or `suspend` gave its
+/// answer up: the process may be frozen or killed for touching a file from
+/// now on, so the offline cache is neither opened nor written until the
+/// resume. False between a suspension that came without a reply (a `Resume`
+/// that found the flag set) and the `Suspend` that follows it.
+pub(super) fn at_rest(actor: &Actor) -> bool {
+    let life = &actor.life;
+    let given_up = !life.acks.is_empty() && life.acks.iter().all(|(reply, _)| reply.is_closed());
+    life.suspended.is_some() && (life.answered || given_up)
 }
 
 /// Whether a session may start now: not while the app is suspended, nor
@@ -431,6 +472,7 @@ pub(super) fn phase(actor: &Actor) -> AccountPhase {
 fn suspend(actor: &mut Actor) -> Option<Closing> {
     if actor.life.suspended.is_none() {
         actor.life.suspended = Some(SystemTime::now());
+        actor.life.answered = false;
         actor.life.wait += 1;
         // The timers go, a deferred network action with them.
         actor.life.net_due = None;
@@ -613,12 +655,14 @@ fn warm_resume(synced: bool, suspended_at: SystemTime, now: SystemTime) -> bool 
 /// waits, all in parallel and until one deadline, for each account to take
 /// the command, for its close, its saved data's flush ([`save`]) and its
 /// token writes under way (`login::TokenWrites`), and for the config's
-/// flush, asked for once the accounts have answered.
+/// flush, asked for once the accounts have answered; last for the deletions
+/// of saved data under way.
 async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
     if !app.config.is_loaded() {
         return Err(FfiError::not_initialized("call Rustket.start first"));
     }
     app.net.suspended.store(true, Ordering::SeqCst);
+    app.net.begun.store(false, Ordering::SeqCst);
     app.net.cancel_deferred();
     // Closed once every account has answered, or its answer is given up.
     let (answering, mut answered) = mpsc::channel::<()>(1);
@@ -696,6 +740,13 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
         },
     ));
     let (flushed, closed) = tokio::join!(flush, closed);
+    // Looked at only after the answers: a sign-out an actor took before the
+    // command has started its deletion by then. The deletions run by
+    // themselves, so waiting for them last takes no longer.
+    let deleted = app.offline.wait_all_free();
+    if tokio::time::timeout_at(deadline, deleted).await.is_err() {
+        tracing::debug!("offline data is still being deleted when the app is suspended");
+    }
     if !matches!(flushed, Ok(true)) {
         tracing::warn!("the config may not be saved before the app is suspended");
     }
@@ -746,7 +797,8 @@ impl Rustket {
     /// Every account's session closes (each within 2 s, in parallel), what
     /// each account's offline cache has collected is written to disk
     /// (within 1 s each, in parallel; an account whose cache is still being
-    /// opened waits for the open first), the token of a sign-in just made
+    /// opened waits for the open first), the saved data of an account that
+    /// signed out or was removed is gone, the token of a sign-in just made
     /// reaches the secret store and the config is written to disk
     /// (within 1 s); the call returns within about 3 s whatever the network
     /// or the secret store does, and runs to completion even when the caller
@@ -763,7 +815,12 @@ impl Rustket {
     /// `Suspended` (connection `Offline`, sync `Idle`); other accounts keep
     /// their phase. While suspended no account connects: a login, a stored
     /// token read or `Account.reconnect` that completes meanwhile leaves the
-    /// account `Suspended` until `resume`. Requests already running (a send,
+    /// account `Suspended` until `resume`, which is also when its offline
+    /// cache is opened or written again. Once this returned, nothing opens or
+    /// writes one, but for an open, a write or a deletion (which first
+    /// writes what was queued) that was still running at the bound; a
+    /// sign-out, a sign-in or a removal while suspended deletes saved data
+    /// then. Requests already running (a send,
     /// a history page, a read mark, an asset) finish, and new ones are
     /// allowed; signing out works and revokes the token over REST (neither
     /// for a cleartext server the host no longer allows,
@@ -794,6 +851,7 @@ impl Rustket {
             // list (the flag is read under the `accounts` lock that the list
             // takes).
             self.shared.net.suspended.store(false, Ordering::SeqCst);
+            self.shared.net.begun.store(false, Ordering::SeqCst);
             if self.shared.config.is_loaded() {
                 tell_all(&self.shared, RESUME, || LifeCmd::Resume);
             }
@@ -828,6 +886,7 @@ impl Rustket {
     pub fn begin_suspended(&self) {
         self.guarded(BEGIN_SUSPENDED, || {
             if !self.shared.config.is_loaded() {
+                self.shared.net.begun.store(true, Ordering::SeqCst);
                 self.shared.net.suspended.store(true, Ordering::SeqCst);
             }
         });
@@ -1324,7 +1383,7 @@ mod tests {
     /// returned must be a flush that ran out of time.
     #[test]
     fn suspend_waits_for_the_saved_data() {
-        use rustket_core::cache::{Batch, CacheDb, CachedTimeline, TimelineKey};
+        use rustket_core::cache::CacheDb;
 
         use crate::account::cache::{self, tests::live_actor, tests::message};
 
@@ -1338,24 +1397,8 @@ mod tests {
         }
         let cache = cache::suspended(&actor).unwrap();
         assert!(cache.flush_blocking(WAIT));
-        // About 10 MiB of messages, written ahead of what follows.
-        let text = "x".repeat(100 * 1024);
-        let messages = (0..100u8)
-            .map(|i| {
-                let mut m = message(&format!("m-big-{i}"));
-                m.msg = text.clone();
-                m.ts = RcDate::from_millis(2_000 + i64::from(i));
-                m
-            })
-            .collect();
-        cache.write(Batch {
-            timelines: vec![CachedTimeline {
-                key: TimelineKey::room("r1"),
-                parent: None,
-                messages,
-            }],
-            ..Batch::default()
-        });
+        // Written ahead of what follows.
+        queue_big_write(&cache);
         drop(cache);
         // What only the suspension's last batch brings.
         actor.ws.set_later_tracking(true);
@@ -1402,6 +1445,94 @@ mod tests {
                 returned - before
             );
         }
+    }
+
+    /// Queues about 10 MiB of messages on `cache`.
+    fn queue_big_write(cache: &CacheHandle) {
+        use rustket_core::cache::{Batch, CachedTimeline, TimelineKey};
+
+        use crate::account::cache::tests::message;
+
+        let text = "x".repeat(100 * 1024);
+        let messages = (0..100u8)
+            .map(|i| {
+                let mut m = message(&format!("m-big-{i}"));
+                m.msg = text.clone();
+                m.ts = RcDate::from_millis(2_000 + i64::from(i));
+                m
+            })
+            .collect();
+        cache.write(Batch {
+            timelines: vec![CachedTimeline {
+                key: TimelineKey::room("r1"),
+                parent: None,
+                messages,
+            }],
+            ..Batch::default()
+        });
+    }
+
+    /// A sign-out before the suspension deletes the saved data only after
+    /// its queued writes: `suspend` returns once the directory is gone, or
+    /// at its bound.
+    #[test]
+    fn suspend_waits_for_the_deletion_of_a_sign_out() {
+        use crate::account::cache::{self, tests::live_actor};
+        use crate::account::signout::{self, SignOutCmd};
+
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "suspend-sign-out");
+        let dir = app.offline.dir(&actor.sid);
+        let rt = runtime::runtime().unwrap();
+        queue_big_write(&cache::suspended(&actor).unwrap());
+        let (reply, _answer) = oneshot::channel();
+        {
+            let _rt = rt.enter();
+            let _ = signout::handle(
+                &mut actor,
+                SignOutCmd::Logout {
+                    everywhere: false,
+                    reply,
+                },
+            );
+            actor.after_batch();
+        }
+        let started = Instant::now();
+        assert_eq!(rt.block_on(suspend_all(app.clone())), Ok(()));
+        let took = started.elapsed();
+        assert!(
+            !dir.exists() || took >= SUSPEND_LIMIT,
+            "suspend returned after {took:?} with the saved data being deleted"
+        );
+    }
+
+    /// `suspend` waits for every deletion of saved data started before the
+    /// accounts answered, also a removed server's, and for one that never
+    /// ends its bound and no more.
+    #[test]
+    fn suspend_waits_for_the_deletions_under_way() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let own = app.offline.dir(&actor.sid);
+        let removed = app.offline.dir(&ServerId("removed".into()));
+        let took = paused_suspend(&app, &mut actor, async |suspending| {
+            // The answer is given, `suspend` has not seen it yet.
+            app.offline.lock().deleting(own.clone());
+            app.offline.lock().deleting(removed.clone());
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(!suspending.is_finished(), "returned before the deletions");
+            app.offline.deleted(&own);
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(!suspending.is_finished(), "returned before the removed one");
+            app.offline.deleted(&removed);
+        });
+        assert!(took >= Duration::from_millis(1_400), "{took:?}");
+        assert!(took < SUSPEND_LIMIT, "{took:?}: held past the deletions");
+
+        app.offline.lock().deleting(own);
+        let took = paused_suspend(&app, &mut actor, async |_| {});
+        // The timer's own step is a millisecond.
+        let bound = SUSPEND_LIMIT..=SUSPEND_LIMIT + Duration::from_millis(5);
+        assert!(bound.contains(&took), "{took:?}");
     }
 
     /// An account busy for longer than it used to be given to answer still

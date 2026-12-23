@@ -691,6 +691,8 @@ fn encrypted_pictures_preview_in_memory() {
     let small = content("hedgewick-png", 20_000);
     let big = vec![7u8; 9 * 1024 * 1024];
     let (s_small, s_big) = (seal(&small), seal(&big));
+    let letter = b"<svg><rect fill=\"#7F1B9F\"/><text>Z</text></svg>";
+    let s_letter = seal(letter);
     // The key of `small`, the hash of other bytes.
     let mut tampered = seal(&small);
     tampered.keys["encryption"] = s_small.keys["encryption"].clone();
@@ -698,6 +700,18 @@ fn encrypted_pictures_preview_in_memory() {
     history(
         &rooms,
         vec![
+            upload_message(
+                "img-4",
+                T0 + 4_000,
+                &room_key(),
+                &payload(
+                    "/file-upload/i4/dd",
+                    "l.png",
+                    "image/png",
+                    letter.len(),
+                    &s_letter,
+                ),
+            ),
             upload_message(
                 "img-3",
                 T0 + 3_000,
@@ -751,6 +765,11 @@ fn encrypted_pictures_preview_in_memory() {
         "/file-upload/i3/cc",
         Reply::bytes(200, "application/octet-stream", s_small.cipher.clone()),
     );
+    mock.route(
+        "GET",
+        "/file-upload/i4/dd",
+        Reply::bytes(200, "application/octet-stream", s_letter.cipher.clone()),
+    );
     let r = reader(&mock, "e2e-files-preview", true);
     let row = r.row("img-1");
     let AttachmentContent::Image {
@@ -768,6 +787,10 @@ fn encrypted_pictures_preview_in_memory() {
     let asset = fetch_asset(&r.account, url).unwrap();
     assert_eq!(asset.bytes, small);
     assert_eq!(asset.content_type.as_deref(), Some("image/png"));
+    assert!(asset.letter.is_none());
+    // The letter is read from the decrypted bytes.
+    let asset = fetch_asset(&r.account, &file_url(&r.row("img-4"))).unwrap();
+    assert_eq!(asset.letter.unwrap().text, "Z");
     let big_url = file_url(&r.row("img-2"));
     assert_eq!(
         refusal(fetch_asset(&r.account, &big_url)),

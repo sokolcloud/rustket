@@ -29,6 +29,7 @@ use super::account::PresenceStatus;
 use super::attachment::{self, Attachment, AttachmentContext};
 use super::calls::{self, VideoCallCard, VideoCallOffer};
 use super::encryption::{self, EncryptedMark, EncryptedReason, EncryptionBlock, RoomEncryption};
+use super::letter_avatar::LetterAvatar;
 use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
 use super::room_list::{AVATAR_PX, BadgeVariant, Indicator, RoomKind, avatar_url};
 use super::text::{
@@ -588,14 +589,23 @@ pub struct Asset {
     /// The server's `Content-Type` without its parameters, lower case, when
     /// it sent a valid one of at most 127 bytes.
     pub content_type: Option<String>,
+    /// Set when `bytes` have the form of the server's own picture of a user
+    /// or room without one, a small SVG with a letter, whatever the content
+    /// type says. For a picture asked for as an avatar draw this, and hand the
+    /// SVG to no decoder. The form does not say who made it: a member can
+    /// upload such a file, and a message's picture is then shown as a file.
+    #[uniffi(default)]
+    pub letter: Option<LetterAvatar>,
 }
 
-/// Debug output shows the size, not the bytes.
+/// Debug output shows the size, not the bytes, and that there is a letter,
+/// not which.
 impl fmt::Debug for Asset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Asset")
             .field("bytes", &self.bytes.len())
             .field("content_type", &self.content_type)
+            .field("letter", &self.letter.is_some())
             .finish()
     }
 }
@@ -3969,13 +3979,23 @@ mod tests {
 
     #[test]
     fn asset_debug_hides_bytes() {
-        let a = Asset {
+        let mut a = Asset {
             bytes: vec![1, 2, 3],
             content_type: Some("image/png".into()),
+            letter: None,
         };
         assert_eq!(
             format!("{a:?}"),
-            "Asset { bytes: 3, content_type: Some(\"image/png\") }"
+            "Asset { bytes: 3, content_type: Some(\"image/png\"), letter: false }"
+        );
+        a.letter = Some(LetterAvatar {
+            background: 0xFF6C_727A,
+            foreground: 0xFFFF_FFFF,
+            text: "Q".into(),
+        });
+        assert_eq!(
+            format!("{a:?}"),
+            "Asset { bytes: 3, content_type: Some(\"image/png\"), letter: true }"
         );
     }
 

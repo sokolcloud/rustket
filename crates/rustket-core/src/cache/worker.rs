@@ -112,11 +112,21 @@ impl CacheHandle {
         }
     }
 
-    /// The cached messages of a timeline.
-    pub async fn timeline(&self, key: TimelineKey) -> Option<CachedTimeline> {
+    /// The cached messages of a timeline. The read (which stamps the
+    /// timeline as used, a write) is queued by the call itself, before the
+    /// future is polled: a [`Self::flush_blocking`] after the call covers it.
+    pub fn timeline(
+        &self,
+        key: TimelineKey,
+    ) -> impl Future<Output = Option<CachedTimeline>> + Send + use<> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(Cmd::Timeline(key, reply)).ok()?;
-        rx.await.ok().flatten()
+        let sent = self.tx.send(Cmd::Timeline(key, reply)).is_ok();
+        async move {
+            if !sent {
+                return None;
+            }
+            rx.await.ok().flatten()
+        }
     }
 
     /// Cached messages matching `matcher` (see [`CacheDb::search`]); empty

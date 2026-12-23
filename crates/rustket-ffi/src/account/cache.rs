@@ -8,7 +8,10 @@
 //! (`AccountSnapshot::saved_data`). The directories are opened and deleted
 //! only here. A suspension queues the last batch and hands the open cache
 //! to `suspend`, which waits for its flush ([`suspended`]); the actor's
-//! shutdown closes it ([`close`]).
+//! shutdown closes it ([`close`]). Once a suspension is answered
+//! (`lifecycle::at_rest`) no pass opens, writes or reads the cache until the
+//! resume: what the passes would have written and asked for is held
+//! ([`CacheState::held`]) and goes out with the first pass after it.
 //!
 //! Nothing here waits in the actor: the open, the wait for a busy directory
 //! and every deletion run in tasks of their own and post back (`Done::Cache`)
@@ -27,11 +30,12 @@ use rustket_core::cache::account::AccountCache;
 use rustket_core::cache::account::{
     OpenOutcome, OpenRequest, Pass, PurgeJob, PurgedDirs, SeedAsk, apply_seed,
 };
-use rustket_core::cache::{CacheHandle, CachedTimeline, Opened, server_dir};
+use rustket_core::cache::{Batch, CacheHandle, CachedTimeline, Opened, server_dir};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::actor::{Actor, Done};
+use super::lifecycle;
 use crate::dto::account::SavedData;
 use crate::{AppShared, runtime};
 
@@ -53,7 +57,7 @@ pub(crate) struct OfflineShared {
     /// Directories busy with a deletion (the core's rule: no open of a busy
     /// directory). A leaf lock, held only for the map's own short
     /// operations (`pass`'s busy check, `into_purge`, `stale_open`,
-    /// `deleting`, `deleted`, `busy`): nothing else is taken while it is
+    /// `deleting`, `deleted`, `busy`, `is_empty`): nothing else is taken while it is
     /// held, and nothing under it awaits, logs, calls the host or drops a
     /// foreign object. A saved state is applied without it
     /// (`AccountCache::install`).
@@ -107,12 +111,23 @@ impl OfflineShared {
         }))
     }
 
-    /// Returns once `dir` is not busy with a deletion. Subscribes before it
-    /// checks, so that a deletion reported in between still wakes it.
+    /// Returns once `dir` is not busy with a deletion.
     pub(crate) async fn wait_free(&self, dir: &Path) {
+        self.wait_until(|purged| !purged.busy(dir)).await;
+    }
+
+    /// Returns once no directory is busy with a deletion, a removed server's
+    /// included. A deletion first writes what its cache had queued.
+    pub(crate) async fn wait_all_free(&self) {
+        self.wait_until(PurgedDirs::is_empty).await;
+    }
+
+    /// Returns once `free` holds for the busy directories. Subscribes before
+    /// it checks, so that a deletion reported in between still wakes it.
+    async fn wait_until(&self, free: impl Fn(&PurgedDirs) -> bool) {
         let mut rx = self.freed.subscribe();
         loop {
-            if !self.lock().busy(dir) {
+            if free(&self.lock()) {
                 return;
             }
             // The sender lives as long as `self`.
@@ -191,7 +206,14 @@ pub(super) struct CacheState {
     cache: AccountCache,
     /// A task waits for the account's directory to become free.
     waiting: bool,
+    /// An open's task runs. It outlives a purge of `cache`, whose directory
+    /// it may still make again.
+    in_flight: bool,
     hold: WriteHold,
+    /// Collected while the account is at rest, for the first pass after it.
+    held: Batch,
+    /// Saved rows wanted while at rest, asked for by that pass.
+    held_asks: Vec<SeedAsk>,
     /// Closed by the actor's shutdown: no pass opens or writes again.
     closed: bool,
 }
@@ -236,13 +258,16 @@ where
 /// The first step of `after_batch`, before the workspace's changes are
 /// taken: opens the cache of the signed-in user, waits for a busy
 /// directory, or writes what changed and asks for saved rows ([`seeds`]).
+/// At rest it opens nothing and only collects.
 pub(super) fn pass(actor: &mut Actor) {
     pass_with(actor, true);
 }
 
 /// [`pass`]; `seeds`: also ask for saved rows (not at the shutdown).
 fn pass_with(actor: &mut Actor, seeds_too: bool) {
-    if actor.cache.closed {
+    // The one gate of the account's cache files while suspended.
+    let at_rest = lifecycle::at_rest(actor);
+    if actor.cache.closed || (at_rest && !is_open(actor)) {
         return;
     }
     let user = actor.credentials.as_ref().map(|c| c.user_id.clone());
@@ -270,11 +295,20 @@ fn pass_with(actor: &mut Actor, seeds_too: bool) {
             let now = Instant::now();
             if actor.cache.hold.after_pass(rewrote, now) {
                 let batch = actor.cache.cache.collect(&actor.ws, now, None);
-                actor.cache.cache.write(batch);
+                let held = &mut actor.cache.held;
+                if held.is_empty() {
+                    *held = batch;
+                } else {
+                    held.merge(batch);
+                }
+                if !at_rest {
+                    let batch = std::mem::take(held);
+                    actor.cache.cache.write(batch);
+                }
             }
-            // Also while the writes are held: reading needs no write.
+            // Also while a failed write holds the writes.
             if seeds_too {
-                seeds(actor);
+                seeds(actor, at_rest);
             }
         }
     }
@@ -284,18 +318,22 @@ fn pass_with(actor: &mut Actor, seeds_too: bool) {
 /// or the account is not connected (the core's `seeds_wanted`, each
 /// instance once) get their saved rows: read in a task, posted back as
 /// `Seed` and applied by [`done`] only to the instance they were asked for.
-fn seeds(actor: &mut Actor) {
-    let asks = actor.cache.cache.seeds_wanted(&actor.ws);
-    if asks.is_empty() {
+/// At rest the asks are held.
+fn seeds(actor: &mut Actor, at_rest: bool) {
+    let wanted = actor.cache.cache.seeds_wanted(&actor.ws);
+    actor.cache.held_asks.extend(wanted);
+    if at_rest || actor.cache.held_asks.is_empty() {
         return;
     }
     let Some(handle) = actor.cache.cache.handle() else {
         return;
     };
-    for ask in asks {
-        let (handle, tx) = (handle.clone(), actor.done_tx.clone());
+    for ask in std::mem::take(&mut actor.cache.held_asks) {
+        let tx = actor.done_tx.clone();
+        // Queued here: the flush of a suspension covers it.
+        let read = handle.timeline(ask.key.clone());
         spawn(async move {
-            let rows = handle.timeline(ask.key.clone()).await.map(Box::new);
+            let rows = read.await.map(Box::new);
             // A dropped actor drops it.
             let _ = tx.send(Done::Cache(CacheDone::Seed { ask, rows }));
         });
@@ -318,7 +356,8 @@ fn wait_free(actor: &Actor) {
 }
 
 /// Opens the cache a pass asked for, in a task of its own.
-fn open(actor: &Actor, req: OpenRequest) {
+fn open(actor: &mut Actor, req: OpenRequest) {
+    actor.cache.in_flight = true;
     let (offline, tx, sid) = (
         actor.offline.clone(),
         actor.done_tx.clone(),
@@ -357,7 +396,10 @@ fn post_opened(
 
 pub(super) fn done(actor: &mut Actor, done: CacheDone) {
     match done {
-        CacheDone::Opened { user, dir, result } => opened(actor, user, &dir, *result),
+        CacheDone::Opened { user, dir, result } => {
+            actor.cache.in_flight = false;
+            opened(actor, user, &dir, *result);
+        }
         // Applied only to the timeline instance it was asked for (a late
         // one, of an earlier sign-in or a reset timeline, is dropped), and
         // only before its first page (`Timeline::seed_cached`).
@@ -413,26 +455,34 @@ pub(super) fn is_open(actor: &Actor) -> bool {
     actor.cache.cache.is_open()
 }
 
-/// Whether the account's cache is being opened (an open in flight; not a
-/// wait for a busy directory).
+/// Whether an open of the account's cache is in flight, also one purged
+/// meanwhile (not a wait for a busy directory).
 pub(super) fn is_opening(actor: &Actor) -> bool {
-    actor.cache.cache.is_opening()
+    actor.cache.in_flight
 }
 
 /// The suspension, at the end of a batch whose pass queued what it
 /// collected: queues the last batch (Later's data) on the open cache and
-/// returns a clone of its handle, for `suspend` to flush off the actor.
+/// returns a clone of its handle, for `suspend` to flush off the actor. At
+/// rest already (an earlier suspension was answered) nothing is queued.
 pub(super) fn suspended(actor: &Actor) -> Option<CacheHandle> {
     let handle = actor.cache.cache.handle()?.clone();
-    handle.write(AccountCache::final_batch(&actor.ws, None));
+    if !lifecycle::at_rest(actor) {
+        handle.write(AccountCache::final_batch(&actor.ws, None));
+    }
     Some(handle)
 }
 
 /// The actor's shutdown: what this batch changed is queued (the pass of an
 /// open cache, which asks for no saved rows), then the last batch, and the
 /// cache closes (its thread writes its queue and stops). No pass opens,
-/// writes or reads afterwards.
+/// writes or reads afterwards. At rest it closes without a write.
 pub(super) fn close(actor: &mut Actor) {
+    if lifecycle::at_rest(actor) {
+        actor.cache.closed = true;
+        actor.cache.cache = AccountCache::default();
+        return;
+    }
     if actor.cache.cache.is_open() {
         pass_with(actor, false);
     }
@@ -448,6 +498,8 @@ pub(super) fn purge(actor: &mut Actor) -> PathBuf {
     let dir = offline.dir(&actor.sid);
     let cache = std::mem::take(&mut actor.cache.cache);
     actor.cache.hold = WriteHold::default();
+    actor.cache.held = Batch::default();
+    actor.cache.held_asks.clear();
     let job = cache.into_purge(dir.clone(), &mut offline.lock());
     offline.spawn_delete(job, &actor.sid);
     dir

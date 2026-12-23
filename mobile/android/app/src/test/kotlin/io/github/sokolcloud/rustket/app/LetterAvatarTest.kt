@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -44,5 +45,26 @@ class LetterAvatarTest {
         assertNull(parse(alice.replace(">\nA\n<", "><")))
         assertNull(parse(alice.replace(">\nA\n<", ">&amp;<")))
         assertNull(parse(alice.replace(">\nA\n<", ">‮A<")))
+    }
+
+    /** `mobile/rules/letter-avatar.json`, which the facade's own rule (`letter_avatar.rs`) is tested with too. */
+    @Test
+    fun theRuleTableHolds() = RuleTable("letter-avatar.json", "letter").run("letter") { case ->
+        val svg = case.textOrAbsent("svg")
+        val base64 = case.textOrAbsent("base64")
+        if ((svg == null) == (base64 == null)) throw JsonException("not one of svg and base64")
+        val shows = when (val json = case.value("shows")) {
+            is Json.Null -> null
+            else -> JsonMembers(json, "shows").run {
+                LetterAvatar(colour(text("background")), colour(text("foreground")), text("text")).also { end() }
+            }
+        }
+        shows to LetterAvatars.parse(svg?.toByteArray() ?: Base64.getDecoder().decode(base64))
+    }
+
+    /** `AARRGGBB`, as the table writes a colour. */
+    private fun colour(hex: String): Long {
+        if (!Regex("[0-9A-F]{8}").matches(hex)) throw JsonException("no colour: $hex")
+        return hex.toLong(16)
     }
 }

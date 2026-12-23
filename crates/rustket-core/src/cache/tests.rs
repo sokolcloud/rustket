@@ -705,6 +705,30 @@ async fn worker_reads_writes_and_destroys() {
     assert!(!dir.exists());
 }
 
+/// The read of a timeline, which stamps it as used, is queued by the call:
+/// a flush after it covers it though nobody awaited the rows yet.
+#[tokio::test]
+async fn a_flush_covers_a_timeline_read_not_polled_yet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("srv");
+    let h = CacheHandle::open(dir.clone(), "u1".into(), None)
+        .await
+        .unwrap()
+        .handle;
+    for rid in ["A", "B"] {
+        h.write(Batch {
+            timelines: vec![timeline(rid, messages(rid, 2))],
+            ..Default::default()
+        });
+        assert!(h.flush_blocking(std::time::Duration::from_secs(10)));
+    }
+    let rows = h.timeline(TimelineKey::room("A"));
+    assert!(h.flush_blocking(std::time::Duration::from_secs(10)));
+    let newest = open(&dir, "u1").timeline_keys().unwrap().remove(0);
+    assert_eq!(newest.rid, "A");
+    assert_eq!(rows.await.unwrap().messages.len(), 2);
+}
+
 // --- workspace -------------------------------------------------------------------
 
 fn cached_workspace() -> Workspace {

@@ -189,6 +189,8 @@ class KeyResetTest {
         val signIn = function(dialogs, "fun ConfirmDialog(")
         assertTrue(signIn.contains("text = {\n            DialogText {\n                Text(str(R.string.deeplink_confirm_question)"))
         assertTrue(signIn.contains("str(R.string.mobile_confirm_warning)"))
+        // An account without a user name does not pass for one with only a display name.
+        assertTrue(signIn.contains("                Text(str(R.string.mobile_confirm_username, confirmation.username ?: \"—\"))"))
         val link = function(dialogs, "fun WarningDialog(")
         assertTrue(link.contains("text = { DialogText { Text(tr(warning.body)) } },"))
         val remove = function(dialogs, "fun RemoveServerDialog(")

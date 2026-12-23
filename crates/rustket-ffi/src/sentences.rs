@@ -1,12 +1,128 @@
-//! The sentence for each error, as a key with its arguments. The iOS app takes
-//! its error sentences from here; the Android app has the same table in Kotlin
-//! (`ErrorText` in `Texts.kt`), and `RuleParityTest.kt` compares the two.
+//! The sentence for each error, for each state of the connection and the sync,
+//! and for each reason of a sign-out, as a key with its arguments. The iOS app
+//! takes its sentences from here; the Android app has the same tables in Kotlin
+//! (`ErrorText`, `StatusText` and `Countdown` in `Texts.kt`), and
+//! `RuleParityTest.kt` compares the two.
 //!
 //! No `match` over an enum of the facade has a default branch: a new variant
 //! does not compile until it has a sentence.
 
+use crate::dto::account::{Connection, SignedOutReason, SyncStatus};
 use crate::dto::text::LocalizedText;
 use crate::error::{AuthRejection, ErrorInfo, ErrorKind, FfiError, Refusal, StorageFailure};
+
+/// One line about the connection or the sync (`Connection.line`,
+/// `SyncStatus.line`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct StatusLine {
+    pub text: LocalizedText,
+    /// When the next attempt follows, in whole seconds; `None` when that is
+    /// not known or due now.
+    pub detail: Option<LocalizedText>,
+    /// Whether the line offers `Account.reconnect`.
+    pub retry: bool,
+}
+
+impl StatusLine {
+    fn new(text: LocalizedText) -> Self {
+        Self {
+            text,
+            detail: None,
+            retry: false,
+        }
+    }
+}
+
+#[uniffi::export]
+impl Connection {
+    /// The line that says it. `suspended`: the account's phase is
+    /// `Suspended`, which is all there is to say then. `elapsed_ms`: the time
+    /// since the state arrived, by a monotonic clock (`retry_in_ms` counts
+    /// from then); a negative one counts as 0. The reason of a lost connection
+    /// is given from the second attempt on: a failure that passes at once
+    /// flashes no error.
+    pub fn line(&self, suspended: bool, elapsed_ms: i64) -> StatusLine {
+        let key = LocalizedText::new;
+        if suspended {
+            return StatusLine::new(key("mobile.connection.suspended"));
+        }
+        match self {
+            Connection::Offline => StatusLine::new(key("connection.offline")),
+            Connection::Connecting => StatusLine::new(key("connection.connecting")),
+            Connection::Online => StatusLine::new(key("mobile.connection.online")),
+            Connection::Reconnecting {
+                attempt,
+                retry_in_ms,
+                reason,
+            } => {
+                let number = attempt.to_string();
+                let text = match reason.as_ref().filter(|_| *attempt >= 2) {
+                    Some(reason) => key("connection.reconnecting_reason")
+                        .text("attempt", number)
+                        .localized("error", reason.text()),
+                    None => key("connection.reconnecting").text("attempt", number),
+                };
+                StatusLine {
+                    text,
+                    detail: retry_in_ms.and_then(|ms| next_attempt(ms, elapsed_ms)),
+                    retry: true,
+                }
+            }
+            Connection::Failed { error } => StatusLine {
+                text: key("connection.failed").localized("error", error.text()),
+                detail: None,
+                retry: true,
+            },
+        }
+    }
+}
+
+#[uniffi::export]
+impl SyncStatus {
+    /// The line that says it, `None` when there is nothing to say: idle
+    /// without a live connection. `online`: the connection of the same state
+    /// is `Online`. `elapsed_ms` as in `Connection.line`. It never offers a
+    /// retry.
+    pub fn line(&self, online: bool, elapsed_ms: i64) -> Option<StatusLine> {
+        let key = LocalizedText::new;
+        match self {
+            SyncStatus::Idle => online.then(|| StatusLine::new(key("mobile.sync.idle"))),
+            SyncStatus::Loading => Some(StatusLine::new(key("app.loading_rooms"))),
+            SyncStatus::Retrying {
+                attempt: _,
+                retry_in_ms,
+                error,
+            } => Some(StatusLine {
+                text: key("connection.sync_failed").localized("error", error.text()),
+                detail: next_attempt(*retry_in_ms, elapsed_ms),
+                retry: false,
+            }),
+        }
+    }
+}
+
+#[uniffi::export]
+impl SignedOutReason {
+    /// Why the server ended the session, for above the login form.
+    pub fn text(&self) -> LocalizedText {
+        LocalizedText::new(match self {
+            SignedOutReason::SessionExpired => "app.session_expired",
+            SignedOutReason::ForceLogout => "app.force_logout",
+            SignedOutReason::Rejected => "mobile.login.rejected",
+        })
+    }
+}
+
+/// The whole seconds left of `retry_in_ms` after `elapsed_ms`, rounded up;
+/// `None` once it has passed.
+fn next_attempt(retry_in_ms: u64, elapsed_ms: i64) -> Option<LocalizedText> {
+    // Both are 0 or more, so the difference fits. A time beyond `i64` counts
+    // as `i64::MAX`, as in the Kotlin table.
+    let left = i64::try_from(retry_in_ms).unwrap_or(i64::MAX) - elapsed_ms.max(0);
+    let seconds = left / 1000 + i64::from(left % 1000 > 0);
+    (seconds > 0)
+        .then(|| LocalizedText::new("mobile.connection.next_attempt").count("count", seconds))
+}
 
 #[uniffi::export]
 impl FfiError {
@@ -79,6 +195,41 @@ impl ErrorInfo {
     /// their own doing.
     pub fn worth_telling(&self) -> bool {
         self.kind != ErrorKind::Cancelled
+    }
+
+    /// Whether the failure may pass by itself, so that the same call can
+    /// succeed later. A link to an account that failed so in
+    /// `Rustket.handle_url` can be opened again.
+    pub fn transient(&self) -> bool {
+        match &self.kind {
+            ErrorKind::Network
+            | ErrorKind::Timeout
+            | ErrorKind::Server
+            | ErrorKind::RateLimited { .. } => true,
+            ErrorKind::Internal
+            | ErrorKind::InvalidArgument
+            | ErrorKind::Unsupported
+            | ErrorKind::NotInitialized
+            | ErrorKind::InvalidUrl
+            | ErrorKind::Certificate { .. }
+            | ErrorKind::Tls
+            | ErrorKind::NotRocketChat
+            | ErrorKind::Unauthorized { .. }
+            | ErrorKind::TwoFactorInvalid
+            | ErrorKind::NoLoginInProgress
+            | ErrorKind::NotSignedIn
+            | ErrorKind::NotConnected
+            | ErrorKind::UnknownServer
+            | ErrorKind::UnknownRoom
+            | ErrorKind::ServerExists { .. }
+            | ErrorKind::EncryptionRequired
+            | ErrorKind::MessageTooLong { .. }
+            | ErrorKind::Refused { .. }
+            | ErrorKind::Storage { .. }
+            | ErrorKind::Cancelled
+            | ErrorKind::AccountStopped
+            | ErrorKind::CleartextNotAllowed => false,
+        }
     }
 }
 
@@ -400,6 +551,224 @@ mod tests {
         }
     }
 
+    /// The exported entry has the arguments of `t`, in its order, and so have
+    /// the texts inside it.
+    fn assert_exported(exported: &rustket_l10n::Catalog, t: &LocalizedText) {
+        let entry = exported
+            .get(&t.key)
+            .unwrap_or_else(|| panic!("{} is not exported", t.key));
+        let passed: Vec<_> = t.args.iter().map(|a| a.name.clone()).collect();
+        assert_eq!(passed, entry.args, "{}", t.key);
+        let mut count = false;
+        for a in &t.args {
+            match &a.value {
+                TextValue::Count { .. } => count = true,
+                TextValue::Localized { value } => assert_exported(exported, value),
+                TextValue::Text { .. } => {}
+            }
+        }
+        assert_eq!(count, entry.is_plural(), "{}", t.key);
+    }
+
+    fn reconnecting(attempt: u32, retry_in_ms: Option<u64>, why: Option<ErrorKind>) -> Connection {
+        Connection::Reconnecting {
+            attempt,
+            retry_in_ms,
+            reason: why.map(info),
+        }
+    }
+
+    fn info(kind: ErrorKind) -> ErrorInfo {
+        ErrorInfo { kind, reason: None }
+    }
+
+    fn retrying(retry_in_ms: u64, error: ErrorKind) -> SyncStatus {
+        SyncStatus::Retrying {
+            attempt: 1,
+            retry_in_ms,
+            error: info(error),
+        }
+    }
+
+    /// Every connection there is, with every error it can carry.
+    fn connections() -> Vec<Connection> {
+        fn _complete(c: &Connection) {
+            match c {
+                Connection::Offline
+                | Connection::Connecting
+                | Connection::Online
+                | Connection::Reconnecting { .. }
+                | Connection::Failed { .. } => {}
+            }
+        }
+        let mut all = vec![
+            Connection::Offline,
+            Connection::Connecting,
+            Connection::Online,
+        ];
+        for attempt in 0..4 {
+            for retry in [None, Some(0), Some(5_000)] {
+                all.push(reconnecting(attempt, retry, None));
+                all.extend(
+                    kinds()
+                        .into_iter()
+                        .map(|k| reconnecting(attempt, retry, Some(k))),
+                );
+            }
+        }
+        all.extend(
+            kinds()
+                .into_iter()
+                .map(|k| Connection::Failed { error: info(k) }),
+        );
+        all
+    }
+
+    fn syncs() -> Vec<SyncStatus> {
+        fn _complete(s: &SyncStatus) {
+            match s {
+                SyncStatus::Idle | SyncStatus::Loading | SyncStatus::Retrying { .. } => {}
+            }
+        }
+        let mut all = vec![SyncStatus::Idle, SyncStatus::Loading];
+        for retry in [0, 5_000] {
+            all.extend(kinds().into_iter().map(|k| retrying(retry, k)));
+        }
+        all
+    }
+
+    fn signed_out() -> impl IntoIterator<Item = SignedOutReason> {
+        all!(SignedOutReason: SessionExpired, ForceLogout, Rejected)
+    }
+
+    #[test]
+    fn every_line_is_exported_with_its_arguments() {
+        let exported = rustket_l10n::load(&rustket_l10n::repo_root()).unwrap();
+        let connections = connections();
+        let syncs = syncs();
+        let lines = [false, true].into_iter().flat_map(|flag| {
+            let connections = connections.iter().map(move |c| c.line(flag, 0));
+            connections.chain(syncs.iter().filter_map(move |s| s.line(flag, 0)))
+        });
+        for line in lines {
+            assert_exported(&exported, &line.text);
+            if let Some(detail) = &line.detail {
+                assert_exported(&exported, detail);
+            }
+        }
+        for reason in signed_out() {
+            assert_exported(&exported, &reason.text());
+        }
+    }
+
+    #[test]
+    fn the_line_of_each_connection() {
+        use Connection as C;
+        let failed = C::Failed {
+            error: info(ErrorKind::Network),
+        };
+        for (connection, key, retry) in [
+            (C::Offline, "connection.offline", false),
+            (C::Connecting, "connection.connecting", false),
+            (C::Online, "mobile.connection.online", false),
+            (reconnecting(1, None, None), "connection.reconnecting", true),
+            (failed, "connection.failed", true),
+        ] {
+            let line = connection.line(false, 0);
+            assert_eq!((line.text.key.as_str(), line.retry), (key, retry));
+            assert_eq!(line.detail, None);
+            // Suspended is all there is to say.
+            assert_eq!(
+                connection.line(true, 0),
+                StatusLine::new(LocalizedText::new("mobile.connection.suspended"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_lost_connection_gives_its_reason_from_the_second_attempt_on() {
+        for attempt in 0..4 {
+            let line = reconnecting(attempt, None, Some(ErrorKind::Timeout)).line(false, 0);
+            let number = attempt.to_string();
+            let wanted = if attempt < 2 {
+                LocalizedText::new("connection.reconnecting").text("attempt", number)
+            } else {
+                LocalizedText::new("connection.reconnecting_reason")
+                    .text("attempt", number)
+                    .localized("error", LocalizedText::new("errors.timeout"))
+            };
+            assert_eq!(line.text, wanted);
+        }
+    }
+
+    #[test]
+    fn the_line_of_each_sync() {
+        let line = |key| Some(StatusLine::new(LocalizedText::new(key)));
+        assert_eq!(SyncStatus::Idle.line(true, 0), line("mobile.sync.idle"));
+        assert_eq!(SyncStatus::Idle.line(false, 0), None);
+        for online in [false, true] {
+            assert_eq!(
+                SyncStatus::Loading.line(online, 0),
+                line("app.loading_rooms")
+            );
+            let failed = StatusLine {
+                text: LocalizedText::new("connection.sync_failed")
+                    .localized("error", LocalizedText::new("errors.network")),
+                detail: next_attempt(4_000, 1_500),
+                retry: false,
+            };
+            assert_eq!(
+                retrying(4_000, ErrorKind::Network).line(online, 1_500),
+                Some(failed)
+            );
+        }
+    }
+
+    /// Seconds are rounded up; at 0 there is no detail.
+    #[test]
+    fn the_next_attempt_is_counted_down() {
+        const MAX: i64 = i64::MAX;
+        let end = MAX.unsigned_abs();
+        for (retry, elapsed, seconds) in [
+            (0, 0, None),
+            (0, -5, None),
+            (1, 0, Some(1)),
+            (999, 0, Some(1)),
+            (1_000, 0, Some(1)),
+            (1_001, 0, Some(2)),
+            (1_001, 1, Some(1)),
+            (10_000, -5, Some(10)),
+            (10_000, i64::MIN, Some(10)),
+            (10_000, 2_500, Some(8)),
+            (10_000, 9_999, Some(1)),
+            (10_000, 10_000, None),
+            (10_000, MAX, None),
+            (end, 0, Some(MAX / 1000 + 1)),
+            (end + 1, 0, Some(MAX / 1000 + 1)),
+            (u64::MAX, 0, Some(MAX / 1000 + 1)),
+            (u64::MAX, MAX, None),
+        ] {
+            let wanted = seconds
+                .map(|s| LocalizedText::new("mobile.connection.next_attempt").count("count", s));
+            let lost = reconnecting(1, Some(retry), None).line(false, elapsed);
+            assert_eq!(lost.detail, wanted, "{retry} after {elapsed}");
+            let sync = retrying(retry, ErrorKind::Network).line(true, elapsed);
+            assert_eq!(sync.unwrap().detail, wanted, "{retry} after {elapsed}");
+        }
+    }
+
+    #[test]
+    fn each_reason_of_a_sign_out_has_its_own_sentence() {
+        use SignedOutReason as R;
+        for (reason, key) in [
+            (R::SessionExpired, "app.session_expired"),
+            (R::ForceLogout, "app.force_logout"),
+            (R::Rejected, "mobile.login.rejected"),
+        ] {
+            assert_eq!(reason.text(), LocalizedText::new(key));
+        }
+    }
+
     #[test]
     fn a_thrown_error_keeps_its_kind_and_reason() {
         let info = FfiError::Server { reason: "r".into() }.info();
@@ -424,6 +793,22 @@ mod tests {
             let told = kind != ErrorKind::Cancelled;
             let info = ErrorInfo { kind, reason: None };
             assert_eq!(info.worth_telling(), told, "{info:?}");
+        }
+    }
+
+    /// The kinds that pass, out of every kind there is.
+    #[test]
+    fn four_kinds_may_pass() {
+        use ErrorKind as K;
+        let mut passing = vec![K::Network, K::Timeout, K::Server];
+        passing.extend([Some(5_000), Some(500_000), None].map(limited));
+        for kind in kinds() {
+            let passes = passing.contains(&kind);
+            for reason in [None, Some("why".to_owned())] {
+                let kind = kind.clone();
+                let info = ErrorInfo { kind, reason };
+                assert_eq!(info.transient(), passes, "{info:?}");
+            }
         }
     }
 

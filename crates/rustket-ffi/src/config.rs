@@ -8,6 +8,7 @@
 //! waits until the thread has saved what was queued.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ enum Cmd {
 pub(crate) struct ConfigStore {
     dir: PathBuf,
     loaded: OnceCell<()>,
+    /// Asked for by `Rustket.clean_first_start` (`first_start`).
+    clean_first: AtomicBool,
     config: Mutex<Option<AppConfig>>,
     /// Held under `config`'s lock while sending, so copies queue in edit order.
     /// `None` only while dropping.
@@ -56,6 +59,7 @@ impl ConfigStore {
         Ok(Self {
             dir,
             loaded: OnceCell::new(),
+            clean_first: AtomicBool::new(false),
             config: Mutex::new(None),
             tx: Some(tx),
             writer: Some(thread),
@@ -66,22 +70,44 @@ impl ConfigStore {
 
     /// Loads the file on a blocking thread on the first call; later calls
     /// return at once. A missing file gives the defaults; an unparsable one is
-    /// moved aside by `AppConfig::load`.
+    /// moved aside by `AppConfig::load`. After [`Self::clean_if_first`] a
+    /// first start (`AppConfig::never_saved`) also records, once and with the
+    /// load itself, that the secrets left by an earlier installation have to
+    /// go.
     pub(crate) async fn load(&self) -> Result<(), FfiError> {
         self.loaded
             .get_or_try_init(|| async {
                 let dir = self.dir.clone();
-                let config = tokio::task::spawn_blocking(move || AppConfig::load(&dir))
+                let clean = self.clean_first.load(Ordering::SeqCst);
+                let read = move || {
+                    let first = clean && AppConfig::never_saved(&dir);
+                    AppConfig::load(&dir).map(|mut config| {
+                        let first = first && config.servers.is_empty();
+                        config.secret_leftovers_pending |= first;
+                        (config, first)
+                    })
+                };
+                let (config, first) = tokio::task::spawn_blocking(read)
                     .await
                     .map_err(|_| FfiError::internal("loading the config failed"))?
                     .map_err(|e| {
                         FfiError::internal(format!("cannot load the config: {}", log_safe(&e)))
                     })?;
-                *self.lock() = Some(config);
+                let mut guard = self.lock();
+                if first {
+                    self.send(Cmd::Save(Box::new(config.clone())));
+                }
+                *guard = Some(config);
                 Ok(())
             })
             .await
             .map(|_| ())
+    }
+
+    /// Asks the first [`Self::load`] to look for a first start; does nothing
+    /// after it.
+    pub(crate) fn clean_if_first(&self) {
+        self.clean_first.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn is_loaded(&self) -> bool {
