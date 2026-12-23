@@ -54,7 +54,7 @@ use tokio::sync::broadcast;
 
 use crate::config::ServerId;
 use crate::secrets::SecretStore;
-use room::RoomCrypto;
+use room::{HeldKey, RoomCrypto, proven_over};
 
 #[cfg(test)]
 use crate::secrets::SecretError;
@@ -64,16 +64,43 @@ use rocketchat::models::MessageAttachment;
 /// Room keys usable for synchronous decryption.
 #[derive(Debug, Default, Clone)]
 struct RoomKeySet {
-    current: Option<RoomKey>,
-    old: Vec<RoomKey>,
+    current: Option<HeldKey>,
+    old: Vec<HeldKey>,
 }
 
 impl RoomKeySet {
-    fn by_kid(&self, kid: &str) -> Option<&RoomKey> {
-        self.current
+    /// The keys to try on a message under `kid`: all with this id (the
+    /// current one first), else the current key; and whether one had the id.
+    fn candidates(&self, kid: Option<&str>) -> (Vec<&HeldKey>, bool) {
+        let named: Vec<&HeldKey> = self
+            .current
             .iter()
-            .chain(self.old.iter())
-            .find(|k| k.kid == kid)
+            .chain(&self.old)
+            .filter(|k| Some(k.kid.as_str()) == kid)
+            .collect();
+        if named.is_empty() {
+            (self.current.iter().collect(), false)
+        } else {
+            (named, true)
+        }
+    }
+
+    /// The key to encrypt with: the current one, unless a message has opened
+    /// meanwhile with the one it replaced.
+    fn sending(&self) -> Option<&HeldKey> {
+        let current = self.current.as_ref()?;
+        Some(proven_over(current, self.old.iter()))
+    }
+
+    /// The same keys in the same order.
+    fn same(&self, other: &Self) -> bool {
+        let is = |a: &HeldKey, b: &HeldKey| a.is(b);
+        match (&self.current, &other.current) {
+            (Some(a), Some(b)) if !is(a, b) => return false,
+            (Some(_), None) | (None, Some(_)) => return false,
+            _ => {}
+        }
+        self.old.len() == other.old.len() && self.old.iter().zip(&other.old).all(|(a, b)| is(a, b))
     }
 }
 
@@ -84,6 +111,8 @@ struct RoomSummary {
     waiting: Option<Vec<String>>,
     has_key: bool,
     encrypted: bool,
+    /// More members wait for the key than one round serves.
+    more_waiting: bool,
 }
 
 struct Account {
@@ -371,13 +400,28 @@ impl<A: E2eApi> E2eManager<A> {
     }
 }
 
+/// Most members a room's keys are wrapped for in one round (the server
+/// lists as many at a time).
+const USERS_PER_ROUND: usize = 50;
+
+/// Longest id (of a key or a member) that goes into a distribution. A real
+/// one is a UUID or shorter.
+const MAX_SHARED_ID: usize = 128;
+
 /// Wraps the current (and old) room keys for each member's public key on a
-/// blocking thread. Members whose key cannot be used are skipped.
+/// blocking thread, for [`USERS_PER_ROUND`] members picked at random.
+/// Members whose key cannot be used are skipped.
 async fn wrap_for_users(
     current: RoomKey,
-    old: Vec<(RoomKey, String)>,
-    users: Vec<UserPublicKeyEntry>,
+    mut old: Vec<(RoomKey, String)>,
+    mut users: Vec<UserPublicKeyEntry>,
 ) -> Vec<SuggestedKey> {
+    if current.kid.len() > MAX_SHARED_ID {
+        return Vec::new();
+    }
+    old.retain(|(k, _)| k.kid.len() <= MAX_SHARED_ID);
+    users.retain(|u| u.user_id.len() <= MAX_SHARED_ID);
+    distribution::sample(&mut users, USERS_PER_ROUND);
     let r = blocking(move || {
         users
             .into_iter()

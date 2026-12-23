@@ -203,7 +203,7 @@
     "e2e.edit_unreadable": "This encrypted message cannot be edited here",
     "e2e.enable_encryption": "Enable encryption",
     "e2e.enable_room": "Enable encryption",
-    "e2e.enable_room_body": "Enable end-to-end encryption for this room? Messages and files will be readable only by members whose devices hold the room key. Search, link previews and some actions do not work with encrypted content.",
+    "e2e.enable_room_body": "Enable end-to-end encryption for this room? Messages and files will be stored encrypted and open only for members whose devices hold the room key. This does not protect against somebody who controls the server. Search, link previews and some actions do not work with encrypted content.",
     "e2e.enable_room_confirm": "Enable",
     "e2e.enabled_for_room": "Encryption enabled for this room",
     "e2e.enabled_toast": "End-to-end encryption enabled",

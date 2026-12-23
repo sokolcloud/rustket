@@ -641,7 +641,7 @@ public enum L10n {
     /// Enable encryption
     public static let e2e_enable_room = LocalizedText(key: "e2e.enable_room", args: [])
 
-    /// Enable end-to-end encryption for this room? Messages and files will be readable only by members whose devices hold the room key. Search, link previews and some actions do not work with encrypted content.
+    /// Enable end-to-end encryption for this room? Messages and files will be stored encrypted and open only for members whose devices hold the room key. This does not protect against somebody who controls the server. Search, link previews and some actions do not work with encrypted content.
     public static let e2e_enable_room_body = LocalizedText(key: "e2e.enable_room_body", args: [])
 
     /// Enable

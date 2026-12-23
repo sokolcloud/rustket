@@ -72,6 +72,8 @@ struct MockState {
     room_key_ids: HashMap<String, String>,
     without_key: HashMap<String, Vec<UserPublicKeyEntry>>,
     waiting: HashMap<String, Vec<UserPublicKeyEntry>>,
+    /// A room nobody asked about, in every answer.
+    extra_waiting: Option<(String, Vec<UserPublicKeyEntry>)>,
     accept_error: Option<String>,
     calls: Vec<String>,
     uploaded: Vec<(String, String, bool)>,
@@ -187,6 +189,7 @@ impl E2eApi for MockApi {
         Ok(room_ids
             .iter()
             .filter_map(|r| s.waiting.get(r).map(|u| (r.clone(), u.clone())))
+            .chain(s.extra_waiting.clone())
             .collect())
     }
     async fn provide_users_suggested_group_keys(
@@ -248,6 +251,14 @@ fn manager(api: &MockApi, store: &Arc<MemoryStore>) -> E2eManager<MockApi> {
 
 /// A manager whose account is ready with my fixture key (cached + on server).
 async fn ready_manager() -> (E2eManager<MockApi>, MockApi, Arc<MemoryStore>) {
+    let (m, api, store) = manager_with_my_keys();
+    m.start().await.unwrap();
+    assert_eq!(m.account_state(), AccountE2eState::Ready);
+    (m, api, store)
+}
+
+/// [`ready_manager`] before its start.
+fn manager_with_my_keys() -> (E2eManager<MockApi>, MockApi, Arc<MemoryStore>) {
     let k = keys();
     let api = MockApi::default();
     api.st().my_keys = MyKeys {
@@ -262,8 +273,6 @@ async fn ready_manager() -> (E2eManager<MockApi>, MockApi, Arc<MemoryStore>) {
         )
         .unwrap();
     let m = manager(&api, &store);
-    m.start().await.unwrap();
-    assert_eq!(m.account_state(), AccountE2eState::Ready);
     (m, api, store)
 }
 
@@ -748,6 +757,16 @@ async fn accept_uses_suggested_old_keys_when_none_exist() {
         ts: None,
         e2e_key: old.wrap_for(&me).unwrap(),
     }]);
+    // An offered old key whose id is not the one it is wrapped under.
+    let misnamed = RoomKey::generate();
+    s.suggested_old_room_keys
+        .as_mut()
+        .unwrap()
+        .push(OldRoomKey {
+            e2e_key_id: "another-id".into(),
+            ts: None,
+            e2e_key: misnamed.wrap_for(&me).unwrap(),
+        });
     m.update_subscription(&s).await;
     let msg = e2e_msg(
         "o",
@@ -755,6 +774,11 @@ async fn accept_uses_suggested_old_keys_when_none_exist() {
         1,
     );
     assert_eq!(text(&m.decrypt_message(&msg)), "old");
+    let other = misnamed.with_kid("another-id");
+    assert_eq!(
+        m.decrypt_message(&by_other(&other, "x")),
+        DecryptResult::Failed(DecryptFailure::NoKey)
+    );
 }
 
 #[tokio::test]
@@ -1928,4 +1952,493 @@ async fn encrypted_sends_the_gate_would_remove_are_refused() {
         m.upload_message_content(RID, &up, &uploaded, "caption", None)
             .is_ok()
     );
+}
+
+/// A message of the other member with `t` as its id and text.
+fn by_other(key: &RoomKey, t: &str) -> Message {
+    let mut m = e2e_msg(t, enc(key, t), 1);
+    m.u.id = OTHER.into();
+    m
+}
+
+/// A ready room whose key came from the own subscription.
+async fn ready_room(key: &RoomKey) -> (E2eManager<MockApi>, MockApi, String) {
+    let (m, api, _) = ready_manager().await;
+    let wrapped = key.wrap_for(&my_public()).unwrap();
+    m.update_room(&room(Some(&key.kid))).await;
+    m.update_subscription(&sub(Some(wrapped.clone()), None))
+        .await;
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    api.st().calls.clear();
+    (m, api, wrapped)
+}
+
+/// Whether what this client sends in the room opens with `key`.
+fn sends_with(m: &E2eManager<MockApi>, key: &RoomKey) -> bool {
+    let out = m.encrypt_outgoing(RID, "x").unwrap();
+    let env = rocketchat::e2e::EncryptedContent::from_value(&out.content).unwrap();
+    key.decrypt_json(&env).is_ok()
+}
+
+/// The accept call names only the room, so an offer of the key the server
+/// holds for us already is answered with no call. When the server holds
+/// none, it is accepted.
+#[tokio::test]
+async fn an_equal_offer_makes_no_call() {
+    let key = RoomKey::generate();
+    let (m, api, own) = ready_room(&key).await;
+    let offer = key.wrap_for(&my_public()).unwrap();
+    assert_ne!(offer, own);
+    for _ in 0..2 {
+        m.update_subscription(&sub(Some(own.clone()), Some(offer.clone())))
+            .await;
+    }
+    assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+    assert!(sends_with(&m, &key));
+    m.update_subscription(&sub(None, Some(offer))).await;
+    assert_eq!(api.st().calls, ["accept"]);
+    assert!(sends_with(&m, &key));
+}
+
+/// Whether the next start (a new manager) with `stored` as the own key opens
+/// `msg`.
+async fn opens_after_a_restart(stored: &str, kid: &str, msg: &Message) -> bool {
+    let (m, _, _) = ready_manager().await;
+    m.update_room(&room(Some(kid))).await;
+    m.update_subscription(&sub(Some(stored.to_owned()), None))
+        .await;
+    matches!(m.decrypt_message(msg), DecryptResult::Decrypted(_))
+}
+
+/// An offer that waits when the app starts is judged before any message was
+/// opened: while the server holds our key, another one is refused all the
+/// same, however often it is offered, and the history opens at the next start.
+#[tokio::test]
+async fn a_waiting_offer_never_replaces_a_stored_key() {
+    for kid in [RoomKey::generate().kid, "eyJhbGciOiJB".to_owned()] {
+        let key = RoomKey::generate().with_kid(kid.clone());
+        let own = key.wrap_for(&my_public()).unwrap();
+        let offer = || {
+            let other = RoomKey::generate().with_kid(kid.clone());
+            other.wrap_for(&my_public()).unwrap()
+        };
+        let (m, api, _) = manager_with_my_keys();
+        m.load(
+            &[room(Some(&kid))],
+            &[sub(Some(own.clone()), Some(offer()))],
+        )
+        .await;
+        m.start().await.unwrap();
+        assert!(api.called("reject") && !api.called("accept"));
+        for _ in 0..12 {
+            m.update_subscription(&sub(Some(own.clone()), Some(offer())))
+                .await;
+        }
+        assert!(!api.called("accept") && !api.called("update_group_key"));
+        assert!(sends_with(&m, &key));
+        let msg = by_other(&key, "m1");
+        assert_eq!(text(&m.decrypt_message(&msg)), "m1");
+        assert!(opens_after_a_restart(&own, &kid, &msg).await);
+    }
+}
+
+/// An old key under the id of the room's key opens nothing and never becomes
+/// the current one, wherever it came from.
+#[tokio::test]
+async fn an_old_key_under_the_rooms_id_is_not_used() {
+    let key = RoomKey::generate();
+    let own = key.wrap_for(&my_public()).unwrap();
+    let other = RoomKey::generate().with_kid(key.kid.clone());
+    let list = Some(vec![old_key(&other, &key.kid, RcDate::now())]);
+    for offered in [false, true] {
+        let (m, api, _) = ready_manager().await;
+        api.st().calls.clear();
+        let mut s = sub(Some(own.clone()), None);
+        if offered {
+            s.e2e_suggested_key = Some(key.wrap_for(&my_public()).unwrap());
+            s.suggested_old_room_keys = list.clone();
+        } else {
+            s.old_room_keys = list.clone();
+        }
+        // The subscription may come before the room names its key.
+        m.update_subscription(&s).await;
+        assert_eq!(
+            m.decrypt_message(&by_other(&other, "x")),
+            DecryptResult::Failed(DecryptFailure::KeyError)
+        );
+        m.update_room(&room(Some(&key.kid))).await;
+        m.update_subscription(&s).await;
+        assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+        assert!(sends_with(&m, &key));
+    }
+}
+
+/// Under an id all keys share, an old key may have the room's id: it opens
+/// its messages, and never becomes the current one.
+#[tokio::test]
+async fn an_old_key_under_a_shared_id_only_opens_messages() {
+    let key = RoomKey::generate().with_kid("eyJhbGciOiJB");
+    let (m, api, own) = ready_room(&key).await;
+    let old = RoomKey::generate().with_kid(key.kid.clone());
+    let mut s = sub(Some(own), None);
+    s.old_room_keys = Some(vec![old_key(&old, &old.kid, RcDate::now())]);
+    m.update_subscription(&s).await;
+    assert_eq!(text(&m.decrypt_message(&by_other(&old, "m1"))), "m1");
+    m.update_subscription(&s).await;
+    assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+    assert!(sends_with(&m, &key));
+}
+
+/// An offer of the key held already may bring old keys the server has none
+/// of: they open their messages, no call is made, and they are not handed on.
+#[tokio::test]
+async fn an_equal_offer_brings_its_old_keys() {
+    let (key, old) = (RoomKey::generate(), RoomKey::generate());
+    let (m, api, own) = ready_room(&key).await;
+    // First as the list gives it, without the old keys, then as the event.
+    let mut s = sub(Some(own), Some(key.wrap_for(&my_public()).unwrap()));
+    m.update_subscription(&s).await;
+    s.suggested_old_room_keys = Some(vec![old_key(&old, &old.kid, RcDate::now())]);
+    m.update_subscription(&s).await;
+    assert_eq!(text(&m.decrypt_message(&by_other(&old, "m1"))), "m1");
+    assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+    assert!(sends_with(&m, &key));
+    api.st()
+        .waiting
+        .insert(RID.into(), vec![waiting_user(OTHER)]);
+    assert_eq!(m.distribute_rooms(vec![RID.into()]).await.unwrap(), 1);
+    let provided = api.st().provided.clone();
+    assert!(provided[0][RID][0].old_keys.is_empty());
+}
+
+/// Offered old keys that open nothing are looked at once, not with every
+/// update; other ones are looked at again.
+#[tokio::test]
+async fn offered_old_keys_are_looked_at_once() {
+    let (key, old) = (RoomKey::generate(), RoomKey::generate());
+    let (m, _, own) = ready_room(&key).await;
+    let stranger = UserPrivateKey::from_jwk_str(&keys().other_private).unwrap();
+    let mut entry = old_key(&old, &old.kid, RcDate::now());
+    entry.e2e_key = old.wrap_for(&stranger.public_key()).unwrap();
+    let mut s = sub(Some(own), Some(key.wrap_for(&my_public()).unwrap()));
+    s.suggested_old_room_keys = Some(vec![entry]);
+    let left = async |m: &E2eManager<MockApi>| {
+        let cell = m.room_cell(RID);
+        let rc = cell.lock().await;
+        assert!(rc.offered_old.is_empty());
+        rc.new_offered_old(RcDate::now()).is_some()
+    };
+    for _ in 0..2 {
+        m.update_subscription(&s).await;
+        assert!(!left(&m).await);
+    }
+    s.suggested_old_room_keys = Some(vec![old_key(&old, &old.kid, RcDate::now())]);
+    m.update_subscription(&s).await;
+    assert_eq!(text(&m.decrypt_message(&by_other(&old, "m1"))), "m1");
+}
+
+/// Another key under the id of ours is refused, offered or stored as our own,
+/// when ours has opened a message, and ours is written back, once for each
+/// refused one.
+#[tokio::test]
+async fn another_key_under_our_id_is_refused() {
+    let key = RoomKey::generate();
+    let (m, api, own) = ready_room(&key).await;
+    m.decrypt_message(&by_other(&key, "m1"));
+    let me = my_public();
+    let other = RoomKey::generate().with_kid(key.kid.clone());
+    let wrapped = other.wrap_for(&me).unwrap();
+    m.update_subscription(&sub(Some(own.clone()), Some(wrapped.clone())))
+        .await;
+    assert_eq!(api.st().calls, ["reject"]);
+    assert!(sends_with(&m, &key));
+
+    // Also while the server holds no key for us.
+    api.st().calls.clear();
+    let again = other.wrap_for(&me).unwrap();
+    m.update_subscription(&sub(None, Some(again))).await;
+    assert_eq!(api.st().calls, ["reject"]);
+    assert!(sends_with(&m, &key));
+
+    api.st().calls.clear();
+    // The first write fails: it is made again with the next update, then no
+    // more, whatever the server says.
+    api.st().fail_update_group_key = true;
+    m.update_subscription(&sub(Some(wrapped.clone()), None))
+        .await;
+    api.st().fail_update_group_key = false;
+    for _ in 0..3 {
+        m.update_subscription(&sub(Some(wrapped.clone()), None))
+            .await;
+    }
+    assert_eq!(api.st().calls, ["update_group_key", "update_group_key"]);
+    assert_eq!(
+        api.st().group_keys,
+        [(RID.to_owned(), ME.to_owned(), own.clone())]
+    );
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    assert!(sends_with(&m, &key));
+    m.update_subscription(&sub(Some(own), None)).await;
+    assert!(sends_with(&m, &key));
+    assert_eq!(text(&m.decrypt_message(&by_other(&key, "m2"))), "m2");
+}
+
+/// An own key that does not open under the id of a working one replaces
+/// nothing.
+#[tokio::test]
+async fn an_unreadable_own_key_replaces_nothing() {
+    let key = RoomKey::generate();
+    let (m, api, own) = ready_room(&key).await;
+    let named = format!("{}{}", key.kid, "A".repeat(342) + "==");
+    for (i, garbage) in [named, "garbage".to_owned()].into_iter().enumerate() {
+        m.update_subscription(&sub(Some(garbage), None)).await;
+        assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+        assert!(sends_with(&m, &key));
+        assert_eq!(api.st().group_keys.len(), i + 1);
+        assert_eq!(api.st().group_keys[i].2, own);
+    }
+}
+
+/// A first key that has opened nothing is replaced when the server holds
+/// another one under its id for us. An own message does not count: it went
+/// out with the wrong key.
+#[tokio::test]
+async fn a_wrong_first_key_is_replaced() {
+    let key = RoomKey::generate();
+    let wrong = RoomKey::generate().with_kid(key.kid.clone());
+    let (m, api, _) = ready_room(&wrong).await;
+    let mut mine = e2e_msg("mine", enc(&wrong, "mine"), 1);
+    mine.u.id = ME.into();
+    assert_eq!(text(&m.decrypt_message(&mine)), "mine");
+    assert_eq!(
+        m.decrypt_message(&by_other(&key, "m1")),
+        DecryptResult::Failed(DecryptFailure::KeyError)
+    );
+    let good = key.wrap_for(&my_public()).unwrap();
+    m.update_subscription(&sub(Some(good), None)).await;
+    assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+    assert!(sends_with(&m, &key));
+    assert_eq!(text(&m.decrypt_message(&by_other(&key, "m1"))), "m1");
+    // What was sent with the wrong one stays readable.
+    let mut again = mine.clone();
+    again.id = "mine2".into();
+    assert_eq!(text(&m.decrypt_message(&again)), "mine");
+}
+
+/// The right key was replaced before it had opened anything: from the first
+/// message it opens it is used again, and the next update stores it.
+#[tokio::test]
+async fn a_replaced_key_that_opens_a_message_comes_back() {
+    let key = RoomKey::generate();
+    let (m, api, _) = ready_room(&key).await;
+    let wrong = RoomKey::generate().with_kid(key.kid.clone());
+    let stored = wrong.wrap_for(&my_public()).unwrap();
+    m.update_subscription(&sub(Some(stored.clone()), None))
+        .await;
+    assert!(sends_with(&m, &wrong));
+    assert_eq!(text(&m.decrypt_message(&by_other(&key, "m1"))), "m1");
+    // At once, without an event: for messages and for other members.
+    assert!(sends_with(&m, &key));
+    api.st()
+        .waiting
+        .insert(RID.into(), vec![waiting_user(OTHER)]);
+    m.distribute_rooms(vec![RID.into()]).await.unwrap();
+    let private = UserPrivateKey::from_jwk_str(&keys().other_private).unwrap();
+    let given = RoomKey::unwrap(&private, &api.st().provided[0][RID][0].key).unwrap();
+    assert!(given.same_key(&key));
+    api.st().calls.clear();
+    m.update_subscription(&sub(Some(stored.clone()), None))
+        .await;
+    m.update_subscription(&sub(Some(stored), None)).await;
+    assert!(sends_with(&m, &key));
+    assert_eq!(api.st().calls, ["update_group_key"]);
+    let private = UserPrivateKey::from_jwk_str(&keys().my_private).unwrap();
+    let stored = RoomKey::unwrap(&private, &api.st().group_keys[0].2).unwrap();
+    assert!(stored.same_key(&key) && stored.kid == key.kid);
+}
+
+/// The ids old clients made are the same for all keys, so a reset may keep
+/// the id: the server then holds no key for us, and another key under the id
+/// is taken. The replaced one still opens its messages. While the server
+/// holds ours, the offer is refused.
+#[tokio::test]
+async fn a_shared_id_takes_another_key_only_after_a_reset() {
+    let key = RoomKey::generate().with_kid("eyJhbGciOiJB");
+    let (m, api, own) = ready_room(&key).await;
+    m.decrypt_message(&by_other(&key, "m1"));
+    let next = RoomKey::generate().with_kid(key.kid.clone());
+    let offer = next.wrap_for(&my_public()).unwrap();
+    m.update_subscription(&sub(Some(own), Some(offer.clone())))
+        .await;
+    assert_eq!(api.st().calls, ["reject"]);
+    assert!(sends_with(&m, &key));
+    api.st().calls.clear();
+    m.update_subscription(&sub(None, None)).await;
+    m.update_subscription(&sub(None, Some(offer))).await;
+    assert_eq!(api.st().calls, ["accept"]);
+    assert!(sends_with(&m, &next));
+    assert_eq!(text(&m.decrypt_message(&by_other(&key, "m2"))), "m2");
+    assert_eq!(text(&m.decrypt_message(&by_other(&next, "m3"))), "m3");
+}
+
+fn old_key(k: &RoomKey, id: &str, ts: RcDate) -> OldRoomKey {
+    OldRoomKey {
+        e2e_key_id: id.into(),
+        ts: Some(ts),
+        e2e_key: k.wrap_for(&my_public()).unwrap(),
+    }
+}
+
+/// Every old key under a message's id is tried. An entry whose key is wrapped
+/// under another id or whose date lies ahead is not kept.
+#[tokio::test]
+async fn old_keys_with_one_id_are_all_tried() {
+    let (m, _, _) = ready_manager().await;
+    let current = RoomKey::generate();
+    let one = RoomKey::generate();
+    let two = RoomKey::generate().with_kid(one.kid.clone());
+    let (misnamed, ahead) = (RoomKey::generate(), RoomKey::generate());
+    let now = RcDate::now();
+    let later = RcDate::from_millis(now.timestamp_millis() + 3 * 24 * 60 * 60 * 1000).unwrap();
+    let mut s = sub(Some(current.wrap_for(&my_public()).unwrap()), None);
+    s.old_room_keys = Some(vec![
+        old_key(&one, &one.kid, now),
+        old_key(&two, &two.kid, now),
+        old_key(&misnamed, "another-id", now),
+        old_key(&ahead, &ahead.kid, later),
+    ]);
+    m.update_room(&room(Some(&current.kid))).await;
+    m.update_subscription(&s).await;
+    for (i, k) in [&current, &one, &two].into_iter().enumerate() {
+        let id = format!("m{i}");
+        assert_eq!(text(&m.decrypt_message(&by_other(k, &id))), id);
+    }
+    for k in [&misnamed.with_kid("another-id"), &ahead] {
+        assert_eq!(
+            m.decrypt_message(&by_other(k, &format!("x{}", k.kid))),
+            DecryptResult::Failed(DecryptFailure::NoKey)
+        );
+    }
+}
+
+fn waiting_user(id: &str) -> UserPublicKeyEntry {
+    UserPublicKeyEntry {
+        user_id: id.into(),
+        public_key: keys().other_public,
+    }
+}
+
+/// An answer that names more rooms than were asked about gives keys to the
+/// asked ones only, and an over-long id goes nowhere.
+#[tokio::test]
+async fn distribution_serves_only_what_was_asked() {
+    let key = RoomKey::generate();
+    let (m, api, _) = ready_room(&key).await;
+    let mut r = room(Some(&key.kid));
+    r.id = "room2".into();
+    let mut s = sub(Some(key.wrap_for(&my_public()).unwrap()), None);
+    s.rid = "room2".into();
+    m.update_room(&r).await;
+    m.update_subscription(&s).await;
+    let long = "u".repeat(129);
+    let fits = "v".repeat(128);
+    {
+        let mut st = api.st();
+        st.extra_waiting = Some(("room2".into(), vec![waiting_user(OTHER)]));
+        st.waiting.insert(
+            RID.into(),
+            vec![
+                waiting_user(OTHER),
+                waiting_user(&long),
+                waiting_user(&fits),
+            ],
+        );
+    }
+    assert_eq!(m.distribute_rooms(vec![RID.into()]).await.unwrap(), 2);
+    let provided = api.st().provided.clone();
+    assert_eq!(provided.len(), 1);
+    assert_eq!(provided[0].keys().collect::<Vec<_>>(), [RID]);
+    let mut ids: Vec<_> = provided[0][RID].iter().map(|k| k.user_id.clone()).collect();
+    ids.sort();
+    assert_eq!(ids, [OTHER.to_owned(), fits]);
+}
+
+/// A new room of 120 members: 50 with its creation, the others in the next
+/// rounds although the room record names nobody who waits, and then no more
+/// requests for it.
+#[tokio::test]
+async fn a_big_room_is_served_in_rounds() {
+    let (m, api, _) = ready_manager().await;
+    let mut left: Vec<String> = (0..120).map(|i| format!("u{i}")).collect();
+    let entries = |ids: &[String]| ids.iter().map(|i| waiting_user(i)).collect::<Vec<_>>();
+    api.st().without_key.insert(RID.into(), entries(&left));
+    m.update_room(&room(None)).await;
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+    let mut sizes = Vec::new();
+    for _ in 0..4 {
+        for k in api.st().provided.drain(..).flat_map(|mut p| p.remove(RID)) {
+            sizes.push(k.len());
+            left.retain(|id| !k.iter().any(|k| k.user_id == *id));
+        }
+        // The server lists 50 at a time.
+        let listed = entries(&left[..left.len().min(50)]);
+        api.st().waiting.insert(RID.into(), listed);
+        m.run_distribution_once().await.unwrap();
+    }
+    assert_eq!(sizes, [50, 50, 20]);
+    assert!(left.is_empty());
+    assert_eq!(api.st().waiting_calls, 2, "nobody is left to ask for");
+}
+
+/// An offer for a room that is not encrypted is neither taken nor refused;
+/// once the room is, it counts.
+#[tokio::test]
+async fn offers_need_an_encrypted_room() {
+    let (m, api, _) = ready_manager().await;
+    api.st().calls.clear();
+    let key = RoomKey::generate();
+    let mut r = room(Some(&key.kid));
+    r.encrypted = None;
+    m.update_room(&r).await;
+    let s = sub(None, Some(key.wrap_for(&my_public()).unwrap()));
+    m.update_subscription(&s).await;
+    assert!(api.st().calls.is_empty(), "{:?}", api.st().calls);
+    assert_eq!(m.room_state(RID), RoomE2eState::Disabled);
+    m.update_room(&room(Some(&key.kid))).await;
+    assert_eq!(api.st().calls, ["accept"]);
+    assert_eq!(m.room_state(RID), RoomE2eState::Ready);
+}
+
+/// The server's placeholder of a removed file is not part of the decrypted
+/// message: only that the file is gone, and the payload's own file id.
+#[tokio::test]
+async fn a_removed_file_keeps_kind_and_id() {
+    use rocketchat::models::MessageAttachment;
+    let (m, prepared, uploaded, _) = upload_room().await;
+    let content = m
+        .upload_message_content(RID, &prepared, &uploaded, "cap", None)
+        .unwrap();
+    let mut msg = e2e_msg("up", content, 1);
+    for by_id in [true, false] {
+        msg.id = format!("up{by_id}");
+        msg.attachments = Some(vec![MessageAttachment {
+            kind: Some("removed-file".into()),
+            file_id: by_id.then(|| uploaded.id.clone()),
+            text: Some("words of the server".into()),
+            title: Some("name".into()),
+            title_link: Some("https://elsewhere.example/x".into()),
+            image_url: Some("https://elsewhere.example/y".into()),
+            color: Some("#fff".into()),
+            ..Default::default()
+        }]);
+        let DecryptResult::Decrypted(d) = m.decrypt_message(&msg) else {
+            panic!("not decrypted");
+        };
+        let expected = MessageAttachment {
+            kind: Some("removed-file".into()),
+            file_id: Some(uploaded.id.clone()),
+            ..Default::default()
+        };
+        assert_eq!(d.message.attachments.as_deref(), Some(&[expected][..]));
+    }
 }

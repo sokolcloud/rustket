@@ -776,7 +776,11 @@ On entering `READY` for the first time: decrypt old room keys (`oldRoomKeys`, fa
 `null` and skipped), re-decrypt pending messages of the room, decrypt the last message. These are
 `once('READY')` handlers: after an in-session room key reset (`onRoomKeyReset` sets `oldKeys =
 undefined`) they do not run again, so the web cannot decrypt pre-reset messages loaded afterwards
-until a reload [src]. Rustket: re-derive old keys whenever `oldRoomKeys` changes.
+until a reload [src]. Rustket: re-derive old keys whenever `oldRoomKeys` changes; an entry whose
+wrapped key carries another kid than its `e2eKeyId`, or whose `ts` lies more than a day ahead, is
+left out. A message is tried with every key under its kid, the keys that were current here first.
+An entry under the room's own kid is not used (a reset always gives a new one; `eyJ…` kids, see
+below, are exempt): another member may have written it.
 
 Subscription changes (`WEB:rocketchat.e2e.ts:onSubscriptionChanged`) for subs that are
 `encrypted` or have `E2EKey`:
@@ -785,7 +789,28 @@ Subscription changes (`WEB:rocketchat.e2e.ts:onSubscriptionChanged`) for subs th
   e2e.acceptSuggestedGroupKey {rid}` and `keyReceived()`; failure → `POST
   e2e.rejectSuggestedGroupKey {rid}`. (The web returns "success" without decrypting when the
   suggested kid equals the current kid and a key is loaded — Rustket must decrypt and compare,
-  see §11.)
+  see §11.) Rustket looks at an offer only in an encrypted room and compares keys by their
+  content:
+  - the current key again, while my subscription holds it as `E2EKey`: no call (the accept call
+    names only the room, not the key). When the server has no `oldRoomKeys` for me, the old keys
+    the offer brings are kept until the app ends; they are not handed on;
+  - another key while my subscription holds the current one as `E2EKey`: rejected, whatever the
+    kid. Accepting would overwrite the only stored copy;
+  - another key under the current kid while the server holds none for me: rejected when the current
+    key is *proven* (it has opened a message of somebody else in this session, or was made here),
+    else accepted, and the replaced key stays as an old one. Kids starting with `eyJ` (12-character
+    ids of old clients) are the same for every key, also after a reset: never rejected for this
+    reason;
+  - anything else that unwraps and has the room's kid: accepted.
+- Rustket: another `E2EKey` under the current kid is refused when the current key is proven (`eyJ…`
+  kids excepted), and so is one that does not unwrap and carries the current kid or none. The
+  current key then stays and is written back with `e2e.updateGroupKey {uid: me}`, once for each
+  refused string (two devices of one user never overwrite each other in turns). An `E2EKey` that
+  names another kid than the room's is kept as an old key and the room waits for the room update.
+  When a key that was current here in this session opens a message and the one that
+  replaced it under the same kid has opened none, it is used again at once and written back with
+  the next update. An old key from `oldRoomKeys`, or one that came with an offer, never becomes
+  the current one.
 - `sub.encrypted` toggles pause/resume of encryption for sending. In practice `getInstanceByRoomId`
   returns `null` for any room whose `room.encrypted` is false, so a room with encryption disabled
   has no instance at all: the web neither encrypts nor decrypts there (old encrypted messages stay
@@ -827,7 +852,11 @@ with `toggle-room-e2e-encryption` (web offers it in the Disable dialog when the 
 
 Rustket: same algorithm as a `rustket-core` task per workspace, active only while the account is
 ready and `E2E_Enable` is true; jitter the period (e.g. 10 s ± 2 s) and cap per tick work (≤ 10
-rooms × ≤ 50 users ⇒ ≤ 500 RSA encryptions, run on a blocking thread).
+rooms × ≤ 50 users × the current and the old keys, run on a blocking thread). Only rooms that were
+asked for are served, 50 users of a room in a round (also right after the room key was created),
+picked at random; a kid or user id over 128 bytes is left out. Creating a key puts nobody into the
+queue [src], so a room whose list was full stays a candidate until a list is not. Of several old
+keys under one kid one is handed on (a proven one first), all of them for `eyJ…` kids.
 
 ### 7.5 Room key reset (initiator)
 
@@ -925,7 +954,9 @@ notifications, files lists and pinned-message attachments.
 - With `content`: decrypt, then `Object.assign(message, decrypted)`; afterwards, if the
   server-side `attachments` contain `type: 'removed-file'` entries, replace the decrypted file
   attachments with the matching removed placeholder (same `fileId`, or all of them if a removed
-  entry has no `fileId`). Mark `e2e: 'done'`.
+  entry has no `fileId`). Mark `e2e: 'done'`. Rustket makes the placeholder itself, with the type
+  and the payload's own `fileId`: nothing else of the server's attachment enters the decrypted
+  message.
 - Without `content`: empty `msg` → done; otherwise decrypt `msg` as v1 and take only `msg`.
 - Missing key → text `E2E_indecipherable` ("…cannot be decrypted due to multiple room key resets");
   decryption/parse error → `E2E_Key_Error` ("…cannot be decrypted due to incorrect encryption key").
@@ -1117,9 +1148,14 @@ upstream; Rustket must provide its own.
 
 1. **Suggested key with the current kid** — web `importGroupKey` returns `true` without decrypting
    when `kid == keyID` and a key is loaded, then accepts; a garbage suggested key with the right
-   prefix would overwrite a good `E2EKey`. Rustket: always unwrap; if it fails → reject; if it
-   decrypts to a key different from the working one with the same kid → reject and log at warn
-   (kid only).
+   prefix would overwrite a good `E2EKey`. Rustket: always unwrap; if it fails → reject; if it is
+   the key the server already holds for me → no call; if it is another key while the server holds
+   the current one for me → reject and log at warn. So an offer never takes a stored key away.
+   What this does not do: a new member takes the first key that is offered, and a wrong first key
+   stays until the room key is reset (8.9.1 lists only members without an `E2EKey` as waiting, so
+   nobody offers the right one later [src]); a changed `E2EKey` can be compared only with a key
+   that has opened a message in this session. It is no protection from somebody who controls the
+   server: public keys come from the server and nothing vouches for them.
 2. **Suggested kid ≠ `room.e2eKeyId`** — likely a stale key from before a reset. Reject (the server
    re-queues us and a current key will be provided).
 3. **`updateGroupKey`/`provideUsersSuggestedGroupKeys` can target users who already have

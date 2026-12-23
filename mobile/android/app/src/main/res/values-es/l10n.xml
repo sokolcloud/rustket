@@ -203,7 +203,7 @@
     <string name="e2e_edit_unreadable">Este mensaje cifrado no se puede editar aquí</string>
     <string name="e2e_enable_encryption">Activar cifrado</string>
     <string name="e2e_enable_room">Activar cifrado</string>
-    <string name="e2e_enable_room_body">¿Activar el cifrado de extremo a extremo en esta sala? Los mensajes y archivos solo podrán leerlos los miembros cuyos dispositivos tengan la clave de la sala. La búsqueda, las vistas previas de enlaces y algunas acciones no funcionan con contenido cifrado.</string>
+    <string name="e2e_enable_room_body">¿Activar el cifrado de extremo a extremo en esta sala? Los mensajes y archivos se guardarán cifrados y solo los abrirán los miembros cuyos dispositivos tengan la clave de la sala. Esto no protege frente a quien controla el servidor. La búsqueda, las vistas previas de enlaces y algunas acciones no funcionan con contenido cifrado.</string>
     <string name="e2e_enable_room_confirm">Activar</string>
     <string name="e2e_enabled_for_room">Cifrado activado en esta sala</string>
     <string name="e2e_enabled_toast">Cifrado de extremo a extremo activado</string>

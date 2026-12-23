@@ -6,11 +6,11 @@ e2e.account_title:
   th: "การเข้ารหัสแบบต้นทางถึงปลายทาง"
   zh: "端到端加密"
 e2e.account_help:
-  en: "Messages and files in encrypted rooms can only be read on devices that know your E2E password."
-  ru: "Сообщения и файлы зашифрованных комнат можно прочитать только на устройствах, которым известен ваш пароль E2E."
-  es: "Los mensajes y archivos de las salas cifradas solo se pueden leer en dispositivos que conocen tu contraseña E2E."
-  th: "ข้อความและไฟล์ในห้องที่เข้ารหัสจะอ่านได้เฉพาะบนอุปกรณ์ที่รู้รหัสผ่าน E2E ของคุณ"
-  zh: "加密聊天室中的消息和文件只能在知道你的 E2EE 密码的设备上读取。"
+  en: "Encryption protects the messages and files of encrypted rooms stored on the server: they open only on devices that know your E2E password. It does not protect against somebody who controls the server."
+  ru: "Шифрование защищает сообщения и файлы зашифрованных комнат, хранящиеся на сервере: они открываются только на устройствах, которым известен ваш пароль E2E. От того, кто управляет сервером, оно не защищает."
+  es: "El cifrado protege los mensajes y archivos de las salas cifradas guardados en el servidor: solo se abren en dispositivos que conocen tu contraseña E2E. No protege frente a quien controla el servidor."
+  th: "การเข้ารหัสช่วยปกป้องข้อความและไฟล์ของห้องที่เข้ารหัสซึ่งเก็บไว้บนเซิร์ฟเวอร์ โดยเปิดได้เฉพาะบนอุปกรณ์ที่รู้รหัสผ่าน E2E ของคุณ แต่ไม่ได้ป้องกันจากผู้ที่ควบคุมเซิร์ฟเวอร์"
+  zh: "加密可保护存储在服务器上的加密聊天室消息和文件：只有知道你的 E2EE 密码的设备才能打开它们。它无法防范控制服务器的人。"
 e2e.account_state_ready:
   en: "Active"
   ru: "Активно"
@@ -426,11 +426,11 @@ e2e.enable_room:
   th: "เปิดใช้การเข้ารหัส"
   zh: "启用加密"
 e2e.enable_room_body:
-  en: "Enable end-to-end encryption for this room? Messages and files will be readable only by members whose devices hold the room key. Search, link previews and some actions do not work with encrypted content."
-  ru: "Включить сквозное шифрование в этой комнате? Сообщения и файлы смогут прочитать только участники, у устройств которых есть ключ комнаты. Поиск, предпросмотр ссылок и часть действий с зашифрованным содержимым не работают."
-  es: "¿Activar el cifrado de extremo a extremo en esta sala? Los mensajes y archivos solo podrán leerlos los miembros cuyos dispositivos tengan la clave de la sala. La búsqueda, las vistas previas de enlaces y algunas acciones no funcionan con contenido cifrado."
-  th: "เปิดใช้การเข้ารหัสแบบต้นทางถึงปลายทาง สำหรับห้องนี้หรือไม่ ข้อความและไฟล์จะอ่านได้เฉพาะสมาชิกที่อุปกรณ์มีคีย์ของห้อง การค้นหา ตัวอย่างลิงก์ และการดำเนินการบางอย่างใช้กับเนื้อหาที่เข้ารหัสไม่ได้"
-  zh: "为此聊天室启用端到端加密？只有设备上持有聊天室密钥的成员才能读取消息和文件。搜索、链接预览和部分操作无法用于加密内容。"
+  en: "Enable end-to-end encryption for this room? Messages and files will be stored encrypted and open only for members whose devices hold the room key. This does not protect against somebody who controls the server. Search, link previews and some actions do not work with encrypted content."
+  ru: "Включить сквозное шифрование в этой комнате? Сообщения и файлы будут храниться зашифрованными и открываться только у участников, у устройств которых есть ключ комнаты. От того, кто управляет сервером, это не защищает. Поиск, предпросмотр ссылок и часть действий с зашифрованным содержимым не работают."
+  es: "¿Activar el cifrado de extremo a extremo en esta sala? Los mensajes y archivos se guardarán cifrados y solo los abrirán los miembros cuyos dispositivos tengan la clave de la sala. Esto no protege frente a quien controla el servidor. La búsqueda, las vistas previas de enlaces y algunas acciones no funcionan con contenido cifrado."
+  th: "เปิดใช้การเข้ารหัสแบบต้นทางถึงปลายทาง สำหรับห้องนี้หรือไม่ ข้อความและไฟล์จะถูกเก็บแบบเข้ารหัส และเปิดได้เฉพาะสมาชิกที่อุปกรณ์มีคีย์ของห้อง การเข้ารหัสนี้ไม่ได้ป้องกันจากผู้ที่ควบคุมเซิร์ฟเวอร์ การค้นหา ตัวอย่างลิงก์ และการดำเนินการบางอย่างใช้กับเนื้อหาที่เข้ารหัสไม่ได้"
+  zh: "为此聊天室启用端到端加密？消息和文件将以加密形式存储，只有设备上持有聊天室密钥的成员才能打开。这无法防范控制服务器的人。搜索、链接预览和部分操作无法用于加密内容。"
 e2e.enable_room_confirm:
   en: "Enable"
   ru: "Включить"

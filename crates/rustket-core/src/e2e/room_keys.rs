@@ -6,17 +6,44 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use rocketchat::RcDate;
 use rocketchat::e2e::{RoomE2eKeyRequest, RoomKey, UserPrivateKey, new_key_id};
 use rocketchat::models::{OldRoomKey, Room, Subscription};
 use rocketchat::rest::SetKeyIdOutcome;
 use rocketchat::session::{ChangeKind, SessionEvent};
 
-use super::room::{OldKey, RoomCrypto, prefix_kid};
+use super::room::{HeldKey, OldKey, RoomCrypto, prefix_kid, proven_over, refuses};
 use super::{
     E2eApi, E2eEvent, E2eManager, E2eManagerError, E2eSettings, KEY_REQUEST_DEBOUNCE, Result,
-    RoomE2eState, RoomKeySet, RoomSummary, blocking, lock, read, room_state_name, wrap_for_users,
-    write,
+    RoomE2eState, RoomKeySet, RoomSummary, USERS_PER_ROUND, blocking, lock, read, room_state_name,
+    wrap_for_users, write,
 };
+
+/// What to do with an offered key.
+enum Offer {
+    Accept(HeldKey),
+    /// It is the current key, which the server holds for this account.
+    Ignore,
+    Refuse,
+}
+
+/// Unwraps entries of a list of old keys, in order.
+async fn unwrap_old(
+    private: &Arc<UserPrivateKey>,
+    entries: Vec<OldRoomKey>,
+) -> Result<Vec<(Option<RoomKey>, Option<RcDate>)>> {
+    let p = private.clone();
+    blocking(move || {
+        entries
+            .into_iter()
+            .map(|o| {
+                let key = RoomKey::unwrap(&p, &o.e2e_key).ok();
+                (key.map(|k| k.with_kid(o.e2e_key_id)), o.ts)
+            })
+            .collect()
+    })
+    .await
+}
 
 impl<A: E2eApi> E2eManager<A> {
     // ----- settings and events ------------------------------------------------
@@ -170,31 +197,14 @@ impl<A: E2eApi> E2eManager<A> {
         }
         let set = RoomKeySet {
             current: rc.current.clone(),
-            old: rc
-                .old_keys()
-                .into_iter()
-                .filter_map(|o| o.key.clone())
-                .collect(),
+            old: rc.old_keys().into_iter().map(|(k, _)| k.clone()).collect(),
         };
-        let kids = |s: &RoomKeySet| -> Vec<String> {
-            s.current
-                .iter()
-                .chain(s.old.iter())
-                .map(|k| k.kid.clone())
-                .collect()
-        };
+        let has_key = set.current.is_some();
+        let has_any = has_key || !set.old.is_empty();
         let keys_changed = {
             let mut keys = write(&self.inner.keys);
-            let before = keys.get(rid).map(|s| kids(s)).unwrap_or_default();
-            let changed = before != kids(&set)
-                || match (
-                    keys.get(rid).and_then(|s| s.current.as_ref()),
-                    set.current.as_ref(),
-                ) {
-                    (Some(a), Some(b)) => !a.same_key(b),
-                    _ => false,
-                };
-            keys.insert(rid.to_owned(), Arc::new(set.clone()));
+            let changed = !keys.get(rid).is_some_and(|before| before.same(&set));
+            keys.insert(rid.to_owned(), Arc::new(set));
             changed
         };
         let state_changed = {
@@ -204,8 +214,9 @@ impl<A: E2eApi> E2eManager<A> {
             *entry = RoomSummary {
                 state: rc.state.clone(),
                 waiting: rc.info.waiting.clone(),
-                has_key: set.current.is_some(),
+                has_key,
                 encrypted: rc.info.encrypted(),
+                more_waiting: entry.more_waiting,
             };
             changed
         };
@@ -216,7 +227,7 @@ impl<A: E2eApi> E2eManager<A> {
                 state: rc.state.clone(),
             });
         }
-        if keys_changed && (set.current.is_some() || !set.old.is_empty()) {
+        if keys_changed && has_any {
             let pending = lock(&self.inner.cache).take_pending(rid);
             self.emit(E2eEvent::KeysChanged {
                 rid: rid.to_owned(),
@@ -251,11 +262,21 @@ impl<A: E2eApi> E2eManager<A> {
             return;
         }
         let writable = self.writable();
+        if writable {
+            self.prefer_proven_key(rc).await;
+            self.restore_own_key(rc, rid).await;
+        }
 
+        // An offer counts only in an encrypted room: a key must not appear in
+        // a room that never asked for one.
         if writable
             && !rc.info.kid_over
+            && rc.info.encrypted()
             && let Some(suggested) = rc.info.sub_suggested.clone()
             && rc.rejected_suggested.as_ref() != Some(&suggested)
+            && (!rc.own_key_stored()
+                || rc.equal_suggested.as_ref() != Some(&suggested)
+                || rc.new_offered_old(RcDate::now()).is_some())
         {
             self.process_suggested(rid, rc, &private, suggested).await;
         }
@@ -294,7 +315,10 @@ impl<A: E2eApi> E2eManager<A> {
     /// wrapped prefix (the room's `e2eKeyId` for legacy keys without one, else a
     /// random id like the web). A prefix that differs from the room's kid is a
     /// reset whose subscription update came first: the key is kept as an old key
-    /// until the room update arrives.
+    /// until the room update arrives. A key under the id of the one that was
+    /// current here is compared with it: when that one is proven and this is
+    /// another key, or this one has no other id and does not unwrap, the
+    /// current one stays ([`Self::restore_own_key`]).
     async fn load_own_key(&self, rid: &str, rc: &mut RoomCrypto, private: &Arc<UserPrivateKey>) {
         if rc.current.is_some() {
             return;
@@ -321,7 +345,9 @@ impl<A: E2eApi> E2eManager<A> {
         match blocking(move || RoomKey::unwrap(&p, &w)).await {
             Ok(Ok(key)) if mismatch => {
                 tracing::debug!(%rid, kid = %prefix, "own room key does not match the room key id yet");
+                let key = rc.held(key);
                 rc.push_local_old(key);
+                rc.replaced = None;
                 rc.deferred_e2e_key = Some(wrapped);
             }
             Ok(Ok(key)) => {
@@ -330,11 +356,32 @@ impl<A: E2eApi> E2eManager<A> {
                 } else {
                     prefix
                 };
-                rc.current = Some(key.with_kid(kid));
-                rc.current_source = Some(wrapped);
+                let key = key.with_kid(kid);
                 rc.deferred_e2e_key = None;
+                match rc.replaced.take() {
+                    Some((ours, source)) if refuses(&ours, &key) => {
+                        tracing::warn!(kid = %ours.kid, "own room key replaced by another one under its id: refused");
+                        rc.current = Some(ours);
+                        rc.current_source = source;
+                        rc.refused_e2e_key = Some(wrapped);
+                    }
+                    _ => {
+                        rc.current = Some(rc.held(key));
+                        rc.current_source = Some(wrapped);
+                    }
+                }
             }
             Ok(Err(e)) => {
+                let unreadable = rc
+                    .replaced
+                    .take_if(|(k, _)| !mismatch && (prefix.is_empty() || k.kid == prefix));
+                if let Some((ours, source)) = unreadable {
+                    tracing::warn!(kid = %ours.kid, "own room key replaced by one that does not decrypt: refused");
+                    rc.current = Some(ours);
+                    rc.current_source = source;
+                    rc.refused_e2e_key = Some(wrapped);
+                    return;
+                }
                 tracing::warn!(%rid, error = %e, "cannot decrypt the own room key; waiting for a new one");
                 rc.failed_e2e_key = Some(wrapped);
             }
@@ -342,34 +389,79 @@ impl<A: E2eApi> E2eManager<A> {
         }
     }
 
-    /// Re-derives old keys when `oldRoomKeys` changed.
+    /// The key taken last turned out not to be the room's: a message opened with
+    /// a key that was current here before, under the same id, and none with it.
+    /// That one is current again, and the server's copy refused. A key that was
+    /// never current here (from `oldRoomKeys` or an offer) does not count:
+    /// another member may have written it.
+    async fn prefer_proven_key(&self, rc: &mut RoomCrypto) {
+        let Some(cur) = rc.current.clone() else {
+            return;
+        };
+        let key = proven_over(&cur, rc.local_old.iter().filter_map(|o| o.key.as_ref())).clone();
+        if key.is(&cur) || !rc.own_key_stored() {
+            return;
+        }
+        let Some(public) = self.public_key() else {
+            return;
+        };
+        let k = key.key().clone();
+        if let Ok(Ok(source)) = blocking(move || k.wrap_for(&public)).await {
+            rc.refused_e2e_key = rc.current_source.replace(source);
+            rc.current = Some(key);
+            rc.push_local_old(cur);
+        }
+    }
+
+    /// Stores the current key in the own subscription again when the server
+    /// holds the one refused in its place ([`Self::load_own_key`]), once for
+    /// each refused string; a failed call is made again at the next update.
+    async fn restore_own_key(&self, rc: &mut RoomCrypto, rid: &str) {
+        let refused = rc.refused_e2e_key.clone();
+        if refused.is_none()
+            || rc.info.sub_e2e_key != refused
+            || rc.restored_over == refused
+            || rc.current.is_none()
+        {
+            return;
+        }
+        let Some(source) = rc.current_source.clone() else {
+            return;
+        };
+        let me = &self.inner.user_id;
+        match self.inner.api.update_group_key(rid, me, &source).await {
+            Ok(()) => {
+                rc.info.sub_e2e_key = Some(source);
+                rc.restored_over = refused;
+            }
+            Err(e) => tracing::debug!(error = %e, "storing the own room key again failed"),
+        }
+    }
+
+    /// Re-derives old keys when the usable entries of `oldRoomKeys` changed.
     async fn refresh_old_keys(
         &self,
         rid: &str,
         rc: &mut RoomCrypto,
         private: &Arc<UserPrivateKey>,
     ) {
-        let fp = rc.old_fingerprint();
-        if fp == rc.server_old_fingerprint {
+        let Some((entries, fp)) = rc.changed_old_entries(RcDate::now()) else {
             return;
+        };
+        let listed = rc.info.old_room_keys.as_ref().map_or(0, Vec::len);
+        let dropped = listed - entries.len();
+        if dropped > 0 {
+            tracing::debug!(dropped, "old room keys with a wrong id or date left out");
         }
-        let entries: Vec<OldRoomKey> = rc.info.old_room_keys.clone().unwrap_or_default();
-        let p = private.clone();
-        let derived = blocking(move || {
-            entries
-                .into_iter()
-                .map(|o| OldKey {
-                    key: RoomKey::unwrap(&p, &o.e2e_key)
-                        .ok()
-                        .map(|k| k.with_kid(o.e2e_key_id.clone())),
-                    kid: o.e2e_key_id,
-                    ts: o.ts,
-                })
-                .collect::<Vec<_>>()
-        })
-        .await;
-        match derived {
+        match unwrap_old(private, entries).await {
             Ok(old) => {
+                let old: Vec<OldKey> = old
+                    .into_iter()
+                    .map(|(key, ts)| OldKey {
+                        key: key.map(|k| rc.held(k)),
+                        ts,
+                    })
+                    .collect();
                 let failed = old.iter().filter(|o| o.key.is_none()).count();
                 if failed > 0 {
                     tracing::debug!(%rid, failed, "some old room keys cannot be decrypted");
@@ -381,8 +473,35 @@ impl<A: E2eApi> E2eManager<A> {
         }
     }
 
+    /// Keeps the old keys that came with an offer of the key held already. The
+    /// accept that would have the server store them is not made, so they last
+    /// until the app ends.
+    async fn keep_offered_old(&self, rc: &mut RoomCrypto, private: &Arc<UserPrivateKey>) {
+        let Some((entries, fp)) = rc.new_offered_old(RcDate::now()) else {
+            return;
+        };
+        match unwrap_old(private, entries).await {
+            Ok(old) => {
+                rc.offered_old = old
+                    .into_iter()
+                    .filter_map(|(key, ts)| {
+                        let key = Some(rc.held(key?));
+                        Some(OldKey { key, ts })
+                    })
+                    .collect();
+                rc.offered_old_fingerprint = fp;
+            }
+            Err(e) => tracing::warn!(error = %e, "offered old key task failed"),
+        }
+    }
+
     /// Accepts a suggested key that decrypts and matches the room's key id,
-    /// otherwise rejects it (§7.2, §11.1, §11.2).
+    /// otherwise rejects it (§7.2, §11.1, §11.2). The accept call names only the
+    /// room, so an offer of the key the server already holds for this account
+    /// is left alone; only the old keys it brings are kept. Another key is
+    /// rejected while the server holds the current one: accepting it would
+    /// overwrite the only stored copy. When the server holds none, it is
+    /// rejected if the current one is proven, else taken.
     async fn process_suggested(
         &self,
         rid: &str,
@@ -398,34 +517,41 @@ impl<A: E2eApi> E2eManager<A> {
                 return;
             }
         };
-        let accept = match &unwrapped {
+        let offer = match unwrapped {
             Err(_) => {
                 tracing::debug!(%rid, "suggested room key does not decrypt");
-                None
+                Offer::Refuse
             }
             Ok(key) => {
                 if rc.info.e2e_key_id.as_ref().is_some_and(|k| *k != key.kid) {
                     tracing::debug!(%rid, kid = %key.kid, "suggested room key has a stale kid");
-                    None
-                } else if rc
-                    .current
-                    .as_ref()
-                    .is_some_and(|c| c.kid == key.kid && !c.same_key(key))
-                {
-                    tracing::warn!(%rid, kid = %key.kid, "suggested room key differs from the working key");
-                    None
+                    Offer::Refuse
+                } else if rc.refuses_offer(&key) {
+                    tracing::warn!(kid = %key.kid, "suggested room key differs from the working key");
+                    Offer::Refuse
+                } else if rc.own_key_stored() && rc.current.as_ref().is_some_and(|c| c.is(&key)) {
+                    Offer::Ignore
                 } else {
-                    Some(key.clone())
+                    Offer::Accept(rc.held(key))
                 }
             }
         };
         if !self.attached(rid, rc) {
             return;
         }
-        match accept {
-            Some(key) => match self.inner.api.accept_suggested_group_key(rid).await {
+        match offer {
+            Offer::Ignore => {
+                rc.equal_suggested = Some(suggested);
+                self.keep_offered_old(rc, private).await;
+            }
+            Offer::Accept(key) => match self.inner.api.accept_suggested_group_key(rid).await {
                 Ok(()) => {
                     tracing::debug!(%rid, kid = %key.kid, "accepted suggested room key");
+                    if let Some(before) = rc.current.take()
+                        && !before.is(&key)
+                    {
+                        rc.push_local_old(before);
+                    }
                     rc.current = Some(key);
                     rc.current_source = Some(suggested.clone());
                     rc.info.sub_e2e_key = Some(suggested);
@@ -444,9 +570,10 @@ impl<A: E2eApi> E2eManager<A> {
                 }
                 Err(e) => tracing::debug!(%rid, error = %e, "accepting the suggested key failed"),
             },
-            None => {
+            Offer::Refuse => {
                 rc.rejected_suggested = Some(suggested);
                 rc.info.sub_suggested = None;
+                rc.info.suggested_old = None;
                 if let Err(e) = self.inner.api.reject_suggested_group_key(rid).await {
                     tracing::debug!(%rid, error = %e, "rejecting the suggested key failed");
                 }
@@ -509,8 +636,9 @@ impl<A: E2eApi> E2eManager<A> {
             return;
         }
         rc.pending_created = None;
+        rc.info.sub_e2e_key = Some(wrapped.clone());
         rc.current_source = Some(wrapped);
-        rc.current = Some(key.clone());
+        rc.current = Some(HeldKey::made_here(key.clone()));
         self.set_room_state(rid, rc, RoomE2eState::Ready);
         if !self.attached(rid, rc) {
             return;
@@ -518,6 +646,8 @@ impl<A: E2eApi> E2eManager<A> {
         match self.inner.api.users_of_room_without_key(rid).await {
             Ok(users) => {
                 let users: Vec<_> = users.into_iter().filter(|u| u.user_id != me).collect();
+                // The others are served by the distribution loop.
+                self.set_more_waiting(rid, users.len() > USERS_PER_ROUND);
                 let entries = wrap_for_users(key, Vec::new(), users).await;
                 if !entries.is_empty() && self.attached(rid, rc) {
                     let map = HashMap::from([(rid.to_owned(), entries)]);
@@ -573,8 +703,10 @@ impl<A: E2eApi> E2eManager<A> {
         }
         rc.info.e2e_key_id = Some(key.kid.clone());
         rc.info.sub_e2e_key = Some(wrapped.clone());
-        rc.current = Some(key);
+        rc.current = Some(HeldKey::made_here(key));
         rc.current_source = Some(wrapped);
+        rc.replaced = None;
+        rc.refused_e2e_key = None;
         rc.stale_e2e_key = None;
         rc.deferred_e2e_key = None;
         rc.pending_created = None;

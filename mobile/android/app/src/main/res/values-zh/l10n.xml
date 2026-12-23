@@ -203,7 +203,7 @@
     <string name="e2e_edit_unreadable">无法在此编辑这条加密消息</string>
     <string name="e2e_enable_encryption">启用加密</string>
     <string name="e2e_enable_room">启用加密</string>
-    <string name="e2e_enable_room_body">为此聊天室启用端到端加密？只有设备上持有聊天室密钥的成员才能读取消息和文件。搜索、链接预览和部分操作无法用于加密内容。</string>
+    <string name="e2e_enable_room_body">为此聊天室启用端到端加密？消息和文件将以加密形式存储，只有设备上持有聊天室密钥的成员才能打开。这无法防范控制服务器的人。搜索、链接预览和部分操作无法用于加密内容。</string>
     <string name="e2e_enable_room_confirm">启用</string>
     <string name="e2e_enabled_for_room">已为此聊天室启用加密</string>
     <string name="e2e_enabled_toast">端到端加密已启用</string>

@@ -1,7 +1,7 @@
 //! The key distribution loop (§7.4): every ~10 s, provide the room key to
 //! members waiting for it in up to 10 random rooms where this client holds it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -10,8 +10,10 @@ use rocketchat::e2e::RoomKey;
 use rocketchat::rest::SuggestedKey;
 
 use super::distribution;
+use super::room::proven_over;
 use super::{
-    E2eApi, E2eManager, Inner, Result, RoomE2eState, lock, random_u64, read, wrap_for_users,
+    E2eApi, E2eManager, Inner, Result, RoomE2eState, USERS_PER_ROUND, lock, random_u64, read,
+    wrap_for_users, write,
 };
 
 /// Rooms per round (web `ROOM_KEY_EXCHANGE_SIZE`).
@@ -81,7 +83,7 @@ impl<A: E2eApi> E2eManager<A> {
             .filter(|(_, s)| {
                 s.has_key
                     && s.state == RoomE2eState::Ready
-                    && s.waiting.as_ref().is_some_and(|w| !w.contains(me))
+                    && (s.more_waiting || s.waiting.as_ref().is_some_and(|w| !w.contains(me)))
             })
             .map(|(rid, _)| rid.clone())
             .collect();
@@ -90,7 +92,7 @@ impl<A: E2eApi> E2eManager<A> {
     }
 
     /// Provides keys to the waiting members of `rids` (rooms without a loaded key
-    /// are skipped).
+    /// are skipped), at most 50 in each room: the rest in the next rounds.
     pub async fn distribute_rooms(&self, rids: Vec<String>) -> Result<usize> {
         if rids.is_empty() || !self.writable() || self.private_key().is_none() {
             return Ok(0);
@@ -99,7 +101,13 @@ impl<A: E2eApi> E2eManager<A> {
         let waiting = self.inner.api.users_waiting_for_group_key(&rids).await?;
         self.check(t)?;
         let mut map: HashMap<String, Vec<SuggestedKey>> = HashMap::new();
+        let mut more: HashSet<String> = HashSet::new();
         for (rid, users) in waiting {
+            // Only what was asked for.
+            if !rids.contains(&rid) {
+                continue;
+            }
+            let full = users.len() >= USERS_PER_ROUND;
             let users: Vec<_> = users
                 .into_iter()
                 .filter(|u| u.user_id != self.inner.user_id)
@@ -118,17 +126,18 @@ impl<A: E2eApi> E2eManager<A> {
                     continue;
                 };
                 let old: Vec<(RoomKey, String)> = rc
-                    .old_keys()
+                    .old_keys_to_share()
                     .into_iter()
-                    .filter_map(|o| {
-                        let ts = o.ts.unwrap_or_else(RcDate::now).to_iso();
-                        o.key.clone().map(|k| (k, ts))
-                    })
+                    .map(|(k, ts)| (k, ts.unwrap_or_else(RcDate::now).to_iso()))
                     .collect();
-                (cur, old)
+                let replaced = rc.local_old.iter().filter_map(|o| o.key.as_ref());
+                (proven_over(&cur, replaced).key().clone(), old)
             };
             let entries = wrap_for_users(current, old, users).await;
             if !entries.is_empty() {
+                if full {
+                    more.insert(rid.clone());
+                }
                 map.insert(rid, entries);
             }
         }
@@ -141,7 +150,18 @@ impl<A: E2eApi> E2eManager<A> {
                 .await?;
             tracing::debug!(rooms = map.len(), count, "provided room keys");
         }
+        for rid in &rids {
+            self.set_more_waiting(rid, more.contains(rid));
+        }
         Ok(count)
+    }
+
+    /// Whether the next rounds ask for `rid` even when its room record names
+    /// nobody who waits.
+    pub(super) fn set_more_waiting(&self, rid: &str, more: bool) {
+        if let Some(s) = write(&self.inner.summaries).get_mut(rid) {
+            s.more_waiting = more;
+        }
     }
 }
 

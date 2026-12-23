@@ -14,8 +14,7 @@ use serde_json::Value;
 use super::files::encrypt_file;
 use super::{
     DecryptFailure, DecryptResult, DecryptedContent, E2eApi, E2eManager, E2eManagerError,
-    OutgoingEncrypted, PreparedUpload, Result, RoomE2eState, RoomKeySet, blocking, lock, read,
-    upload_payload,
+    OutgoingEncrypted, PreparedUpload, Result, RoomE2eState, blocking, lock, read, upload_payload,
 };
 
 /// `content` when the message gate keeps it whole, else
@@ -49,7 +48,7 @@ impl<A: E2eApi> E2eManager<A> {
         }
         read(&self.inner.keys)
             .get(rid)
-            .and_then(|k| k.current.clone())
+            .and_then(|k| k.sending().map(|c| c.key().clone()))
             .ok_or(E2eManagerError::RoomNotReady)
     }
 
@@ -172,7 +171,10 @@ impl<A: E2eApi> E2eManager<A> {
                 .and_then(|c| c.get("ciphertext"))
                 .and_then(Value::as_str)
                 != Some(msg.msg.as_str());
-        let mut result = self.decrypt_envelope(&msg.rid, &content, plaintext_edit);
+        // An own message says nothing about the key: it went out with
+        // whatever was the current one.
+        let by_other = !msg.u.id.is_empty() && msg.u.id != self.inner.user_id;
+        let mut result = self.decrypt_envelope(&msg.rid, &content, plaintext_edit, by_other);
         if let DecryptResult::Decrypted(d) = &result
             && let Some(server) = msg.attachments.as_deref()
             && server
@@ -197,7 +199,7 @@ impl<A: E2eApi> E2eManager<A> {
     /// notification payloads, …).
     pub fn decrypt_content(&self, rid: &str, content: &Value) -> DecryptResult {
         match EncryptedContent::from_value(content) {
-            Ok(c) => self.decrypt_envelope(rid, &c, false),
+            Ok(c) => self.decrypt_envelope(rid, &c, false, false),
             Err(_) => DecryptResult::Failed(DecryptFailure::Malformed),
         }
     }
@@ -239,10 +241,14 @@ impl<A: E2eApi> E2eManager<A> {
             .get(rid)
             .cloned()
             .ok_or(DecryptFailure::NoKey)?;
-        let key = select_key(&keys, &env).ok_or(DecryptFailure::NoKey)?;
-        let v = key
-            .decrypt_json(&env)
-            .map_err(|_| DecryptFailure::KeyError)?;
+        let (candidates, _) = keys.candidates(env.kid());
+        if candidates.is_empty() {
+            return Err(DecryptFailure::NoKey);
+        }
+        let v = candidates
+            .iter()
+            .find_map(|k| k.decrypt_json(&env).ok())
+            .ok_or(DecryptFailure::KeyError)?;
         serde_json::from_value(v).map_err(|_| DecryptFailure::KeyError)
     }
 
@@ -251,6 +257,7 @@ impl<A: E2eApi> E2eManager<A> {
         rid: &str,
         content: &EncryptedContent,
         plaintext_edit: bool,
+        by_other: bool,
     ) -> DecryptResult {
         if let EncryptedContent::Unsupported { algorithm } = content {
             return DecryptResult::Failed(DecryptFailure::Unsupported(algorithm.clone()));
@@ -260,24 +267,23 @@ impl<A: E2eApi> E2eManager<A> {
             return DecryptResult::Pending;
         };
         let kid = content.kid().map(str::to_owned);
-        let exact = kid.as_deref().and_then(|k| keys.by_kid(k));
-        let key = match (exact, &keys.current) {
-            (Some(k), _) => k,
-            (None, Some(cur)) => cur,
-            (None, None) => {
-                return if self.room_state(rid) == RoomE2eState::Ready {
-                    DecryptResult::Failed(DecryptFailure::NoKey)
-                } else {
-                    DecryptResult::Pending
-                };
-            }
-        };
-        let parsed = key
-            .decrypt_json(content)
-            .ok()
-            .and_then(|v| DecryptedMessage::from_owned(v).ok());
-        match parsed {
-            Some(mut message) => {
+        let (candidates, named) = keys.candidates(kid.as_deref());
+        if candidates.is_empty() {
+            return if self.room_state(rid) == RoomE2eState::Ready {
+                DecryptResult::Failed(DecryptFailure::NoKey)
+            } else {
+                DecryptResult::Pending
+            };
+        }
+        let opened = candidates.iter().find_map(|k| {
+            let v = k.decrypt_json(content).ok()?;
+            Some((k, DecryptedMessage::from_owned(v).ok()?))
+        });
+        match opened {
+            Some((key, mut message)) => {
+                if by_other {
+                    key.prove();
+                }
                 if let Some(server) = &self.inner.config.server_url {
                     message.sanitize_urls(server);
                 }
@@ -287,17 +293,10 @@ impl<A: E2eApi> E2eManager<A> {
                     plaintext_edit,
                 }))
             }
-            None if exact.is_some() => DecryptResult::Failed(DecryptFailure::KeyError),
+            None if named => DecryptResult::Failed(DecryptFailure::KeyError),
             None => DecryptResult::Failed(DecryptFailure::NoKey),
         }
     }
-}
-
-/// Exact kid match (current, then old), else the current key.
-fn select_key<'a>(keys: &'a RoomKeySet, env: &EncryptedContent) -> Option<&'a RoomKey> {
-    env.kid()
-        .and_then(|k| keys.by_kid(k))
-        .or(keys.current.as_ref())
 }
 
 /// `type` of the placeholder the server puts in place of a deleted file.
@@ -305,14 +304,16 @@ const REMOVED_FILE: &str = "removed-file";
 
 /// Deleted files (§7.7): the server replaces file attachments with
 /// `removed-file` placeholders but keeps the encrypted content, so the decrypted
-/// file attachments are swapped for the placeholders (web
-/// `decryptMessageContent`) and the deleted files dropped from `files`/`file`.
+/// file attachments become placeholders (web `decryptMessageContent`) and the
+/// deleted files are dropped from `files`/`file`. A placeholder is made here
+/// with its type and file id only: nothing else of the server's attachment is
+/// part of the decrypted message.
 fn substitute_removed_files(message: &mut DecryptedMessage, server: &[MessageAttachment]) {
     let removed: Vec<&MessageAttachment> = server
         .iter()
         .filter(|a| a.kind.as_deref() == Some(REMOVED_FILE))
         .collect();
-    let all = removed.iter().find(|a| a.file_id.is_none()).copied();
+    let all = removed.iter().any(|a| a.file_id.is_none());
     let removed_ids: HashSet<&str> = removed
         .iter()
         .filter_map(|a| a.file_id.as_deref())
@@ -323,19 +324,17 @@ fn substitute_removed_files(message: &mut DecryptedMessage, server: &[MessageAtt
             if att.kind.as_deref() != Some("file") {
                 continue;
             }
-            if let Some(placeholder) = all {
-                *att = placeholder.clone();
-                continue;
-            }
-            let Some(fid) = att.file_id.clone().or_else(|| main_file.clone()) else {
-                continue;
-            };
-            if let Some(placeholder) = removed.iter().find(|r| r.file_id.as_deref() == Some(&fid)) {
-                *att = (*placeholder).clone();
+            let id = att.file_id.as_ref().or(main_file.as_ref());
+            if all || id.is_some_and(|id| removed_ids.contains(id.as_str())) {
+                *att = MessageAttachment {
+                    kind: Some(REMOVED_FILE.to_owned()),
+                    file_id: id.cloned(),
+                    ..Default::default()
+                };
             }
         }
     }
-    let gone = |id: &str| all.is_some() || removed_ids.contains(id);
+    let gone = |id: &str| all || removed_ids.contains(id);
     if let Some(files) = &mut message.files {
         files.retain(|f| !gone(&f.id));
     }
