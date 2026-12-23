@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.await
+import io.github.sokolcloud.rustket.cancelAndAwait
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Refusal
@@ -19,8 +20,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -49,7 +50,7 @@ class SendSheetTest {
 
     @After
     fun stop() {
-        scope.cancel()
+        scope.cancelAndAwait()
         root.deleteRecursively()
     }
 
@@ -61,7 +62,7 @@ class SendSheetTest {
 
     /** [stubborn]: a staging that ignores its stop (a copy that lands after its item was removed). */
     private fun sheet(stubborn: Boolean = false): SendSheet = SendSheet(
-        scope = CoroutineScope(scope.coroutineContext + SupervisorJob()),
+        scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
         sendScope = scope,
         stage = { item, max, active ->
             if (stubborn) {
@@ -339,7 +340,7 @@ class SendSheetTest {
         val posted = CopyOnWriteArrayList<LocalizedText>()
         val s = RoomSession(
             OpenRoom("S", "R"),
-            CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
             scope,
             { obs: RoomObserver ->
                 room.observer = obs

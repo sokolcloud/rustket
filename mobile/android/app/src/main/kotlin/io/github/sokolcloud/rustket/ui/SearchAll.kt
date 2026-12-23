@@ -118,7 +118,7 @@ fun SearchAllBar(core: AppCore, screen: Screen.SearchAll) {
     val model by core.searchAll.collectAsStateWithLifecycle()
     val m = model?.takeIf { it.serverId == screen.serverId }
     TopAppBar(
-        navigationIcon = { IconButton(onClick = { core.back(screen) }) { Icon(AppIcons.Back, contentDescription = str(R.string.login_back)) } },
+        navigationIcon = { BackButton { core.back(screen) } },
         title = { if (m != null) SearchAllField(m) },
     )
 }
@@ -193,7 +193,7 @@ fun SearchAllScreen(core: AppCore, entry: AccountEntry, screen: Screen.SearchAll
     }
 }
 
-/** The phase's sentence (announced politely: it changes at most every few seconds while a search runs), the counters, the progress, the action. */
+/** The phase's sentence (announced: it changes at most every few seconds while a search runs), the counters, the progress, the action. */
 @Composable
 private fun StatusBlock(m: SearchAll, state: SearchAllState) {
     val status = SearchAllRules.status(state)
@@ -211,6 +211,10 @@ private fun StatusBlock(m: SearchAll, state: SearchAllState) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val spoken = status.spoken?.let { tr(it) }
+        // Not a live line: one that changes soon after it was said stays silent, and another line in its place takes the reader's.
+        val said = spoken ?: status.lines.firstOrNull()?.let { tr(it) }
+        val say = rememberSay()
+        LaunchedEffect(said) { said?.let(say) }
         status.lines.forEachIndexed { i, line ->
             val shown = tr(line)
             Text(
@@ -218,14 +222,11 @@ private fun StatusBlock(m: SearchAll, state: SearchAllState) {
                 style = if (i == 0) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 // The first line shows the current numbers; a screen reader is told (and reads on
-                // focus) only what is announced, so that the live region speaks at most every few
+                // focus) only what is announced, so that it is spoken to at most every few
                 // seconds while a search runs. Its semantics carry no text of their own: a new
                 // number drawn changes nothing a screen reader sees.
                 modifier = if (i == 0) {
-                    Modifier.clearAndSetSemantics {
-                        contentDescription = spoken ?: shown
-                        liveRegion = LiveRegionMode.Polite
-                    }
+                    Modifier.clearAndSetSemantics { contentDescription = spoken ?: shown }
                 } else {
                     Modifier
                 },

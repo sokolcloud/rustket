@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.HostSecretStore
 import io.github.sokolcloud.rustket.ffi.PushNote
 import io.github.sokolcloud.rustket.ffi.PushNoteKind
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.waitUntil
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -323,6 +324,13 @@ class MapStore : HostSecretStore {
     }
 
     override fun delete(service: String, account: String): Boolean = entries.remove(key(service, account)) != null
+
+    /**
+     * Waits until a sign-in's token is here: the core shows `SignedIn` first and writes the token
+     * beside it, which neither `suspend()` nor `close()` waits for. A process that reads before
+     * finds none and signs the account out.
+     */
+    fun awaitToken() = waitUntil("the token stored") { entries.keys.any { ":probe" !in it } }
 }
 
 /** A stub server that takes alice's sign-in (no session: its WebSocket answers 404). */
@@ -353,6 +361,7 @@ suspend fun savedSignIn(stub: RestStub, dirs: HostDirs, store: MapStore) {
         core.toForeground()
         core.lifecycle.state.await("started") { it == StartState.Started }
         signInOn(core, stub)
+        store.awaitToken()
         rustket.suspend()
     } finally {
         rustket.close()

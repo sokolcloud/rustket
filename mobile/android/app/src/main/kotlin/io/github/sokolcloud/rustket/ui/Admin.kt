@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -225,9 +224,10 @@ fun AddPeopleScreen(core: AppCore, entry: AccountEntry, model: AddPeopleModel, p
             )
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        // "Add" is at the bottom: how it ended comes into view.
-        state.error?.let { e -> Box(Modifier.intoViewWhen(e)) { ErrorLine(tr(e)) } }
-        state.report?.let { r -> Report(r, state.busy, state.waitLeftMs, model::tryAgain) }
+        // Each answer is said, also the same one again. "Add" is at the bottom: how it ended comes into view.
+        val answer = state.tries.takeUnless { state.busy }
+        state.error?.let { e -> Box(Modifier.intoViewWhen(e)) { ErrorLine(tr(e), live = false, modifier = Modifier.readerAnswer(answer, tr(e))) } }
+        state.report?.let { r -> Report(r, state.busy, answer, state.waitLeftMs, model::tryAgain) }
         PeoplePickerPart(core, entry.serverId, model.picker, str(R.string.room_panel_choose_users), enabled = !state.busy, chipsMaxHeight = 168.dp)
         SubmitButton(
             label = str(R.string.room_panel_add_users),
@@ -244,13 +244,14 @@ fun AddPeopleScreen(core: AppCore, entry: AccountEntry, model: AddPeopleModel, p
 
 /** An invite's outcome: one sentence, said and brought into view when the call ended; who was added, who was not and why, and when it stopped: why, who may have been added, who was not tried ("Try again"). */
 @Composable
-private fun ColumnScope.Report(r: InviteReport, busy: Boolean, waitLeftMs: Long, onTryAgain: () -> Unit) {
+private fun ColumnScope.Report(r: InviteReport, busy: Boolean, answer: Int?, waitLeftMs: Long, onTryAgain: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // The one live line: the lists hold a countdown.
+        // The one line that is said: the lists hold a countdown. The button is off the screen then.
+        val summary = tr(InviteRules.summary(r))
         Text(
-            tr(InviteRules.summary(r)),
+            summary,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.intoViewWhen(r.takeUnless { busy }).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.intoViewWhen(r.takeUnless { busy }).readerAnswer(answer, summary),
         )
         if (r.added.isNotEmpty()) {
             Heading(str(R.string.mobile_invite_added))
@@ -331,11 +332,12 @@ fun InviteLinkHost(core: AppCore) {
     // A secure window: neither a screenshot nor the Recents thumbnail keeps the link.
     ModalBottomSheet(
         onDismissRequest = core::closeInviteLink,
+        modifier = Modifier.sheetTitle(str(R.string.room_panel_invite_link)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(str(R.string.room_panel_invite_link), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })

@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -38,12 +37,12 @@ import io.github.sokolcloud.rustket.ffi.RoomSort
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrefsSheet(prefs: RoomListPrefs, onChange: (RoomListPrefs) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_rooms_view_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(bottom = 16.dp),
         ) {
             ChoiceHeading(str(R.string.mobile_rooms_view_title))

@@ -19,10 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -35,6 +32,7 @@ import io.github.sokolcloud.rustket.app.AddServerPhase
 import io.github.sokolcloud.rustket.app.AddServerRequest
 import io.github.sokolcloud.rustket.app.AddServerViewModel
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.SubmitRules
 
 @Composable
@@ -71,10 +69,10 @@ fun AddServerScreen(
                 val say = rememberSay()
                 OutlinedTextField(
                     value = address,
-                    onValueChange = model::setAddress,
-                    modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (error != null) error(error) },
+                    onValueChange = { if (editing) model.setAddress(it) },
+                    modifier = Modifier.fillMaxWidth().wholeInView().fieldError(error, answer = true),
                     enabled = fieldEnabled(!editing),
-                    readOnly = !editing,
+                    readOnly = fieldReadOnly(!editing),
                     singleLine = true,
                     label = { Text(str(R.string.add_server_url_label)) },
                     placeholder = { Text(str(R.string.add_server_url_placeholder)) },
@@ -94,7 +92,7 @@ fun AddServerScreen(
                         },
                     ),
                 )
-                error?.let { ErrorLine(it) }
+                error?.let { ErrorLine(it, live = false, modifier = Modifier.readerAnswer(p, it)) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SubmitButton(str(R.string.add_server_connect), probing, busy = !editing, enabled = address.isNotBlank(), onClick = model::probe)
                     if (cancellable || !editing) {
@@ -107,14 +105,11 @@ fun AddServerScreen(
                 val info = p.info
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        // The answer to "Connect", which is gone: said when it appears.
+                        // The answer to "Connect", which is gone; for a server that is there already the line under the card is.
                         Text(
                             info.siteName,
                             style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.semantics {
-                                heading()
-                                liveRegion = LiveRegionMode.Polite
-                            },
+                            modifier = Modifier.readerAnswer(info.takeIf { it.existingServerId == null }, info.siteName).semantics { heading() },
                         )
                         Text(info.url, style = MaterialTheme.typography.bodyMedium)
                         Text(
@@ -127,7 +122,9 @@ fun AddServerScreen(
                 }
                 val existing = info.existingServerId
                 if (existing != null) {
-                    ErrorLine(str(R.string.add_server_duplicate))
+                    val duplicate = str(R.string.add_server_duplicate)
+                    val spoken = SpokenRules.about(info.siteName, duplicate)
+                    ErrorLine(duplicate, spoken = spoken, live = false, modifier = Modifier.readerAnswer(info, spoken))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             model.clear()

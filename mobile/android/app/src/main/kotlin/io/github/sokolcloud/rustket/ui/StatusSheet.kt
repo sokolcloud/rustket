@@ -26,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -37,20 +38,33 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
+import androidx.compose.material3.TimePickerDialogDefaults
+import androidx.compose.material3.TimePickerDisplayMode
+import androidx.compose.material3.TimePickerSelectionMode
+import androidx.compose.material3.TimePickerState
+import androidx.compose.material3.isInputValid
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,6 +86,7 @@ import io.github.sokolcloud.rustket.app.ClearPick
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.OwnStatusModel
 import io.github.sokolcloud.rustket.app.OwnStatusState
+import io.github.sokolcloud.rustket.app.PickerRules
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.StatusPart
@@ -182,12 +197,13 @@ fun StatusSheetHost(core: AppCore, entry: AccountEntry, me: Me?) {
     }
     if (!state.open) return
     val sheet = rememberSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = { core.closeStatusSheet(entry.serverId) }, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = { core.closeStatusSheet(entry.serverId) }, modifier = Modifier.sheetTitle(str(R.string.status_menu_status)), sheetState = sheet) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -294,7 +310,7 @@ private fun TextPart(model: OwnStatusModel, state: OwnStatusState, options: Stat
                 }
             },
             enabled = options.canSend && fieldEnabled(state.busy != null),
-            readOnly = state.busy != null,
+            readOnly = fieldReadOnly(state.busy != null),
             placeholder = { Text(str(R.string.status_menu_text_placeholder)) },
             supportingText = { Text(tr(text("mobile.status.counter", "n" to field.text.length, "max" to max))) },
             singleLine = true,
@@ -329,6 +345,8 @@ private fun ClearChips(core: AppCore, model: OwnStatusModel, pick: ClearPick?, e
     // Survives a rotation and the language's recreation (a date is not private).
     var picking by rememberSaveable { mutableStateOf(false) }
     val formats = rememberRoomFormats()
+    val custom = remember { FocusRequester() }
+    val customStop = rememberReaderStop()
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val presets = listOf(
             ClearPick.Never to R.string.quiet_clear_never,
@@ -363,8 +381,21 @@ private fun ClearChips(core: AppCore, model: OwnStatusModel, pick: ClearPick?, e
             },
             leadingIcon = chosenCheck(at != null),
             enabled = enabled,
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = 48.dp).focusRequester(custom).readerStop(customStop),
         )
+    }
+    // The dialogs close over the chip that opened them: the keyboard and a screen reader are on it again.
+    val input = LocalInputModeManager.current
+    var picked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(picking) {
+        if (picking) {
+            picked = true
+        } else if (picked) {
+            picked = false
+            withFrameNanos {}
+            if (input.inputMode == InputMode.Keyboard) custom.requestFocus()
+            customStop.takeSettled()
+        }
     }
     if (picking) {
         DateTimePicker(
@@ -378,7 +409,11 @@ private fun ClearChips(core: AppCore, model: OwnStatusModel, pick: ClearPick?, e
     }
 }
 
-/** A date (today or later), then a time; [onPicked] gets the moment in the device's zone, null when it is not in the future. */
+/**
+ * A date (today or later), then a time; [onPicked] gets the moment in the device's zone, null when it
+ * is not in the future. Material's calendar and clock, or its typed forms where those do not serve
+ * ([PickerRules]).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DateTimePicker(wallClock: () -> Long, onPicked: (Long?) -> Unit, onDismiss: () -> Unit) {
@@ -386,17 +421,33 @@ private fun DateTimePicker(wallClock: () -> Long, onPicked: (Long?) -> Unit, onD
     val today = remember { StatusRules.pickerToday(wallClock(), zone) }
     // The date picker counts days at UTC midnight.
     val firstDay = remember { StatusRules.pickerDay(today) }
+    val low = PickerRules.low(LocalWindowLayout.current.heightDp)
     val dates = rememberDatePickerState(
         initialSelectedDateMillis = firstDay,
         initialDisplayedMonthMillis = firstDay,
+        initialDisplayMode = if (low) DisplayMode.Input else DisplayMode.Picker,
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean = StatusRules.selectableDay(utcTimeMillis, today)
 
             override fun isSelectableYear(year: Int): Boolean = year >= today.year
         },
     )
+    // The window made the date typed, not the user: the calendar is back when it fits again.
+    var typedByWindow by rememberSaveable { mutableStateOf(low) }
+    LaunchedEffect(low) {
+        if (low && dates.displayMode == DisplayMode.Picker) {
+            dates.displayMode = DisplayMode.Input
+            typedByWindow = true
+        } else if (!low && typedByWindow) {
+            dates.displayMode = DisplayMode.Picker
+            typedByWindow = false
+        }
+    }
     // The picked day as an epoch day, kept across a rotation.
     var day by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Once a keyboard was used here, the clock is not the only way; it stays so when a finger helps.
+    var keyboard by rememberSaveable { mutableStateOf(false) }
+    KeyboardSeen { keyboard = true }
     val chosen = day?.let(java.time.LocalDate::ofEpochDay)
     if (chosen == null) {
         DatePickerDialog(
@@ -411,22 +462,83 @@ private fun DateTimePicker(wallClock: () -> Long, onPicked: (Long?) -> Unit, onD
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.app_cancel)) } },
         ) {
-            DatePicker(state = dates, title = { Text(str(R.string.mobile_status_pick_time), modifier = Modifier.padding(16.dp)) })
+            DatePicker(
+                state = dates,
+                title = { Text(str(R.string.mobile_status_pick_time), modifier = Modifier.padding(16.dp)) },
+                // No way to a calendar that does not fit.
+                showModeToggle = !low,
+                modifier = if (low) Modifier.verticalScroll(rememberScrollState()) else Modifier,
+            )
         }
     } else {
         val start = remember { StatusRules.pickerStartTime(wallClock(), zone) }
-        val time = rememberTimePickerState(start.hour, start.minute, is24Hour = LocalIs24.current)
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(str(R.string.mobile_status_pick_time)) },
-            text = { TimePicker(state = time) },
-            confirmButton = {
-                TextButton(onClick = { onPicked(StatusRules.customAt(chosen, LocalTime.of(time.hour, time.minute), zone, wallClock())) }) {
-                    Text(str(R.string.later_custom_set))
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.app_cancel)) } },
-        )
+        val is24 = LocalIs24.current
+        val time = rememberSaveable(saver = PickedTime) { TimePickerState(start.hour, start.minute, is24Hour = is24) }
+        val scale = LocalDensity.current.fontScale
+        // What the user asked for with the switch, null: nothing yet.
+        var asked by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        val typed = PickerRules.timeTyped(low, keyboard, scale, asked)
+        val switch = PickerRules.timeSwitch(low, keyboard, scale)
+        val set = @Composable {
+            TextButton(
+                onClick = { onPicked(StatusRules.customAt(chosen, LocalTime.of(time.hour, time.minute), zone, wallClock())) },
+                enabled = !typed || time.isInputValid,
+            ) { Text(str(R.string.later_custom_set)) }
+        }
+        val cancel = @Composable { TextButton(onClick = onDismiss) { Text(str(R.string.app_cancel)) } }
+        if (!typed && !switch) {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(str(R.string.mobile_status_pick_time)) },
+                text = {
+                    // A key pressed over the clock is seen in the dialog's own window.
+                    KeyboardSeen { keyboard = true }
+                    TimePicker(state = time)
+                },
+                confirmButton = set,
+                dismissButton = cancel,
+            )
+        } else {
+            val mode = if (typed) TimePickerDisplayMode.Input else TimePickerDisplayMode.Picker
+            TimePickerDialog(
+                onDismissRequest = onDismiss,
+                confirmButton = set,
+                title = { Text(str(R.string.mobile_status_pick_time), modifier = Modifier.padding(bottom = 20.dp)) },
+                modeToggleButton = if (switch) ({ TimePickerDialogDefaults.DisplayModeToggle(onDisplayModeChange = { asked = !typed }, displayMode = mode) }) else null,
+                dismissButton = cancel,
+            ) {
+                if (typed) TimeInput(state = time) else TimePicker(state = time)
+            }
+        }
+    }
+}
+
+/**
+ * The time in the picker over a rotation. Material's own saver keeps the last valid time only, while
+ * the field keeps the text: over "25" it would be right again, and "Set" would take another hour than is shown.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+internal val PickedTime = listSaver<TimePickerState, Any>(
+    save = { listOf(it.hour, it.minute, it.is24hour, it.selection == TimePickerSelectionMode.Minute, it.hourInput, it.minuteInput) },
+    restore = { (hour, minute, is24, onMinute, hourInput, minuteInput) ->
+        val selection = if (onMinute as Boolean) TimePickerSelectionMode.Minute else TimePickerSelectionMode.Hour
+        TimePickerState(hour as Int, minute as Int, is24 as Boolean, selection).also {
+            it.hourInput = hourInput as Int
+            it.minuteInput = minuteInput as Int
+        }
+    },
+)
+
+private operator fun <T> List<T>.component6(): T = get(5)
+
+/** Calls [onSeen] while the keyboard's keys are in use in this window, not for a screen reader: the typed time puts the focus in its field. A new window is said to be so until it is attached: after two frames it knows. */
+@Composable
+private fun KeyboardSeen(onSeen: () -> Unit) {
+    val input = LocalInputModeManager.current
+    val fieldKeys = rememberFieldKeys()
+    LaunchedEffect(input, input.inputMode) {
+        repeat(2) { withFrameNanos {} }
+        if (fieldKeys()) onSeen()
     }
 }
 

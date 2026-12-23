@@ -4,8 +4,12 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** How long a test waits for a condition before it fails. */
@@ -31,6 +35,17 @@ fun waitUntil(what: String, timeoutMs: Long = WAIT_MS, condition: () -> Boolean)
         if (System.nanoTime() > deadline) throw AssertionError("timed out after $timeoutMs ms waiting for $what")
         Thread.sleep(5)
     }
+}
+
+/**
+ * Cancels this scope and waits until its tasks have ended, so that none of them still writes or
+ * deletes in the test's directory when that is deleted (`deleteRecursively` throws on a directory
+ * that goes under its walk). A scope inside this one is waited for only when its job is a child of
+ * this one's (`SupervisorJob(scope.coroutineContext.job)`).
+ */
+fun CoroutineScope.cancelAndAwait(timeoutMs: Long = WAIT_MS) = runBlocking {
+    withTimeoutOrNull(timeoutMs) { this@cancelAndAwait.coroutineContext.job.cancelAndJoin() }
+        ?: throw AssertionError("timed out after $timeoutMs ms waiting for the test's tasks to end")
 }
 
 /** Expects [block] to throw a [T]; returns it. */

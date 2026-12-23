@@ -1189,7 +1189,9 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   given back as they were on leaving, and the light look's ground behind the navigation bar is dark
   meanwhile (`LightBarIcons`, through `MainActivity.applyBars`, the one place that sets the bars: from
   Android 15 on the ground is a view of `enableEdgeToEdge` and the window's colour is ignored; the
-  activity sets its own look in a `DisposableEffect`, before it).
+  activity sets its own look in a `DisposableEffect`, before it). At each change of the configuration
+  the activity lives through (half a turn) `enableEdgeToEdge` sets the bars as its first call had them;
+  `MainActivity.keepBars` sets them as they are, after it.
   Back closes it; a still picture's bitmap (up to 64 MB) is freed when the viewer is left and while its
   screen is stopped, and decoded again on return: the thumbnail is drawn in its size meanwhile by the
   same painter, so the zoom and the focus stay, also when that decode fails (`ViewedPicture`). Not
@@ -1218,9 +1220,12 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   the file's menu.
 - A video (`FileMedia.Video`): the card shows a play mark, the name and the size; a tap downloads
   it and opens `Screen.Video` (`ui/VideoScreen`: a `VideoView` with the platform's controls, the
-  file's three actions in its bar, the position kept across a rotation; Back closes and stops
+  file's three actions in its bar, the position and a pause kept across a rotation, a pause also in the
+  background; Back closes and stops
   it; the video fitted to the screen with its aspect kept, in both orientations). A file the
   platform cannot play says so and offers "Open with"; a file that went offers a new download.
+  The player's surface is made just before a frame is drawn, and Compose lays the view out in one: the
+  view asks for the next, or it stays black after a finger's tap, when nothing else on screen moves.
 
 Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
 
@@ -1301,8 +1306,8 @@ list is a window of its own (a non-focusable `Popup`) whose lower edge sits on t
 top: it moves nothing, takes no focus (the keyboard stays), leaves Back and taps outside it to the
 screen, and may cover the top bar in a low window, never a system bar. Its height is at most five
 rows and 40 % of the window above the keyboard, at least two rows, and never more than the space
-from the composer's top up to the status bar or the cutout; when not even the title and one row
-fit there, no list is shown. It is never saved (asked again when the field has the focus after a
+from the composer's top up to the status bar or the cutout; where the title leaves no row there it is
+left out, and when not even one row fits, no list is shown. It is never saved (asked again when the field has the focus after a
 restore) and neither the text nor a row reaches a log line.
 
 A send that `send` refuses with `CommandNotSent` and that quotes nothing runs the command with
@@ -1690,7 +1695,8 @@ What changes with the window is decided by `app/Layout.kt` (`LayoutRules`, pure,
 content; the shell (`ui/AppShell`) measures the window once and hands it to the screens as
 `LocalWindowLayout`. No screen reads the window itself (`containerSize`, the configuration's
 screen size, `BoxWithConstraints` outside `ui/Common`, the keyboard's inset outside the shell
-and the suggestions' popup: `LayoutTest` checks it).
+and the suggestions' popup: `LayoutTest` checks it); a bottom sheet, a window of its own, asks how far
+it is from the window's sides (`sheetSides`).
 
 - **The top bar in a short window** (`topBarShown`): while the keyboard is up and less than
   240 dp is left above it (a phone in landscape, a small split-screen window), a bar without a
@@ -1766,6 +1772,17 @@ and the suggestions' popup: `LayoutTest` checks it).
   keyboard opens or the window changes. On the server address, the sign-in fields (user name, password,
   two-factor code), the new room's name and topic and the room settings' text fields.
 
+- **Bottom sheets** (`ui/Sheets`): the content of each has `sheetSides()` in place of
+  `navigationBarsPadding()`. A sheet stands in the middle of the window, at most 640 dp wide: turned, it is
+  clear of the three buttons and of the cut-out on a usual phone, and as wide as the window on a small one.
+  Only what lies over the sheet is kept free (`SheetRules.side`); the bottom is Material's. A sheet whose
+  `confirmValueChange` may refuse to close has `SheetStays` for that time: under the back gesture Material
+  draws the sheet smaller and does not take that back when the closing is refused.
+- **What a screen saves** (`rememberSaveable`) goes by its place in the composition, and a `Scaffold`
+  keeps its place's key as it was when it was made. The shell's frame is in a `key` of its own, so that
+  this does not change with what stands above it (no account yet, then one): otherwise the first turn
+  after a server was added would empty the user name typed at the sign-in.
+
 A new screen: put its scrolling list in `BoundedRows(Widths.List)` (or its form in
 `ScreenColumn`, its text fields with `wholeInView`), state no width of its own, read the window only through `LocalWindowLayout`,
 and decide in `LayoutRules.besideList` whether it belongs beside the list (then `twoPanes`,
@@ -1782,8 +1799,31 @@ helpers are in `ui/Common.kt`:
   is a polite live region on the text itself (`ErrorLine`; its `spoken` is read in place of a line
   that does not say what it is about). What happens once and has no text of its own is said by
   `rememberSay()`, the only place that announces; `CredentialSheet.kt` and `Encryption.kt` may not
-  use it. A live region inside a merging node (a field's `supportingText`, a clickable) is silent:
-  a field's error is said by `error(...)` on the field. Nothing spoken is logged.
+  use it. A screen reader whose own place goes starts again at the top of the screen and cuts off what is
+  being said, so where the pressed control goes, or its answer stands elsewhere, the reader is sent on
+  instead (`ReaderStop`, `readerAnswer`), and what it then reads is the announcement; one that stands there already is told the sentence (`takeOr`). It does nothing
+  unless a reader explores by touch. Where what goes had the input focus, `takeSettled`: Android gives that
+  focus to the screen's first control, and the reader would follow it there; it is held for a second, after a touch only
+  against that (`SpokenRules.readerHeld`), so that a swipe or a touch of the next thing takes it on. A live region inside a merging node (a field's `supportingText`, a clickable) is silent:
+  a field's error is the field's own (`Modifier.fieldError` on it, `FieldErrorLine` under it, one rule for
+  every form: `SpokenRules.fieldError`). Found while the person types, it is said by the field
+  ("Error: ..."), or announced where the phone speaks another language than the app (`sameVoice`). A refusal of what
+  was sent is said by its line, in the app's language: the reader is sent to the line (`readerAnswer`), one swipe from
+  the field, and the field itself is only marked invalid. The key of a `readerAnswer` is the try, not its text (`tries`):
+  the same refusal again is read again. Nothing spoken is logged.
+- TalkBack skips a live node that changes within about ten seconds of the last time it was said. A line that
+  goes from "Searching…" to its result, or counts, is therefore not live but announced (`StatusBlock`, `SuggestBox`:
+  the reader may stand on it), or another node for another text, `key(...)` around it (the call sheet's progress, the e-mailed code's line).
+- What no node carries is read by the phone's own voice, whatever the app's language is: `rememberSay` gives its
+  text a `LocaleSpan` (`inAppLanguage`). A pane's title is a plain string and cannot: the names of screens and
+  sheets are read by the phone's voice, and a span on the event that tells them changes nothing (tried with TalkBack 14 and 16).
+- The titles of the windows never change (the activity has the app's name, a sheet none): TalkBack 16 finds the
+  reader's place again by the window's title and its pane's, and one that changed under a sheet lost the place. The name
+  is the pane's alone (`namedPane`: a screen, a sheet, the terms). TalkBack forgets it with every change of the phone's
+  windows, so it is told again when its window is back in front, and once the soft keyboard of the screen before has gone
+  (the name was not said then; with TalkBack 14 it still is not, only "keyboard hidden"). Whether TalkBack finds the reader's place after a return depends on which of the two it hears
+  first, some milliseconds apart: `ReaderReturn` keeps the place and puts the reader back there once, where TalkBack chose another
+  (not over a `ReaderStop` asked for meanwhile, nor from a text field, which has the reader for an edit).
 - A text field is named by its `label`; one that has only a placeholder gets
   `fieldHint(text, placeholder)`, which keeps the name once something is typed. Never a
   `contentDescription`: it would be read in place of the text.
@@ -1793,66 +1833,109 @@ helpers are in `ui/Common.kt`:
   takes the focus from a disabled button), takes no tap, and says what runs.
 - `keyScroll` scrolls a text with the arrow and page keys and lets the focus go on at the ends;
   `DialogText` has it, so every dialog's text can be read to its end by keyboard. It takes the
-  keyboard's focus only, never a touch's, and only while there is something to scroll.
-- The keyboard's focus is drawn as a ring (`RustketTheme`). A chosen `FilterChip` shows a check
+  keyboard's focus only, never a touch's, and only while there is something to scroll. Its ring, as
+  the workspace title's, stands 4 dp outside of the text (`outset`), which moves nothing.
+- Text that can be selected is a `Selectable`: no stop of the keyboard (it would show no ring), while
+  a selection made by touch keeps the focus it took; the notices scroll with the keys then too.
+- The keyboard's focus is drawn as a ring (`RustketTheme`). Material's never comes to a link, a mention
+  or a hidden spoiler inside a text: each is styled by `focusedLink`, and `LinkedText` finds the one with
+  the focus by that style and draws the ring around it, `onSurface` with a gap of `surface`, which is seen
+  on every ground. A mention that opens something is underlined as a link is, and is not with the focus where it has a ground of its own.
+  A hidden spoiler that is a link has no link's look (`runStyle`): the focus never changes its ground. No other place makes a `TextLinkStyles`. A chosen `FilterChip` shows a check
   (`chosenCheck`). `LoadingRing` and `LoadingBar` have words, for one that stands alone. The letter in an
   avatar is not read; the name beside it is, and the presence dot's words.
+- A room's rows have a `zIndex` (`TimelineRules.rowOrder`): the list is laid out from the bottom, and
+  in a tree with the newest row first TalkBack skips the rows after one with several stops inside. Any
+  other `reverseLayout` list needs the same.
 - A message's row is one stop (`MessageLine`): its description is the author, in a grouped row
   with the time (`SpokenRules.rowLabel`), then its texts are read. Stops of their own inside: the
   author's name, links, pictures, file cards, a quote that leads somewhere, reaction chips, the
   thread's lines, Retry and Discard. The avatar is none: the name does the same. A collapsed row
   is not merged; its line is the stop. A block with a hidden spoiler is a button that says
-  "Spoiler" in the spoiler's place and shows it.
+  "Spoiler" in the spoiler's place and shows it; shown from there, it stays a stop with its text. The
+  stops inside go from top to bottom (`isTraversalGroup`). Nothing inside a row may scroll for a screen
+  reader, or its swipes never leave it: a wide code block is only its text (`clearAndSetSemantics`).
 - The row takes the keyboard's focus in the keyboard's input mode only (`messageKeys`), so that a
   touch leaves the focus in the composer. Enter opens the message's menu while the row itself has
   the focus, the menu key also from a link inside (`MenuKeys`). Left and Right scroll a wide code
   block.
-- What takes its own button away is said, and the keyboard goes on to the row: "Show message",
-  Retry, a hidden spoiler (what it hid is said); after Discard to the composer, or to the next stop
+- What takes its own button away is said, and the keyboard goes on to the row: Retry, a hidden spoiler
+  (what it hid is said), "Show message" (a screen reader goes to the message instead); after Discard to the composer, or to the next stop
   where there is none. A reaction given in the menu or the picker is said once the server took it.
 - A card's download or sound that fails while it is on screen is said once (`SayFailure`,
   `FailureWatch`); an old failure that scrolls into view is not. Only for a try made on a card, and
   by that card alone when several show the file (`FailureVoices`: a message and its quote). What a
   tap does is `TapRules.label`; without an answer the card has no clickable: a disabled one still
   takes the press, and the row's long press would be lost. A sound's button stays while it
-  downloads, with the ring in it.
-- A bottom sheet without a visible title sets `paneTitle` (the message's menu, the "new" and attach buttons'). The reaction picker opens whole
-  with a screen reader or the keyboard (`rememberWholeSheet`), half otherwise.
+  downloads, with the ring in it, and when the sound cannot be played: it then says why and takes no
+  press. Stopping what loads is said ("Cancelled."). The player's slider is one stop with semantics of its own
+  (`clearAndSetSemantics`): with Material's thumb inside, its name is not read. They say where the keyboard's focus is, too.
+- Every bottom sheet is named by `Modifier.sheetTitle(title)` on the `ModalBottomSheet` itself, where it takes the
+  place of Material's "Bottom Sheet"; inside the sheet it would not be heard. The message's menu
+  and the reaction picker open whole with a screen reader or the keyboard (`rememberWholeSheet`), half
+  otherwise; every other sheet has no half.
 - A list's search says how it ended (`OutcomeSay`: `SpokenRules.outcome`, `OutcomeWatch`): the
   screen's own "nothing found", how many were found, or that the first ones are shown; once for
   each text or filter the person changed, not when the list opens, for a further page or a pull.
   The room list's search, the directory and the thread list too (`OutcomeSayBy` where the rows are
-  not always composed). The search of every room has its own live status line instead, which also says when the lines
+  not always composed). The search of every room has its own status line instead, which also says when the lines
   under it are the previous search's.
 - A field, a row or a button whose work runs is not disabled, or the keyboard loses its place: a
   button is a `SubmitButton`, a row takes no tap, a field is `readOnly` (or refuses the edit) and
   `fieldEnabled`: at a touch it is disabled, since a field that keeps the focus opens the soft
   keyboard again when the answer comes.
+- TalkBack puts the app into the keyboard's input mode by itself, so that mode alone does not mean a keyboard. Under a
+  reader a field is given the focus only as the answer to a press by a key of a real keyboard (`SubmitRules.fieldKeys`, `KeyPress`: Enter
+  or Space within the last 15 seconds); `ComposerFocus` and `focusGoesOn(field = …)` send the reader itself there in any case. It
+  is not read-only while its form is sent, only refuses the edit (`fieldReadOnly`): either would open
+  the soft keyboard that was closed. A disabled field would send the reader to the top of the screen.
 - Where a pressed button must go or be turned off, `focusGoesOn` on what stays around it gives the
   keyboard its next place: the composer's field after cancelling an edit or a quote, an upload's
-  Retry, Discard or Cancel, "Mark as read" and "Jump to first unread" (a room without a field has no
-  such place: there the focus is lost); the emptied password, code or passphrase after a refusal.
+  Retry, Discard or Cancel, "Mark as read" (a room without a field has no such place: there the focus
+  is lost); the message field of "Send files" after a file taken out; the first field of the profile
+  after "Discard changes"; the first of a room's actions when the one done is no longer offered; the
+  emptied password, code or passphrase after a refusal. After a join it is the composer's field, at the
+  sign-in's second step the code's. A screen reader puts the app into the keyboard's input mode too, and a
+  text field given the focus unasked would open the soft keyboard: under a reader a field gets it only after
+  a press by a key (`SubmitRules.fieldKeys`, `rememberFieldKeys`). The reader itself is sent to the field, or after a
+  refusal to the line that says why (`focusGoesOn`'s `field`). "Marked as read" is said first.
+- An upload refused on "Retry" is read, each time (`RoomSession.uploadTries`: refused at once, it looks as before); one that ran on and fails
+  later is a live line, and the reader keeps its place;
+  after a Retry that works and after Discard the reader is on the composer's field.
+- Rows with buttons that can go (uploads, files to send, quotes) have a `key`: without it the next row
+  moves under the focus, and a second Enter on Discard would discard it too.
+- The buttons of "Send files" scroll with the rest in a low window while the keyboard's keys are in use,
+  whether its bar is up or not: moving them would take the focus from the button Tab just came to.
 - An action's row keeps its key when the opposite action takes its place (`DetailsRules.rowKey`).
-- What a tap further down answers comes into view (`intoViewWhen`): the outcome of "Add users", a
-  failure in a room's sheet. A refused room name stands under its field, said by `error(...)`, and
-  above Save (`SettingsRules.aboveSave`), its one live line.
+- What a tap further down answers comes into view (`intoViewWhen`): the outcome of "Add users" (a
+  screen reader is sent to it), a failure in a room's sheet. A refused room name stands under its field and
+  above Save (`SettingsRules.aboveSave`), the line that is said.
 - What a long press offers is also among the row's actions for a screen reader (a file's Save and
   Share).
 - Tab in a room's timeline goes to the composer's field (where there is none, on past the list),
   Shift+Tab to what stands above the list (`timelineKeys`, `FocusGap`): from message to message
   the end would never come, since each edge loads older ones. Up and Down go between messages,
-  Right into a message's parts and on, Left back.
+  Right into a message's parts and on, Left back. Up on the oldest message loaded asks for older ones
+  and stays on it (`LoadMoreRules.upAsks`), in a thread on the oldest reply (`TimelineView.oldestLoaded`),
+  not on its parent; at the start, or where the top holds "Retry" or "Load older
+  messages", it goes on. These two put the focus on the oldest message before they go.
+- Up, Down, Page Up and Page Down in the list stop a jump that still loads, as a finger does. "Jump to
+  first unread" by a key goes into the list at once and is on the message when it comes there, as every
+  jump that starts in the list, also where it ends at the oldest one (a screen reader is only sent to where
+  it ends); "Jump to latest" goes on to the newest message, and a screen reader reads it (`called`).
 - Ctrl+Enter sends from the composer and from the "Send files" sheet, and saves an edit
   (`ctrlEnter`); Enter alone is a new line. After a send or a save by the button's key the field
-  has the focus (`ComposerFocus`).
+  has the focus (`ComposerFocus`). A screen reader goes to the field too, also from "Cancel the edit" and
+  "Remove the quote"; the soft keyboard stays closed.
 - With suggestions on screen Down and Up choose a row (`SuggestRules.move`), Enter or Tab picks it;
-  without a chosen row both keep their meaning. The list never takes the focus. Its title is read
-  with the number of rows once the list stood still for a second.
+  without a chosen row both keep their meaning. The list never takes the focus, nor
+  does a row of it wear a ring but the chosen one. Its title is read with the number of rows once the list
+  stood still for a second, also where the window has no room for the title (`SuggestRules.height`).
 - What happens in an open room is said (`rememberSay`): how many messages arrived, never whose or
   what, at most every five seconds (`ArrivalsSaid`, kept by `ListMemory`); a message that was not
   sent, with the reason, or how many (`FailedSaid`, kept by the session; one that fails while the
   room is not visible is said on return); that older messages are
-  loaded for a jump that takes over a second; the row a jump went to, the oldest one too; "Quote
+  loaded for a jump that takes over a second; the row a jump went to, where a screen reader cannot be sent to it; "Quote
   of …" when the menu's Quote closed; "Marked as read" when the bar goes after that tap.
 - `FailedSaid` counts what is failed and not known as failed, since a send that fails offline may
   never be seen on its way. A retry that fails at once has the same content as before: the
@@ -1865,7 +1948,8 @@ helpers are in `ui/Common.kt`:
   false)`). The bars' titles are headings.
 - Two panes are read one after the other (`isTraversalGroup`), and "New" before the room list, whose
   rows load without end (`traversalIndex`). Tab still comes to "New" after the rows: Shift+Tab from
-  the first room goes round to it.
+  the first room goes round to it. A screen that takes another's place beside the list sends a screen
+  reader whose place went to its Back (`BackButton`), not to the list; a row tapped in the list keeps it.
 - The connection has one voice, `ConnectionSay` in the shell: "Connecting…", "Connection lost", a
   failure's sentence, and "Connected" only after one of them; each once it held as long as the strip
   waits (`ListRules.stripDelayMs`), never an attempt or a second. What was said is kept with the
@@ -1873,28 +1957,34 @@ helpers are in `ui/Common.kt`:
   now" (`RetryButton`) says "Connecting…" at once and its outcome after two seconds, also when the
   state never changed. The strip and the account screen have no live region.
 - Back from a room by a key returns the focus to the room's row (`LastRoom`, `backRow`): one pane,
-  the keyboard's input mode, a row on screen, once.
+  the keyboard's input mode, a row on screen, once. Back from the viewer or the player returns a screen
+  reader and the keyboard to the card that opened it (`LastMedia`, `readerBackFrom`), not to a quote that shows the same picture.
 - A folded section's number and dot say how much is unread and what the colour means
   (`RowRules.badgeKindText`); a section says whether it is expanded.
 - `Progress` is silent; `live` only where it takes the place of the button just tapped and no title
-  says it (opening a room again, "Retry" of the sign-in's options). A live region over several texts
-  merges them (`mergeDescendants`), or what are stops of their own inside it is not said. Two steps
-  that follow each other quickly are two lines (`key`): TalkBack leaves out a live line that changes
-  again within some seconds. "Log out" keeps its place and says "Signing out…".
+  says it (opening a room again). A live region over several texts
+  merges them (`mergeDescendants`), or what are stops of their own inside it is not said. "Log out" keeps its place and says "Signing out…".
 - A notice with an action stays until it is dismissed for a screen reader or the keyboard's input mode
   (`SheetRules.noticeStays`).
 - Sign-in: why a try failed stands directly above the button of the form it is about and comes into view
   (`LoginRules.errorAt`); the emptied password or code field has it too when it was what the server
-  refused (`refusesField`). The two-factor panel and the browser one set a pane title. Each field has its
+  refused (`refusesField`). The browser panel sets a pane title; a screen reader goes to
+  the two-factor one's, and to the form's when "Retry" brought the options. Each field has its
   autofill hint; a code is a one-time code, never a password (`codeHint`). The keyboard's Done and Go say what
-  starts, since the focus is not on the button. "Add server": the site's name is said when it is found.
+  starts, since the focus is not on the button. "Add server": a screen reader goes to the site's name when it is found, or to the line that says it is there already.
 - A secret's show button is a plain button whose name says what a tap does. When the background emptied
-  secret fields, a line above the first one says so until the next letter (`ClearedLine`; `cleared` in the three states).
+  secret fields, a line above the first one says so until the next letter (`ClearedLine`, where a screen reader goes on return; `cleared` in the three states).
   A new password with an e-mailed code asks for the code first (`CredentialRules.codeFirst`), so that
   fetching it from the mail app empties nothing typed. Only the last field's keyboard says Done; where
   the button is off for a rule not met, Done says so at the field.
 - The status sheet says how a write ended under the control it was about (`StatusRules.saidAt`), above everything only
-  when that is not on screen. A text that was set closes the sheet, and is then said (`OwnStatusModel.textSet`). A
+  when that is not on screen. Its date and time are Material's pickers (`PickerRules`): upright the
+  calendar and the clock; in a window under 640 dp of height, which holds neither, the typed forms alone;
+  with a keyboard (a screen reader is none), or from font scale 1.3 on, the time is typed at first, with
+  Material's switch to the
+  clock. A figure that is no time stays refused over a rotation (`PickedTime`). After them the keyboard and a screen reader are
+  on the chip that opened them. A text that was set closes the sheet, and is then said
+  (`OwnStatusModel.textSet`). A
   custom status shows its presence in words. "End-to-end encryption enabled" is a notice.
 - A call's card is one stop: the state, how many joined and the names of the faces
   (`SpokenRules.callCard`). Its button is another and says which call, by who started it and when
@@ -1914,7 +2004,7 @@ helpers are in `ui/Common.kt`:
 - The viewer's picture says its zoom and has actions for the zoom and for each side with more of the
   picture (`ZoomRules.move`); with a keyboard + and − zoom, the arrows move a zoomed picture (they leave it
   otherwise), Enter shows and hides the bar. The original replaces the thumbnail in the same node, which
-  keeps the focus. An animation starts by itself only while the system's
+  keeps the focus. After "Retry" a screen reader goes to the next failure. An animation starts by itself only while the system's
   animations are on, and the bar has a pause button for it. The video says the file's name.
 - At a font scale above 1 names get two lines (`nameLines`) and a line's parts wrap
   (`WrappingLine`); at 1 nothing moves (`LargeFont`). From 1.5 on a room's name has two lines in the

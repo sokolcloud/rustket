@@ -33,10 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +57,7 @@ import io.github.sokolcloud.rustket.app.CredentialRules
 import io.github.sokolcloud.rustket.app.KeyRules
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.ProfileInput
+import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.ProfileModel
 import io.github.sokolcloud.rustket.app.ProfileRules
 import io.github.sokolcloud.rustket.app.ProfileSaid
@@ -101,10 +104,16 @@ fun ProfileScreen(core: AppCore, entry: AccountEntry, me: Me?, padding: PaddingV
         }
     }
     if (state.asking) {
+        val scrolls = LargeFont.titleScrolls(LocalDensity.current.fontScale, LocalWindowLayout.current.heightDp)
         AlertDialog(
             onDismissRequest = { core.answerProfileDiscard(entry.serverId, false) },
-            title = { Text(str(R.string.admin_unsaved_title)) },
-            text = { DialogText { Text(str(R.string.mobile_profile_unsaved)) } },
+            title = if (scrolls) null else ({ Text(str(R.string.admin_unsaved_title)) }),
+            text = {
+                DialogText {
+                    if (scrolls) Text(str(R.string.admin_unsaved_title), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text(str(R.string.mobile_profile_unsaved))
+                }
+            },
             confirmButton = {
                 TextButton(onClick = { core.answerProfileDiscard(entry.serverId, true) }) {
                     Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error)
@@ -161,17 +170,25 @@ private fun Body(core: AppCore, entry: AccountEntry, model: ProfileModel, state:
     AvatarPart(core, serverId, model, state, profile, me, enabled, choose)
     HorizontalDivider(Modifier.padding(vertical = 4.dp))
     if (ProfileRules.allLocked(profile)) Quiet(str(R.string.account_profile_locked))
-    for (input in ProfileInput.entries) FieldPart(model, state, profile, input, editable)
+    val first = remember { FocusRequester() }
+    val firstStop = rememberReaderStop()
+    val firstField = ProfileInput.entries.firstOrNull { ProfileRules.field(profile, it).state == FieldState.EDITABLE }
+    for (input in ProfileInput.entries) FieldPart(model, state, profile, input, editable, if (input == firstField) Modifier.focusRequester(first).readerStop(firstStop) else Modifier)
     ReadOnlyPart(profile)
     EmailPart(core, serverId, state, profile, editable)
     PasswordPart(core, serverId, state, profile, editable)
     if (state.busy == ProfileWrite.SAVE) Busy(str(R.string.mobile_profile_saving))
     state.said?.takeIf { it.write == ProfileWrite.SAVE }?.let { Said(it) }
-    // Wraps at a large font scale instead of pushing a button off the screen.
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+    val changed = editable && ProfileRules.discardAsks(state.form, profile)
+    // Wraps at a large font scale instead of pushing a button off the screen. With nothing left to
+    // discard or save both buttons are off: the keyboard goes back to the first field.
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        modifier = Modifier.fillMaxWidth().focusGoesOn(changed, field = firstStop) { if (firstField != null) first.requestFocus() },
+    ) {
         TextButton(
             onClick = model::discard,
-            enabled = editable && ProfileRules.discardAsks(state.form, profile),
+            enabled = changed,
             modifier = Modifier.heightIn(min = 48.dp),
         ) { Text(str(R.string.account_revert)) }
         Button(
@@ -221,7 +238,7 @@ private fun AvatarPart(
  * locked; read-only with "Too long to edit here." when the facade cut the stored value.
  */
 @Composable
-private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProfile, input: ProfileInput, enabled: Boolean) {
+private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProfile, input: ProfileInput, enabled: Boolean, modifier: Modifier) {
     val field = ProfileRules.field(profile, input)
     val label = str(
         when (input) {
@@ -266,7 +283,7 @@ private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProf
                 supportingText = if (error != null || ProfileRules.counted(field)) {
                     {
                         Column {
-                            error?.let { Text(it) }
+                            error?.let { FieldErrorLine(it, answer = null) }
                             if (ProfileRules.counted(field)) Text(tr(text("mobile.status.counter", "n" to value.text.length, "max" to max)))
                         }
                     }
@@ -279,8 +296,8 @@ private fun FieldPart(model: ProfileModel, state: ProfileState, profile: OwnProf
                     capitalization = if (single) KeyboardCapitalization.Words else KeyboardCapitalization.Sentences,
                     imeAction = if (single) ImeAction.Next else ImeAction.Default,
                 ),
-                // The error is read with its field; the typing place stays above the keyboard.
-                modifier = Modifier.fillMaxWidth().cursorInView(value).tabLeaves().semantics { if (error != null) error(error) },
+                // The typing place stays above the keyboard.
+                modifier = Modifier.fillMaxWidth().then(modifier).cursorInView(value).tabLeaves().fieldError(error, answer = false),
             )
         }
         FieldState.LOCKED -> {

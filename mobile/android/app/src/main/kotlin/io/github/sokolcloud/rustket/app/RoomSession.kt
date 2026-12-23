@@ -536,6 +536,7 @@ class RoomSession(
     val place: UploadPlace get() = UploadPlace(key.rid, thread?.tmid)
 
     private val uploadBusyFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val uploadTriesFlow = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val judgedFlow = MutableStateFlow(0L)
 
     /** How many of the handle's lists the staged copies were judged by (for tests). */
@@ -543,6 +544,9 @@ class RoomSession(
 
     /** Uploads whose cancel or retry has not answered yet (their buttons are off). */
     val uploadBusy: StateFlow<Set<String>> = uploadBusyFlow.asStateFlow()
+
+    /** How many retries of each upload answered: one refused at once leaves the upload as it was. */
+    val uploadTries: StateFlow<Map<String, Int>> = uploadTriesFlow.asStateFlow()
 
     /** The camera's picture being taken, in its own staging directory; kept here across a rotation. */
     val cameraTarget = java.util.concurrent.atomic.AtomicReference<StagedCopy?>(null)
@@ -1171,7 +1175,13 @@ class RoomSession(
     fun cancelUpload(id: String) = uploadCall(id, "cancel") { it.cancelUpload(id) }
 
     /** "Retry" of a failed upload. */
-    fun retryUpload(id: String) = uploadCall(id, "retry") { it.retryUpload(id) }
+    fun retryUpload(id: String) = uploadCall(id, "retry") {
+        try {
+            it.retryUpload(id)
+        } finally {
+            uploadTriesFlow.update { tries -> tries + (id to (tries[id] ?: 0) + 1) }
+        }
+    }
 
     /** "Discard" of a failed upload. */
     fun discardUpload(id: String) = synchronized(lock) {

@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -288,11 +289,11 @@ internal fun JoinBar(bar: JoinBarModel, joining: JoinAction) {
                 if (bar.codeRequired) {
                     OutlinedTextField(
                         value = code,
-                        onValueChange = { code = it },
+                        onValueChange = { if (!bar.busy) code = it },
                         label = { Text(str(R.string.room_composer_join_code)) },
                         singleLine = true,
                         enabled = fieldEnabled(bar.busy),
-                        readOnly = bar.busy,
+                        readOnly = fieldReadOnly(bar.busy),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
                         // The keyboard's action joins, as the button (when it takes a tap).
@@ -440,10 +441,17 @@ private fun DirectorySort(m: DirectoryModel) {
             FilterChip(
                 selected = selected,
                 onClick = { m.sort(sort) },
-                label = { Text(if (selected) "$label ${if (state.ascending) "↑" else "↓"}" else label, maxLines = 1, softWrap = false) },
+                label = {
+                    // The arrow in words, in the chip's state; its name once, on the text itself.
+                    Text(
+                        if (selected) "$label ${if (state.ascending) "↑" else "↓"}" else label,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = label },
+                    )
+                },
                 leadingIcon = chosenCheck(selected),
                 modifier = Modifier.semantics {
-                    contentDescription = label
                     // In place of the chip's own "selected".
                     if (selected) stateDescription = chosen
                 },

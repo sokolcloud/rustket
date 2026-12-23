@@ -316,7 +316,8 @@ class EncryptionRulesTest {
         for (banned in listOf("rememberSaveable", "rememberTextFieldState", "SavedStateHandle", "Log.", "println(", "Timber", "Saver")) {
             assertFalse("$banned in the encryption screens", code.contains(banned))
         }
-        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberCoroutineScope")
+        // `rememberReaderStop`: a place on screen for a screen reader, without a text.
+        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberReaderStop", "rememberCoroutineScope")
         val called = Regex("""\b(remember\w*)\s*[({]""").findAll(code).map { it.groupValues[1] }.toSet()
         assertTrue("remember calls outside the allowed list: ${called - remembers}", (called - remembers).isEmpty())
         val (saving, target) = SourceGuard.savingFunctions(java.io.File(file.path.substringBefore("io${java.io.File.separator}github")))
@@ -335,7 +336,7 @@ class EncryptionRulesTest {
         assertTrue(code.contains("var shown by remember { mutableStateOf(false) }"))
         assertTrue(code.contains("textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped"))
         assertTrue(code.contains("val hint = ContentType(EncryptionRules.AUTOFILL_HINT)"))
-        assertTrue(code.contains("modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None; if (error != null) error(error) }.secretText(state, hidden = !shown),"))
+        assertTrue(code.contains("modifier = Modifier.fillMaxWidth().then(if (stop != null) Modifier.readerStop(stop) else Modifier).semantics { contentType = hint; contentDataType = ContentDataType.None }.fieldError(error, answer = refused != null).secretText(state, hidden = !shown),"))
         // The rows: the placeholder's tap and the copy go through the rules.
         val ui = java.io.File(file.path.substringBefore("Encryption.kt"))
         val row = SourceGuard.stripComments(ui.resolve("MessageRow.kt").readText())

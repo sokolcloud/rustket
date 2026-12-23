@@ -444,31 +444,36 @@ class SuggestTest {
 
     @Test
     fun theListsHeight() {
+        fun titled(dp: Int) = SuggestHeight(dp, title = true)
+        fun rows(dp: Int) = SuggestHeight(dp, title = false)
         val free = 10_000
         // Five rows at most, 40 % of the window above the keyboard, at least two rows.
-        assertEquals(32 + 5 * 48, SuggestRules.maxHeightDp(1000, free, 1f))
-        assertEquals(200, SuggestRules.maxHeightDp(500, free, 1f))
-        assertEquals(32 + 2 * 48, SuggestRules.maxHeightDp(200, free, 1f))
+        assertEquals(titled(32 + 5 * 48), SuggestRules.height(1000, free, 1f))
+        assertEquals(titled(200), SuggestRules.height(500, free, 1f))
+        assertEquals(titled(32 + 2 * 48), SuggestRules.height(200, free, 1f))
         // Font scale 1.5: taller rows (the text grows, the padding does not), the same rule.
-        assertEquals(32 + 5 * 66, SuggestRules.maxHeightDp(2000, free, 1.5f))
-        assertEquals(32 + 2 * 66, SuggestRules.maxHeightDp(300, free, 1.5f))
-        assertEquals(320, SuggestRules.maxHeightDp(800, free, 1.5f))
+        assertEquals(titled(32 + 5 * 66), SuggestRules.height(2000, free, 1.5f))
+        assertEquals(titled(32 + 2 * 66), SuggestRules.height(300, free, 1.5f))
+        assertEquals(titled(320), SuggestRules.height(800, free, 1.5f))
         // At 2.0 the title's line grows too.
-        assertEquals(40 + 5 * 84, SuggestRules.maxHeightDp(2000, free, 2f))
+        assertEquals(titled(40 + 5 * 84), SuggestRules.height(2000, free, 2f))
         // Never more than the space free above the composer (up to the status bar): a portrait
         // phone with the keyboard up keeps its 40 %; the walk's landscape window (about 149 dp
         // above the keyboard, 84 dp from the composer's top to the status bar) the title and one row.
-        assertEquals(200, SuggestRules.maxHeightDp(500, 400, 1f))
-        assertEquals(84, SuggestRules.maxHeightDp(149, 84, 1f))
-        assertEquals(32 + 48, SuggestRules.maxHeightDp(149, 32 + 48, 1f))
-        // Not even one row: no list (a split-screen window lower than that; the same window at 1.5).
-        assertNull(SuggestRules.maxHeightDp(149, 32 + 47, 1f))
-        assertNull(SuggestRules.maxHeightDp(120, 60, 1f))
-        assertNull(SuggestRules.maxHeightDp(149, 84, 1.5f))
-        assertNull(SuggestRules.maxHeightDp(149, 0, 1f))
-        // At 1.5 a list shows as soon as the title and one row really fit.
-        assertEquals(32 + 66, SuggestRules.maxHeightDp(149, 32 + 66, 1.5f))
-        assertNull(SuggestRules.maxHeightDp(149, 32 + 65, 1.5f))
+        assertEquals(titled(200), SuggestRules.height(500, 400, 1f))
+        assertEquals(titled(84), SuggestRules.height(149, 84, 1f))
+        assertEquals(titled(32 + 48), SuggestRules.height(149, 32 + 48, 1f))
+        // The title leaves no row there (landscape with the keyboard and its bar): the rows alone.
+        assertEquals(rows(32 + 47), SuggestRules.height(149, 32 + 47, 1f))
+        assertEquals(rows(48), SuggestRules.height(120, 48, 1f))
+        assertEquals(rows(84), SuggestRules.height(149, 84, 1.5f))
+        // Not even one row: no list (a split-screen window lower than that).
+        assertNull(SuggestRules.height(120, 47, 1f))
+        assertNull(SuggestRules.height(149, 65, 1.5f))
+        assertNull(SuggestRules.height(149, 0, 1f))
+        // At 1.5 the title is there as soon as it and one row really fit.
+        assertEquals(titled(32 + 66), SuggestRules.height(149, 32 + 66, 1.5f))
+        assertEquals(rows(32 + 65), SuggestRules.height(149, 32 + 65, 1.5f))
     }
 
     @Test

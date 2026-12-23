@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first, and the password sheets say when leaving the app cleared what was
   typed. The picture viewer can be zoomed and moved with a screen reader and
   with keys, and an animation can be paused.
+  Swiping through a room reads every message once and in order, also while
+  new ones arrive, each sheet says its own name, and what the app
+  announces is spoken in the app's language when the phone uses another
+  (the names of screens and sheets keep the phone's voice). The date
+  and time of a custom status can be typed, up and down move from message
+  to message through the whole room, and links, mentions and spoilers
+  show the keyboard's focus.
 
 ### Changed
 
@@ -119,6 +126,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a picture open full screen is no longer kept in memory while
   the app is in the background, and with the light theme there is no light
   strip under it (or under a video) any more.
+- Android app: the user name typed at the first sign-in is kept when the
+  phone is turned (the password is still emptied).
+- Android app: a paused video stays paused when the phone is turned or the
+  app comes back, instead of starting again.
+- Android app: with the three navigation buttons and the phone in landscape,
+  sheets stand in the middle of the screen and clear of the buttons, and the
+  calendar and the clock of a custom status fit the screen.
+- Android app: after half a turn (from one landscape to the other) no light
+  strip shows beside a full-screen picture or video.
 - Android app: with the keyboard open in landscape or in a small
   split-screen window, a room and a thread showed no message and the text
   being typed could not be read; the top bar now gives way, the field keeps

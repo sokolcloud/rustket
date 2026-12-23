@@ -111,6 +111,7 @@ import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 
 /** The viewer's picture once decoded. */
 private sealed interface Decoded {
@@ -322,6 +323,23 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     var bar by rememberSaveable { mutableStateOf(true) }
     val moving = (decoded as? Decoded.Moving)?.let { d -> remember(d) { DrawablePainter(d.drawable) } }
 
+    // "Retry" goes while it tries: a screen reader is sent to the next failure, which it would cut off itself.
+    val failureStop = rememberReaderStop()
+    var tries by remember(ref) { mutableIntStateOf(0) }
+    var tried by remember(ref) { mutableIntStateOf(0) }
+    val failed = state as? DownloadState.Failed
+    val why = failed?.let { tr(it.error) }
+    val reader = rememberTouchExploration()
+    val say = rememberSay()
+    LaunchedEffect(failed, tries) {
+        val again = tried != tries
+        tried = tries
+        if (why == null || tries == 0) return@LaunchedEffect
+        // The old failure still shows; it goes at once, or the new one is the same.
+        if (again) delay(TRY_MS)
+        failureStop.takeOr { say(why) }
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black).padding(padding)) {
         val picture = when (val d = decoded) {
             is Decoded.Still -> remember(viewed) { StillPainter(viewed) { latestThumb } }
@@ -352,8 +370,8 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
                         Text(line, color = Color.White, style = MaterialTheme.typography.bodySmall)
                     }
                     is DownloadState.Failed -> {
-                        OnBlack(tr(state.error))
-                        Button(onClick = startDecodable) {
+                        OnBlack(tr(state.error), live = tries == 0 || !reader(), modifier = Modifier.readerStop(failureStop))
+                        Button(onClick = { tries++; startDecodable() }) {
                             Text(str(R.string.room_timeline_retry))
                         }
                     }
@@ -375,10 +393,10 @@ fun ViewerScreen(core: AppCore, screen: Screen.Viewer, padding: PaddingValues) {
     }
 }
 
-/** A sentence on the viewer's and the video's black, said when it appears. */
+/** A sentence on the viewer's and the video's black, said when it appears ([live]). */
 @Composable
-internal fun OnBlack(text: String) {
-    Text(text, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+internal fun OnBlack(text: String, modifier: Modifier = Modifier, live: Boolean = true) {
+    Text(text, color = Color.White, textAlign = TextAlign.Center, modifier = modifier.semantics { if (live) liveRegion = LiveRegionMode.Polite })
 }
 
 /** The bar over a picture or video: back, the file's name, play or pause of a moving picture ([playing] not null), and its actions. */

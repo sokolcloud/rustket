@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,7 +45,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -105,8 +103,16 @@ fun CredentialSheet(core: AppCore, entry: AccountEntry) {
         model.retryRead()
         entry.profile.retryRead()
     }
+    val title = str(
+        when (kind) {
+            CredentialKind.PASSWORD -> R.string.mobile_profile_change_password
+            CredentialKind.EMAIL -> R.string.mobile_profile_change_email
+            CredentialKind.ENCRYPTION_RESET -> R.string.e2e_account_reset_title
+        },
+    )
     ModalBottomSheet(
         onDismissRequest = { core.closeCredentials(entry.serverId) },
+        modifier = Modifier.sheetTitle(title),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
@@ -115,19 +121,13 @@ fun CredentialSheet(core: AppCore, entry: AccountEntry) {
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                str(
-                    when (kind) {
-                        CredentialKind.PASSWORD -> R.string.mobile_profile_change_password
-                        CredentialKind.EMAIL -> R.string.mobile_profile_change_email
-                        CredentialKind.ENCRYPTION_RESET -> R.string.e2e_account_reset_title
-                    },
-                ),
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.semantics { heading() },
             )
@@ -161,22 +161,24 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
     val ime = { field: CredentialField -> if (CredentialRules.lastField(kind, factor) == field) ImeAction.Done else ImeAction.Next }
     val codeFirst = CredentialRules.codeFirst(kind, factor)
     val proof = remember { FocusRequester() }
+    val proofStop = rememberReaderStop()
+    val errorStop = rememberReaderStop()
     if (s.cleared && !s.sending) ClearedLine()
-    if (codeFirst) Proof(model, s, profile, proof, ime(CredentialField.PROOF), done)
+    if (codeFirst) Proof(model, s, profile, proof, proofStop, errorStop, ime(CredentialField.PROOF), done)
     when (kind) {
         CredentialKind.PASSWORD -> {
-            Input(model, s, CredentialField.NEW_PASSWORD, str(R.string.account_new_password), ime(CredentialField.NEW_PASSWORD), done)
-            Input(model, s, CredentialField.CONFIRM, str(R.string.account_confirm_password), ime(CredentialField.CONFIRM), done)
+            Input(model, s, CredentialField.NEW_PASSWORD, str(R.string.account_new_password), ime(CredentialField.NEW_PASSWORD), done, errorStop)
+            Input(model, s, CredentialField.CONFIRM, str(R.string.account_confirm_password), ime(CredentialField.CONFIRM), done, errorStop)
             Rules(CredentialRules.rules(s.policy, s.check))
         }
         CredentialKind.EMAIL -> {
-            Input(model, s, CredentialField.ADDRESS, str(R.string.mobile_profile_new_email), ime(CredentialField.ADDRESS), done)
+            Input(model, s, CredentialField.ADDRESS, str(R.string.mobile_profile_new_email), ime(CredentialField.ADDRESS), done, errorStop)
             Quiet(str(R.string.account_email_change_hint))
         }
         // The warning was confirmed before: only its last sentence, above the second factor.
         CredentialKind.ENCRYPTION_RESET -> Text(str(R.string.e2e_account_reset_confirm), style = MaterialTheme.typography.bodyMedium)
     }
-    if (!codeFirst) Proof(model, s, profile, proof, ime(CredentialField.PROOF), done)
+    if (!codeFirst) Proof(model, s, profile, proof, proofStop, errorStop, ime(CredentialField.PROOF), done)
     if (s.again) ErrorLine(str(R.string.mobile_refusal_second_factor_required))
     if (kind == CredentialKind.PASSWORD) Text(str(R.string.mobile_profile_password_signs_out), style = MaterialTheme.typography.bodyMedium)
     s.said?.let { ErrorLine(tr(it)) }
@@ -203,7 +205,7 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
         enabled = SubmitRules.enabled(s.sending, canSubmit),
         colors = if (reset) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
         // A refusal that emptied the second factor turns the button off: on to it.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(s.sending, canSubmit)) { proof.requestFocus() },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(s.sending, canSubmit), field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() },
     ) {
         Text(
             str(
@@ -217,13 +219,14 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
     }
 }
 
-/** The second factor's turn: what it asks for, an e-mailed code's button, and its field; [focus] asks for the field, or for the button while there is none. */
+/** The second factor's turn: what it asks for, an e-mailed code's button, and its field; [focus] and [stop] (a screen reader's) ask for the field, or for the button while there is none. */
 @Composable
-private fun Proof(model: CredentialModel, s: CredentialState, profile: OwnProfile, focus: FocusRequester, ime: ImeAction, onDone: () -> Unit) {
+private fun Proof(model: CredentialModel, s: CredentialState, profile: OwnProfile, focus: FocusRequester, stop: ReaderStop, errorStop: ReaderStop, ime: ImeAction, onDone: () -> Unit) {
     val factor = s.factor
     if (factor == null || factor == CredentialFactor.NONE) return
-    // Said when a code was asked for: the line then says where it went.
-    CredentialRules.proofHelp(factor, s.code, profile.username)?.let { Quiet(tr(it), live = s.code != CodeStep.NOT_SENT) }
+    // Said once a code was sent: a line of its own that says where it went.
+    val sent = s.code == CodeStep.SENT
+    CredentialRules.proofHelp(factor, s.code, profile.username)?.let { key(sent) { Quiet(tr(it), live = sent) } }
     if (CredentialRules.asksForCode(factor)) {
         SubmitButton(
             tr(CredentialRules.codeButton(s.code)),
@@ -231,7 +234,7 @@ private fun Proof(model: CredentialModel, s: CredentialState, profile: OwnProfil
             busy = s.code == CodeStep.SENDING,
             enabled = !s.sending && !s.loading,
             onClick = model::requestCode,
-            modifier = Modifier.heightIn(min = 48.dp).then(if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus)),
+            modifier = Modifier.heightIn(min = 48.dp).then(if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus).readerStop(stop)),
             outlined = true,
         )
         s.codeSaid?.let { ErrorLine(tr(it)) }
@@ -241,7 +244,7 @@ private fun Proof(model: CredentialModel, s: CredentialState, profile: OwnProfil
         // Its own field per factor: a prompt for another factor starts empty and, for the
         // current password, hidden.
         key(factor) {
-            Input(model, s, CredentialField.PROOF, tr(CredentialRules.proofLabel(factor)), ime, onDone, focus)
+            Input(model, s, CredentialField.PROOF, tr(CredentialRules.proofLabel(factor)), ime, onDone, errorStop, focus, stop)
         }
     }
 }
@@ -261,7 +264,9 @@ private fun Input(
     label: String,
     ime: ImeAction,
     onDone: () -> Unit,
+    errorStop: ReaderStop,
     focus: FocusRequester = remember { FocusRequester() },
+    stop: ReaderStop? = null,
 ) {
     val kind = CredentialRules.input(field, s.factor)
     val value = s.form.of(field)
@@ -291,13 +296,11 @@ private fun Input(
         }
     }
     val error = CredentialRules.error(s, field)?.let { tr(it) }
-    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it) } }
-    // The label is the field's own; the error is read with it; the hint overrides a secure field's own "password".
+    val refused = s.fieldError?.takeIf { it.first == field }
+    val supporting: (@Composable () -> Unit)? = error?.let { { FieldErrorLine(it, refused, errorStop) } }
+    // The label is the field's own; the hint overrides a secure field's own "password".
     val hint = ContentType(CredentialRules.autofillHint(kind))
-    val modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics {
-        contentType = hint
-        if (error != null) error(error)
-    }
+    val modifier = Modifier.fillMaxWidth().focusRequester(focus).then(if (stop != null) Modifier.readerStop(stop) else Modifier).semantics { contentType = hint }.fieldError(error, answer = refused != null)
     val options = KeyboardOptions(
         capitalization = KeyboardCapitalization.None,
         autoCorrectEnabled = false,

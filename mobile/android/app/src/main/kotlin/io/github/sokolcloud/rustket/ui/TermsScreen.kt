@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,7 +44,7 @@ fun TermsWindow(core: AppCore, messages: @Composable (SnackbarHostState) -> Unit
     messages(snackbar)
     val title = SpokenRules.paneTitle(Screen.Terms, PaneNames(), resolve = LocalTexts.current::resolve)
     Scaffold(
-        modifier = Modifier.semantics { if (title != null) paneTitle = title },
+        modifier = if (title != null) Modifier.namedPane(title) else Modifier,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding -> TermsScreen(core, padding) }

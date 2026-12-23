@@ -469,6 +469,13 @@ class ShowTest {
         assertFalse("failed", LoadMoreRules.offer(timeline(more = true, error = ErrorInfo(ErrorKind.Network, null)), stalled))
         assertFalse("elsewhere", LoadMoreRules.offer(timeline(message("z", 1), more = true), stalled))
         assertFalse("nothing stalled", LoadMoreRules.offer(empty, null))
+        // Up on the oldest message: asks while older ones remain, goes on to a button or at the start.
+        assertTrue(LoadMoreRules.upAsks(empty, null))
+        assertTrue("loading", LoadMoreRules.upAsks(timeline(more = true, loading = true, loaded = true), stalled))
+        assertFalse("offered", LoadMoreRules.upAsks(empty, stalled))
+        assertFalse("failed", LoadMoreRules.upAsks(timeline(more = true, error = ErrorInfo(ErrorKind.Network, null)), null))
+        assertFalse("the start", LoadMoreRules.upAsks(timeline(more = false), null))
+        assertFalse(LoadMoreRules.upAsks(null, null))
     }
 
     @Test
@@ -482,14 +489,14 @@ class ShowTest {
         waitUntil("asked") { room.calls.count { it == "older" } == 1 }
         s.stalled.await("offered") { it != null }
         assertTrue(LoadMoreRules.offer(page, s.stalled.value))
-        // The automatic trigger asks only once per oldest row; the row's tap asks again.
+        // The automatic trigger asks only once per oldest row; the row's tap asks again, and a page
+        // that moves the oldest row ends the offer. One call at a time, as the facade answers `true`:
+        // of two at once the later one finds the row moved already, which offers it anew.
         s.pageIfNeeded(true, page)
-        s.loadOlder()
-        waitUntil("asked again") { room.calls.count { it == "older" } == 2 }
-        // A page that moves the oldest row ends the offer.
         room.older = { room.publish(timeline(message("0", 0), message("a", 1), more = true)) }
         s.loadOlder()
         s.stalled.await("no longer") { it == null }
+        assertEquals(2, room.calls.count { it == "older" })
     }
 
     @Test

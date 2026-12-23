@@ -254,9 +254,28 @@ class MediaRulesTest {
         val activity = source("MainActivity.kt")
         assertTrue(Regex("""DisposableEffect\(dark\) \{\s+applyLook\(dark\)""").containsMatchIn(activity))
         assertEquals(3, Regex("""applyLook\(""").findAll(activity).count())
-        assertTrue(Regex("""private fun applyBars\(dark: Boolean\) \{\s+enableEdgeToEdge\(""").containsMatchIn(activity))
+        assertTrue(Regex("""private fun applyBars\(dark: Boolean\) \{\s+barsDark = dark\s+enableEdgeToEdge\(""").containsMatchIn(activity))
+        // Half a turn: the library's hidden view repeats its first call, the app's own, added after it, puts the bars right.
+        assertTrue(Regex("""applyLook\([^\n]+\n\s+keepBars\(\)\n""").containsMatchIn(activity))
+        assertTrue(activity.contains("override fun onConfigurationChanged(newConfig: Configuration) = applyBars(barsDark)"))
         assertTrue(activity.contains("remember(dark) { { black: Boolean -> applyBars(dark || black) } }"))
         assertTrue(activity.contains("LocalBlackBars provides blackBars"))
+    }
+
+    /** The player's surface is made just before a frame is drawn, and Compose lays its view out in one: the next must be asked for. */
+    @Test
+    fun theVideosViewAsksForTheFrameItsSurfaceNeeds() {
+        assertTrue(source("ui/VideoScreen.kt").contains("video.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.postInvalidateOnAnimation() }"))
+    }
+
+    @Test
+    fun aPausedVideoStaysPausedWhenItsPlayerIsMadeAnew() {
+        val screen = source("ui/VideoScreen.kt")
+        assertTrue(screen.contains("var plays by rememberSaveable { mutableStateOf(true) }"))
+        assertTrue(screen.contains(Regex("""video\.seekTo\(position\)\s+if \(plays\) video\.start\(\)\s+ready = true""")))
+        // A player that lost its surface is no pause: what plays goes on after Home.
+        assertTrue(screen.contains("if (ready) plays = v.isPlaying"))
+        assertTrue(screen.contains(Regex("""override fun surfaceDestroyed\(holder: SurfaceHolder\) \{\s+ready = false""")))
     }
 
     @Test

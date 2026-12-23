@@ -343,7 +343,8 @@ class LayoutTest {
         for (f in uiFiles()) {
             val text = SourceGuard.stripComments(f.readText())
             if (f.name != "AppShell.kt") {
-                assertFalse(f.name, text.contains("containerSize"))
+                // A sheet hangs in a window of its own, outside of the screens: how far it is from the window's sides.
+                if (f.name != "Sheets.kt") assertFalse(f.name, text.contains("containerSize"))
                 assertFalse(f.name, text.contains("screenWidthDp") || text.contains("screenHeightDp"))
                 assertFalse(f.name, text.contains("WindowSizeClass"))
             }

@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -89,10 +88,7 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
             isError = refused != null,
             supportingText = refused?.let { l -> { Text(l) } },
             trailingIcon = lockIcon(locks.name),
-            modifier = Modifier.fillMaxWidth().wholeInView().semantics {
-                if (locks.name) stateDescription = lockedText
-                if (refused != null) error(refused)
-            },
+            modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (locks.name) stateDescription = lockedText }.fieldError(refused, answer = true),
         )
         RoomTextField(str(R.string.room_panel_topic), values.topic, state.generation, form, open, locks.topic, lockedText, form::topic)
         RoomTextField(str(R.string.room_panel_announcement), values.announcement, state.generation, form, open, locks.announcement, lockedText, form::announcement)
@@ -103,26 +99,30 @@ fun SettingsScreen(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm, 
             SettingSwitch(str(R.string.room_panel_react_when_read_only), null, values.reactWhenReadOnly, open, locks.reactWhenReadOnly, lockedText, form::reactWhenReadOnly)
         }
         SettingSwitch(str(R.string.room_panel_hide_system_messages), null, values.hideSystemMessages, open, locks.hideSystemMessages, lockedText, form::hideSystemMessages)
-        // The one live place of a refused name too: its field may be off screen.
-        SettingsRules.aboveSave(state)?.let { l ->
-            if (l.error) {
-                ErrorLine(tr(l.text))
-            } else {
-                Text(tr(l.text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        // The one voice of a refused name too: its field may be off screen.
+        val above = SettingsRules.aboveSave(state)
+        // One block: what a Save answered pushes the button down, and both come into view.
+        Column(Modifier.intoViewWhen(above?.text), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            above?.let { l ->
+                if (l.error) {
+                    ErrorLine(tr(l.text), live = false, modifier = Modifier.readerAnswer(l, tr(l.text)))
+                } else {
+                    Text(tr(l.text), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
             }
+            // Beside the refusal: the server saved the fields before the one it refused.
+            if (state.partlySaved) {
+                Text(str(R.string.mobile_settings_partly_saved), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            SubmitButton(
+                label = str(R.string.room_panel_save),
+                busyLabel = str(R.string.mobile_settings_saving),
+                busy = state.busy,
+                enabled = SettingsRules.offersSave(state),
+                onClick = form::save,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        // Beside the refusal: the server saved the fields before the one it refused.
-        if (state.partlySaved) {
-            Text(str(R.string.mobile_settings_partly_saved), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        }
-        SubmitButton(
-            label = str(R.string.room_panel_save),
-            busyLabel = str(R.string.mobile_settings_saving),
-            busy = state.busy,
-            enabled = SettingsRules.offersSave(state),
-            onClick = form::save,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
     Question(core, screen, form, state.asking)
 }

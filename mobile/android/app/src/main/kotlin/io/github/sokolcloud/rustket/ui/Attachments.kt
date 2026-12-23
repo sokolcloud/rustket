@@ -75,7 +75,7 @@ class AttachmentContext(
     val formats: RoomFormats,
     val revealed: Boolean,
     /** Given what the block says once shown. */
-    val onReveal: (String) -> Unit,
+    val onReveal: Reveal,
     val open: (String) -> Unit,
     /** A tap on a quote of this message id: the message is shown where it lives ([io.github.sokolcloud.rustket.app.AppCore.showMessage]). */
     val goToQuoted: (String) -> Unit,
@@ -89,8 +89,8 @@ class AttachmentContext(
     val media: MediaContext? = null,
 )
 
-/** The app and the room or thread screen a row is drawn on, for its pictures, files and sounds. */
-class MediaContext(val core: AppCore, val place: MediaPlace)
+/** The app and the room or thread screen a row is drawn on, for its pictures, files and sounds; [card]: the row's message. */
+class MediaContext(val core: AppCore, val place: MediaPlace, val card: String? = null)
 
 /** A tap on a part of an attachment that keeps the row's long-press. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -186,9 +186,9 @@ private fun PictureView(p: Shown.Picture, cx: AttachmentContext) {
         val media = cx.media
         val viewerLabel = str(R.string.room_timeline_open_in_viewer)
         val open = if (media != null && TapRules.picture(shown, p.fullUrl != null) == PictureTap.VIEWER) {
-            Modifier.tap(cx, viewerLabel) {
+            Modifier.readerBackFrom(p.fullUrl ?: p.url, media.card).tap(cx, viewerLabel) {
                 media.core.openMedia(
-                    OpenMedia(media.place.room, media.place.thread, MediaKind.PICTURE, p.fullUrl ?: p.url, p.name, p.url, box),
+                    OpenMedia(media.place.room, media.place.thread, MediaKind.PICTURE, p.fullUrl ?: p.url, p.name, p.url, box, media.card),
                 )
             }
         } else {
@@ -261,8 +261,11 @@ private fun PictureAsFile(p: Shown.Picture, description: String, cx: AttachmentC
     val label = TapRules.label(FileKind.OTHER, state, tap, null)
     val failure = (state as? DownloadState.Failed)?.let { tr(it.error) }
     SayFailure(media.core.failureVoices, ref, failure, actor.tries.value)
+    val say = rememberSay()
+    val stopped = str(R.string.mobile_error_cancelled)
     Box(
         Modifier.fillMaxSize().tap(cx, label?.let { tr(it) }) {
+            if (TapRules.stops(state, null)) say(stopped)
             when (tap) {
                 CardTap.CANCEL -> media.core.downloads(ref.serverId)?.cancel(ref.url)
                 CardTap.NONE -> Unit
@@ -418,20 +421,22 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
         Barred(Modifier.padding(6.dp), spoken = if (q.author == null && q.tsMs == null) str(R.string.room_composer_format_quote) else null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (q.author != null || q.tsMs != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // At a large font the date goes under the author instead of being cut to nothing.
+                    WrappingLine(6.dp) { givesWay ->
                         if (q.author != null) {
-                            Avatar(cx.serverId, q.avatarUrl, q.author, KindIcon.DIRECT, 18.dp, cx.clock)
-                            Spacer(Modifier.width(6.dp))
-                            // Measured first: the date is what gives way on a narrow line.
-                            Text(
-                                q.author,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.semantics { quoteOf?.let { contentDescription = it } },
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(cx.serverId, q.avatarUrl, q.author, KindIcon.DIRECT, 18.dp, cx.clock)
+                                Spacer(Modifier.width(6.dp))
+                                // Measured first: the date is what gives way on a narrow line.
+                                Text(
+                                    q.author,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.semantics { quoteOf?.let { contentDescription = it } },
+                                )
+                            }
                         }
                         q.tsMs?.let {
                             val stamp = cx.formats.stamp(it)
@@ -443,7 +448,7 @@ private fun QuoteView(q: Shown.Quote, children: List<AttachmentNode>, cx: Attach
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false).then(at),
+                                modifier = givesWay.then(at),
                             )
                         }
                     }

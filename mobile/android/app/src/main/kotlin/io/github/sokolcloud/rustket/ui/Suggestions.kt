@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -49,12 +50,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +70,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.sokolcloud.rustket.app.KindIcon
 import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.SuggestHeight
 import io.github.sokolcloud.rustket.app.SuggestKey
 import io.github.sokolcloud.rustket.app.SuggestList
 import io.github.sokolcloud.rustket.app.SuggestRules
@@ -92,9 +92,9 @@ private object AboveTheComposer : PopupPositionProvider {
  * The list of suggestions above the composer, from a place of no height at the composer's top
  * (it moves nothing: neither the timeline nor the field). It is a window of its own (a
  * [Popup]) growing upward from there, so that it may cover the top bar in a low window, never a
- * system bar: its height ([SuggestRules.maxHeightDp]) is bounded by the space from the
+ * system bar: its height ([SuggestRules.height]) is bounded by the space from the
  * composer's top up to the status bar's or the cutout's lower edge, and no list is shown when not
- * even one row fits. The window takes no focus (the keyboard stays, typing goes on), leaves Back
+ * even one row fits (its title goes first, and is then only said). The window takes no focus (the keyboard stays, typing goes on), leaves Back
  * and taps outside it to the screen (nothing of it is dismissed by them), and keeps the system's
  * back gesture over it. More rows scroll inside.
  */
@@ -118,12 +118,12 @@ internal fun SuggestPopup(
             val windowPx = with(density) { LocalWindowLayout.current.heightDp.dp.roundToPx() }
             val aboveKeyboard = windowPx - WindowInsets.ime.getBottom(density)
             val free = at.top - WindowInsets.safeDrawing.getTop(density)
-            val maxHeight = SuggestRules.maxHeightDp(
+            val height = SuggestRules.height(
                 with(density) { aboveKeyboard.coerceAtLeast(0).toDp() }.value.toInt(),
                 with(density) { free.coerceAtLeast(0).toDp() }.value.toInt(),
                 density.fontScale,
             )
-            if (maxHeight != null) {
+            if (height != null) {
                 Popup(
                     popupPositionProvider = AboveTheComposer,
                     properties = PopupProperties(
@@ -137,7 +137,7 @@ internal fun SuggestPopup(
                         chosen.shown = true
                         onDispose { chosen.shown = false }
                     }
-                    SuggestBox(list, serverId, clock, maxHeight.dp, with(density) { at.width.toDp() }, chosen.index, onPick)
+                    SuggestBox(list, serverId, clock, height, with(density) { at.width.toDp() }, chosen.index, onPick)
                 }
             }
         }
@@ -149,7 +149,7 @@ private fun SuggestBox(
     list: SuggestList,
     serverId: String,
     clock: () -> Long,
-    maxHeight: Dp,
+    height: SuggestHeight,
     width: Dp,
     chosen: Int?,
     onPick: (Suggestion) -> Unit,
@@ -161,40 +161,45 @@ private fun SuggestBox(
             shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
             modifier = Modifier.width(width),
         ) {
-            Column(Modifier.heightIn(max = maxHeight)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = SuggestRules.HEADER_DP.dp).padding(horizontal = 16.dp),
-                ) {
-                    val title = tr(SuggestRules.title(list.kind))
-                    // The number once the list stands still, not at every key.
-                    var count by remember(list.kind) { mutableStateOf<Int?>(null) }
-                    LaunchedEffect(list) {
-                        if (list.loading) return@LaunchedEffect
-                        delay(COUNT_AFTER_MS)
-                        count = list.items.size
+            val title = tr(SuggestRules.title(list.kind))
+            // The number once the list stands still, not at every key.
+            var count by remember(list.kind) { mutableStateOf<Int?>(null) }
+            LaunchedEffect(list) {
+                if (list.loading) return@LaunchedEffect
+                delay(COUNT_AFTER_MS)
+                count = list.items.size
+            }
+            val counted = count?.let { tr(SuggestRules.counted(title, it)) }
+            // Announced when the list appears (and when its kind changes), then with its number. Not a live line: one that
+            // changes soon after it was said stays silent, and another line in its place takes the reader's.
+            val said = counted ?: title
+            val say = rememberSay()
+            LaunchedEffect(said) { say(said) }
+            Column(Modifier.heightIn(max = height.maxDp.dp).then(if (height.title) Modifier else Modifier.semantics { contentDescription = said })) {
+                if (height.title) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SuggestRules.HEADER_DP.dp).padding(horizontal = 16.dp),
+                    ) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).semantics {
+                                heading()
+                                if (counted != null) contentDescription = counted
+                            },
+                        )
+                        if (list.loading) {
+                            Spacer(Modifier.width(8.dp))
+                            // Quiet: the server may still add rows.
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp).clearAndSetSemantics {}, strokeWidth = 1.5.dp)
+                        }
                     }
-                    val counted = count?.let { tr(SuggestRules.counted(title, it)) }
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        // Announced when the list appears (and when its kind changes), then with its number.
-                        modifier = Modifier.weight(1f, fill = false).semantics {
-                            heading()
-                            liveRegion = LiveRegionMode.Polite
-                            if (counted != null) contentDescription = counted
-                        },
-                    )
-                    if (list.loading) {
-                        Spacer(Modifier.width(8.dp))
-                        // Quiet: the server may still add rows.
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp).clearAndSetSemantics {}, strokeWidth = 1.5.dp)
-                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val rows = rememberLazyListState()
                 LaunchedEffect(chosen) {
                     if (chosen == null) return@LaunchedEffect
@@ -264,6 +269,9 @@ private fun SuggestionRow(item: Suggestion, serverId: String, clock: () -> Long,
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .then(if (chosen) Modifier.background(colors.secondaryContainer).border(2.dp, colors.primary) else Modifier)
+            // The field keeps the focus and the keys: in a window of its own the first row would take the
+            // ring, and it would stay there while the arrows choose another.
+            .focusProperties { canFocus = false }
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = description

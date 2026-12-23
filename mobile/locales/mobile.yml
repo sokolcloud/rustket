@@ -54,11 +54,11 @@ mobile.app.start_failed:
   th: "ไม่สามารถเริ่มแอปได้: %{error}"
   zh: "应用无法启动：%{error}"
 mobile.menu.workspaces:
-  en: "Workspaces"
-  ru: "Рабочие пространства"
-  es: "Espacios de trabajo"
-  th: "เวิร์กสเปซ"
-  zh: "工作区"
+  en: "Open workspaces"
+  ru: "Открыть рабочие пространства"
+  es: "Abrir los espacios de trabajo"
+  th: "เปิดเวิร์กสเปซ"
+  zh: "打开工作区"
 mobile.add_server.probing:
   en: "Checking the server…"
   ru: "Проверка сервера…"

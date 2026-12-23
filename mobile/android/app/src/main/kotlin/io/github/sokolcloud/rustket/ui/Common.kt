@@ -1,6 +1,18 @@
 package io.github.sokolcloud.rustket.ui
 
+import android.app.LocaleManager
+import android.content.Context
+import android.content.res.Resources
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.text.SpannableString
+import android.text.style.LocaleSpan
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -8,19 +20,29 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.offset
+import io.github.sokolcloud.rustket.app.LastMedia
 import io.github.sokolcloud.rustket.app.LastRoom
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.Dp
 import io.github.sokolcloud.rustket.app.LayoutRules
+import io.github.sokolcloud.rustket.app.ReaderPlace
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.FocusKeys
 import io.github.sokolcloud.rustket.app.LargeFont
@@ -56,12 +78,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -75,6 +100,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -84,17 +110,27 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.TextUnit
@@ -177,6 +213,21 @@ val LocalListGate = compositionLocalOf { ListGate(null) { false } }
 
 /** The room the one pane's list comes back from ([LastRoom]): the shell provides its own. */
 val LocalLastRoom = compositionLocalOf { LastRoom() }
+
+/** The picture or video the viewer comes back from ([LastMedia]): the shell provides its own. */
+val LocalLastMedia = compositionLocalOf { LastMedia() }
+
+/** Where a screen reader goes on the screen beside the list when its own place went ([BackButton]); null: nowhere. */
+val LocalBackStop = compositionLocalOf<ReaderStop?> { null }
+
+/** Back in a screen's bar. */
+@Composable
+fun BackButton(onClick: () -> Unit) {
+    val stop = LocalBackStop.current
+    IconButton(onClick = onClick, modifier = if (stop != null) Modifier.readerStop(stop) else Modifier) {
+        Icon(AppIcons.Back, contentDescription = str(R.string.login_back))
+    }
+}
 
 /** Centred, at most [max] wide, in the width it is given (a pane, a window). */
 fun Modifier.boundedTo(max: Dp): Modifier =
@@ -263,15 +314,16 @@ fun Progress(label: String, live: Boolean = false) {
 
 /**
  * An error; a screen reader announces it when it appears or changes. [spoken]: what is read in its
- * place where the line alone does not say what it is about. Not [live] where the screen's title says it.
+ * place where the line alone does not say what it is about. Not [live] where the screen's title says it,
+ * or a screen reader is sent to it ([readerAnswer]).
  */
 @Composable
-fun ErrorLine(text: String, spoken: String? = null, live: Boolean = true) {
+fun ErrorLine(text: String, modifier: Modifier = Modifier, spoken: String? = null, live: Boolean = true) {
     Text(
         text,
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.semantics {
+        modifier = modifier.semantics {
             if (live) liveRegion = LiveRegionMode.Polite
             if (spoken != null) contentDescription = spoken
         },
@@ -280,8 +332,9 @@ fun ErrorLine(text: String, spoken: String? = null, live: Boolean = true) {
 
 /**
  * Says a sentence once to a screen reader: for what happens and has no text of its own on screen
- * (a text that is there and changes is a polite live region instead, never both). The only place
- * that announces.
+ * (a text that is there and changes is a polite live region instead, never both; not one that changes
+ * again within ten seconds, which TalkBack leaves out). The only place
+ * that announces. In the app's own language ([inAppLanguage]).
  */
 @Composable
 fun rememberSay(): (String) -> Unit {
@@ -289,9 +342,300 @@ fun rememberSay(): (String) -> Unit {
     return remember(view) {
         { text ->
             @Suppress("DEPRECATION")
-            SpokenRules.said(text)?.let { view.announceForAccessibility(it) }
+            SpokenRules.said(text)?.let { view.announceForAccessibility(it.inAppLanguage(view.context)) }
         }
     }
+}
+
+/** Whether the phone's own voice speaks the app's language: the app may have one of its own in the phone's settings. */
+@Composable
+private fun sameVoice(): Boolean {
+    val context = LocalContext.current
+    val app = LocalConfiguration.current.locales[0].language
+    val phone = remember(context, app) {
+        val own = if (Build.VERSION.SDK_INT >= 33) context.getSystemService(LocaleManager::class.java)?.systemLocales?.get(0) else null
+        (own ?: Resources.getSystem().configuration.locales[0]).language
+    }
+    return app == phone
+}
+
+/** A field whose text has [error], as [FieldErrorLine] under it shows; [answer]: what was sent was refused ([SpokenRules.fieldError]). */
+@Composable
+fun Modifier.fieldError(error: String?, answer: Boolean): Modifier {
+    val own = SpokenRules.fieldError(error, answer, sameVoice()) ?: return this
+    return semantics { error(own) }
+}
+
+/**
+ * An error in the `supportingText` of its field ([fieldError]). [answer]: the refusal it shows (null: found
+ * while the person types), to which a screen reader goes, at [stop]; it is a stop beside the field then.
+ */
+@Composable
+fun FieldErrorLine(text: String, answer: Any?, stop: ReaderStop = rememberReaderStop()) {
+    val same = sameVoice()
+    val say = rememberSay()
+    if (answer == null && !same) LaunchedEffect(text) { say(text) }
+    val line = if (answer == null) Modifier else Modifier.readerAnswer(answer, text, stop)
+    Text(text, modifier = if (answer == null && same) Modifier else line.semantics(mergeDescendants = true) {})
+}
+
+/** This text for a voice of the language the app is in: what no node on screen carries is read by the phone's own voice otherwise. */
+internal fun String.inAppLanguage(context: Context): CharSequence =
+    SpannableString(this).apply { setSpan(LocaleSpan(context.resources.configuration.locales[0]), 0, length, 0) }
+
+/**
+ * The name a window's screen or sheet has for a screen reader, which says it when it opens or changes.
+ * The windows' own titles stay as they are made: TalkBack keeps the reader's place by the window's
+ * title and its pane's, and one that changed under a sheet would be another window. It forgets the
+ * pane's whenever the phone's windows change (another app, the shade, a sheet, the soft keyboard):
+ * the pane is told again once this window is back in front, or, for a name that came while the
+ * keyboard was up, once that has gone. Whether TalkBack finds the place then depends on which it
+ * heard first, so the reader is also put back where it stood ([ReaderReturn]).
+ */
+fun Modifier.namedPane(title: String): Modifier = composed {
+    val view = LocalView.current
+    val front = LocalWindowInfo.current.isWindowFocused
+    val reader = rememberTouchExploration()
+    val back = remember(view, reader) { ReaderReturn(view, reader) }
+    DisposableEffect(back) {
+        val parent = view.parent as? View
+        parent?.accessibilityDelegate = back
+        onDispose { parent?.accessibilityDelegate = null }
+    }
+    var left by remember { mutableStateOf(false) }
+    val now by rememberUpdatedState(title)
+    LaunchedEffect(front) {
+        if (!front) {
+            left = true
+            back.leave()
+        } else if (left) {
+            left = false
+            view.tellPane(now)
+            back.come()
+        }
+    }
+    val keyboard by rememberUpdatedState(LocalWindowLayout.current.keyboard)
+    LaunchedEffect(title) {
+        // Gone with the screen before, not later by the person's hand: the name was heard then.
+        if (!keyboard || withTimeoutOrNull(KEYBOARD_GOES_MS) { snapshotFlow { keyboard }.first { !it } } == null) return@LaunchedEffect
+        delay(WINDOWS_MS)
+        view.tellPane(title)
+    }
+    onPreviewKeyEvent { e -> KeyPress.note(e).let { false } }.semantics { paneTitle = title }
+}
+
+/** How long the soft keyboard of the screen before may take to go. */
+private const val KEYBOARD_GOES_MS = 2_000L
+
+/** How long after the soft keyboard has gone from this window TalkBack still hears of the phone's windows. */
+private const val WINDOWS_MS = 300L
+
+/**
+ * A screen reader's place in [view]'s window over the time another window or app is in front: [leave]
+ * keeps it, [come] puts the reader back where TalkBack did not. Once, at the first place the reader is
+ * seen after the return (TalkBack's own choice); then the person moves it. A [ReaderStop] asked for meanwhile goes before.
+ */
+private class ReaderReturn(private val view: View, private val reader: () -> Boolean) : View.AccessibilityDelegate() {
+    /** Where the reader was put last: when the window hears that it is left, Android has taken the reader from it. */
+    private var last: AccessibilityNodeInfo? = null
+    private var kept: AccessibilityNodeInfo? = null
+    private var asks = 0
+
+    /** The parent of the view hears each move of the reader in it. */
+    override fun onRequestSendAccessibilityEvent(host: ViewGroup, child: View, event: AccessibilityEvent): Boolean {
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) last = at()
+        return super.onRequestSendAccessibilityEvent(host, child, event)
+    }
+
+    private fun at(): AccessibilityNodeInfo? = view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+
+    fun leave() {
+        // Kept still where it came back only for a moment (from a sheet that opened a picker).
+        if (kept != null) return
+        kept = last
+        asks = readerAsks
+    }
+
+    suspend fun come() {
+        val place = kept
+        val start = withFrameNanos { it }
+        while (place != null && reader() && asks == readerAsks && withFrameNanos { it } - start < RETURN_NANOS) {
+            val now = at() ?: continue
+            val provider = view.accessibilityNodeProvider
+            // Two infos are equal by the node they stand for. A text field has the reader for the input focus it was given (an edit).
+            if (now != place && !now.isEditable && provider != null) {
+                val node = view.semanticsNodes().firstOrNull { provider.createAccessibilityNodeInfo(it.id) == place }
+                if (node != null) provider.performAction(node.id, AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+            }
+            break
+        }
+        kept = null
+    }
+}
+
+/** How long TalkBack may take to choose a place in a window that is back in front. */
+private const val RETURN_NANOS = 2_000_000_000L
+
+/** How often a [ReaderStop] was asked for, in any window; on the main thread only. */
+private var readerAsks = 0
+
+private fun View.semanticsNodes() = (this as? RootForTest)?.semanticsOwner?.getAllSemanticsNodes(mergingEnabled = false).orEmpty()
+
+/** What Compose sends when a pane called [title] appears, sent for the one that is there. */
+private fun View.tellPane(title: String) {
+    if (Build.VERSION.SDK_INT < 28) return
+    if (context.getSystemService(AccessibilityManager::class.java)?.isEnabled != true) return
+    val pane = semanticsNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.PaneTitle) == title } ?: return
+    @Suppress("DEPRECATION")
+    val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+    event.contentChangeTypes = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED
+    event.className = View::class.java.name
+    event.packageName = context.packageName
+    event.setSource(this, pane.id)
+    event.text.add(title)
+    parent?.requestSendAccessibilityEvent(this, event)
+}
+
+/**
+ * A place a screen reader is sent to ([take]): where a tap's answer stands when that is not under the
+ * finger, or what stays when the pressed control goes. By itself the reader would start again at the
+ * top of the screen, and cut off what is being said. Marked with [readerStop].
+ */
+class ReaderStop(private val view: View, private val reader: () -> Boolean) {
+    /** When this was asked for last, among all stops ([readerAsks]). */
+    private var asked = 0
+
+    /**
+     * Moves the reader here once this is on screen; it then reads this stop, so that nothing else
+     * need be said. False: no reader explores the screen, it stands here already, or this never came.
+     */
+    suspend fun take(): Boolean {
+        if (!reader()) return false
+        asked = ++readerAsks
+        return within { focus() }
+    }
+
+    /** [take]; [say] for a reader that could not be sent: it stands here already (this reads another text now), or this never came. */
+    suspend fun takeOr(say: () -> Unit) {
+        if (!take() && reader()) say()
+    }
+
+    /**
+     * [take], where what goes with the tap had the input focus: Android gives that to the first
+     * control of the screen, and the reader follows it there, more than once. It is held here until
+     * that is over, or it is sent on to another stop; also one that stands here already. After a
+     * touch a reader the person moves on by a swipe or a touch is let go ([SpokenRules.readerHeld]).
+     */
+    suspend fun takeSettled(): Boolean {
+        if (!reader()) return false
+        asked = ++readerAsks
+        var came = false
+        var here = false
+        within(SETTLE_NANOS) {
+            if (asked != readerAsks) return@within true
+            val nodes = view.semanticsNodes()
+            val stop = nodes.firstOrNull { it.config.getOrNull(ReaderStopKey) === this } ?: return@within false
+            if (!here) {
+                // Refused only where the reader stands already.
+                if (focus(stop)) came = true
+                here = true
+                return@within false
+            }
+            when (SpokenRules.readerHeld(byKey = SubmitRules.pressedByKey(KeyPress.msAgo()), place = place(stop, nodes))) {
+                true -> if (focus(stop)) came = true
+                false -> return@within true
+                null -> Unit
+            }
+            false
+        }
+        return came
+    }
+
+    private fun focus(): Boolean = view.semanticsNodes().firstOrNull { it.config.getOrNull(ReaderStopKey) === this }?.let(::focus) == true
+
+    private fun focus(stop: SemanticsNode): Boolean =
+        view.accessibilityNodeProvider?.performAction(stop.id, AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) == true
+
+    private fun place(stop: SemanticsNode, nodes: List<SemanticsNode>): ReaderPlace {
+        val provider = view.accessibilityNodeProvider ?: return ReaderPlace.NOWHERE
+        val at = provider.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: return ReaderPlace.NOWHERE
+        if (provider.createAccessibilityNodeInfo(stop.id)?.isAccessibilityFocused == true) return ReaderPlace.STOP
+        val rect = Rect().also(at::getBoundsInScreen)
+        val origin = IntArray(2).also(view::getLocationOnScreen)
+        val first = nodes.filter { SemanticsProperties.Focused in it.config && it.boundsInRoot.height > 0f }.minByOrNull { it.boundsInRoot.top } ?: return ReaderPlace.ELSEWHERE
+        return if (rect.top < origin[1] + first.boundsInRoot.bottom) ReaderPlace.TOP else ReaderPlace.ELSEWHERE
+    }
+
+    /** [take], once the reader's place went away with what stood there; a reader that keeps its place is left there. */
+    suspend fun takeLost() {
+        if (!reader()) return
+        within { view.accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) == null && focus() }
+    }
+
+    /** Asks [done] after each frame, until it is or [nanos] went by. */
+    private suspend fun within(nanos: Long = READER_NANOS, done: () -> Boolean): Boolean {
+        val start = withFrameNanos { it }
+        while (!done()) {
+            if (withFrameNanos { it } - start > nanos) return false
+        }
+        return true
+    }
+}
+
+private val ReaderStopKey = SemanticsPropertyKey<ReaderStop>("ReaderStop")
+
+/** How long a stop may take to come on screen: half a second. */
+private const val READER_NANOS = 500_000_000L
+
+/** How long a stop is held against the input focus the reader follows: on a slow phone it does over half a second later. */
+private const val SETTLE_NANOS = 1_000_000_000L
+
+@Composable
+fun rememberReaderStop(): ReaderStop {
+    val view = LocalView.current
+    val reader = rememberTouchExploration()
+    return remember(view, reader) { ReaderStop(view, reader) }
+}
+
+/** This is where [stop] sends the reader: on the node that is the stop itself. */
+fun Modifier.readerStop(stop: ReaderStop): Modifier = semantics { set(ReaderStopKey, stop) }
+
+/**
+ * A line that answers a tap made elsewhere on the screen, whose control goes or leaves the screen
+ * with it ([key]: the answer, null: none yet): a screen reader goes to it and reads it, or is told
+ * its [text] ([ReaderStop.takeOr]). Live only for one that does not explore by touch, or it would be heard twice.
+ */
+@Composable
+fun Modifier.readerAnswer(key: Any?, text: String, stop: ReaderStop = rememberReaderStop()): Modifier {
+    val reader = rememberTouchExploration()
+    val say = rememberSay()
+    LaunchedEffect(key) { if (key != null) stop.takeOr { say(text) } }
+    return readerStop(stop).semantics { if (!reader()) liveRegion = LiveRegionMode.Polite }
+}
+
+private const val OTHER_CARD_MS = 300L
+
+/** What opens the picture or video at [url] from [card] ([LastMedia]): a screen reader and the keyboard are back on it after the viewer. Before the clickable. */
+@Composable
+fun Modifier.readerBackFrom(url: String, card: String? = null): Modifier {
+    val last = LocalLastMedia.current
+    val stop = rememberReaderStop()
+    val focus = remember { FocusRequester() }
+    val input = LocalInputModeManager.current
+    LaunchedEffect(last, stop) {
+        if (!last.take(url, card)) {
+            if (!last.isOf(url)) return@LaunchedEffect
+            // Another card of the same picture: its turn only when the one that opened it did not come.
+            delay(OTHER_CARD_MS)
+            if (!last.take(url)) return@LaunchedEffect
+        }
+        if (input.inputMode == InputMode.Keyboard) {
+            withFrameNanos {}
+            focus.requestFocus()
+        }
+        stop.take()
+    }
+    return focusRequester(focus).readerStop(stop)
 }
 
 /**
@@ -380,10 +724,11 @@ fun Modifier.fieldHint(text: CharSequence, hint: String): Modifier {
  * While there is something to scroll, a keyboard can stop here (with the focus ring); a touch
  * never does. Not `focusable()`: its semantics would make a screen reader read all that is inside
  * as one. Apply it outside the scrolling modifier. [viewPx]: the height of what is seen (the width
- * of a sideways one, whose keys are the left and right arrows: [orientation]).
+ * of a sideways one, whose keys are the left and right arrows: [orientation]). The ring stands
+ * [ringGap] outside of what scrolls, which moves nothing: on the edge it would run over the letters.
  */
 @Composable
-fun Modifier.keyScroll(state: ScrollableState, orientation: Orientation = Orientation.Vertical, viewPx: () -> Int): Modifier {
+fun Modifier.keyScroll(state: ScrollableState, orientation: Orientation = Orientation.Vertical, ringGap: Dp = 4.dp, viewPx: () -> Int): Modifier {
     val input = LocalInputModeManager.current
     val style = MaterialTheme.typography.bodyMedium
     val line = with(LocalDensity.current) { style.lineHeight.toPx() }
@@ -418,20 +763,49 @@ fun Modifier.keyScroll(state: ScrollableState, orientation: Orientation = Orient
             true
         }
         .onFocusChanged { focused = it.isFocused }
+        .outset(ringGap)
         .focusProperties { canFocus = scrolls && input.inputMode == InputMode.Keyboard }
         .focusTarget()
         .indication(source, LocalIndication.current)
+        .padding(ringGap)
+}
+
+/**
+ * What follows is [gap] larger on every side without moving anything: a ring drawn there stands
+ * off a text that has no margin of its own. Followed by `padding(gap)`.
+ */
+fun Modifier.outset(gap: Dp): Modifier = layout { measurable, constraints ->
+    val px = gap.roundToPx()
+    val placeable = measurable.measure(constraints.offset(2 * px, 2 * px))
+    layout(placeable.width - 2 * px, placeable.height - 2 * px) { placeable.place(-px, -px) }
+}
+
+/**
+ * Text that can be selected ([SelectionContainer]) without being a stop of the keyboard, which has
+ * nothing to do on it and would see no ring. A selection made by touch keeps the focus it took.
+ */
+@Composable
+fun Selectable(content: @Composable () -> Unit) {
+    val input = LocalInputModeManager.current
+    var holds by remember { mutableStateOf(false) }
+    SelectionContainer(
+        Modifier.onFocusChanged { holds = it.isFocused }.focusProperties { canFocus = holds || input.inputMode != InputMode.Keyboard },
+        content,
+    )
 }
 
 /**
  * Where the keyboard goes on when what has its focus in here goes away or is turned off (Compose
  * then drops the focus): [lost] is called once [content], which stands for what can be pressed
  * here, changed and nothing in here has the focus any more. For what stays itself (a container,
- * a button that is turned off). Only in the keyboard's input mode.
+ * a button that is turned off). Only in the keyboard's input mode. To a text field only where
+ * that opens no soft keyboard ([rememberFieldKeys]); a screen reader itself is sent to it, or to the
+ * line that says why it was refused ([field]: its stop), or it would follow the focus to the first control.
  */
 @Composable
-fun Modifier.focusGoesOn(content: Any?, lost: () -> Unit): Modifier {
+fun Modifier.focusGoesOn(content: Any?, field: ReaderStop? = null, lost: () -> Unit): Modifier {
     val input = LocalInputModeManager.current
+    val fieldKeys = rememberFieldKeys()
     val goOn by rememberUpdatedState(lost)
     var inside by remember { mutableStateOf(false) }
     // As it was before this change is applied.
@@ -439,14 +813,43 @@ fun Modifier.focusGoesOn(content: Any?, lost: () -> Unit): Modifier {
     LaunchedEffect(content) {
         if (!had || input.inputMode != InputMode.Keyboard) return@LaunchedEffect
         withFrameNanos {}
-        if (!inside) goOn()
+        if (inside) return@LaunchedEffect
+        if (field == null || fieldKeys()) goOn()
+        field?.takeSettled()
     }
     return onFocusChanged { inside = it.hasFocus }
 }
 
+/** Reads whether a text field may be given the focus unasked now ([SubmitRules.fieldKeys]). */
+@Composable
+fun rememberFieldKeys(): () -> Boolean {
+    val input = LocalInputModeManager.current
+    val reader = rememberTouchExploration()
+    return remember(input, reader) { { SubmitRules.fieldKeys(input.inputMode == InputMode.Keyboard, reader(), KeyPress.msAgo()) } }
+}
+
+/** When a control was last pressed by a key of a real keyboard, in any window of the app ([namedPane] notes it). */
+private object KeyPress {
+    private var at: Long? = null
+
+    fun msAgo(): Long? = at?.let { SystemClock.uptimeMillis() - it }
+
+    /** A soft keyboard's own Enter comes from no real device. */
+    fun note(e: KeyEvent) {
+        if (e.key in PRESSING && e.nativeKeyEvent.device?.isVirtual == false) at = e.nativeKeyEvent.eventTime
+    }
+
+    private val PRESSING = setOf(Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar)
+}
+
 /** A form's field while the form is sent ([SubmitRules.fieldEnabled]); it takes no edit then in either case. */
 @Composable
-fun fieldEnabled(busy: Boolean): Boolean = SubmitRules.fieldEnabled(busy, keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard)
+fun fieldEnabled(busy: Boolean): Boolean =
+    SubmitRules.fieldEnabled(busy, keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard, reader = rememberTouchExploration()())
+
+/** Whether that field is read-only then ([SubmitRules.fieldReadOnly]); its `onValueChange` refuses the edit too. */
+@Composable
+fun fieldReadOnly(busy: Boolean): Boolean = SubmitRules.fieldReadOnly(busy, reader = rememberTouchExploration()())
 
 /**
  * A form's button. While [busy] it stays where it is and keeps the focus (a disabled button loses
@@ -495,13 +898,20 @@ fun TwoButtons(content: @Composable (each: Modifier) -> Unit) {
     }
 }
 
-/** That a trip to the background emptied what was typed; said when the app is back. */
+/**
+ * That a trip to the background emptied what was typed. A screen reader goes to it once the window
+ * is back: said by itself it would be lost under the emptied field and the keyboard.
+ */
 @Composable
 fun ClearedLine() {
+    val back = LocalWindowInfo.current.isWindowFocused
+    var seen by remember { mutableStateOf(false) }
+    if (back) SideEffect { seen = true }
+    val cleared = str(R.string.mobile_profile_cleared)
     Text(
-        str(R.string.mobile_profile_cleared),
+        cleared,
         style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.readerAnswer(true.takeIf { seen }, cleared),
     )
 }
 

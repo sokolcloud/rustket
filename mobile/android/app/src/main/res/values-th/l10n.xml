@@ -512,7 +512,7 @@
     <string name="mobile_members_not_allowed">คุณไม่สามารถดูสมาชิกของห้องนี้ได้</string>
     <string name="mobile_members_online_only">เฉพาะที่ออนไลน์</string>
     <string name="mobile_members_title">สมาชิก (%1$s)</string>
-    <string name="mobile_menu_workspaces">เวิร์กสเปซ</string>
+    <string name="mobile_menu_workspaces">เปิดเวิร์กสเปซ</string>
     <string name="mobile_new_channel">ช่องใหม่</string>
     <string name="mobile_new_checking">กำลังตรวจสอบชื่อ…</string>
     <string name="mobile_new_chosen">เลือกแล้ว</string>

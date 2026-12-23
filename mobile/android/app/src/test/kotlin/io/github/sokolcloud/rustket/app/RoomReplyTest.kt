@@ -315,6 +315,22 @@ class RoomReplyTest {
     }
 
     @Test
+    fun aThreadsOldestMessageLoadedIsAReplyNotItsParent() {
+        val info = io.github.sokolcloud.rustket.ffi.ThreadInfo(
+            "P", message("P", 1), null, text("room_panel.thread"), 60u, io.github.sokolcloud.rustket.ffi.FollowState.FOLLOWING, null,
+        )
+        fun view(snapshot: io.github.sokolcloud.rustket.ffi.TimelineSnapshot) = TimelineView.of(snapshot, java.time.ZoneOffset.UTC)
+        val v = view(timeline(message("r59", 59), message("r60", 60), more = true, thread = info))
+        // The parent is the list's last message, above the place where older replies come.
+        assertEquals("P", v.oldest)
+        assertEquals(TimelineItem.messageKey("r59"), v.oldestLoaded)
+        assertTrue(v.indexOfKey(v.oldestLoaded!!)!! < v.indexOfKey(TimelineItem.Top(TopState.More).key)!!)
+        // A room's is its last; no reply loaded: none.
+        assertEquals(TimelineItem.messageKey("m1"), view(timeline(message("m1", 1), message("m2", 2), more = true)).oldestLoaded)
+        assertNull(view(timeline(more = true, thread = info)).oldestLoaded)
+    }
+
+    @Test
     fun manyQuoteBarsScrollInABoundedPlace() {
         assertEquals(3 * QuoteBars.BAR_DP, QuoteBars.maxHeightDp(800))
         assertEquals(QuoteBars.BAR_DP, QuoteBars.maxHeightDp(400))

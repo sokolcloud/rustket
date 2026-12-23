@@ -700,7 +700,8 @@ class DeleteAccountTest {
         for (banned in listOf("rememberSaveable", "rememberTextFieldState", "Saver", "SavedStateHandle", "Log.", "Clipboard", "println(")) {
             assertFalse("$banned in the deletion's sheet", code.contains(banned))
         }
-        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState")
+        // `rememberReaderStop`: a place on screen for a screen reader, without a text.
+        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberReaderStop")
         val called = Regex("""\b(remember\w*)\s*[({]""").findAll(code).map { it.groupValues[1] }.toSet()
         assertTrue("remember calls outside the allowed list: ${called - remembers}", (called - remembers).isEmpty())
         val (saving, target) = SourceGuard.savingFunctions(File(sheet.path.substringBefore("io${File.separator}github")))

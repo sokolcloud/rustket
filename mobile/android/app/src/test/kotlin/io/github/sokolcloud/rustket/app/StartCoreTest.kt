@@ -184,7 +184,10 @@ class StartCoreTest {
     fun startOpensOnceAlsoOnADoubleTap() = runBlocking<Unit> {
         val id = signedIn().serverId
         val room = room("R5")
+        // Answered after the second tap: at once, the open on screen could be over before it.
+        val gate = CompletableDeferred<Unit>()
         openAnswer = { _, observer ->
+            gate.await()
             room.observer = observer
             room
         }
@@ -196,6 +199,7 @@ class StartCoreTest {
         // A second tap at once: the screen is gone already, the open on screen stays the first.
         core.startDirect()
         assertEquals(first, core.nav.value.opening)
+        gate.complete(Unit)
         core.nav.await("the room") { it.room == OpenRoom(id, "R5") && it.create == null }
         core.session.await("its session") { it?.key == OpenRoom(id, "R5") }!!.phase.await("open") { it == RoomPhase.Open }
         assertEquals(listOf<RoomTarget>(RoomTarget.User("bob")), targets.toList())

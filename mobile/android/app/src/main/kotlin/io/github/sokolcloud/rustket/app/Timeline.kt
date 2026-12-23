@@ -34,6 +34,12 @@ object TimelineRules {
      */
     fun loadingFirst(snapshot: TimelineSnapshot): Boolean =
         snapshot.loadingBefore && !snapshot.firstPageLoaded && !snapshot.savedRows
+
+    /**
+     * Where line [index] of the list (the newest is 0, at the bottom) stands among the others for a
+     * screen reader: the older, the earlier, as they are read.
+     */
+    fun rowOrder(index: Int): Float = -index.toFloat()
 }
 
 /** What the top of the list shows (above the oldest loaded message). */
@@ -124,8 +130,14 @@ data class TimelineView(
     fun bar(row: RoomRow?, visible: Boolean): UnreadBar? =
         UnreadBarRules.bar(row, snapshot, visible, firstBelow, firstShown, waitedLong)
 
+    /** The id of the newest message on the list. */
+    val newest: String? get() = (items.firstOrNull { it is TimelineItem.Message } as? TimelineItem.Message)?.row?.id
+
     /** The id of the oldest message on the list. */
     val oldest: String? get() = (items.lastOrNull { it is TimelineItem.Message } as? TimelineItem.Message)?.row?.id
+
+    /** The key of the oldest message loaded page by page: not a thread's parent, which stands above the replies still to load. */
+    val oldestLoaded: String? get() = snapshot?.rows?.firstOrNull()?.let { TimelineItem.messageKey(it.id) }
 
     /** The list index of message [id], null when it is not loaded. */
     fun indexOf(id: String): Int? = index[TimelineItem.messageKey(id)]

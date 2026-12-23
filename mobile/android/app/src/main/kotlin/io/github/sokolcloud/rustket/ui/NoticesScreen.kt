@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,21 +55,26 @@ fun NoticesScreen(padding: PaddingValues) {
         when (val s = state) {
             NoticesState.Loading -> Box(column) { LoadingRing(size = 24.dp, strokeWidth = 2.dp) }
             NoticesState.Failed -> Box(column) { ErrorLine(str(R.string.app_error)) }
-            is NoticesState.Shown -> SelectionContainer {
+            is NoticesState.Shown -> {
                 val list = rememberLazyListState()
-                LazyColumn(
-                    state = list,
-                    modifier = Modifier.widthIn(max = Widths.Form).fillMaxWidth().keyScroll(list) { list.layoutInfo.viewportSize.height },
-                    contentPadding = PaddingValues(vertical = 16.dp),
-                ) {
-                    itemsIndexed(s.blocks) { i, block ->
-                        val top = if (i > 0 && block.joint == NoticeJoint.PARAGRAPH) 12.dp else 0.dp
-                        Text(
-                            block.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            softWrap = true,
-                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = top),
-                        )
+                // The keys outside of the selection: they scroll also while it has the focus. The text has its own margin for the ring.
+                Box(Modifier.widthIn(max = Widths.Form).fillMaxWidth().keyScroll(list, ringGap = 0.dp) { list.layoutInfo.viewportSize.height }) {
+                    Selectable {
+                        LazyColumn(
+                            state = list,
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 16.dp),
+                        ) {
+                            itemsIndexed(s.blocks) { i, block ->
+                                val top = if (i > 0 && block.joint == NoticeJoint.PARAGRAPH) 12.dp else 0.dp
+                                Text(
+                                    block.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    softWrap = true,
+                                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = top),
+                                )
+                            }
+                        }
                     }
                 }
             }

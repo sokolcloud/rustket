@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,8 +104,8 @@ fun UserCardHost(core: AppCore) {
     val model by core.card.collectAsStateWithLifecycle()
     val m = model ?: return
     val sheet = rememberSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = { core.closeCard() }, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+    ModalBottomSheet(onDismissRequest = { core.closeCard() }, modifier = Modifier.sheetTitle(str(R.string.room_panel_user_info)), sheetState = sheet) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 16.dp)) {
             Text(
                 str(R.string.room_panel_user_info),
                 style = MaterialTheme.typography.titleMedium,
@@ -173,7 +172,7 @@ private fun Person(core: AppCore, serverId: String, model: UserCardModel, card: 
         card.utcOffsetMin?.let { LocalTime(it) }
         card.bio?.takeIf { it.isNotBlank() }?.let { bio ->
             Text(str(R.string.room_panel_bio), style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-            SelectionContainer { Text(bio, style = MaterialTheme.typography.bodyMedium) }
+            Selectable { Text(bio, style = MaterialTheme.typography.bodyMedium) }
         }
         if (CardRules.action(card) != null) {
             Button(onClick = { core.messageFrom(model) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {

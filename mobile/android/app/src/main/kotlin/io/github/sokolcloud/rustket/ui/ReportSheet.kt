@@ -60,12 +60,14 @@ fun ReportSheetHost(entry: AccountEntry) {
     val target = state.target ?: return
     // A report being sent keeps the sheet: a drag or Back does not close it.
     val sheet = rememberSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !model.state.value.busy })
-    ModalBottomSheet(onDismissRequest = model::dismiss, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
+        SheetStays(state.busy)
         Column(
             Modifier
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -120,7 +122,7 @@ private fun ReportField(model: ReportModel, state: ReportState) {
             }
         },
         enabled = fieldEnabled(state.busy),
-        readOnly = state.busy,
+        readOnly = fieldReadOnly(state.busy),
         label = { Text(label) },
         minLines = 4,
         maxLines = 8,

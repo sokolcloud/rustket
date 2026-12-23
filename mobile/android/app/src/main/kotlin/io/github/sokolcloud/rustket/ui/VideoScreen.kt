@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.ui
 
 import android.view.Gravity
+import android.view.SurfaceHolder
 import android.widget.FrameLayout
 import android.widget.MediaController
 import android.widget.VideoView
@@ -46,7 +47,7 @@ import kotlinx.coroutines.withContext
  * controls, the file's actions in the bar above. A file still downloading (or dropped meanwhile)
  * shows its progress; one the platform cannot play says so and offers "Open with" (the bar
  * saves it); a file that went says so and offers a new download. The video fits the screen with its
- * aspect kept. Back closes it and stops the video; a rotation keeps the position.
+ * aspect kept. Back closes it and stops the video; a rotation keeps the position, and a pause.
  */
 @Composable
 fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
@@ -63,8 +64,12 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
     LightBarIcons()
     val state = actor.state.value
     var position by rememberSaveable { mutableIntStateOf(0) }
+    // Not after a pause: a turn, or coming back to the app, makes the player anew.
+    var plays by rememberSaveable { mutableStateOf(true) }
     var failed by rememberSaveable { mutableStateOf(false) }
     var view by remember { mutableStateOf<VideoView?>(null) }
+    // The player has its video: before that, and once its surface is gone, it plays nothing by itself.
+    var ready by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf<MediaController?>(null) }
     val file = (state as? DownloadState.Done)?.file
     // Whether the downloaded file is still there, looked at off the main thread before the
@@ -77,6 +82,7 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
         while (true) {
             delay(500)
             if (v.isPlaying) position = v.currentPosition
+            if (ready) plays = v.isPlaying
         }
     }
 
@@ -91,13 +97,26 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
                     controls = bar
                     video.setOnPreparedListener {
                         video.seekTo(position)
-                        video.start()
+                        if (plays) video.start()
+                        ready = true
                     }
+                    video.holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            ready = false
+                        }
+                    })
                     video.setOnErrorListener { _, _, _ ->
                         failed = true
                         true
                     }
                     video.contentDescription = media.name ?: context.getString(R.string.room_render_file)
+                    // The player starts once its surface is there, and that is made just before a frame is drawn. Compose lays
+                    // the view out while it draws, after that moment: without one more frame the screen stays black.
+                    video.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.postInvalidateOnAnimation() }
                     video.setVideoPath(file.path)
                     view = video
                     FrameLayout(context).apply {
@@ -129,17 +148,31 @@ fun VideoScreen(core: AppCore, screen: Screen.Video, padding: PaddingValues) {
                         Button(onClick = start) { Text(str(R.string.room_render_download)) }
                     }
                     file != null -> Unit
-                    state is DownloadState.Running -> {
-                        val line = downloadingText(state)
-                        DownloadRing(state, line, Modifier.size(40.dp))
-                        Text(line, color = Color.White, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { core.downloads(ref.serverId)?.cancel(ref.url) }) { Text(str(R.string.mobile_files_cancel_download)) }
-                    }
                     state is DownloadState.Failed -> {
                         OnBlack(tr(state.error))
                         Button(onClick = start) { Text(str(R.string.room_timeline_retry)) }
                     }
-                    else -> Button(onClick = start) { Text(str(R.string.room_render_download)) }
+                    else -> {
+                        val running = state as? DownloadState.Running
+                        if (running != null) {
+                            val line = downloadingText(running)
+                            DownloadRing(running, line, Modifier.size(40.dp))
+                            Text(line, color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        }
+                        // One button for both: a screen reader and the keyboard keep their place on it.
+                        val say = rememberSay()
+                        val stopped = str(R.string.mobile_error_cancelled)
+                        Button(
+                            onClick = {
+                                if (running != null) {
+                                    say(stopped)
+                                    core.downloads(ref.serverId)?.cancel(ref.url)
+                                } else {
+                                    start()
+                                }
+                            },
+                        ) { Text(str(if (running != null) R.string.mobile_files_cancel_download else R.string.room_render_download)) }
+                    }
                 }
             }
         }

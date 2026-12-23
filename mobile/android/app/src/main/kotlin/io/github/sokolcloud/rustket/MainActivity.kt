@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.LocaleList
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -107,15 +109,32 @@ class MainActivity : ComponentActivity() {
     private fun systemIsDark(): Boolean =
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
+    /** What [applyBars] set last. */
+    private var barsDark = false
+
     /**
      * The system bars' icons and grounds: dark icons over a light screen, light ones over a dark
      * one, whatever the system's mode. The only place that sets them.
      */
     private fun applyBars(dark: Boolean) {
+        barsDark = dark
         enableEdgeToEdge(
             statusBarStyle = if (dark) SystemBarStyle.dark(TRANSPARENT) else SystemBarStyle.light(TRANSPARENT, TRANSPARENT),
             navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),
         )
+    }
+
+    /**
+     * `enableEdgeToEdge` leaves a hidden view in the window that sets the bars as its first call had
+     * them at each change of the configuration the activity lives through (half a turn: from one
+     * side to the other). This one, added after it and so told after it, sets them as they are.
+     */
+    private fun keepBars() {
+        val keeper = object : View(this) {
+            override fun onConfigurationChanged(newConfig: Configuration) = applyBars(barsDark)
+        }
+        keeper.visibility = View.GONE
+        (window.decorView as ViewGroup).addView(keeper)
     }
 
     /** The system bars and the window's background for the app's light or dark look. */
@@ -127,6 +146,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         applyLook(ThemeRules.dark(core.appSettings.value.theme, systemIsDark()))
+        keepBars()
         super.onCreate(savedInstanceState)
         // After the process was killed in the background: back to the screen the user left.
         savedInstanceState?.let { state ->

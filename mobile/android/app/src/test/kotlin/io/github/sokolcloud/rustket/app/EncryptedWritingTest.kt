@@ -246,6 +246,6 @@ class EncryptedWritingTest {
         assertTrue(code.contains("if (mark != null && !mark.encrypted) SendingLine(tr(mark.text))"))
         assertTrue(code.contains("leadingIcon = mark?.takeIf { it.encrypted }?.let { m -> { SendingLock(tr(m.text)) } },"))
         assertTrue(code.contains("if (AttachRules.shown(header.upload, send, editing = editing != null)) {"))
-        assertTrue(code.contains("IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {"))
+        assertTrue(code.contains("IconButton(onClick = { pressed = true; session.send(composer, send) }, enabled = state.canSend) {"))
     }
 }

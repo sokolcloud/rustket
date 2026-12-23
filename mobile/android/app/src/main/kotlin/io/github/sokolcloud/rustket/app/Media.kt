@@ -22,7 +22,7 @@ enum class MediaKind { PICTURE, VIDEO }
 /**
  * A picture or a video on its own screen, over the room or thread it was opened from ([room],
  * [thread]): [url] is the file's address (a picture's `full_url`), [name] its shown name;
- * a picture's [thumb] and [box] are the timeline's, shown at once. Not kept across a process
+ * a picture's [thumb] and [box] are the timeline's, shown at once; [card] is the message it was tapped in ([LastMedia]). Not kept across a process
  * death (the room is).
  */
 data class OpenMedia(
@@ -33,6 +33,7 @@ data class OpenMedia(
     val name: String?,
     val thumb: String? = null,
     val box: ImageBox? = null,
+    val card: String? = null,
 ) {
     val serverId: String get() = room.serverId
 
@@ -163,6 +164,10 @@ object TapRules {
         kind == FileKind.VIDEO -> text("room_render.play")
         else -> text("room_render.open_file")
     }
+
+    /** Whether a tap on a card in this state stops what is loading: nothing else on it would say so. */
+    fun stops(state: DownloadState, phase: AudioPhase?): Boolean =
+        state is DownloadState.Running || phase == AudioPhase.Downloading || phase == AudioPhase.Preparing
 
     /** A pending "open when downloaded" is carried out once the download is done. */
     fun openWhenDone(pending: Boolean, state: DownloadState): Boolean = pending && state is DownloadState.Done

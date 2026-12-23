@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -103,7 +102,7 @@ fun AppSettingsScreen(core: AppCore, serverId: String, scroll: ScrollState, padd
                 }
             }
             // Which build this is, for a tester to copy into a report.
-            SelectionContainer {
+            Selectable {
                 Text(
                     BuildLine.text(core.versionName, core.revision),
                     style = MaterialTheme.typography.bodySmall,

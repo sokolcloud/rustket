@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.await
+import io.github.sokolcloud.rustket.cancelAndAwait
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FieldError
 import io.github.sokolcloud.rustket.ffi.FieldState
@@ -21,7 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,8 +61,8 @@ class ProfileModelTest {
 
     @After
     fun stop() {
-        scope.cancel()
-        appScope.cancel()
+        scope.cancelAndAwait()
+        appScope.cancelAndAwait()
         root.deleteRecursively()
     }
 
@@ -119,7 +120,7 @@ class ProfileModelTest {
 
     private fun model() = ProfileModel(
         fake,
-        CoroutineScope(scope.coroutineContext + SupervisorJob()),
+        CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)),
         appScope,
         stage = { item, max -> Staging.stage(root, item, max, { null }, { true }, Staging.AVATAR_PREFIX) },
         dropCopy = { it.dir.deleteRecursively() },

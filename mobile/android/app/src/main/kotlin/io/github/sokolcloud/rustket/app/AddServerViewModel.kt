@@ -18,8 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 sealed interface AddServerPhase {
-    /** The address field; [error] is why the last probe or add failed. */
-    data class Edit(val error: LocalizedText? = null) : AddServerPhase
+    /** The address field; [error] is why the last probe failed, or the add; [tries]: how many did, so that the same error again is another answer. */
+    data class Edit(val error: LocalizedText? = null, val tries: Int = 0) : AddServerPhase
 
     data object Probing : AddServerPhase
 
@@ -43,6 +43,7 @@ class AddServerViewModel(application: Application) : AndroidViewModel(applicatio
     private val phaseFlow = MutableStateFlow<AddServerPhase>(AddServerPhase.Edit())
     private var candidate: ServerCandidate? = null
     private var job: Job? = null
+    private var tries = 0
     private var request: Long? = null
 
     val address: StateFlow<String> = addressFlow.asStateFlow()
@@ -96,7 +97,7 @@ class AddServerViewModel(application: Application) : AndroidViewModel(applicatio
                 replaceCandidate(found)
                 AddServerPhase.Found(withContext(Dispatchers.Default) { found.info() })
             } catch (e: FfiException) {
-                AddServerPhase.Edit(ErrorText.of(e))
+                AddServerPhase.Edit(ErrorText.of(e), ++tries)
             }
         }
     }
@@ -112,7 +113,7 @@ class AddServerViewModel(application: Application) : AndroidViewModel(applicatio
                 addressFlow.value = ""
                 phaseFlow.value = AddServerPhase.Edit()
             } catch (e: FfiException) {
-                phaseFlow.value = AddServerPhase.Edit(ErrorText.of(e))
+                phaseFlow.value = AddServerPhase.Edit(ErrorText.of(e), ++tries)
             } finally {
                 job = null
                 replaceCandidate(null)

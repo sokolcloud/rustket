@@ -360,7 +360,8 @@ class CredentialRulesTest {
         val named = Regex("""val\s+\w+[^\n=]*=\s*rememberSaveable""").findAll(source).count()
         assertEquals(named, uses)
         // Every remember-style call is one of these (a helper of another file that saves would need a new name here).
-        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberUpdatedState", "rememberCoroutineScope")
+        // `rememberReaderStop`: a place on screen for a screen reader, without a text.
+        val remembers = setOf("remember", "rememberScrollState", "rememberSheetState", "rememberReaderStop", "rememberUpdatedState", "rememberCoroutineScope")
         val code = source.replace(Regex("""/\*[\s\S]*?\*/"""), "").replace(Regex("""//[^\n]*"""), "")
         val called = Regex("""\b(remember\w*)\s*[({]""").findAll(code).map { it.groupValues[1] }.toSet()
         assertTrue("remember calls outside the allowed list: ${called - remembers}", (called - remembers).isEmpty())

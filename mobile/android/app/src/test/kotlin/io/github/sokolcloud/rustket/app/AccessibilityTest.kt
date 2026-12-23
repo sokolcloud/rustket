@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import androidx.compose.material3.isInputValid
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -217,11 +218,71 @@ class AccessibilityTest {
     }
 
     @Test
-    fun aSentFormsFieldsKeepTheirPlaceForAKeyboardOnly() {
-        assertTrue(SubmitRules.fieldEnabled(busy = false, keyboard = false))
-        assertTrue(SubmitRules.fieldEnabled(busy = false, keyboard = true))
-        assertTrue(SubmitRules.fieldEnabled(busy = true, keyboard = true))
-        assertFalse(SubmitRules.fieldEnabled(busy = true, keyboard = false))
+    fun aSentFormsFieldsKeepTheirPlaceForAKeyboardAndAReader() {
+        for (keyboard in listOf(false, true)) for (reader in listOf(false, true)) {
+            assertTrue(SubmitRules.fieldEnabled(busy = false, keyboard, reader))
+            assertEquals(keyboard || reader, SubmitRules.fieldEnabled(busy = true, keyboard, reader))
+        }
+    }
+
+    @Test
+    fun aReadersSoftKeyboardIsNotOpenedByAField() {
+        // Read-only, and then not, opens it as a requested focus does.
+        assertTrue(SubmitRules.fieldReadOnly(busy = true, reader = false))
+        assertFalse(SubmitRules.fieldReadOnly(busy = true, reader = true))
+        assertFalse(SubmitRules.fieldReadOnly(busy = false, reader = false))
+        val now = 200L
+        val long = SubmitRules.PRESSED_MS + 1
+        for ((reader, pressedMsAgo, keyboard, field) in listOf(
+            // A finger: no field, whatever was pressed before.
+            listOf(false, null, false, false),
+            listOf(false, now, false, false),
+            // A keyboard alone.
+            listOf(false, null, true, true),
+            listOf(false, long, true, true),
+            // A screen reader alone puts the app into the keyboard's mode.
+            listOf(true, null, true, false),
+            listOf(true, null, false, false),
+            // With keys beside it: what a key pressed goes on, what a tap pressed later does not.
+            listOf(true, now, true, true),
+            listOf(true, SubmitRules.PRESSED_MS, true, true),
+            listOf(true, long, true, false),
+            listOf(true, now, false, false),
+        )) {
+            assertEquals("$reader $pressedMsAgo $keyboard", field, SubmitRules.fieldKeys(keyboard as Boolean, reader as Boolean, pressedMsAgo as Long?))
+        }
+    }
+
+    /** A touch lets go of a reader that the person took on; what the input focus does is undone in either case. */
+    @Test
+    fun aReaderSentToAStopIsHeldOnlyAgainstTheInputFocus() {
+        for ((byKey, place, held) in listOf(
+            Triple(false, ReaderPlace.STOP, null), Triple(true, ReaderPlace.STOP, null),
+            Triple(false, ReaderPlace.TOP, true), Triple(true, ReaderPlace.TOP, true),
+            Triple(false, ReaderPlace.ELSEWHERE, false), Triple(true, ReaderPlace.ELSEWHERE, true),
+            Triple(false, ReaderPlace.NOWHERE, null), Triple(true, ReaderPlace.NOWHERE, true),
+        )) assertEquals("$byKey $place", held, SpokenRules.readerHeld(byKey, place))
+        for ((msAgo, key) in listOf(null to false, 0L to true, SubmitRules.PRESSED_MS to true, SubmitRules.PRESSED_MS + 1 to false, -1L to false)) {
+            assertEquals("$msAgo", key, SubmitRules.pressedByKey(msAgo))
+        }
+    }
+
+    @Test
+    fun aFieldsErrorHasOneVoice() {
+        assertNull(SpokenRules.fieldError(null, answer = true, sameVoice = false))
+        // Found while the person types: the field says it, where the phone's voice speaks the app's language.
+        assertEquals("Too long", SpokenRules.fieldError("Too long", answer = false, sameVoice = true))
+        assertEquals("", SpokenRules.fieldError("Too long", answer = false, sameVoice = false))
+        // A refusal is read on its line in either case.
+        for (same in listOf(true, false)) assertEquals("", SpokenRules.fieldError("Wrong password", answer = true, sameVoice = same))
+    }
+
+    @Test
+    fun aTapThatStopsWhatIsLoadingIsKnown() {
+        val running = DownloadState.Running(1, 2)
+        assertTrue(TapRules.stops(running, null))
+        for (phase in listOf(AudioPhase.Downloading, AudioPhase.Preparing)) assertTrue(TapRules.stops(DownloadState.Idle, phase))
+        for (phase in listOf(null, AudioPhase.Playing, AudioPhase.Paused)) assertFalse(TapRules.stops(DownloadState.Idle, phase))
     }
 
     @Test
@@ -273,6 +334,17 @@ class AccessibilityTest {
         assertFalse(SheetRules.whole(touchExploration = false, keyboard = false))
         assertTrue(SheetRules.whole(touchExploration = true, keyboard = false))
         assertTrue(SheetRules.whole(touchExploration = false, keyboard = true))
+    }
+
+    @Test
+    fun aSheetKeepsFreeOnlyWhatLiesOverIt() {
+        // A turned phone, three buttons: the sheet is clear of them.
+        assertEquals(0, SheetRules.side(covered = 126, window = 2400, sheet = 1680))
+        // A small one: the sheet is as wide as the window, or nearly so.
+        assertEquals(144, SheetRules.side(covered = 144, window = 1920, sheet = 1920))
+        assertEquals(44, SheetRules.side(covered = 144, window = 1920, sheet = 1720))
+        assertEquals(0, SheetRules.side(covered = 0, window = 1080, sheet = 1080))
+        assertEquals(10, SheetRules.side(covered = 10, window = 0, sheet = 1080))
     }
 
     @Test
@@ -438,6 +510,10 @@ class AccessibilityTest {
         assertTrue(LargeFont.uploadButtonsUnder(1.3f, low))
         assertFalse(LargeFont.uploadButtonsUnder(1.15f, low))
         assertFalse(LargeFont.uploadButtonsUnder(2f, low - 1))
+        // A dialog's title scrolls with its text only where the text has no room under it.
+        assertTrue(LargeFont.titleScrolls(1.3f, low - 1))
+        assertFalse(LargeFont.titleScrolls(1.15f, low - 1))
+        assertFalse(LargeFont.titleScrolls(2f, low))
         // The sheet's buttons stay on screen but where the keyboard leaves no height.
         assertTrue(SheetRules.buttonsScroll(low - 1, keyboard = true))
         assertFalse(SheetRules.buttonsScroll(low, keyboard = true))
@@ -734,9 +810,147 @@ class AccessibilityTest {
     }
 
     @Test
+    fun aRoomsRowsAreReadOldestFirst() {
+        // The list's index 0 is the newest, at the bottom.
+        val order = (0..3).sortedBy(TimelineRules::rowOrder)
+        assertEquals(listOf(3, 2, 1, 0), order)
+    }
+
+    @Test
+    fun aScreenReaderComesBackToTheCardOfAPicture() {
+        val room = Screen.Room("S", "R")
+        val last = LastMedia()
+        last.seen(room)
+        assertFalse(last.take(media.url))
+        last.seen(Screen.Viewer(media))
+        last.seen(room)
+        // Another card asks first; then the one, once.
+        assertFalse(last.take("/file-upload/2/b.png"))
+        assertTrue(last.take(media.url))
+        assertFalse(last.take(media.url))
+        // The message it was opened from, not another that quotes it.
+        last.seen(Screen.Viewer(media.copy(card = "M1")))
+        assertFalse(last.take(media.url, "M2"))
+        assertTrue(last.isOf(media.url))
+        assertTrue(last.take(media.url, "M1"))
+        assertFalse(last.isOf(media.url))
+        // That one does not come: any other, asked for without its message.
+        last.seen(Screen.Video(media.copy(card = "M1")))
+        assertFalse(last.take("/file-upload/2/b.png"))
+        assertTrue(last.take(media.url))
+        // Opened from a list without messages.
+        last.seen(Screen.Viewer(media))
+        assertTrue(last.take(media.url, "M2"))
+        // A card that scrolls in later takes nothing.
+        last.seen(Screen.Video(media))
+        last.forget()
+        assertFalse(last.take(media.url))
+    }
+
+    @Test
     fun aRoomsRowAndTheStripGetRoomAtALargeFont() {
         assertEquals(listOf(false, false, true, true), listOf(1f, 1.3f, 1.5f, 2f).map(LargeFont::timeBelow))
         assertEquals(listOf(2, 4, 4), listOf(1f, 1.3f, 2f).map(LargeFont::stripLines))
+    }
+
+    @Test
+    fun theTimeIsTypedWhereTheClockDoesNotServe() {
+        assertEquals(listOf(true, true, false, false), listOf(411, 639, 640, 914).map(PickerRules::low))
+        fun typed(low: Boolean = false, keyboard: Boolean = false, scale: Float = 1f, asked: Boolean? = null) = PickerRules.timeTyped(low, keyboard, scale, asked)
+        fun switch(low: Boolean = false, keyboard: Boolean = false, scale: Float = 1f) = PickerRules.timeSwitch(low, keyboard, scale)
+        // Upright, by touch, at the usual font: the clock alone, as ever.
+        assertFalse(typed() || switch())
+        assertFalse(typed(scale = 1.15f) || switch(scale = 1.15f))
+        // With a keyboard or a large font typed at first, and the user's to switch.
+        for ((keyboard, scale) in listOf(true to 1f, false to 1.3f, true to 2f)) {
+            assertTrue(typed(keyboard = keyboard, scale = scale) && switch(keyboard = keyboard, scale = scale))
+            assertFalse(typed(keyboard = keyboard, scale = scale, asked = false))
+        }
+        // A low window has no room for the clock, whatever was asked for upright.
+        assertTrue(typed(low = true) && typed(low = true, asked = false))
+        assertFalse(switch(low = true, keyboard = true, scale = 2f))
+    }
+
+    @Test
+    fun theLinkWithTheFocusIsFoundByItsStyle() {
+        val colors = androidx.compose.material3.lightColorScheme()
+        val plain = androidx.compose.ui.text.SpanStyle(color = colors.primary)
+        val styles = listOf(
+            plain,
+            plain.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+            plain.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough),
+            plain.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline, background = colors.tertiaryContainer),
+        ).map { io.github.sokolcloud.rustket.ui.focusedLink(it, colors) }
+        fun text(focused: Int?) = androidx.compose.ui.text.buildAnnotatedString {
+            append("See ")
+            styles.forEachIndexed { i, s ->
+                // As Compose lays a link out: its style, with the focused one over it.
+                val look = if (i == focused) s.style!!.merge(s.focusedStyle) else s.style!!
+                pushStyle(look)
+                addLink(androidx.compose.ui.text.LinkAnnotation.Clickable("$i", s, null), length, length + 4)
+                append("link")
+                pop()
+                append(" ")
+            }
+        }
+        assertNull(io.github.sokolcloud.rustket.ui.focusedRange(text(null)))
+        for (i in styles.indices) assertEquals((4 + 5 * i)..(7 + 5 * i), io.github.sokolcloud.rustket.ui.focusedRange(text(i)))
+    }
+
+    @Test
+    fun aHiddenSpoilersTextIsNeverReadableByTheFocus() {
+        for (colors in listOf(lightColorScheme(), androidx.compose.material3.darkColorScheme())) {
+            for (link in listOf(null, "https://example.org/secret")) for (strike in listOf(false, true)) for (mention in listOf(null) + MentionLook.entries) {
+                val run = RichRun("secret", spoiler = true, strike = strike, link = link, mention = mention)
+                val s = io.github.sokolcloud.rustket.ui.focusedLink(io.github.sokolcloud.rustket.ui.runStyle(run, hidden = true, colors), colors)
+                val look = s.style!!.merge(s.focusedStyle)
+                assertEquals("$run", look.background, look.color)
+                // It still has a look of its own, or the ring would not find it.
+                assertTrue("$run", look != s.style)
+            }
+        }
+        // Shown, a link looks as a link.
+        val shown = io.github.sokolcloud.rustket.ui.runStyle(RichRun("x", spoiler = true, link = "https://example.org"), hidden = false, lightColorScheme())
+        assertEquals(androidx.compose.ui.text.style.TextDecoration.Underline, shown.textDecoration)
+    }
+
+    @Test
+    fun aMentionThatOpensSomethingIsUnderlinedAndReadableWithTheFocus() {
+        val line = androidx.compose.ui.text.style.TextDecoration.Underline
+        for (colors in listOf(lightColorScheme(), androidx.compose.material3.darkColorScheme())) for (mention in MentionLook.entries) {
+            val run = RichRun("@a", mention = mention)
+            assertNull(io.github.sokolcloud.rustket.ui.runStyle(run, hidden = false, colors).textDecoration)
+            val style = io.github.sokolcloud.rustket.ui.runStyle(run, hidden = false, colors, taps = true)
+            assertEquals(line, style.textDecoration)
+            val look = style.merge(io.github.sokolcloud.rustket.ui.focusedLink(style, colors).focusedStyle)
+            assertTrue("$mention", look != style)
+            // A name on a ground keeps the ground its colour is made for.
+            if (style.background != androidx.compose.ui.graphics.Color.Unspecified) assertEquals(style.background, look.background)
+            assertNull(io.github.sokolcloud.rustket.ui.runStyle(run, hidden = true, colors, taps = true).textDecoration)
+        }
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Test
+    fun aTimeThatIsNoneStaysNoneOverARotation() {
+        fun turned(time: androidx.compose.material3.TimePickerState) = with(io.github.sokolcloud.rustket.ui.PickedTime) {
+            restore(androidx.compose.runtime.saveable.SaverScope { true }.save(time)!!)!!
+        }
+        for ((is24, hour, typed) in listOf(Triple(true, 2, 25), Triple(false, 1, 13))) {
+            val time = androidx.compose.material3.TimePickerState(hour, 5, is24, androidx.compose.material3.TimePickerSelectionMode.Minute)
+            assertTrue(turned(time).isInputValid)
+            time.hourInput = typed
+            val after = turned(time)
+            assertFalse(after.isInputValid)
+            assertEquals(listOf(hour, 5, is24, typed), listOf(after.hour, after.minute, after.is24hour, after.hourInput))
+            assertEquals(androidx.compose.material3.TimePickerSelectionMode.Minute, after.selection)
+            // A right hour typed over it is taken.
+            after.hourInput = 3
+            assertTrue(after.isInputValid && after.hour == 3)
+        }
+        val time = androidx.compose.material3.TimePickerState(9, 30, true, androidx.compose.material3.TimePickerSelectionMode.Hour)
+        time.minuteInput = 75
+        assertFalse(turned(time).isInputValid)
     }
 
     @Test

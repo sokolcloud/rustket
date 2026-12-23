@@ -108,7 +108,7 @@ fun MessageSearchBar(core: AppCore, screen: Screen.Search, state: RoomScreenStat
     val name = header?.name ?: (state as? RoomScreenState.Shown)?.row?.name
     Column {
         TopAppBar(
-            navigationIcon = { IconButton(onClick = { core.back(screen) }) { Icon(AppIcons.Back, contentDescription = str(R.string.login_back)) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = { if (m != null) MessageSearchField(m) },
         )
         if (name != null) {

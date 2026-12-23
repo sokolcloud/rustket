@@ -298,13 +298,14 @@ data class InviteReport(
 /**
  * The state of "Add users": [busy] while an invite runs; [report] the last outcome; [error] the
  * last call's sentence when it answered no outcome; [waitLeftMs] the rate limit's wait still to
- * pass before "Try again" takes a tap.
+ * pass before "Try again" takes a tap; [tries]: how many calls answered, so that the same answer again is another one.
  */
 data class AddState(
     val busy: Boolean = false,
     val report: InviteReport? = null,
     val error: LocalizedText? = null,
     val waitLeftMs: Long = 0,
+    val tries: Int = 0,
 ) {
     override fun toString(): String = "AddState(busy=$busy, report=$report, error=${error != null}, waitLeftMs=$waitLeftMs)"
 }
@@ -383,11 +384,11 @@ class AddPeopleModel(
                     val merged = InviteRules.keepNotTried(stateFlow.value, report, names)
                     // The outcome and its wait in one state: "Try again" never takes a tap before the wait.
                     val wait = merged.waitMs?.takeIf { it > 0 } ?: 0
-                    stateFlow.value = AddState(report = merged, waitLeftMs = wait)
+                    stateFlow.value = AddState(report = merged, waitLeftMs = wait, tries = stateFlow.value.tries + 1)
                     if (wait > 0) startWait(wait)
                 } else {
                     // Nothing (or not known what) was added: the chips stay for another tap.
-                    stateFlow.update { it.copy(busy = false, error = error?.let(InviteRules::error) ?: text("app.error")) }
+                    stateFlow.update { it.copy(busy = false, error = error?.let(InviteRules::error) ?: text("app.error"), tries = it.tries + 1) }
                 }
                 true
             }

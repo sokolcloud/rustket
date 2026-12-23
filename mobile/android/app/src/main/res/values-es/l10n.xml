@@ -524,7 +524,7 @@
     <string name="mobile_members_not_allowed">No puedes ver los miembros de esta sala.</string>
     <string name="mobile_members_online_only">Solo en línea</string>
     <string name="mobile_members_title">Miembros (%1$s)</string>
-    <string name="mobile_menu_workspaces">Espacios de trabajo</string>
+    <string name="mobile_menu_workspaces">Abrir los espacios de trabajo</string>
     <string name="mobile_new_channel">Nuevo canal</string>
     <string name="mobile_new_checking">Comprobando el nombre…</string>
     <string name="mobile_new_chosen">Elegido</string>

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +53,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -217,12 +215,11 @@ private fun MenuSheet(
     val resolver = LocalTexts.current
     // The row as it is now (its reactions change while the menu is open); the one it opened for when gone.
     val row = rowIn(view, menu.id) ?: menu.row
-    // The sheet is announced by its message once its entries are there.
+    // The sheet is named by its message.
     val label = tr(text(ReplyRules.menuLabel(MenuRules.mayAct(row))))
     val title = SpokenRules.menuTitle(label, row.author.name.ifBlank { row.author.username.orEmpty() })
-    val named = if (menu.entries != null) Modifier.semantics { paneTitle = title } else Modifier
-    ModalBottomSheet(onDismissRequest = actions::dismissMenu, sheetState = rememberSheetState()) {
-        Column(modifier = named.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
+    ModalBottomSheet(onDismissRequest = actions::dismissMenu, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 8.dp)) {
             val entries = menu.entries
             if (entries == null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 96.dp), contentAlignment = Alignment.Center) {
@@ -358,15 +355,15 @@ private fun EmojiButton(emoji: String, given: Boolean, onClick: () -> Unit) {
 private fun PickerSheet(session: RoomSession, id: String, view: TimelineView, onGiven: (GivenReaction) -> Unit) {
     val actions = session.actions
     val reactions = rowIn(view, id)?.reactions.orEmpty()
-    ModalBottomSheet(onDismissRequest = actions::dismissPicker, sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
+    ModalBottomSheet(onDismissRequest = actions::dismissPicker, modifier = Modifier.sheetTitle(str(R.string.room_timeline_act_react)), sheetState = rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())) {
         Text(
             str(R.string.room_timeline_act_react),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
+            modifier = Modifier.sheetSides().padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
         )
         LazyVerticalGrid(
             columns = GridCells.Adaptive(48.dp),
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().sheetSides().padding(horizontal = 12.dp),
         ) {
             for (group in PickerEmoji.GROUPS) {
                 item(key = group.titleKey, span = { GridItemSpan(maxLineSpan) }) {
@@ -393,13 +390,13 @@ private fun PickerSheet(session: RoomSession, id: String, view: TimelineView, on
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WhoSheet(core: AppCore, serverId: String, session: RoomSession, state: WhoState) {
-    ModalBottomSheet(onDismissRequest = session.actions::dismissWho, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = session.actions::dismissWho, modifier = Modifier.sheetTitle(str(R.string.room_timeline_reactions_title)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Text(
             str(R.string.room_timeline_reactions_title),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
+            modifier = Modifier.sheetSides().padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
         )
-        val modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp)
+        val modifier = Modifier.fillMaxWidth().sheetSides().padding(horizontal = 24.dp, vertical = 16.dp)
         when (state) {
             WhoState.Closed -> Unit
             is WhoState.Loading -> Box(modifier, contentAlignment = Alignment.Center) { LoadingRing(size = 28.dp) }
@@ -409,7 +406,7 @@ private fun WhoSheet(core: AppCore, serverId: String, session: RoomSession, stat
                 if (who.reactions.isEmpty() && who.moreReactions == 0u) {
                     Text(str(R.string.room_timeline_reactions_empty), style = MaterialTheme.typography.bodyMedium, modifier = modifier)
                 } else {
-                    LazyColumn(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp)) {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().sheetSides().padding(bottom = 16.dp)) {
                         for ((index, r) in who.reactions.withIndex()) {
                             item(key = WhoRules.headKey(index)) { ReactionHead(serverId, r) }
                             itemsIndexed(r.users, key = { i, _ -> WhoRules.userKey(index, i) }) { _, u -> ReactorLine(core, serverId, u) }

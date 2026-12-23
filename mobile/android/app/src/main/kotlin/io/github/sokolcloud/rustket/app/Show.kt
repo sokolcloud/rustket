@@ -114,6 +114,14 @@ object LoadMoreRules {
     fun offer(snapshot: TimelineSnapshot?, stalled: String?): Boolean =
         snapshot != null && stalled != null && snapshot.hasMoreBefore && !snapshot.loadingBefore &&
             snapshot.historyError == null && place(snapshot) == stalled
+
+    /**
+     * Whether the Up key on the oldest message loaded asks for older ones and stays there: while
+     * they remain, also while they load. Not where the top holds a button to go up to ("Retry", or
+     * the [offer]), nor at the start.
+     */
+    fun upAsks(snapshot: TimelineSnapshot?, stalled: String?): Boolean =
+        snapshot != null && snapshot.hasMoreBefore && snapshot.historyError == null && !offer(snapshot, stalled)
 }
 
 /** The room a message to show is in ([ShowChain]). */

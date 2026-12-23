@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +28,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,7 +38,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +55,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -73,7 +72,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -137,7 +135,7 @@ fun PanelBar(core: AppCore, screen: Screen.Panel) {
     val details = (core.panels.collectAsStateWithLifecycle().value[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)
         ?.state?.collectAsStateWithLifecycle()?.value?.details
     TopAppBar(
-        navigationIcon = { IconButton(onClick = { core.backFrom(screen) }) { Icon(AppIcons.Back, contentDescription = str(R.string.login_back)) } },
+        navigationIcon = { BackButton { core.backFrom(screen) } },
         title = {
             Column {
                 val members = if (screen.kind == PanelKind.MEMBERS) {
@@ -197,8 +195,15 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
     // The place is kept by the model: Back from an entry returns to it as it was.
     val listState = remember(model) { LazyListState(model.position.first, model.position.second) }
     DisposableEffect(model, listState) { onDispose { model.position = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset } }
+    val actions = if (d == null) emptyList() else DetailsRules.actions(d, admin = true) + encryption
+    // An action that is no longer offered once it is done takes its row away: the keyboard goes on at the first of the others.
+    val others = remember { FocusRequester() }
+    val rowGoes = Modifier.focusGoesOn(actions.map(DetailsRules::rowKey)) {
+        val first = actions.firstOrNull()?.let(DetailsRules::rowKey)
+        if (listState.layoutInfo.visibleItemsInfo.any { it.key == first }) others.requestFocus()
+    }
     BoundedRows(Widths.List, Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { side ->
-    LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize().then(rowGoes)) {
         if (d == null) {
             item {
                 val e = state.error
@@ -242,20 +247,19 @@ private fun DetailsScreen(core: AppCore, entry: AccountEntry, screen: Screen.Pan
                 }
             }
         }
-        val actions = DetailsRules.actions(d, admin = true) + encryption
         val edit = DetailsRules.edit(d)
         if (actions.isNotEmpty() || edit) item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
         // The room's settings form, where the facade offers it.
         if (edit) item(key = "edit") { EntryRow(AppIcons.Edit, str(R.string.room_panel_edit)) { core.openPanel(screen.room, PanelKind.EDIT) } }
         for (a in actions) {
-            item(key = DetailsRules.rowKey(a)) { ActionRow(a, d, state.busy) { if (DetailsRules.confirms(a)) asking = a else model.run(a) } }
+            item(key = DetailsRules.rowKey(a)) { ActionRow(a, d, state.busy, if (a == actions.first()) Modifier.focusRequester(others) else Modifier) { if (DetailsRules.confirms(a)) asking = a else model.run(a) } }
         }
     }
     }
     // A question restored after a process death waits for the details: it names the room. It is
     // asked only while its action is offered (an encryption flag may have turned meanwhile).
     if (d != null) {
-        asking?.takeIf { it in DetailsRules.actions(d, admin = true) + encryption }?.let { a ->
+        asking?.takeIf { it in actions }?.let { a ->
             ConfirmAction(
                 a,
                 d.name,
@@ -276,7 +280,7 @@ private fun DetailsHead(core: AppCore, serverId: String, d: RoomDetails) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Avatar(serverId, d.avatarUrl, d.name, kind, 72.dp, core.clock)
         Spacer(Modifier.size(12.dp))
-        SelectionContainer {
+        Selectable {
             Text(d.name, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         }
         Spacer(Modifier.size(8.dp))
@@ -302,7 +306,7 @@ private fun Mark(label: String) {
 @Composable
 private fun RoomText(core: AppCore, serverId: String, heading: String, body: String) {
     val tap = rememberMessageLinks(core, serverId)
-    val linkStyle = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    val linkStyle = focusedLink(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline), MaterialTheme.colorScheme)
     val text = remember(body, linkStyle) {
         buildAnnotatedString {
             var at = 0
@@ -317,7 +321,7 @@ private fun RoomText(core: AppCore, serverId: String, heading: String, body: Str
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(heading, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { heading() })
         Spacer(Modifier.size(4.dp))
-        SelectionContainer { Text(text, style = MaterialTheme.typography.bodyLarge) }
+        Selectable { LinkedText(text, style = MaterialTheme.typography.bodyLarge) }
     }
 }
 
@@ -371,7 +375,7 @@ private fun EntryRow(icon: ImageVector, label: String, enabled: Boolean = true, 
  * tap, and read out as busy; its row stays enabled, which keeps the keyboard's focus.
  */
 @Composable
-private fun ActionRow(action: RoomAction, d: RoomDetails, busy: RoomAction?, onClick: () -> Unit) {
+private fun ActionRow(action: RoomAction, d: RoomDetails, busy: RoomAction?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val favourite = action == RoomAction.FAVORITE || action == RoomAction.UNFAVORITE
     val color = if (DetailsRules.destructive(action)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val icon = when (action) {
@@ -397,6 +401,7 @@ private fun ActionRow(action: RoomAction, d: RoomDetails, busy: RoomAction?, onC
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .then(modifier)
             .then(tap)
             .semantics(mergeDescendants = true) { if (busy == action) stateDescription = busyText }
             .heightIn(min = 56.dp)
@@ -463,8 +468,8 @@ fun RoomSheetHost(core: AppCore) {
     val s = sheet ?: return
     val state by s.model.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable(s.key) { mutableStateOf<RoomAction?>(null) }
-    ModalBottomSheet(onDismissRequest = core::closeRoomSheet, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)) {
+    ModalBottomSheet(onDismissRequest = core::closeRoomSheet, modifier = Modifier.sheetTitle(s.name), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides().padding(bottom = 8.dp)) {
             Text(
                 s.name,
                 style = MaterialTheme.typography.titleMedium,
@@ -586,8 +591,8 @@ private fun FilesPlayer(core: AppCore, room: OpenRoom) {
     val track = sound?.track?.takeIf { it.place == MediaPlace(room, null, files = true) } ?: return
     val media = remember(core, room) { MediaContext(core, MediaPlace(room, null, files = true)) }
     val ref = remember(track) { FileRef(track.serverId, track.url, track.name) }
-    ModalBottomSheet(onDismissRequest = { audio.stopWhere { it == track } }, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
-        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
+    ModalBottomSheet(onDismissRequest = { audio.stopWhere { it == track } }, modifier = Modifier.sheetTitle(track.name ?: str(R.string.preview_audio)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+        Box(Modifier.fillMaxWidth().sheetSides().padding(16.dp)) {
             FileCard(
                 Shown.FileCard(track.url, track.name, CardKind.AUDIO, null, AttachmentRules.extension(track.name), null),
                 ref,
@@ -637,6 +642,7 @@ private fun FileListRow(core: AppCore, serverId: String, room: OpenRoom, row: Fi
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .readerBackFrom(row.url)
                 .semantics(mergeDescendants = true) {
                     if (state is DownloadState.Running) stateDescription = loading
                     // The long press's menu for those who cannot hold.

@@ -23,7 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -158,6 +159,7 @@ import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import io.github.sokolcloud.rustket.ffi.Suggestion
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.RoomHeader
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -178,12 +180,25 @@ private const val MARK_READ_MS = 15_000L
 /** How long something is loaded in silence before a screen reader is told. */
 private const val SAY_LOADING_MS = 1_000L
 
-/** The composer's field, for the room around it: [take] gives it the focus while it is on screen. */
-private class ComposerFocus {
+/**
+ * The composer's field, for the room around it: [take] gives it the focus while it is on screen,
+ * [goOn] sends a screen reader ([stop]) there too, from what went with its press. [toList]: into the messages.
+ */
+private class ComposerFocus(private val keys: () -> Boolean, val stop: ReaderStop, private val scope: CoroutineScope) {
     val field = FocusRequester()
     var shown = false
+    var toList: () -> Unit = {}
 
-    fun take(): Boolean = shown && field.requestFocus()
+    fun take(): Boolean = shown && keys() && field.requestFocus()
+
+    fun goOn(): Boolean {
+        readerGoesOn()
+        return take()
+    }
+
+    fun readerGoesOn() {
+        scope.launch { if (shown) stop.takeSettled() }
+    }
 }
 
 /** The room screen: its messages, the unread bar, the typing line and the composer. */
@@ -309,10 +324,16 @@ private fun Room(
     // The pickers belong to the screen, so that an answer after a rotation finds them.
     val attach = rememberAttach(core, session)
     var attachOpen by rememberSaveable { mutableStateOf(false) }
-    val composerFocus = remember(session) { ComposerFocus() }
+    val fieldKeys = rememberFieldKeys()
+    val composerStop = rememberReaderStop()
+    val scope = rememberCoroutineScope()
+    val composerFocus = remember(session, composerStop) { ComposerFocus(fieldKeys, composerStop, scope) }
+    // A jump sends a screen reader to its message.
+    var jumped by remember(session) { mutableStateOf(false) }
     val bar = view.bar(row, visible)
     SayFailedSends(session, visible)
-    val onMarkRead = sayMarkedRead(session, bar != null, visible)
+    val onMarkRead = sayMarkedRead(session, bar != null, visible, composerFocus::readerGoesOn)
+    val input = LocalInputModeManager.current
     RoomColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -323,10 +344,22 @@ private fun Room(
         strip = { ConnectionStrip(core, entry, timed, savedRows = snapshot?.savedRows == true, onlySaved = true) },
         bar = {
             // Its buttons go with what they did, "Jump" also alone.
-            Box(Modifier.focusGoesOn((bar != null) to (bar?.canJump == true)) { if (visible) composerFocus.take() }) {
+            Box(Modifier.focusGoesOn((bar != null) to (bar?.canJump == true)) {
+                if (visible) if (jumped) composerFocus.take() else composerFocus.goOn()
+                jumped = false
+            }) {
                 bar?.let {
                     Box(Modifier.boundedTo(Widths.Chat)) {
-                        UnreadBarLine(it, onJump = session::jumpToFirstUnread, onMarkRead = onMarkRead)
+                        UnreadBarLine(it, onJump = {
+                            // Into the messages, where the jump ends and a key can stop it: the field would bring up its keyboard over them.
+                            // Not under a screen reader, which would read the newest message until the jump sends it on.
+                            if (fieldKeys()) composerFocus.toList()
+                            jumped = true
+                            session.jumpToFirstUnread()
+                        }, onMarkRead = {
+                            jumped = false
+                            onMarkRead()
+                        })
                     }
                 }
             }
@@ -382,7 +415,6 @@ private fun Room(
     val formats = rememberRoomFormats()
     val say = rememberSay()
     val resolver = LocalTexts.current
-    val input = LocalInputModeManager.current
     var quoted by remember(session) { mutableIntStateOf(0) }
     // The menu closed over a field that shows the quote: said, and the keyboard goes there. At a
     // touch the field does not take the focus (its keyboard would come up).
@@ -420,13 +452,16 @@ private fun SayFailedSends(session: RoomSession, visible: Boolean) {
 
 /** "Mark as read": the bar goes from under the finger once the room is marked, which is said then. */
 @Composable
-private fun sayMarkedRead(session: RoomSession, bar: Boolean, visible: Boolean): () -> Unit {
+private fun sayMarkedRead(session: RoomSession, bar: Boolean, visible: Boolean, onSaid: () -> Unit): () -> Unit {
     val say = rememberSay()
     val done = str(R.string.mobile_room_marked_read)
     var asked by remember(session) { mutableIntStateOf(0) }
     val gone by rememberUpdatedState(!bar && visible)
     LaunchedEffect(asked) {
-        if (asked > 0 && withTimeoutOrNull(MARK_READ_MS) { snapshotFlow { gone }.first { it } } != null) say(done)
+        if (asked > 0 && withTimeoutOrNull(MARK_READ_MS) { snapshotFlow { gone }.first { it } } != null) {
+            say(done)
+            onSaid()
+        }
     }
     return {
         session.markRead()
@@ -630,26 +665,52 @@ private fun Messages(
     }
 
     val jumps = rememberCoroutineScope()
+    val input = LocalInputModeManager.current
+    val focus = LocalFocusManager.current
+    val before = remember { FocusGap() }
+    val after = remember { FocusGap() }
+    DisposableEffect(composerFocus) {
+        composerFocus.toList = { before.goOn(focus, FocusDirection.Next) }
+        onDispose { composerFocus.toList = {} }
+    }
+    // The keyboard is in the list: it goes along to the message a jump ends at.
+    var inList by remember { mutableStateOf(false) }
+    var landing by remember { mutableStateOf<String?>(null) }
+    val landed = remember { FocusRequester() }
+    // The newest message, for a screen reader that pressed the button to it.
+    var called by remember { mutableStateOf<String?>(null) }
     // Where the session asks the list to go: the first unread (or the oldest row), the bottom.
     val request by session.scroll.collectAsStateWithLifecycle()
     LaunchedEffect(request, listState) {
         val r = request ?: return@LaunchedEffect
+        // Asked before the list moves: a focused row that leaves it loses the focus.
+        fun follows() = inList && input.inputMode == InputMode.Keyboard
+        suspend fun land(id: String) {
+            landing = id
+            withFrameNanos {}
+            withFrameNanos {}
+            landed.requestFocus()
+        }
         when (val target = r.target) {
             is ScrollTarget.Row -> {
                 // Only against a view that holds the row (the page may not be drawn yet).
                 val v = withTimeoutOrNull(ROW_WAIT_MS) { snapshotFlow { currentView }.first { it.indexOf(target.id) != null } }
                 if (v != null) {
+                    val follows = follows()
                     if (target.newViewing) {
                         // Some of what precedes the message stays in view above it.
                         jumpTo(session, listState, { currentView }) { revealRow(listState, v.indexOf(target.id) ?: -1, v) }
                     } else {
                         scrollToTop(listState, targetIndex(v, target.id))
                     }
+                    if (follows) land(target.id)
                 }
                 session.scrolled(r, reached = v != null)
             }
             ScrollTarget.Oldest -> {
+                val follows = follows()
                 scrollToTop(listState, currentView.items.lastIndex)
+                if (follows) currentView.oldest?.let { land(it) }
                 session.scrolled(r)
             }
             ScrollTarget.Bottom -> {
@@ -662,9 +723,12 @@ private fun Messages(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        val before = remember { FocusGap() }
-        val after = remember { FocusGap() }
-        val focus = LocalFocusManager.current
+        val stand = remember { FocusStand() }
+        // A button of the top goes with its press: first on to the oldest message under it.
+        val older = {
+            if (input.inputMode == InputMode.Keyboard) focus.moveFocus(FocusDirection.Down)
+            session.loadOlder()
+        }
         BoundedRows(Widths.Chat) { side ->
         FocusGapPlace(before)
         LazyColumn(
@@ -674,11 +738,22 @@ private fun Messages(
             contentPadding = PaddingValues(horizontal = side),
             modifier = Modifier
                 .fillMaxSize()
+                .onFocusChanged { inList = it.hasFocus }
+                .onMoveKey(session::cancelJump)
                 .timelineKeys(focus) { move ->
                     when (move) {
                         TabMove.NEXT -> if (!composerFocus.take()) after.goOn(focus, FocusDirection.Next)
                         TabMove.PREVIOUS -> before.goOn(focus, FocusDirection.Previous)
                         TabMove.NOTHING -> {}
+                    }
+                }
+                .upForOlder({ stand.key != null && stand.key == currentView.oldestLoaded && LoadMoreRules.upAsks(currentView.snapshot, stalled) }) {
+                    val top = listState.layoutInfo.visibleItemsInfo.any { it.key == TOP_KEY }
+                    // The top reached asks by itself ([RoomSession.pageIfNeeded]); one that is there already did, unless its answer was lost.
+                    if (!top) {
+                        jumps.launch { listState.scrollBy(listState.layoutInfo.viewportSize.height.toFloat()) }
+                    } else if (currentView.snapshot?.loadingBefore == false) {
+                        session.loadOlder()
                     }
                 }
                 .pointerInput(Unit) {
@@ -699,36 +774,44 @@ private fun Messages(
                     }
                 },
         ) {
-            items(view.items, key = { it.key }, contentType = { it.javaClass.simpleName }) { item ->
-                when (item) {
-                    is TimelineItem.Message -> MessageLine(
-                        core,
-                        serverId,
-                        session,
-                        item,
-                        view.epoch,
-                        formats,
-                        highlighted = item.row.id == highlight,
-                        reached = item.row.id == reached,
-                        canReact = canReact,
-                        busy = if (busy.isEmpty()) emptySet() else busy.filterTo(HashSet()) { it.id == item.row.id },
-                        onUnlock = onUnlock,
-                        encryptedExplained = explained,
-                        shown = item.row.id in shownRows,
-                        onShow = { memory.show(item.row.id) },
-                        calls = calls,
-                        toField = composerFocus::take,
-                    )
-                    is TimelineItem.Day -> DaySeparator(item, formats)
-                    is TimelineItem.Divider -> UnreadDivider()
-                    is TimelineItem.Top -> TopLine(
-                        item,
-                        view.messages,
-                        offerMore = LoadMoreRules.offer(view.snapshot, stalled),
-                        onRetry = session::loadOlder,
-                    )
-                    is TimelineItem.ThreadHead -> ThreadHeadLine(item, onRetry = session::loadOlder)
-                    TimelineItem.ThreadDivider -> HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            itemsIndexed(view.items, key = { _, item -> item.key }, contentType = { _, item -> item.javaClass.simpleName }) { index, item ->
+                // The list is laid out from the bottom, and a screen reader's tree would have the newest row first:
+                // TalkBack then skips rows after one with several stops inside. The rows do not overlap, so this
+                // draws nothing differently.
+                val here = if (item is TimelineItem.Message && item.row.id == landing) Modifier.focusRequester(landed) else Modifier
+                Box(Modifier.zIndex(TimelineRules.rowOrder(index)).onFocusChanged { stand.at(item.key, it.isFocused) }.then(here)) {
+                    when (item) {
+                        is TimelineItem.Message -> MessageLine(
+                            core,
+                            serverId,
+                            session,
+                            item,
+                            view.epoch,
+                            formats,
+                            highlighted = item.row.id == highlight,
+                            reached = item.row.id == reached,
+                            canReact = canReact,
+                            busy = if (busy.isEmpty()) emptySet() else busy.filterTo(HashSet()) { it.id == item.row.id },
+                            onUnlock = onUnlock,
+                            encryptedExplained = explained,
+                            shown = item.row.id in shownRows,
+                            onShow = { memory.show(item.row.id) },
+                            calls = calls,
+                            toField = composerFocus::goOn,
+                            called = item.row.id == called,
+                            onCalled = { called = null },
+                        )
+                        is TimelineItem.Day -> DaySeparator(item, formats)
+                        is TimelineItem.Divider -> UnreadDivider()
+                        is TimelineItem.Top -> TopLine(
+                            item,
+                            view.messages,
+                            offerMore = LoadMoreRules.offer(view.snapshot, stalled),
+                            onRetry = older,
+                        )
+                        is TimelineItem.ThreadHead -> ThreadHeadLine(item, onRetry = older)
+                        TimelineItem.ThreadDivider -> HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
                 }
             }
         }
@@ -746,7 +829,12 @@ private fun Messages(
             }
             if (!atBottom) {
                 JumpToBottom(newBelow, session.thread != null, Modifier.align(Alignment.BottomEnd).padding(12.dp)) {
-                    jumps.launch { jumpToBottom(session, listState) { currentView } }
+                    jumps.launch {
+                        jumpToBottom(session, listState) { currentView }
+                        // The button goes at the bottom: on to the newest message.
+                        if (input.inputMode == InputMode.Keyboard) before.goOn(focus, FocusDirection.Next)
+                        called = currentView.newest
+                    }
                 }
             }
         }
@@ -775,6 +863,15 @@ private fun FocusGapPlace(gap: FocusGap) {
     Spacer(Modifier.focusRequester(gap.requester).focusProperties { canFocus = gap.open }.focusTarget())
 }
 
+/** The user takes the list with a key as with a finger ([taken]); the key goes on. */
+private fun Modifier.onMoveKey(taken: () -> Unit): Modifier = onPreviewKeyEvent { e ->
+    when (e.key) {
+        Key.DirectionUp, Key.DirectionDown, Key.PageUp, Key.PageDown -> taken()
+        else -> {}
+    }
+    false
+}
+
 /**
  * The timeline's keys. Tab and Shift+Tab leave the list ([onTab]): by themselves they would go
  * from message to message into the past, and each page loaded there moves the end away. Up and
@@ -799,6 +896,23 @@ private fun Modifier.timelineKeys(focus: FocusManager, onTab: (TabMove) -> Unit)
         if (e.type == KeyEventType.KeyDown) focus.moveFocus(direction)
         true
     }
+
+/** The line of the list that itself has the keyboard's focus, no part of it ([key]; null: none). */
+private class FocusStand {
+    var key: String? = null
+        private set
+
+    fun at(line: String, focused: Boolean) {
+        if (focused) key = line else if (key == line) key = null
+    }
+}
+
+/** Up where nothing older is loaded yet ([asks]) asks for it ([load]) and stays; otherwise it goes on. */
+private fun Modifier.upForOlder(asks: () -> Boolean, load: () -> Unit): Modifier = onKeyEvent { e ->
+    if (e.key != Key.DirectionUp || e.isShiftPressed || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || !asks()) return@onKeyEvent false
+    if (e.type == KeyEventType.KeyDown) load()
+    true
+}
 
 /** The message rows of the list's last layout that count as on screen. */
 private fun rowsNow(state: LazyListState, view: TimelineView): List<OnScreen> {
@@ -969,8 +1083,18 @@ private fun ComposerArea(
     // A room the user has not joined: the join bar in place of the composer, until the header says joined.
     val joinBusy by session.joining.busy.collectAsStateWithLifecycle()
     val joinError by session.joining.error.collectAsStateWithLifecycle()
-    JoinRules.bar(header, joinBusy, joinError)?.let { bar ->
-        JoinBar(bar, session.joining)
+    val bar = JoinRules.bar(header, joinBusy, joinError)
+    // The bar goes with the button that was pressed: the keyboard goes on in the field that comes.
+    val input = LocalInputModeManager.current
+    var inBar by remember(session) { mutableStateOf(false) }
+    val hadBar = inBar
+    LaunchedEffect(bar == null) {
+        if (bar != null || !hadBar || input.inputMode != InputMode.Keyboard) return@LaunchedEffect
+        withFrameNanos {}
+        composerFocus.goOn()
+    }
+    if (bar != null) {
+        Box(Modifier.onFocusChanged { inBar = it.hasFocus }) { JoinBar(bar, session.joining) }
         return
     }
     val send = header.send
@@ -981,13 +1105,13 @@ private fun ComposerArea(
     val uploadsMax = QuoteBars.maxHeightDp(windowDp).coerceAtMost(UPLOADS_MAX_DP)
     // An encrypted room: the facade's block, with "Enter password" where the account asks for it.
     if (send is SendAvailability.EncryptionRequired) {
-        UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
+        UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
         EncryptionComposerLine(core, serverId, EncryptionRules.composer(send.block, encryption))
         return
     }
     val blocked = SendText.blocked(send)
     if (blocked != null) {
-        UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
+        UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
             Text(
                 tr(blocked),
@@ -1036,6 +1160,8 @@ private fun ComposerArea(
             suggester.pick(item, suggestions)?.let { edit ->
                 val cursor = edit.cursor.toInt()
                 value = TextFieldValue(edit.text, TextRange(cursor))
+                // The row goes with its tap; the field reads what it holds now.
+                composerFocus.goOn()
             }
         }
     }
@@ -1046,7 +1172,13 @@ private fun ComposerArea(
     // The button takes its own focus away (nothing left to send, another button): on to the field.
     var onButton by remember { mutableStateOf(false) }
     val hadButton = onButton
-    LaunchedEffect(editing == null, state.canSend || editing != null) { if (hadButton) composerFocus.take() }
+    // A screen reader that pressed it too, or it would stand on a disabled button; and from the bars' own buttons.
+    val saving = editing?.saving == true
+    var pressed by remember(composer) { mutableStateOf(false) }
+    LaunchedEffect(editing == null, state.canSend || editing != null) {
+        if (hadButton || pressed) composerFocus.goOn()
+        pressed = false
+    }
     // What happens to what is typed, as the facade says it.
     val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null)
     // The field's row is served first (the only unweighted child): above it, what it leaves, the
@@ -1054,7 +1186,7 @@ private fun ComposerArea(
     // window shows them whole; a low one never squeezes the field below its line.
     Column(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            UploadsStrip(session, header, uploadsMax) { composerFocus.take() }
+            UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
             // The suggestions' anchor (no height): under the uploads, over the bars, as before.
             SuggestPopup(suggestions, session.key.serverId, clock, chosen, pick)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -1074,14 +1206,14 @@ private fun ComposerArea(
                     }
                 }
                 // A bar goes with its button.
-                Column(Modifier.focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.take() }) {
-                    if (editing != null) EditBar(editing.excerpt, saving = editing.saving, onCancel = session.actions::cancelEdit)
+                Column(Modifier.focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.goOn() }) {
+                    if (editing != null) EditBar(editing.excerpt, saving = editing.saving, onCancel = { session.actions.cancelEdit(); composerFocus.goOn() })
                     if (state.quotes.isNotEmpty()) {
                         // Bounded: many quotes scroll, and the bars take only what the field and the button
                         // leave (down to nothing in a low window with the keyboard up).
                         val max = QuoteBars.maxHeightDp(windowDp).dp
                         Column(Modifier.heightIn(max = max).verticalScroll(rememberScrollState())) {
-                            for (q in state.quotes) QuoteBar(q) { composer.removeQuote(q.id) }
+                            for (q in state.quotes) key(q.id) { QuoteBar(q) { composer.removeQuote(q.id); composerFocus.goOn() } }
                         }
                     }
                 }
@@ -1095,14 +1227,18 @@ private fun ComposerArea(
             TextField(
                 value = value,
                 onValueChange = {
-                    value = it
-                    composer.edit(it.text, base, it.selection.start, it.selection.end)
+                    // The cursor and the end of the keyboard's underline are taken also while it is saved.
+                    if (!saving || it.text == value.text) value = it
+                    if (!saving) {
+                        pressed = false
+                        composer.edit(it.text, base, it.selection.start, it.selection.end)
+                    }
                 },
                 placeholder = { Text(str(R.string.room_composer_placeholder)) },
                 leadingIcon = mark?.takeIf { it.encrypted }?.let { m -> { SendingLock(tr(m.text)) } },
                 maxLines = 5,
                 // A save under way takes the text as it went.
-                readOnly = editing?.saving == true,
+                readOnly = fieldReadOnly(saving),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
@@ -1116,16 +1252,17 @@ private fun ComposerArea(
                     .suggestKeys(suggestions, chosen, pick)
                     .ctrlEnter(submit)
                     .tabLeaves()
+                    .readerStop(composerFocus.stop)
                     .fieldHint(value.text, str(if (editing != null) R.string.room_composer_editing else R.string.room_composer_placeholder)),
             )
             Spacer(Modifier.width(4.dp))
             Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {
                 if (editing == null) {
-                    IconButton(onClick = { session.send(composer, send) }, enabled = state.canSend) {
+                    IconButton(onClick = { pressed = true; session.send(composer, send) }, enabled = state.canSend) {
                         Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
                     }
                 } else {
-                    SaveButton(editing.saving, state.canSend, onSave = submit)
+                    SaveButton(editing.saving, state.canSend, onSave = { pressed = true; submit() })
                 }
             }
         }

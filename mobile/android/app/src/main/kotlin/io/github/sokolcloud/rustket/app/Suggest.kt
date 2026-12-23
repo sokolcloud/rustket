@@ -332,15 +332,23 @@ object SuggestRules {
      * and at most 40 % of the window's part above the keyboard ([aboveKeyboardDp]), at least two
      * rows (a low window: landscape with the keyboard up), and never more than [freeDp], the
      * space really free above the composer (from its top up to the status bar's or the cutout's
-     * lower edge: the list may cover the top bar, never a system bar). Null when not even the
-     * title and one row fit there: no list.
+     * lower edge: the list may cover the top bar, never a system bar). Where the title leaves no
+     * row there, the rows alone; null when not even one fits: no list.
      */
-    fun maxHeightDp(aboveKeyboardDp: Int, freeDp: Int, fontScale: Float): Int? {
+    fun height(aboveKeyboardDp: Int, freeDp: Int, fontScale: Float): SuggestHeight? {
         val scale = fontScale.coerceAtLeast(1f)
         val row = maxOf(ROW_DP, ceil(ROW_PADDING_DP + ROW_TEXT_SP * scale).toInt())
         val header = maxOf(HEADER_DP, ceil(HEADER_TEXT_SP * scale).toInt())
         val five = header + 5 * row
         val two = header + 2 * row
-        return minOf((aboveKeyboardDp * 2 / 5).coerceIn(two, five), freeDp).takeIf { it >= header + row }
+        val max = minOf((aboveKeyboardDp * 2 / 5).coerceIn(two, five), freeDp)
+        return when {
+            max >= header + row -> SuggestHeight(max, title = true)
+            max >= row -> SuggestHeight(max, title = false)
+            else -> null
+        }
     }
 }
+
+/** How high the list may be (dp), and whether it has its [title]. */
+data class SuggestHeight(val maxDp: Int, val title: Boolean)

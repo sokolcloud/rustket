@@ -102,7 +102,7 @@ class AccessibilityGuardTest {
         assertTrue(button.contains("onClick = { if (SubmitRules.takesTap(busy, enabled)) onClick() },"))
         assertTrue(button.contains("enabled = SubmitRules.enabled(busy, enabled),"))
         assertTrue(button.contains("if (busy) stateDescription = busyLabel"))
-        assertTrue(ui("Settings.kt").contains("SubmitButton(\n            label = str(R.string.room_panel_save),"))
+        assertTrue(ui("Settings.kt").contains("SubmitButton(\n                label = str(R.string.room_panel_save),"))
         // Under its own question too.
         assertTrue(ui("Settings.kt").contains("enabled = SettingsRules.offersSave(state),"))
     }
@@ -151,10 +151,14 @@ class AccessibilityGuardTest {
         assertTrue(line.contains("val keys = if (openMenu != null) Modifier.messageKeys(rowFocus, openMenu) else Modifier"))
         // Not a collapsed row: its line is a stop of its own.
         val stop = line.substringAfter("val stop = if (collapsed == null) {", "").substringBefore("Row(")
-        assertEquals("Modifier.semantics(mergeDescendants = true) { label?.let { contentDescription = it } }.then(keys)", stop.substringBefore("} else {").trim())
+        // Its inner stops from top to bottom (the traversal group), and the place a jump sends a screen reader to.
+        assertEquals(
+            "Modifier.semantics(mergeDescendants = true) { label?.let { contentDescription = it } isTraversalGroup = true }.readerStop(here).then(keys)",
+            stop.substringBefore("} else {").trim().replace(Regex("""\s+"""), " "),
+        )
         assertEquals("Modifier\n            }", stop.substringAfter("} else {").trim())
         assertTrue(line.contains("modifier = longPress\n                    .then(stop)"))
-        assertTrue(line.contains("longPress.semantics(mergeDescendants = true) {}.then(keys))"))
+        assertTrue(line.contains("longPress.semantics(mergeDescendants = true) {}.readerStop(here).then(keys))"))
         val keys = function(ui("MessageRow.kt"), "private fun Modifier.messageKeys(")
         // From outside in: the keys, the focus only in the keyboard's mode, the ring.
         val order = listOf(".onKeyEvent {", ".focusRequester(focus)", ".focusProperties { canFocus = input.inputMode == InputMode.Keyboard }", ".onFocusChanged {", ".indication(source, LocalIndication.current)", ".focusable(interactionSource = source)")
@@ -170,14 +174,18 @@ class AccessibilityGuardTest {
         val block = function(ui("MessageRow.kt"), "private fun BlockContent(")
         assertTrue(block.contains("RichRules.spokenHidden(block.runs, spoilerLabel, formatTime)"))
         // In this order: the other one loses the stop.
-        assertTrue(block.contains("Modifier.semantics(mergeDescendants = true) {}.clearAndSetSemantics {\n            contentDescription = said\n            role = Role.Button\n            onClick {\n                show()"))
+        assertTrue(block.contains("Modifier.semantics(mergeDescendants = true) {}.clearAndSetSemantics {\n            contentDescription = said\n            role = Role.Button\n            onClick {\n                opened = true\n                show(true)"))
+        // Shown from here, it stays a stop: a reader whose place goes cuts off what is being said.
+        assertTrue(block.contains("opened -> Modifier.semantics(mergeDescendants = true) {}"))
         assertTrue(block.contains("Box(modifier = reveal) {"))
         // Nor is it said after a jump, or when a collapsed row is shown.
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")
         assertTrue(line.contains("model.attachments, spoiler.takeUnless { revealed }, formats.stamp, resolver::resolve,"))
-        assertTrue(line.contains(Regex("""session\.takeAnnouncement\(row\.id\)\) \{[\s\S]{0,300}?say\(spoken\(instead\)\)""")))
+        assertTrue(line.contains("if (reached && session.takeAnnouncement(row.id) && !here.take()) say(spoken(instead))"))
+        // "Jump to latest" sends a screen reader to the newest, which it reads.
+        assertTrue(line.contains("if (!called) return@LaunchedEffect\n        if (!here.takeSettled()) say(spoken(instead))\n        onCalled()"))
         assertEquals(1, sources.values.sumOf { Regex("""\bshownRow\(""").findAll(it).count() })
-        assertEquals(2, Regex("""\bspoken\(""").findAll(line).count())
+        assertEquals(3, Regex("""\bspoken\(""").findAll(line).count())
     }
 
     @Test
@@ -188,7 +196,9 @@ class AccessibilityGuardTest {
         assertEquals(2, Regex("""heading\(\)""").findAll(rows).count())
         assertTrue(function(rows, "private fun RichBlockLine(").contains("if (level == 0) Modifier.semantics { contentDescription = quote } else Modifier"))
         assertTrue(function(rows, "private fun BlockKindContent(").contains("modifier = Modifier.clearAndSetSemantics { contentDescription = mark })"))
-        assertTrue(function(rows, "private fun BlockKindContent(").contains("Modifier.keyScroll(scroll, Orientation.Horizontal) { scroll.viewportSize }.horizontalScroll(scroll)"))
+        assertTrue(function(rows, "private fun BlockKindContent(").contains("Box(Modifier.clearAndSetSemantics { this.text = text }.keyScroll(scroll, Orientation.Horizontal) { scroll.viewportSize }.horizontalScroll(scroll)) {"))
+        // For a screen reader nothing scrolls inside a row (a table wraps): its swipes would never leave it.
+        assertEquals(1, Regex("""horizontalScroll\(""").findAll(rows).count())
         val chips = function(rows, "private fun Reactions(")
         assertTrue(chips.contains("if (waiting) stateDescription = working"))
         assertEquals(1, Regex("""clearAndSetSemantics \{\}""").findAll(chips).count())
@@ -207,20 +217,32 @@ class AccessibilityGuardTest {
         val card = function(ui("FileCards.kt"), "internal fun FileCard(")
         assertTrue(card.contains("val tapLabel = TapRules.label(f.kind, state, tap, sound?.phase)?.let { tr(it) }"))
         // Nothing to tap: no clickable at all, for a disabled one takes the row's long press away.
-        assertTrue(card.contains(Regex("""if \(tapLabel != null\) \{\s+Modifier\.combinedClickable\([^{}]+\} else \{\s+Modifier\s+\}""")))
+        // One that failed under a screen reader stays its stop, with the row's menu.
+        assertTrue(card.contains(Regex("""if \(tapLabel != null\) \{\s+\(if \([^\n]+\) Modifier\.readerBackFrom\(ref\.url\) else Modifier\)\.combinedClickable\([^{}]+\} else if \(failure != null\) \{\s+Modifier\.semantics\(mergeDescendants = true\) \{\s+if \(onLongPress != null\) \{\s+onLongClick\(""")))
+        assertTrue(card.contains(Regex("""\} else \{\s+Modifier\s+\}""")))
         assertEquals(1, Regex("""combinedClickable\(""").findAll(card).count())
         assertFalse(card.contains("enabled = "))
         assertTrue(card.contains("SayFailure(core.failureVoices, ref, failure?.let { tr(it) }, actor.tries.value + plays)"))
         // The button that was pressed stays while the sound downloads.
-        assertTrue(card.contains(Regex("""when \{\s+f\.kind == FileKind\.AUDIO -> PlayButton\(sound\?\.phase, state as\? DownloadState\.Running, tapLabel, onTap\)\s+state is DownloadState\.Running -> DownloadRing\(""")))
+        assertTrue(card.contains(Regex("""when \{\s+f\.kind == FileKind\.AUDIO -> PlayButton\(sound\?\.phase, state as\? DownloadState\.Running, tapLabel, failure\?\.let \{ tr\(it\) \}, onTap\)\s+state is DownloadState\.Running -> DownloadRing\(""")))
         val voice = function(ui("FileCards.kt"), "internal fun SayFailure(")
         assertTrue(voice.contains("if (watch.next(failure != null) && voices.take(ref, watch)) failure?.let(say)"))
         assertTrue(voice.contains("if (watch.tried(tries)) {\n            voices.tried(ref, watch)"))
         assertTrue(voice.contains("onDispose { voices.gone(ref, watch) }"))
         val button = function(ui("FileCards.kt"), "private fun PlayButton(")
-        assertTrue(button.contains(Regex("""if \(label == null\) \{\s+Icon\([^\n]+\s+return""")))
+        // Its reason is not read again with the card.
+        assertTrue(card.contains(Regex("""tr\(failure\),\s+style = [^\n]+\s+color = [^\n]+\s+maxLines = 2,\s+overflow = [^\n]+\s+modifier = if \(tapLabel == null\) Modifier\.clearAndSetSemantics \{\} else Modifier,""")))
+        // The slider's own semantics say where the keyboard is, as Material's would.
+        val seek = function(ui("FileCards.kt"), "private fun Seek(")
+        assertTrue(seek.contains("interactionSource = source,") && seek.contains(".focusRequester(focus).semantics(mergeDescendants = true) {}.clearAndSetSemantics {"))
+        assertTrue(seek.contains(Regex("""if \(enabled\) \{\s+focused = hasFocus\s+requestFocus \{ focus\.requestFocus\(\) \}""")))
+        // One node, which stays when the sound fails (Material's button would go with its tap): it then
+        // says why, and still takes no press.
+        assertTrue(button.contains(Regex("""\} else \{\s+Modifier\.semantics\(mergeDescendants = true\) \{\s+role = Role\.Button\s+disabled\(\)\s+failure\?\.let \{ stateDescription = it \}""")))
         assertFalse(button.contains("enabled = "))
-        assertEquals(1, Regex("""\bIconButton\(""").findAll(button).count())
+        assertEquals(0, Regex("""\bIconButton\(""").findAll(button).count())
+        assertEquals(1, Regex("""\.clickable\(""").findAll(button).count())
+        assertEquals(1, Regex("""\bBox\(""").findAll(button).count())
         assertTrue(button.contains("if (download != null) downloadingText(download) else str("))
         assertTrue(button.contains("loading -> R.string.sidebar_thread_loading"))
         assertTrue(function(ui("FileCards.kt"), "internal fun FileMenuButton(").contains("actor.ref.name?.let { str(R.string.mobile_files_menu_of, it) }"))
@@ -239,17 +261,18 @@ class AccessibilityGuardTest {
     fun whatTakesItsOwnButtonAwayIsSaid() {
         val failed = function(ui("MessageRow.kt"), "private fun Failed(")
         assertTrue(failed.contains("session.retrySend(row.id)\n                    say(sending)\n                    toRow()"))
-        assertTrue(failed.contains("if (input.inputMode == InputMode.Keyboard && !toField()) focus.moveFocus(FocusDirection.Next)\n                    session.discard(row.id)\n                    say(discarded)"))
+        assertTrue(failed.contains("val inField = toField()\n                    if (input.inputMode == InputMode.Keyboard && !inField) focus.moveFocus(FocusDirection.Next)\n                    session.discard(row.id)\n                    say(discarded)"))
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")
-        assertTrue(line.contains(Regex("""onShow\(\)\s+say\(spoken\(null\)\)""")))
+        // "Show message": a screen reader goes on to the message that took the line's place; said only where it cannot.
+        assertTrue(line.contains(Regex("""toRow\(\)\s+if \(!here\.take\(\)\) say\(spoken\(null\)\)\s+showing = false""")))
         assertEquals(2, Regex("""Failed\(session, row, toRow, toField\)""").findAll(line).count())
-        assertTrue(ui("RoomScreen.kt").contains("toField = composerFocus::take,"))
+        assertTrue(ui("RoomScreen.kt").contains("toField = composerFocus::goOn,"))
         // A spoiler, in the text and in what is attached: what it hid.
-        assertTrue(line.contains(Regex("""val reveal = \{ text: String ->\s+revealed = true\s+say\(text\)\s+toRow\(\)\s+\}""")))
+        assertTrue(line.contains(Regex("""val reveal = \{ text: String, stays: Boolean ->\s+revealed = true\s+say\(text\)\s+if \(!stays\) toRow\(\)\s+\}""")))
         assertEquals(1, Regex("""revealed = true""").findAll(line).count())
         assertTrue(line.contains("Body(row, model.body, revealed, reveal, formats"))
         assertTrue(line.contains(Regex("""formats,\s+revealed,\s+reveal,\s+openLink""")))
-        assertTrue(function(ui("MessageRow.kt"), "private fun BlockContent(").contains("val show = { onReveal(RichRules.spokenShown(block.runs, formatTime)) }"))
+        assertTrue(function(ui("MessageRow.kt"), "private fun BlockContent(").contains("val show = { stays: Boolean -> onReveal(RichRules.spokenShown(block.runs, formatTime), stays) }"))
         val actions = ui("MessageActions.kt")
         assertTrue(function(actions, "fun MessageActionsLayer(").contains("SpokenRules.ownReaction(g.emoji, it.reactions)"))
         // Only one that is given, not one taken back.
@@ -260,8 +283,12 @@ class AccessibilityGuardTest {
     @Test
     fun theMessagesSheetsAreNamedReadToTheEndAndReachedByTab() {
         val actions = ui("MessageActions.kt")
-        assertTrue(function(actions, "private fun MenuSheet(").contains("val named = if (menu.entries != null) Modifier.semantics { paneTitle = title } else Modifier"))
-        assertTrue(function(actions, "private fun PickerSheet(").contains("rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())"))
+        assertTrue(function(actions, "private fun MenuSheet(").contains("modifier = Modifier.sheetTitle(title), "))
+        // The only two that can open half: whole for a screen reader and the keyboard.
+        for (sheet in listOf("private fun PickerSheet(", "private fun MenuSheet(")) {
+            assertTrue(sheet, function(actions, sheet).contains("rememberSheetState(skipPartiallyExpanded = rememberWholeSheet())"))
+        }
+        for ((file, code) in sources) assertFalse(file, code.contains("rememberSheetState()"))
         // The delete question and the one before leaving an edit scroll.
         assertEquals(2, Regex("""\bAlertDialog\(""").findAll(actions).count())
         assertEquals(2, Regex("""\bDialogText \{""").findAll(actions).count())
@@ -330,13 +357,16 @@ class AccessibilityGuardTest {
     @Test
     fun aRefusedNameIsSaidByItsFieldAndAboveTheButton() {
         val form = function(ui("Settings.kt"), "fun SettingsScreen(")
-        assertTrue(form.contains("if (refused != null) error(refused)"))
+        assertTrue(form.contains(".fieldError(refused, answer = true),"))
         assertTrue(form.contains("supportingText = refused?.let { l -> { Text(l) } },"))
-        val above = form.indexOf("SettingsRules.aboveSave(state)?.let { l ->\n            if (l.error) {\n                ErrorLine(tr(l.text))")
+        val above = form.indexOf("above?.let { l ->\n                if (l.error) {\n                    ErrorLine(tr(l.text), live = false, modifier = Modifier.readerAnswer(l, tr(l.text)))")
+        assertTrue(form.contains("val above = SettingsRules.aboveSave(state)"))
+        // It pushes the button down: both come into view.
+        assertTrue(form.contains("Column(Modifier.intoViewWhen(above?.text)"))
         assertTrue(above > form.indexOf("form::hideSystemMessages") && above < form.indexOf("SubmitButton("))
         val new = function(ui("NewRoom.kt"), "fun NewRoomScreen(")
         assertTrue(new.contains("val refused = nameLine?.takeIf { FormRules.nameBad(state.nameState) }"))
-        assertTrue(new.contains("semantics { if (refused != null) error(refused) }"))
+        assertTrue(new.contains(".fieldError(refused, answer = false),") && new.contains("FieldErrorLine(refused, answer = null)"))
         // Inside a field a live region is silent.
         for (file in listOf("Settings.kt", "NewRoom.kt")) {
             for (call in calls(ui(file), field)) assertFalse("$file: $call", call.contains("liveRegion"))
@@ -350,8 +380,16 @@ class AccessibilityGuardTest {
         assertTrue(function(ui("RoomDetails.kt"), "private fun FilesScreen(").contains("OutcomeSay(m, SpokenRules.outcome(state, DetailsRules.empty(PanelKind.FILES)))"))
         // By the text and the filter the person changed, not by the query alone (a pull counts it too).
         assertTrue(function(ui("MessageSearch.kt"), "fun <T> OutcomeSay(").contains("state.text.trim() to state.filter, state.query, outcome)"))
-        // The search of every room has its own live line.
+        // The search of every room has its own status line.
         assertFalse(ui("SearchAll.kt").contains("OutcomeSay("))
+        // That line and the suggestions' title stay one node, for the reader who stands on it, and what they
+        // say is announced: a live line that changes within seconds is left out.
+        val status = function(ui("SearchAll.kt"), "private fun StatusBlock(")
+        assertFalse(status.contains("key(") || status.contains("liveRegion"))
+        assertTrue(status.contains("LaunchedEffect(said) { said?.let(say) }"))
+        val box = function(ui("Suggestions.kt"), "private fun SuggestBox(")
+        assertFalse(box.contains("key(") || box.contains("liveRegion"))
+        assertTrue(box.contains("LaunchedEffect(said) { say(said) }"))
         // A page's failure: one live region, the line's own.
         val end = function(ui("MessageSearch.kt"), "fun <T> PagedEnd(")
         assertEquals(1, Regex("liveRegion = ").findAll(end).count())
@@ -375,13 +413,17 @@ class AccessibilityGuardTest {
     @Test
     fun anInvitesOutcomeComesToThePerson() {
         val report = function(ui("Admin.kt"), "private fun ColumnScope.Report(")
-        // One live sentence; the countdown is not.
-        assertEquals(1, Regex("liveRegion").findAll(report).count())
-        assertTrue(report.contains(Regex("""tr\(InviteRules\.summary\(r\)\),\s+style = [^\n]+\s+modifier = Modifier\.intoViewWhen\(r\.takeUnless \{ busy \}\)\.semantics \{ liveRegion""")))
-        assertTrue(function(ui("Admin.kt"), "fun AddPeopleScreen(").contains("Box(Modifier.intoViewWhen(e)) { ErrorLine(tr(e)) }"))
+        // One sentence is said, by the reader that is sent to it: the button may be off the screen by
+        // then, and the same outcome twice would change no live text. The countdown is not.
+        assertEquals(0, Regex("liveRegion").findAll(report).count())
+        assertEquals(1, Regex("readerAnswer").findAll(report).count())
+        assertTrue(report.contains(Regex("""val summary = tr\(InviteRules\.summary\(r\)\)\s+Text\(\s+summary,\s+style = [^\n]+\s+modifier = Modifier\.intoViewWhen\(r\.takeUnless \{ busy \}\)\.readerAnswer\(answer, summary\)""")))
+        // The key is the answer, not its text: the same one again is said again.
+        assertTrue(function(ui("Admin.kt"), "fun AddPeopleScreen(").contains("val answer = state.tries.takeUnless { state.busy }"))
+        assertTrue(function(ui("Admin.kt"), "fun AddPeopleScreen(").contains("Box(Modifier.intoViewWhen(e)) { ErrorLine(tr(e), live = false, modifier = Modifier.readerAnswer(answer, tr(e))) }"))
         assertTrue(function(ui("Common.kt"), "fun Modifier.intoViewWhen(").contains("if (key == null) return@LaunchedEffect\n        if (settled) delay(SETTLE_MS)\n        requester.bringIntoView()"))
         val sheet = function(ui("RoomDetails.kt"), "fun RoomSheetHost(")
-        assertTrue(sheet.contains("Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()"))
+        assertTrue(sheet.contains("Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).sheetSides()"))
         assertTrue(sheet.contains("Modifier.intoViewWhen(f).padding("))
     }
 
@@ -389,9 +431,9 @@ class AccessibilityGuardTest {
     fun whatRunsKeepsTheFocus() {
         // A disabled field, row or button loses the keyboard's place.
         val busyFields = mapOf(
-            "NewRoom.kt" to listOf("readOnly = state.busy,", "readOnly = state.busy,", "readOnly = !enabled,"),
-            "Find.kt" to listOf("readOnly = bar.busy,"),
-            "ReportSheet.kt" to listOf("readOnly = state.busy,"),
+            "NewRoom.kt" to listOf("readOnly = fieldReadOnly(state.busy),", "readOnly = fieldReadOnly(state.busy),", "readOnly = fieldReadOnly(!enabled),"),
+            "Find.kt" to listOf("readOnly = fieldReadOnly(bar.busy),"),
+            "ReportSheet.kt" to listOf("readOnly = fieldReadOnly(state.busy),"),
         )
         for ((file, lines) in busyFields) {
             assertEquals(file, lines, calls(ui(file), field).mapNotNull { c -> Regex("""readOnly = [^\n]+""").find(c)?.value })
@@ -453,7 +495,9 @@ class AccessibilityGuardTest {
         val bar = function(ui("Common.kt"), "fun LoadingBar(")
         assertTrue(bar.contains("semantics { contentDescription = label }"))
         assertFalse(bar.contains("liveRegion"))
-        assertTrue(function(ui("NewRoom.kt"), "internal fun NewSheet(").contains("semantics { paneTitle = title }"))
+        // A sheet's name is on the sheet itself, where it takes the place of Material's "Bottom Sheet".
+        for ((file, code) in sources) for (call in calls(code, Regex("""\bModalBottomSheet\("""))) assertTrue("$file: $call", call.contains("modifier = Modifier.sheetTitle("))
+        assertTrue(ui("Sheets.kt").contains("fun Modifier.sheetTitle(title: String): Modifier = namedPane(title)"))
         // "Remove Alice" is not a selected thing.
         assertFalse(ui("NewRoom.kt").contains("InputChip("))
         assertTrue(ui("NewRoom.kt").contains("AssistChip("))
@@ -496,13 +540,16 @@ class AccessibilityGuardTest {
         assertTrue(composer.contains("val submit = { if (editing == null) session.send(composer, send) else session.actions.save() }"))
         assertTrue(composer.contains("val chosen = remember(suggestions?.items) { ChosenSuggestion() }"))
         // So does what the bars' buttons do.
-        assertTrue(composer.contains(".focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.take() }"))
-        assertEquals(3, Regex("""UploadsStrip\(session, header, uploadsMax\) \{ composerFocus\.take\(\) \}""").findAll(composer).count())
-        assertTrue(function(ui("RoomScreen.kt"), "private fun Room(").contains(Regex("""Box\(Modifier\.focusGoesOn\(\(bar != null\) to \(bar\?\.canJump == true\)\) \{ if \(visible\) composerFocus\.take\(\) \}\) \{\s+bar\?\.let""")))
+        assertTrue(composer.contains(".focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.goOn() }"))
+        assertEquals(3, Regex("""UploadsStrip\(session, header, uploadsMax\) \{ composerFocus\.goOn\(\) \}""").findAll(composer).count())
+        assertTrue(function(ui("RoomScreen.kt"), "private fun Room(").contains(Regex("""Box\(Modifier\.focusGoesOn\(\(bar != null\) to \(bar\?\.canJump == true\)\) \{\s+if \(visible\) if \(jumped\) composerFocus\.take\(\) else composerFocus\.goOn\(\)\s+jumped = false\s+\}\) \{\s+bar\?\.let""")))
         val goes = function(ui("Common.kt"), "fun Modifier.focusGoesOn(")
-        assertTrue(goes.contains("val had = inside\n    LaunchedEffect(content) {\n        if (!had || input.inputMode != InputMode.Keyboard) return@LaunchedEffect\n        withFrameNanos {}\n        if (!inside) goOn()"))
+        assertTrue(goes.contains("val had = inside\n    LaunchedEffect(content) {\n        if (!had || input.inputMode != InputMode.Keyboard) return@LaunchedEffect\n        withFrameNanos {}\n        if (inside) return@LaunchedEffect\n        if (field == null || fieldKeys()) goOn()\n        field?.takeSettled()"))
         // What the button does takes it away: the focus goes to the field.
-        assertTrue(composer.contains("LaunchedEffect(editing == null, state.canSend || editing != null) { if (hadButton) composerFocus.take() }"))
+        assertTrue(composer.contains(Regex("""LaunchedEffect\(editing == null, state\.canSend \|\| editing != null\) \{\s+if \(hadButton \|\| pressed\) composerFocus\.goOn\(\)\s+pressed = false""")))
+        // A screen reader's too, from every button that goes: the field's own focus stays as it is (no keyboard comes up).
+        assertTrue(composer.contains("onCancel = { session.actions.cancelEdit(); composerFocus.goOn() })"))
+        assertTrue(composer.contains("QuoteBar(q) { composer.removeQuote(q.id); composerFocus.goOn() }"))
         assertTrue(composer.contains("Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {"))
         val save = function(ui("RoomScreen.kt"), "private fun SaveButton(")
         assertTrue(save.contains("onClick = { if (SubmitRules.takesTap(saving, enabled)) onSave() },\n        enabled = SubmitRules.enabled(saving, enabled),"))
@@ -530,6 +577,9 @@ class AccessibilityGuardTest {
         val box = function(code, "private fun SuggestBox(")
         assertTrue(box.contains(Regex("""if \(list\.loading\) return@LaunchedEffect\s+delay\(COUNT_AFTER_MS\)\s+count = list\.items\.size""")))
         assertTrue(box.contains("if (counted != null) contentDescription = counted"))
+        // Said, not a live line: TalkBack leaves out one that changes soon after it was read. With and without the title.
+        assertTrue(box.contains("val said = counted ?: title\n") && box.contains("LaunchedEffect(said) { say(said) }"))
+        assertTrue(box.indexOf("LaunchedEffect(said)") < box.indexOf("if (height.title)") && !box.contains("liveRegion"))
         assertTrue(box.contains("if (!whole) rows.scrollToItem(chosen)"))
         val row = function(code, "private fun SuggestionRow(")
         // The others say nothing of being chosen.
@@ -543,23 +593,27 @@ class AccessibilityGuardTest {
         val files = ui("SendFiles.kt")
         val sheet = function(files, "fun SendFilesSheet(")
         val order = listOf(
-            "Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {", "mobile_send_files_title", "FileRoute.sheetRefusal(route)",
+            "Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {", "str(R.string.mobile_send_files_title),\n", "FileRoute.sheetRefusal(route)",
             "key(item.key) { SheetLine(", "state.textProblem?.let", "TextField(", "if (buttonsScroll) SheetButtons(state, sheet)\n            }\n            if (!buttonsScroll) SheetButtons(state, sheet)",
         ).map { sheet.indexOf(it) }
         assertTrue("$order", order.first() >= 0 && order == order.sorted())
         assertFalse(files.contains("LazyColumn("))
         val buttons = function(files, "private fun SheetButtons(")
         assertTrue(buttons.contains("onClick = { if (SubmitRules.takesTap(state.sending, state.canSend)) sheet.send() },\n            enabled = SubmitRules.enabled(state.sending, state.canSend),"))
-        assertTrue(function(files, "fun AttachSheet(").contains("Modifier.semantics { paneTitle = title }"))
+        assertTrue(function(files, "fun AttachSheet(").contains("modifier = Modifier.sheetTitle(str(R.string.mobile_attach_button)), "))
         val line = function(files, "private fun UploadLineView(")
-        assertTrue(line.contains("ErrorLine(reason, spoken = SpokenRules.about(line.name, reason))"))
+        // Live the first time; refused again on "Retry" a screen reader goes to it, also to the same sentence.
+        assertTrue(line.contains("ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)"))
+        // Only what answers the try: an upload that ran on and fails later leaves the reader where it is.
+        assertTrue(line.contains("LaunchedEffect(tries) {") && line.contains("snapshotFlow { failure }.first { it != null } } == null) {\n            answered = tries\n        } else {"))
         assertTrue(line.contains(Regex("""if \(under\) \{\s+FlowRow\([^\n]+\{ FailedUploadButtons\(""")))
-        assertTrue(line.contains("if (!under) FailedUploadButtons(line, busy, session)"))
+        assertTrue(line.contains("if (!under) FailedUploadButtons(line, busy, session, onPress)"))
         val two = files.substring(files.indexOf("private fun FailedUploadButtons("))
         // While its call runs a button stays on; its row's change hands the focus on.
         assertFalse((line + two).contains("enabled = "))
-        for (call in listOf("cancelUpload", "retryUpload", "discardUpload")) assertTrue(call, (line + two).contains("if (!busy) session.$call(line.id) }"))
-        assertTrue(function(files, "fun UploadsStrip(").contains("Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, onLeft)) {\n        if (lines.isEmpty()) return@Box"))
+        assertTrue(line.contains("if (!busy) session.cancelUpload(line.id) }"))
+        for (call in listOf("retryUpload", "discardUpload")) assertTrue(call, two.contains("if (!busy) {\n            onPress()\n            session.$call(line.id)\n        }"))
+        assertTrue(function(files, "fun UploadsStrip(").contains("Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, lost = onLeft)) {\n        if (lines.isEmpty()) return@Box"))
         assertTrue(two.contains("Text(str(R.string.room_timeline_retry), modifier = Modifier.semantics { contentDescription = retry })"))
         assertTrue(two.contains("Text(str(R.string.room_timeline_discard), modifier = Modifier.semantics { contentDescription = discard })"))
     }
@@ -569,7 +623,7 @@ class AccessibilityGuardTest {
         val room = ui("RoomScreen.kt")
         val screen = function(room, "private fun Room(")
         assertTrue(screen.contains("SayFailedSends(session, visible)"))
-        assertTrue(screen.contains("onMarkRead = onMarkRead)"))
+        assertTrue(screen.contains(Regex("""onMarkRead = \{\s+jumped = false\s+onMarkRead\(\)\s+\}\)""")))
         assertTrue(screen.contains(Regex("""if \(composer\.addQuote\(q\)\) \{\s+say\(resolver\.resolve\(text\("room_composer\.quoting", "user" to q\.author\)\)\)\s+if \(input\.inputMode == InputMode\.Keyboard\) quoted\+\+""")))
         assertTrue(screen.contains("LaunchedEffect(quoted) { if (quoted > 0) composerFocus.take() }"))
         val failed = function(room, "private fun SayFailedSends(")
@@ -579,14 +633,15 @@ class AccessibilityGuardTest {
         assertTrue(failed.contains("if (failed.isNotEmpty()) say(SpokenRules.notSent(failed, t.header.send, resolver::resolve))"))
         val marked = function(room, "private fun sayMarkedRead(")
         assertTrue(marked.contains("rememberUpdatedState(!bar && visible)"))
-        assertTrue(marked.contains("snapshotFlow { gone }.first { it } } != null) say(done)"))
+        // The bar goes: a screen reader goes on to the field, after what is said.
+        assertTrue(marked.contains("snapshotFlow { gone }.first { it } } != null) {\n            say(done)\n            onSaid()"))
         val messages = function(room, "private fun Messages(")
         assertTrue(messages.contains(Regex("""if \(revealing\) \{\s+delay\(SAY_LOADING_MS\)\s+say\(loadingOlder\)""")))
         // Only while the room is visible; the number alone, never a name or a text.
         assertTrue(messages.contains("LaunchedEffect(memory, roomVisible, say, resolver) {\n        if (!roomVisible) return@LaunchedEffect"))
         assertTrue(messages.contains("say(resolver.resolve(ThreadRules.newBelow(memory.arrivals.take(core.clock()), session.thread != null)))"))
         assertTrue(messages.contains("reached = item.row.id == reached,"))
-        assertTrue(function(ui("MessageRow.kt"), "fun MessageLine(").contains("LaunchedEffect(reached, row.id) {\n        if (reached && session.takeAnnouncement(row.id)) {"))
+        assertTrue(function(ui("MessageRow.kt"), "fun MessageLine(").contains("LaunchedEffect(reached, row.id) {\n        if (reached && session.takeAnnouncement(row.id) && "))
         val jump = function(room, "private fun JumpToBottom(")
         assertTrue(jump.contains("modifier = modifier.semantics { contentDescription = label })"))
         assertEquals(2, Regex("contentDescription = null").findAll(jump).count())
@@ -606,11 +661,22 @@ class AccessibilityGuardTest {
     fun everyScreensPaneIsNamedAndReadWhole() {
         val shell = ui("AppShell.kt")
         assertTrue(shell.contains(".pane(SpokenRules.paneTitle(Screen.Home(entry.serverId), names, resolve = texts::resolve)),"))
-        assertTrue(shell.contains(".pane(SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)),"))
+        assertTrue(shell.contains("val title = SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)\n"))
+        assertTrue(shell.contains(Regex("""\.pane\(null\)\s+\.then\(if \(title != null\) Modifier\.namedPane\(title\) else Modifier\),""")))
+        // A window's title never changes: TalkBack keeps the reader's place by it. The pane is told again when its window is back, and when the keyboard of the screen before has gone.
+        for ((file, code) in sources) assertFalse(file, code.contains(Regex("""activity\.title = |\bsetTitle\(""")))
+        val named = function(ui("Common.kt"), "fun Modifier.namedPane(")
+        assertTrue(named.contains("left = false\n            view.tellPane(now)\n            back.come()") && named.contains("left = true\n            back.leave()"))
+        assertTrue(named.contains("delay(WINDOWS_MS)\n        view.tellPane(title)"))
+        // Whether TalkBack finds the place by it is a race: the reader is put back too, once, and not where a stop was asked for meanwhile.
+        val back = ui("Common.kt").substringAfter("private class ReaderReturn(").substringBefore("\n}\n")
+        assertTrue(back.contains("asks == readerAsks") && back.contains("now != place && !now.isEditable") && back.contains("            break\n        }\n        kept = null"))
+        assertTrue(named.contains("semantics { paneTitle = title }"))
+        assertTrue(function(ui("Common.kt"), "fun rememberSay(").contains("announceForAccessibility(it.inAppLanguage(view.context))"))
         val pane = function(shell, "private fun Modifier.pane(")
         assertTrue(pane.contains("isTraversalGroup = true\n    if (title != null) paneTitle = title"))
         // The terms have a window of their own.
-        assertTrue(function(ui("TermsScreen.kt"), "fun TermsWindow(").contains("modifier = Modifier.semantics { if (title != null) paneTitle = title },"))
+        assertTrue(function(ui("TermsScreen.kt"), "fun TermsWindow(").contains("modifier = if (title != null) Modifier.namedPane(title) else Modifier,"))
         // Only a change of a name recomposes the shell, not each timeline.
         assertTrue(function(shell, "private fun <T> timelineText(").contains("?.map { of(it) }?.distinctUntilChanged()"))
         // A sentence that is the title is not live too.
@@ -624,14 +690,14 @@ class AccessibilityGuardTest {
     @Test
     fun theBarsTitlesAreHeadings() {
         val shell = ui("AppShell.kt")
-        assertTrue(function(shell, "private fun WorkspaceMenu(").contains("role = Role.Button) { open = true }.semantics { heading() },"))
+        assertTrue(function(shell, "private fun WorkspaceMenu(").contains("role = Role.Button) { open = true }.semantics { heading() }.padding(4.dp),"))
         val title = "maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })"
         assertTrue(function(shell, "private fun Switcher(").contains("Text(title, $title"))
         assertTrue(function(shell, "private fun ScreenBar(").contains("Text(screen.opening.title, $title"))
         assertTrue(function(ui("RoomScreen.kt"), "fun RoomTitle(").contains(".semantics(mergeDescendants = true) { heading() }"))
         assertTrue(ui("RoomScreen.kt").substringAfter("fun ThreadTitle(").contains("Text(info?.let { tr(it.title) } ?: \"\", $title"))
         assertTrue(function(ui("ThreadListScreen.kt"), "fun ThreadListTitle(").contains("Text(str(R.string.room_header_threads), $title"))
-        assertTrue(function(ui("LoginScreen.kt"), "fun LoginScreen(").contains("style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })"))
+        assertTrue(function(ui("LoginScreen.kt"), "fun LoginScreen(").contains("style = MaterialTheme.typography.headlineSmall, modifier = Modifier.readerStop(top).semantics { heading() })"))
     }
 
     @Test
@@ -675,10 +741,43 @@ class AccessibilityGuardTest {
         assertEquals(2, Regex("""maxLines = nameLines\(\)""").findAll(function(ui("AppShell.kt"), "private fun WorkspaceItems(")).count())
     }
 
+    /**
+     * The list is laid out from the bottom: without an order of its own the reader's tree has the
+     * newest row first, and TalkBack skips the rows after one with several stops inside.
+     */
+    @Test
+    fun aRoomIsReadFromTopToBottom() {
+        val room = ui("RoomScreen.kt")
+        assertEquals(1, sources.values.sumOf { Regex("""reverseLayout = true""").findAll(it).count() })
+        assertTrue(room.contains(Regex("""itemsIndexed\(view\.items, [^\n]+\{ index, item ->[^{}]+?\bBox\(Modifier\.zIndex\(TimelineRules\.rowOrder\(index\)\)\.onFocusChanged \{ [^}]+ \}\.then\(here\)\) \{\s+when \(item\) \{""")))
+    }
+
+    /** A screen reader's place that goes with the screen or the control: where it goes on. */
+    @Test
+    fun aScreenReaderGoesOnWhereItWas() {
+        val common = ui("Common.kt")
+        val stop = common.substringAfter("class ReaderStop(").substringBefore("\n}\n")
+        // Only for one that explores by touch: nothing moves for anyone else.
+        assertEquals(3, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
+        assertTrue(function(common, "fun Modifier.readerAnswer(").contains("if (!reader()) liveRegion = LiveRegionMode.Polite"))
+        // One that could not be sent is told the sentence.
+        assertTrue(stop.contains("if (!take() && reader()) say()"))
+        assertTrue(function(common, "fun Modifier.readerAnswer(").contains("LaunchedEffect(key) { if (key != null) stop.takeOr { say(text) } }"))
+        val shell = ui("AppShell.kt")
+        assertTrue(shell.contains("if (twoPanes && !first) backStop.takeLost()"))
+        assertTrue(shell.contains("LocalBackStop provides backStop"))
+        assertTrue(function(ui("Attachments.kt"), "private fun PictureView(").contains("Modifier.readerBackFrom(p.fullUrl ?: p.url, media.card).tap("))
+        assertTrue(function(ui("RoomDetails.kt"), "private fun FileListRow(").contains(".readerBackFrom(row.url)"))
+        val viewer = function(ui("ViewerScreen.kt"), "fun ViewerScreen(")
+        assertTrue(viewer.contains("OnBlack(tr(state.error), live = tries == 0 || !reader(), modifier = Modifier.readerStop(failureStop))"))
+        // The try is noted whatever shows: the wait is the old failure's alone.
+        assertTrue(viewer.contains(Regex("""val again = tried != tries\s+tried = tries\s+if \(why == null \|\| tries == 0\) return@LaunchedEffect\s+if \(again\) delay\(TRY_MS\)\s+failureStop\.takeOr \{ say\(why\) \}""")))
+    }
+
     @Test
     fun theKeyboardComesBackToTheRoomsRow() {
         val shell = ui("AppShell.kt")
-        assertTrue(shell.contains("val lastRoom = remember { LastRoom() }\n        SideEffect { lastRoom.seen(screen, twoPanes) }"))
+        assertTrue(shell.contains("SideEffect {\n            lastRoom.seen(screen, twoPanes)\n            lastMedia.seen(screen)\n        }"))
         assertTrue(shell.contains("LocalLastRoom provides lastRoom"))
         val list = ui("RoomListScreen.kt")
         val back = function(list, "private fun backRow(")
@@ -748,6 +847,19 @@ class AccessibilityGuardTest {
         assertTrue(messages.contains("withDismissAction = true"))
     }
 
+    /** Under a screen reader a field given the focus unasked opens the soft keyboard: the reader itself is sent there. */
+    @Test
+    fun noFocusGoesOnToAFieldUnasked() {
+        val form = Regex("""focusGoesOn\((.+)\) \{ (passwordFocus|codeFocus|proof|field)\.requestFocus\(\) \}""")
+        val found = sources.values.flatMap { form.findAll(it).toList() }
+        assertEquals(4, found.size)
+        // Or, after a refusal, to the line that says it.
+        for (f in found) assertTrue(f.value, f.groupValues[1].contains(Regex("""field = (if \([^)]+\) errorStop else )?\w*[sS]top$""")))
+        for ((file, code) in sources) for (line in code.lines()) {
+            if (line.contains("lost = { field.requestFocus() }")) assertTrue("$file: $line", line.contains("field = if (s.error != null) errorStop else fieldStop"))
+        }
+    }
+
     /** A field that was disabled while its form is sent would drop the keyboard's focus, and a button too. */
     @Test
     fun theFormsKeepTheirFieldsAndButtonsWhileTheyAreSent() {
@@ -758,26 +870,36 @@ class AccessibilityGuardTest {
                 assertTrue("$file: $call", enabled != null && Regex("""(options\.canSend && )?fieldEnabled\([^)]+\)""").matches(enabled))
             }
         }
-        assertTrue(ui("Common.kt").contains("fun fieldEnabled(busy: Boolean): Boolean = SubmitRules.fieldEnabled(busy, keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard)"))
+        assertTrue(ui("Common.kt").contains("SubmitRules.fieldEnabled(busy, keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard, reader = rememberTouchExploration()())"))
+        // Read-only only where no reader explores, and the edit refused in any case.
+        for ((file, code) in sources) for (call in calls(code, field)) {
+            val busy = Regex("""readOnly = ([^\n]+),""").find(call)?.groupValues?.get(1)?.takeIf { it != "true" } ?: continue
+            assertTrue("$file: $call", busy.startsWith("fieldReadOnly("))
+            assertTrue("$file: $call", call.contains(Regex("""if \((!locked|!bar\.busy|editing|!state\.(busy|sending)|enabled|!saving \|\| it\.text == value\.text|!model\.type\(fitted\))\)""")))
+        }
+        // The cursor and the end of the keyboard's underline are no edit; only an edit goes on.
+        assertTrue(ui("RoomScreen.kt").contains(Regex("""if \(!saving \|\| it\.text == value\.text\) value = it\s+if \(!saving\) \{\s+pressed = false\s+composer\.edit\(""")))
+        assertTrue(ui("SendFiles.kt").contains(Regex("""if \(!state\.sending \|\| it\.text == value\.text\) value = it\s+if \(!state\.sending\) sheet\.setText\(it\.text\)""")))
+        assertTrue(ui("RoomScreen.kt").contains("fun take(): Boolean = shown && keys() && field.requestFocus()"))
         val login = ui("LoginScreen.kt")
         // What a refusal empties turns the button off: the keyboard goes to it.
-        for (f in listOf("passwordFocus", "codeFocus")) assertTrue(f, login.contains(".focusGoesOn(SubmitRules.enabled(locked, complete)) { $f.requestFocus() }"))
+        for (f in listOf("password", "code")) assertTrue(f, login.contains(".focusGoesOn(SubmitRules.enabled(locked, complete), field = if (error != null) errorStop else ${f}Stop) { ${f}Focus.requestFocus() }"))
         assertEquals(1, Regex("""\.focusRequester\(codeFocus\)""").findAll(login).count())
         assertEquals(1, Regex("""\.focusRequester\(focus\)""").findAll(login).count())
-        assertTrue(login.contains(Regex("""locked,\s+passwordFocus,""")) && login.contains("locked, codeFocus, refused,"))
+        assertTrue(login.contains(Regex("""locked,\s+passwordFocus,\s+passwordStop,""")) && login.contains("locked, codeFocus, codeStop, refused,"))
         val credentials = ui("CredentialSheet.kt")
-        assertTrue(credentials.contains(".focusGoesOn(SubmitRules.enabled(s.sending, canSubmit)) { proof.requestFocus() }"))
-        assertTrue(credentials.contains("if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus)"))
-        assertTrue(credentials.contains("ime, onDone, focus)"))
-        assertTrue(credentials.contains("val modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics"))
+        assertTrue(credentials.contains(".focusGoesOn(SubmitRules.enabled(s.sending, canSubmit), field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() }"))
+        assertTrue(credentials.contains("if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus).readerStop(stop)"))
+        assertTrue(credentials.contains("ime, onDone, errorStop, focus, stop)"))
+        assertTrue(credentials.contains("val modifier = Modifier.fillMaxWidth().focusRequester(focus).then(if (stop != null) Modifier.readerStop(stop) else Modifier).semantics"))
         val unlock = function(ui("Encryption.kt"), "private fun UnlockSheet(")
-        assertTrue(unlock.contains("enabled = on, modifier = each.heightIn(min = 48.dp).focusGoesOn(on) { field.requestFocus() })"))
+        assertTrue(unlock.contains("enabled = on, modifier = each.heightIn(min = 48.dp).focusGoesOn(on, field = if (s.said != null) errorStop else stop) { field.requestFocus() })"))
         assertTrue(unlock.contains(Regex("""Box\(Modifier\.focusRequester\(field\)\) \{\s+PassphraseField\(""")))
-        assertEquals(2, Regex("""readOnly = locked,""").findAll(login).count())
+        assertEquals(2, Regex("""readOnly = fieldReadOnly\(locked\),""").findAll(login).count())
         assertTrue(function(login, "private fun SecretField(").contains("InputTransformation { if (held) revertAllChanges() }"))
-        assertTrue(ui("AddServerScreen.kt").contains("readOnly = !editing,"))
-        assertTrue(ui("StatusSheet.kt").contains("readOnly = state.busy != null,"))
-        assertEquals(2, calls(login, Regex("""\bSubmitButton\(""")).size)
+        assertTrue(ui("AddServerScreen.kt").contains("readOnly = fieldReadOnly(!editing),"))
+        assertTrue(ui("StatusSheet.kt").contains("readOnly = fieldReadOnly(state.busy != null),"))
+        assertEquals(3, calls(login, Regex("""\bSubmitButton\(""")).size)
         assertEquals(2, calls(ui("AddServerScreen.kt"), Regex("""\bSubmitButton\(""")).size)
         assertEquals(1, calls(ui("CredentialSheet.kt"), Regex("""\bSubmitButton\(""")).size)
         assertTrue(ui("CredentialSheet.kt").contains("enabled = SubmitRules.enabled(s.sending, canSubmit),"))
@@ -792,14 +914,20 @@ class AccessibilityGuardTest {
         // Above the button of each form, or at the top where there is none.
         assertTrue(function(login, "fun LoginScreen(").contains("if (LoginRules.errorAt(login) == LoginErrorAt.TOP) FormError(error)"))
         for (start in listOf("private fun PasswordForm(", "private fun TwoFactorPanel(")) {
-            assertTrue(start, function(login, start).contains(Regex("""FormError\(error\)\n\s+SubmitButton\(""")))
+            assertTrue(start, function(login, start).contains(Regex("""FormError\(error, errorStop\)\n\s+SubmitButton\(""")))
         }
+        // A screen reader goes to it: a live line is said by the phone's voice, and the same one within seconds not at all.
+        assertTrue(ui("AddServerScreen.kt").contains("error?.let { ErrorLine(it, live = false, modifier = Modifier.readerAnswer(p, it)) }"))
         assertTrue(function(login, "private fun BrowserPanel(").contains("FormError(error)"))
-        assertTrue(function(login, "private fun FormError(").contains("Box(Modifier.intoViewWhen(error)) { ErrorLine(tr(error)) }"))
+        assertTrue(function(login, "private fun FormError(").contains("Box(Modifier.intoViewWhen(error)) { ErrorLine(tr(error), live = stop == null, modifier = if (stop != null) Modifier.readerAnswer(error, tr(error), stop) else Modifier) }"))
         assertTrue(function(login, "private fun Notice(").contains("liveRegion = LiveRegionMode.Polite"))
-        assertTrue(function(login, "private fun OptionsPanel(").contains("live = retried)"))
-        // The panels that take the form's place, and their titles.
-        assertEquals(2, Regex("""semantics \{ paneTitle = title \}""").findAll(login).count())
+        assertTrue(function(login, "private fun OptionsPanel(").contains("key(tries) { ErrorLine("))
+        assertTrue(function(login, "private fun OptionsPanel(").contains("if (retried && options != null) top.take()"))
+        // "Retry" shows its work only to who needs the button to stay.
+        assertTrue(function(login, "private fun OptionsPanel(").contains("busy = locked && retried && fieldEnabled(busy = true),"))
+        // The panels that take the form's place, and their titles; the two-factor one's is where a reader is sent.
+        assertTrue(function(login, "private fun TwoFactorPanel(").contains("LaunchedEffect(title) { title.takeSettled() }"))
+        assertEquals(1, Regex("""semantics \{ paneTitle = title \}""").findAll(login).count())
         assertEquals(3, Regex("""\bheading\(\)""").findAll(login).count())
         // The keyboard's key: the button is not where the focus is.
         assertTrue(login.contains("if (SubmitRules.takesTap(locked, complete)) say(signingIn)"))
@@ -812,8 +940,9 @@ class AccessibilityGuardTest {
         assertTrue(login.contains("if (LoginRules.saysExpiry(it)) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier"))
         assertTrue(login.contains("if (resending) stateDescription = sending"))
         val add = ui("AddServerScreen.kt")
-        assertTrue(add.contains("semantics { if (error != null) error(error) }"))
-        assertTrue(add.contains(Regex("""info\.siteName,\s+style = [^\n]+\s+modifier = Modifier\.semantics \{\s+heading\(\)\s+liveRegion = LiveRegionMode\.Polite""")))
+        assertTrue(add.contains(".fieldError(error, answer = true),"))
+        assertTrue(add.contains(Regex("""info\.siteName,\s+style = [^\n]+\s+modifier = Modifier\.readerAnswer\(info\.takeIf \{ it\.existingServerId == null \}, info\.siteName\)\.semantics \{ heading\(\) \}""")))
+        assertTrue(add.contains("spoken = spoken, live = false, modifier = Modifier.readerAnswer(info, spoken))"))
     }
 
     @Test
@@ -838,12 +967,12 @@ class AccessibilityGuardTest {
         for (file in listOf("CredentialSheet.kt", "Encryption.kt")) {
             assertFalse(file, ui(file).contains("IconToggleButton"))
             assertTrue(file, ui(file).contains("contentDescription = tr(EncryptionRules.toggleLabel(shown))"))
-            assertTrue(file, ui(file).contains("if (error != null) error(error)"))
-            assertTrue(file, ui(file).contains("error?.let { { Text(it) } }"))
+            assertTrue(file, ui(file).contains(".fieldError(error, answer = refused != null)"))
+            assertTrue(file, ui(file).contains("error?.let { { FieldErrorLine(it, refused, errorStop) } }"))
             assertTrue(file, ui(file).contains("if (s.cleared && !s."))
         }
-        assertTrue(ui("ProfileScreen.kt").contains("error?.let { Text(it) }"))
-        assertTrue(function(ui("Common.kt"), "fun ClearedLine(").contains("liveRegion = LiveRegionMode.Polite"))
+        assertTrue(ui("ProfileScreen.kt").contains("error?.let { FieldErrorLine(it, answer = null) }"))
+        assertTrue(function(ui("Common.kt"), "fun ClearedLine(").contains("Modifier.readerAnswer(true.takeIf { seen }, cleared)"))
         assertEquals(2, Regex("""s\.cleared && !s\.busy\) ClearedLine\(\)""").findAll(ui("Encryption.kt")).count())
     }
 
@@ -854,7 +983,7 @@ class AccessibilityGuardTest {
             assertTrue(file, ui(file).contains("LoadingBar("))
         }
         assertTrue(ui("NoticesScreen.kt").contains("LoadingRing("))
-        assertTrue(ui("NoticesScreen.kt").contains(".keyScroll(list) { list.layoutInfo.viewportSize.height }"))
+        assertTrue(ui("NoticesScreen.kt").contains(".keyScroll(list, ringGap = 0.dp) { list.layoutInfo.viewportSize.height }) {\n                    Selectable {"))
         val enc = ui("Encryption.kt")
         assertTrue(enc.contains("str(R.string.e2e_account_state_loading))"))
         assertTrue(function(enc, "fun LeaveDialogs(").contains(Regex("""LeaveStep\.ASKING -> AlertDialog\([\s\S]*?DialogText \{\s+Text\(str\(R\.string\.mobile_details_busy\)\)\s+LoadingBar\(Modifier\.clearAndSetSemantics \{\}""")))
@@ -865,8 +994,88 @@ class AccessibilityGuardTest {
         assertTrue(function(enc, "fun EncryptedBodyView(").contains(".semantics(mergeDescendants = true) { heading() }"))
         val profile = ui("ProfileScreen.kt")
         assertEquals(2, Regex("""semantics\(mergeDescendants = true\) \{ heading\(\) \}""").findAll(profile).count())
-        assertTrue(profile.contains("text = { DialogText { Text(str(R.string.mobile_profile_unsaved)) } },"))
+        // At a large font in a low window its title scrolls with the sentence, which had no room under it.
+        assertTrue(profile.contains("title = if (scrolls) null else ({ Text(str(R.string.admin_unsaved_title)) }),"))
+        assertTrue(profile.contains(Regex("""DialogText \{\s+if \(scrolls\) Text\(str\(R\.string\.admin_unsaved_title\), [^\n]+\s+Text\(str\(R\.string\.mobile_profile_unsaved\)\)""")))
         assertFalse(profile.contains("contentDescription = avatarLabel"))
+    }
+
+    @Test
+    fun aRowThatGoesTakesItsButtonsWithIt() {
+        // Without its key the next upload's Discard would stand under the focus: a second Enter would discard it too.
+        val strip = function(ui("SendFiles.kt"), "fun UploadsStrip(")
+        assertTrue(strip.contains("for (line in lines) key(line.id) {\n                    UploadLineView("))
+        assertTrue(strip.contains("Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, lost = onLeft)"))
+        assertTrue(ui("RoomScreen.kt").contains("for (q in state.quotes) key(q.id) { QuoteBar(q)"))
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains("Modifier.focusGoesOn(state.items.map { it.key }, field = messageStop) { message.requestFocus() }"))
+    }
+
+    @Test
+    fun theDateAndTimeAreMaterialsFormsForTheWindowAndTheKeyboard() {
+        val picker = function(ui("StatusSheet.kt"), "private fun DateTimePicker(")
+        assertTrue(picker.contains("PickerRules.low(LocalWindowLayout.current.heightDp)"))
+        assertTrue(picker.contains("showModeToggle = !low,"))
+        assertTrue(picker.contains("PickerRules.timeTyped(low, keyboard, scale, asked)"))
+        assertTrue(picker.contains("PickerRules.timeSwitch(low, keyboard, scale)"))
+        assertTrue(picker.contains("enabled = !typed || time.isInputValid,"))
+        assertTrue(picker.contains("rememberSaveable(saver = PickedTime)"))
+        // The sheet hangs outside of the screens: the window is given to it too, or it would read as 0 high.
+        assertTrue(ui("AppShell.kt").contains("CompositionLocalProvider(LocalWindowLayout provides window) { key(entry) { StatusSheetHost("))
+    }
+
+    @Test
+    fun theKeyboardGoesOnWhereItsButtonWent() {
+        assertTrue(function(ui("LoginScreen.kt"), "private fun TwoFactorPanel(").contains("if (fieldKeys()) codeFocus.requestFocus()"))
+        assertTrue(ui("ProfileScreen.kt").contains(".focusGoesOn(changed, field = firstStop) { if (firstField != null) first.requestFocus() }"))
+        assertTrue(function(ui("RoomDetails.kt"), "private fun DetailsScreen(").contains("Modifier.focusGoesOn(actions.map(DetailsRules::rowKey))"))
+        assertTrue(function(ui("StatusSheet.kt"), "private fun ClearChips(").contains("if (input.inputMode == InputMode.Keyboard) custom.requestFocus()"))
+        // The bar's buttons do not change their place under the focus.
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains("SheetRules.buttonsScroll(window.heightDp, window.keyboard || keys)"))
+    }
+
+    @Test
+    fun theFocusInATextIsSeen() {
+        // Material's ring never comes to a link inside a text: every link is styled by [focusedLink] and drawn by [LinkedText].
+        for ((file, code) in sources) {
+            if (file.endsWith("Links.kt")) continue
+            assertFalse(file, code.contains("TextLinkStyles("))
+            for (link in calls(code, Regex("""LinkAnnotation\.Clickable\("""))) assertTrue("$file: $link", link.contains(Regex(""", (clicked|linkStyle)\)""")))
+        }
+        val row = ui("MessageRow.kt")
+        assertEquals(4, Regex("""LinkedText\(""").findAll(function(row, "private fun BlockKindContent(")).count())
+        // The field's list has no focus of its own: its choice is the only ring.
+        assertTrue(ui("Suggestions.kt").contains(Regex("""\.focusProperties \{ canFocus = false \}\s+\.clickable\(role = Role\.Button, onClick = onClick\)""")))
+        for ((file, code) in sources) if (!file.endsWith("Common.kt")) assertFalse(file, code.contains("SelectionContainer"))
+    }
+
+    @Test
+    fun theKeyboardComesBackToThePictureItOpened() {
+        val back = function(ui("Common.kt"), "fun Modifier.readerBackFrom(")
+        assertTrue(back.contains("if (input.inputMode == InputMode.Keyboard)"))
+        assertTrue(back.contains("focusRequester(focus).readerStop(stop)"))
+        val messages = function(ui("RoomScreen.kt"), "private fun Messages(")
+        assertTrue(messages.contains("stand.key == currentView.oldestLoaded && LoadMoreRules.upAsks(currentView.snapshot, stalled)"))
+        assertTrue(messages.contains("if (input.inputMode == InputMode.Keyboard) before.goOn(focus, FocusDirection.Next)"))
+        assertTrue(messages.contains(".onMoveKey(session::cancelJump)"))
+        // Both ends of a jump: the first unread row, and the oldest where there is none.
+        assertTrue(messages.contains("landed.requestFocus()") && messages.contains("if (follows) land(target.id)"))
+        assertTrue(messages.contains("if (follows) currentView.oldest?.let { land(it) }"))
+        val room = function(ui("RoomScreen.kt"), "private fun Room(")
+        assertTrue(room.contains("if (fieldKeys()) composerFocus.toList()"))
+    }
+
+    /** A screen reader puts the app into the keyboard's input mode: a field given the focus then would open the soft keyboard. */
+    @Test
+    fun noFieldTakesTheFocusUnaskedUnderAScreenReader() {
+        val room = ui("RoomScreen.kt")
+        assertTrue(room.contains("fun take(): Boolean = shown && keys() && field.requestFocus()"))
+        assertTrue(function(room, "private fun Room(").contains("val fieldKeys = rememberFieldKeys()\n    val composerStop = rememberReaderStop()\n    val scope = rememberCoroutineScope()\n    val composerFocus = remember(session, composerStop) { ComposerFocus(fieldKeys, composerStop, scope) }"))
+        // Material's typed time puts the focus in its field by itself.
+        assertTrue(function(ui("StatusSheet.kt"), "private fun KeyboardSeen(").contains("if (fieldKeys()) onSeen()"))
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains(".focusRequester(message).readerStop(messageStop)"))
+        // The sheet is a window of its own, where the stop is looked for.
+        assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").substringAfter("ModalBottomSheet(").contains("val messageStop = rememberReaderStop()"))
+        assertTrue(ui("ProfileScreen.kt").contains("Modifier.focusRequester(first).readerStop(firstStop)"))
     }
 
     /** A file with a sheet is looked at before it is added here: the sheet has a heading or a `paneTitle`. */
@@ -881,6 +1090,27 @@ class AccessibilityGuardTest {
         for ((file, title) in listOf("Calls.kt" to "videoconf_start_title", "DeleteAccountSheet.kt" to "legal_delete_title")) {
             assertTrue(file, ui(file).contains("Text(str(R.string.$title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })"))
         }
+    }
+
+    /** Every sheet stands centred with its content; the ones that may refuse to close do not shrink under the back gesture. */
+    @Test
+    fun theSheetsKeepTheirPlaceAndTheirSize() {
+        for ((file, code) in sources.filterValues { it.contains("ModalBottomSheet(") }) {
+            val sheets = Regex("""\bModalBottomSheet\(""").findAll(code).map { it.range.first }.toList()
+            for ((i, at) in sheets.withIndex()) assertTrue("$file, sheet $i", code.substring(at, sheets.getOrElse(i + 1) { code.length }).contains(".sheetSides()"))
+            // It would keep the bar's width free also where the sheet is clear of the bar.
+            assertFalse(file, code.contains("navigationBarsPadding()"))
+            assertEquals(file, code.contains("confirmValueChange = "), code.contains("SheetStays("))
+        }
+        assertTrue(ui("ReportSheet.kt").contains("SheetStays(state.busy)"))
+        assertTrue(ui("SendFiles.kt").contains("SheetStays(state.sending)"))
+        assertTrue(ui("Calls.kt").contains("SheetStays(!CallRules.canLeave(state))"))
+    }
+
+    /** What a screen saves in a `Scaffold` goes by the frame's place, which must not depend on what stands above it. */
+    @Test
+    fun theFrameHasAPlaceOfItsOwn() {
+        assertTrue(function(ui("AppShell.kt"), "private fun Shell(").contains("key(\"frame\") { CompositionLocalProvider(LocalWindowLayout provides window) {"))
     }
 
     /** In the screens that came beside these rules: the calls, the deletion, the terms, the report. */
@@ -915,7 +1145,7 @@ class AccessibilityGuardTest {
         val code = ui("DeleteAccountSheet.kt")
         val sheet = function(code, "fun DeleteAccountSheet(")
         // To the texts or "Cancel", never to "Delete anyway".
-        assertTrue(sheet.contains(".focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm)) {"))
+        assertTrue(sheet.contains(".focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm), field = fieldStop.takeUnless { off || warned }) {"))
         // It goes with its tap: nothing about it is busy.
         assertTrue(sheet.contains("TextButton(onClick = entry.profile::retryRead, modifier"))
         assertTrue(sheet.contains(Regex("""off -> cancel\.requestFocus\(\)\s+!warned -> field\.requestFocus\(\)\s+scroll\.maxValue > 0 -> texts\.requestFocus\(\)\s+else -> cancel\.requestFocus\(\)""")))
@@ -924,12 +1154,14 @@ class AccessibilityGuardTest {
         assertTrue(sheet.contains("if (rooms == null && s.cleared && !s.sending) ClearedLine()"))
         val button = function(code, "private fun DeleteButton(")
         assertTrue(button.contains("onClick = { if (SubmitRules.takesTap(busy, enabled)) onClick() },\n        enabled = SubmitRules.enabled(busy, enabled),"))
-        assertTrue(button.contains(".focusGoesOn(SubmitRules.enabled(busy, enabled), lost)"))
+        assertTrue(button.contains(".focusGoesOn(SubmitRules.enabled(busy, enabled), field = field, lost = lost)"))
+        // Into the field only where that opens no soft keyboard.
+        assertTrue(sheet.contains("canSubmit, field = if (s.error != null) errorStop else fieldStop, lost = { field.requestFocus() })"))
         // Inside the field a live line is silent: its error is read with it.
         val field = function(code, "private fun ConfirmField(")
         assertFalse(field.contains("liveRegion"))
-        assertTrue(field.contains("error?.let { { Text(it) } }"))
-        assertTrue(field.contains("Modifier.fillMaxWidth().focusRequester(focus).semantics { if (error != null) error(error) }"))
+        assertTrue(field.contains("error?.let { { FieldErrorLine(it, s.error, errorStop) } }"))
+        assertTrue(field.contains("Modifier.fillMaxWidth().focusRequester(focus).readerStop(stop).fieldError(error, answer = true)"))
         // The closed sheet's line comes into view with its button, once the screen came to rest, and once for each deletion.
         val part = function(ui("ProfileScreen.kt"), "private fun DeletePart(")
         assertTrue(part.contains("val shown = running && !sheet"))
@@ -943,7 +1175,7 @@ class AccessibilityGuardTest {
     fun aCallsCardIsOneStopAndItsButtonSaysWhichCall() {
         val code = ui("Calls.kt")
         val card = function(code, "fun CallCardView(")
-        assertTrue(card.contains(".focusGoesOn(card.button, toRow)"))
+        assertTrue(card.contains(".focusGoesOn(card.button, lost = toRow)"))
         assertTrue(function(code, "private fun CardHead(").contains("SpokenRules.callCard(title, second, card.faces.map { it.name })"))
         val footer = function(code, "private fun CardFooter(")
         assertTrue(footer.contains("val named = SpokenRules.menuTitle(label, which.orEmpty())"))
@@ -976,8 +1208,8 @@ class AccessibilityGuardTest {
         // The sheet has closed by the time the text is told: listened to before the return.
         val host = function(sheet, "fun StatusSheetHost(")
         assertTrue(host.indexOf("model.textSet.collect") in 0 until host.indexOf("if (!state.open) return"))
-        // The e-mailed code's line: said when it was asked for.
-        assertTrue(function(ui("CredentialSheet.kt"), "private fun Proof(").contains("live = s.code != CodeStep.NOT_SENT"))
+        // The e-mailed code's line: said when the code was sent, never what it said before.
+        assertTrue(function(ui("CredentialSheet.kt"), "private fun Proof(").contains("key(sent) { Quiet(tr(it), live = sent) }"))
     }
 
     @Test
@@ -1005,6 +1237,10 @@ class AccessibilityGuardTest {
         assertEquals(3, calls(viewer, Regex("""\bOnBlack\(""")).size)
         assertEquals(3, calls(video, Regex("""\bOnBlack\(""")).size)
         assertTrue(video.contains("video.contentDescription = media.name ?: "))
+        // "Download" and "Cancel download" are one button, and stopping is said.
+        assertEquals(1, Regex("""if \(running != null\) R\.string\.mobile_files_cancel_download else R\.string\.room_render_download""").findAll(video).count())
+        assertEquals(1, Regex("""mobile_files_cancel_download""").findAll(video).count())
+        assertTrue(video.contains(Regex("""if \(running != null\) \{\s+say\(stopped\)\s+core\.downloads""")))
         assertTrue(viewer.contains("str(R.string.mobile_viewer_loading)"))
         assertTrue(viewer.contains(".then(if (worded) Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(12.dp) else Modifier)"))
         val bar = function(viewer, "internal fun MediaBar(")

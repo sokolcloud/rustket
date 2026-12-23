@@ -512,7 +512,7 @@
     <string name="mobile_members_not_allowed">你无法查看此聊天室的成员。</string>
     <string name="mobile_members_online_only">仅在线</string>
     <string name="mobile_members_title">成员（%1$s）</string>
-    <string name="mobile_menu_workspaces">工作区</string>
+    <string name="mobile_menu_workspaces">打开工作区</string>
     <string name="mobile_new_channel">新建频道</string>
     <string name="mobile_new_checking">正在检查名称…</string>
     <string name="mobile_new_chosen">已选择</string>

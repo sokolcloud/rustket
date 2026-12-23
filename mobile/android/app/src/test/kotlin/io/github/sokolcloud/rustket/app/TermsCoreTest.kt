@@ -6,13 +6,11 @@ import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.HostDirs
-import io.github.sokolcloud.rustket.ffi.HostSecretStore
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.StorageFailure
 import io.github.sokolcloud.rustket.waitUntil
 import java.io.File
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -64,20 +62,6 @@ class TermsCoreTest {
         }
 
         fun count(call: String) = calls.count { it == call }
-    }
-
-    private class MapStore : HostSecretStore {
-        val entries = ConcurrentHashMap<String, ByteArray>()
-
-        private fun key(service: String, account: String) = "$service\u0000$account"
-
-        override fun get(service: String, account: String): ByteArray? = entries[key(service, account)]
-
-        override fun set(service: String, account: String, value: ByteArray) {
-            entries[key(service, account)] = value
-        }
-
-        override fun delete(service: String, account: String): Boolean = entries.remove(key(service, account)) != null
     }
 
     private fun stub() = RestStub().apply {
@@ -236,6 +220,7 @@ class TermsCoreTest {
         core.loginPassword(entry.serverId, "alice", "alicepass")
         entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
         entry.inFlight.await("idle") { it == 0 }
+        store.awaitToken()
         first.suspend()
         first.close()
         rustkets -= first

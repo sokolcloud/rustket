@@ -530,7 +530,7 @@
     <string name="mobile_members_not_allowed">Вы не можете видеть участников этой комнаты.</string>
     <string name="mobile_members_online_only">Только в сети</string>
     <string name="mobile_members_title">Участники (%1$s)</string>
-    <string name="mobile_menu_workspaces">Рабочие пространства</string>
+    <string name="mobile_menu_workspaces">Открыть рабочие пространства</string>
     <string name="mobile_new_channel">Новый канал</string>
     <string name="mobile_new_checking">Проверка названия…</string>
     <string name="mobile_new_chosen">Выбран</string>

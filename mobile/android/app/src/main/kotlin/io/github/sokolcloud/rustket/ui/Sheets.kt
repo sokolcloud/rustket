@@ -1,12 +1,20 @@
 package io.github.sokolcloud.rustket.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
+import io.github.sokolcloud.rustket.app.SheetRules
 
 /**
  * The state of a modal sheet that opens afresh after a configuration change (a rotation), as on
@@ -17,7 +25,8 @@ import androidx.compose.ui.unit.dp
  * modal sheet of the app takes its state from here. A short sheet passes [skipPartiallyExpanded]:
  * with no half state, one Back closes it however it became expanded (content that came late, a
  * drag up); only the message menu and the reaction picker (a grid taller than the screen) keep a
- * half state (the picker opens whole for a screen reader and the keyboard: [rememberWholeSheet]).
+ * half state, and only for a finger: for a screen reader and the keyboard, which do not reach what
+ * lies below a half, both open whole ([rememberWholeSheet]).
  * The user's card has none: its member's actions lie below a half, and a card
  * without them gains nothing from one.
  */
@@ -37,3 +46,34 @@ fun rememberSheetState(skipPartiallyExpanded: Boolean = false, confirmValueChang
         )
     }
 }
+
+/**
+ * In a sheet's content: while [stays] the back gesture does nothing. Material's own handler would
+ * draw the sheet smaller under the gesture, and leave it so when `confirmValueChange` refuses to hide it.
+ */
+@Composable
+fun SheetStays(stays: Boolean) = BackHandler(enabled = stays) {}
+
+/**
+ * On a sheet's content: clear of what covers the sheet at its sides, three buttons or the cut-out of a turned
+ * phone ([SheetRules.side]). The bottom is Material's (`BottomSheetDefaults.modalWindowInsets`).
+ */
+@Composable
+fun Modifier.sheetSides(): Modifier {
+    val insets = WindowInsets.safeDrawing
+    val window = LocalWindowInfo.current
+    return layout { measurable, constraints ->
+        val sheet = constraints.maxWidth
+        val left = SheetRules.side(insets.getLeft(this, layoutDirection), window.containerSize.width, sheet)
+        val right = SheetRules.side(insets.getRight(this, layoutDirection), window.containerSize.width, sheet)
+        val content = measurable.measure(constraints.offset(horizontal = -(left + right)))
+        layout(content.width + left + right, content.height) { content.place(left, 0) }
+    }
+}
+
+/**
+ * A modal sheet's name for a screen reader, on the `ModalBottomSheet` itself: there it takes the
+ * place of Material's own title ("Bottom Sheet"); on what is inside, the two would come in the
+ * same moment and only Material's would be heard. The sheet's window has no title of its own ([namedPane]).
+ */
+fun Modifier.sheetTitle(title: String): Modifier = namedPane(title)

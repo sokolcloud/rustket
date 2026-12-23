@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -62,7 +61,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDataType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -229,6 +227,7 @@ private fun ChangeSheet(model: KeysModel) {
     val s by model.change.collectAsStateWithLifecycle()
     ModalBottomSheet(
         onDismissRequest = model::closeChange,
+        modifier = Modifier.sheetTitle(str(R.string.e2e_account_change_title)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
@@ -236,7 +235,7 @@ private fun ChangeSheet(model: KeysModel) {
             Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -323,16 +322,19 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
     val field = remember { FocusRequester() }
     ModalBottomSheet(
         onDismissRequest = model::closeUnlock,
+        modifier = Modifier.sheetTitle(str(R.string.e2e_enter_password_title)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        val stop = rememberReaderStop()
+        val errorStop = rememberReaderStop()
         // The texts and the field scroll; the buttons stay under them, above the keyboard (a
         // landscape screen at a large font has room for a few lines only).
         Column(
             Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -354,6 +356,9 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
                         take = model::type,
                         label = str(R.string.e2e_password_label),
                         error = s.said?.let { tr(it) },
+                        stop = stop,
+                        refused = s.said,
+                        errorStop = errorStop,
                         onDone = model::submit,
                     )
                 }
@@ -372,7 +377,7 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
                 }
                 val on = SubmitRules.enabled(s.busy, !s.waiting && !s.typed.isEmpty)
                 // A wrong passphrase empties the field, which turns the button off: back to it.
-                Button(onClick = model::submit, enabled = on, modifier = each.heightIn(min = 48.dp).focusGoesOn(on) { field.requestFocus() }) {
+                Button(onClick = model::submit, enabled = on, modifier = each.heightIn(min = 48.dp).focusGoesOn(on, field = if (s.said != null) errorStop else stop) { field.requestFocus() }) {
                     Text(str(R.string.e2e_enable_encryption))
                 }
             }
@@ -386,7 +391,7 @@ private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (()
  * value the model emptied (a wrong passphrase, the background) empties the field. While
  * the call runs ([busy]) the model takes no edit; with a keyboard the field is not disabled then
  * ([fieldEnabled]). Its autofill hint replaces the secure field's own "password"
- * ([EncryptionRules.AUTOFILL_HINT]): nothing to fill, nothing to save.
+ * ([EncryptionRules.AUTOFILL_HINT]): nothing to fill, nothing to save. [stop] sends a screen reader to it.
  */
 @Composable
 private fun PassphraseField(
@@ -396,6 +401,9 @@ private fun PassphraseField(
     take: (String) -> Boolean,
     label: String,
     error: String?,
+    stop: ReaderStop? = null,
+    refused: Any? = null,
+    errorStop: ReaderStop = rememberReaderStop(),
     imeAction: ImeAction = ImeAction.Done,
     onDone: (() -> Unit)?,
 ) {
@@ -422,14 +430,14 @@ private fun PassphraseField(
         enabled = fieldEnabled(busy),
         // No autofill value at all: the framework then starts no session for this field, so
         // nothing typed here reaches a password manager.
-        modifier = Modifier.fillMaxWidth().semantics { contentType = hint; contentDataType = ContentDataType.None; if (error != null) error(error) }.secretText(state, hidden = !shown),
+        modifier = Modifier.fillMaxWidth().then(if (stop != null) Modifier.readerStop(stop) else Modifier).semantics { contentType = hint; contentDataType = ContentDataType.None }.fieldError(error, answer = refused != null).secretText(state, hidden = !shown),
         label = { Text(label) },
         trailingIcon = {
             IconButton(onClick = { shown = !shown }) {
                 Icon(if (shown) AppIcons.Hide else AppIcons.Visibility, contentDescription = tr(EncryptionRules.toggleLabel(shown)))
             }
         },
-        supportingText = error?.let { { Text(it) } },
+        supportingText = error?.let { { FieldErrorLine(it, refused, errorStop) } },
         isError = error != null,
         inputTransformation = input,
         textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,

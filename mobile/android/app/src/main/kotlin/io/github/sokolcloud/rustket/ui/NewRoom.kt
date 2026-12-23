@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,9 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -80,13 +77,12 @@ internal fun NewButton(onClick: () -> Unit) {
 internal fun NewSheet(entries: List<NewKind>, onPick: (NewKind) -> Unit, onDismiss: () -> Unit) {
     // No title is drawn: its name is the button's that opened it.
     val title = str(R.string.sidebar_create)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(title), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
             modifier = Modifier
-                .semantics { paneTitle = title }
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(bottom = 16.dp),
         ) {
             for (kind in entries) {
@@ -159,23 +155,26 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
         OutlinedTextField(
             value = name,
             onValueChange = {
-                name = TextLimits.fit(name, it, FormRules.MAX_NAME)
-                form.name(name)
+                if (!state.busy) {
+                    name = TextLimits.fit(name, it, FormRules.MAX_NAME)
+                    form.name(name)
+                }
             },
             label = { Text(str(R.string.create_room_name)) },
             placeholder = { Text(str(R.string.create_room_name_placeholder)) },
             singleLine = true,
             enabled = fieldEnabled(state.busy),
-            readOnly = state.busy,
+            readOnly = fieldReadOnly(state.busy),
             isError = FormRules.nameBad(state.nameState),
             supportingText = when {
                 checking -> ({ Text(checkingText) })
+                refused != null -> ({ FieldErrorLine(refused, answer = null) })
                 nameLine != null -> ({ Text(nameLine) })
                 else -> null
             },
             trailingIcon = if (checking) ({ CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }) else null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth().wholeInView().semantics { if (refused != null) error(refused) },
+            modifier = Modifier.fillMaxWidth().wholeInView().fieldError(refused, answer = false),
         )
         val failed = state.nameState as? NameState.Failed
         if (failed != null) {
@@ -185,13 +184,15 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
         OutlinedTextField(
             value = topic,
             onValueChange = {
-                topic = TextLimits.fit(topic, it, FormRules.MAX_TOPIC)
-                form.topic(topic)
+                if (!state.busy) {
+                    topic = TextLimits.fit(topic, it, FormRules.MAX_TOPIC)
+                    form.topic(topic)
+                }
             },
             label = { Text(str(R.string.create_room_topic)) },
             placeholder = { Text(str(R.string.create_room_topic_placeholder)) },
             enabled = fieldEnabled(state.busy),
-            readOnly = state.busy,
+            readOnly = fieldReadOnly(state.busy),
             maxLines = 4,
             modifier = Modifier.fillMaxWidth().wholeInView().tabLeaves(),
         )
@@ -304,13 +305,15 @@ internal fun ColumnScope.PeoplePickerPart(
     OutlinedTextField(
         value = typed,
         onValueChange = {
-            typed = TextLimits.cut(it, NewRules.MAX_PICKER_TEXT)
-            picker.type(typed)
+            if (enabled) {
+                typed = TextLimits.cut(it, NewRules.MAX_PICKER_TEXT)
+                picker.type(typed)
+            }
         },
         label = { Text(str(R.string.create_room_members_placeholder)) },
         singleLine = true,
         enabled = fieldEnabled(!enabled),
-        readOnly = !enabled,
+        readOnly = fieldReadOnly(!enabled),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         modifier = Modifier.fillMaxWidth(),
     )

@@ -173,9 +173,10 @@ class RoomKeyActionsTest {
         val at = ui.indexOf("private fun DetailsScreen(")
         val screen = ui.substring(at, ui.indexOf("\n}\n", at))
         assertTrue(screen.contains("val encryption = DetailsRules.encryptionActions(header?.encryption)"))
-        assertTrue(screen.contains("val actions = DetailsRules.actions(d, admin = true) + encryption"))
+        // One list for the rows, the question and the keyboard's next place.
+        assertTrue(screen.contains("val actions = if (d == null) emptyList() else DetailsRules.actions(d, admin = true) + encryption"))
         assertTrue(screen.contains("if (DetailsRules.confirms(a)) asking = a else model.run(a)"))
-        assertTrue(screen.contains("asking?.takeIf { it in DetailsRules.actions(d, admin = true) + encryption }"))
+        assertTrue(screen.contains("asking?.takeIf { it in actions }"))
         assertTrue(screen.contains("hint = DetailsRules.resetHint(a, header?.encryption),"))
         // The sheet of the room list offers none of them.
         val sheet = ui.substring(ui.indexOf("fun RoomSheetHost("))

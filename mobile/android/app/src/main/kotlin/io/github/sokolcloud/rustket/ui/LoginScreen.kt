@@ -42,7 +42,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
@@ -87,7 +86,8 @@ fun LoginScreen(core: AppCore, entry: AccountEntry, snapshot: AccountSnapshot, p
     BackHandler(enabled = LoginRules.backCancelsLogin(login)) { core.cancelLogin(id) }
 
     ScreenColumn(padding) {
-        Text(str(R.string.login_title, login.siteName), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+        val top = rememberReaderStop()
+        Text(str(R.string.login_title, login.siteName), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.readerStop(top).semantics { heading() })
         Text(
             entry.info.url,
             style = MaterialTheme.typography.bodySmall,
@@ -107,14 +107,17 @@ fun LoginScreen(core: AppCore, entry: AccountEntry, snapshot: AccountSnapshot, p
         val browser = login.browser
         if (prompt != null) TwoFactorPanel(core, entry, prompt, error, locked)
         if (browser != null) BrowserPanel(core, entry, browser, error, locked)
-        if (prompt == null && browser == null) OptionsPanel(core, id, login, error, locked)
+        if (prompt == null && browser == null) OptionsPanel(core, entry, login, error, locked, top)
     }
 }
 
-/** Why the last try failed: directly above the button that tries again, and in view. */
+/**
+ * Why the last try failed: directly above the button that tries again, and in view. In a form a
+ * screen reader is sent to it, at [stop]: a sentence said twice within some seconds would be left out.
+ */
 @Composable
-private fun FormError(error: LocalizedText?) {
-    if (error != null) Box(Modifier.intoViewWhen(error)) { ErrorLine(tr(error)) }
+private fun FormError(error: LocalizedText?, stop: ReaderStop? = null) {
+    if (error != null) Box(Modifier.intoViewWhen(error)) { ErrorLine(tr(error), live = stop == null, modifier = if (stop != null) Modifier.readerAnswer(error, tr(error), stop) else Modifier) }
 }
 
 /** Why the account is signed out: said when it appears (the screen may change under the person). */
@@ -129,25 +132,32 @@ private fun Notice(text: String) {
 }
 
 @Composable
-private fun OptionsPanel(core: AppCore, id: String, login: LoginScreen, error: LocalizedText?, locked: Boolean) {
+private fun OptionsPanel(core: AppCore, entry: AccountEntry, login: LoginScreen, error: LocalizedText?, locked: Boolean, top: ReaderStop) {
+    val id = entry.serverId
     val options = login.options
     val optionsError = login.optionsError
-    // "Retry" goes away with the tap: only then is the loading said.
     var retried by remember { mutableStateOf(false) }
+    val tries by entry.optionsTries.collectAsStateWithLifecycle()
+    // "Retry" goes when it worked: a screen reader goes on at the top of the form.
+    LaunchedEffect(options != null) { if (retried && options != null) top.take() }
     if (optionsError != null) {
-        ErrorLine(tr(text("mobile.login.options_failed", "error" to ErrorText.of(optionsError))))
-        OutlinedButton(
+        // Each failure a line of its own: the same sentence again would not be said.
+        key(tries) { ErrorLine(tr(text("mobile.login.options_failed", "error" to ErrorText.of(optionsError)))) }
+        SubmitButton(
+            str(R.string.login_retry),
+            str(R.string.mobile_login_options_loading),
+            // At a touch it is only turned off, as the buttons under it.
+            busy = locked && retried && fieldEnabled(busy = true),
+            enabled = !locked,
             onClick = {
                 retried = true
                 core.reloadLoginOptions(id)
             },
-            enabled = !locked,
-        ) {
-            Text(str(R.string.login_retry))
-        }
+            outlined = true,
+        )
     }
     if (options == null) {
-        if (optionsError == null) Progress(str(R.string.mobile_login_options_loading), live = retried)
+        if (optionsError == null) Progress(str(R.string.mobile_login_options_loading))
         return
     }
     if (options.form) PasswordForm(core, id, options, error, locked)
@@ -183,6 +193,8 @@ private fun PasswordForm(core: AppCore, id: String, options: LoginOptions, error
     var user by rememberSaveable { mutableStateOf("") }
     val password = remember { TextFieldState() }
     val passwordFocus = remember { FocusRequester() }
+    val passwordStop = rememberReaderStop()
+    val errorStop = rememberReaderStop()
     val complete = user.isNotBlank() && password.text.isNotEmpty()
     val signingIn = str(R.string.mobile_login_signing_in)
     val say = rememberSay()
@@ -194,10 +206,10 @@ private fun PasswordForm(core: AppCore, id: String, options: LoginOptions, error
     }
     OutlinedTextField(
         value = user,
-        onValueChange = { user = it },
+        onValueChange = { if (!locked) user = it },
         modifier = Modifier.fillMaxWidth().wholeInView().semantics { contentType = ContentType.Username + ContentType.EmailAddress },
         enabled = fieldEnabled(locked),
-        readOnly = locked,
+        readOnly = fieldReadOnly(locked),
         singleLine = true,
         label = { Text(str(if (options.ldap) R.string.login_ldap_user else R.string.login_user)) },
         keyboardOptions = KeyboardOptions(
@@ -212,6 +224,7 @@ private fun PasswordForm(core: AppCore, id: String, options: LoginOptions, error
         str(R.string.login_password),
         locked,
         passwordFocus,
+        passwordStop,
         error = error?.takeIf { LoginRules.refusesField(LoginErrorAt.PASSWORD, it) },
         onDone = {
             // From the keyboard the button is not the one with the focus: its busy state would not be read.
@@ -219,7 +232,7 @@ private fun PasswordForm(core: AppCore, id: String, options: LoginOptions, error
             send()
         },
     )
-    FormError(error)
+    FormError(error, errorStop)
     SubmitButton(
         str(R.string.login_sign_in),
         signingIn,
@@ -227,7 +240,7 @@ private fun PasswordForm(core: AppCore, id: String, options: LoginOptions, error
         enabled = complete,
         onClick = ::send,
         // A failed try emptied the password, which turns the button off: on to what is to be typed again.
-        modifier = Modifier.fillMaxWidth().focusGoesOn(SubmitRules.enabled(locked, complete)) { passwordFocus.requestFocus() },
+        modifier = Modifier.fillMaxWidth().focusGoesOn(SubmitRules.enabled(locked, complete), field = if (error != null) errorStop else passwordStop) { passwordFocus.requestFocus() },
     )
 }
 
@@ -239,6 +252,11 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
     var code by remember(prompt.method) { mutableStateOf("") }
     val secret = remember(prompt.method) { TextFieldState() }
     val codeFocus = remember { FocusRequester() }
+    val codeStop = rememberReaderStop()
+    val errorStop = rememberReaderStop()
+    // The panel takes the place of the form with the pressed button: the keyboard goes on in the code's field.
+    val fieldKeys = rememberFieldKeys()
+    LaunchedEffect(prompt.method) { if (fieldKeys()) codeFocus.requestFocus() }
     val isPassword = prompt.method == TwoFactorMethod.PASSWORD
     val complete = if (isPassword) secret.text.isNotEmpty() else code.isNotBlank()
     val checking = str(R.string.mobile_login_checking_code)
@@ -255,9 +273,11 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
         send()
     }
     val refused = error?.takeIf { LoginRules.refusesField(LoginErrorAt.CODE, it) }
-    val title = str(R.string.login_tfa_title)
-    Column(Modifier.semantics { paneTitle = title }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // The panel's name: a screen reader goes to it. A pane's title would be lost while the keyboard closes.
+        val title = rememberReaderStop()
+        LaunchedEffect(title) { title.takeSettled() }
+        Text(str(R.string.login_tfa_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.readerStop(title).semantics { heading() })
         Text(tr(LoginText.twoFactorHelp(prompt)), style = MaterialTheme.typography.bodyMedium)
         // The expiry is a wall-clock time; the line turns into "expired" when it passes.
         var wallNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -278,19 +298,16 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
             Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = live)
         }
         if (isPassword) {
-            SecretField(secret, str(R.string.login_password), locked, codeFocus, refused, onDone = sendFromKeyboard)
+            SecretField(secret, str(R.string.login_password), locked, codeFocus, codeStop, refused, onDone = sendFromKeyboard)
         } else {
             val why = refused?.takeIf { code.isEmpty() }?.let { tr(it) }
             val hint = ContentType(LoginRules.codeHint(prompt.method))
             OutlinedTextField(
                 value = code,
-                onValueChange = { code = it },
-                modifier = Modifier.fillMaxWidth().wholeInView().focusRequester(codeFocus).semantics {
-                    contentType = hint
-                    if (why != null) error(why)
-                },
+                onValueChange = { if (!locked) code = it },
+                modifier = Modifier.fillMaxWidth().wholeInView().focusRequester(codeFocus).readerStop(codeStop).semantics { contentType = hint }.fieldError(why, answer = true),
                 enabled = fieldEnabled(locked),
-                readOnly = locked,
+                readOnly = fieldReadOnly(locked),
                 singleLine = true,
                 isError = why != null,
                 label = { Text(str(R.string.login_tfa_code)) },
@@ -302,14 +319,14 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
                 keyboardActions = KeyboardActions(onDone = { sendFromKeyboard() }),
             )
         }
-        FormError(error)
+        FormError(error, errorStop)
         SubmitButton(
             str(R.string.login_tfa_verify),
             checking,
             busy = locked,
             enabled = complete,
             onClick = ::send,
-            modifier = Modifier.fillMaxWidth().focusGoesOn(SubmitRules.enabled(locked, complete)) { codeFocus.requestFocus() },
+            modifier = Modifier.fillMaxWidth().focusGoesOn(SubmitRules.enabled(locked, complete), field = if (error != null) errorStop else codeStop) { codeFocus.requestFocus() },
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (prompt.method == TwoFactorMethod.EMAIL) {
@@ -326,10 +343,10 @@ private fun TwoFactorPanel(core: AppCore, entry: AccountEntry, prompt: TwoFactor
 
 /**
  * A password field whose text is never part of the saved state. While [locked] it takes no edit
- * ([fieldEnabled]). [focus] asks for it. [error]: why what it held was refused, until something is typed again.
+ * ([fieldEnabled]). [focus] asks for it, [stop] sends a screen reader to it. [error]: why what it held was refused, until something is typed again.
  */
 @Composable
-private fun SecretField(state: TextFieldState, label: String, locked: Boolean, focus: FocusRequester, error: LocalizedText?, onDone: () -> Unit) {
+private fun SecretField(state: TextFieldState, label: String, locked: Boolean, focus: FocusRequester, stop: ReaderStop, error: LocalizedText?, onDone: () -> Unit) {
     val held by rememberUpdatedState(locked)
     val input = remember { InputTransformation { if (held) revertAllChanges() } }
     val why = error?.takeIf { state.text.isEmpty() }?.let { tr(it) }
@@ -337,7 +354,7 @@ private fun SecretField(state: TextFieldState, label: String, locked: Boolean, f
         state = state,
         enabled = fieldEnabled(locked),
         // Never shown (no toggle): accessibility reads bullets.
-        modifier = Modifier.fillMaxWidth().wholeInView().focusRequester(focus).semantics { if (why != null) error(why) }.secretText(state, hidden = true),
+        modifier = Modifier.fillMaxWidth().wholeInView().focusRequester(focus).readerStop(stop).fieldError(why, answer = true).secretText(state, hidden = true),
         label = { Text(label) },
         isError = why != null,
         inputTransformation = input,

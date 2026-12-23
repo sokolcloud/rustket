@@ -92,6 +92,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.StatusRules
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.LastMedia
 import io.github.sokolcloud.rustket.app.OpenRoom
 import io.github.sokolcloud.rustket.app.RoomPhase
 import io.github.sokolcloud.rustket.app.DirectoryRules
@@ -105,6 +106,7 @@ import io.github.sokolcloud.rustket.app.ScreenRules
 import io.github.sokolcloud.rustket.app.StartState
 import io.github.sokolcloud.rustket.app.TimedSnapshot
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -205,11 +207,33 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
 
         val names = paneNames(core, screen, entry, timed, roomState)
         val texts = LocalTexts.current
+        val title = SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)
         // The keyboard goes back to the room's row in the list ([LastRoom]).
         val lastRoom = remember { LastRoom() }
-        SideEffect { lastRoom.seen(screen, twoPanes) }
-        CompositionLocalProvider(LocalWindowLayout provides window) {
-            CompositionLocalProvider(LocalLastRoom provides lastRoom) { Box(Modifier.fillMaxSize()) {
+        // A screen reader goes back to the card a picture was opened from ([LastMedia]).
+        val lastMedia = remember { LastMedia() }
+        SideEffect {
+            lastRoom.seen(screen, twoPanes)
+            lastMedia.seen(screen)
+        }
+        // Beside the list, a screen that takes another's place takes the reader's place with it: it
+        // goes on in the same pane, not at the top of the list.
+        val backStop = rememberReaderStop()
+        var opened by remember { mutableStateOf<Screen?>(null) }
+        LaunchedEffect(screen) {
+            val first = opened == null
+            opened = screen
+            if (twoPanes && !first) backStop.takeLost()
+            if (screen !is Screen.Viewer && screen !is Screen.Video) {
+                delay(CARDS_MS)
+                lastMedia.forget()
+            }
+        }
+        // Keyed: the place of what follows does not depend on what is above it. A `Scaffold` keeps the key of its
+        // place as it was when it was made, and what its screens save goes by that: one made before the first
+        // account was there (a server just added) saved the typed user name where the turned activity did not look.
+        key("frame") { CompositionLocalProvider(LocalWindowLayout provides window) {
+            CompositionLocalProvider(LocalLastRoom provides lastRoom, LocalLastMedia provides lastMedia, LocalBackStop provides backStop) { Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     // The list pane's place is always here, empty in one pane, so that the
                     // screen's pane keeps its place (and its state) when the panes change.
@@ -244,7 +268,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                         modifier = Modifier
                             .weight(1f)
                             .then(if (twoPanes) Modifier.consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)) else Modifier)
-                            .pane(SpokenRules.paneTitle(screen, names, placeholder = twoPanes, resolve = texts::resolve)),
+                            .pane(null)
+                            .then(if (title != null) Modifier.namedPane(title) else Modifier),
                         topBar = {
                             when {
                                 !barShown -> Unit
@@ -278,7 +303,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
                     }
                 }
             } }
-        }
+        } }
         val prefs by core.prefs.collectAsStateWithLifecycle()
         val shownPrefs = prefs
         // The room list's sheet of a room's actions, while the list is on screen (closed above
@@ -286,7 +311,8 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         if (listVisible) RoomSheetHost(core)
         // The own status's sheet, over its account screen (leaving that screen closes it).
         if (screen is Screen.Account && entry != null && entry.serverId == screen.serverId) {
-            key(entry) { StatusSheetHost(core, entry, timed?.snapshot?.me) }
+            // Its date and time pickers follow the window's height.
+            CompositionLocalProvider(LocalWindowLayout provides window) { key(entry) { StatusSheetHost(core, entry, timed?.snapshot?.me) } }
         }
         // A user's card, over the screen it was opened from (a change of the navigation closes it).
         UserCardHost(core)
@@ -328,7 +354,10 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
     }
 }
 
-/** A pane: read to its end before the next one, and [title] is said when its screen opens ([SpokenRules.paneTitle]). */
+/** How long a screen may take to show the card a picture was opened from. */
+private const val CARDS_MS = 1_000L
+
+/** A pane: read to its end before the next one, and [title] is said when its screen opens ([SpokenRules.paneTitle]); the screen's own is a [namedPane], so that the last name told is the screen's, not the list's beside it. */
 private fun Modifier.pane(title: String?): Modifier = semantics {
     isTraversalGroup = true
     if (title != null) paneTitle = title
@@ -480,7 +509,7 @@ private fun ScreenBar(
         // The viewer and the player draw their own bar over the picture.
         screen is Screen.Viewer || screen is Screen.Video -> Unit
         screen is Screen.Room && roomState != null -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
+            navigationIcon = { BackButton { core.backFrom(screen) } },
             title = { RoomTitle(core, screen.serverId, screen.rid, roomState) },
             actions = {
                 CallAction(core, screen)
@@ -489,23 +518,23 @@ private fun ScreenBar(
             },
         )
         screen is Screen.Thread && roomState != null -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
+            navigationIcon = { BackButton { core.backFrom(screen) } },
             title = { ThreadTitle(core, screen) },
             actions = { ThreadBellAction(core, screen) },
         )
         screen is Screen.ThreadList && roomState != null -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
+            navigationIcon = { BackButton { core.backFrom(screen) } },
             title = { ThreadListTitle(roomState) },
         )
         screen is Screen.Search -> MessageSearchBar(core, screen, roomState)
         screen is Screen.SearchAll -> SearchAllBar(core, screen)
         screen is Screen.Panel -> PanelBar(core, screen)
         screen is Screen.Opening -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = { Text(screen.opening.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() }) },
         )
         screen is Screen.Directory -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = {
                 Text(
                     str(R.string.directory_title),
@@ -516,7 +545,7 @@ private fun ScreenBar(
             },
         )
         screen is Screen.New -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = {
                 Text(
                     tr(NewRules.title(screen.kind)),
@@ -527,11 +556,11 @@ private fun ScreenBar(
             },
         )
         screen is Screen.Account -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = { Switcher(core, screen, start, accounts, entry) },
         )
         screen is Screen.AppSettings -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = {
                 Text(
                     str(R.string.settings_title),
@@ -543,7 +572,7 @@ private fun ScreenBar(
         )
         // The arrow goes through backFrom: with unsaved edits it asks first.
         screen is Screen.Profile -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.backFrom(screen) } },
+            navigationIcon = { BackButton { core.backFrom(screen) } },
             title = {
                 Text(
                     str(R.string.account_profile),
@@ -554,7 +583,7 @@ private fun ScreenBar(
             },
         )
         screen is Screen.Notices -> TopAppBar(
-            navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back)) { core.back(screen) } },
+            navigationIcon = { BackButton { core.back(screen) } },
             title = {
                 Text(
                     str(R.string.legal_third_party),
@@ -788,7 +817,8 @@ private fun WorkspaceMenu(
     Box {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable(onClickLabel = menuLabel, role = Role.Button) { open = true }.semantics { heading() },
+            // The ring beside the first letter, not over it.
+            modifier = Modifier.outset(4.dp).clickable(onClickLabel = menuLabel, role = Role.Button) { open = true }.semantics { heading() }.padding(4.dp),
         ) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             ExposedDropdownMenuDefaults.TrailingIcon(expanded = open)

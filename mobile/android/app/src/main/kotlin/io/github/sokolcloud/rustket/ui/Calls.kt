@@ -128,7 +128,7 @@ fun CallCardView(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
-            .focusGoesOn(card.button, toRow)
+            .focusGoesOn(card.button, lost = toRow)
             .padding(start = 24.dp, end = 24.dp, bottom = 6.dp)
             .widthIn(max = 320.dp)
             .fillMaxWidth()
@@ -190,7 +190,8 @@ private fun CardHead(card: CardModel, openMenu: (() -> Unit)?, menuLabel: String
                 second.orEmpty(),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                minLines = lines,
+                // Nothing to say: one line's place, whatever the font.
+                minLines = if (second == null) 1 else lines,
                 maxLines = lines,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -272,11 +273,12 @@ fun CallSheetHost(entry: AccountEntry, clock: () -> Long) {
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },
     )
-    ModalBottomSheet(onDismissRequest = model::dismiss, sheetState = sheet) {
+    ModalBottomSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(str(R.string.videoconf_start_title)), sheetState = sheet) {
+        SheetStays(!CallRules.canLeave(state))
         val scroll = rememberScrollState()
         val shown = CallRules.sheet(state)
         Column(
-            Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(scroll).sheetSides().padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.keyScroll(scroll) { scroll.viewportSize }, verticalArrangement = Arrangement.spacedBy(8.dp)) {

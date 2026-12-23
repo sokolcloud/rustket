@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,7 +40,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -88,6 +86,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
     if (!s.open) return
     ModalBottomSheet(
         onDismissRequest = { core.closeDeletion(entry.serverId) },
+        modifier = Modifier.sheetTitle(str(R.string.legal_delete_title)),
         sheetState = rememberSheetState(skipPartiallyExpanded = true),
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
@@ -99,9 +98,11 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
         val texts = remember { FocusRequester() }
         val field = remember { FocusRequester() }
         val cancel = remember { FocusRequester() }
+        val fieldStop = rememberReaderStop()
+        val errorStop = rememberReaderStop()
         Column(
             Modifier
-                .focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm)) {
+                .focusGoesOn(listOf(off, warned, screen.profile == null, screen.readFailure == null, s.confirm), field = fieldStop.takeUnless { off || warned }) {
                     when {
                         off -> cancel.requestFocus()
                         !warned -> field.requestFocus()
@@ -112,7 +113,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
                 .fillMaxWidth()
                 .imePadding()
                 .verticalScroll(scroll)
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -135,7 +136,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
                 return@Column
             }
             if (rooms == null && s.cleared && !s.sending) ClearedLine()
-            if (rooms == null) ConfirmField(model, s, field)
+            if (rooms == null) ConfirmField(model, s, field, fieldStop, errorStop)
             s.said?.let { Box(Modifier.intoViewWhen(it)) { ErrorLine(tr(it)) } }
             if (s.sending) Progress(str(R.string.mobile_delete_running), live = true)
             // Never off without a reason on screen, as the credentials' sheet.
@@ -153,7 +154,7 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
             if (rooms == null) {
                 Buttons(s, cancel, onCancel = model::cancel) {
                     // A refusal that emptied the password turns the button off: on to the field.
-                    DeleteButton(str(R.string.legal_delete_confirm), s.sending, canSubmit, lost = { field.requestFocus() }) { model.submit(relinquish = false) }
+                    DeleteButton(str(R.string.legal_delete_confirm), s.sending, canSubmit, field = if (s.error != null) errorStop else fieldStop, lost = { field.requestFocus() }) { model.submit(relinquish = false) }
                 }
             } else {
                 val gate = remember { ConfirmGate() }
@@ -210,15 +211,15 @@ private fun CancelButton(s: DeletionState, focus: FocusRequester, onClick: () ->
 
 /**
  * While the deletion runs ([busy]) it stays enabled, which keeps the keyboard's focus, and takes no
- * tap: the line above says what runs. [lost]: it is turned off with the focus in it.
+ * tap: the line above says what runs. [lost]: it is turned off with the focus in it, [field] as in [focusGoesOn].
  */
 @Composable
-private fun DeleteButton(label: String, busy: Boolean, enabled: Boolean, lost: () -> Unit, onClick: () -> Unit) {
+private fun DeleteButton(label: String, busy: Boolean, enabled: Boolean, field: ReaderStop? = null, lost: () -> Unit, onClick: () -> Unit) {
     Button(
         onClick = { if (SubmitRules.takesTap(busy, enabled)) onClick() },
         enabled = SubmitRules.enabled(busy, enabled),
         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
-        modifier = Modifier.heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(busy, enabled), lost),
+        modifier = Modifier.heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(busy, enabled), field = field, lost = lost),
     ) {
         Text(label)
     }
@@ -229,7 +230,7 @@ private fun DeleteButton(label: String, busy: Boolean, enabled: Boolean, lost: (
  * name (a plain one). The model holds the text and its value wins, as there.
  */
 @Composable
-private fun ConfirmField(model: DeleteModel, s: DeletionState, focus: FocusRequester) {
+private fun ConfirmField(model: DeleteModel, s: DeletionState, focus: FocusRequester, stop: ReaderStop, errorStop: ReaderStop) {
     val confirm = s.confirm
     // Another text asked for ([DeleteRules.confirmBy]) is another field: empty and hidden.
     val state = remember(s.visit, s.confirm, s.hidden) { TextFieldState(s.secret) }
@@ -253,9 +254,8 @@ private fun ConfirmField(model: DeleteModel, s: DeletionState, focus: FocusReque
     }
     val label = tr(DeleteRules.fieldLabel(s.confirm))
     val error = s.error?.let { tr(it) }
-    val supporting: (@Composable () -> Unit)? = error?.let { { Text(it) } }
-    // The error is read with its field.
-    val base = Modifier.fillMaxWidth().focusRequester(focus).semantics { if (error != null) error(error) }
+    val supporting: (@Composable () -> Unit)? = error?.let { { FieldErrorLine(it, s.error, errorStop) } }
+    val base = Modifier.fillMaxWidth().focusRequester(focus).readerStop(stop).fieldError(error, answer = true)
     val secure = DeleteRules.secure(s.confirm)
     val options = KeyboardOptions(
         capitalization = KeyboardCapitalization.None,

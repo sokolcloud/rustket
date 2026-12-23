@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,26 +45,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
@@ -108,8 +112,11 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A picked item of another app's provider. Only a `content://` address of another app is read:
@@ -244,14 +251,13 @@ fun AttachButton(onClick: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachSheet(attach: Attach, warning: LocalizedText?, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
-        // The sheet has no title: it is named as the button that opened it.
-        val title = str(R.string.mobile_attach_button)
+    // The sheet shows no title: it is named as the button that opened it.
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_attach_button)), sheetState = rememberSheetState(skipPartiallyExpanded = true)) {
         Column(
-            Modifier.semantics { paneTitle = title }
+            Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .sheetSides()
                 .padding(bottom = 8.dp),
         ) {
             if (warning != null) {
@@ -319,9 +325,15 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
         confirmValueChange = { it != SheetValue.Hidden || !sending },
     )
     val window = LocalWindowLayout.current
-    val buttonsScroll = SheetRules.buttonsScroll(window.heightDp, window.keyboard)
-    ModalBottomSheet(onDismissRequest = sheet::dismiss, sheetState = sheetState) {
-        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    val message = remember { FocusRequester() }
+    // With the keyboard's keys they stay where they are when the field leaves (its bar goes then): a button that moved would lose the focus.
+    val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val buttonsScroll = SheetRules.buttonsScroll(window.heightDp, window.keyboard || keys)
+    ModalBottomSheet(onDismissRequest = sheet::dismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_send_files_title)), sheetState = sheetState) {
+        SheetStays(state.sending)
+        // Of this window: a stop made outside of the sheet would be looked for behind it.
+        val messageStop = rememberReaderStop()
+        Column(Modifier.fillMaxWidth().imePadding().sheetSides().padding(horizontal = 16.dp, vertical = 8.dp)) {
             // One scroll for all but the buttons, so that a large font reaches the field and every file.
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Text(
@@ -330,8 +342,11 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
                     modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
                 )
                 FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
-                for (item in state.items) {
-                    key(item.key) { SheetLine(item, route, enabled = !state.sending) { sheet.remove(item.key) } }
+                // A file taken out goes with its button: on to the message.
+                Column(Modifier.focusGoesOn(state.items.map { it.key }, field = messageStop) { message.requestFocus() }) {
+                    for (item in state.items) {
+                        key(item.key) { SheetLine(item, route, enabled = !state.sending) { sheet.remove(item.key) } }
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 var value by remember(sheet) { mutableStateOf(TextFieldValue(state.text, TextRange(state.text.length))) }
@@ -342,14 +357,15 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?) {
                 TextField(
                     value = value,
                     onValueChange = {
-                        value = it
-                        sheet.setText(it.text)
+                        // The cursor and the end of the keyboard's underline are taken also while it is sent.
+                        if (!state.sending || it.text == value.text) value = it
+                        if (!state.sending) sheet.setText(it.text)
                     },
                     placeholder = { Text(hint) },
                     maxLines = 4,
-                    readOnly = state.sending,
+                    readOnly = fieldReadOnly(state.sending),
                     shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.fillMaxWidth().ctrlEnter(sheet::send).tabLeaves().fieldHint(value.text, hint),
+                    modifier = Modifier.fillMaxWidth().focusRequester(message).readerStop(messageStop).ctrlEnter(sheet::send).tabLeaves().fieldHint(value.text, hint),
                 )
                 if (buttonsScroll) SheetButtons(state, sheet)
             }
@@ -503,8 +519,17 @@ fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, on
     val lines = remember(rows, header?.send, header?.uploadMaxBytes) {
         UploadStrip.lines(rows, header?.send, header?.uploadMaxBytes?.toSafeLong())
     }
+    val tries by session.uploadTries.collectAsStateWithLifecycle()
+    // "Retry" or "Discard" went with its press, also where a screen reader pressed it without the input focus.
+    var pressed by remember { mutableStateOf<String?>(null) }
+    val gone = pressed != null && lines.none { it.id == pressed && it.failed != null }
+    LaunchedEffect(gone) {
+        if (!gone) return@LaunchedEffect
+        onLeft()
+        pressed = null
+    }
     val title = str(R.string.mobile_uploads_title)
-    Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, onLeft)) {
+    Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, lost = onLeft)) {
         if (lines.isEmpty()) return@Box
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -514,15 +539,37 @@ fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, on
                     .semantics { contentDescription = title }
                     .padding(vertical = 4.dp),
             ) {
-                for (line in lines) UploadLineView(line, busy = line.id in busy, session)
+                // By its upload: a row that goes takes its buttons with it. Without the key the next
+                // upload's Discard would stand in its place, with the keyboard's focus on it.
+                for (line in lines) key(line.id) {
+                    UploadLineView(line, busy = line.id in busy, tries = tries[line.id] ?: 0, session, onPress = { pressed = line.id }, onRefused = { pressed = null })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession) {
+private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session: RoomSession, onPress: () -> Unit, onRefused: () -> Unit) {
     val working = str(R.string.mobile_details_busy)
+    // The answered "Retry" whose refusal stands here. It can come at once with the same text; what the try
+    // showed meanwhile, if anything, comes a moment after its answer. An upload that runs on is answered:
+    // what stops it later is told where the reader is.
+    var refused by remember { mutableStateOf<Int?>(null) }
+    var answered by remember { mutableIntStateOf(tries) }
+    val retried = tries != answered
+    val failure by rememberUpdatedState(line.failed)
+    LaunchedEffect(tries) {
+        refused = null
+        if (!retried) return@LaunchedEffect
+        delay(REFUSED_MS)
+        if (withTimeoutOrNull(ANSWER_MS) { snapshotFlow { failure }.first { it != null } } == null) {
+            answered = tries
+        } else {
+            refused = tries
+            onRefused()
+        }
+    }
     // A large font leaves the text no room beside the two buttons.
     val under = LargeFont.uploadButtonsUnder(LocalDensity.current.fontScale, LocalWindowLayout.current.heightDp)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp)) {
@@ -531,9 +578,11 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession
             val failed = line.failed
             if (failed != null) {
                 val reason = problemText(failed)
-                ErrorLine(reason, spoken = SpokenRules.about(line.name, reason))
+                val spoken = SpokenRules.about(line.name, reason)
+                // Refused again on "Retry": a screen reader goes to it. A later failure does not take it away.
+                ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)
                 if (under) {
-                    FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { FailedUploadButtons(line, busy, session) }
+                    FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { FailedUploadButtons(line, busy, session, onPress) }
                 }
             } else {
                 val progress = line.progress
@@ -547,7 +596,7 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession
             }
         }
         if (line.failed != null) {
-            if (!under) FailedUploadButtons(line, busy, session)
+            if (!under) FailedUploadButtons(line, busy, session, onPress)
         } else {
             IconButton(onClick = { if (!busy) session.cancelUpload(line.id) }, modifier = Modifier.semantics { if (busy) stateDescription = working }) {
                 Icon(AppIcons.Close, contentDescription = tr(text("mobile.uploads.cancel", "name" to line.name)))
@@ -556,17 +605,33 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, session: RoomSession
     }
 }
 
+/** How long after the answer to a "Retry" the upload may still show what it did before. */
+private const val REFUSED_MS = 150L
+
+/** How long after that an upload that failed again still answers the "Retry". */
+private const val ANSWER_MS = 850L
+
 /** "Retry" and "Discard" of a failed upload, read with the file's name. While its call runs they stay on (the keyboard's focus) and take no tap. */
 @Composable
-private fun FailedUploadButtons(line: UploadLine, busy: Boolean, session: RoomSession) {
+private fun FailedUploadButtons(line: UploadLine, busy: Boolean, session: RoomSession, onPress: () -> Unit) {
     val retry = str(R.string.mobile_uploads_retry, line.name)
     val discard = str(R.string.mobile_uploads_discard, line.name)
     val working = str(R.string.mobile_details_busy)
     val said = Modifier.semantics { if (busy) stateDescription = working }
-    TextButton(onClick = { if (!busy) session.retryUpload(line.id) }, modifier = said) {
+    TextButton(onClick = {
+        if (!busy) {
+            onPress()
+            session.retryUpload(line.id)
+        }
+    }, modifier = said) {
         Text(str(R.string.room_timeline_retry), modifier = Modifier.semantics { contentDescription = retry })
     }
-    TextButton(onClick = { if (!busy) session.discardUpload(line.id) }, modifier = said) {
+    TextButton(onClick = {
+        if (!busy) {
+            onPress()
+            session.discardUpload(line.id)
+        }
+    }, modifier = said) {
         Text(str(R.string.room_timeline_discard), modifier = Modifier.semantics { contentDescription = discard })
     }
 }

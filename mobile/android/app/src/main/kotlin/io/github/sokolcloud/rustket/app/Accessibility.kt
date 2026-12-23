@@ -16,8 +16,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+/** Where a screen reader stands beside the stop it was sent to: at the [TOP] are the screen's first controls. */
+enum class ReaderPlace { STOP, TOP, ELSEWHERE, NOWHERE }
+
 /** What a screen reader is told, decided here (mobile/android/README.md, "Accessibility"). Nothing of it is ever logged. */
 object SpokenRules {
+    /**
+     * Whether a screen reader that was sent to a stop is brought back to it from [place], where it stands
+     * a moment later; null: not now, false: the person took it on. After a press [byKey] the input focus
+     * may take it anywhere, after a touch only to the screen's top.
+     */
+    fun readerHeld(byKey: Boolean, place: ReaderPlace): Boolean? = when (place) {
+        ReaderPlace.STOP -> null
+        ReaderPlace.TOP -> true
+        // In another window (the soft keyboard), or on its way.
+        ReaderPlace.NOWHERE -> if (byKey) true else null
+        ReaderPlace.ELSEWHERE -> byKey
+    }
+
     /** A field's hint once something is typed; while the field is empty its placeholder is read. */
     fun hint(text: CharSequence, hint: String): String? = hint.takeIf { text.isNotEmpty() }
 
@@ -54,6 +70,13 @@ object SpokenRules {
     /** [outcome] of a paged list as it is now; null while a page is asked, and for a failure, whose own line is live. */
     fun outcome(s: PagedState<*>, nothing: LocalizedText, messages: Boolean = false): LocalizedText? =
         if (!s.loaded || s.loading || s.error != null) null else outcome(s.total?.toLong(), s.hits.size, s.nextOffset != null, nothing, messages)
+
+    /**
+     * What a field with [error] says of it by itself. Nothing (it only is invalid) where the line under it
+     * says it: the refusal of what was sent ([answer]), to which the reader goes, and any error where the
+     * phone's voice, which reads a field's own, is not of the app's language ([sameVoice]).
+     */
+    fun fieldError(error: String?, answer: Boolean, sameVoice: Boolean): String? = error?.let { if (answer || !sameVoice) "" else it }
 
     /** A status text that was just set, after [status] (the word "Status"); a cleared one: the [presence] that is left. */
     fun statusSet(status: String, typed: String, presence: String?): String? = (said(typed) ?: presence)?.let { about(status, it) }
@@ -284,6 +307,39 @@ class LastRoom {
 }
 
 /**
+ * The picture or video the viewer or the player showed, for a screen reader: it goes back to the
+ * card that opened it ([OpenMedia.card]; a message and its quote show the same picture). Main thread.
+ */
+class LastMedia {
+    private var url: String? = null
+    private var card: String? = null
+
+    /** [screen] is shown. */
+    fun seen(screen: Screen) {
+        val media = when (screen) {
+            is Screen.Viewer -> screen.media
+            is Screen.Video -> screen.media
+            else -> return
+        }
+        url = media.url
+        card = media.card
+    }
+
+    /** Whether it was [url], and no card took it yet. */
+    fun isOf(url: String): Boolean = this.url == url
+
+    /** Whether [card] of [url] is the one to go back to; null: any card of it, the first that asks. */
+    fun take(url: String, card: String? = null): Boolean =
+        (isOf(url) && (card == null || this.card == null || this.card == card)).also { if (it) forget() }
+
+    /** The screen under it is there: a card that scrolls in later takes nothing. */
+    fun forget() {
+        url = null
+        card = null
+    }
+}
+
+/**
  * When a card's failure is said ([SpokenRules.failedNow]), once each. A second failure right after
  * a try may never show anything in between (the states are conflated), so a try of the user's
  * ([tried]) counts as "not failed".
@@ -509,17 +565,44 @@ object LargeFont {
 
     /** Whether a failed upload's buttons stand under its text; a low window has no height for that. */
     fun uploadButtonsUnder(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp >= QuoteBars.LOW_WINDOW_DP
+
+    /** Whether a dialog's title scrolls with its text: over it, with long buttons under each other, it leaves the text no room in a low window. */
+    fun titleScrolls(scale: Float, windowHeightDp: Int): Boolean = scale >= 1.3f && windowHeightDp < QuoteBars.LOW_WINDOW_DP
 }
 
 object SheetRules {
     /** Whether a tall sheet opens at its whole height: what lies below a half one is reached neither by Tab nor surely by a screen reader. */
     fun whole(touchExploration: Boolean, keyboard: Boolean): Boolean = touchExploration || keyboard
 
+    /**
+     * What a sheet of [sheet] px keeps free at a side where a bar or the cut-out covers [covered] px of
+     * the window of [window] px: only what lies over the sheet, which stands in the window's middle.
+     */
+    fun side(covered: Int, window: Int, sheet: Int): Int = (covered - (window - sheet).coerceAtLeast(0) / 2).coerceAtLeast(0)
+
     /** Whether a notice stays until it is dismissed: one with an [action], for a person who needs time to reach it. */
     fun noticeStays(action: Boolean, touchExploration: Boolean, keyboard: Boolean): Boolean = action && (touchExploration || keyboard)
 
     /** Whether a sheet's buttons scroll with the rest instead of staying on screen: where the keyboard leaves no height for both. */
     fun buttonsScroll(windowHeightDp: Int, keyboard: Boolean): Boolean = keyboard && windowHeightDp < QuoteBars.LOW_WINDOW_DP
+}
+
+/** Which of Material's forms of its date and time pickers stands on screen: the calendar and the clock, or the typed ones. */
+object PickerRules {
+    /** Under this height (dp) neither the calendar (568) nor the upright clock fits between the system's bars. */
+    const val LOW_DP = 640
+
+    fun low(windowHeightDp: Int): Boolean = windowHeightDp < LOW_DP
+
+    /**
+     * Whether the time is typed: in a [low] window always; else what the user [asked] for with the
+     * switch, and until then where the clock's hand serves nobody (a keyboard cannot turn it) or its
+     * figures do not grow with the font.
+     */
+    fun timeTyped(low: Boolean, keyboard: Boolean, scale: Float, asked: Boolean?): Boolean = low || (asked ?: timeSwitch(false, keyboard, scale))
+
+    /** Whether Material's switch between the clock and the typed time is offered: where both serve. */
+    fun timeSwitch(low: Boolean, keyboard: Boolean, scale: Float): Boolean = !low && (keyboard || scale >= 1.3f)
 }
 
 /** What Tab does in a field of several lines ([FocusKeys.tab]). */
@@ -562,10 +645,31 @@ object FocusKeys {
 object SubmitRules {
     /**
      * Whether a field takes the focus while its form is sent ([busy]): with the keys of a
-     * [keyboard], whose place it is. At a touch it is disabled: it would open the soft keyboard
-     * again when the answer comes.
+     * [keyboard], whose place it is, and under a [reader], whose own place would go with the focus.
+     * At a touch it is disabled: it would open the soft keyboard again when the answer comes.
      */
-    fun fieldEnabled(busy: Boolean, keyboard: Boolean): Boolean = !busy || keyboard
+    fun fieldEnabled(busy: Boolean, keyboard: Boolean, reader: Boolean): Boolean = !busy || keyboard || reader
+
+    /**
+     * Whether a field that keeps the focus while its form is sent ([busy]) is read-only then. Not under a
+     * [reader]: a field that is no longer read-only opens the soft keyboard that was closed. Its edits are refused.
+     */
+    fun fieldReadOnly(busy: Boolean, reader: Boolean): Boolean = busy && !reader
+
+    /**
+     * Whether the focus may be put into a text field without the person asking: with the keys of a
+     * [keyboard]. Under a [reader] only just after a control was pressed by a key ([pressedMsAgo],
+     * null: never): it puts the app into the keyboard's input mode by itself, and the field would
+     * open the soft keyboard that was closed. The reader itself is sent there too (`focusGoesOn`).
+     */
+    fun fieldKeys(keyboard: Boolean, reader: Boolean, pressedMsAgo: Long?): Boolean =
+        keyboard && (!reader || pressedByKey(pressedMsAgo))
+
+    /** Whether what goes on now answers a press by a key, [msAgo] (null: never). */
+    fun pressedByKey(msAgo: Long?): Boolean = msAgo != null && msAgo in 0..PRESSED_MS
+
+    /** How long what a key pressed may take to answer (a sign-in, a save) for the answer still to be that key's. */
+    const val PRESSED_MS = 15_000L
 
     fun enabled(busy: Boolean, enabled: Boolean): Boolean = busy || enabled
 
