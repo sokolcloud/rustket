@@ -172,6 +172,9 @@ pub(crate) struct AccountShared {
     actor: Mutex<ActorLink>,
     #[cfg(test)]
     pub(crate) supervisor_gate: Mutex<Option<SupervisorGate>>,
+    /// The next `send_life` panics with the link locked.
+    #[cfg(test)]
+    life_fault: AtomicBool,
 }
 
 impl AccountShared {
@@ -204,6 +207,8 @@ impl AccountShared {
             actor: Mutex::default(),
             #[cfg(test)]
             supervisor_gate: Mutex::new(None),
+            #[cfg(test)]
+            life_fault: AtomicBool::new(false),
         })
     }
 
@@ -256,6 +261,12 @@ impl AccountShared {
     /// only a oneshot sender.
     pub(crate) fn send_life(&self, cmd: lifecycle::LifeCmd) -> bool {
         let link = self.link();
+        #[cfg(test)]
+        assert!(
+            !self.life_fault.swap(false, Ordering::SeqCst),
+            "{}",
+            lifecycle::FAULT
+        );
         link.tx
             .as_ref()
             .is_some_and(|tx| tx.send(Cmd::Life(cmd)).is_ok())

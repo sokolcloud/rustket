@@ -15,6 +15,7 @@
 //! it.
 
 use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -145,7 +146,14 @@ pub(crate) struct NetState {
     suspended: AtomicBool,
     /// The app-wide debounce. A leaf lock.
     net: Mutex<NetDebounce>,
+    /// The next guarded call panics with `net` locked.
+    #[cfg(test)]
+    fault: AtomicBool,
 }
+
+/// The payload of the tests' panics: never in a log line.
+#[cfg(test)]
+pub(super) const FAULT: &str = "payload that quotes a value";
 
 #[derive(Default)]
 struct NetDebounce {
@@ -230,6 +238,15 @@ impl NetState {
     /// A suspension or an offline report cancels a deferred pass.
     fn cancel_deferred(&self) {
         self.debounce().deferred = None;
+    }
+
+    /// Panics once when `fault` is set, with the debounce's lock held.
+    #[cfg(test)]
+    fn trip(&self) {
+        if self.fault.swap(false, Ordering::SeqCst) {
+            let _held = self.debounce();
+            panic!("{FAULT}");
+        }
     }
 
     /// Sets the app's flag as `suspend` and `resume` do.
@@ -612,8 +629,11 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
             let answering = answering.clone();
             let (reply, ack) = oneshot::channel();
             // Not taken by an actor that ended: the answer fails at once, and
-            // a token write it left is awaited all the same.
-            a.shared.send_life(LifeCmd::Suspend { reply });
+            // a token write it left is awaited all the same. One account's
+            // panic counts the same and spares the others.
+            guard(SUSPEND, || {
+                a.shared.send_life(LifeCmd::Suspend { reply });
+            });
             let written = a.shared.token_writes.ended();
             (a.server_id.clone(), ack, answering, written)
         })
@@ -703,6 +723,20 @@ fn flush_limit(deadline: tokio::time::Instant, now: tokio::time::Instant) -> Dur
     CACHE_FLUSH.min(deadline.saturating_duration_since(now))
 }
 
+/// Runs `f`, the work of exported call `call` (or its part for one account),
+/// that has no error to return: a panic would end an iOS app (the Swift
+/// bindings call it with `try!`). It is logged by the call's name only, the
+/// payload may quote a value.
+///
+/// What it leaves is usable: every lock taken here takes a poisoned one as it
+/// is, and an account not told of a suspension's end or a network change is
+/// told by the next `resume` or report.
+fn guard(call: &'static str, f: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+        tracing::error!(call, "a call panicked");
+    }
+}
+
 #[uniffi::export]
 impl Rustket {
     /// The app goes to the background. Call it from iOS's
@@ -754,16 +788,16 @@ impl Rustket {
     /// that died in the background may still look connected). Before
     /// `start` it only undoes `begin_suspended`.
     pub fn resume(&self) {
-        // Cleared first, also before `start`: an account that `start` sets up
-        // after this reads it as cleared, one set up before is in the list
-        // (the flag is read under the `accounts` lock that the list takes).
-        self.shared.net.suspended.store(false, Ordering::SeqCst);
-        if !self.shared.config.is_loaded() {
-            return;
-        }
-        for a in self.shared.account_handles() {
-            a.shared.send_life(LifeCmd::Resume);
-        }
+        self.guarded(RESUME, || {
+            // Cleared first, also before `start`: an account that `start` sets
+            // up after this reads it as cleared, one set up before is in the
+            // list (the flag is read under the `accounts` lock that the list
+            // takes).
+            self.shared.net.suspended.store(false, Ordering::SeqCst);
+            if self.shared.config.is_loaded() {
+                tell_all(&self.shared, RESUME, || LifeCmd::Resume);
+            }
+        });
     }
 
     /// The device's network reachability changed; call it from the
@@ -778,7 +812,9 @@ impl Rustket {
     /// Wi-Fi to cellular is never lost. Ignored while suspended, and a
     /// suspension drops what was waiting; nothing before `start`.
     pub fn network_changed(&self, online: bool) {
-        self.network_changed_at(online, Instant::now());
+        self.guarded(NETWORK_CHANGED, || {
+            self.network_changed_at(online, Instant::now());
+        });
     }
 
     /// For a process started without a screen (Android starts the app's
@@ -790,14 +826,29 @@ impl Rustket {
     /// asks for them. `push_note` works meanwhile. Ignored once `start` has
     /// loaded the config (use `suspend` then).
     pub fn begin_suspended(&self) {
-        if self.shared.config.is_loaded() {
-            return;
-        }
-        self.shared.net.suspended.store(true, Ordering::SeqCst);
+        self.guarded(BEGIN_SUSPENDED, || {
+            if !self.shared.config.is_loaded() {
+                self.shared.net.suspended.store(true, Ordering::SeqCst);
+            }
+        });
     }
 }
 
+const RESUME: &str = "Rustket.resume";
+const NETWORK_CHANGED: &str = "Rustket.network_changed";
+const BEGIN_SUSPENDED: &str = "Rustket.begin_suspended";
+const SUSPEND: &str = "Rustket.suspend";
+
 impl Rustket {
+    /// [`guard`] around the whole of `call`.
+    fn guarded(&self, call: &'static str, f: impl FnOnce()) {
+        guard(call, || {
+            #[cfg(test)]
+            self.shared.net.trip();
+            f();
+        });
+    }
+
     /// `network_changed` with the moment of the report given.
     fn network_changed_at(&self, online: bool, now: Instant) {
         if !self.shared.config.is_loaded() {
@@ -826,8 +877,16 @@ impl Rustket {
 }
 
 fn tell_network(app: &AppShared) {
+    tell_all(app, NETWORK_CHANGED, || LifeCmd::Network);
+}
+
+/// Sends every account `cmd` for `call`, each under its own [`guard`]: one
+/// account's fault does not keep the others from hearing it.
+fn tell_all(app: &AppShared, call: &'static str, cmd: impl Fn() -> LifeCmd) {
     for a in app.account_handles() {
-        a.shared.send_life(LifeCmd::Network);
+        guard(call, || {
+            a.shared.send_life(cmd());
+        });
     }
 }
 
@@ -846,6 +905,7 @@ mod tests {
     use crate::account::session::SessionDone;
     use crate::account::{Account, AccountShared};
     use crate::dto::account::SyncStatus;
+    use crate::logging::{LogLevel, LogSink, SinkLayer};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -1654,6 +1714,136 @@ mod tests {
         assert!(shared.send_life(LifeCmd::Resume));
         assert!(matches!(rx.try_recv(), Ok(Cmd::Life(LifeCmd::Resume))));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[derive(Default)]
+    struct Lines(Mutex<Vec<(LogLevel, String)>>);
+
+    impl LogSink for Lines {
+        fn log(&self, level: LogLevel, _: String, message: String) -> Result<(), FfiError> {
+            self.0.lock().unwrap().push((level, message));
+            Ok(())
+        }
+    }
+
+    /// What `f` logs on this thread at `Warn` or above.
+    fn logged(f: impl FnOnce()) -> Vec<(LogLevel, String)> {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let lines = Arc::new(Lines::default());
+        let (layer, thread) = SinkLayer::start(lines.clone(), LogLevel::Warn).unwrap();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), f);
+        thread.join().unwrap();
+        std::mem::take(&mut *lines.0.lock().unwrap())
+    }
+
+    fn panicked(call: &str) -> Vec<(LogLevel, String)> {
+        vec![(LogLevel::Error, format!("a call panicked call={call}"))]
+    }
+
+    /// An account in the app's list whose commands the test receives.
+    fn listed_account(
+        app: &Arc<AppShared>,
+        id: &str,
+    ) -> (Arc<AccountShared>, mpsc::UnboundedReceiver<Cmd>) {
+        let server_id = ServerId(id.into());
+        let shared = AccountShared::new(server_id.clone(), app.notifier.handle());
+        let (tx, rx) = mpsc::unbounded_channel();
+        shared.link().tx = Some(tx);
+        let account = Arc::new(Account {
+            server_id: server_id.clone(),
+            app: Arc::downgrade(app),
+            shared: shared.clone(),
+        });
+        app.accounts_lock().insert(server_id, account);
+        (shared, rx)
+    }
+
+    /// Each call that panics inside returns, logs its name and not the
+    /// payload, and works the next time (the lock held at the panic is
+    /// poisoned).
+    #[test]
+    fn a_panicking_lifecycle_call_returns() {
+        let fault = |app: &AppShared| app.net.fault.store(true, Ordering::SeqCst);
+
+        // Before `start`.
+        let base = crate::test_dirs::base("lifecycle");
+        let dir = |n: &str| base.join(n).to_string_lossy().into_owned();
+        let early = Rustket::with_memory_secrets(crate::HostDirs {
+            config_dir: dir("config"),
+            data_dir: dir("data"),
+            cache_dir: dir("cache"),
+        })
+        .unwrap();
+        fault(&early.shared);
+        assert_eq!(
+            logged(|| early.begin_suspended()),
+            panicked(BEGIN_SUSPENDED)
+        );
+        assert!(!early.shared.net.is_suspended());
+        assert!(logged(|| early.begin_suspended()).is_empty());
+        assert!(early.shared.net.is_suspended());
+
+        let (rk, app, _listener) = app();
+        let (_shared, mut cmds) = listed_account(&app, "s1");
+        app.net.set_suspended_for_tests(true);
+        fault(&app);
+        assert_eq!(logged(|| rk.resume()), panicked(RESUME));
+        assert!(cmds.try_recv().is_err());
+        assert!(logged(|| rk.resume()).is_empty());
+        assert!(!app.net.is_suspended());
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Life(LifeCmd::Resume))));
+
+        fault(&app);
+        let lines = logged(|| rk.network_changed(true));
+        assert_eq!(lines, panicked(NETWORK_CHANGED));
+        assert!(cmds.try_recv().is_err());
+        assert!(logged(|| rk.network_changed(true)).is_empty());
+        assert!(matches!(cmds.try_recv(), Ok(Cmd::Life(LifeCmd::Network))));
+    }
+
+    /// One account's panic, with its link locked, does not keep the next
+    /// account from hearing the call, and the next call reaches both.
+    #[test]
+    fn one_accounts_panic_spares_the_others() {
+        let (rk, app, _listener) = app();
+        let (faulty, mut first) = listed_account(&app, "s1");
+        let (_shared, mut second) = listed_account(&app, "s2");
+        let is_resume = |c: &Cmd| matches!(c, Cmd::Life(LifeCmd::Resume));
+        let is_network = |c: &Cmd| matches!(c, Cmd::Life(LifeCmd::Network));
+
+        app.net.set_suspended_for_tests(true);
+        faulty.life_fault.store(true, Ordering::SeqCst);
+        assert_eq!(logged(|| rk.resume()), panicked(RESUME));
+        assert!(!app.net.is_suspended());
+        assert!(first.try_recv().is_err());
+        assert!(is_resume(&second.try_recv().unwrap()));
+        assert!(logged(|| rk.resume()).is_empty());
+        assert!(is_resume(&first.try_recv().unwrap()));
+        assert!(is_resume(&second.try_recv().unwrap()));
+
+        faulty.life_fault.store(true, Ordering::SeqCst);
+        let lines = logged(|| rk.network_changed(true));
+        assert_eq!(lines, panicked(NETWORK_CHANGED));
+        assert!(first.try_recv().is_err());
+        assert!(is_network(&second.try_recv().unwrap()));
+        // Out of the app's interval.
+        app.net.debounce().last = None;
+        assert!(logged(|| rk.network_changed(true)).is_empty());
+        assert!(is_network(&first.try_recv().unwrap()));
+        assert!(is_network(&second.try_recv().unwrap()));
+
+        faulty.life_fault.store(true, Ordering::SeqCst);
+        let (done, told) = runtime::runtime().unwrap().block_on(async {
+            tokio::join!(suspend_all(app.clone()), async {
+                matches!(
+                    second.recv().await,
+                    Some(Cmd::Life(LifeCmd::Suspend { .. }))
+                )
+            })
+        });
+        assert!(done.is_ok() && told);
+        assert!(first.try_recv().is_err());
+        assert!(app.net.is_suspended());
     }
 
     /// With the `Rustket` gone the actor is about to end: a `Resume` or

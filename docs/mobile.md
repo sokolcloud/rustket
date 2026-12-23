@@ -388,7 +388,9 @@ serves from the parent room while their URLs stay the same),
 `TokenNotSaved` (signed in, but the next start asks to sign in again),
 `SecretsNotDeleted` (signed out, the token's delete is retried later),
 `UploadFailed { rid, tmid }` (an upload failed while no handle of its room
-or thread was open: Sending files). A
+or thread was open: Sending files). `SignedOut` and `BrowserLoginEnded` are
+raised only after the state that shows them is published: `state()` read
+inside the callback is at least that new. A
 notice goes to the observer that is set when the callback thread delivers
 it, not when it is raised: one still queued when the observer is removed or
 replaced is lost or reaches the new one, one raised while none is set
@@ -5286,7 +5288,7 @@ the browser or in the provider's own app. The rules are the core's
   Either way `state()` shows `SignedOut` when it returns.
 - A session the server ends (a token rejected at start or by a sync, a
   forced logout, an expiry) does the same local part without a revoke and
-  raises the `SignedOut { reason }` notice.
+  raises the `SignedOut { reason }` notice, once `state()` shows it.
 - A deletion of the own account and a reset of the own encryption keys do
   the local part of `logout` once the server confirmed them, without a
   revoke (the server dropped every token) and without a notice.

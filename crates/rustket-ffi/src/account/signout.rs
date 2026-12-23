@@ -201,7 +201,8 @@ fn purge_for(actor: &Actor, uid: Option<&str>, pending: bool) {
 /// The server no longer accepts the account's token (the desktop's
 /// `logged_out`): forgets the credentials and the workspace, records the
 /// account's secrets for deletion and purges them, shows the login screen
-/// with the reason and tells the observer.
+/// with the reason and tells the observer once the state that shows it is
+/// published.
 pub(super) fn logged_out(actor: &mut Actor, raw_reason: &str) {
     let Some(credentials) = actor.credentials.take() else {
         return;
@@ -215,8 +216,9 @@ pub(super) fn logged_out(actor: &mut Actor, raw_reason: &str) {
     actor.phase = AccountPhase::SignedOut {
         reason: Some(reason),
     };
-    actor.shared.notice(AccountNotice::SignedOut { reason });
     login::reload_options(actor);
+    actor.publish_state();
+    actor.shared.notice(AccountNotice::SignedOut { reason });
     purge_for(actor, Some(&credentials.user_id), false);
     // Nobody waits for these: they run on by themselves.
     drop(download::signed_out(actor));
@@ -810,6 +812,7 @@ mod tests {
     use super::*;
     use crate::HostDirs;
     use crate::account::restore::StartMode;
+    use crate::dto::account::AccountSnapshot;
 
     fn dirs() -> HostDirs {
         let base = crate::test_dirs::base("signout");
@@ -1208,6 +1211,86 @@ mod tests {
         k.wait_idle();
         assert_eq!(k.store.gets.load(Ordering::SeqCst), gets + 1);
         assert!(k.listed().is_empty());
+    }
+
+    #[derive(Debug)]
+    enum Heard {
+        State(AccountSnapshot),
+        /// A `SignedOut` notice, with what `state()` says inside its callback.
+        SignedOut(AccountSnapshot),
+    }
+
+    struct StateAtNotice {
+        account: Arc<Account>,
+        heard: std::sync::mpsc::Sender<Heard>,
+    }
+
+    impl crate::AccountObserver for StateAtNotice {
+        fn on_state(&self, state: AccountSnapshot) -> Result<(), FfiError> {
+            let _ = self.heard.send(Heard::State(state));
+            Ok(())
+        }
+        fn on_room_list(&self, _: crate::RoomListSnapshot) -> Result<(), FfiError> {
+            Ok(())
+        }
+        fn on_notice(&self, notice: AccountNotice) -> Result<(), FfiError> {
+            if matches!(notice, AccountNotice::SignedOut { .. }) {
+                let _ = self.heard.send(Heard::SignedOut(self.account.state()));
+            }
+            Ok(())
+        }
+    }
+
+    /// The server ends the session: the host hears the signed-out state,
+    /// published once, then the notice, and reads that state inside it. The
+    /// actor does not run, so nothing publishes after the handler. The order
+    /// of the callbacks is the order in which they were queued, so a notice
+    /// raised before the publish fails whichever thread is faster.
+    #[test]
+    fn the_sign_out_notice_follows_its_state() {
+        let mut k = Kept::new();
+        k.actor.credentials = Some(Credentials::new("u1", "token-1"));
+        k.actor.phase = AccountPhase::SignedIn;
+        k.actor.publish_state();
+        let account = Arc::new(Account {
+            server_id: k.sid.clone(),
+            app: Arc::downgrade(&k.app),
+            shared: k.actor.shared.clone(),
+        });
+        let before = account.state();
+        assert_eq!(before.phase, AccountPhase::SignedIn);
+        let (heard_tx, heard) = std::sync::mpsc::channel();
+        account.set_observer(Some(Arc::new(StateAtNotice {
+            account: account.clone(),
+            heard: heard_tx,
+        })));
+        // No delivery is left in the queue that could carry the new state.
+        let (idle_tx, idle) = std::sync::mpsc::channel();
+        assert!(k.app.notifier.handle().run(move || {
+            let _ = idle_tx.send(());
+        }));
+        idle.recv_timeout(HELD).expect("the callback thread hangs");
+        while heard.try_recv().is_ok() {}
+
+        k.end_session("u1");
+        let first = heard.recv_timeout(HELD).expect("no state");
+        let second = heard.recv_timeout(HELD).expect("no notice");
+        // The observer holds the account.
+        account.set_observer(None);
+        let (Heard::State(delivered), Heard::SignedOut(read)) = (&first, &second) else {
+            panic!("the notice came first: {first:?}, {second:?}");
+        };
+        for state in [delivered, read] {
+            assert_eq!(
+                state.phase,
+                AccountPhase::SignedOut {
+                    reason: Some(SignedOutReason::Rejected)
+                }
+            );
+            assert!(state.login.is_some() && state.me.is_none());
+        }
+        k.actor.publish_state();
+        assert_eq!(account.state().revision, before.revision + 1);
     }
 
     /// Between taking the account out and removing the config entry, a

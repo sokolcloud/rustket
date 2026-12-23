@@ -715,6 +715,7 @@ pub struct LoginScreen {
 }
 
 /// One-off events of an account, delivered in order and never coalesced.
+/// `SignedOut`: the server ended the session; `state()` shows it by then.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AccountNotice {
     SignedOut {
