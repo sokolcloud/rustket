@@ -36,7 +36,7 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 | M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app uses the start and the server part. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
 | M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, copy link, edit, follow and unfollow the thread, delete, report the message or its author; on a user's card "Report user" and blocking the partner of a direct message; the rows of ignored and blocked authors collapsed to one line); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging); pictures and files (`Account.download`: a picture full screen with zoom, a file opened, saved or shared through the app's provider, a sound played in its card, a video on its own screen; photos, the camera's pictures and files sent from the composer's attach button through a "Send files" sheet, with the uploads strip above the composer); end-to-end encryption: reading and writing text (the banner above the room list, the passphrase sheet, the save screen of a generated passphrase, the room's key mark and body, the rows' lock and placeholders, the composer's line and its mark per `RoomEncryption.sending`, no attach button in encrypted rooms, the warning before a sign-out or a removal) ([README](../mobile/android/README.md), App structure, Threads, Pictures and files, End-to-end encryption, Reports and blocks). iOS: the terms of use and adding a server. |
 | M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). Not built: sending later what was written offline, saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS: nothing yet. Suspend, resume and network changes are part of M2. |
-| M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`); Android gets the token from Firebase and shows and opens the notifications (Push notifications, below). Not built: the iOS code, id-only text, decryption, actions. |
+| M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`, `push_note_apple`); Android gets the token from Firebase and shows and opens the notifications (Push notifications, below). Not built: the iOS app's code, id-only text, decryption, actions. |
 
 ### The facade today
 
@@ -695,8 +695,14 @@ the notice.
 
 - Computed only while an `AccountObserver` is set; `room_list()` returns the
   latest, or without an observer the list as it was when the observer went.
-  `RoomListSnapshot { revision, filter, loaded, sections }`; sections without
-  rooms are left out.
+  `RoomListSnapshot { revision, filter, loaded, sections, unread_total }`;
+  sections without rooms are left out.
+- `unread_total`: the unread messages of all rooms together, as the desktop's
+  badge counts them (`rc_workspace_signal`), whatever the filter shows. Rooms
+  without a number, threads, rooms whose counter the user hid, archived and
+  closed rooms and service rooms add nothing. It means nothing while `loaded`
+  is false. The server's own number in a push (`badge`) counts more: every
+  room that is not archived.
 - `loaded`: the list was computed after the account's first load of this
   sign-in was applied (after a login, and after a restore from a saved
   account, whose start always loads in full). Until then an empty list means
@@ -6082,6 +6088,19 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `edit` and `delete` take it as a second `id` after the server's. A message of
   a thread cannot be deleted here.
   A rename marks the room unread, as on the server.
+- **The mock's push notifications** (`push.rs`, `world/pushing.rs`).
+  `pushTokens` lists the tokens the server holds, `pushServer?state=on|off|official|broken`
+  says how it sends, and
+  `push?kind=message|thread|encrypted|idOnly|call|test&room=…&from=…&text=…`
+  makes something happen in a room and answers with the notification the push
+  gateway makes of it for Apple, for `simctl push`; nothing is sent. The
+  message is in the room afterwards, but `call` and `test` post none. `idOnly`
+  is what a server sends that keeps texts to itself; with `&by=gateway` it is
+  the gateway's for a push too large for Apple, which names the room too. Names,
+  numbers and lengths are the server's; `badge` stays the number of the
+  gateway's fixture and does not follow the mock's unread rooms. `broken` shows
+  as `Failed` only where a registration is due: with another token (not after
+  `official`) or after a new sign-in.
 - With `RUSTKET_TEST_SERVER=http://localhost:3000` one more flow signs in to
   the dev server.
 - The proxy variables are unset for `swift test`: a proxy would carry the
@@ -6808,8 +6827,8 @@ release:
 The facade registers the device's push token with every signed-in account's
 server that can deliver to this app (not one that sends through Rocket.Chat's
 own gateway) and reads an incoming push for display: the host hands in the
-token and the push's data map. The Android app's side is below (Android); no
-iOS code yet.
+token and the push's data map, on iOS the notification's `userInfo`. The
+Android app's side is below (Android); no code in the iOS app yet.
 
 - **`Rustket.set_push_token(kind, value, app_name)`**: `kind` is `Fcm` or
   `Apns`; `app_name` is the name the push gateway routes by (the APNs topic,
@@ -6899,13 +6918,46 @@ iOS code yet.
   Rustket's gateway, which answers a send to a token it knows to be gone with
   406, the server then drops the record at the next push (on other routes that
   depends on the platform's answer); and the host drops incoming pushes while
-  its own switch is off, which is what makes the switch reliable. A sign-out
-  sends nothing (the server removes the login's record when the revoke reaches
-  it) and the next login registers again. A token call still queued when the
+  its own switch is off, which is what makes the switch reliable on Android;
+  on the iPhone the system shows a push without asking an app in the
+  background, so there one may still come until the server has heard of it. A
+  sign-out
+  sends nothing for its own account (the server removes the login's record when
+  the revoke reaches it) and the next login registers again. A token call still queued when the
   `Rustket` is gone changes nothing (an answer or a sync already in the actor's
   batch may still send one request). Nothing is sent while the app is
   suspended; the resume's session start asks the gateway again and registers
   (within the hour only when the token or the login changed).
+- **Several accounts of one server.** The server keeps one record per token
+  and app name, for the login that registered last; the others' `push.status`
+  goes on saying `Registered`, although only that one gets pushes. When one of
+  them signs out, is signed out by the server or is removed, the record may go
+  with it, so every other signed-in account on that server registers again at
+  once, whatever the hour's rule, a hold after a failure or a used retry say,
+  and at its next session start without a session (suspended) or after a 401
+  or 403 in it. The order against the revoke does not matter: a
+  registration takes the record over for its own login. A registration of the
+  ended login that is still under way can take it back once more, so its answer
+  makes the others, and this account's own next login, register again. Two
+  accounts are on one server when their addresses are equal, or both servers'
+  public setting `uniqueID` is (one server under two addresses; `add_server`
+  refuses the same address twice). An account elsewhere sends nothing. The
+  removal of an account whose actor had stopped (`Failed`) tells nobody: the
+  others register at their next session start after the hour.
+  Only the registration knows a server under two addresses, the reading of a
+  push does not: the server writes its own address (its `Site_Url`) as `host`,
+  and `push_note` and `push_note_apple` take a push only for the account added
+  under that address. So of two accounts on one server at most one can have
+  its pushes read. The other one is registered and says `Registered`, yet each
+  of its pushes is `None`: Android shows nothing, the iPhone shows it without a
+  way to its room. The same holds for a single account added under another
+  address than the server's own. So `None` for a push with an `ejson` does not
+  prove that it is for nobody here: a host that takes shown notifications away
+  keeps one whose `userId` is the user of an account that is here
+  (`AccountSnapshot.me.user_id`). `me` is not there yet while an account is
+  restored, waits for its secrets or for a new sign-in: as long as that is so
+  for an account that nobody signed out, such a notification is left alone and
+  looked at again with the next state.
 - **`Rustket.push_note(data) -> PushNote?`**: synchronous, no network, no
   session started; works while suspended, before the accounts are restored
   and before `start`, also when that failed: while the config is not loaded
@@ -6930,8 +6982,10 @@ iOS code yet.
   credentials in it included), a server no account has, and a map without
   `ejson` that has neither a title nor a text. `None` also for a video
   call's push that says the ringing is over (`notificationType` `videoconf`
-  with a `status` other than 0); one that rings is an ordinary `Message`
-  until calls ring here (Video calls). Every string is bounded where the
+  with a `status` other than 0) and for a voice call's that is not its
+  ringing (`voip` with a `type` other than `incoming_call`: answered or
+  declined elsewhere, given up, unanswered); one that rings is an ordinary
+  `Message` until calls ring here (Video calls). Every string is bounded where the
   record is built (names and the title as labels of 300 characters, the text
   as one line of 1000, without the links of quoted messages, ids over 255
   bytes absent); an escaped lone surrogate in `ejson` reads as U+FFFD. What
@@ -6955,6 +7009,22 @@ iOS code yet.
   address or file path from its ids without encoding them, and opens a room
   only by the account's normal path (`open_room` with the id), which asks
   the account's own server.
+- **`Rustket.push_note_apple(user_info) -> PushNote?`**: the same for a
+  notification of Apple's push service, given as its `userInfo` in JSON (at
+  most 8 KiB in all; more is `None`). It makes `push_note`'s map of it and
+  nothing else, so the account is chosen by the same rules: `title` and
+  `message` from `aps.alert` (`title` and `body`, or the alert when it is a
+  text), `ejson`, `userId`, and `notId`, without one `aps.thread-id`. A text
+  the phone looks up by itself (`loc-key`: "New message", "Encrypted
+  message") gives no `text`. An `ejson` or `userId` that is there and no text
+  is `None`; any other member of another kind counts as missing. Rustket's
+  gateway sends the `userId`; a server that sends to Apple itself does not,
+  and its push is taken only when the device has exactly one account with a
+  user, not when one of several has its `host`. The payloads the gateway makes
+  (`crates/rustket-push-gateway/tests/fixtures/apns.json`) are read by a test
+  of the facade.
+- **`RoomListSnapshot.unread_total`** (The room list) is the number for an
+  app's icon.
 - **`Rustket.push_expected() -> bool`**: whether an account is here that a
   push can be for, by the same rules and from the same source as
   `push_note`, also before `start`. Without one a host shows no notice of
@@ -7105,8 +7175,8 @@ pieces and the emulator's debug hook):
 - Per-account switches; avatars in notifications.
 - An app switch that hides the text in notifications (only the system's
   lock-screen setting hides it).
-- The iOS code: APNs, the notification service extension, showing and
-  opening the room on a tap.
+- The iOS app's code: APNs, showing and opening the room on a tap, the number
+  on the icon; the notification service extension.
 
 ## Localisation
 
@@ -7203,8 +7273,15 @@ is the default `values/`) and the table
 - `mobile/ios/RustketKitTests/Generated/plural-cases.json`: the desktop's
   variant for a list of counts in every language; a Swift test compares the
   resolver's rule with it.
+- `mobile/ios/Rustket/Localizable/{en,ru,es,th,zh-Hans}.lproj/Localizable.strings`:
+  the two texts that iOS itself looks up, because a notification of the push
+  gateway names them (`loc-key` "New message" and "Encrypted message") instead
+  of carrying them: the words of `mobile.push.new_message` and
+  `mobile.push.encrypted_message`. iOS looks in the app's own bundle, while
+  the app's other texts lie in RustketKit's. A test holds the gateway's names
+  and these files together.
 
-There is no `Localizable.xcstrings`: this way every key, form and language is
+Beside those two there is no `Localizable` and no `.xcstrings`: this way every key, form and language is
 proven by tests that need no Xcode.
 
 A key `mobile.ios.X` (`mobile/locales/ios.yml`) is the iPhone's wording of
@@ -7287,6 +7364,7 @@ rule changes, change the table and both rules.
 | `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`; written for the iPhone's Kit tests as well |
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
+| `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -7465,6 +7543,57 @@ whose first page is loaded and where no page is loading, not in a thread:
   for `encryptionRequired` and `roomNotWritable`, and the four combinations of
   a quote for `invalidArgument`.
 
+`push.json` has five lists. `switch` is always the app's own switch
+(`AppSettings.notifications`), `allowed` whether the system lets the app show
+notifications. The number on the iPhone's icon is not in it: Android has none.
+
+`wanted`, whether a push token is asked for (`PushAccounts.wanted` and
+`signedIn`):
+
+- `phases`: the accounts', each an `AccountPhase` with its first letter small
+  and without further detail: `restoring`, `waitingForSecrets`, `signedOut`,
+  `signedIn`, `suspended`, `failed`.
+- `wanted`: `true` (asked for), `false` (one that is there is cleared) or
+  `null` (not known yet: nothing is asked and nothing cleared).
+
+`show`, whether a push becomes a notification (`PushRules.decide`):
+
+- `kind`: the `PushNoteKind`: `message`, `idOnly` or `plain`; `foreground`:
+  the app is in the foreground.
+- `ios`: whether the case binds the iPhone. In the background iOS shows a
+  notification without asking the app, so only the cases in the foreground do.
+- `shows`: `true` or `false`.
+
+`target`, what a tap opens (`PushTap.target`), whose values are untrusted:
+
+- `account`, `room`, `thread`: as the notification gives them, each may be
+  null; `accounts`: the ids of the accounts that are there.
+- `opens`: null (only the app) or `{"account", "room", "thread"}`, the last two
+  null when they are not there or no id: empty, longer than 255 bytes of UTF-8,
+  or with a control character.
+
+`ask`, whether the app asks for the system's permission after a sign-in
+(`PermissionRules.askAfterSignIn`):
+
+- `system`: `never` (nobody was asked), `denied` or `granted`. Android knows
+  only the last from the other two. `asked`: the app's own mark that it asked
+  after a sign-in before; `terms`: the terms of use are accepted. While they
+  are not, the question waits.
+- `asks`: `true` or `false`. No case has `denied` without `asked`: there the
+  two systems differ, since iOS asks a person only once.
+- Turning the switch on asks as well, without `asked`; it is not in the table.
+
+`section`, what the settings say of one signed-in account in a build that can
+receive notifications (`PushSettingsRules.section`):
+
+- `status`: the `PushStatus`, its first letter small; `officialGateway`: as in
+  `PushState`, `true`, `false` or `null`.
+- `lines`, in order: the keys of the texts, the system's block first, then the
+  account's state, then the note about its server's gateway.
+- The iPhone says `mobile.push.no_address` in place of
+  `mobile.push.state_no_token` when Apple gave no address. That is its own and
+  not in the table.
+
 `letter-avatar.json` has one member, `letter`:
 
 - `svg` (a string, its UTF-8 bytes are meant) or `base64` (for bytes that are
@@ -7637,9 +7766,15 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
 
 - Push notifications: of two accounts on one server on one device only the
   one that registered last gets pushes (the server keeps one record per
-  token and app name; a per-account app name would lift it). The record of
-  an account removed without reaching the server stays until its login
-  ends, and its pushes are dropped by `push_note` (no account matches).
+  token and app name; a per-account app name would lift it), though each says
+  `Registered`; when that one's login ends, another takes over. An account
+  added under another address than the server's own `Site_Url` is registered,
+  but its pushes are not recognised (`push_note` compares the addresses;
+  Several accounts of one server, above). The record of an account removed
+  without reaching the server stays until its login ends; its pushes are
+  `None` for `push_note` (no account matches), so Android drops them, while
+  the iPhone's system shows them and the app can take them away only when it
+  runs.
 - Video calls: nothing rings (incoming and outgoing direct calls, call
   pushes); the session's call signals reach the facade and are dropped
   there. A call's information (title, everybody in it) and its discussion

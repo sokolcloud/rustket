@@ -605,7 +605,11 @@
     <string name="mobile_push_blocked">Уведомления этого приложения запрещены в настройках системы.</string>
     <string name="mobile_push_channel_messages">Сообщения</string>
     <string name="mobile_push_channel_other">Другое</string>
+    <string name="mobile_push_encrypted_message">Зашифрованное сообщение</string>
+    <string name="mobile_push_may_still_come">Сервер не подтвердил выход. Его уведомления ещё могут появляться на этом телефоне. Войдите там снова и выйдите или выйдите на всех устройствах с другого устройства.</string>
     <string name="mobile_push_missed">Возможно, вы пропустили сообщения</string>
+    <string name="mobile_push_new_message">Новое сообщение</string>
+    <string name="mobile_push_no_address">У этого телефона пока нет адреса для уведомлений. Приложение запросит его снова при следующем открытии.</string>
     <string name="mobile_push_not_in_build">Эта сборка приложения не может получать уведомления.</string>
     <string name="mobile_push_official_gateway">Этот сервер отправляет уведомления только в официальные приложения Rocket.Chat.</string>
     <string name="mobile_push_open_system">Открыть настройки системы</string>

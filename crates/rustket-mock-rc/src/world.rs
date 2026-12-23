@@ -4,9 +4,10 @@
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
 //! `lib/rooms`). The requests and controls of single messages: `messages`;
-//! what the user sends: `sending`.
+//! what the user sends: `sending`; what a phone is told of: `pushing`.
 
 mod messages;
+mod pushing;
 mod sending;
 
 use std::collections::HashMap;
@@ -524,13 +525,24 @@ impl State {
         who: Option<Mention>,
         at: Option<DateTime<Utc>>,
     ) -> String {
+        self.post(row, from, &What::Text(text), who, at)
+    }
+
+    fn post(
+        &mut self,
+        row: usize,
+        from: &User,
+        what: &What,
+        who: Option<Mention>,
+        at: Option<DateTime<Utc>>,
+    ) -> String {
         let me = self.people[0].user.clone();
         let own = from.id == me.id;
         let direct = self.rows[row].room["t"] == "d";
         let now = self.now();
         let (n, rid) = (self.next(), self.rows[row].rid().to_owned());
         let id = format!("{rid}-m{n}");
-        let mut m = message(&id, &rid, from, &iso(at.unwrap_or(now)), &What::Text(text));
+        let mut m = message(&id, &rid, from, &iso(at.unwrap_or(now)), what);
         m["_updatedAt"] = json!(iso(now));
         if let Some(who) = who {
             mention(&mut m, who, &me);

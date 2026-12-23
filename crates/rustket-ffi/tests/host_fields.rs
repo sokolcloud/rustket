@@ -238,6 +238,77 @@ fn folded_mark_skips_rooms_that_hide_their_unread_state() {
     }
 }
 
+/// The unread messages of all rooms together, whatever the filter shows:
+/// also of rooms it hides, also while it is set. Seen red with the total
+/// summed from the snapshot's rows.
+#[test]
+fn the_unread_total_ignores_the_filter() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("fields-total-filter", |_| {});
+    let l = s.rec.wait_list("the list", |l| l.loaded);
+    assert_eq!(l.unread_total, 3, "MAIN's 2 and OTHER's 1");
+    s.account.set_room_filter("quiet".into());
+    let l = s
+        .rec
+        .wait_list("the filtered list", |l| l.filter == "quiet");
+    assert!(row_of(&l, MAIN).is_none(), "the filter shows MAIN");
+    assert_eq!(l.unread_total, 3);
+    let from = marks(&s.rec).1;
+    let mut sub = sub_event(MAIN);
+    sub["unread"] = json!(5);
+    sub["_updatedAt"] = json!({"$date": T0 + 500_000});
+    stream_sub(&s.mock, sub);
+    let l = wait_list_from(&s.rec, from, "the new total", |l| l.unread_total == 6);
+    assert_eq!(l.filter, "quiet");
+    let a = s.account.clone();
+    support::block_on_foreign(async move { a.logout(false).await }).unwrap();
+    let l = s.rec.wait_list("signed out", |l| !l.loaded);
+    assert_eq!(l.unread_total, 0);
+}
+
+/// An unread thread adds no number, although its room's row shows one. Seen
+/// red with the total summed from the rows' indicators.
+#[test]
+fn the_unread_total_ignores_the_threads() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("fields-total-threads", |m| {
+        let mut quiet = subscription(QUIET);
+        quiet["tunread"] = json!(["t-1", "t-2"]);
+        quiet["alert"] = json!(true);
+        m.route(
+            "GET",
+            "/api/v1/subscriptions.get",
+            subscriptions_route(m, subscriptions_with(quiet)),
+        );
+    });
+    let l = s.rec.wait_list("the list", |l| l.loaded);
+    let shown = row_of(&l, QUIET).unwrap().indicator.count;
+    assert_eq!(shown, 2, "the row counts its threads");
+    assert_eq!(l.unread_total, 3);
+}
+
+/// A room whose counter the user hid adds nothing. Seen red with the
+/// subscriptions' numbers simply summed.
+#[test]
+fn the_unread_total_ignores_the_hidden_rooms() {
+    if proxied() {
+        return;
+    }
+    let s = setup_with("fields-total-hidden", |m| {
+        m.route(
+            "GET",
+            "/api/v1/subscriptions.get",
+            subscriptions_route(m, hidden_other()),
+        );
+    });
+    let l = s.rec.wait_list("the list", |l| l.loaded);
+    assert_eq!(l.unread_total, 2, "MAIN's alone");
+}
+
 /// Under the Rustket scheme (the config's `ui.indicator_scheme`) a folded
 /// section shows a dot of the strongest counted room and the number of such
 /// rooms. Seen to catch: the Rocket.Chat rule used whatever the scheme.

@@ -330,7 +330,7 @@ class PushTokens(
 
     /** Whether a token is wanted now; null while only the accounts can say and are not known yet. */
     private fun wanted(): Boolean? =
-        if (switchOn != true || lastSwitchCall == false || !allowed()) false else signedIn()
+        PushAccounts.wanted(on = switchOn == true && lastSwitchCall != false, allowed, signedIn)
 
     private suspend fun ask(clearFirst: Boolean = prefs.clearPending()) {
         given = false
@@ -429,6 +429,13 @@ object PushAccounts {
         val each = phases.map(::signedIn)
         return if (true in each) true else if (null in each) null else false
     }
+
+    /**
+     * Whether a push token is wanted: the switch [on], the system [allowed] notifications and an
+     * account [signedIn]; null (not known yet) only while nothing but the accounts can say.
+     */
+    inline fun wanted(on: Boolean, allowed: () -> Boolean, signedIn: () -> Boolean?): Boolean? =
+        if (!on || !allowed()) false else signedIn()
 }
 
 /** A notification's tap: the account, and the room and thread when known. Untrusted until [PushTap.target] checked it. */
@@ -727,6 +734,7 @@ object PermissionRules {
     /** The person turned the switch on. */
     fun askOnSwitchOn(on: Boolean, mayAsk: Boolean): Boolean = on && mayAsk
 
-    /** An account signed in while the switch is on and the app never asked. */
-    fun askAfterSignIn(on: Boolean, mayAsk: Boolean, asked: Boolean): Boolean = on && mayAsk && !asked
+    /** An account signed in while the switch is on and the app never asked; not over the terms of use. */
+    fun askAfterSignIn(on: Boolean, mayAsk: Boolean, asked: Boolean, termsPending: Boolean = false): Boolean =
+        on && mayAsk && !asked && !termsPending
 }

@@ -290,7 +290,7 @@ impl State {
     }
 
     /// The parent of a new reply has one more.
-    fn count_reply(&mut self, row: usize, tmid: &str, me: &User, ts: &str) {
+    pub(super) fn count_reply(&mut self, row: usize, tmid: &str, me: &User, ts: &str) {
         let now = iso(self.now());
         let mut all = self.rows[row].messages.iter_mut();
         let Some(parent) = all.find(|m| m["_id"] == tmid) else {

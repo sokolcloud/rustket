@@ -647,6 +647,343 @@ fn the_token_never_reaches_a_log_a_state_or_an_error() {
     }
 }
 
+/// Nothing a notification of Apple's push service carries reaches a log
+/// line: a push that is read, one for nobody here, and broken ones. Seen red
+/// with a line in `push_note_apple` that names the parser's error and the
+/// text.
+#[test]
+fn no_word_of_an_apple_push_in_a_log() {
+    const MARKER: &str = "apple-marker-Kd72Rw";
+    let logs = logs();
+    let Some(s) = setup("push-apple-secret", true, |_| {}) else {
+        return;
+    };
+    let info = |host: &str| {
+        let ejson = json!({"host": host, "rid": MARKER, "name": MARKER, "messageId": MARKER,
+                           "notificationType": "message", "senderName": MARKER});
+        json!({"aps": {"alert": {"title": MARKER, "body": MARKER}}, "userId": UID,
+               "ejson": ejson.to_string()})
+        .to_string()
+    };
+    let whole = info(s.mock.url().as_str());
+    let note = s.rk.push_note_apple(whole.clone()).unwrap();
+    assert_eq!(note.title.as_deref(), Some(MARKER));
+    for bad in [
+        info(&format!("https://{MARKER}.example.com")),
+        whole[..whole.len() - 1].to_owned(),
+        format!(r#"{{"aps":{{"alert":"x"}},"ejson":"{MARKER}"}}"#),
+        MARKER.to_owned(),
+        MARKER.repeat(1000),
+    ] {
+        assert!(s.rk.push_note_apple(bad).is_none());
+    }
+    for l in &logs.flushed_since_start() {
+        assert!(!l.contains(MARKER), "a word of the push is in the log");
+    }
+}
+
+/// A signed-out account gets no notification of Apple's push service either,
+/// with or without the user's id. Seen red with `push_accounts` keeping an
+/// entry without a user.
+#[test]
+fn an_apple_note_of_a_signed_out_account_is_none() {
+    let Some(s) = setup("push-apple-signed-out", true, |_| {}) else {
+        return;
+    };
+    let ejson = json!({"host": s.mock.url(), "rid": "r1", "messageId": "m1"}).to_string();
+    let to = json!({"aps": {"alert": "hello"}, "ejson": ejson, "userId": UID}).to_string();
+    let to_nobody = json!({"aps": {"alert": "hello"}, "ejson": ejson}).to_string();
+    let read = |info: &str| s.rk.push_note_apple(info.to_owned());
+    let sid = s.account.server_id();
+    for info in [&to, &to_nobody] {
+        assert_eq!(
+            read(info).unwrap().account_id.as_deref(),
+            Some(sid.as_str())
+        );
+    }
+    s.logout();
+    for info in [&to, &to_nobody] {
+        assert!(read(info).is_none());
+    }
+}
+
+/// The token of Apple's service goes out as `apn`, with the name the app
+/// gave (the sandbox's one, which the gateway routes by). Seen red with the
+/// kinds swapped in `dto::push`.
+#[test]
+fn an_apns_token_registers_with_its_name() {
+    let Some(s) = setup("push-apns", true, |_| {}) else {
+        return;
+    };
+    let (value, name) = ("0a1b2c3d".repeat(8), "io.example.app.sandbox");
+    set_token(&s.rk, PushTokenKind::Apns, value.clone(), name.to_owned()).unwrap();
+    s.wait_status(PushStatus::Registered);
+    let post = &s.mock.requests_to("POST", TOKEN_PATH)[0];
+    assert_eq!(
+        post.json(),
+        json!({"type": "apn", "value": value, "appName": name})
+    );
+}
+
+/// An account of a test with several: signed in with a token of its own.
+struct Signed {
+    account: Arc<Account>,
+    rec: Arc<Recorder>,
+    /// Its auth token, which names it in the mock's requests.
+    auth: String,
+}
+
+impl Signed {
+    fn new(rk: &Arc<Rustket>, mock: &MockRc, url: String) -> Self {
+        let account = rk.add_server(probe(rk, url).unwrap()).unwrap();
+        let rec = Recorder::new();
+        account.set_observer(Some(rec.clone()));
+        let auth = mock.new_token();
+        let mut reply: Value =
+            serde_json::from_str(&support::mock_rc::fixture("login_success.json")).unwrap();
+        reply["data"]["authToken"] = json!(auth);
+        mock.push_login(Reply::json(200, reply));
+        sign_in(&account, &rec);
+        Self { account, rec, auth }
+    }
+
+    /// How often it registered.
+    fn posts(&self, mock: &MockRc) -> usize {
+        let all = mock.requests_to("POST", TOKEN_PATH);
+        let own = |r: &&support::mock_rc::Request| r.header("x-auth-token") == Some(&self.auth);
+        all.iter().filter(own).count()
+    }
+
+    fn wait_posts(&self, mock: &MockRc, n: usize) {
+        wait_until(&format!("{n} registrations"), || self.posts(mock) >= n);
+    }
+
+    fn wait_registered(&self) {
+        wait_until("registered", || {
+            self.account.state().push.status == PushStatus::Registered
+        });
+    }
+
+    fn logout(&self) {
+        let a = self.account.clone();
+        block_on_foreign(async move { a.logout(false).await }).unwrap();
+    }
+}
+
+/// A mock with the push routes that names itself `id`.
+fn named_server(id: &str) -> (MockRc, Answers) {
+    let mock = MockRc::start();
+    let answers = push_routes(&mock);
+    mock.set_setting("uniqueID", json!(id));
+    (mock, answers)
+}
+
+/// The server keeps one record per token and app name, for the login that
+/// registered last: when one account's login ends (a sign-out, the server's
+/// end of its session, its removal) the other account on that server, found
+/// by the server's own id under another address, registers again at once,
+/// within the hour; an account elsewhere sends nothing. Seen red with
+/// `push::login_ended` left out of `logout` (sign-out and removal), out of
+/// `logged_out` (the forced end), and (the account elsewhere) with every
+/// server taken for the same.
+#[test]
+fn another_account_on_the_server_registers_again() {
+    if proxied() {
+        return;
+    }
+    for ending in ["sign-out", "forced", "removal"] {
+        let (mock, _answers) = named_server("server-1");
+        let (other, _others) = named_server("server-2");
+        let rk = start(&dirs(&format!("push-two-{ending}")));
+        let ends = Signed::new(&rk, &mock, mock.url());
+        let stays = Signed::new(&rk, &mock, mock.url_localhost());
+        let elsewhere = Signed::new(&rk, &other, other.url());
+        set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
+        for a in [&ends, &stays, &elsewhere] {
+            a.wait_registered();
+        }
+        assert_eq!(stays.posts(&mock), 1);
+        match ending {
+            "sign-out" => ends.logout(),
+            "removal" => {
+                let (r, sid) = (rk.clone(), ends.account.server_id());
+                block_on_foreign(async move { r.remove_server(sid).await }).unwrap();
+            }
+            _ => {
+                mock.drop_token(&ends.auth);
+                mock.kill();
+                ends.rec.wait_state("signed out by the server", |s| {
+                    matches!(s.phase, AccountPhase::SignedOut { reason: Some(_) })
+                });
+            }
+        }
+        stays.wait_posts(&mock, 2);
+        stays.wait_registered();
+        quiet();
+        assert_eq!(stays.posts(&mock), 2, "{ending}");
+        assert_eq!(ends.posts(&mock), 1, "{ending}");
+        assert_eq!(elsewhere.posts(&other), 1, "{ending}");
+    }
+}
+
+/// An account whose login ends while the app is suspended sends the other
+/// one's registration at its next session start, the hour notwithstanding.
+/// Seen red with the mark's time kept by `PushCmd::LoginEnded`.
+#[test]
+fn a_record_lost_while_suspended_is_registered_at_the_next_start() {
+    if proxied() {
+        return;
+    }
+    let (mock, _answers) = named_server("server-1");
+    let rk = start(&dirs("push-two-suspended"));
+    let ends = Signed::new(&rk, &mock, mock.url());
+    let stays = Signed::new(&rk, &mock, mock.url_localhost());
+    set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
+    ends.wait_registered();
+    stays.wait_registered();
+    let r = rk.clone();
+    block_on_foreign(async move { r.suspend().await }).unwrap();
+    ends.logout();
+    quiet();
+    assert_eq!(stays.posts(&mock), 1, "sent while suspended");
+    rk.resume();
+    stays.wait_posts(&mock, 2);
+    stays.wait_registered();
+    quiet();
+    assert_eq!(stays.posts(&mock), 2);
+}
+
+/// Registrations in flight when a login ends: the other account's own is
+/// followed by another (it may have come before the ended login's), and the
+/// ended login's, which can take the record over once more, makes the other
+/// register again when it is answered. Seen red with the time given to a
+/// mark that is due again and `due` cleared by the answer (the first), and
+/// with `tell_accounts` left out of `register` (the second).
+#[test]
+fn a_registration_in_flight_when_a_login_ends_is_followed_by_another() {
+    if proxied() {
+        return;
+    }
+    let (mock, answers) = named_server("server-1");
+    let rk = start(&dirs("push-two-in-flight"));
+    set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
+    let (first, second) = (Gate::new(), Gate::new());
+    let mut held = answers.lock().unwrap();
+    held.push_back(registered_reply("tok-a").held(&first));
+    held.push_back(registered_reply("tok-a").held(&second));
+    drop(held);
+    let ends = Signed::new(&rk, &mock, mock.url());
+    ends.wait_posts(&mock, 1);
+    let stays = Signed::new(&rk, &mock, mock.url_localhost());
+    stays.wait_posts(&mock, 1);
+    ends.logout();
+    quiet();
+    assert_eq!(stays.posts(&mock), 1, "two registrations in flight");
+    second.open();
+    stays.wait_posts(&mock, 2);
+    stays.wait_registered();
+    quiet();
+    assert_eq!(stays.posts(&mock), 2);
+    first.open();
+    stays.wait_posts(&mock, 3);
+    stays.wait_registered();
+    quiet();
+    assert_eq!(stays.posts(&mock), 3);
+}
+
+/// The registration after another account's end has a retry of its own,
+/// also when the session's was used: the server answers it with this 400
+/// when the revoke deletes the record in the middle of it
+/// (`registerPushToken`). Seen red with `retried` kept by
+/// `PushCmd::LoginEnded`.
+#[test]
+fn a_registration_after_anothers_end_is_retried() {
+    if proxied() {
+        return;
+    }
+    let (mock, answers) = named_server("server-1");
+    let rk = start(&dirs("push-two-retry"));
+    set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
+    let ends = Signed::new(&rk, &mock, mock.url());
+    ends.wait_registered();
+    let gate = Gate::new();
+    let boom = server_error(json!({"success": false, "error": "boom"}));
+    answers.lock().unwrap().push_back(boom.held(&gate));
+    let stays = Signed::new(&rk, &mock, mock.url_localhost());
+    stays.wait_posts(&mock, 1);
+    let delay = Duration::from_millis(50);
+    stays.account.set_push_retry_delay_for_tests(delay);
+    gate.open();
+    stays.wait_posts(&mock, 2);
+    stays.wait_registered();
+    let gone = json!({"success": false, "error": "could-not-find-token-document"});
+    answers.lock().unwrap().push_back(Reply::json(400, gone));
+    ends.logout();
+    stays.wait_posts(&mock, 4);
+    stays.wait_registered();
+    quiet();
+    assert_eq!(stays.posts(&mock), 4);
+}
+
+/// An account on hold after its questions failed asks and registers when
+/// another one's login on its server ends. Seen red with `held` kept by
+/// `PushCmd::LoginEnded`.
+#[test]
+fn an_account_on_hold_registers_after_anothers_end() {
+    if proxied() {
+        return;
+    }
+    let (mock, _answers) = named_server("server-1");
+    let rk = start(&dirs("push-two-hold"));
+    set_token(&rk, PushTokenKind::Apns, "tok-a".into(), APP.into()).unwrap();
+    let ends = Signed::new(&rk, &mock, mock.url());
+    let stays = Signed::new(&rk, &mock, mock.url_localhost());
+    ends.wait_registered();
+    stays.wait_registered();
+    let delay = Duration::from_millis(50);
+    stays.account.set_push_retry_delay_for_tests(delay);
+    let boom = json!({"success": false, "error": "boom"});
+    mock.route("GET", INFO_PATH, server_error(boom));
+    let r = rk.clone();
+    block_on_foreign(async move { r.suspend().await }).unwrap();
+    rk.resume();
+    let asked = || {
+        let all = mock.requests_to("GET", INFO_PATH);
+        let own = |r: &&support::mock_rc::Request| r.header("x-auth-token") == Some(&stays.auth);
+        all.iter().filter(own).count()
+    };
+    wait_until("the retried question", || asked() == 3);
+    quiet();
+    assert_eq!((asked(), stays.posts(&mock)), (3, 1));
+    mock.route("GET", INFO_PATH, info_reply(false));
+    ends.logout();
+    stays.wait_posts(&mock, 2);
+    stays.wait_registered();
+}
+
+/// A registration of an earlier login answered only after the account's next
+/// login registered may have taken the record: the account registers once
+/// more. Seen red with the account itself left out in `register`.
+#[test]
+fn a_late_registration_of_an_earlier_login_is_followed_by_another() {
+    let gate = Gate::new();
+    let Some(s) = setup("push-late-own", true, |_| {}) else {
+        return;
+    };
+    s.answer_next(registered_reply("tok-a").held(&gate));
+    s.set("tok-a");
+    s.wait_posts(1);
+    s.logout();
+    assert_eq!(login(&s.account, "bob", "pw"), Ok(LoginOutcome::SignedIn));
+    s.wait_posts(2);
+    s.wait_status(PushStatus::Registered);
+    gate.open();
+    s.wait_posts(3);
+    s.wait_status(PushStatus::Registered);
+    quiet();
+    assert_eq!(s.posted().len(), 3);
+}
+
 /// `push_note` through the `Rustket`: a message for the configured account
 /// (found by the server address and its user), while suspended and right
 /// after a restart, before `start` and before the account is restored;

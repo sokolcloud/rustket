@@ -1,8 +1,10 @@
 //! Push notifications, the app's side: the device's push token the host
 //! hands in (`Rustket.set_push_token`, `clear_push_token`), which every
 //! signed-in account registers with its server (`account::push`), and the
-//! reading of an incoming push's data (`Rustket.push_note`), the one place
-//! that decides which account a push is for.
+//! reading of an incoming push (`Rustket.push_note` for a data map,
+//! `Rustket.push_note_apple` for a notification of Apple's push service, both
+//! through [`read_note`], the one place that decides which account a push is
+//! for).
 //!
 //! The token is treated as an auth token: kept in memory only, in a type
 //! without `Debug`, never in a snapshot, an error text or a log line.
@@ -176,12 +178,24 @@ impl Rustket {
     /// configured here, on any server; a map
     /// without `ejson` that has neither a title nor a text; a video call's
     /// push (`notificationType` `videoconf`) that says the ringing is over (a
-    /// `status` other than 0: somebody joined, or it was given up), which is
-    /// no news to show. A call that rings is an ordinary `Message` note. The
+    /// `status` other than 0: somebody joined, or it was given up), or a voice
+    /// call's (`voip`) that is not its ringing (`type` `incoming_call`): no
+    /// news to show. A call that rings is an ordinary `Message` note. The
     /// note is untrusted input even when it names an account: whoever holds the
     /// device token can send one.
     pub fn push_note(&self, data: HashMap<String, String>) -> Option<PushNote> {
         read_note(&data, || self.push_accounts())
+    }
+
+    /// Reads a notification of Apple's push service: its `userInfo` as JSON,
+    /// at most 8 KiB. Taken are `aps.alert` (a dictionary with `title` and
+    /// `body`, or the text alone), `ejson`, `userId` and `notId`, without one
+    /// `aps.thread-id`; from there everything is as in `push_note`, the choice
+    /// of the account and the `None`s included. A text the system looks up by
+    /// itself (`loc-key`) gives none. `None` too for what is no JSON object,
+    /// and for an `ejson` or a `userId` that is there and no string.
+    pub fn push_note_apple(&self, user_info: String) -> Option<PushNote> {
+        read_note(&apple_data(&user_info)?, || self.push_accounts())
     }
 
     /// Whether a push can be for anybody here: an account with a user is
@@ -296,6 +310,10 @@ pub(crate) fn read_note(
     if field("notificationType") == Some("videoconf") && e.get("status").is_some_and(ended) {
         return None;
     }
+    // The end of a voice call (answered elsewhere, given up): no news either.
+    if field("notificationType") == Some("voip") && field("type") != Some("incoming_call") {
+        return None;
+    }
     let host = field("host").filter(|h| h.len() <= MAX_URL_LEN)?;
     let url = ServerUrl::parse(host).ok()?;
     // An empty `userId` counts as absent.
@@ -343,6 +361,51 @@ pub(crate) fn read_note(
         text,
         group,
     })
+}
+
+/// The data map of a push (`read_note`) made of a notification's `userInfo`
+/// ([`Rustket::push_note_apple`]).
+fn apple_data(user_info: &str) -> Option<HashMap<String, String>> {
+    if user_info.len() > MAX_DATA {
+        return None;
+    }
+    let Ok(Value::Object(mut info)) = serde_json::from_str(&mend_surrogates(user_info)) else {
+        return None;
+    };
+    let mut data = HashMap::new();
+    // Whom the push is for: never read past a value that is there and no text.
+    for key in ["ejson", "userId"] {
+        match info.remove(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => {
+                data.insert(key.to_owned(), s);
+            }
+            Some(_) => return None,
+        }
+    }
+    let mut take = |key: &str, value: Option<Value>| {
+        if let Some(Value::String(s)) = value {
+            data.insert(key.to_owned(), s);
+        }
+    };
+    let mut aps = match info.remove("aps") {
+        Some(Value::Object(aps)) => aps,
+        _ => serde_json::Map::new(),
+    };
+    match aps.remove("alert") {
+        Some(Value::Object(mut alert)) => {
+            take("title", alert.remove("title"));
+            take("message", alert.remove("body"));
+        }
+        text => take("message", text),
+    }
+    let group = match info.remove("notId") {
+        Some(Value::Number(n)) => Some(Value::String(n.to_string())),
+        Some(Value::String(s)) => Some(Value::String(s)),
+        _ => aps.remove("thread-id"),
+    };
+    take("notId", group);
+    Some(data)
 }
 
 /// `s` when something of it is left.
@@ -514,6 +577,218 @@ mod tests {
         let mut d = full();
         d[0] = ejson(json!({"rid": "r1", "notificationType": "message", "status": 4}));
         assert!(note(&d).is_some());
+    }
+
+    /// The end of a voice call (`voip` with a `type` other than
+    /// `incoming_call`, `services/media-call/push/getPushNotificationType.ts`)
+    /// is no news on either platform; one that rings, which only a call token gets, is an
+    /// ordinary note. Seen red with the rule left out of `read_note`.
+    #[test]
+    fn the_end_of_a_call_is_no_note() {
+        let call = |fields: Value| {
+            let mut e = json!({"host": HOST, "notificationType": "voip", "callId": "c1"});
+            for (k, v) in fields.as_object().unwrap() {
+                e[k] = v.clone();
+            }
+            let android = note(&[("ejson", e.to_string()), ("userId", "u1".into())]);
+            let apple = apple(&json!({"aps": {}, "ejson": e.to_string(), "userId": "u1"}));
+            assert_eq!(android, apple);
+            android
+        };
+        for ended in [
+            "remoteEnded",
+            "answeredElsewhere",
+            "declinedElsewhere",
+            "unanswered",
+            "",
+        ] {
+            assert_eq!(call(json!({"type": ended})), None, "{ended}");
+        }
+        assert_eq!(call(json!({})), None);
+        assert_eq!(call(json!({"type": 7})), None);
+        assert!(call(json!({"type": "incoming_call"})).is_some());
+        // A room's kind in another push says nothing of a call.
+        assert!(call(json!({"notificationType": "message", "type": "d"})).is_some());
+    }
+
+    /// The users of the gateway's fixture at their servers.
+    const FIXTURE: [(&str, &str, Option<&str>); 2] = [
+        ("dev", "http://localhost:3000", Some("ZBxY7mDCGCPyHFwzp")),
+        (
+            "work",
+            "https://chat.example.com",
+            Some("fakeUserAda000001"),
+        ),
+    ];
+
+    /// `Rustket.push_note_apple` with the accounts of `list`.
+    fn apple_on(info: &str, list: &[(&str, &str, Option<&str>)]) -> Option<PushNote> {
+        read_note(&apple_data(info)?, || push_accounts(&config(list)))
+    }
+
+    /// [`apple_on`] with one configured server at [`HOST`], user `u1`.
+    fn apple(info: &Value) -> Option<PushNote> {
+        apple_on(&info.to_string(), &[("s1", HOST, Some("u1"))])
+    }
+
+    /// Every payload the push gateway makes for Apple, from the gateway's own
+    /// table, reads as what it was made of: its account, its ids, its texts,
+    /// a text the phone looks up left out. Seen red with `ejson`, `userId`,
+    /// `aps.alert` or `notId` not taken (each alone).
+    #[test]
+    fn apple_payloads_of_the_gateway_are_read() {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rustket-push-gateway/tests/fixtures/apns.json"
+        );
+        let cases: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let mut read = std::collections::BTreeMap::new();
+        for case in &cases {
+            let name = case["name"].as_str().unwrap();
+            let payload = &case["payload"];
+            if payload.is_null() {
+                continue;
+            }
+            let n = apple_on(&payload.to_string(), &FIXTURE).expect(name);
+            let own = |v: &Value| v.as_str().map(str::to_owned);
+            let alert = &payload["aps"]["alert"];
+            let shown = |v: &Value, max| v.as_str().and_then(|t| some(label(t, max)));
+            assert_eq!(n.title, shown(&alert["title"], MAX_LABEL), "{name}");
+            assert_eq!(n.text, shown(&alert["body"], MAX_LINE), "{name}");
+            let group = own(&payload["notId"]).map_or(0, |g| g.parse().unwrap());
+            assert_eq!(n.group, group, "{name}");
+            if payload["ejson"].is_null() {
+                assert_eq!((n.kind, n.account_id.clone()), (PushNoteKind::Plain, None));
+            } else {
+                let e: Value = serde_json::from_str(payload["ejson"].as_str().unwrap()).unwrap();
+                let at = FIXTURE.iter().find(|a| a.2 == payload["userId"].as_str());
+                assert_eq!(n.account_id.as_deref(), at.map(|a| a.0), "{name}");
+                assert_eq!(n.room_id, own(&e["rid"]), "{name}");
+                assert_eq!(n.message_id, own(&e["messageId"]), "{name}");
+                assert_eq!(n.thread_id, own(&e["tmid"]), "{name}");
+                assert_eq!(n.encrypted, e["messageType"] == "e2e", "{name}");
+                let id_only = e["notificationType"] == "message-id-only";
+                assert_eq!(n.kind == PushNoteKind::IdOnly, id_only, "{name}");
+            }
+            read.insert(name.to_owned(), n);
+        }
+        // What the loop's own reading could get wrong with it.
+        let dm = &read["dm"];
+        assert_eq!(dm.account_id.as_deref(), Some("dev"));
+        assert_eq!(dm.title.as_deref(), Some("alice"));
+        assert_eq!(dm.sender_username.as_deref(), Some("alice"));
+        assert_eq!(dm.room_kind, Some(RoomKind::Direct));
+        assert_eq!(dm.group, -1_436_853_303);
+        let secret = &read["encrypted-group"];
+        assert!(secret.encrypted);
+        assert_eq!(secret.title.as_deref(), Some("#secret-plans"));
+        assert_eq!(secret.text, None);
+        assert_eq!(read["id-only-gateway"].kind, PushNoteKind::IdOnly);
+        assert_eq!(
+            read["ringing"].room_id.as_deref(),
+            Some("fakeRoomDirect001")
+        );
+        assert!(read["test-push"].text.is_some());
+        assert_eq!(
+            read["thread"].thread_id.as_deref(),
+            Some("9AZkN7gkkzriYmdLn")
+        );
+    }
+
+    /// The payload of a server that sends to Apple itself (Rocket.Chat 8.9.1,
+    /// `lib/notifications/push/apn.ts`): no `userId` and no `notId`, the thread's id is
+    /// the group. Seen red with `aps.thread-id` not taken.
+    #[test]
+    fn a_native_apple_payload_is_read() {
+        let info = json!({
+            "aps": {"alert": {"title": "bob", "body": "hello"}, "badge": 2, "sound": "default",
+                    "category": "MESSAGE", "thread-id": "-42", "mutable-content": 1},
+            "ejson": json!({"host": format!("{HOST}/"), "rid": "r1", "type": "d",
+                            "messageId": "m1", "notificationType": "message",
+                            "sender": {"_id": "u2", "username": "bob"}, "senderName": "bob"})
+                .to_string(),
+            "messageFrom": "push",
+        });
+        let n = apple(&info).unwrap();
+        assert_eq!(n.account_id.as_deref(), Some("s1"));
+        assert_eq!(n.kind, PushNoteKind::Message);
+        assert_eq!(n.title.as_deref(), Some("bob"));
+        assert_eq!(n.text.as_deref(), Some("hello"));
+        assert_eq!(n.room_id.as_deref(), Some("r1"));
+        assert_eq!(n.group, -42);
+        // As `push_note`: of two accounts it says nothing of whom it is for.
+        let two = [("s1", HOST, Some("u1")), ("s2", HOST, Some("u2"))];
+        assert_eq!(apple_on(&info.to_string(), &two), None);
+        // Nor when only one of them is at its host.
+        let elsewhere = [
+            ("s1", HOST, Some("u1")),
+            ("s2", "https://other.example.com", Some("u2")),
+        ];
+        assert_eq!(apple_on(&info.to_string(), &elsewhere), None);
+        // The text alone, a number for the group, which goes before the
+        // thread's id.
+        let n = apple(&json!({"aps": {"alert": "hello", "thread-id": "5"}, "notId": -7})).unwrap();
+        assert_eq!((n.kind, n.group), (PushNoteKind::Plain, -7));
+        assert_eq!((n.title, n.text.as_deref()), (None, Some("hello")));
+    }
+
+    /// Seen red with the size not checked (the last case is read) and with a
+    /// `userId` that is no string taken for a missing one.
+    #[test]
+    fn hostile_user_info_is_refused_or_bounded() {
+        let one = [("s1", HOST, Some("u1"))];
+        let deep = format!(r#"{{"aps":{}{}}}"#, "[".repeat(4000), "]".repeat(4000));
+        for info in [
+            "",
+            "[]",
+            "7",
+            "{",
+            "null",
+            "\"x\"",
+            "{}",
+            r#"{"aps":7}"#,
+            &deep,
+        ] {
+            assert_eq!(apple_on(info, &one), None);
+        }
+        let e = json!({"host": HOST, "rid": "r1"}).to_string();
+        let with = |key: &str, value: Value| {
+            let mut info = json!({"aps": {"alert": {"title": "t"}}, "ejson": e, "userId": "u1"});
+            info[key] = value;
+            apple(&info)
+        };
+        // Whom it is for is never guessed past a value that is no text.
+        for bad in [json!(7), json!(["u1"]), json!({}), json!(true)] {
+            assert_eq!(with("userId", bad.clone()), None);
+            assert_eq!(with("ejson", bad), None);
+        }
+        assert_eq!(with("userId", json!("u2")), None);
+        assert!(with("userId", Value::Null).is_some());
+        assert_eq!(with("ejson", json!("[]")), None);
+        // Other members of the wrong kind are not there.
+        let n = with("aps", json!([])).unwrap();
+        assert_eq!((n.title, n.text, n.group), (None, None, 0));
+        let odd = json!({"alert": {"title": 7, "body": ["x"]}, "thread-id": 5});
+        let n = with("aps", odd).unwrap();
+        assert_eq!((n.title, n.text, n.group), (None, None, 0));
+        for bad in [json!("99999999999"), json!(1e300), json!(1.5), json!("x")] {
+            assert_eq!(with("notId", bad).unwrap().group, 0);
+        }
+        // The texts bounded, a lone surrogate shown as U+FFFD.
+        let long = json!({"alert": {"title": "t".repeat(3000), "body": "b".repeat(3000)}});
+        let n = with("aps", long).unwrap();
+        assert!(n.title.unwrap().chars().count() <= MAX_LABEL);
+        assert!(n.text.unwrap().chars().count() <= MAX_LINE);
+        let n = apple_on(r#"{"aps":{"alert":"a\ud800b"}}"#, &one).unwrap();
+        assert_eq!(n.text.as_deref(), Some("a\u{fffd}b"));
+        // The size of the whole text counts, also of members nobody reads.
+        let sized = |len: usize| {
+            let head = r#"{"aps":{"alert":"a"},"x":""#;
+            format!(r#"{head}{}"}}"#, "x".repeat(len - head.len() - 2))
+        };
+        assert!(apple_on(&sized(MAX_DATA), &one).is_some());
+        assert_eq!(apple_on(&sized(MAX_DATA + 1), &one), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
 
 #[cfg(target_os = "linux")]
 mod chrome;
+mod push;
 mod rooms;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -267,6 +268,9 @@ fn unknown_scenes_ids_and_values_are_refused() {
         ("POST", "rooms"),
         ("POST", "presence"),
         ("POST", "avatar"),
+        ("GET", "pushTokens"),
+        ("POST", "pushServer"),
+        ("POST", "push"),
     ] {
         for query in [
             "?id=2&on=true",

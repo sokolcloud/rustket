@@ -13,6 +13,7 @@ mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
 mod pages;
+mod push;
 mod reading;
 mod rows;
 mod scenes;
@@ -101,8 +102,24 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
     POST /__mock/setting?id=1&key=Message_MaxAllowedSize&value=<n>
                                        the longest message in UTF-16 units, told to the
                                        sockets; no other key
+    GET  /__mock/pushTokens?id=1       the devices' push tokens the server holds, the oldest
+                                       registration first: {\"tokens\":[{\"user\",\"app\",
+                                       \"kind\",\"token\"}]}. kind: apn or gcm; token: its first
+                                       8 digits. One per token and app, for the login that
+                                       registered last; it goes with that login
+    POST /__mock/pushServer?id=1&state=<state>
+                                       how the server sends notifications from now on:
+        state  on          through a gateway of its own, as from the start: a signed-in
+                           app registers its token
+               off         not at all (Push_enable, told to the sockets)
+               official    through Rocket.Chat's own gateway
+               broken      every request about notifications is a 500
+                   The app hears of official, broken and on at its next session. broken
+                   shows as Failed only where something is to be registered: with
+                   another token (not after official) or after a new sign-in; what was
+                   Registered or OfficialGateway stays so in a new session.
 
-The next three change what the server holds and tell the live sockets. They, reads, sent
+The next four change what the server holds and tell the live sockets. They, reads, sent
 and echo work in the scenes with rows of their own: all but \"fixtures\" and
 \"wrong-password\". Percent-encode the values.
 
@@ -147,6 +164,22 @@ and echo work in the scenes with rows of their own: all but \"fixtures\" and
                                        (but for a discussion)
     POST /__mock/presence?id=1&user=<username>&status=online|away|busy|offline
     POST /__mock/avatar?id=1&user=<username>&how=letter|png|not-found
+    POST /__mock/push?id=1&kind=<kind>&room=<rid>&from=<username>&text=<text>
+                                       something happens in the room, and the answer is the
+                                       notification that Rustket's push gateway makes of it
+                                       for Apple, whole, for `simctl push`. Nothing is sent
+                                       to anybody, and a token or pushServer changes nothing
+        kind  message    a message, as rooms?do=message. Not in a direct message of more
+                         than two; so for the others
+              thread     a reply that the room does not show, in the thread of its newest
+                         message; in a channel or group
+              encrypted  a message with a key nobody has, without text=
+              idOnly     a message, and the notification names it alone, as a server does
+                         that keeps texts to itself. &by=gateway: the room too, as the
+                         gateway writes what is too large for Apple
+              call       a video call rings, in a direct message; the room keeps nothing
+                         of it. Without text=
+              test       the administrator's test. Without room=, from= and text=
 
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages

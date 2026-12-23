@@ -1887,8 +1887,20 @@ public enum L10n {
     /// Other
     public static let mobile_push_channel_other = LocalizedText(key: "mobile.push.channel_other", args: [])
 
+    /// Encrypted message
+    public static let mobile_push_encrypted_message = LocalizedText(key: "mobile.push.encrypted_message", args: [])
+
+    /// The server did not confirm the sign-out. Its notifications may still appear on this phone. Sign in there again and sign out, or sign out everywhere on another device.
+    public static let mobile_push_may_still_come = LocalizedText(key: "mobile.push.may_still_come", args: [])
+
     /// You may have missed messages
     public static let mobile_push_missed = LocalizedText(key: "mobile.push.missed", args: [])
+
+    /// New message
+    public static let mobile_push_new_message = LocalizedText(key: "mobile.push.new_message", args: [])
+
+    /// This phone has no address for notifications yet. The app asks again when it is opened.
+    public static let mobile_push_no_address = LocalizedText(key: "mobile.push.no_address", args: [])
 
     /// This build of the app cannot receive notifications.
     public static let mobile_push_not_in_build = LocalizedText(key: "mobile.push.not_in_build", args: [])

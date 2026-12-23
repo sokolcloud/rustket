@@ -25,7 +25,7 @@ use rustket_core::secrets::{SecretBackend, SecretStore};
 use rustket_core::session::SessionHandle;
 
 use super::actor::{Actor, Cmd, Reply};
-use super::{Account, AccountShared, cache, download, login, restore, session};
+use super::{Account, AccountShared, cache, download, login, push, restore, session};
 use crate::dto::account::{AccountNotice, AccountPhase, SignedOutReason};
 use crate::dto::own::DeletionOutcome;
 use crate::error::{ErrorInfo, ErrorKind};
@@ -211,6 +211,7 @@ pub(super) fn logged_out(actor: &mut Actor, raw_reason: &str) {
     tracing::info!(server = %actor.sid, ?reason, "the server ended the session");
     super::e2e::stop(actor);
     mark_secrets(actor, Some(&credentials.user_id), false);
+    push::login_ended(actor);
     actor.rest = None;
     actor.reset_workspace();
     actor.phase = AccountPhase::SignedOut {
@@ -323,6 +324,7 @@ fn logout(actor: &mut Actor, everywhere: bool, reply: Reply<()>, removing: bool,
     // The manager first: no key write it starts from here on is uploaded.
     super::e2e::stop(actor);
     mark_secrets(actor, uid.as_deref(), true);
+    push::login_ended(actor);
 
     // Callers waiting for the login options get the fetch started below;
     // a removed account fetches none.

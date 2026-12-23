@@ -3214,11 +3214,14 @@ class AppCore(
 
     /** Once after a sign-in while notifications are on, if the app never asked for the permission. */
     private fun askAfterSignIn() {
-        if (PermissionRules.askAfterSignIn(appSettings.value.notifications, push.configured && push.mayAsk(), push.prefs.permissionAsked())) {
+        val on = appSettings.value.notifications
+        val mayAsk = push.configured && push.mayAsk()
+        val asked = push.prefs.permissionAsked()
+        if (PermissionRules.askAfterSignIn(on, mayAsk, asked)) {
             // Not over the terms of use: the ask waits for the acceptance (the channel keeps it
             // until an activity takes it).
             scope.launch {
-                terms.first { !it.pending }
+                terms.first { PermissionRules.askAfterSignIn(on, mayAsk, asked, termsPending = it.pending) }
                 askPermission()
             }
         }

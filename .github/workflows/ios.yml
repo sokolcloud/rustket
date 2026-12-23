@@ -23,6 +23,7 @@ on:
       - 'crates/rustket-uniffi-bindgen/**'
       - 'crates/rustket-l10n/**'
       - 'crates/rustket-mock-rc/**'
+      - 'crates/rustket-push-gateway/tests/fixtures/apns.json'
       - 'mobile/ios/**'
       - 'mobile/locales/**'
       - 'mobile/rules/**'
@@ -43,6 +44,7 @@ on:
       - 'crates/rustket-uniffi-bindgen/**'
       - 'crates/rustket-l10n/**'
       - 'crates/rustket-mock-rc/**'
+      - 'crates/rustket-push-gateway/tests/fixtures/apns.json'
       - 'mobile/ios/**'
       - 'mobile/locales/**'
       - 'mobile/rules/**'
@@ -238,7 +240,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.LIBRARY_PATHS }}
-          key: ios-library-${{ env.LIBRARY_PROFILE }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('.github/rust-version', 'Cargo.toml', 'Cargo.lock', 'crates/meteor-ddp/Cargo.toml', 'crates/meteor-ddp/src/**', 'crates/rocketchat/Cargo.toml', 'crates/rocketchat/src/**', 'crates/rustket-core/Cargo.toml', 'crates/rustket-core/src/**', 'crates/rustket-core/data/**', 'crates/rustket-ffi/Cargo.toml', 'crates/rustket-ffi/build.rs', 'crates/rustket-ffi/uniffi.toml', 'crates/rustket-ffi/src/**', 'crates/rustket-ffi/tests/support/mock_rc.rs', 'crates/rustket-uniffi-bindgen/Cargo.toml', 'crates/rustket-uniffi-bindgen/src/**', 'crates/rustket-mock-rc/**', 'mobile/ios/build-rust.sh') }}
+          key: ios-library-${{ env.LIBRARY_PROFILE }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('.github/rust-version', 'Cargo.toml', 'Cargo.lock', 'crates/meteor-ddp/Cargo.toml', 'crates/meteor-ddp/src/**', 'crates/rocketchat/Cargo.toml', 'crates/rocketchat/src/**', 'crates/rustket-core/Cargo.toml', 'crates/rustket-core/src/**', 'crates/rustket-core/data/**', 'crates/rustket-ffi/Cargo.toml', 'crates/rustket-ffi/build.rs', 'crates/rustket-ffi/uniffi.toml', 'crates/rustket-ffi/src/**', 'crates/rustket-ffi/tests/support/mock_rc.rs', 'crates/rustket-uniffi-bindgen/Cargo.toml', 'crates/rustket-uniffi-bindgen/src/**', 'crates/rustket-mock-rc/**', 'crates/rustket-push-gateway/tests/fixtures/apns.json', 'mobile/ios/build-rust.sh') }}
       - name: Install Rust
         if: steps.library.outputs.cache-hit != 'true'
         run: |

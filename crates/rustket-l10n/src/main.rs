@@ -14,8 +14,9 @@ mobile/locales/*.yml or mobile/locales/allowlist.txt, and commit what it writes:
 It reads the desktop's locale files, the mobile-only ones and the allowlist, and
 writes, for Android, mobile/android/app/src/main/res/values*/l10n.xml and the
 Kotlin table L10nTable.kt; for iOS, mobile/ios/Strings/<language>.json, the
-Swift table mobile/ios/RustketKit/Strings/L10n.swift and the plural rules' cases
-mobile/ios/RustketKitTests/Generated/plural-cases.json. A key mobile.ios.X is
+Swift table mobile/ios/RustketKit/Strings/L10n.swift, the plural rules' cases
+mobile/ios/RustketKitTests/Generated/plural-cases.json and the texts iOS itself looks
+up for a notification, mobile/ios/Rustket/Localizable/*.lproj/Localizable.strings. A key mobile.ios.X is
 the iPhone's wording of mobile.X: iOS shows it under mobile.X, Android never.
 
 It fails with the key's name when a key lacks a language, its placeholders

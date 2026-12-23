@@ -2583,6 +2583,35 @@ mobile.push.official_gateway:
   es: "Este servidor solo envía notificaciones a las aplicaciones oficiales de Rocket.Chat."
   th: "เซิร์ฟเวอร์นี้ส่งการแจ้งเตือนไปยังแอปทางการของ Rocket.Chat เท่านั้น"
   zh: "此服务器只向 Rocket.Chat 官方应用发送通知。"
+# The phone's push service gave no address for this app; iPhone only.
+mobile.push.no_address:
+  en: "This phone has no address for notifications yet. The app asks again when it is opened."
+  ru: "У этого телефона пока нет адреса для уведомлений. Приложение запросит его снова при следующем открытии."
+  es: "Este teléfono aún no tiene una dirección para las notificaciones. La aplicación volverá a pedirla cuando se abra."
+  th: "โทรศัพท์เครื่องนี้ยังไม่มีที่อยู่สำหรับการแจ้งเตือน แอปจะขอใหม่เมื่อเปิดแอป"
+  zh: "此手机还没有用于接收通知的地址。应用会在打开时再次请求。"
+# After a sign-out or a removal the server did not answer; iPhone only.
+mobile.push.may_still_come:
+  en: "The server did not confirm the sign-out. Its notifications may still appear on this phone. Sign in there again and sign out, or sign out everywhere on another device."
+  ru: "Сервер не подтвердил выход. Его уведомления ещё могут появляться на этом телефоне. Войдите там снова и выйдите или выйдите на всех устройствах с другого устройства."
+  es: "El servidor no confirmó el cierre de sesión. Sus notificaciones pueden seguir apareciendo en este teléfono. Inicia sesión allí de nuevo y ciérrala, o cierra la sesión en todas partes desde otro dispositivo."
+  th: "เซิร์ฟเวอร์ไม่ได้ยืนยันการออกจากระบบ การแจ้งเตือนจากเซิร์ฟเวอร์นี้อาจยังแสดงบนโทรศัพท์เครื่องนี้ ให้เข้าสู่ระบบที่นั่นอีกครั้งแล้วออกจากระบบ หรือออกจากระบบทุกที่จากอุปกรณ์อื่น"
+  zh: "服务器未确认退出登录。它的通知可能仍会出现在此手机上。请在该服务器上重新登录后再退出，或在其他设备上退出所有登录。"
+# The two texts that a notification names instead of carrying: the push gateway's `New message`
+# and `Encrypted message`, which iOS looks up in the app's Localizable.strings
+# (`crates/rustket-l10n/src/apple.rs`). The words of desktop.hidden_body and desktop.encrypted_body.
+mobile.push.new_message:
+  en: "New message"
+  ru: "Новое сообщение"
+  es: "Mensaje nuevo"
+  th: "ข้อความใหม่"
+  zh: "新消息"
+mobile.push.encrypted_message:
+  en: "Encrypted message"
+  ru: "Зашифрованное сообщение"
+  es: "Mensaje cifrado"
+  th: "ข้อความที่เข้ารหัส"
+  zh: "加密消息"
 mobile.push.missed:
   en: "You may have missed messages"
   ru: "Возможно, вы пропустили сообщения"

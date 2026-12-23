@@ -593,7 +593,11 @@
     <string name="mobile_push_blocked">Notifications of this app are blocked in the system settings.</string>
     <string name="mobile_push_channel_messages">Messages</string>
     <string name="mobile_push_channel_other">Other</string>
+    <string name="mobile_push_encrypted_message">Encrypted message</string>
+    <string name="mobile_push_may_still_come">The server did not confirm the sign-out. Its notifications may still appear on this phone. Sign in there again and sign out, or sign out everywhere on another device.</string>
     <string name="mobile_push_missed">You may have missed messages</string>
+    <string name="mobile_push_new_message">New message</string>
+    <string name="mobile_push_no_address">This phone has no address for notifications yet. The app asks again when it is opened.</string>
     <string name="mobile_push_not_in_build">This build of the app cannot receive notifications.</string>
     <string name="mobile_push_official_gateway">This server sends notifications only to Rocket.Chat\'s official apps.</string>
     <string name="mobile_push_open_system">Open system settings</string>

@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 
 use rustket_core::Dirty;
 use rustket_core::config::UiPrefs;
+use rustket_core::indicators::rc_workspace_signal;
 use rustket_core::room_list;
 
 use super::actor::Actor;
@@ -128,11 +129,18 @@ pub(super) fn publish(actor: &mut Actor) {
     } else {
         Vec::new()
     };
+    // `ROOMS` and `SETTINGS`, which it reads, are part of the key.
+    let unread_total = if key.signed_in {
+        rc_workspace_signal(&actor.ws).unread
+    } else {
+        0
+    };
     actor.shared.publish_room_list(RoomListSnapshot {
         revision: 0,
         filter: key.filter.clone(),
         loaded: key.loaded,
         sections,
+        unread_total,
     });
     actor.view.key = Some(key);
 }

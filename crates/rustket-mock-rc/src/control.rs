@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::answers::{Answers, How, On};
 use crate::mock_rc::{MockRc, Reply, Request};
+use crate::push::Push;
 use crate::scenes;
 use crate::world::World;
 
@@ -15,6 +16,7 @@ use crate::world::World;
 struct Server {
     mock: MockRc,
     answers: Answers,
+    push: Push,
     /// `None`: a scene without rows of its own.
     world: Option<World>,
 }
@@ -45,10 +47,12 @@ pub fn start() -> MockRc {
         };
         let (url, user, token) = (mock.url(), mock.user(), mock.new_token());
         let answers = Answers::install(&mock, world.clone());
+        let push = Push::install(&mock);
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
         all.push(Server {
             mock,
             answers,
+            push,
             world,
         });
         let id = all.len();
@@ -129,6 +133,12 @@ pub fn start() -> MockRc {
             .stream("stream-notify-all", "public-settings-changed", args);
         Ok(json!({}))
     });
+    on_server(&control, &servers, "GET", "pushTokens", |s, _| {
+        Ok(s.push.tokens())
+    });
+    on_server(&control, &servers, "POST", "pushServer", |s, r| {
+        s.push.set_server(r)
+    });
     let lists: [(&str, List); 2] = [("reads", World::reads), ("sent", World::sent)];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {
@@ -136,11 +146,12 @@ pub fn start() -> MockRc {
             Ok(list(world.ok_or("this scene has no rows of its own")?))
         });
     }
-    let changes: [(&str, Change); 4] = [
+    let changes: [(&str, Change); 5] = [
         ("echo", World::set_echo),
         ("rooms", World::change_room),
         ("presence", World::change_presence),
         ("avatar", World::change_avatar),
+        ("push", World::push),
     ];
     for (name, change) in changes {
         on_server(&control, &servers, "POST", name, move |s, r| {

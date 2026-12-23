@@ -934,6 +934,11 @@ impl MockRc {
         }
     }
 
+    /// Whether a request with `token` is that of a session.
+    pub fn accepts_token(&self, token: &str) -> bool {
+        self.shared.lock().accepts(token)
+    }
+
     /// The user the tokens belong to.
     pub fn user(&self) -> String {
         self.shared.lock().uid.clone()

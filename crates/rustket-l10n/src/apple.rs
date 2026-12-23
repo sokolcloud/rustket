@@ -7,6 +7,10 @@
 //! language's rule, which `plural-cases.json` checks against
 //! [`PluralRule::variant`]. A key with a wording of the iPhone's own
 //! ([`Catalog::twins`]) is written with that.
+//!
+//! Besides them the few texts that iOS itself looks up, for a notification
+//! that names one instead of carrying it ([`LOOKED_UP`]): in the app's own
+//! bundle, where the JSON files are not.
 
 use std::fmt::Write as _;
 
@@ -20,6 +24,15 @@ pub const STRINGS_DIR: &str = "mobile/ios/Strings";
 pub const TABLE: &str = "mobile/ios/RustketKit/Strings/L10n.swift";
 /// What the desktop's plural rules give, for the test of the Swift rule.
 pub const PLURAL_CASES: &str = "mobile/ios/RustketKitTests/Generated/plural-cases.json";
+/// The directory of the texts that iOS looks up, one `.lproj` a language.
+pub const LOCALIZABLE_DIR: &str = "mobile/ios/Rustket/Localizable";
+/// What iOS looks up and the key of its text: every `loc-key` of the push
+/// gateway's notifications
+/// (`crates/rustket-push-gateway/tests/fixtures/apns.json`).
+pub const LOOKED_UP: [(&str, &str); 2] = [
+    ("New message", "mobile.push.new_message"),
+    ("Encrypted message", "mobile.push.encrypted_message"),
+];
 
 /// The files, `(path relative to the repository root, content)`.
 pub fn files(catalog: &Catalog) -> Vec<(String, String)> {
@@ -35,7 +48,38 @@ pub fn files(catalog: &Catalog) -> Vec<(String, String)> {
         .collect();
     out.push((TABLE.to_owned(), table(catalog)));
     out.push((PLURAL_CASES.to_owned(), plural_cases()));
+    for (i, lang) in LANGS.iter().enumerate() {
+        let path = format!(
+            "{LOCALIZABLE_DIR}/{}.lproj/Localizable.strings",
+            lproj(lang)
+        );
+        out.push((path, localizable(catalog, i)));
+    }
     out
+}
+
+/// The name iOS has for `lang` (`CFBundleLocalizations`): Chinese by its
+/// script.
+fn lproj(lang: &Lang) -> &'static str {
+    match lang.code {
+        "zh" => "zh-Hans",
+        code => code,
+    }
+}
+
+/// The [`LOOKED_UP`] texts of language `index` of [`LANGS`] in the format of
+/// a `.strings` file. A key that is not exported has no line.
+fn localizable(catalog: &Catalog, index: usize) -> String {
+    let mut s = format!("/* {} */\n", origin());
+    for (name, key) in LOOKED_UP {
+        if let Some(Forms::Single(by_lang)) = catalog.entries.get(key).map(|e| &e.forms) {
+            let text = source(&by_lang[index])
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let _ = writeln!(s, "\"{name}\" = \"{text}\";");
+        }
+    }
+    s
 }
 
 /// Fails when a placeholder's name cannot be a Swift argument's: one that

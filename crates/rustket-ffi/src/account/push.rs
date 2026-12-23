@@ -38,7 +38,19 @@
 //!   after a registration that failed when an earlier process had registered
 //!   it;
 //! - a sign-out sends nothing (the server removes the login's record); the
-//!   registered mark goes with the login ([`workspace_replaced`]).
+//!   registered mark goes with the login ([`workspace_replaced`]);
+//! - the server keeps one record per token and app name, for the login that
+//!   registered last: when an account signs out, is signed out by the server
+//!   or is removed, the record may go with it, so every other account of this
+//!   app on that server registers again at once, the hour, a hold after a
+//!   failure and a used retry notwithstanding ([`login_ended`]; without a
+//!   session, or after a 401 or 403 in it, at its next start). The order
+//!   against the revoke does not matter: a registration takes the record over
+//!   for its own login. A registration of the ended login still in flight can
+//!   take it back, so its end tells the accounts once more, this one's own
+//!   next login included. Two accounts are on one server when their addresses
+//!   are equal or both servers' public `uniqueID` is. Not told: the others
+//!   when an account whose actor had stopped is removed.
 //!
 //! Requests run in spawned tasks that post a [`PushDone`]; the client is the
 //! account's (`session::client`), used only with a session that completed a
@@ -46,19 +58,21 @@
 //! not allow. Nothing of the token reaches a log line or the state.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use rocketchat::RestClient;
 use rocketchat::rest::{PushInfo, PushTokenRemoved};
+use rocketchat::{RestClient, ServerUrl};
+use rustket_core::ServerId;
 
 use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, view};
 use crate::dto::push::{PushState, PushStatus};
 use crate::error::ErrorInfo;
 use crate::push::DeviceToken;
-use crate::{Account, FfiError};
+use crate::{Account, AppShared, FfiError};
 
 /// The wait before the one retry in a session of a failed registration or
 /// `push.info`.
@@ -68,12 +82,18 @@ pub(crate) const RETRY_DELAY: Duration = Duration::from_secs(60);
 pub(crate) const FRESH_FOR: Duration = Duration::from_secs(60 * 60);
 /// The public setting that says whether the server sends pushes.
 const PUSH_ENABLE: &str = "Push_enable";
+/// The public setting that names the server, at whatever address.
+const UNIQUE_ID: &str = "uniqueID";
 
 /// A command of this area.
 pub(crate) enum PushCmd {
     /// The app's token was set or cleared: read it again; the reply goes
     /// once the state that shows it is published.
     TokenChanged(Option<oneshot::Sender<()>>),
+    /// A login on this server or another ended (another account's, or an
+    /// earlier one of this account whose registration was answered only
+    /// now): on this server the token is registered again.
+    LoginEnded(Arc<PushServer>),
     /// The facade's tests: moves this account's push clock forward.
     TestAdvanceClock(Duration),
     /// The facade's tests: the delay of the retry.
@@ -108,10 +128,32 @@ pub(crate) enum PushDone {
     },
 }
 
-/// What this login registered, and when (the push clock).
+/// A server as the accounts recognise it.
+pub(crate) struct PushServer {
+    url: ServerUrl,
+    /// The server's `uniqueID`, when its settings are known.
+    unique_id: Option<String>,
+}
+
+impl PushServer {
+    fn of(actor: &Actor) -> Self {
+        let id = actor.ws.settings().str(UNIQUE_ID);
+        Self {
+            url: actor.url.clone(),
+            unique_id: id.filter(|id| !id.is_empty()).map(str::to_owned),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.url == other.url || (self.unique_id.is_some() && self.unique_id == other.unique_id)
+    }
+}
+
+/// What this login registered, and when (the push clock); no time once
+/// another login may have taken the record away.
 struct Mark {
     token: Arc<DeviceToken>,
-    at: Instant,
+    at: Option<Instant>,
 }
 
 /// What `push.info` said of the server's gateway.
@@ -222,8 +264,41 @@ pub(super) fn handle(actor: &mut Actor, cmd: PushCmd) {
                 let _ = reply.send(());
             }
         }
+        PushCmd::LoginEnded(server) => {
+            if actor.is_signed_in() && server.same(&PushServer::of(actor)) {
+                if let Some(mark) = &mut actor.push.registered {
+                    mark.at = None;
+                }
+                let p = &mut actor.push;
+                p.due = true;
+                // The server can fail a registration that meets the revoke
+                // of the ended login: it has a retry of its own.
+                p.failed = p.refused;
+                p.held = false;
+                p.retried = false;
+                p.retry = None;
+                drive(actor);
+            }
+        }
         PushCmd::TestAdvanceClock(by) => actor.push.clock += by,
         PushCmd::TestRetryDelay(d) => actor.push.retry_delay = Some(d),
+    }
+}
+
+/// The account's login ends (a sign-out, the server's end of the session, a
+/// removal): the other accounts on its server register the token again.
+/// Called before the workspace is replaced, whose settings name the server.
+pub(super) fn login_ended(actor: &Actor) {
+    let server = Arc::new(PushServer::of(actor));
+    actor.with_app(|app| tell_accounts(app, Some(&actor.sid), &server));
+}
+
+/// Tells every account but `except` that a login on `server` ended.
+fn tell_accounts(app: &AppShared, except: Option<&ServerId>, server: &Arc<PushServer>) {
+    for a in app.account_handles() {
+        if except != Some(&a.shared.server_id) {
+            let _ = a.send(Cmd::Push(PushCmd::LoginEnded(server.clone())));
+        }
     }
 }
 
@@ -285,7 +360,8 @@ pub(super) fn session_synced(actor: &mut Actor) {
     let fresh = p.current()
         && p.registered
             .as_ref()
-            .is_some_and(|m| now.saturating_duration_since(m.at) < FRESH_FOR);
+            .and_then(|m| m.at)
+            .is_some_and(|at| now.saturating_duration_since(at) < FRESH_FOR);
     p.due = !fresh;
     drive(actor);
 }
@@ -384,11 +460,20 @@ fn register(actor: &mut Actor, rest: RestClient, token: Arc<DeviceToken>) {
     actor.push.swept = false;
     let seq = begin(actor, Job::Register(token.clone()));
     let (tx, epoch, generation) = (actor.done_tx.clone(), actor.epoch, actor.session.generation);
+    let (app, shared) = (actor.app.clone(), actor.shared.clone());
+    let signouts = shared.signouts.load(Ordering::SeqCst);
+    let server = Arc::new(PushServer::of(actor));
     tokio::spawn(async move {
         let result = rest
             .push_token_register(token.kind.into(), &token.value, &token.app_name)
             .await;
         drop(token);
+        // The login ended meanwhile: the record is this dead login's now.
+        if shared.signouts.load(Ordering::SeqCst) != signouts
+            && let Some(app) = app.upgrade()
+        {
+            tell_accounts(&app, None, &server);
+        }
         let _ = tx.send(Done::Push(PushDone::Registered {
             epoch,
             seq,
@@ -552,7 +637,8 @@ fn registered(
                 actor.push.registered = None;
                 actor.push.stale = Some(token);
             } else {
-                let at = actor.push.now();
+                // Due again since it was sent: it may have lost the record.
+                let at = (!actor.push.due).then(|| actor.push.now());
                 actor.push.registered = Some(Mark { token, at });
                 actor.push.failed = false;
             }

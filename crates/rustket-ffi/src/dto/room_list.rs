@@ -105,6 +105,13 @@ pub struct RoomListSnapshot {
     /// one) is not loaded.
     pub loaded: bool,
     pub sections: Vec<RoomSection>,
+    /// The unread messages of all rooms together, as the desktop's badge
+    /// counts them: the sum of the rooms' numbers, whatever the filter shows.
+    /// Not counted: a room without a number, threads, a room whose counter
+    /// the user hid, archived and closed ones. Means nothing while `loaded`
+    /// is false.
+    #[uniffi(default = 0)]
+    pub unread_total: u64,
 }
 
 impl RoomListSnapshot {
@@ -114,6 +121,7 @@ impl RoomListSnapshot {
             filter: String::new(),
             loaded: false,
             sections: Vec::new(),
+            unread_total: 0,
         }
     }
 }

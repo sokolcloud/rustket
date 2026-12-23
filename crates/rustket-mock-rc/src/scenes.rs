@@ -133,6 +133,17 @@
 //! | `chat.getMessage`, `rooms.info` (`roomId`, `roomName`) | also of a channel Maya is not in; 400 for what is unknown or private |
 //! | `subscriptions.getOne` | `null` for a room without a subscription |
 //!
+//! What every server answers about push notifications (`push.rs`,
+//! `/__mock/pushTokens`, `/__mock/pushServer`):
+//!
+//! | | |
+//! |---|---|
+//! | `push.info` | the server sends, through a gateway that is not Rocket.Chat's own |
+//! | `POST push.token` | one record per token and app name and one per login: the last to register takes a record over. 400 without `type`, `value` or `appName`, for another `type` and for a member the API does not know |
+//! | `DELETE push.token` | the user's records with this token; 404 when there is none |
+//! | the end of a login | its record goes with it |
+//! | `uniqueID` | the server's name for itself, the same under each of its addresses |
+//!
 //! What the sign-ins of Maya's workspace do, as Rocket.Chat 8.9.1 unless said
 //! otherwise:
 //!

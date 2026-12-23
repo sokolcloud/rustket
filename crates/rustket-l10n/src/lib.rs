@@ -5,8 +5,8 @@
 //! allowlist `mobile/locales/allowlist.txt`, which names what is exported.
 //! Outputs: one Android resource file per language and the Kotlin table the
 //! app's resolver looks keys up in ([`android`]); one JSON file per language,
-//! the Swift table and the plural rules' cases for iOS ([`apple`]). The binary
-//! writes them; a test checks that the checked-in files equal [`generate`]'s
+//! the Swift table, the plural rules' cases and the texts that iOS itself looks
+//! up for iOS ([`apple`]). The binary writes them; a test checks that the checked-in files equal [`generate`]'s
 //! output.
 
 pub mod allowlist;

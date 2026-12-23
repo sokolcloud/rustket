@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use rustket_l10n::android::{FILE_NAME, RES_DIR};
-use rustket_l10n::apple::STRINGS_DIR;
+use rustket_l10n::apple::{LOCALIZABLE_DIR, LOOKED_UP, STRINGS_DIR};
 use rustket_l10n::{DESKTOP_DIR, MOBILE_DIR, REGENERATE, generate, repo_root};
 
 /// `a` and `b` are the same files; a failure names the file and its first
@@ -38,8 +38,8 @@ fn read(rel: &str) -> String {
 fn checked_in_files_are_up_to_date() {
     let files = generate(&repo_root()).unwrap();
     // Android's five languages and Kotlin table; the iPhone's five languages,
-    // Swift table and plural cases.
-    assert_eq!(files.len(), 13);
+    // Swift table, plural cases and the texts iOS looks up in five languages.
+    assert_eq!(files.len(), 18);
     for (rel, content) in files {
         assert!(
             read(&rel) == content,
@@ -79,6 +79,62 @@ fn no_stale_ios_texts() {
             let rel = format!("{STRINGS_DIR}/{name}");
             assert!(generated.contains(&rel), "{rel} is not generated");
         }
+    }
+}
+
+/// The texts that a notification names instead of carrying: the push
+/// gateway's own payloads name no other, each is there in every language with
+/// the desktop's words, and Chinese lies where the app's other files do. Seen
+/// red with a language's file left out and with a name written differently.
+#[test]
+fn ios_finds_the_texts_a_notification_names() {
+    let payloads = read("crates/rustket-push-gateway/tests/fixtures/apns.json");
+    let named: BTreeSet<&str> = payloads
+        .split("\"loc-key\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').nth(1))
+        .collect();
+    assert_eq!(named, LOOKED_UP.iter().map(|(name, _)| *name).collect());
+
+    let dirs = |of: &str| -> BTreeSet<String> {
+        let all = std::fs::read_dir(repo_root().join(of)).unwrap();
+        all.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let there = dirs(LOCALIZABLE_DIR);
+    assert_eq!(there, dirs("mobile/ios/Rustket/InfoPlist"));
+    for (dir, new, encrypted) in [
+        ("en", "New message", "Encrypted message"),
+        ("ru", "Новое сообщение", "Зашифрованное сообщение"),
+        ("es", "Mensaje nuevo", "Mensaje cifrado"),
+        ("th", "ข้อความใหม่", "ข้อความที่เข้ารหัส"),
+        ("zh-Hans", "新消息", "加密消息"),
+    ] {
+        let file = read(&format!(
+            "{LOCALIZABLE_DIR}/{dir}.lproj/Localizable.strings"
+        ));
+        let lines: Vec<&str> = file.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                format!("\"New message\" = \"{new}\";"),
+                format!("\"Encrypted message\" = \"{encrypted}\";"),
+            ]
+        );
+    }
+    // The desktop's words, where they are the same thing.
+    let rows = |file: &str, key: &str| -> Vec<String> {
+        let text = read(file);
+        let lines = text.lines().skip_while(|l| *l != format!("{key}:"));
+        lines.skip(1).take(5).map(str::to_owned).collect()
+    };
+    for (ours, desktops) in [
+        ("mobile.push.new_message", "desktop.hidden_body"),
+        ("mobile.push.encrypted_message", "desktop.encrypted_body"),
+    ] {
+        let desktops = rows("crates/rustket/locales/desktop.yml", desktops);
+        assert_eq!(desktops.len(), 5);
+        assert_eq!(rows("mobile/locales/mobile.yml", ours), desktops);
     }
 }
 
