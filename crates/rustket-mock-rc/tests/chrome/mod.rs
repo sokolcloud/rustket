@@ -25,6 +25,9 @@ const PROGRAMS: [&str; 4] = [
     "/usr/lib/chromium-browser/chromium-browser",
 ];
 
+/// The browser's own start, on a machine that builds beside the test.
+const START_WAIT: Duration = Duration::from_secs(120);
+
 struct Chrome {
     child: Child,
     ws: RefCell<WebSocket<TcpStream>>,
@@ -86,7 +89,7 @@ impl Chrome {
         let mut chrome = Starting(Some(child));
         // Two lines: the port and the path of the socket.
         let file = profile.join("DevToolsActivePort");
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + START_WAIT;
         let (port, path) = loop {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             if let Some((port, path)) = text.trim_end().split_once('\n') {
