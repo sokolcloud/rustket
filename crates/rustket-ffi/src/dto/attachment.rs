@@ -9,7 +9,7 @@ use std::cell::Cell;
 use rocketchat::ServerUrl;
 use rocketchat::models::{Message, MessageAttachment, MessageUrl};
 use rustket_core::e2e::files;
-use rustket_core::files::safe_file_name;
+use rustket_core::files::clean_file_name;
 use rustket_core::link_preview::preview_data;
 
 use rocketchat::models::md;
@@ -85,7 +85,7 @@ pub enum AttachmentContent {
         mime: Option<String>,
         /// The original's size in bytes (`image_size`).
         size: Option<u64>,
-        /// The file name (`title`), safe to show and to name a saved file.
+        /// The file name (`title`), safe to show.
         name: Option<String>,
         /// The uploader's description (`descriptionMd`, else `description`,
         /// else `image_alt`, which Rocket.Chat 8 uses for it; a text without
@@ -96,8 +96,7 @@ pub enum AttachmentContent {
     File {
         /// The file (`audio_url`, `video_url`, else `title_link`).
         url: String,
-        /// The file name (`title`, else the message's file), safe to show
-        /// and to name a saved file.
+        /// The file name (`title`, else the message's file), safe to show.
         name: Option<String>,
         /// The type the server stored (`audio_type`, `video_type`, else the
         /// message's file record).
@@ -799,14 +798,14 @@ pub(crate) fn quoted_id(server: &ServerUrl, site: Option<&str>, link: &str) -> O
 }
 
 /// A name of a file: on one line, without bidi or other invisible
-/// controls and separators (`rustket_core::files::safe_file_name`); `None`
+/// controls and separators (`rustket_core::files::clean_file_name`); `None`
 /// when nothing is left.
 fn file_name(raw: &str) -> Option<String> {
     // At most 200 characters are kept: no more than sixteen bytes of input
     // are read for each.
     let raw = cut_at(raw, 16 * 200);
-    // `safe_file_name` gives `download` when nothing is left.
-    let clean = safe_file_name(&sanitize_bidi(raw));
+    // `clean_file_name` gives `download` when nothing is left.
+    let clean = clean_file_name(&sanitize_bidi(raw));
     (clean != "download" || raw.trim() == "download").then_some(clean)
 }
 
@@ -896,6 +895,15 @@ mod tests {
         let mut r = rows(json!({"attachments": [a]}), None);
         assert_eq!(r.len(), 1, "{r:?}");
         r.remove(0).content
+    }
+
+    /// A shown name keeps what only a disk would refuse.
+    #[test]
+    fn shown_names_keep_their_characters() {
+        let name = |n| file_name(n).unwrap();
+        assert_eq!(name("100%: ok?.png"), "100%: ok?.png");
+        assert_eq!(name("../a\u{202E}gpj.exe"), "_agpj.exe");
+        assert_eq!(file_name(" .. "), None);
     }
 
     /// What a hostile server or message could put into the records: other

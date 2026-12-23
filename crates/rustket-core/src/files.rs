@@ -22,27 +22,111 @@ fn is_format_char(c: char) -> bool {
     ) || matches!(c, '\u{180E}' | '\u{2065}' | '\u{E0000}'..='\u{E007F}')
 }
 
-/// A file name safe to create in a directory and to show in a file dialog:
-/// no separators, no leading dots, no control or invisible formatting
-/// characters.
-pub fn safe_file_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .filter(|c| !is_format_char(*c))
-        .map(|c| {
-            if c == '/' || c == '\\' || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').to_owned();
+/// The longest name [`clean_file_name`] gives, in characters.
+const MAX_CLEAN_NAME_CHARS: usize = 200;
+/// The longest file name [`safe_file_name`] gives, in bytes: file systems
+/// take 255, and a `.part` or a number may be added.
+pub const MAX_FILE_NAME_BYTES: usize = 240;
+/// The longest extension kept when a name is cut, in bytes.
+const MAX_EXTENSION_BYTES: usize = 16;
+
+/// A file's name to show or to send: at most 200 characters, no separators,
+/// no control or invisible formatting characters, no dots or spaces at its
+/// start, no spaces at its end. A name that is cut keeps its extension; one
+/// whose extension is too long to keep has none afterwards. A name for a
+/// file on a disk goes through [`safe_file_name`].
+pub fn clean_file_name(name: &str) -> String {
+    let cleaned = strip_name(name);
+    let cleaned = cleaned
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end();
     if cleaned.is_empty() {
-        "download".to_owned()
-    } else {
-        cleaned.chars().take(200).collect()
+        return "download".to_owned();
     }
+    cut_file_name(cleaned, MAX_CLEAN_NAME_CHARS, |_| 1)
+}
+
+/// A file name safe to create in a directory and to show in a file dialog,
+/// the same on every system: as [`clean_file_name`], but at most
+/// [`MAX_FILE_NAME_BYTES`] bytes, with none of the characters Windows keeps
+/// for itself, no dots at its end either, and not the name of a Windows
+/// device.
+pub fn safe_file_name(name: &str) -> String {
+    let cleaned = strip_name(name).replace(['%', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if cleaned.is_empty() {
+        return "download".to_owned();
+    }
+    let cut = |name: &str| cut_file_name(name, MAX_FILE_NAME_BYTES, char::len_utf8);
+    // Cutting can bring a device's name to the front of its extension.
+    let short = cut(cleaned);
+    if is_device_name(&short) {
+        cut(&format!("_{short}"))
+    } else {
+        short
+    }
+}
+
+/// `name` without invisible formatting characters, `_` for separators and
+/// control characters.
+fn strip_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !is_format_char(*c))
+        .map(|c| match c {
+            '/' | '\\' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect()
+}
+
+/// `name` in at most `max` as `size` counts its characters, cut before its
+/// extension (after the last dot). An extension over [`MAX_EXTENSION_BYTES`]
+/// is not kept; what is left then holds no dot, or an earlier part of the
+/// name would become its type.
+fn cut_file_name(name: &str, max: usize, size: fn(char) -> usize) -> String {
+    let sum = |s: &str| s.chars().map(size).sum::<usize>();
+    if sum(name) <= max {
+        return name.to_owned();
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|e| e.len() <= MAX_EXTENSION_BYTES);
+    let mut room = max - ext.map_or(0, |e| sum(e) + 1);
+    let end = name
+        .char_indices()
+        .find(|&(_, c)| {
+            let full = size(c) > room;
+            room = room.saturating_sub(size(c));
+            full
+        })
+        .map_or(name.len(), |(i, _)| i);
+    let stem = name[..end].trim_end();
+    match ext {
+        Some(e) => format!("{stem}.{e}"),
+        None => stem.replace('.', "_"),
+    }
+}
+
+/// Whether Windows reads `name` as a device, whatever its extension
+/// (`CON`, `nul.txt`, `COM1`).
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+    {
+        return true;
+    }
+    let Some((port, digit)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    (port.eq_ignore_ascii_case("COM") || port.eq_ignore_ascii_case("LPT"))
+        && matches!(
+            digit,
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
 }
 
 /// MIME type from the file extension (`application/octet-stream` otherwise).
@@ -189,6 +273,105 @@ mod tests {
         }
         assert_eq!(safe_file_name("\u{202E}.\u{202E}hidden"), "hidden");
         assert_eq!(safe_file_name("отчёт.pdf"), "отчёт.pdf");
+    }
+
+    #[test]
+    fn names_hold_on_every_system() {
+        for (name, safe) in [
+            ("100% done: a*b?.pdf", "100_ done_ a_b_.pdf"),
+            ("%NAME%x.txt", "_NAME_x.txt"),
+            ("\"a\" <b> |c|.txt", "_a_ _b_ _c_.txt"),
+            // Dots and spaces at the end are not kept by Windows.
+            ("a.pdf.", "a.pdf"),
+            ("a.pdf . .", "a.pdf"),
+            (". . a.pdf", "a.pdf"),
+            ("...", "download"),
+            // The names of devices, whatever the extension.
+            ("CON", "_CON"),
+            ("con.txt", "_con.txt"),
+            ("Nul .tar.gz", "_Nul .tar.gz"),
+            ("com1.log", "_com1.log"),
+            ("LPT\u{b9}", "_LPT\u{b9}"),
+            ("conout$", "_conout$"),
+            ("COM10.txt", "COM10.txt"),
+            ("console.txt", "console.txt"),
+            ("contract.pdf", "contract.pdf"),
+            ("a.con", "a.con"),
+        ] {
+            assert_eq!(safe_file_name(name), safe, "{name:?}");
+            assert_eq!(safe_file_name(safe), safe, "{safe:?} is kept");
+        }
+    }
+
+    #[test]
+    fn shown_and_sent_names_keep_their_characters() {
+        for (name, clean) in [
+            ("100%.pdf", "100%.pdf"),
+            ("Is it: ok?.png", "Is it: ok?.png"),
+            ("con.txt", "con.txt"),
+            ("../../etc/passwd", "_.._etc_passwd"),
+            ("a\nb", "a_b"),
+            (" . .hidden ", "hidden"),
+            ("invoice\u{202E}fdp.desktop", "invoicefdp.desktop"),
+            ("..", "download"),
+        ] {
+            assert_eq!(clean_file_name(name), clean, "{name:?}");
+            assert_eq!(clean_file_name(clean), clean, "{clean:?} is kept");
+        }
+        // Counted in characters, not bytes.
+        let zh = |n: usize| "\u{436}".repeat(n);
+        for (name, clean) in [
+            (format!("{}.pdf", zh(196)), format!("{}.pdf", zh(196))),
+            (format!("{}.pdf", zh(300)), format!("{}.pdf", zh(196))),
+            (
+                format!("{}.txt.{}", zh(190), "b".repeat(17)),
+                format!("{}_txt_{}", zh(190), "b".repeat(5)),
+            ),
+        ] {
+            assert_eq!(clean_file_name(&name), clean, "{name:?}");
+        }
+    }
+
+    /// Names of two files that differ only at their end stay two names.
+    #[test]
+    fn ordinary_long_names_are_saved_whole() {
+        for name in [
+            "\u{e23}\u{e32}\u{e22}\u{e07}\u{e32}\u{e19}".repeat(11) + " 11.pdf",
+            "\u{436}".repeat(115) + " 12.pdf",
+        ] {
+            assert!(name.len() > 200 && name.len() <= MAX_FILE_NAME_BYTES);
+            assert_eq!(safe_file_name(&name), name);
+        }
+    }
+
+    #[test]
+    fn the_extension_survives_the_cut() {
+        let a = |n: usize| "a".repeat(n);
+        for (name, safe) in [
+            (format!("{}.pdf", a(236)), format!("{}.pdf", a(236))),
+            (format!("{}.pdf", a(237)), format!("{}.pdf", a(236))),
+            (format!("{}.txt.pdf", a(236)), format!("{}.pdf", a(236))),
+            (
+                format!("{}.docx", "\u{436}".repeat(300)),
+                format!("{}.docx", "\u{436}".repeat(117)),
+            ),
+            // Spaces before the extension go with the cut.
+            (format!("a{}.pdf", " ".repeat(300)), "a.pdf".to_owned()),
+            (format!("CON{}.pdf", " ".repeat(300)), "_CON.pdf".to_owned()),
+            // An extension too long to keep: no other one takes its place.
+            (
+                format!("{}.txt.{}", a(236), "b".repeat(17)),
+                format!("{}_txt", a(236)),
+            ),
+            (format!("{}.{}", a(250), "b".repeat(20)), a(240)),
+            // No extension at all.
+            ("\u{e9}".repeat(150), "\u{e9}".repeat(120)),
+        ] {
+            let got = safe_file_name(&name);
+            assert_eq!(got, safe, "{name:?}");
+            assert!(got.len() <= MAX_FILE_NAME_BYTES);
+            assert_eq!(safe_file_name(&got), got, "{got:?} is kept");
+        }
     }
 
     fn settings(pairs: &[(&str, serde_json::Value)]) -> Settings {

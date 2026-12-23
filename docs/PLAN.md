@@ -163,6 +163,12 @@ external player), message attachments/quotes, link previews, reactions, custom e
 avatars/aliases/bot emoji avatars, date separators, unread divider, grouping,
 edited/pinned/starred markers, thread and discussion summaries, read receipts.
 
+Files saved on the desktop: named by the core's `safe_file_name`, marked as coming from the
+Internet on Windows and macOS (`desktop/origin.rs`), and opened from the app only when their
+type is on the list `OPENED_TYPES` of `room/timeline/transfer.rs`; for any other type the app
+shows its folder and says so. A download ends 1 MiB over its announced size, and at 2 GiB from anywhere but the
+workspace's own file routes.
+
 Read receipts: done on the desktop (a mark at the end of each message's first line,
 "Read receipts" in the message menu with the readers and, in rooms of at most 100
 members, the members without a receipt; a card on the Help page). The mobile apps

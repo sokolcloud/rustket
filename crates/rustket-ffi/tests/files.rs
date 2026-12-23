@@ -249,7 +249,7 @@ fn a_file_is_written_privately_and_answered_from_the_disk() {
 }
 
 /// Names a member can choose stay one file inside the key's directory:
-/// separators, `..`, bidi controls, a long Cyrillic name (cut to 200 bytes
+/// separators, `..`, bidi controls, a long Cyrillic name (cut to 240 bytes
 /// with its extension), an empty name (the address's). A name over 4 KiB is
 /// refused before any request. Catches: a name that leaves the directory,
 /// one longer than a file system takes, an empty file name.
@@ -271,7 +271,7 @@ fn hostile_names_stay_inside() {
         (Some("a/b\\c"), "a_b_c".to_owned()),
         (Some("bill\u{202E}fdp.exe"), "billfdp.exe".to_owned()),
         (Some(".."), "download".to_owned()),
-        (Some(long.as_str()), format!("{}.txt", "ж".repeat(98))),
+        (Some(long.as_str()), format!("{}.txt", "ж".repeat(118))),
         (Some(""), "x y.bin".to_owned()),
         (None, "x y.bin".to_owned()),
     ] {
@@ -279,7 +279,7 @@ fn hostile_names_stay_inside() {
         let path = Path::new(&f.path);
         let file = path.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(file, expected, "{name:?}");
-        assert!(file.len() <= 200);
+        assert!(file.len() <= 240);
         let account_dir = path.parent().unwrap().parent().unwrap();
         assert_eq!(account_dir.parent().unwrap(), downloads_dir(&s), "{name:?}");
         assert_eq!(std::fs::read(path).unwrap(), b"X");

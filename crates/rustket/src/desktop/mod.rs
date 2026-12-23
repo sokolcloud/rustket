@@ -17,6 +17,7 @@ pub mod idle;
 pub mod menu_bar;
 pub mod notifications;
 pub mod open;
+pub mod origin;
 pub mod sandbox;
 pub mod shortcuts;
 pub mod sound;

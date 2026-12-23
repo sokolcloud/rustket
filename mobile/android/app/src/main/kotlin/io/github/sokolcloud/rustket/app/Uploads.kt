@@ -164,7 +164,7 @@ object Staging {
     /** The most a copy writes when the server names no limit. */
     const val HARD_CAP = 2L shl 30
 
-    /** A file name's most UTF-8 bytes (the facade cleans the name it sends to 200 bytes as well). */
+    /** A file name's most UTF-8 bytes (the facade cleans the name it sends and cuts it to 200 characters). */
     const val MAX_NAME_BYTES = 200
 
     /** The start of the name of a directory that holds a picture for `set_avatar` (one call's copy, never an upload's). */

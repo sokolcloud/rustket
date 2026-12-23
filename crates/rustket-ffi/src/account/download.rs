@@ -5,8 +5,8 @@
 //!   letters and digits (the ids the core makes), else `x` and the hex of
 //!   its SHA-256 (65 characters: never an id kept as it is).
 //! - `<file name>` is the name the host gave, else the address's last path
-//!   segment, cut to 200 bytes keeping its extension and cleaned by the
-//!   core's `safe_file_name`.
+//!   segment, cleaned and cut to 240 bytes by the core's `safe_file_name`
+//!   (which keeps the extension).
 //! - `<key>` is the hex of SHA-256 over the signed-in user's id (its length
 //!   first), the address (credentials removed), a zero byte and the file
 //!   name: one user's file is never another's key, also when a removal
@@ -68,11 +68,6 @@ const MAX_RUNNING: usize = 4;
 const GATE: u32 = 1 << 20;
 /// A longer `name` is refused before anything reads it.
 const MAX_NAME_INPUT: usize = 4 * 1024;
-/// The longest file name written, in bytes (`safe_file_name` allows 200
-/// characters, up to 800 bytes; file systems take 255).
-const MAX_NAME_BYTES: usize = 200;
-/// The longest extension kept when a name is cut.
-const MAX_EXT_BYTES: usize = 16;
 /// The least time between two progress reports.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// Files not used for this long are removed by the start's sweep.
@@ -318,8 +313,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The name the file is written under: `name`, else the address's last path
-/// segment, percent-decoded; cut to [`MAX_NAME_BYTES`] keeping its
-/// extension, then the core's `safe_file_name`.
+/// segment, percent-decoded; cleaned and cut by the core's
+/// `safe_file_name`.
 fn file_name(name: Option<&str>, url: &str) -> String {
     let segment;
     let raw = match name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -329,16 +324,13 @@ fn file_name(name: Option<&str>, url: &str) -> String {
             &segment
         }
     };
-    clean_name(raw)
+    rustket_core::files::safe_file_name(raw)
 }
 
-/// `raw` as a file name: cut to [`MAX_NAME_BYTES`] keeping its extension,
-/// then the core's `safe_file_name` (also the name of an upload).
+/// The name a file is sent with (an upload, an avatar): the core's
+/// `clean_file_name`, which keeps what only a disk would refuse.
 pub(super) fn clean_name(raw: &str) -> String {
-    // Cut first: `safe_file_name` keeps 200 characters, which would drop
-    // the extension of a long name. Cleaning never makes a name longer in
-    // bytes, the second cut only guards that.
-    cut_name(&rustket_core::files::safe_file_name(&cut_name(raw)))
+    rustket_core::files::clean_file_name(raw)
 }
 
 fn last_segment(url: &str) -> String {
@@ -354,25 +346,6 @@ fn last_segment(url: &str) -> String {
     percent_encoding::percent_decode_str(last)
         .decode_utf8_lossy()
         .into_owned()
-}
-
-/// `name` in at most [`MAX_NAME_BYTES`], cut at a character boundary,
-/// keeping its extension (after the last dot) when that is at most
-/// [`MAX_EXT_BYTES`].
-fn cut_name(name: &str) -> String {
-    if name.len() <= MAX_NAME_BYTES {
-        return name.to_owned();
-    }
-    let ext = name
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .filter(|e| e.len() <= MAX_EXT_BYTES);
-    let room = ext.map_or(MAX_NAME_BYTES, |e| MAX_NAME_BYTES - e.len() - 1);
-    let stem = crate::dto::text::cut_at(name, room).trim_end();
-    match ext {
-        Some(e) => format!("{stem}.{e}"),
-        None => stem.to_owned(),
-    }
 }
 
 /// The hex of SHA-256 over the user's id (its length first: a server's id
@@ -961,11 +934,11 @@ impl Account {
     /// `InvalidArgument`, the `rc_*` parameters are removed first.
     ///
     /// `name` is the file's name (an attachment's `name`), else the
-    /// address's last segment; it is cleaned (no separators, no leading
-    /// dots, no control or bidi characters) and cut to 200 bytes keeping
-    /// its extension. A `name` over 4 KiB is `InvalidArgument`. The same
-    /// address and name answer from the disk without a request while the
-    /// file is there.
+    /// address's last segment; it is cleaned (no separators, no dots at its
+    /// ends, no control or bidi characters, nothing Windows reserves) and
+    /// cut to 240 bytes keeping its extension. A `name` over 4 KiB is
+    /// `InvalidArgument`. The same address and name answer from the disk
+    /// without a request while the file is there.
     ///
     /// `max_bytes`: a larger file is `Refused { FileTooLarge }`, by its
     /// `Content-Length` before anything is read or once the body passes it.
@@ -1072,17 +1045,29 @@ mod tests {
             file_name(None, "https://chat.example.com/avatar/"),
             "download"
         );
-        // 300 Cyrillic letters: 600 bytes, cut to 200 with the extension.
+        // 300 Cyrillic letters: 600 bytes, cut to 240 with the extension.
         let long = format!("{}.txt", "ж".repeat(300));
         let cut = file_name(Some(&long), url);
-        assert!(cut.len() <= MAX_NAME_BYTES, "{}", cut.len());
+        assert!(cut.len() <= 240, "{}", cut.len());
         assert!(cut.ends_with(".txt"));
-        assert_eq!(cut, format!("{}.txt", "ж".repeat(98)));
+        assert_eq!(cut, format!("{}.txt", "ж".repeat(118)));
         // An extension too long to keep is cut with the rest.
         let odd = format!("{}.{}", "a".repeat(250), "b".repeat(20));
-        assert_eq!(cut_name(&odd), "a".repeat(200));
+        assert_eq!(file_name(Some(&odd), url), "a".repeat(240));
         // A name without an extension.
-        assert_eq!(cut_name(&"é".repeat(150)), "é".repeat(100));
+        assert_eq!(file_name(Some(&"é".repeat(150)), url), "é".repeat(120));
+    }
+
+    /// What a disk would refuse goes only from the name of a file written
+    /// here, not from the name of one that is sent.
+    #[test]
+    fn sent_names_keep_their_characters() {
+        let name = "Отчёт: 100% *?.docx";
+        assert_eq!(clean_name(name), name);
+        assert_eq!(file_name(Some(name), ""), "Отчёт_ 100_ __.docx");
+        assert_eq!(clean_name("../a\u{202E}gpj.exe"), "_agpj.exe");
+        let long = format!("{}.txt", "ж".repeat(300));
+        assert_eq!(clean_name(&long), format!("{}.txt", "ж".repeat(196)));
     }
 
     #[test]

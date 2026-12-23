@@ -16,8 +16,8 @@ pub struct FileToSend {
     /// container). Keep it until the upload's row has left the list.
     pub path: String,
     /// The file name the room shows (an empty one takes the path's last
-    /// component). Cleaned as a downloaded file's name is: no separators,
-    /// control or bidi characters, at most 200 bytes, its extension kept.
+    /// component). Cleaned as a shown file's name is: no separators,
+    /// control or bidi characters, at most 200 characters, its extension kept.
     pub name: String,
     /// The MIME type (`image/jpeg`), when the host knows it; otherwise the
     /// facade takes it from the name's extension (the desktop's table).

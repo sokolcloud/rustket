@@ -191,6 +191,24 @@ room_render.open_file:
   es: "Abrir archivo"
   th: "เปิดไฟล์"
   zh: "打开文件"
+room_render.dl_error_over_announced:
+  en: "The file is larger than the server said"
+  ru: "Файл больше, чем сообщил сервер"
+  es: "El archivo es más grande de lo que indicó el servidor"
+  th: "ไฟล์มีขนาดใหญ่กว่าที่เซิร์ฟเวอร์แจ้งไว้"
+  zh: "文件大小超出服务器声明的大小"
+room_render.dl_error_foreign_limit:
+  en: "Files from other sites can be at most 2 GB"
+  ru: "Файлы с других сайтов могут быть не больше 2 ГБ"
+  es: "Los archivos de otros sitios pueden tener como máximo 2 GB"
+  th: "ไฟล์จากเว็บไซต์อื่นมีขนาดได้ไม่เกิน 2 GB"
+  zh: "来自其他网站的文件不能超过 2 GB"
+room_render.shown_in_folder:
+  en: "The app does not open files of this type. The folder with the file was opened instead"
+  ru: "Приложение не открывает файлы этого типа. Вместо этого открыта папка с файлом"
+  es: "La aplicación no abre archivos de este tipo. En su lugar se abrió la carpeta que lo contiene"
+  th: "แอปไม่เปิดไฟล์ประเภทนี้ จึงเปิดโฟลเดอร์ที่มีไฟล์แทน"
+  zh: "应用不会打开此类文件，已改为打开文件所在的文件夹"
 room_render.download:
   en: "Download"
   ru: "Скачать"

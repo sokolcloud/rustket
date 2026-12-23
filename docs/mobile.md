@@ -973,10 +973,11 @@ the notice.
   - `Removed`: a removed file; show a placeholder (the desktop's
     `room_render.file_removed`).
 
-  File names (`name`) are cleaned as the desktop names a saved file
-  (`rustket_core::files::safe_file_name`: no separators, controls, leading
+  File names (`name`) are cleaned to be shown
+  (`rustket_core::files::clean_file_name`: no separators, controls, leading
   dots or invisible formatting characters such as bidi overrides; at most
-  200 characters), so they are safe to show and to name a downloaded file.
+  200 characters, an extension of up to 16 bytes kept). `Account.download`
+  cleans the name it is given once more for the disk.
   Labels are on one line, without bidi controls, at most 300 characters,
   and never empty (`None` instead) except `Quote.author`.
   A caption's or a quote's text without an `md` tree (Rocket.Chat 8 keeps an
@@ -1782,9 +1783,11 @@ file, of any size the server allows.
   is the server id when it is 1 to 64 ASCII letters and digits (the ids the
   core makes), else `x` and the hex of its SHA-256. `<file name>` is
   `name` (an attachment's `name`), else the address's last path segment
-  percent-decoded, cut to 200 bytes keeping an extension of up to 16 bytes,
-  then cleaned by the core's `safe_file_name` (no separators, no leading
-  dots, no control or bidi characters; `download` when nothing is left). A
+  percent-decoded, cleaned by the core's `safe_file_name` (as a shown name,
+  and also no dots at its end, `_` for `% : * ? " < > |` and before a
+  Windows device's name) and cut there to 240 bytes, keeping an extension
+  of up to 16 bytes (a longer one is dropped and the name then has none;
+  `download` when nothing is left). A
   `name` over 4 KiB is `InvalidArgument` before anything reads it. `<key>`
   is the hex of SHA-256 over the signed-in user's id (its length first),
   the cleaned address, a zero byte and the file name: a file one user
@@ -1882,10 +1885,9 @@ upload's id once its row is in the uploads.
   is, else the type of the name's extension: the core's `mime_for`, the
   desktop's table). The core's `upload_block` and `direct_uploads_off` make
   these decisions (`rustket_core::files`).
-- The name is cleaned as a downloaded file's (cut to 200 bytes keeping an
-  extension of up to 16 bytes, then `safe_file_name`). The text is trimmed
-  and an unclosed code block closed, as `send` does; the description is
-  trimmed. Not done, as for `send`: mention groups, the `@all`
+- The name is cleaned as a shown one (`clean_file_name`). The text
+  is trimmed and an unclosed code block closed, as `send` does; the
+  description is trimmed. Not done, as for `send`: mention groups, the `@all`
   confirmation. There is no "also to the room" for a thread's file: the
   server's `sendFileMessage` checks the confirm body against a fixed list
   (`msg`, `tmid`, `description`, ...) without `tshow` and would refuse it.
