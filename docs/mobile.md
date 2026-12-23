@@ -552,8 +552,8 @@ the notice.
      login comes back by itself (for an account whose address is the
      server's `Site_Url`, at the root of its host). Switching it on also moves every OAuth
      service of the server to its modern flow (HTTPS, the `Site_Url`
-     address, and no return for a custom service in `popup` style: Open
-     items).
+     address, and a custom service in `popup` style starts in the web app,
+     below).
   4. A login nobody continues ends after the 5 minutes of polling with
      `LoginFailed` (`Timeout`).
   5. If the continued login brings no link (the authentication session
@@ -590,9 +590,19 @@ the notice.
   Otherwise the login ends on the server's login page, on a page outside a
   server under a sub-path, or with a link that is `Ignored`, and the login
   expires after 15 minutes. Known only from the server's
-  source: a custom OAuth service in `popup` style cannot return at all
-  (Open items), and a browser already signed in to the web app may open
-  that browser session's own Token link instead (Open items).
+  source: a browser already signed in to the web app may open that browser
+  session's own Token link instead (Open items).
+- A custom OAuth service in `popup` style (the server's default for a new
+  one) in the modern flow: its `/oauth/<service>` ends on a page that posts
+  to `window.opener`, which an authentication session does not have. So
+  `begin_browser_login` returns the server's web app for it, as for `None`
+  (`/home?loginClient=desktop`, completion `DeepLink`; decided in the
+  core's `login::start_service`): the user presses the service's button
+  there, the pop-up posts the login to that page, and the page opens a
+  Token link (`ConfirmAccount`). A web app that is already signed in in
+  that browser hands over its own session at once, without the button. The
+  address limits above hold here too. By the server's source
+  (`docs/protocol.md`, Login services); not run live.
 - A pending browser login lives only in the process: when the system ends
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
@@ -7349,8 +7359,8 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   `/saml/<token>` page for SAML), and for SAML with the setting off a link
   the server would not send. Not verified live: the web app's scripts
   themselves and its own sign-in ("sign in with browser", "Continue from
-  browser"), popup-style custom OAuth, an address other than `Site_Url`,
-  OAuth and SAML two-factor, the legacy SAML return (a link with the
+  browser"), popup-style custom OAuth (it goes through the web app), an
+  address other than `Site_Url`, OAuth and SAML two-factor, the legacy SAML return (a link with the
   client's own token), CAS (mock server only).
 - SAML cannot finish by itself on a Rocket.Chat 8.9.1 server with
   `Accounts_OAuth_Use_Modern_Flow` off (Browser login, above). Decided: the
@@ -7363,15 +7373,11 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   server with the setting on (not flagged) hands SAML back; whether a
   mobile authentication session sees the web-app session the SAML login
   left in the browser.
-- Popup-style custom OAuth in the modern flow (known from the server's
-  source): the facade opens `/oauth/<service>?loginClient=desktop` for
-  every OAuth service, but for a custom service whose login style is
-  `popup` (the server's default for a new one) the server ends the login on
-  a page that posts the result to `window.opener`, which an authentication
-  session does not have: no link comes, the login expires after 15
-  minutes, and each attempt of a user without two-factor leaves a login
-  token on the server.
-  On 9.0 this is the only OAuth flow. Not handled yet.
+- Popup-style custom OAuth in the modern flow goes through the web app
+  (Browser login, above). Not verified: the whole sign-in against a server,
+  and that an Android browser tab keeps `window.opener` for the pop-up (on
+  an iPhone simulator `window.open`, `window.opener`, `postMessage` and the
+  child's `close()` work inside the system's sign-in window).
 - The modern OAuth flow needs an account whose address is the server's
   `Site_Url`, at the root of its host (the server's OAuth callback and its
   last page are built on `Site_Url`, the last page on its origin only, its

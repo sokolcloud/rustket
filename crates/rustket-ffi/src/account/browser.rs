@@ -1124,7 +1124,9 @@ impl Account {
     /// `handle_url` compares the path too). Otherwise the login ends on the
     /// server's login page, on a page outside a server under a sub-path, or
     /// with a link that is `Ignored`, and the login expires after 15
-    /// minutes.
+    /// minutes. A custom service in `popup` style starts in the server's
+    /// web app instead (`/home?loginClient=desktop`, as with `None`), where
+    /// the user presses the service's button.
     ///
     /// Starting one ends the login in progress of this account (its caller
     /// gets `Cancelled`, a two-factor prompt goes) and replaces an earlier

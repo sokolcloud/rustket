@@ -6,7 +6,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rocketchat::auth::{OAuthOptions, cas_login, modern_oauth_url, oauth_login, saml_login};
+use rocketchat::auth::{
+    OAuthOptions, browser_login_url, cas_login, modern_oauth_url, oauth_login, saml_login,
+};
 use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo};
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
@@ -297,6 +299,19 @@ pub fn start_service(
                 }),
             })
         }
+        // The server ends this login on a page that posts to `window.opener`, which a page
+        // opened by the app does not have: the user presses the service's button in the web
+        // app instead. Built-in services never end so, whatever their style says
+        // (`docs/protocol.md`).
+        LoginServiceKind::CustomOAuth
+            if modern && service.login_style.as_deref() == Some("popup") =>
+        {
+            Ok(ServiceStart {
+                kind: PendingKind::Browser,
+                url: browser_login_url(server),
+                poll: None,
+            })
+        }
         LoginServiceKind::OAuth | LoginServiceKind::CustomOAuth if modern => Ok(ServiceStart {
             kind: PendingKind::ModernOAuth,
             url: modern_oauth_url(server, service.service_name()),
@@ -476,6 +491,49 @@ mod tests {
                 &modern,
                 r#"{"service":"keycloak","custom":true,"clientId":"kc"}"#,
                 "https://chat.example.com/oauth/keycloak?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            (
+                &legacy,
+                r#"{"service":"keycloak","custom":true,"clientId":"kc","serverURL":"https://kc.example.com","loginStyle":"popup"}"#,
+                "https://kc.example.com/oauth/authorize?",
+                "OAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"keycloak","custom":true,"clientId":"kc","loginStyle":"popup"}"#,
+                "https://chat.example.com/home?loginClient=desktop",
+                "Browser",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"keycloak","custom":true,"loginStyle":"redirect"}"#,
+                "https://chat.example.com/oauth/keycloak?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"keycloak","custom":true,"loginStyle":""}"#,
+                "https://chat.example.com/oauth/keycloak?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            (
+                &modern,
+                r#"{"service":"keycloak","custom":true,"loginStyle":"other"}"#,
+                "https://chat.example.com/oauth/keycloak?loginClient=desktop",
+                "ModernOAuth",
+                None,
+            ),
+            // Built-in: the server ignores the style.
+            (
+                &modern,
+                r#"{"service":"apple","loginStyle":"popup"}"#,
+                "https://chat.example.com/oauth/apple?loginClient=desktop",
                 "ModernOAuth",
                 None,
             ),

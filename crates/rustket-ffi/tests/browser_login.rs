@@ -304,6 +304,35 @@ fn modern_oauth_token_link_needs_confirmation() {
     assert_eq!(logouts(&mock), 0, "the accepted token was revoked");
 }
 
+/// A custom OAuth service in `popup` style on the modern flow starts in the
+/// server's web app, and the web app's Token link finishes it.
+#[test]
+fn modern_popup_oauth_starts_in_the_web_app() {
+    if proxied() {
+        return;
+    }
+    let mock = MockRc::start();
+    mock.set_setting("Accounts_OAuth_Use_Modern_Flow", json!(true));
+    let mut services: Value = serde_json::from_str(&fixture("settings_oauth.json")).unwrap();
+    let keycloak = services["services"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["service"] == "keycloak")
+        .unwrap();
+    keycloak["loginStyle"] = json!("popup");
+    mock.route("GET", "/api/v1/settings.oauth", Reply::json(200, services));
+    let (rk, account, _dirs) = account_on(&mock, "bl-popup");
+    let req = begin(&account, Some("keycloak")).unwrap();
+    assert_eq!(req.url, format!("{}/home?loginClient=desktop", mock.url()));
+    assert_eq!(req.completion, BrowserCompletion::DeepLink);
+    assert_eq!(shown_browser(&account), Some(BrowserCompletion::DeepLink));
+
+    let c = confirmation(handle(&rk, &token_link(&mock, UID, TOKEN)));
+    assert_eq!(confirm(&account, c.id, true), Ok(LoginOutcome::SignedIn));
+    assert_eq!(account.state().phase, AccountPhase::SignedIn);
+}
+
 #[test]
 fn confirmation_declined_keeps_the_account_signed_out() {
     if proxied() {

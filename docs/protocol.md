@@ -83,6 +83,22 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   redirects to `/2fa/{method}/{challengeId}?loginClient=desktop`; the web app asks for the code
   and then deep-links a Token link (`?host&token&userId`). The client uses the modern flow for
   every server ≥ 9.0.
+- Login style in the modern flow (source of 8.9.1; the button, the callback and the message
+  listener work the same in 9.0.0). `settings.oauth` sends `loginStyle` of a custom service as
+  stored: `popup` (the default of a new one, `addOAuthService.ts:97`), `redirect` or `""`
+  (`apps/meteor/server/api/v1/settings.ts:205-210`). Only `popup` ends on a page that does
+  `window.opener.postMessage` (`passportOAuthCallback.ts:22-35, 73-76`); `""`, a missing or an
+  unknown value end in the redirect (`addPassportCustomOAuth.ts:60`). `loginClient` changes only
+  what is posted, not where. Built-in services pass no style to the callback, so they always
+  redirect: Apple's record says `popup` (`appleOauthRegisterService.ts:102`) and its callback
+  ignores it (`applePassportOAuth.ts:149`).
+- The web app's button of a `popup` service opens `/oauth/{service}?loginClient=…` with
+  `window.open`, keeping the page's own `loginClient`
+  (`packages/web-ui-registration/src/LoginServicesButton.tsx:42-49`). The page posted to goes to
+  `home?resumeToken&userId&loginClient` (`useOAuthPopupCommands.ts:21-36`), or to `/2fa/…` first,
+  and `useLoginOtherClients` opens the Token link. The client therefore starts such a service at
+  `/home?loginClient=desktop`. The legacy flow is not affected: the client puts its own
+  `loginStyle: "redirect"` into `state`.
 
 ## Settings
 

@@ -143,8 +143,9 @@ pub struct LoginService {
     /// back by itself for an account whose address is the server's `Site_Url`, at the
     /// root of its host. Switching it on also moves every OAuth service of the server to
     /// its modern flow (HTTPS, an account address equal to `Site_Url` at the root of its
-    /// host, and no return for a custom service in `popup` style). A login nobody
-    /// continues ends after the five minutes of polling with `LoginFailed` (`Timeout`).
+    /// host, and a custom service in `popup` style starts in the server's web app, see
+    /// `Account.begin_browser_login`). A login nobody continues ends after the five
+    /// minutes of polling with `LoginFailed` (`Timeout`).
     /// Not verified: "Continue from
     /// browser" in a mobile authentication session. It needs the SAML login's session and
     /// the continued one to share the browser's web-app session (on iOS neither may be
