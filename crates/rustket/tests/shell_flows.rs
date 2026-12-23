@@ -256,24 +256,23 @@ async fn forced_logout_shows_the_login_of_the_open_page() {
     }
 }
 
-/// Feeds the E2E messages `task` produces (the sign-out store check) back.
-async fn run_e2e_outputs(app: &mut App, task: iced::Task<Message>) {
+/// Feeds back the first E2E message of `task` (the sign-out store check). The stream is not read
+/// to its end: it holds the reminders' timer too, which sleeps for a minute.
+async fn run_first_e2e_output(app: &mut App, task: iced::Task<Message>) {
     use iced::futures::StreamExt;
-    let Some(stream) = iced_runtime::task::into_stream(task) else {
-        return;
-    };
-    let outputs: Vec<Message> = stream
-        .filter_map(|a| async move {
-            match a {
-                iced_runtime::Action::Output(m @ Message::E2e(..)) => Some(m),
-                _ => None,
+    let mut stream = iced_runtime::task::into_stream(task).expect("a task with work");
+    let first = async {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(m @ Message::E2e(..)) = action {
+                return m;
             }
-        })
-        .collect()
-        .await;
-    for m in outputs {
-        let _ = app.update(m);
-    }
+        }
+        panic!("the task ended without an E2E message");
+    };
+    let message = tokio::time::timeout(std::time::Duration::from_secs(30), first)
+        .await
+        .expect("no E2E message in time");
+    let _ = app.update(message);
 }
 
 #[tokio::test]
@@ -293,7 +292,7 @@ async fn user_logout_from_the_account_page_shows_the_login() {
         sid: sid.clone(),
         everywhere: false,
     }));
-    run_e2e_outputs(&mut app, check).await;
+    run_first_e2e_output(&mut app, check).await;
     assert!(matches!(app.screen, Screen::Server));
     assert!(app.modals.is_empty());
     assert!(app.servers[&sid].login.is_some());
