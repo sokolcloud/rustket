@@ -277,6 +277,17 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_every_raster_format_is_read() {
+        for (name, file) in crate::images::samples::one_of_each() {
+            assert_eq!(
+                image_dimensions("image/x", &file),
+                Some(crate::images::samples::SIZE),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn modes() {
         assert!(matches!(mode(&ws(false, false, true), "g"), Mode::Plain));
         assert!(matches!(mode(&ws(true, false, false), "g"), Mode::Plain));

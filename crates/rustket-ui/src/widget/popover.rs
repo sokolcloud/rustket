@@ -1,7 +1,7 @@
 //! Anchored popover: shows an element next to a trigger while `open` is true.
 //!
-//! Unlike `iced_aw::DropDown`, the popup is aligned to the trigger's edges
-//! (below/above, start/end) and flips to stay inside the window.
+//! The popup is aligned to the trigger's edges (below/above, start/end) and flips to stay
+//! inside the window.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;

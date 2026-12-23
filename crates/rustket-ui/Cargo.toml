@@ -7,8 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "image", "advanced", "lazy", "qr_code"] }
-iced_aw = { version = "0.14", default-features = false, features = ["context_menu", "menu", "drop_down", "badge", "spinner", "date_picker", "time_picker", "color_picker", "number_input", "wrap", "selection_list"] }
+iced = { version = "0.14", features = ["tokio", "image-without-codecs", "advanced", "lazy", "qr_code"] }
 lucide-icons = { version = "1.70", features = ["iced"] }
 thiserror = "2.0.21"
 toml = "1.2.1"

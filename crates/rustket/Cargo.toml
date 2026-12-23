@@ -20,8 +20,10 @@ chrono = "0.4"
 directories = "6"
 futures = "0.3"
 hex = "0.4"
-iced = { version = "0.14.0", features = ["tokio", "image", "advanced", "lazy", "qr_code"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+iced = { version = "0.14.0", features = ["tokio", "image-without-codecs", "advanced", "lazy", "qr_code"] }
+# Every default feature but `avif`: that is only an encoder (rav1e), which nothing uses. iced has
+# `image-without-codecs`, so a format that is missing here does not open (`images::samples`).
+image = { version = "0.25", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 open = "5.4.5"
 rand = "0.10.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"], optional = true }

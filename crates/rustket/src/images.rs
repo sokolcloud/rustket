@@ -1046,6 +1046,67 @@ fn decode_and_encode(bytes: &[u8], max_px: u32) -> Result<(Loaded, Vec<u8>), Str
     ))
 }
 
+/// One small file of each raster format that opens today: the formats are cargo features of
+/// `image`, and one that is lost fails only where a file is opened.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod samples {
+    use ::image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+
+    /// The width and height of every sample.
+    pub(crate) const SIZE: (u32, u32) = (4, 8);
+
+    /// TGA is missing: its files have no signature, so a guess never finds them.
+    pub(crate) fn one_of_each() -> Vec<(&'static str, Vec<u8>)> {
+        let red = DynamicImage::from(RgbImage::from_pixel(SIZE.0, SIZE.1, Rgb([200, 0, 0])));
+        let encoded = [
+            ("png", ImageFormat::Png, red.clone()),
+            ("jpeg", ImageFormat::Jpeg, red.clone()),
+            ("gif", ImageFormat::Gif, red.clone()),
+            ("webp", ImageFormat::WebP, red.clone()),
+            ("bmp", ImageFormat::Bmp, red.clone()),
+            ("ico", ImageFormat::Ico, red.to_rgba8().into()),
+            ("tiff", ImageFormat::Tiff, red.clone()),
+            ("pnm", ImageFormat::Pnm, red.clone()),
+            ("qoi", ImageFormat::Qoi, red.clone()),
+            ("farbfeld", ImageFormat::Farbfeld, red.to_rgba16().into()),
+            ("hdr", ImageFormat::Hdr, red.to_rgb32f().into()),
+            ("exr", ImageFormat::OpenExr, red.to_rgb32f().into()),
+        ];
+        let mut files: Vec<_> = encoded
+            .into_iter()
+            .map(|(name, format, image)| {
+                let mut file = std::io::Cursor::new(Vec::new());
+                image
+                    .write_to(&mut file, format)
+                    .unwrap_or_else(|e| panic!("{name} is not written: {e}"));
+                (name, file.into_inner())
+            })
+            .collect();
+        files.push(("dds", dds()));
+        files
+    }
+
+    /// DXT1, for which there is no encoder: every block is one plain red.
+    fn dds() -> Vec<u8> {
+        let mut words = [0u32; 31];
+        words[0] = 124; // size of the header
+        words[1] = 0x1007; // caps, height, width and pixel format are given
+        words[2] = SIZE.1;
+        words[3] = SIZE.0;
+        words[18] = 32; // size of the pixel format
+        words[19] = 4; // a four-character code follows
+        words[20] = u32::from_le_bytes(*b"DXT1");
+        words[26] = 0x1000; // a texture
+        let mut file = b"DDS ".to_vec();
+        file.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+        for _ in 0..(SIZE.0 / 4) * (SIZE.1 / 4) {
+            file.extend([0x00, 0xc8, 0x00, 0xc8, 0, 0, 0, 0]);
+        }
+        file
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1099,6 +1160,25 @@ mod tests {
         let (_, png) = decode_and_encode(&png_bytes(1000, 500), AVATAR_MAX_PX).unwrap();
         let again = decode(&png, AVATAR_MAX_PX).unwrap();
         assert_eq!(again.width, AVATAR_MAX_PX);
+    }
+
+    #[test]
+    fn every_raster_format_opens() {
+        for (name, file) in samples::one_of_each() {
+            let img = decode(&file, IMAGE_MAX_PX).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((img.width, img.height), samples::SIZE, "{name}");
+            let image::Handle::Rgba { pixels, .. } = &img.handle else {
+                panic!("{name}: no pixels");
+            };
+            let [r, g, b, a] = pixels[..4] else {
+                unreachable!()
+            };
+            // HDR and EXR hold linear light, the others the value itself; JPEG rounds.
+            assert!(
+                r > 100 && g < 10 && b < 10 && a == 255,
+                "{name}: {r} {g} {b} {a}"
+            );
+        }
     }
 
     fn img(w: u32) -> Loaded {

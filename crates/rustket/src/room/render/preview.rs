@@ -136,4 +136,11 @@ mod tests {
         assert!(preview_handle(&bomb).is_none());
         assert!(preview_handle("bm90IGFuIGltYWdl").is_none());
     }
+
+    #[test]
+    fn previews_open_in_every_raster_format() {
+        for (name, file) in crate::images::samples::one_of_each() {
+            assert!(decode_limited(&file).is_some(), "{name}");
+        }
+    }
 }
