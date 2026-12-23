@@ -1009,7 +1009,9 @@ fn fetched_png() -> rustket::images::FetchResult {
     w.write_image_data(&[255, 0, 0, 255].repeat(4)).unwrap();
     drop(w);
     rustket::images::FetchResult {
-        fetched: rustket::images::decode(&png, 128).map(rustket::images::Fetched::Image),
+        fetched: rustket::images::decode(&png, 128)
+            .map(rustket::images::Fetched::Image)
+            .map_err(Into::into),
         write: None,
     }
 }

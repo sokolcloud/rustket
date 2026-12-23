@@ -632,6 +632,29 @@ async fn reconnect_now_drops_live_connection() {
     client.close().await;
 }
 
+/// The client tells the addresses of its connection, also after its loss, and
+/// the new ones after a reconnect.
+#[tokio::test]
+async fn link_follows_the_connection() {
+    let mut server = MockServer::start().await;
+    let config = server.config();
+    let port = config.url.port().unwrap();
+    let (client, conn) = connect(&mut server, config).await;
+    let first = client.link().unwrap();
+    assert_eq!(first.peer.port(), port);
+    assert!(first.local.ip().is_loopback());
+    let mut state = client.watch_state();
+    conn.kill();
+    wait_state(&mut state, |s| !s.is_connected()).await;
+    assert_eq!(client.link(), Some(first));
+    let _conn2 = server.accept_handshake("s2").await;
+    assert_eq!(wait_connected(&client).await, "s2");
+    let second = client.link().unwrap();
+    assert_eq!(second.peer, first.peer);
+    assert_ne!(second.local, first.local);
+    client.close().await;
+}
+
 #[tokio::test]
 async fn close_stops_everything() {
     let mut server = MockServer::start().await;

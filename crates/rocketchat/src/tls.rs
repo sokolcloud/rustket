@@ -196,8 +196,10 @@ fn reqwest_builder(config: ClientConfig) -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(20))
         .referer(false)
         .redirect(reqwest::redirect::Policy::none())
-        .http2_keep_alive_interval(Duration::from_secs(30))
-        .http2_keep_alive_timeout(Duration::from_secs(20))
+        // Pings go out only while a request is open: an answer that never
+        // comes over a dead connection fails after 20 s.
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
         .tcp_keepalive(Duration::from_secs(60))
 }
 

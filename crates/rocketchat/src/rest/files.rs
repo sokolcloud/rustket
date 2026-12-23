@@ -252,7 +252,7 @@ impl RestClient {
         start: Instant,
     ) -> Result<Value> {
         let rb = self
-            .authed(self.upload_http(), Method::POST, url, two_factor)
+            .authed(&self.upload_http(), Method::POST, url, two_factor)
             .multipart(form);
         let cfg = *self.config();
         let watchdog = async move {
@@ -367,7 +367,7 @@ impl RestClient {
     pub async fn download(&self, url_or_path: &str) -> Result<Download> {
         let url = self.server().absolute(url_or_path);
         let mut response = if self.server().is_credentialed_asset(&url) {
-            let mut rb = self.authed(self.download_http(), Method::GET, &url, None);
+            let mut rb = self.authed(&self.download_http(), Method::GET, &url, None);
             if let Some(c) = self.credentials() {
                 rb = rb.header(
                     reqwest::header::COOKIE,

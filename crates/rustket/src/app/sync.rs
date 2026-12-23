@@ -1,6 +1,6 @@
 //! Server events and the initial load / resync of a server.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use rocketchat::session::{ChangeKind, SessionEvent};
@@ -18,6 +18,19 @@ use crate::message::Message;
 use crate::room::{self, RoomView};
 use crate::session::{self, Followup, ServerEvent};
 use crate::workspace::ServerState;
+
+/// A focused window ends only a wait longer than this, and an account's at
+/// most once in [`FOCUS_RETRY_INTERVAL`].
+const FOCUS_RETRY_WAIT: Duration = Duration::from_secs(3);
+const FOCUS_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The wait for the next try that runs in state `c`.
+fn retry_wait(c: &rocketchat::session::ConnectionState) -> Option<Duration> {
+    match c {
+        rocketchat::session::ConnectionState::Reconnecting { retry_in, .. } => Some(*retry_in),
+        _ => None,
+    }
+}
 
 impl App {
     pub(super) fn on_server_event(&mut self, sid: ServerId, ev: ServerEvent) -> Task<Message> {
@@ -158,12 +171,67 @@ impl App {
             .map(Message::Desktop)
     }
 
+    /// Reconnects a server at once: its session, or the start of one.
+    pub(super) fn reconnect(&mut self, sid: &ServerId) {
+        if self.is_suspended(sid) {
+            return;
+        }
+        let Some(s) = self.servers.get_mut(sid) else {
+            return;
+        };
+        match &s.session {
+            Some(h) => h.session().reconnect_now(),
+            None => {
+                // The new session starts under the certificate rule in force
+                // (docs/policy.md section 9.2).
+                s.sync_pins();
+                s.start_error = None;
+                s.start_wait = None;
+                s.generation += 1;
+            }
+        }
+    }
+
+    /// The window got the focus at `now`: whoever looks at "Reconnecting"
+    /// does not sit out the rest of a long wait for the next try.
+    pub(super) fn retry_waiting(&mut self, now: Instant) {
+        let waiting: Vec<ServerId> = self
+            .servers
+            .iter_mut()
+            .filter_map(|(sid, s)| {
+                // A session's own state: the last event may lag behind it.
+                let wait = match &s.session {
+                    Some(h) => retry_wait(&h.session().connection_state()),
+                    None => s.start_wait,
+                };
+                let due = s
+                    .focus_retry
+                    .is_none_or(|t| now.saturating_duration_since(t) >= FOCUS_RETRY_INTERVAL);
+                if !due || wait.is_none_or(|w| w <= FOCUS_RETRY_WAIT) {
+                    return None;
+                }
+                s.focus_retry = Some(now);
+                Some(sid.clone())
+            })
+            .collect();
+        for sid in waiting {
+            tracing::debug!(server = %sid, "window focused: not waiting for the next try");
+            self.reconnect(&sid);
+        }
+    }
+
     fn on_server_event_inner(&mut self, sid: ServerId, ev: ServerEvent) -> Task<Message> {
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
         if let ServerEvent::Event(ev) = &ev {
             crate::e2e::on_event(s, ev);
+            if let SessionEvent::Connection(c) = &**ev {
+                s.start_wait = retry_wait(c);
+                if c.is_connected() {
+                    self.images.retry_failed(&sid);
+                }
+            }
         }
         match ev {
             ServerEvent::Ready(handle) => {
@@ -516,5 +584,96 @@ fn start_sync(
                 move |(d, r)| Message::Resynced(sid.clone(), epoch, d, r),
             )
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use rocketchat::session::ConnectionState as Rc;
+
+    use super::*;
+
+    fn reconnecting(secs: u64) -> Rc {
+        Rc::Reconnecting {
+            attempt: 4,
+            retry_in: Duration::from_secs(secs),
+            reason: "connection refused".into(),
+            failure: None,
+        }
+    }
+
+    fn tell(app: &mut App, sid: &ServerId, c: Rc) {
+        let ev = SessionEvent::Connection(c);
+        let _ = app.on_server_event(sid.clone(), ServerEvent::Event(Box::new(ev)));
+    }
+
+    /// A focused window starts a waiting session at once, when the wait is a
+    /// long one, and an account's at most once in 10 s. (No session here: a
+    /// new start is a new generation. A running session's wait is read from
+    /// its own state by the same `retry_wait`.)
+    #[tokio::test]
+    async fn focus_ends_a_long_wait_once_in_ten_seconds() {
+        let (mut app, sid) = crate::app::rooms::tests::app();
+        let generation = |app: &App| app.servers[&sid].generation;
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let start = generation(&app);
+
+        app.retry_waiting(at(0));
+        assert_eq!(generation(&app), start, "nothing waits");
+        tell(&mut app, &sid, reconnecting(2));
+        app.retry_waiting(at(0));
+        assert_eq!(generation(&app), start, "a short wait");
+        tell(&mut app, &sid, reconnecting(16));
+        app.retry_waiting(at(0));
+        assert_eq!(generation(&app), start + 1);
+        app.retry_waiting(at(1));
+        assert_eq!(generation(&app), start + 1, "tried already");
+        tell(&mut app, &sid, reconnecting(16));
+        app.retry_waiting(at(9));
+        assert_eq!(generation(&app), start + 1, "inside the interval");
+        app.retry_waiting(at(10));
+        assert_eq!(generation(&app), start + 2);
+
+        tell(&mut app, &sid, reconnecting(16));
+        tell(&mut app, &sid, Rc::Connecting);
+        app.retry_waiting(at(60));
+        assert_eq!(generation(&app), start + 2, "a try runs");
+
+        // Only the window that gets the focus.
+        tell(&mut app, &sid, reconnecting(16));
+        app.servers.get_mut(&sid).unwrap().focus_retry = None;
+        let _ = app.update(Message::WindowFocused(false));
+        assert_eq!(generation(&app), start + 2);
+        let _ = app.update(Message::WindowFocused(true));
+        assert_eq!(generation(&app), start + 3);
+    }
+
+    /// The pictures the network failed are asked for again once connected.
+    #[tokio::test]
+    async fn a_reconnect_asks_for_failed_pictures() {
+        let (mut app, sid) = crate::app::rooms::tests::app();
+        let url = "http://localhost:3999/file-upload/f1/a.png";
+        app.images.get(&sid, url);
+        assert!(
+            app.images
+                .take_wanted(|_| true)
+                .iter()
+                .any(|r| r.url == url)
+        );
+        let failed = crate::images::FetchError::from(rocketchat::Error::Timeout("x"));
+        app.images.finish(&sid, 0, url.into(), Err(failed));
+        let asks = |app: &mut App| {
+            app.images.get(&sid, url);
+            app.images
+                .take_wanted(|_| true)
+                .iter()
+                .any(|r| r.url == url)
+        };
+        tell(&mut app, &sid, reconnecting(1));
+        assert!(!asks(&mut app));
+        tell(&mut app, &sid, Rc::Connected);
+        assert!(asks(&mut app));
     }
 }

@@ -1538,3 +1538,108 @@ async fn failed_settings_are_an_error() {
     assert!(matches!(e, Error::BodyTooLarge), "{e:?}");
     assert_eq!(log.lock().unwrap().len(), 1);
 }
+
+/// Serves every connection for as long as the client uses it: each answer is
+/// JSON with the number of its connection. The request for `held` tells
+/// `arrived` and waits for `release`; one for a `stored` file is sent on to
+/// `storage`.
+async fn serve_reused(
+    arrived: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    storage: Option<u16>,
+) -> u16 {
+    use tokio::io::AsyncWriteExt;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let mut n = 0;
+        while let Ok((mut s, _)) = l.accept().await {
+            let (conn, arrived, release) = (n, arrived.clone(), release.clone());
+            n += 1;
+            tokio::spawn(async move {
+                loop {
+                    let req = common::read_request(&mut s).await;
+                    if req.is_empty() {
+                        return;
+                    }
+                    if req.contains("held") {
+                        arrived.notify_one();
+                        release.notified().await;
+                    }
+                    let body = json!({ "conn": conn, "success": true }).to_string();
+                    let len = body.len();
+                    let head = match storage {
+                        Some(port) if req.contains("stored") => {
+                            format!("302 Found\r\nLocation: http://127.0.0.1:{port}/a.png")
+                        }
+                        _ => "200 OK".to_owned(),
+                    };
+                    let answer = format!("HTTP/1.1 {head}\r\nContent-Length: {len}\r\n\r\n{body}");
+                    if s.write_all(answer.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// After `renew` no request uses a connection of before: a server that no
+/// longer answers on the old one holds nobody up. The request already under
+/// way there still gets its answer, and a clone made before sees the new
+/// connections too.
+#[tokio::test]
+async fn renewed_clients_open_new_connections() {
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let storage = serve_reused(arrived.clone(), release.clone(), None).await;
+    let port = serve_reused(arrived.clone(), release.clone(), Some(storage)).await;
+    let c = client(&format!("http://127.0.0.1:{port}"));
+    let get = async |c: &RestClient, path: &str| -> u64 {
+        let v: Value = c.get(path, &rocketchat::rest::Query::new()).await.unwrap();
+        v["conn"].as_u64().unwrap()
+    };
+    let load = async |c: &RestClient, path: &str| -> u64 {
+        let d = c.download(path).await.unwrap();
+        let v: Value = serde_json::from_slice(&d.bytes().await.unwrap()).unwrap();
+        v["conn"].as_u64().unwrap()
+    };
+    let api = get(&c, "one").await;
+    assert_eq!(get(&c, "two").await, api, "a connection is used again");
+    let own = "/file-upload/f1/a.png";
+    let file = load(&c, own).await;
+    assert_eq!(load(&c, own).await, file);
+    // The file storage behind a redirect counts its own connections.
+    let stored = "/file-upload/f2/stored.png";
+    assert_eq!(load(&c, stored).await, 0);
+    assert_eq!(load(&c, stored).await, 0);
+
+    // The old API connection is busy with this one, which hangs.
+    let held = tokio::spawn({
+        let c = c.clone();
+        async move {
+            let q = rocketchat::rest::Query::new();
+            c.get::<Value>("held", &q).await
+        }
+    });
+    let clone = c.clone();
+    tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+        .await
+        .unwrap();
+    let before = get(&c, "three").await.max(file);
+    c.renew();
+    let after = get(&clone, "four").await;
+    assert!(after > before, "{after} after {before}");
+    assert_eq!(get(&c, "five").await, after);
+    assert!(load(&c, own).await > after);
+    assert_eq!(load(&c, stored).await, 1);
+
+    release.notify_one();
+    let v = tokio::time::timeout(Duration::from_secs(10), held)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(v["conn"], api, "the old connection served it to its end");
+}

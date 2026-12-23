@@ -220,6 +220,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sooner. They no longer wait for the server's settings, permissions and
   emoji, and one of these that fails or hangs is asked again by itself while
   what was known before stays in use. All settings now come in one request.
+- Desktop app: after sleep, and after a change of the network (another Wi-Fi,
+  a dock, a VPN), it reconnects within seconds. Before, it could show itself
+  as connected for up to 40 seconds, and the first message or room opened then
+  could fail or hang for half a minute more.
+- Desktop app: while it waits longer than three seconds for the next try to
+  connect, switching to its window tries at once.
+- Desktop app: pictures that failed to load because the network was down are
+  loaded again at the next connection, not up to five minutes later.
+- Desktop and Android apps: a server whose name also has an IPv6 address that
+  does not answer no longer keeps the app on "Connecting": its other addresses
+  are tried 0.3 seconds later.
+- Android app: after a change of the network or a return to the app the first
+  requests no longer wait on the old network's connections.
 
 ## [0.5.4] - 2026-12-24
 

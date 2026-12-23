@@ -342,6 +342,17 @@ fn close_in_background(sid: ServerId, close: impl Future<Output = ()> + Send + '
     Closing(closing)
 }
 
+/// New connections for the account's REST clients, its own and the session's
+/// ([`RestClient::renew`]).
+pub(super) fn renew_rest(actor: &Actor) {
+    if let Some(rest) = &actor.rest {
+        rest.renew();
+    }
+    if let Some(h) = &actor.session.handle {
+        h.rest().renew();
+    }
+}
+
 /// The runner waits in its start backoff (a start attempt failed).
 pub(super) fn backing_off(actor: &Actor) -> bool {
     let s = &actor.session;
@@ -401,6 +412,13 @@ pub(super) fn on_runner(actor: &mut Actor, ev: RunnerEvent) {
 
 fn on_event(actor: &mut Actor, ev: &SessionEvent) {
     if let SessionEvent::Connection(c) = ev {
+        // As the session does with its own client at a loss.
+        if !c.is_connected()
+            && *actor.ws.connection() == ConnectionState::Connected
+            && let Some(rest) = &actor.rest
+        {
+            rest.renew();
+        }
         actor.session.reconnect = match c {
             RcConn::Reconnecting {
                 attempt, retry_in, ..

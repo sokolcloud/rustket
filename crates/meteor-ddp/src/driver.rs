@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use futures::{FutureExt, SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -23,7 +25,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, trace, warn};
 
-use crate::client::{ConnectionState, DdpHandle, Routing, Shared, SubscriptionState};
+use crate::client::{ConnectionState, DdpHandle, Link, Routing, Shared, SubscriptionState};
 use crate::config::{DdpConfig, FrameReader};
 use crate::error::{CallError, ConnectError, HookError, SubscribeError};
 use crate::message::{
@@ -42,6 +44,9 @@ const REASON_LIMIT: usize = 300;
 const LOG_FIELD_LIMIT: usize = 120;
 /// How long to wait for a graceful WebSocket close.
 const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long an address may stay silent before the next one is tried beside it
+/// (RFC 8305 recommends 250 ms; the REST client's connector waits 300 ms).
+const NEXT_ADDRESS: std::time::Duration = std::time::Duration::from_millis(300);
 
 pub(crate) enum Command {
     Call(CallRequest),
@@ -255,7 +260,8 @@ impl Driver {
                     error,
                     stable: false,
                 },
-                Offline::Done(Ok((ws, liveness))) => {
+                Offline::Done(Ok((ws, liveness, link))) => {
+                    self.shared.set_link(link);
                     self.run_connection(ws, liveness, deadline).await
                 }
             };
@@ -1132,7 +1138,64 @@ async fn with_deadline<T>(
     }
 }
 
-async fn connect_ws(config: Arc<DdpConfig>) -> Result<(Ws, Liveness), ConnectError> {
+/// The addresses in the order they are tried: IPv6 and IPv4 in turn, the
+/// family of the resolver's first choice first, its order kept within each.
+fn interleaved(addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let first_v6 = addrs.first().is_some_and(SocketAddr::is_ipv6);
+    let (first, second): (Vec<_>, Vec<_>) =
+        addrs.into_iter().partition(|a| a.is_ipv6() == first_v6);
+    let mut second = second.into_iter();
+    let mut out = Vec::new();
+    for a in first {
+        out.push(a);
+        out.extend(second.next());
+    }
+    out.extend(second);
+    out
+}
+
+/// Connects to the first of `addrs` that answers: each next address is tried
+/// [`NEXT_ADDRESS`] after the last one, or at once when an attempt fails. The
+/// other attempts are dropped. The error is that of the last failed attempt.
+async fn connect_any<T, F, Fut>(addrs: Vec<SocketAddr>, connect: F) -> io::Result<T>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: Future<Output = io::Result<T>>,
+{
+    let mut waiting = interleaved(addrs).into_iter().peekable();
+    let mut running = FuturesUnordered::new();
+    let mut failed = None;
+    loop {
+        match waiting.next() {
+            Some(addr) => running.push(connect(addr)),
+            None if running.is_empty() => {
+                return Err(failed.unwrap_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "the host has no address")
+                }));
+            }
+            None => {}
+        }
+        let more = waiting.peek().is_some();
+        let next = tokio::time::sleep(NEXT_ADDRESS);
+        tokio::pin!(next);
+        loop {
+            tokio::select! {
+                Some(result) = running.next() => match result {
+                    Ok(stream) => return Ok(stream),
+                    Err(e) => {
+                        failed = Some(e);
+                        if more || running.is_empty() {
+                            break;
+                        }
+                    }
+                },
+                () = &mut next, if more => break,
+            }
+        }
+    }
+}
+
+async fn connect_ws(config: Arc<DdpConfig>) -> Result<(Ws, Liveness, Link), ConnectError> {
     let url = &config.url;
     let mut request = url
         .as_str()
@@ -1145,14 +1208,23 @@ async fn connect_ws(config: Arc<DdpConfig>) -> Result<(Ws, Liveness), ConnectErr
         .port_or_known_default()
         .ok_or_else(|| ConnectError::InvalidUrl(format!("no port in {url}")))?;
     debug!(%url, "DDP connecting");
-    let tcp = match url.host() {
-        Some(url::Host::Domain(host)) => TcpStream::connect((host, port)).await,
-        Some(url::Host::Ipv4(ip)) => TcpStream::connect((ip, port)).await,
-        Some(url::Host::Ipv6(ip)) => TcpStream::connect((ip, port)).await,
+    let addrs = match url.host() {
+        Some(url::Host::Domain(host)) => tokio::net::lookup_host((host, port))
+            .await
+            .map_err(ConnectError::Io)?
+            .collect(),
+        Some(url::Host::Ipv4(ip)) => vec![SocketAddr::from((ip, port))],
+        Some(url::Host::Ipv6(ip)) => vec![SocketAddr::from((ip, port))],
         None => return Err(ConnectError::InvalidUrl(format!("no host in {url}"))),
-    }
-    .map_err(ConnectError::Io)?;
+    };
+    let tcp = connect_any(addrs, TcpStream::connect::<SocketAddr>)
+        .await
+        .map_err(ConnectError::Io)?;
     let _ = tcp.set_nodelay(true);
+    let link = Link {
+        local: tcp.local_addr().map_err(ConnectError::Io)?,
+        peer: tcp.peer_addr().map_err(ConnectError::Io)?,
+    };
     let liveness = Liveness::new();
     let stream = Tracked {
         inner: tcp,
@@ -1169,7 +1241,7 @@ async fn connect_ws(config: Arc<DdpConfig>) -> Result<(Ws, Liveness), ConnectErr
     )
     .await
     .map_err(|e| ConnectError::WebSocket(Box::new(e)))?;
-    Ok((ws, liveness))
+    Ok((ws, liveness, link))
 }
 
 /// Time of the last byte received on a connection.
@@ -1406,6 +1478,100 @@ mod tests {
             };
             assert_eq!(parse_logged(text, above), "", "{text}");
         }
+    }
+
+    fn addrs(list: &[&str]) -> Vec<SocketAddr> {
+        list.iter()
+            .map(|a| SocketAddr::new(a.parse().unwrap(), 443))
+            .collect()
+    }
+
+    #[test]
+    fn addresses_are_tried_family_by_family_in_turn() {
+        for (given, want) in [
+            (
+                &["2001:db8::1", "2001:db8::2", "2001:db8::3", "192.0.2.1"][..],
+                &["2001:db8::1", "192.0.2.1", "2001:db8::2", "2001:db8::3"][..],
+            ),
+            (
+                &["192.0.2.1", "192.0.2.2", "2001:db8::1"],
+                &["192.0.2.1", "2001:db8::1", "192.0.2.2"],
+            ),
+            (&["192.0.2.1"], &["192.0.2.1"]),
+            (&[], &[]),
+        ] {
+            assert_eq!(interleaved(addrs(given)), addrs(want));
+        }
+    }
+
+    /// The outcome and the paused time it took: 192.0.2.1 connects after
+    /// 50 ms, 192.0.2.9 refuses at once, every other address stays silent.
+    async fn race(list: &[&str]) -> (io::Result<SocketAddr>, u128, usize) {
+        let dropped = Arc::new(AtomicU64::new(0));
+        struct Attempt(Arc<AtomicU64>);
+        impl Drop for Attempt {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let t0 = Instant::now();
+        let result = connect_any(addrs(list), |addr| {
+            let attempt = Attempt(Arc::clone(&dropped));
+            async move {
+                let _attempt = attempt;
+                match addr.ip().to_string().as_str() {
+                    "192.0.2.1" => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        Ok(addr)
+                    }
+                    "192.0.2.9" => Err(io::ErrorKind::ConnectionRefused.into()),
+                    _ => std::future::pending().await,
+                }
+            }
+        })
+        .await;
+        let attempts = dropped.load(Ordering::Relaxed) as usize;
+        (result, t0.elapsed().as_millis(), attempts)
+    }
+
+    /// An address that swallows packets costs 300 ms, not the whole attempt;
+    /// a refused one costs nothing; a quick one is the only one tried.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_address_does_not_hold_the_next_one() {
+        let live = addrs(&["192.0.2.1"])[0];
+        for (list, millis, attempts) in [
+            (&["2001:db8::1", "192.0.2.1"][..], 350, 2),
+            (&["2001:db8::1", "2001:db8::2", "192.0.2.1"], 350, 2),
+            (&["192.0.2.9", "192.0.2.1"], 50, 2),
+            (&["192.0.2.1", "2001:db8::1"], 50, 1),
+        ] {
+            let (result, took, tried) = race(list).await;
+            assert_eq!(result.unwrap(), live, "{list:?}");
+            assert!((millis..millis + 5).contains(&took), "{list:?}: {took} ms");
+            assert_eq!(tried, attempts, "{list:?}");
+        }
+        let (result, took, _) = race(&["192.0.2.9", "192.0.2.9"]).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+        assert!(took < 5);
+        assert_eq!(
+            race(&[]).await.0.unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    /// The limit over the whole attempt still ends it when no address answers.
+    #[tokio::test(start_paused = true)]
+    async fn silent_addresses_end_at_the_limit() {
+        let limit = std::time::Duration::from_secs(20);
+        let silent = addrs(&["2001:db8::1", "2001:db8::2", "198.51.100.1"]);
+        let all = connect_any(silent, |_| std::future::pending::<io::Result<()>>());
+        let t0 = Instant::now();
+        let result = with_deadline(Some(t0 + limit), async {
+            all.await.map_err(ConnectError::Io)
+        })
+        .await;
+        assert!(matches!(result, Err(ConnectError::Timeout)), "{result:?}");
+        assert_eq!(t0.elapsed().as_secs(), 20);
     }
 
     #[test]

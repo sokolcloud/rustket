@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -190,6 +191,154 @@ async fn ready_forwards_events_then_ends() {
     assert!(next(&mut rx).await.is_none());
     assert!(mock.wait_closed(1).await);
     drop(runner);
+}
+
+/// A machine that wakes gets a new connection within a tick; the runner
+/// still keeps no handle of the session.
+#[tokio::test]
+async fn a_wake_reconnects_the_running_session() {
+    use rustket_core::session::watch::Senses;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mock = MockServer::start().await;
+    let woke = Arc::new(AtomicBool::new(false));
+    let sleep = woke.clone();
+    let senses = Senses {
+        slept: Box::new(move |_| {
+            if sleep.swap(false, Ordering::SeqCst) {
+                Duration::from_secs(3600)
+            } else {
+                Duration::ZERO
+            }
+        }),
+        local: Box::new(|_, own| own),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(runner::EVENT_BUFFER);
+    let runner = tokio::spawn(runner::run_watched(spec(mock.url.clone()), tx, senses));
+    let mut handle = None;
+    let mut connected = 0;
+    let wait = async {
+        while connected < 2 {
+            let ev = rx.recv().await.expect("the runner ended");
+            if matches!(connection(&ev), Some(RcConn::Connected)) {
+                connected += 1;
+                if connected == 1 {
+                    assert_eq!(mock.closed(), 0);
+                    woke.store(true, Ordering::SeqCst);
+                }
+            }
+            if let RunnerEvent::Ready(h) = ev {
+                handle = Some(h);
+            }
+        }
+    };
+    // The heartbeat alone would find nothing wrong here.
+    tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .expect("no new connection");
+    assert!(mock.wait_closed(1).await);
+    drop(handle);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, RunnerEvent::Ended) {
+                return;
+            }
+        }
+        panic!("no Ended");
+    })
+    .await
+    .unwrap();
+    runner.await.unwrap();
+}
+
+/// Runs a watched session whose network sense answers `network`, given the
+/// number of its call since the realtime connection is known (from 1) and the
+/// address in use; `None` ends the run, and so does a second realtime
+/// connection. Returns how many of them were up.
+async fn roam(
+    mock: &MockServer,
+    mut network: impl FnMut(usize, IpAddr) -> Option<Option<IpAddr>> + Send + 'static,
+) -> usize {
+    use rustket_core::session::watch::Senses;
+    let peer = mock.url.as_str().rsplit(':').next().unwrap();
+    let peer: u16 = peer.trim_end_matches('/').parse().unwrap();
+    let (over_tx, mut over) = tokio::sync::mpsc::unbounded_channel();
+    let mut call = 0;
+    let senses = Senses {
+        slept: Box::new(|_| Duration::ZERO),
+        local: Box::new(move |to, own| {
+            let Some(to) = to else {
+                return Some(Ipv4Addr::LOCALHOST.into());
+            };
+            // The addresses of the session's own connection.
+            assert_eq!((to.ip(), to.port()), (Ipv4Addr::LOCALHOST.into(), peer));
+            call += 1;
+            network(call, own.unwrap_or(to.ip())).unwrap_or_else(|| {
+                let _ = over_tx.send(());
+                own
+            })
+        }),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(runner::EVENT_BUFFER);
+    let runner = runner::run_watched(spec(mock.url.clone()), tx, senses);
+    let mut connected = 0;
+    // The session lives as long as its handle.
+    let mut handle = None;
+    let watch = async {
+        loop {
+            tokio::select! {
+                biased;
+                ev = rx.recv() => {
+                    let ev = ev.expect("the runner ended");
+                    if matches!(connection(&ev), Some(RcConn::Connected)) {
+                        connected += 1;
+                    }
+                    if let RunnerEvent::Ready(h) = ev {
+                        handle = Some(h);
+                    }
+                    if connected == 2 {
+                        return;
+                    }
+                }
+                _ = over.recv() => return,
+            }
+        }
+    };
+    let both = async {
+        tokio::select! {
+            () = runner => panic!("the runner ended"),
+            () = watch => {}
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), both)
+        .await
+        .expect("the network was not asked often enough");
+    assert!(handle.is_some());
+    connected
+}
+
+/// Another local address towards the server on two ticks running: a new
+/// connection.
+#[tokio::test]
+async fn a_change_of_network_reconnects_the_running_session() {
+    let mock = MockServer::start().await;
+    let phone = IpAddr::from([172, 20, 10, 2]);
+    let connected = roam(&mock, move |_, _| Some(Some(phone))).await;
+    assert_eq!(connected, 2);
+    assert!(mock.wait_closed(1).await);
+}
+
+/// No network at all for two ticks while the connection is up, then the same
+/// address again: the connection stays.
+#[tokio::test]
+async fn a_gap_in_the_network_keeps_the_connection() {
+    let mock = MockServer::start().await;
+    let connected = roam(&mock, |call, own| match call {
+        1 | 2 => Some(None),
+        3..=5 => Some(Some(own)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(connected, 1);
 }
 
 #[tokio::test]

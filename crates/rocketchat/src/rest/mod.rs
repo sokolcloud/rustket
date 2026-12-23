@@ -53,7 +53,7 @@ pub use teams::{ChildKind, CreateTeam, MemberFilter, Page, TeamRef};
 pub use users::{STATUS_EXPIRY_SINCE, UserLookup, delete_own_account_body, set_status_body};
 
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder};
@@ -97,19 +97,71 @@ pub struct RestClient {
     inner: Arc<Inner>,
 }
 
-struct Inner {
+/// The HTTP clients, each with its own pool of connections;
+/// [`RestClient::renew`] replaces them together.
+struct Clients {
     /// API calls: same-origin redirects only, total timeout per request.
-    http: reqwest::Client,
+    api: reqwest::Client,
     /// Credentialed downloads from the server's asset routes: redirects only to
     /// those routes, read timeout.
-    download_http: reqwest::Client,
+    download: reqwest::Client,
     /// Uploads: same-origin redirects only, no read timeout (the response only
     /// starts after the whole body is sent).
-    upload_http: reqwest::Client,
+    upload: reqwest::Client,
     /// Anonymous downloads (foreign storage, URLs from message content): never
     /// sees credentials, follows no redirects itself, resolves host names through
-    /// `foreign_guard`.
-    foreign_http: reqwest::Client,
+    /// the guard.
+    foreign: reqwest::Client,
+}
+
+impl Clients {
+    fn build(
+        server: &ServerUrl,
+        tls: &TlsContext,
+        config: &RestConfig,
+        guard: &Arc<destination::DestinationGuard>,
+    ) -> Result<Self> {
+        // API calls: only the per-request total timeout (a read timeout would also
+        // cap the time to the first byte below `api_timeout`).
+        let api = tls
+            .reqwest_builder()
+            .redirect(same_origin_policy())
+            .build()?;
+        let download = tls
+            .reqwest_builder()
+            .redirect(asset_redirect_policy(server.clone()))
+            .read_timeout(config.read_timeout)
+            .build()?;
+        // Its pings wait behind the body's bytes in the socket, on a slow line
+        // for longer than an answer may take elsewhere; `send_upload` watches
+        // the progress itself.
+        let upload = tls
+            .reqwest_builder()
+            .redirect(same_origin_policy())
+            .http2_keep_alive_interval(Duration::from_secs(30))
+            .http2_keep_alive_timeout(Duration::from_secs(20))
+            .build()?;
+        // Redirects are followed by `download`, which checks every hop.
+        let foreign = tls
+            .reqwest_builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(destination::FilteringResolver(Arc::clone(guard)))
+            .read_timeout(config.read_timeout)
+            .build()?;
+        Ok(Self {
+            api,
+            download,
+            upload,
+            foreign,
+        })
+    }
+}
+
+struct Inner {
+    clients: RwLock<Clients>,
+    /// What [`RestClient::renew`] builds the next clients from.
+    tls: TlsContext,
+    /// Where anonymous downloads may go.
     foreign_guard: Arc<destination::DestinationGuard>,
     server: ServerUrl,
     config: RestConfig,
@@ -266,35 +318,12 @@ impl RestClient {
     }
 
     pub fn with_config(server: ServerUrl, tls: &TlsContext, config: RestConfig) -> Result<Self> {
-        // API calls: only the per-request total timeout (a read timeout would also
-        // cap the time to the first byte below `api_timeout`).
-        let http = tls
-            .reqwest_builder()
-            .redirect(same_origin_policy())
-            .build()?;
-        let download_http = tls
-            .reqwest_builder()
-            .redirect(asset_redirect_policy(server.clone()))
-            .read_timeout(config.read_timeout)
-            .build()?;
-        let upload_http = tls
-            .reqwest_builder()
-            .redirect(same_origin_policy())
-            .build()?;
-        // Redirects are followed by `download`, which checks every hop.
         let foreign_guard = Arc::new(destination::DestinationGuard::new(&server));
-        let foreign_http = tls
-            .reqwest_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(destination::FilteringResolver(Arc::clone(&foreign_guard)))
-            .read_timeout(config.read_timeout)
-            .build()?;
+        let clients = Clients::build(&server, tls, &config, &foreign_guard)?;
         Ok(Self {
             inner: Arc::new(Inner {
-                http,
-                upload_http,
-                download_http,
-                foreign_http,
+                clients: RwLock::new(clients),
+                tls: tls.clone(),
                 foreign_guard,
                 server,
                 config,
@@ -307,16 +336,49 @@ impl RestClient {
         &self.inner.config
     }
 
-    pub(crate) fn download_http(&self) -> &reqwest::Client {
-        &self.inner.download_http
+    /// Gives this client and its clones new connections, to the server and to
+    /// the storage its files are redirected to: the
+    /// next request opens one instead of waiting on an old one that may be
+    /// dead (the machine slept, the network changed). Requests under way keep
+    /// theirs and end by themselves. The TLS context stays.
+    pub fn renew(&self) {
+        let inner = &self.inner;
+        match Clients::build(
+            &inner.server,
+            &inner.tls,
+            &inner.config,
+            &inner.foreign_guard,
+        ) {
+            Ok(new) => {
+                let mut clients = inner
+                    .clients
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let old = std::mem::replace(&mut *clients, new);
+                drop(clients);
+                drop(old);
+            }
+            Err(e) => tracing::warn!(error = %e, "keeping the old REST connections"),
+        }
     }
 
-    pub(crate) fn upload_http(&self) -> &reqwest::Client {
-        &self.inner.upload_http
+    fn clients(&self) -> RwLockReadGuard<'_, Clients> {
+        self.inner
+            .clients
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn foreign_http(&self) -> &reqwest::Client {
-        &self.inner.foreign_http
+    pub(crate) fn download_http(&self) -> reqwest::Client {
+        self.clients().download.clone()
+    }
+
+    pub(crate) fn upload_http(&self) -> reqwest::Client {
+        self.clients().upload.clone()
+    }
+
+    pub(crate) fn foreign_http(&self) -> reqwest::Client {
+        self.clients().foreign.clone()
     }
 
     pub(crate) fn foreign_guard(&self) -> &destination::DestinationGuard {
@@ -327,9 +389,10 @@ impl RestClient {
         &self.inner.server
     }
 
-    /// The client used for API calls (same-origin redirects only).
-    pub fn http(&self) -> &reqwest::Client {
-        &self.inner.http
+    /// The client used for API calls (same-origin redirects only), for one
+    /// request: kept longer it misses [`Self::renew`].
+    pub fn http(&self) -> reqwest::Client {
+        self.clients().api.clone()
     }
 
     pub fn credentials(&self) -> Option<Credentials> {
@@ -358,7 +421,7 @@ impl RestClient {
         url: &str,
         two_factor: Option<&TwoFactorCode>,
     ) -> RequestBuilder {
-        self.authed(&self.inner.http, method, url, two_factor)
+        self.authed(&self.http(), method, url, two_factor)
             .timeout(self.inner.config.api_timeout)
     }
 

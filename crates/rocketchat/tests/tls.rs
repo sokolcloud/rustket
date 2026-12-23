@@ -111,3 +111,68 @@ async fn download_redirect_https_to_http_is_refused() {
     assert!(matches!(e, Error::Redirect { .. }), "{e:?}");
     assert!(log_b.lock().unwrap().is_empty());
 }
+
+/// An HTTP/2 connection that goes silent with a request open is given up
+/// after 10 s and another 10 s for the answer to a ping, long before the
+/// 60 s of an API call.
+#[tokio::test]
+async fn a_silent_http2_connection_is_given_up() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::{self, pki_types};
+    let (cert, key) = self_signed(&["localhost"]);
+    let fp = fingerprint(&cert);
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![pki_types::CertificateDer::from(cert)],
+            pki_types::PrivateKeyDer::Pkcs8(pki_types::PrivatePkcs8KeyDer::from(key)),
+        )
+        .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (asked_tx, asked) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let mut s = acceptor.accept(s).await.unwrap();
+        // Empty SETTINGS, and the ACK of the client's.
+        s.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        s.flush().await.unwrap();
+        s.read_exact(&mut [0; 24]).await.unwrap();
+        // Frames until the request's HEADERS (type 1); then nothing more.
+        loop {
+            let mut head = [0; 9];
+            s.read_exact(&mut head).await.unwrap();
+            let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            s.read_exact(&mut vec![0; len as usize]).await.unwrap();
+            if head[3] == 1 {
+                break;
+            }
+        }
+        asked_tx.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    let tls = TlsConfig::new().trust("localhost", fp).build().unwrap();
+    let server = ServerUrl::parse(&format!("https://localhost:{port}")).unwrap();
+    let c = RestClient::new(server, &tls).unwrap();
+    let call = tokio::spawn(async move { c.info().await });
+    asked.await.unwrap();
+    // The waiting passes in virtual time.
+    tokio::time::pause();
+    let t0 = tokio::time::Instant::now();
+    let e = call.await.unwrap().unwrap_err();
+    assert!(e.is_transient(), "{e:?}");
+    let took = t0.elapsed();
+    assert!(
+        (Duration::from_secs(18)..Duration::from_secs(25)).contains(&took),
+        "{took:?}"
+    );
+}

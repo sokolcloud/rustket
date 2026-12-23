@@ -51,7 +51,7 @@ mod error;
 mod message;
 
 pub use client::{
-    ConnectionState, DdpClient, DdpHandle, Lagged, RecvError, Routing, SubscribeOptions,
+    ConnectionState, DdpClient, DdpHandle, Lagged, Link, RecvError, Routing, SubscribeOptions,
     Subscription, SubscriptionState,
 };
 pub use config::{

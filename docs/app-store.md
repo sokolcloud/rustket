@@ -255,7 +255,12 @@ code):
   `MAS_SANDBOX_TEST=true`, environment `macos-signing`): the same bundle signed
   with Developer ID and `rustket-sandbox-test.entitlements` (sandbox only, no
   profile), notarized and stapled, as a zip artifact (7 days) for the Mac
-  checklist before TestFlight.
+  checklist before TestFlight. On that list: change the Wi-Fi while connected;
+  the app reconnects within about 15 seconds. The probe for it
+  (`rustket_core::session::watch`) connects a UDP socket and never binds one to
+  ask for the address, since `network.client` allows no bind. Not yet tried in
+  the sandbox; if it is refused, a debug line says so and only the heartbeat
+  (up to 40 s) notices the change.
 
 The first validate run prints `xcrun altool --help` to the job log: check the
 Xcode 26 flag names there (`--platform macos`, `--api-key`, `--api-issuer`,

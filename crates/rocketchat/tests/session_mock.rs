@@ -49,6 +49,10 @@ struct State {
     me_calls: usize,
     /// `GET /api/v1/me` is answered 401 with this body.
     me_refused: Option<&'static str>,
+    /// REST connections stay open for the next request.
+    keep_rest: bool,
+    /// REST connections accepted, and the one of the last request.
+    rest_conns: (usize, usize),
     /// Drop every new socket (server unreachable).
     refuse: bool,
     /// `(connection index, client frame)`.
@@ -92,6 +96,8 @@ impl Mock {
                 name: "Alice A".into(),
                 me_calls: 0,
                 me_refused: None,
+                keep_rest: false,
+                rest_conns: (0, 0),
                 refuse: false,
                 log: Vec::new(),
                 conns: Vec::new(),
@@ -124,7 +130,8 @@ impl Mock {
         let mut head = [0u8; 64];
         let n = stream.peek(&mut head).await.unwrap_or(0);
         let head = String::from_utf8_lossy(&head[..n]).to_string();
-        if head.starts_with("GET /api/") {
+        let mut rest_conn = None;
+        while head.starts_with("GET /api/") {
             let mut req = Vec::new();
             let mut buf = [0u8; 4096];
             while !req.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -134,6 +141,16 @@ impl Mock {
                 }
                 req.extend_from_slice(&buf[..n]);
             }
+            let keep = {
+                let mut st = self.state.lock().unwrap();
+                let conn = *rest_conn.get_or_insert_with(|| {
+                    st.rest_conns.0 += 1;
+                    st.rest_conns.0
+                });
+                st.rest_conns.1 = conn;
+                st.keep_rest
+            };
+            let head = String::from_utf8_lossy(&req);
             let mut status = "200 OK";
             let body = if head.starts_with("GET /api/v1/me") {
                 let mut st = self.state.lock().unwrap();
@@ -152,10 +169,14 @@ impl Mock {
                 .to_string()
             };
             let resp = format!(
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: {}\r\n\r\n{body}",
+                body.len(),
+                if keep { "keep-alive" } else { "close" },
             );
             let _ = stream.write_all(resp.as_bytes()).await;
+            if keep {
+                continue;
+            }
             let _ = stream.shutdown().await;
             return;
         }
@@ -1180,6 +1201,47 @@ async fn identity_is_refreshed_after_reconnect() {
         .wait_frames(1, |_, v| v["method"] == "stream-notify-room")
         .await;
     assert_eq!(calls[0].1["params"][1], "renamed");
+    session.close().await;
+}
+
+/// The REST connection the next request goes over.
+async fn rest_conn(mock: &Mock, session: &Session) -> usize {
+    session.rest().me().await.unwrap();
+    mock.state.lock().unwrap().rest_conns.1
+}
+
+/// What ends the realtime connection mostly ended the REST client's too: a
+/// loss, and a reconnect asked for, give the client new ones.
+#[tokio::test]
+async fn a_lost_connection_renews_the_rest_client() {
+    let mock = Mock::start().await;
+    mock.state.lock().unwrap().keep_rest = true;
+    let (session, mut events) = start(&mock).await;
+    let first = rest_conn(&mock, &session).await;
+    assert_eq!(rest_conn(&mock, &session).await, first, "used again");
+    let opened = mock.state.lock().unwrap().rest_conns.0;
+
+    // As soon as the loss is known, while the session still reconnects.
+    set_refuse(&mock, true);
+    mock.kill();
+    expect(&mut events, |e| {
+        matches!(
+            e,
+            SessionEvent::Connection(ConnectionState::Reconnecting { .. })
+        )
+    })
+    .await;
+    let second = rest_conn(&mock, &session).await;
+    assert!(second > opened, "{second} of {opened}");
+    let opened = mock.state.lock().unwrap().rest_conns.0;
+
+    // At once, also while it was not connected.
+    session.reconnect_now();
+    let third = rest_conn(&mock, &session).await;
+    assert!(third > opened, "{third} of {opened}");
+    set_refuse(&mock, false);
+    expect(&mut events, is_resync).await;
+    assert_eq!(session.link().unwrap().peer.port(), mock.port);
     session.close().await;
 }
 

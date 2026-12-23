@@ -7465,8 +7465,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   as connected. Does nothing before `start`.
 - **Network changes.** An offline report is ignored (the sessions notice by
   themselves), except that it drops a report still waiting for the end of
-  the app's 2-second interval. Otherwise each signed-in account runs a
-  waiting sync retry now, reconnects its live
+  the app's 2-second interval. Otherwise each signed-in account gives its
+  REST clients new connections (`session::renew_rest`; a resume does so too,
+  and a lost connection), runs a waiting sync retry now, reconnects its live
   session and restarts a connection attempt waiting in its backoff. The app
   acts at most once in 2 s and each account at most once in 10 s, since each
   reconnect resets the session's backoff; a report inside such an interval

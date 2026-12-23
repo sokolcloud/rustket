@@ -988,6 +988,9 @@ impl App {
             }
             Message::WindowFocused(f) => {
                 self.focused = f;
+                if f {
+                    self.retry_waiting(Instant::now());
+                }
                 let desktop = self
                     .desktop
                     .on_focus_changed(f, &self.config.ui)
@@ -1255,20 +1258,8 @@ impl App {
             Message::TokenUser(sid, creds, r) => self.on_token_user(sid, creds, r),
             Message::SamlLinkLogin(sid, token, r) => self.on_saml_link_login(sid, token, r),
             Message::TokenStored(sid, r) => self.on_token_stored(&sid, r),
-            Message::RetryConnection(sid) if self.is_suspended(&sid) => Task::none(),
             Message::RetryConnection(sid) => {
-                if let Some(s) = self.servers.get_mut(&sid) {
-                    match &s.session {
-                        Some(h) => h.session().reconnect_now(),
-                        None => {
-                            // The new session starts under the certificate
-                            // rule in force (docs/policy.md section 9.2).
-                            s.sync_pins();
-                            s.start_error = None;
-                            s.generation += 1;
-                        }
-                    }
-                }
+                self.reconnect(&sid);
                 Task::none()
             }
             Message::LoggedOut(sid, r) => {

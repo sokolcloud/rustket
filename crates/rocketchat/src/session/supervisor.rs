@@ -438,6 +438,12 @@ pub(super) async fn monitor(
         if raw != last_raw {
             let mapped = ConnectionState::from(&raw);
             let was = ConnectionState::from(&last_raw);
+            if was.is_connected() {
+                // What ended this connection (a reset, silence) mostly ended
+                // the REST client's too: the first request after it would
+                // fail, or hang until its own limit.
+                core.rest.renew();
+            }
             if was.is_connected() && mapped.is_connected() {
                 // A whole disconnect/reconnect cycle happened between two wake-ups.
                 core.emit(SessionEvent::Connection(ConnectionState::Connecting));

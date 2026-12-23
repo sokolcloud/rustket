@@ -9,6 +9,7 @@ use iced::futures::{Stream, StreamExt, stream};
 use rocketchat::SessionEvent;
 use rustket_core::ServerId;
 use rustket_core::session::runner::{self, RunnerEvent};
+use rustket_core::session::watch::Senses;
 pub use rustket_core::session::{
     Followup, SessionHandle, SessionSpec, apply_event, apply_event_for, map_connection, tls_for,
 };
@@ -55,7 +56,7 @@ pub fn subscription(spec: SessionSpec) -> Subscription<Tagged> {
 fn run(spec: &SessionSpec) -> impl Stream<Item = Tagged> + use<> {
     let (id, generation) = (spec.server_id.clone(), spec.generation);
     let spec = spec.clone();
-    bridge(move |tx| runner::run(spec, tx))
+    bridge(move |tx| runner::run_watched(spec, tx, Senses::system()))
         .map(move |e| (id.clone(), generation, ServerEvent::from(e)))
 }
 

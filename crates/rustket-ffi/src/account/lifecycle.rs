@@ -287,6 +287,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
     match cmd {
         LifeCmd::Reconnect => {
             if actor.is_signed_in() {
+                session::renew_rest(actor);
                 // As the desktop's `RetryConnection`: the session keeps its
                 // state and catches up with a delta; a new one only when
                 // there is none (failed start, ended, still starting).
@@ -344,6 +345,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
                 && let Some(h) = &actor.session.handle
             {
                 // A socket that died silently may still look connected.
+                session::renew_rest(actor);
                 h.session().reconnect_now();
             }
         }
@@ -510,6 +512,8 @@ fn resume(actor: &mut Actor) {
     };
     tracing::debug!(server = %actor.sid, "resuming");
     actor.life.last_network = None;
+    // The connections of before the suspension are likely dead.
+    session::renew_rest(actor);
     browser::resume(actor);
     if actor.is_signed_in() {
         actor.life.resumed_from = Some(actor.life.resumed_from.map_or(at, |r| r.min(at)));
@@ -553,6 +557,8 @@ fn network_changed(actor: &mut Actor, now: Instant) {
         defer_network(actor, last + ACCOUNT_DEBOUNCE);
         return;
     }
+    // First: the sync below must not wait on a connection of the old network.
+    session::renew_rest(actor);
     let retried = session::retry_now(actor);
     let reconnected = match &actor.session.handle {
         Some(h) => {
@@ -1214,6 +1220,109 @@ mod tests {
         app.net.suspended.store(true, Ordering::SeqCst);
         assert!(!app.net.deferred_due(seq, at(12_000)));
         assert_eq!(last(), Some(at(10_000)));
+    }
+
+    /// A server that keeps its connections open and answers every request
+    /// with the number of the connection it came over.
+    fn numbering_server() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let (mut got, mut buf) = (Vec::new(), [0; 4096]);
+                    while let Ok(1..) = stream.read(&mut buf).inspect(|n| {
+                        got.extend_from_slice(&buf[..*n]);
+                    }) {
+                        if got.ends_with(b"\r\n\r\n") {
+                            got.clear();
+                            let body = format!(r#"{{"conn":{n},"success":true}}"#);
+                            let len = body.len();
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n{body}"
+                            );
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    /// A network change, a resume and a loss of the connection give the
+    /// account's own REST client new connections (rooms, sends and pictures
+    /// go over it): the old ones may be dead.
+    #[test]
+    fn a_change_of_network_and_a_resume_renew_the_accounts_client() {
+        let (_rk, app, _listener, mut actor) = signed_in_actor();
+        let rt = runtime::runtime().unwrap();
+        let _rt = rt.enter();
+        let tls = rustket_core::session::tls_for(&[]).unwrap();
+        let url = rocketchat::ServerUrl::parse(&numbering_server()).unwrap();
+        let client = rocketchat::RestClient::new(url, &tls).unwrap();
+        actor.rest = Some(client.clone());
+        let request = || {
+            let client = client.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            rt.spawn(async move {
+                let query = rocketchat::rest::Query::new();
+                let _ = tx.send(client.get::<serde_json::Value>("x", &query).await);
+            });
+            rx.recv_timeout(WAIT).unwrap().unwrap()["conn"]
+                .as_u64()
+                .unwrap()
+        };
+        // A connection goes back to the pool in a task of its own, so the next
+        // request may come first and open another: asked until one is used
+        // twice running. The answer is the highest number seen.
+        let settled = |from: u64| {
+            let end = Instant::now() + WAIT;
+            let (mut last, mut highest) = (from, from);
+            loop {
+                let n = request();
+                highest = highest.max(n);
+                if n == last {
+                    return highest;
+                }
+                assert!(Instant::now() < end, "no connection is used again");
+                last = n;
+            }
+        };
+        let first = settled(request());
+        network_changed(&mut actor, Instant::now());
+        let second = request();
+        assert!(second > first);
+        let second = settled(second);
+
+        let _ = tell(&mut actor, &app, true);
+        let second = second.max(settled(request()));
+        app.net.suspended.store(false, Ordering::SeqCst);
+        assert!(handle(&mut actor, LifeCmd::Resume).is_continue());
+        let third = request();
+        assert!(third > second);
+
+        let event = |c| {
+            rustket_core::session::runner::RunnerEvent::Event(Box::new(
+                rocketchat::SessionEvent::Connection(c),
+            ))
+        };
+        use rocketchat::session::ConnectionState as Rc;
+        session::on_runner(&mut actor, event(Rc::Connected));
+        let third = third.max(settled(request()));
+        session::on_runner(
+            &mut actor,
+            event(Rc::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_secs(1),
+                reason: "heartbeat timeout".into(),
+                failure: None,
+            }),
+        );
+        assert!(request() > third);
+        session::stop(&mut actor);
     }
 
     /// The account's 10 s interval where it is applied, with the moments

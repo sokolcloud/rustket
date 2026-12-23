@@ -39,7 +39,7 @@ pub fn json_ok(body: &str) -> String {
 }
 
 /// Reads one request: headers plus a `Content-Length` body (at most 1 MiB is kept).
-async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> String {
+pub async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> String {
     let mut buf = Vec::new();
     let mut chunk = vec![0u8; 65536];
     loop {

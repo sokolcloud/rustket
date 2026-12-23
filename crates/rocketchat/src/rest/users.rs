@@ -185,7 +185,7 @@ impl RestClient {
         let url = self.server().api("users.setAvatar");
         let _: Value = self
             .send(
-                self.authed(self.upload_http(), reqwest::Method::POST, &url, None)
+                self.authed(&self.upload_http(), reqwest::Method::POST, &url, None)
                     .multipart(form),
             )
             .await?;

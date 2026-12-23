@@ -246,7 +246,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - `download()` follows a cross-origin 3xx (S3/GCS file storage) with a separate client: no
     auth headers, no cookies, no `Referer`, at most 5 hops, and never from https to http.
 - **Timeouts**
-  - Every request has a 20 s connect timeout and HTTP/2 keep-alive pings.
+  - Every request has a 20 s connect timeout. HTTP/2 connections are pinged after 10 s of
+    silence and given up 10 s later, only while a request is open.
   - API calls have only a 60 s total limit. A read timeout would also cap the time to the first
     byte, so API calls don't use one.
   - Downloads have a 30 s read timeout (time to first byte and between reads) and no total limit.
@@ -723,6 +724,29 @@ test cannot trigger without changing global server state).
   degraded). `watch_room` called offline returns at once and `RoomWatch::missing()` lists the
   streams until they are subscribed. After every reconnect the session re-reads `me` and
   `UI_Use_Real_Name` (changes while offline are not streamed).
+- Dead connections: the heartbeat finds one after 25 s of silence and 15 s without an answer, on
+  a clock that stands still while a laptop sleeps (Linux, macOS). A server that closed meanwhile
+  answers the next write with a reset. What ends the WebSocket has mostly ended the pooled REST
+  connections too, so the session gives its REST client new ones, also to the file
+  storage behind a redirect, when the connection is lost and at `Session::reconnect_now`
+  (`RestClient::renew`; requests under way keep theirs).
+- A desktop that sleeps or roams (`rustket_core::session::watch`, asked for by
+  `runner::run_watched`; the phones' systems tell the apps instead): every 5 s the runner asks
+  whether the machine slept (Linux `CLOCK_BOOTTIME` against `CLOCK_MONOTONIC`, macOS
+  `CLOCK_MONOTONIC` against `Instant`, Windows a tick 15 s late; never the wall clock) and, with a
+  connected UDP socket that sends nothing and is not bound (the Mac App Store sandbox allows a
+  client no bind; not yet tried there), from which local address the system would reach the
+  WebSocket's peer now. Another address on two ticks running is another network. On either the
+  session reconnects at once, or a start in progress or waiting starts anew, at most once in 10 s
+  (a signal inside that time at its end, unless a new connection was made meanwhile). When the
+  reconnects for a changed address leave from the old one again, the next such change waits
+  longer while the connection is up, up to 5 minutes. Before the first connection there is no
+  peer: the default route's address stands for it, so a VPN that carries only the server's network
+  is not noticed then. A window that gets the focus ends a wait of more than 3 s for the next try, at
+  most once in 10 s per account.
+- Connecting: the WebSocket tries the addresses of the server's name in turn, IPv6 and IPv4
+  alternating, the next one 300 ms after the last or as soon as one fails; the first that connects
+  is used and the others are dropped. The 20 s limit covers them all.
 - Logging: tungstenite logs every WebSocket frame at TRACE, including the `login` frame with the
   resume token and its result. **Never enable `tungstenite=trace` in production**; the app appends
   `rocketchat::LOG_FILTER_PINS` to any user filter (default: `rocketchat::RECOMMENDED_LOG_FILTER`).

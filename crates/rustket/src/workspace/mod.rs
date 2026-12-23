@@ -162,6 +162,10 @@ pub struct ServerState {
     pub pending_room: Option<(Option<String>, Option<String>, u64)>,
     /// The last session start failed with a non-auth error.
     pub start_error: Option<String>,
+    /// While no session runs yet: how long its start waits for the next try.
+    pub start_wait: Option<std::time::Duration>,
+    /// When a focused window last ended a wait (`App::retry_waiting`).
+    pub focus_retry: Option<std::time::Instant>,
     /// `true` until the token was looked up at startup.
     pub restoring: bool,
     /// UIKit widget state that holds iced types (modal editors).
@@ -232,6 +236,8 @@ impl ServerState {
             owed_sync: OwedDriver::default(),
             pending_room: None,
             start_error: None,
+            start_wait: None,
+            focus_retry: None,
             restoring: true,
             uikit: crate::uikit::Local::default(),
             e2e: Default::default(),
@@ -349,6 +355,7 @@ impl ServerState {
         self.owed_sync = OwedDriver::default();
         self.sync_error = None;
         self.start_error = None;
+        self.start_wait = None;
         // The next session starts under the certificate rule in force.
         self.sync_pins();
     }

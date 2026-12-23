@@ -21,6 +21,8 @@ use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{FileItemState, FileRegistry};
 
+use crate::images::FetchError;
+
 pub use rustket_core::e2e::files::{FRAGMENT, is_marked, strip};
 
 #[cfg(test)]
@@ -186,36 +188,36 @@ pub async fn fetch_image(
     rest: &rocketchat::RestClient,
     url: &str,
     max_bytes: u64,
-) -> Option<Result<Vec<u8>, String>> {
+) -> Option<Result<Vec<u8>, FetchError>> {
     use iced::futures::StreamExt;
     let base = strip(url)?;
     let Some(mut dec) = Decryptor::for_url(url) else {
-        return Some(Err(key_missing_text()));
+        return Some(Err(key_missing_text().into()));
     };
     let too_large = || t!("e2e.image_too_large").into_owned();
     let r = async {
         let dl = rest.download(base).await.map_err(|e| {
             tracing::debug!(error = %e, "encrypted image download failed");
-            crate::error::user_text(&e)
+            FetchError::of(&e, crate::error::user_text(&e))
         })?;
         if dl.content_length.is_some_and(|n| n > max_bytes) {
-            return Err(too_large());
+            return Err(too_large().into());
         }
         let mut body = Vec::new();
         let mut stream = Box::pin(dl.stream());
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| {
                 tracing::debug!(error = %e, "encrypted image download failed");
-                crate::error::user_text(&e)
+                FetchError::of(&e, crate::error::user_text(&e))
             })?;
             if body.len() as u64 + chunk.len() as u64 > max_bytes {
-                return Err(too_large());
+                return Err(too_large().into());
             }
             body.extend(dec.apply(&chunk));
         }
         if !dec.finish() {
             tracing::warn!("encrypted image does not match its hash");
-            return Err(hash_mismatch_text());
+            return Err(hash_mismatch_text().into());
         }
         Ok(body)
     }

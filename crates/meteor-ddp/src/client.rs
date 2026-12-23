@@ -1,8 +1,9 @@
 //! Public client handles.
 
+use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -51,6 +52,15 @@ impl ConnectionState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected { .. })
     }
+}
+
+/// The two ends of a WebSocket's TCP connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    /// The address of this machine the system chose for the connection.
+    pub local: SocketAddr,
+    /// The server's address (of a proxy in front of it) that was reached.
+    pub peer: SocketAddr,
 }
 
 /// Server-side state of a [`Subscription`].
@@ -124,6 +134,7 @@ pub(crate) struct Shared {
     pub(crate) cmd_tx: mpsc::UnboundedSender<Command>,
     pub(crate) data_tx: broadcast::Sender<Arc<DataMessage>>,
     state_rx: watch::Receiver<ConnectionState>,
+    link: Mutex<Option<Link>>,
     next_id: AtomicU64,
     call_timeout: Duration,
     subscribe_timeout: Duration,
@@ -145,6 +156,10 @@ impl Drop for CancelOnDrop<'_> {
 }
 
 impl Shared {
+    pub(crate) fn set_link(&self, link: Link) {
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = Some(link);
+    }
+
     pub(crate) fn next_id(&self) -> String {
         self.next_raw_id().to_string()
     }
@@ -242,6 +257,7 @@ impl DdpClient {
             cmd_tx: cmd_tx.clone(),
             data_tx,
             state_rx,
+            link: Mutex::new(None),
             next_id: AtomicU64::new(1),
             call_timeout: config.call_timeout,
             subscribe_timeout: config.subscribe_timeout,
@@ -369,6 +385,16 @@ impl DdpClient {
     /// Receiver of connection state changes.
     pub fn watch_state(&self) -> watch::Receiver<ConnectionState> {
         self.shared.state_rx.clone()
+    }
+
+    /// The addresses of the last WebSocket that was opened; they stay after its
+    /// loss, until the next one is open.
+    pub fn link(&self) -> Option<Link> {
+        *self
+            .shared
+            .link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Client-wide stream of every data message (`added`, `changed`, …), for

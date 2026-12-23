@@ -12,6 +12,7 @@ use crate::config::PinnedCertificate;
 
 pub mod dispatch;
 pub mod runner;
+pub mod watch;
 
 pub use dispatch::{Followup, apply_event, apply_event_for, map_connection};
 

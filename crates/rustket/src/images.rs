@@ -118,11 +118,59 @@ pub enum Fetched {
     Initials,
 }
 
+/// Why a fetch failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchError {
+    pub text: String,
+    /// The network or a server that is down, not the picture: worth another
+    /// try once the server is reached again ([`Images::retry_failed`]).
+    pub network: bool,
+}
+
+impl FetchError {
+    fn timed_out() -> Self {
+        Self {
+            text: "image fetch timed out".into(),
+            network: true,
+        }
+    }
+
+    /// `text` for a request that failed with `e`.
+    pub fn of(e: &rocketchat::Error, text: String) -> Self {
+        use rocketchat::Error as E;
+        Self {
+            text,
+            network: e.is_transient() || matches!(e, E::Http(_) | E::Io(_)),
+        }
+    }
+}
+
+impl From<String> for FetchError {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            network: false,
+        }
+    }
+}
+
+impl From<&str> for FetchError {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl From<rocketchat::Error> for FetchError {
+    fn from(e: rocketchat::Error) -> Self {
+        Self::of(&e, e.to_string())
+    }
+}
+
 /// A fetch result plus the disk-cache write the app performs if the server's
 /// cache generation is still current.
 #[derive(Debug, Clone)]
 pub struct FetchResult {
-    pub fetched: Result<Fetched, String>,
+    pub fetched: Result<Fetched, FetchError>,
     pub write: Option<(PathBuf, Vec<u8>)>,
 }
 
@@ -141,7 +189,7 @@ pub struct Images {
     budget: usize,
     /// URL → running fetch.
     in_flight: HashMap<String, InFlight>,
-    failed: HashMap<String, Instant>,
+    failed: HashMap<String, Failed>,
     /// Queued requests → (batch, order): later batches are served first.
     wanted: RefCell<HashMap<ImageRequest, (u64, u64)>>,
     /// Current batch (bumped by every [`Self::take_wanted`]) and order counter.
@@ -156,9 +204,18 @@ pub struct Images {
     server_revisions: HashMap<ServerId, u64>,
 }
 
+struct Failed {
+    at: Instant,
+    server_id: ServerId,
+    network: bool,
+}
+
 struct InFlight {
     server_id: ServerId,
     generation: u64,
+    /// Started before the server's last reconnect: the connection it uses
+    /// may be a dead one.
+    old: bool,
     /// Counted in the server's own pool ([`MAX_FETCHES_PER_SERVER`]).
     own: bool,
 }
@@ -290,8 +347,8 @@ impl Images {
         if self.initials.contains(&req.url) || self.in_flight.contains_key(&req.url) {
             return;
         }
-        if let Some(t) = self.failed.get(&req.url)
-            && t.elapsed() < FAILURE_BACKOFF
+        if let Some(f) = self.failed.get(&req.url)
+            && f.at.elapsed() < FAILURE_BACKOFF
         {
             return;
         }
@@ -363,6 +420,7 @@ impl Images {
                 InFlight {
                     server_id: key.0,
                     generation: self.generations.get(&req.server_id).copied().unwrap_or(0),
+                    old: false,
                     own: key.1,
                 },
             );
@@ -408,20 +466,22 @@ impl Images {
         server_id: &ServerId,
         generation: u64,
         url: String,
-        result: Result<Fetched, String>,
+        result: Result<Fetched, FetchError>,
     ) -> bool {
         // A result of an older generation must not free a newer fetch's slot.
-        if self
-            .in_flight
-            .get(&url)
-            .is_some_and(|f| &f.server_id == server_id && f.generation == generation)
-        {
-            self.in_flight.remove(&url);
-        }
+        let old = match self.in_flight.get(&url) {
+            Some(f) if &f.server_id == server_id && f.generation == generation => {
+                let old = f.old;
+                self.in_flight.remove(&url);
+                old
+            }
+            _ => false,
+        };
         if generation != self.generation(server_id) {
             return false;
         }
-        if result.is_ok() {
+        let again = old && matches!(&result, Err(e) if e.network);
+        if result.is_ok() || again {
             self.bump(server_id);
         }
         match result {
@@ -438,18 +498,45 @@ impl Images {
                 }
                 self.initials.insert(url);
             }
+            // As a failure of before the reconnect: asked for again.
+            Err(e) if again => {
+                tracing::debug!(error = %e.text, "image fetch over an old connection failed");
+            }
             Err(e) => {
-                tracing::debug!(error = %e, "image fetch failed");
+                tracing::debug!(error = %e.text, "image fetch failed");
                 if self.failed.len() >= MAX_FAILED {
-                    self.failed.retain(|_, t| t.elapsed() < FAILURE_BACKOFF);
+                    self.failed.retain(|_, f| f.at.elapsed() < FAILURE_BACKOFF);
                     if self.failed.len() >= MAX_FAILED {
                         self.failed.clear();
                     }
                 }
-                self.failed.insert(url, Instant::now());
+                self.failed.insert(
+                    url,
+                    Failed {
+                        at: Instant::now(),
+                        server_id: server_id.clone(),
+                        network: e.network,
+                    },
+                );
             }
         }
         true
+    }
+
+    /// The server is reached again: the pictures it asked for that failed
+    /// with a network error are forgotten, so the views that show them ask
+    /// again (their memoised parts too: the revision moves). What the server
+    /// refused, or cannot be decoded, waits its [`FAILURE_BACKOFF`].
+    pub fn retry_failed(&mut self, server_id: &ServerId) {
+        for f in self.in_flight.values_mut() {
+            f.old |= &f.server_id == server_id;
+        }
+        let before = self.failed.len();
+        self.failed
+            .retain(|_, f| !(f.network && &f.server_id == server_id));
+        if self.failed.len() != before {
+            self.bump(server_id);
+        }
     }
 
     fn insert(&mut self, url: String, img: Loaded) {
@@ -852,12 +939,13 @@ pub async fn fetch(rest: RestClient, server_dir: Option<PathBuf>, url: String) -
         crate::e2e::files::fetch_image(&rest, &url, MAX_DOWNLOAD_BYTES),
     )
     .await
-    .unwrap_or_else(|_| Some(Err("image fetch timed out".into())));
+    .unwrap_or_else(|_| Some(Err(FetchError::timed_out())));
     if let Some(r) = e2e {
         let fetched = match r {
             Ok(bytes) => decode_limited(bytes, max_px)
                 .await
-                .map(|(img, _)| Fetched::Image(img)),
+                .map(|(img, _)| Fetched::Image(img))
+                .map_err(FetchError::from),
             Err(e) => Err(e),
         };
         return FetchResult {
@@ -908,7 +996,7 @@ pub async fn fetch(rest: RestClient, server_dir: Option<PathBuf>, url: String) -
         Ok(Body::Svg) => (Ok(Fetched::Initials), Some(Vec::new())),
         Ok(Body::Raster(bytes)) => match decode_limited(bytes, max_px).await {
             Ok((img, png)) => (Ok(Fetched::Image(img)), Some(png)),
-            Err(e) => (Err(e), None),
+            Err(e) => (Err(e.into()), None),
         },
     };
     let write = match (server_dir, store) {
@@ -931,14 +1019,14 @@ enum Body {
 }
 
 /// Downloads `url` within `deadline` (connect, headers and body together).
-async fn download(rest: &RestClient, url: &str, deadline: Duration) -> Result<Body, String> {
+async fn download(rest: &RestClient, url: &str, deadline: Duration) -> Result<Body, FetchError> {
     tokio::time::timeout(deadline, download_body(rest, url))
         .await
-        .unwrap_or_else(|_| Err("image fetch timed out".into()))
+        .unwrap_or_else(|_| Err(FetchError::timed_out()))
 }
 
-async fn download_body(rest: &RestClient, url: &str) -> Result<Body, String> {
-    let dl = rest.download(url).await.map_err(|e| e.to_string())?;
+async fn download_body(rest: &RestClient, url: &str) -> Result<Body, FetchError> {
+    let dl = rest.download(url).await?;
     let svg_type = dl
         .content_type
         .as_deref()
@@ -953,7 +1041,7 @@ async fn download_body(rest: &RestClient, url: &str) -> Result<Body, String> {
     let mut body = Vec::new();
     let mut stream = Box::pin(dl.stream());
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
+        let chunk = chunk?;
         if body.len() as u64 + chunk.len() as u64 > MAX_DOWNLOAD_BYTES {
             return Err("image too large".into());
         }
@@ -1210,6 +1298,73 @@ mod tests {
         assert!(images.get(&sid, "svg").is_none());
         assert!(images.shows_initials("svg"));
         assert!(images.take_wanted(|_| true).is_empty());
+    }
+
+    /// At a reconnect what the network failed is asked for again, also a
+    /// fetch that still hangs on the old connection; a refusal waits, and so
+    /// does another server's failure.
+    #[test]
+    fn a_reconnect_asks_again_for_what_the_network_failed() {
+        let mut images = Images::new(None);
+        let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+        let network = || Err(FetchError::timed_out());
+        for url in ["gone", "refused", "hung", "hung404"] {
+            images.get(&a, url);
+        }
+        images.get(&b, "other");
+        assert_eq!(images.take_wanted(|_| true).len(), 5);
+        images.finish(&a, 0, "gone".into(), network());
+        images.finish(&a, 0, "refused".into(), Err("404".into()));
+        images.finish(&b, 0, "other".into(), network());
+        let all = |images: &mut Images| {
+            for url in ["gone", "refused", "hung", "hung404"] {
+                images.get(&a, url);
+            }
+            images.get(&b, "other");
+            let mut urls: Vec<_> = images
+                .take_wanted(|_| true)
+                .into_iter()
+                .map(|r| r.url)
+                .collect();
+            urls.sort();
+            urls
+        };
+        assert!(all(&mut images).is_empty());
+
+        let (rev, other) = (images.server_revision(&a), images.server_revision(&b));
+        images.retry_failed(&a);
+        assert_ne!(images.server_revision(&a), rev, "memoised views ask too");
+        assert_eq!(images.server_revision(&b), other);
+        assert_eq!(all(&mut images), ["gone"]);
+        images.finish(&a, 0, "hung".into(), network());
+        images.finish(&a, 0, "hung404".into(), Err("404".into()));
+        assert_eq!(all(&mut images), ["hung"]);
+        // The new tries count: no loop.
+        images.finish(&a, 0, "gone".into(), network());
+        images.finish(&a, 0, "hung".into(), network());
+        assert!(all(&mut images).is_empty());
+        let rev = images.server_revision(&b);
+        images.retry_failed(&ServerId("c".into()));
+        assert_eq!(images.server_revision(&b), rev, "nothing failed: no redraw");
+    }
+
+    #[test]
+    fn network_failures_are_told_from_refusals() {
+        use rocketchat::Error as E;
+        let status = |status| E::Status {
+            status,
+            body: String::new(),
+        };
+        for (e, network) in [
+            (E::Timeout("x"), true),
+            (E::Io(std::io::ErrorKind::ConnectionReset.into()), true),
+            (status(502), true),
+            (status(404), false),
+            (status(403), false),
+            (E::BodyTooLarge, false),
+        ] {
+            assert_eq!(FetchError::from(e).network, network);
+        }
     }
 
     /// App review #57: a sidebar of 2000 rows does not start 2000 fetches at

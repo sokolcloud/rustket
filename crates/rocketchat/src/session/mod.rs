@@ -46,7 +46,7 @@ pub use events::{
     ResyncReason, RoleAssignment, SessionEvent, TimeRange, decode_event, decode_stream,
     status_from_code, streams,
 };
-pub use meteor_ddp::{BackoffConfig, DataKind, DataMessage, HeartbeatConfig, log_safe};
+pub use meteor_ddp::{BackoffConfig, DataKind, DataMessage, HeartbeatConfig, Link, log_safe};
 pub use omnichannel::{
     OmnichannelEvent, StreamWatch, canned_responses_subscription, decode_omnichannel,
     inquiry_queue_subscriptions, room_data_subscription,
@@ -1019,9 +1019,17 @@ impl Session {
         }
     }
 
+    /// The addresses of the last realtime connection (they stay after its loss).
+    pub fn link(&self) -> Option<Link> {
+        self.ddp.link()
+    }
+
     /// Drops the current connection (or skips the backoff delay) and reconnects.
+    /// Whoever asks doubts the network path, so the REST client gets new
+    /// connections too ([`RestClient::renew`]).
     pub fn reconnect_now(&self) {
         if !self.core.is_terminated() {
+            self.core.rest.renew();
             self.ddp.reconnect_now();
         }
     }

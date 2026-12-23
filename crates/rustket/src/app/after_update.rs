@@ -369,7 +369,7 @@ impl App {
                     Ok(r) => r,
                     Err(e) => {
                         self.images
-                            .finish(&req.server_id, generation, req.url, Err(e.to_string()));
+                            .finish(&req.server_id, generation, req.url, Err(e.into()));
                         continue;
                     }
                 },
