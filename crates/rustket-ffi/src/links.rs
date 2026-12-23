@@ -472,7 +472,7 @@ impl Rustket {
     ///   return whose login is being polled sends no login of its own: the
     ///   poll's next request goes out at once and its outcome is the
     ///   answer (`LoginScreen.busy` meanwhile; a failure of the poll, its
-    ///   time limit included, is the error).
+    ///   time limit and the browser login's expiry included, is the error).
     /// - `ConfirmAccount`: the link names an account that may not be the
     ///   user's (any web page can open such a link). Ask "sign in as …?"
     ///   and pass the answer to `Account.confirm_account`. A two-factor

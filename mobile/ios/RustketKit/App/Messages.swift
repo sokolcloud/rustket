@@ -60,7 +60,7 @@ enum NoticeText {
     }
 
     /// `inBrowser`: the last try was made there. A timeout is then the core's: it asked the server
-    /// for 5 minutes, and the person did not finish.
+    /// for 5 minutes, or the sign-in expired meanwhile, and the person did not finish.
     static func loginFailed(_ error: ErrorInfo, server: String, inBrowser: Bool) -> LocalizedText? {
         guard Sentences.worthTelling(error) else { return nil }
         if inBrowser, error.kind == .timeout { return L10n.mobile_notice_browser_login_timeout(server: server) }

@@ -471,6 +471,21 @@ fn decrypt(actor: &mut Actor) {
     let all = std::mem::take(&mut actor.e2e.all);
     let waited = std::mem::take(&mut actor.e2e.waiting);
     let mut rooms = waited.clone();
+    if all {
+        let ws = &actor.ws;
+        rooms.extend(ws.rooms_with_timelines());
+        rooms.extend(ws.rooms().iter().filter_map(|(rid, e)| {
+            let last = e.room.as_ref()?.last_message.as_deref()?;
+            (last.is_encrypted() || last.t.as_deref() == Some("message_pinned_e2e"))
+                .then(|| rid.clone())
+        }));
+    }
+    // Before the rooms the batch changed: how the server's events fall into
+    // batches depends on the machine's speed.
+    actor
+        .shared
+        .e2e_room_revisits
+        .fetch_add(rooms.len() as u64, Ordering::Relaxed);
     {
         let ws = &actor.ws;
         let changes = ws.pending_changes();
@@ -482,23 +497,11 @@ fn decrypt(actor: &mut Actor) {
                 .iter()
                 .filter_map(|t| ws.thread(t).map(|th| th.rid().to_owned())),
         );
-        if all {
-            rooms.extend(ws.rooms_with_timelines());
-            rooms.extend(ws.rooms().iter().filter_map(|(rid, e)| {
-                let last = e.room.as_ref()?.last_message.as_deref()?;
-                (last.is_encrypted() || last.t.as_deref() == Some("message_pinned_e2e"))
-                    .then(|| rid.clone())
-            }));
-        }
     }
     if rooms.is_empty() {
         return;
     }
     let rooms: Vec<String> = rooms.into_iter().collect();
-    actor
-        .shared
-        .e2e_room_visits
-        .fetch_add(rooms.len() as u64, Ordering::Relaxed);
     let wanted = {
         let st = &actor.e2e;
         let mark = crate::dto::encryption::marker(&actor.shared.e2e_files);
@@ -1409,11 +1412,12 @@ pub(super) fn insecure(actor: &Actor, encryption: Encryption) -> bool {
 /// For the facade's own tests (Rust only, not exported to the apps).
 impl Account {
     /// How many rooms the passes that decrypt shown messages have visited
-    /// so far (a pass costs at most one decryption per message of a room
-    /// it visits).
+    /// so far because the rooms waited for one (fetched quotes, keys), not
+    /// because the batch changed them. A pass costs at most one decryption
+    /// per message of a room it visits.
     #[doc(hidden)]
-    pub fn encrypted_room_visits_for_tests(&self) -> u64 {
-        self.shared.e2e_room_visits.load(Ordering::Relaxed)
+    pub fn encrypted_room_revisits_for_tests(&self) -> u64 {
+        self.shared.e2e_room_revisits.load(Ordering::Relaxed)
     }
 }
 

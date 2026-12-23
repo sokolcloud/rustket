@@ -728,7 +728,10 @@ pub enum AccountNotice {
     LoginProgress {
         outcome: LoginOutcome,
     },
-    /// Like `LoginProgress`, for a login that failed.
+    /// Like `LoginProgress`, for a login that failed. `Timeout` also when
+    /// a polled browser login (SAML, CAS) runs out of time, by its poll's
+    /// limit or its expiry; one that only a link finishes expires with
+    /// `BrowserLoginEnded` alone.
     LoginFailed {
         error: ErrorInfo,
     },

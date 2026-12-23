@@ -1742,10 +1742,10 @@ fn quote_route(mock: &MockRc) {
     });
 }
 
-/// Rooms visited by the decrypting passes of `ENC`, whose `n` rows each
-/// quote five ids of `prefix`, from the pass that decrypted the rows until
-/// the quotes are settled; each id asked once.
-fn visits_for_quotes(n: usize, prefix: &str) -> u64 {
+/// How often `ENC`, whose `n` rows each quote five ids of `prefix`, waited
+/// for a decrypting pass and got one, from the pass that decrypted the rows
+/// until the quotes are settled; each id asked once.
+fn revisits_for_quotes(n: usize, prefix: &str) -> u64 {
     use support::rooms::{RoomRec, T0, open};
 
     let (mock, rooms) = mock(true);
@@ -1776,7 +1776,7 @@ fn visits_for_quotes(n: usize, prefix: &str) -> u64 {
         (0..n).all(|i| shows_decrypted(t, &format!("row-{i}"), "about these"))
     });
     // From the pass that decrypted the rows (and named the quotes) on.
-    let before = s.account.encrypted_room_visits_for_tests();
+    let before = s.account.encrypted_room_revisits_for_tests();
     let asked = || mock.requests_to("GET", "/api/v1/chat.getMessage");
     wait_until("every quote asked", || asked().len() >= 5 * n);
     if prefix.starts_with('k') {
@@ -1797,32 +1797,38 @@ fn visits_for_quotes(n: usize, prefix: &str) -> u64 {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 5 * n, "an id asked twice");
-    let visits = s.account.encrypted_room_visits_for_tests() - before;
+    let revisits = s.account.encrypted_room_revisits_for_tests() - before;
     room.detach();
-    visits
+    revisits
 }
 
-/// A room whose `n` rows each quote five messages the server does not
-/// have (or does) costs a number of passes that does not grow with `n`:
+/// A full page of rows that each quote five messages the server does not
+/// have (or does) costs a number of passes that does not follow the answers:
 /// failed fetches cause none, fetched ones one more once all have arrived.
-/// A pass decrypts at most each message of a room it visits once, so the
-/// decryptions grow linearly in `n` (counted: the rooms the passes visit,
-/// `encrypted_room_visits_for_tests`). Seen red: with every answer making
-/// the room wait again, the visits grew with `n` (one per round of six).
+/// A pass decrypts at most each message of a room it visits once.
+///
+/// Counted are only the passes the room waited for
+/// (`encrypted_room_revisits_for_tests`), not those of batches that changed
+/// it: into how many batches the server's events fall depends on the
+/// machine's speed. The keys' own events come through a task of their own,
+/// so on a slow machine all of them can fall after the rows show: about one
+/// pass each, at least one event per room of the mock (about a dozen in all),
+/// whatever the number of rows. The bound lies above them. Seen red with
+/// every answer making the room wait again: about one pass per round of six
+/// fetches (38 to 50 for the 42 rounds, the fewest on a loaded machine).
 #[test]
 fn quotes_cost_passes_that_do_not_grow_with_the_room() {
     if proxied() {
         return;
     }
+    // The most rows a page holds.
+    const ROWS: usize = 50;
+    let rounds = (5 * ROWS).div_ceil(6) as u64;
     for prefix in ["u", "k"] {
-        let small = visits_for_quotes(4, prefix);
-        let large = visits_for_quotes(24, prefix);
-        // Fetched quotes: one revisit; any other batch that changes the
-        // room (its read state, split differently on a loaded machine)
-        // adds one, whatever `n`. One revisit per answer gave 15 and 24.
+        let revisits = revisits_for_quotes(ROWS, prefix);
         assert!(
-            small <= 8 && large <= 8,
-            "{prefix}: {small} visits for 4 rows, {large} for 24"
+            revisits <= rounds / 2,
+            "{prefix}: {revisits} passes for {rounds} rounds of fetches"
         );
     }
 }

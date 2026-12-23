@@ -149,9 +149,9 @@ pub(crate) struct AccountShared {
     /// The token writes under way, also those of an actor that ended;
     /// `suspend` waits for them (`lifecycle`).
     pub(crate) token_writes: login::TokenWrites,
-    /// Rooms visited by the passes that decrypt shown messages (`e2e`), for
-    /// the facade's tests of the work per publish.
-    pub(crate) e2e_room_visits: AtomicU64,
+    /// Rooms that waited for a pass that decrypts shown messages and were
+    /// visited by one (`e2e`), for the facade's tests of the work.
+    pub(crate) e2e_room_revisits: AtomicU64,
     /// The actor ended after a panic: commands fail with `AccountStopped`.
     stopped: AtomicBool,
     /// The account's downloads (`download`): their limit, the gate a
@@ -199,7 +199,7 @@ impl AccountShared {
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
             token_writes: login::TokenWrites::default(),
-            e2e_room_visits: AtomicU64::new(0),
+            e2e_room_revisits: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
             downloads: download::Downloads::new(),
             e2e_files: rustket_core::e2e::files::FileRegistry::new(),

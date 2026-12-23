@@ -497,7 +497,12 @@ the notice.
   then; a link that comes later is `Ignored`. A poll's outcome arrives as a
   notice, or as the answer of a legacy SAML return waiting for it. Every
   browser login expires 15 minutes after it started; a polled one usually
-  ends earlier, as above.
+  ends earlier, as above. When a polled one (`Polling`, `DeepLinkOrPolling`)
+  does reach its expiry (a suspension paused its poll, or a SAML link's
+  login or confirmation was left open), it ends as by the poll's limit:
+  `LoginFailed` with `Timeout`, then `BrowserLoginEnded`. A `DeepLink` one
+  expires with `BrowserLoginEnded` alone: a host that wants to say why
+  tells it from the state.
 - SAML on Rocket.Chat 8.9.1 stores the login under a token the server makes,
   so the poll cannot succeed (seen live, with the setting below off and on).
   The link comes only when the server has `Accounts_OAuth_Use_Modern_Flow`
@@ -620,7 +625,8 @@ the notice.
 - While pending, `LoginScreen.browser` shows it. It ends when the login
   finishes or fails (also when an account link's account cannot be looked
   up for good, below), on `cancel_login`, on a sign-in by any other path
-  and when it expires, each time with `BrowserLoginEnded`. A new
+  and when it expires, each time with `BrowserLoginEnded` (after
+  `LoginFailed` when a polled one expires, above). A new
   `begin_browser_login` replaces it without that notice. Errors:
   `InvalidArgument` (signed in, an unknown service, one that cannot start),
   `NotConnected` (the login options for a named service are not loaded yet;
@@ -7414,8 +7420,8 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   revoked); the pending login stays, with its 15-minute expiry, and its
   links are handled as at any time (a sign-in from one leaves the account
   `Suspended` until `resume`). `resume` starts the poll again with 5 more
-  minutes of polling, or ends the login (`BrowserLoginEnded`) when it
-  expired meanwhile.
+  minutes of polling, or ends the login when it expired meanwhile
+  (`LoginFailed` with `Timeout`, then `BrowserLoginEnded`).
   A browser login started while suspended polls from the resume on.
 - **Shutdown** (the `Rustket` dropped): each account queues what its last
   batch changed and the "Later" list (nothing after a `suspend`: Offline

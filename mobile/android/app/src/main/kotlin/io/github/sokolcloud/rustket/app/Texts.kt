@@ -213,7 +213,8 @@ object ErrorText {
 
     /**
      * The `LoginFailed` notice of the workspace [server]. A `Timeout` after a browser login
-     * ([inBrowser]) is the facade's poll giving up after 5 minutes: the user did not finish.
+     * ([inBrowser]) is the facade's: its poll gave up after 5 minutes, or the sign-in expired
+     * (15 minutes, the app in the background): the user did not finish.
      */
     fun loginFailed(server: String, info: ErrorInfo, inBrowser: Boolean): LocalizedText? = when {
         !worthTelling(info) -> null

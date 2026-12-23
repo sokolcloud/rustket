@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: when the code from the sign-in e-mail no longer works (too many
   wrong tries, or it has expired), the app no longer asks for that code; it
   only says to send a new one.
+- Android app: a SAML or CAS sign-in in the browser that ran out of time
+  while the app was in the background now says so when you come back; it
+  ended without a word.
 - Android app: with sign-ins to two workspaces waiting for the browser, a
   link that one of them refused could end the other.
 - Android app: the "Sign in as …?" question always has a line for the user

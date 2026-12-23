@@ -25,6 +25,9 @@ mod chrome;
 mod rooms;
 
 const WAIT: Duration = Duration::from_secs(20);
+/// Key generation and PBKDF2 run unoptimised in the test build: how long
+/// they take differs with the machine, and from one key to the next.
+const KEYS_WAIT: Duration = Duration::from_secs(120);
 
 /// A running program and its control server's address.
 struct Program {
@@ -575,7 +578,11 @@ fn join<T>(thread: std::thread::JoinHandle<T>) -> T {
 }
 
 fn wait(what: &str, cond: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
+    wait_within(WAIT, what, cond);
+}
+
+fn wait_within(limit: Duration, what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
     while !cond() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));
@@ -940,7 +947,11 @@ fn a_user_without_keys_gets_them_and_an_unsaved_password_until_the_logout() {
     let app = App::new(&url);
     assert_eq!(app.login("any"), SIGNED_IN);
     app.wait_online();
-    let encryption = |e| wait("the keys", || app.account.state().encryption == e);
+    let encryption = |e| {
+        wait_within(KEYS_WAIT, "the keys", || {
+            app.account.state().encryption == e
+        });
+    };
     encryption(Encryption::PassphraseToSave);
     assert!(app.unsaved_password());
     app.logout();
