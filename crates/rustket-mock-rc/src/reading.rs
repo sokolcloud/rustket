@@ -481,7 +481,8 @@ fn blocks(url: &str, long: &[Value]) -> Vec<Value> {
         "Then the window it is",
         &json!({"tmid": thread, "tshow": true}),
     );
-    for i in 1..=3 {
+    // The oldest first: the last one's time stands.
+    for i in (1..=3).rev() {
         let m = all.messages[all.messages.len() - i].clone();
         reply(&mut all.messages, &m);
     }

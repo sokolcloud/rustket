@@ -1005,7 +1005,9 @@ fn formatting_has_every_kind_of_block() {
             .chain(reactions)
             .all(|r| !r.emoji.contains(':'))
     );
-    assert_eq!(row("thread").thread.as_ref().map(|t| t.replies), Some(3));
+    let thread = row("thread").thread.clone().unwrap();
+    assert_eq!(thread.replies, 3);
+    assert_eq!(thread.last_reply_ms, Some(row("in-thread").ts_ms));
     let parent = Some("demo-blocks-thread".to_owned());
     assert!(row("in-thread").tmid == parent);
     assert!(row("in-thread-far").tmid.is_some() && row("in-thread-far").tmid != parent);
