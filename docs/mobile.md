@@ -1132,7 +1132,8 @@ the notice.
   are skipped, not cut), each with its `/avatar/uid/` address; a `tshow`
   reply's `in_thread` is the parent's first 120 characters on one line,
   read from at most 2,048 characters of its text and made once per version
-  of the parent, not per row. A thread handle's `ThreadInfo` has its
+  of the parent, not per row; it is empty while the parent's author is
+  ignored or blocked. A thread handle's `ThreadInfo` has its
   `tmid` (at most 255 bytes: a longer one opens no thread), a `title` of at
   most 120 characters, and its `parent` built as a row of its own, with the
   512 KiB of one row and outside the 4 MiB the replies share. A thread

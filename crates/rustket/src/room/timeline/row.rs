@@ -512,7 +512,8 @@ const THREAD_EXCERPT_CHARS: usize = 120;
 const THREAD_EXCERPT_SOURCE_CHARS: usize = 8192;
 
 /// One-line excerpt of the thread parent of `m` when `m` is a thread reply shown
-/// in the room (`tshow`). `Some("")`: the parent is not loaded or has no text.
+/// in the room (`tshow`). `Some("")`: the parent is not loaded, has no text or
+/// is collapsed itself (its author ignored or blocked, a hidden word).
 pub(crate) fn thread_parent_excerpt(env: &Env<'_>, m: &RcMessage) -> Option<String> {
     if *env.source != Source::Room {
         return None;
@@ -527,7 +528,10 @@ pub(crate) fn thread_parent_excerpt(env: &Env<'_>, m: &RcMessage) -> Option<Stri
     let Some(p) = parent else {
         return Some(String::new());
     };
-    if p.is_encrypted() {
+    if p.is_encrypted()
+        || super::list::collapse_reason(env.ws, env.rid, p, &env.prefs.hidden_words, env.collapse)
+            .is_some()
+    {
         return Some(String::new());
     }
     let mut s = crate::format::md_one_line(
@@ -1381,6 +1385,52 @@ mod tests {
             thread_parent_excerpt(&parts.env(), &reply).as_deref(),
             Some("agreed")
         );
+    }
+
+    /// The line above a reply also sent to the room has no words of a parent
+    /// that is collapsed itself: a hidden word, an ignored author.
+    #[test]
+    fn thread_excerpts_leave_collapsed_parents_out() {
+        let mut parts = Parts::new();
+        parts.ws.open_thread("r1", "p");
+        parts.ws.apply_message(RcMessage {
+            id: "p".into(),
+            rid: "r1".into(),
+            msg: "a spoiler".into(),
+            ts: Some(RcDate(Utc::now())),
+            u: UserRef {
+                id: "bob".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let reply = RcMessage {
+            id: "m".into(),
+            rid: "r1".into(),
+            tmid: Some("p".into()),
+            tshow: Some(true),
+            ..Default::default()
+        };
+        let excerpt = |parts: &Parts| thread_parent_excerpt(&parts.env(), &reply);
+        assert_eq!(excerpt(&parts).as_deref(), Some("a spoiler"));
+        let mut words = rustket_core::word_filter::HiddenWords::default();
+        assert!(words.add("spoiler").is_ok());
+        parts.prefs.hidden_words = words;
+        assert_eq!(excerpt(&parts).as_deref(), Some(""));
+        parts.prefs.hidden_words = Default::default();
+        let sub = |ignored: Vec<String>| rocketchat::models::Subscription {
+            id: "s1".into(),
+            rid: "r1".into(),
+            ignored: Some(ignored),
+            ..Default::default()
+        };
+        let changed = rustket_core::Change::Updated;
+        parts
+            .ws
+            .apply_subscription(changed, sub(vec!["bob".into()]));
+        assert_eq!(excerpt(&parts).as_deref(), Some(""));
+        parts.ws.apply_subscription(changed, sub(vec![]));
+        assert_eq!(excerpt(&parts).as_deref(), Some("a spoiler"));
     }
 
     fn own(id: &str, msg: &str, state: DeliveryState) -> TimelineItem {

@@ -248,6 +248,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are tried 0.3 seconds later.
 - Android app: after a change of the network or a return to the app the first
   requests no longer wait on the old network's connections.
+- Desktop and Android apps: the line above a thread reply that was also sent to
+  the channel no longer quotes a message of someone you ignore or blocked (on
+  the desktop also one hidden by your hidden words).
 
 ## [0.5.4] - 2026-12-24
 

@@ -707,6 +707,12 @@ fn excerpts(
         let Some(parent) = parent else {
             continue;
         };
+        // An ignored or blocked author's words stay hidden here as in their
+        // own row. Without a stamp: made again once they are shown.
+        if author_mark(ws, rid, parent).is_some() {
+            out.insert(tmid.to_owned(), (None, String::new()));
+            continue;
+        }
         let stamp = parent.updated_at.map(|d| d.timestamp_millis());
         let entry = match old.remove(tmid) {
             Some(e) if stamp.is_some() && e.0 == stamp && !parent.is_encrypted() => e,
@@ -1829,6 +1835,36 @@ mod tests {
 
     fn text(v: &str) -> TextValue {
         TextValue::Text { value: v.into() }
+    }
+
+    /// The reader ignores the parent's author: its own row is collapsed, and
+    /// a reply that was also sent to the room does not quote it, whatever was
+    /// kept before. Once the author is no longer ignored the words are back.
+    #[test]
+    fn an_excerpt_has_no_words_of_an_ignored_author() {
+        let mut ws = workspace(Some(room_json()), Some(sub_json()));
+        ws.open_room("r");
+        ws.apply_message(msg("p", 0, "alice", json!({"msg": "hello", "tcount": 1})));
+        ws.apply_message(msg("r1", 100, "bob", json!({"tmid": "p", "tshow": true})));
+        let mut kept = Excerpts::new();
+        for (ignored, excerpt) in [
+            (json!([]), "hello"),
+            (json!(["id-alice"]), ""),
+            (json!([]), "hello"),
+        ] {
+            let collapsed = excerpt.is_empty();
+            let mut sub = sub_json();
+            sub["ignored"] = ignored;
+            ws.apply_subscription(Change::Updated, serde_json::from_value(sub).unwrap());
+            let sn = Snap {
+                excerpts: std::mem::take(&mut kept).into(),
+                ..Snap::new(&ws)
+            };
+            let s = sn.take().unwrap();
+            assert_eq!(row(&s, "p").collapsed.is_some(), collapsed);
+            assert_eq!(row(&s, "r1").in_thread.as_deref(), Some(excerpt));
+            kept = sn.excerpts.into_inner();
+        }
     }
 
     /// A `tshow` row's excerpt of a parent that quotes a message starts
