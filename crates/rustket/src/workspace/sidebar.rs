@@ -1820,7 +1820,8 @@ fn thread_row(t: &ThreadListItem, ctx: &SidebarCtx<'_>) -> Element<'static, Mess
     .into()
 }
 
-fn thread_title_text(t: &ThreadListItem) -> String {
+/// The title a list shows of a thread: never blank.
+pub(crate) fn thread_title_text(t: &ThreadListItem) -> String {
     match (t.title.text(), t.title.i18n_key()) {
         // As the thread's own panel names one whose parent says nothing.
         (Some(s), _) if s.trim().is_empty() => t!("room_panel.thread").into_owned(),

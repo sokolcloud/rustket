@@ -60,6 +60,17 @@ pub fn quote_link_address(text: &str) -> Option<&str> {
     link.split_once("](")?.1.strip_suffix(')')
 }
 
+/// The address in the first quote link of a `text` that is nothing but quote
+/// links (a message forwarded without a comment), which
+/// [`without_quote_links`] leaves blank.
+pub fn lone_quote_address(text: &str) -> Option<&str> {
+    let address = quote_link_address(text)?;
+    without_quote_links(text)
+        .trim()
+        .is_empty()
+        .then_some(address)
+}
+
 /// Where the first quote link of `text` from byte `at` on stands.
 fn next_quote_link(text: &str, mut at: usize) -> Option<Range<usize>> {
     loop {
@@ -138,6 +149,28 @@ mod tests {
         assert_eq!(quote_link_address(&text), Some(&*format!("{Q}&a=1")));
         for text in ["", "plain", "[ ](https://example.com/x)"] {
             assert_eq!(quote_link_address(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_address_of_a_text_of_quote_links_alone() {
+        for text in [
+            format!("[ ]({Q})"),
+            format!(" [ ]({Q})\n[ ]({Q}&a=1)\n"),
+            format!("[ ]({Q}) "),
+        ] {
+            assert_eq!(lone_quote_address(&text), Some(Q), "{text}");
+        }
+        for text in [
+            String::new(),
+            " ".to_owned(),
+            "plain".to_owned(),
+            format!("[ ]({Q}) agreed"),
+            format!("`[ ]({Q})`"),
+            "[ ](https://example.com/x)".to_owned(),
+            format!("[ ]({Q}) [ ](https://example.com/x)"),
+        ] {
+            assert_eq!(lone_quote_address(&text), None, "{text}");
         }
     }
 

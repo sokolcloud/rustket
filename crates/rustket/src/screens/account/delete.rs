@@ -179,6 +179,9 @@ impl DeleteAccount {
                     .into_owned(),
                 );
             }
+            if rooms.should_change_owner.is_empty() && rooms.should_be_removed.is_empty() {
+                lines.push(t!("legal.delete_rooms_not_named").into_owned());
+            }
             c = c.push(banner(BannerKind::Warning, lines.join("\n"), None));
             c = c.push(
                 row![
@@ -273,6 +276,42 @@ mod tests {
         assert!(!has_local_password(&ws));
         ws.apply_me(serde_json::from_value(json!({"_id": "me", "username": "me"})).unwrap());
         assert!(has_local_password(&ws), "unknown: ask for the password");
+    }
+
+    /// The dialog names the rooms, or says that the server did not.
+    #[test]
+    fn rooms_not_named_are_mentioned() {
+        rust_i18n::set_locale("en");
+        let (mut ws, ..) = ctx_parts();
+        ws.apply_setting(
+            rustket_core::workspace::Change::Inserted,
+            rocketchat::models::Setting {
+                id: "Accounts_AllowDeleteOwnAccount".into(),
+                value: json!(true),
+                ..Default::default()
+            },
+        );
+        let shown = |body: &str| {
+            let d = DeleteAccount {
+                open: true,
+                owner_rooms: failure(400, body).error().last_owner_rooms(),
+                ..Default::default()
+            };
+            assert!(d.owner_rooms.is_some());
+            crate::tree_probe::texts(d.view(&ws).unwrap()).join("\n")
+        };
+        let not_named = "The server did not say which ones.";
+        let named = include_str!(
+            "../../../../rocketchat/tests/fixtures/ugc/users_delete_own_account_last_owner.json"
+        );
+        let text = shown(named);
+        assert!(text.contains("rkprobe-g5851"), "{text}");
+        assert!(!text.contains(not_named), "{text}");
+        // A list too long to be read: the answer is cut and does not parse.
+        let cut = &named[..named.find("rkprobe-g5851").unwrap()];
+        let text = shown(cut);
+        assert!(text.contains(not_named), "{text}");
+        assert!(text.contains("deleted with its messages"), "{text}");
     }
 
     #[test]

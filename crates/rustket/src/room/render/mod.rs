@@ -611,6 +611,24 @@ pub fn excerpt(msg: &Message, max_chars: usize) -> String {
     rocketchat::models::without_quote_links(&quoted).into_owned()
 }
 
+/// What one line says of a message whose text is nothing but quote links (it
+/// was forwarded without a comment): the start of the quoted text, else the
+/// address of the quoted message. `None` for any other message, and for an
+/// encrypted one that is not shown decrypted: its attachments are not to be
+/// trusted.
+pub fn quoted_line(msg: &Message, max_chars: usize) -> Option<String> {
+    let address = rocketchat::models::lone_quote_address(char_prefix(&msg.msg, max_chars))?;
+    if crate::e2e::shown::undecrypted(msg) {
+        return None;
+    }
+    let quoted = excerpt(msg, max_chars);
+    Some(if quoted.trim().is_empty() {
+        address.to_owned()
+    } else {
+        quoted
+    })
+}
+
 /// `s`, or when it is blank the start of the first attachment's text.
 fn or_attachment(msg: &Message, s: String, max_chars: usize) -> String {
     if s.trim().is_empty()

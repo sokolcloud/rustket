@@ -215,7 +215,7 @@ impl SearchView {
         match cache.1.get(&m.id) {
             Some((t, snip)) if *t == tag => snip.clone(),
             _ => {
-                let snip: Snippet = std::sync::Arc::new(hit_snippet(&m.msg, words, max));
+                let snip: Snippet = std::sync::Arc::new(message_snippet(m, words, max));
                 cache.1.insert(m.id.clone(), (tag, snip.clone()));
                 snip
             }
@@ -456,9 +456,18 @@ pub fn stopped_texts(run: &SearchRun) -> (String, String) {
     )
 }
 
+/// The snippet of a result: of its text, or, of a message that only quotes,
+/// of what it quotes ([`crate::room::render::quoted_line`]).
+pub fn message_snippet(m: &RcMessage, words: &[String], max: usize) -> (String, Vec<Range<usize>>) {
+    match crate::room::render::quoted_line(m, SNIPPET_WINDOW) {
+        Some(quoted) => hit_snippet(&quoted, words, max),
+        None => hit_snippet(&m.msg, words, max),
+    }
+}
+
 /// The snippet of a result's text (its first [`SNIPPET_WINDOW`] characters,
-/// without the links of quoted messages in them) with its matches. Bidi controls go first, so the ranges index the text
-/// that is shown.
+/// without the links of quoted messages in them) with its matches. Bidi
+/// controls go first, so the ranges index the text that is shown.
 pub fn hit_snippet(text: &str, words: &[String], max: usize) -> (String, Vec<Range<usize>>) {
     let shown = rocketchat::models::without_quote_links(snippet_window(text));
     let clean = rustket_ui::widget::sanitize_bidi(&shown);

@@ -276,7 +276,8 @@ const EXCERPT_SOURCE_CHARS: usize = 8192;
 impl ForwardRef {
     /// The author (username, else name) and the first line (80 characters)
     /// of `m`, without the links of the messages it quotes, as quote bars
-    /// show them.
+    /// show them; of a message that only quotes, what it quotes
+    /// ([`render::quoted_line`]).
     pub fn of(m: &rocketchat::models::Message) -> Self {
         let author =
             m.u.username
@@ -284,9 +285,11 @@ impl ForwardRef {
                 .or_else(|| m.u.name.clone())
                 .unwrap_or_default();
         let read = render::char_prefix(&m.msg, EXCERPT_SOURCE_CHARS);
-        let excerpt: String = rocketchat::models::without_quote_links(read)
+        let shown = render::quoted_line(m, EXCERPT_SOURCE_CHARS)
+            .map_or_else(|| rocketchat::models::without_quote_links(read), Into::into);
+        let excerpt: String = shown
             .lines()
-            .next()
+            .find(|l| !l.trim().is_empty())
             .unwrap_or_default()
             .chars()
             .take(80)
@@ -1468,9 +1471,27 @@ mod tests {
         let q = "[ ](https://chat.example.com/channel/x?msg=abc)";
         assert_eq!(of(&format!("{q} agreed\nsecond")), "agreed");
         assert_eq!(of(&format!("{q}\n{q}\nagreed")), "agreed");
-        assert_eq!(of(q), "");
+        assert_eq!(of(&format!("{q}\n\nagreed")), "agreed");
         let other = "[ ](https://example.com/x) agreed";
         assert_eq!(of(other), other);
+        // Nothing but a quote (a forward without a comment): the first line
+        // of what it quotes, else the address.
+        assert_eq!(of(q), "https://chat.example.com/channel/x?msg=abc");
+        let mut m = RcMessage {
+            msg: q.into(),
+            attachments: Some(vec![rocketchat::models::MessageAttachment {
+                text: Some("\nthe quoted text\nmore".into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(ForwardRef::of(&m).excerpt, "the quoted text");
+        // What stands in an encrypted message that is not shown decrypted is
+        // the server's.
+        m.t = Some("e2e".into());
+        m.content = Some(serde_json::json!({"algorithm": "rc.v2.aes-sha2"}));
+        assert!(crate::e2e::shown::undecrypted(&m));
+        assert_eq!(ForwardRef::of(&m).excerpt, "");
     }
 
     fn workspace() -> Workspace {

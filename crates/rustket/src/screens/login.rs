@@ -2,7 +2,7 @@
 //! (OAuth legacy/modern, SAML, CAS), "sign in with browser", personal access
 //! token. Strings: `locales/login.yml`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::task::Handle;
 use iced::widget::{button, column, container, row, rule, text};
@@ -257,6 +257,9 @@ pub struct Login {
     rest: RestClient,
     pub meta: Option<LoginMeta>,
     pub meta_error: Option<String>,
+    /// The screen has asked for the options again by itself after a rate
+    /// limit; it does so once.
+    meta_asked_again: bool,
     pub reason: Option<String>,
     pub user: String,
     pub password: String,
@@ -300,6 +303,7 @@ impl Login {
                 rest,
                 meta,
                 meta_error: None,
+                meta_asked_again: false,
                 reason,
                 user: String::new(),
                 password: String::new(),
@@ -615,7 +619,25 @@ impl Login {
                 self.meta = Some(meta);
                 self.meta_error = None;
             }
-            Message::MetaLoaded(Err(e)) => self.meta_error = Some(e.user_text()),
+            Message::MetaLoaded(Err(e)) => {
+                self.meta_error = Some(e.user_text());
+                if let RcError::RateLimited {
+                    retry_after: Some(wait),
+                    ..
+                } = e.error()
+                    && !self.meta_asked_again
+                {
+                    self.meta_asked_again = true;
+                    let wait = options_wait(*wait);
+                    let task = Task::perform(async move { tokio::time::sleep(wait).await }, |()| {
+                        Message::RetryMeta
+                    });
+                    return (task, Out::None);
+                }
+            }
+            // The wait after a rate limit ended when the options are there or
+            // on their way already.
+            Message::RetryMeta if self.meta_error.is_none() => {}
             Message::RetryMeta => {
                 self.meta_error = None;
                 return (meta_task(self.rest.clone()), Out::None);
@@ -844,39 +866,44 @@ impl Login {
         if let Some(reason) = &self.reason {
             body = body.push(banner(BannerKind::Warning, reason.clone(), None));
         }
-        if self.policy_hides_something() {
-            let line = self.rules.notice();
-            body = body.push(
-                row![
-                    rustket_ui::icon::sized(Icon::Lock, TEXT_CAPTION).style(style::text_secondary),
-                    text(line)
-                        .size(TEXT_CAPTION)
-                        .style(style::text_secondary)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(SPACE_1)
-                .align_y(Alignment::Center),
-            );
-        }
+        let notice = self.policy_hides_something().then(|| {
+            row![
+                rustket_ui::icon::sized(Icon::Lock, TEXT_CAPTION).style(style::text_secondary),
+                text(self.rules.notice())
+                    .size(TEXT_CAPTION)
+                    .style(style::text_secondary)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(SPACE_1)
+            .align_y(Alignment::Center)
+            .into()
+        });
+        let mut ways = column![].spacing(SPACE_4);
         if let Some(p) = &self.pending {
-            body = body.push(self.pending_view(p));
+            ways = ways.push(self.pending_view(p));
+        } else if self.token_mode && self.rules.token {
+            // Before the state of the options: it needs none of them.
+            ways = ways.push(self.token_view());
         } else if let Some(err) = &self.meta_error {
-            body = body.push(banner(
+            ways = ways.push(banner(
                 BannerKind::Error,
                 err.clone(),
                 Some((t!("login.retry").into_owned(), Message::RetryMeta)),
             ));
+            // No form: whether it would sign in through LDAP is not known.
+            let rest = self.ways_without_options(column![].spacing(SPACE_3));
+            ways = ways.push(above(self.error_banner(), SPACE_3, rest));
         } else if self.meta.is_none() {
-            body = body.push(
+            ways = ways.push(
                 container(spinner(24.0))
                     .center_x(Length::Fill)
                     .padding(SPACE_4),
             );
-        } else if self.token_mode && self.rules.token {
-            body = body.push(self.token_view());
         } else {
-            body = body.push(self.form_view());
+            ways = ways.push(self.form_view());
         }
+        // The notice can go when the options come, with a field in use below.
+        body = body.push(above(notice, SPACE_4, ways));
         super::card(title, Some(self.server.host()), body.into())
     }
 
@@ -924,22 +951,31 @@ impl Login {
         if show_form && meta.services.is_empty() {
             col = col.push(or_divider());
         }
+        let col = self.ways_without_options(col);
+        // A failed sign-in must not shift the fields (and move the focus).
+        above(self.error_banner(), SPACE_3, col).into()
+    }
+
+    /// `col` with the ways in that need none of the server's options.
+    fn ways_without_options<'a>(
+        &self,
+        col: iced::widget::Column<'a, Message>,
+    ) -> iced::widget::Column<'a, Message> {
         // Always offered: with neither the form nor a service it is the
         // way in.
-        col = col.push(
+        let col = col.push(
             secondary_button(t!("login.browser"), Some(Message::BrowserLogin))
                 .icon(Icon::Globe)
                 .width(Length::Fill),
         );
-        if self.rules.token {
-            col = col.push(
-                ghost_button(t!("login.use_token"), Some(Message::ShowToken(true)))
-                    .icon(Icon::Key)
-                    .width(Length::Fill),
-            );
+        if !self.rules.token {
+            return col;
         }
-        // A failed sign-in must not shift the fields (and move the focus).
-        above(self.error_banner(), SPACE_3, col).into()
+        col.push(
+            ghost_button(t!("login.use_token"), Some(Message::ShowToken(true)))
+                .icon(Icon::Key)
+                .width(Length::Fill),
+        )
     }
 
     fn error_banner(&self) -> Option<Element<'_, Message>> {
@@ -1119,6 +1155,15 @@ impl Login {
             Some(Message::CancelCode),
         ))
     }
+}
+
+/// How long to wait before asking for the options again, after a rate limit
+/// said to last `limit`. It is counted from the server's clock to this
+/// computer's: some seconds are added for a clock that is ahead, and one that
+/// is behind makes it no longer than the server's default window (60 s,
+/// `API_Enable_Rate_Limiter_Limit_Time_Default`).
+fn options_wait(limit: Duration) -> Duration {
+    limit.min(Duration::from_secs(60)) + Duration::from_secs(5)
 }
 
 fn meta_task(rest: RestClient) -> Task<Message> {
@@ -1518,6 +1563,135 @@ mod tests {
             let (_task, out) = l.update(Message::BrowserLogin);
             assert!(matches!(out, Out::OpenUrl(_)));
         }
+    }
+
+    /// A screen whose options did not load, for `e`.
+    fn login_without_options(e: RcError) -> (Login, Task<Message>) {
+        let server = ServerUrl::parse("http://localhost:3000").unwrap();
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let mut l = Login::new(ServerId("s".into()), server, tls, None, None)
+            .unwrap()
+            .0;
+        let (task, _) = l.update(Message::MetaLoaded(Err(Failure::from(e))));
+        (l, task)
+    }
+
+    fn rate_limited(retry_after: Option<Duration>) -> RcError {
+        RcError::RateLimited {
+            retry_after,
+            message: None,
+        }
+    }
+
+    /// Without the server's options the error stays with "Retry", and the
+    /// ways in that need none of them are offered below it, by the policy's
+    /// rules; never the form, which could be an LDAP one.
+    #[test]
+    fn without_options_browser_and_token_stay() {
+        rust_i18n::set_locale("en");
+        for e in [RcError::Timeout("x"), rate_limited(None)] {
+            let (mut l, _) = login_without_options(e);
+            let t = texts(&l);
+            let at = |needle: &str| {
+                t.iter()
+                    .position(|t| t == needle)
+                    .unwrap_or_else(|| panic!("{needle}: {t:?}"))
+            };
+            assert!(at(l.meta_error.as_deref().unwrap()) < at("Sign in with browser"));
+            assert!(at("Retry") < at("Sign in with browser"));
+            assert!(at("Sign in with browser") < at("Use a personal access token"));
+            for gone in ["Password", "Username or email"] {
+                assert!(!has(&t, gone), "{gone}: {t:?}");
+            }
+
+            // The token entry opens, also while the options are asked again.
+            let _ = l.update(Message::ShowToken(true));
+            assert!(has(&texts(&l), "User ID"), "{:?}", texts(&l));
+            let (task, _) = l.update(Message::RetryMeta);
+            assert_eq!(task.units(), 1);
+            assert!(has(&texts(&l), "User ID"));
+            let _ = l.update(Message::MetaLoaded(Err(Failure::from(RcError::Timeout(
+                "x",
+            )))));
+            let _ = l.update(Message::ShowToken(false));
+            assert!(has(&texts(&l), "Retry"));
+
+            l.set_rules(rules(true, false, None));
+            let t = texts(&l);
+            assert!(has(&t, "Sign in with browser"));
+            assert!(!has(&t, "Use a personal access token"), "{t:?}");
+
+            let (_, out) = l.update(Message::BrowserLogin);
+            assert!(matches!(out, Out::OpenUrl(_)));
+            assert!(l.pending.is_some());
+            assert!(!has(&texts(&l), "Retry"));
+        }
+    }
+
+    /// The options arriving, or the rules changing the notice, must not
+    /// rebuild the field in use of an open token entry or browser sign-in.
+    #[test]
+    fn arriving_options_keep_the_fields_state() {
+        use crate::tree_probe::{assert_kept, text_input_tag};
+        use iced::advanced::widget::Tree;
+        rust_i18n::set_locale("en");
+        for open in [Message::ShowToken(true), Message::BrowserLogin] {
+            for (password, show_form) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let (mut l, _) = login_without_options(rate_limited(None));
+                l.set_rules(rules(password, true, None));
+                let _ = l.update(open.clone());
+                let mut tree = Tree::new(l.view().as_widget());
+                let step = format!("password {password}, form {show_form}, {open:?}");
+                assert_eq!(has(&texts(&l), NOTICE), !password, "{step}");
+                let info = Default::default();
+                let meta = LoginMeta {
+                    show_form,
+                    ..Default::default()
+                };
+                let _ = l.update(Message::MetaLoaded(Ok((info, meta))));
+                assert_eq!(has(&texts(&l), NOTICE), !password && show_form, "{step}");
+                assert_kept(&mut tree, &l.view(), text_input_tag(), &step);
+            }
+        }
+    }
+
+    /// The wait after a rate limit allows for a clock that is off, either way.
+    #[test]
+    fn the_wait_for_the_options_is_bounded() {
+        let s = Duration::from_secs;
+        assert_eq!(options_wait(s(0)), s(5));
+        assert_eq!(options_wait(s(35)), s(40));
+        assert_eq!(options_wait(s(360)), s(65));
+        assert_eq!(options_wait(Duration::MAX), s(65));
+    }
+
+    /// After a rate limit with a known end the screen asks again by itself,
+    /// once; not when the options came or are asked for already.
+    #[tokio::test(start_paused = true)]
+    async fn a_known_rate_limit_is_waited_out_once() {
+        use iced::futures::StreamExt as _;
+        for e in [RcError::Timeout("x"), rate_limited(None)] {
+            assert_eq!(login_without_options(e).1.units(), 0);
+        }
+        let limited = || rate_limited(Some(Duration::from_millis(1)));
+        let (mut l, task) = login_without_options(limited());
+        let mut stream = iced_runtime::task::into_stream(task).expect("a wait");
+        let asked = tokio::time::Instant::now();
+        assert!(matches!(
+            stream.next().await,
+            Some(iced_runtime::Action::Output(Message::RetryMeta))
+        ));
+        assert!(asked.elapsed() >= Duration::from_secs(5));
+        let (task, _) = l.update(Message::RetryMeta);
+        assert_eq!(task.units(), 1, "asks again");
+        assert!(l.meta_error.is_none());
+        let (task, _) = l.update(Message::RetryMeta);
+        assert_eq!(task.units(), 0, "asked already");
+        let (task, _) = l.update(Message::MetaLoaded(Err(Failure::from(limited()))));
+        assert_eq!(task.units(), 0, "a second wait");
+        assert!(l.meta_error.is_some());
     }
 
     /// `AllowTokenLogin = false`: no token entry, its messages refused, an

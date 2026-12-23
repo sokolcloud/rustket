@@ -179,6 +179,12 @@ legal.delete_rooms_removed:
   es: "Estas salas se eliminarán: %{rooms}"
   th: "ห้องเหล่านี้จะถูกลบ: %{rooms}"
   zh: "这些房间将被删除：%{rooms}"
+legal.delete_rooms_not_named:
+  en: "The server did not say which ones. Another member takes over each of them, or it is deleted with its messages."
+  ru: "Сервер не сообщил, каких именно. Каждую из них получит другой участник, или она будет удалена вместе с сообщениями."
+  es: "El servidor no indicó cuáles. Otro miembro pasará a ser propietario de cada una, o la sala se eliminará con sus mensajes."
+  th: "เซิร์ฟเวอร์ไม่ได้ระบุว่าเป็นห้องใด แต่ละห้องจะมีสมาชิกคนอื่นเป็นเจ้าของแทน หรือจะถูกลบพร้อมข้อความในห้อง"
+  zh: "服务器未说明是哪些房间。每个房间将由其他成员成为所有者，或连同其中的消息一起被删除。"
 legal.delete_wrong_password:
   en: "Wrong password."
   ru: "Неверный пароль."

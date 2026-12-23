@@ -147,6 +147,37 @@ fn snippets_leave_quote_links_out() {
     assert_eq!(of(other).0, other);
 }
 
+/// A result that only quotes (a forward without a comment) has a snippet:
+/// what it quotes, else the address, with the match in it.
+#[test]
+fn snippets_of_messages_that_only_quote() {
+    let words = ["general".to_owned()];
+    let mut m = RcMessage {
+        msg: "[ ](https://chat.example.com/channel/general?msg=abc)".into(),
+        ..Default::default()
+    };
+    let (text, ranges) = message_snippet(&m, &words, 220);
+    assert_eq!(text, "https://chat.example.com/channel/general?msg=abc");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(&text[ranges[0].clone()], "general");
+    m.attachments = Some(vec![rocketchat::models::MessageAttachment {
+        text: Some("a general remark".into()),
+        ..Default::default()
+    }]);
+    // As the result's row asks for it.
+    let snip = SearchView::new("general".into()).snippet(&m, &words, 220);
+    assert_eq!(snip.0, "a general remark");
+    assert_eq!(snip.1, std::slice::from_ref(&(2..9)));
+    // A forward of a forward: its quote has no text of its own.
+    m.attachments.as_mut().unwrap()[0].text = Some(m.msg.clone());
+    let (text, ranges) = message_snippet(&m, &words, 220);
+    assert_eq!(text, "https://chat.example.com/channel/general?msg=abc");
+    assert_eq!(ranges.len(), 1);
+    // A message with a text keeps it, whatever it quotes.
+    m.msg.push_str(" agreed");
+    assert_eq!(message_snippet(&m, &words, 220).0, "agreed");
+}
+
 /// A result's snippet is made of the text's first 16 KiB: a match past
 /// them is not looked for, and a short text gives what it gave before.
 #[test]

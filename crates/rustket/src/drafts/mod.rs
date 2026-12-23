@@ -268,9 +268,12 @@ impl DraftsView {
 }
 
 /// Text of a list row: one line, cut, without the links of quoted messages
-/// (a message scheduled as a quote reply starts with them).
+/// (a message scheduled as a quote reply starts with them); the address of
+/// the quoted message when there is nothing else (a forward without a
+/// comment).
 pub fn preview(text: &str, max: usize) -> String {
-    let text = rocketchat::models::without_quote_links(text);
+    use rocketchat::models::{lone_quote_address, without_quote_links};
+    let text = lone_quote_address(text).map_or_else(|| without_quote_links(text), Into::into);
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out: String = line.chars().take(max).collect();
     if line.chars().count() > max {
@@ -535,5 +538,11 @@ mod tests {
         assert_eq!(preview("abcdef", 3), "abc…");
         let quote = "[ ](https://chat.example.com/channel/x?msg=abc)\nagreed";
         assert_eq!(preview(quote, 10), "agreed");
+        let only = "[ ](https://chat.example.com/channel/x?msg=abc)";
+        assert_eq!(
+            preview(only, 100),
+            "https://chat.example.com/channel/x?msg=abc"
+        );
+        assert_eq!(preview(only, 8), "https://…");
     }
 }

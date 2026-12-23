@@ -14,7 +14,7 @@
 //! `{title, text, duration?, payload: {_id, rid, tmid?, sender: {_id, username, name},
 //! type, name, message: {msg, t?}, senderId?}}`.
 
-use rocketchat::models::{RoomType, UserRef, UserStatus, without_quote_links};
+use rocketchat::models::{RoomType, UserRef, UserStatus, lone_quote_address, without_quote_links};
 use serde::{Deserialize, Serialize};
 
 pub mod large_room;
@@ -191,7 +191,13 @@ pub fn evaluate(n: &IncomingNotification, ctx: &NotifyContext<'_>) -> Option<Not
             .find_map(|n| text.strip_prefix(n.as_str())?.strip_prefix(": "))
             .unwrap_or(text);
         let who = &text[..text.len() - said.len()];
-        format!("{who}{}", without_quote_links(said))
+        // Nothing but a quote: "name: " with nothing after it would say
+        // less than the address. Without a name the body stays blank and the
+        // UI has its own text for that.
+        match lone_quote_address(said).filter(|_| !who.is_empty()) {
+            Some(address) => format!("{who}{address}"),
+            None => format!("{who}{}", without_quote_links(said)),
+        }
     });
     Some(NotificationSpec {
         title,
@@ -262,6 +268,15 @@ mod tests {
         assert_eq!(body(&format!("bob: {below}"), &below), "bob: agreed");
         let other = "[ ](https://example.com/x) agreed";
         assert_eq!(body(other, other), other);
+        // A message that only quotes, as an encrypted room's is after it was
+        // decrypted: its address after a name, no text without one.
+        let only = "[ ](https://chat.example.com/channel/x?msg=abc)";
+        assert_eq!(
+            body(&format!("bob: {only}"), only),
+            "bob: https://chat.example.com/channel/x?msg=abc"
+        );
+        assert_eq!(body(only, only), "");
+        assert_eq!(body("", only), "");
     }
 
     #[test]

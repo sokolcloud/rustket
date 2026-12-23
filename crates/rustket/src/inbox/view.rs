@@ -866,14 +866,7 @@ impl InboxScreen {
     }
 
     fn thread_row(&self, c: &Ctx<'_>, t: &ThreadListItem) -> Element<'static, Msg> {
-        let title = match t.title.text() {
-            Some(s) if !s.is_empty() => s.to_owned(),
-            _ => t
-                .title
-                .i18n_key()
-                .map(|k| t!(k).into_owned())
-                .unwrap_or_default(),
-        };
+        let title = crate::workspace::sidebar::thread_title_text(t);
         let kind =
             crate::workspace::sidebar::thread_kind_in(c.workspace, t, c.prefs.indicator_scheme)
                 .unwrap_or(BadgeKind::Thread);
@@ -1038,6 +1031,57 @@ mod rc_tests {
             ..Default::default()
         }]);
         assert_eq!(thread_title(&ws, "p"), t!("room_panel.thread"));
+    }
+
+    /// A thread whose parent has nothing to show is called "Thread" in the
+    /// list, as in the sidebar.
+    #[test]
+    fn a_thread_without_a_text_has_a_name() {
+        rust_i18n::set_locale("en");
+        let ws = ws();
+        let (sid, url) = (
+            ServerId("s".into()),
+            ServerUrl::parse("http://localhost:3000").unwrap(),
+        );
+        let (images, prefs) = (Images::new(None), UiPrefs::default());
+        let state = InboxState::default();
+        let c = Ctx {
+            server_id: &sid,
+            server: &url,
+            workspace: &ws,
+            images: &images,
+            prefs: &prefs,
+            state: &state,
+            online: true,
+            now: Instant::now(),
+        };
+        let shown = |title: ThreadTitle| {
+            let t = ThreadListItem {
+                rid: "hot".into(),
+                tmid: "t".into(),
+                room_name: "room".into(),
+                room_kind: room_list::RoomKind::Channel,
+                title,
+                author: None,
+                avatar: room_list::Avatar::Room {
+                    rid: "hot".into(),
+                    etag: None,
+                },
+                tcount: 1,
+                tlm: None,
+                unread: None,
+                kept: false,
+                following: false,
+                starred: false,
+                flag: None,
+            };
+            crate::tree_probe::texts(InboxScreen::new(InboxKind::Activity).thread_row(&c, &t))
+        };
+        let has = |texts: &[String], want: &str| texts.iter().any(|t| t == want);
+        let t = shown(ThreadTitle::Text(String::new()));
+        assert!(has(&t, "Thread"), "{t:?}");
+        let t = shown(ThreadTitle::Text("agreed".into()));
+        assert!(has(&t, "agreed") && !has(&t, "Thread"), "{t:?}");
     }
 
     /// The views' room header draws the RC counter of an unread room only,

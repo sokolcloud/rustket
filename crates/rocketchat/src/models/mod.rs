@@ -69,7 +69,7 @@ pub use apps::*;
 pub use message::*;
 pub use misc::*;
 pub use omnichannel::*;
-pub use quote::{quote_link_address, without_quote_links};
+pub use quote::{lone_quote_address, quote_link_address, without_quote_links};
 pub use read_receipt::*;
 pub use room::*;
 pub use room_role::*;
