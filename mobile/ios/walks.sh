@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
+# three passes, each with its own look, text size and language, that leave pictures, accessibility
+# trees and audit.txt.
+#
+# usage: mobile/ios/walks.sh [build|tests|pass <1|2|3>|all]
+#   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
+#   tests     the Kit's tests and the hosted ones
+#   pass <n>  1: light, English; 2: dark, Russian; 3: light, Thai, the largest text
+#   all       (default) build, tests and every pass, also after one of them failed
+#
+# env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
+# emptied first), RUSTKET_SIMULATOR (a simulator's id, else pick-simulator.sh chooses),
+# RUSTKET_MOCK_BIN (a built rustket-mock-rc, else cargo builds it, with CARGO_TARGET_DIR and
+# RUSTKET_CARGO_FLAGS).
+#
+# The simulator is booted when it is shut down and stays running; its appearance and text size are
+# put back. Logs and result bundles: build/walks-*.
+#
+# Written for the bash 3.2 that macOS ships: no mapfile, and empty arrays are expanded with
+# ${a[@]+"${a[@]}"} because of set -u.
+set -euo pipefail
+
+die() {
+    echo "walks.sh: $*" >&2
+    exit 1
+}
+
+ios="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$ios/../.." && pwd)"
+build="$ios/build"
+
+command="${1:-all}"
+[ $# -eq 0 ] || shift
+number=
+case "$command" in
+build | tests | all) ;;
+pass)
+    number="${1:-}"
+    [ $# -eq 0 ] || shift
+    case "$number" in
+    1 | 2 | 3) ;;
+    *) die "pass needs a number: 1, 2 or 3" ;;
+    esac
+    ;;
+*) die "unknown command $command (build, tests, pass or all)" ;;
+esac
+[ $# -eq 0 ] || die "too many arguments"
+
+[ "$(uname -s)" = "Darwin" ] || die "needs macOS with Xcode (this host is $(uname -s))"
+command -v xcodebuild >/dev/null 2>&1 || die "xcodebuild not found: install Xcode and run xcode-select"
+
+shots="${RUSTKET_SHOTS:-$build/shots}"
+case "$shots" in
+/*) ;;
+*) shots="$PWD/$shots" ;;
+esac
+
+# A folder of this run, for the mock's address and what small programs answer.
+work="$build/walks-$$"
+mkdir -p "$work"
+mock_pid=
+simulator=
+appearance=
+text_size=
+
+# Puts the simulator's look back. The values are forgotten only then: when a signal comes in
+# between, `finish` does it again.
+put_back() {
+    [ -n "$appearance$text_size" ] || return 0
+    local failed=
+    xcrun simctl ui "$simulator" appearance "$appearance" || failed=1
+    xcrun simctl ui "$simulator" content_size "$text_size" || failed=1
+    if [ -n "$failed" ]; then
+        echo "walks.sh: could not put back the simulator's appearance $appearance and text size $text_size" >&2
+        return 1
+    fi
+    appearance=
+    text_size=
+}
+
+# Sends $1 to the programs still running, except the mock server to their whole groups. The ids come
+# from bash's own jobs: one that has ended may belong to somebody else by now.
+stop_programs() {
+    local pid
+    for pid in $(jobs -rp); do
+        if [ "$pid" = "$mock_pid" ]; then
+            # In the background without a group of its own it ignores INT.
+            kill "-${1/INT/TERM}" "$pid" 2>/dev/null || true
+        else
+            kill "-$1" -- "-$pid" 2>/dev/null || true
+        fi
+    done
+}
+
+# Waits for them at most $1 tenths of a second.
+wait_programs() {
+    local left="$1"
+    while [ -n "$(jobs -rp)" ] && [ "$left" -gt 0 ]; do
+        left=$((left - 1))
+        sleep 0.1
+    done
+}
+
+finish() {
+    trap '' HUP INT TERM
+    stop_programs INT
+    put_back || true
+    # From here a second signal ends the script at once.
+    trap - HUP INT TERM
+    # Without bash's lines about the programs that a signal ended.
+    {
+        wait_programs 100
+        # A script started with INT ignored hands that on to its programs.
+        stop_programs TERM
+        wait_programs 50
+        stop_programs KILL
+        wait
+    } 2>/dev/null
+    rm -rf "$work"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Runs a function that ends in exec and waits for it. In the foreground bash would answer a signal
+# only after the program has ended. With job control on (set -m) the program leads a process group
+# of its own, which holds what it starts too; a group in the background must not read the terminal.
+run() {
+    local code=0 pid
+    set -m
+    "$@" </dev/null &
+    pid=$!
+    set +m
+    wait "$pid" || code=$?
+    return "$code"
+}
+
+# Runs a short program and puts its output into `answer`.
+answer=
+ask() {
+    answer=
+    run "$@" >"$work/answer" || return 1
+    answer="$(cat "$work/answer")"
+}
+
+simctl() {
+    exec xcrun simctl "$@"
+}
+
+# The requests of the tests go to 127.0.0.1.
+without_proxies() {
+    exec env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u NO_PROXY \
+        -u http_proxy -u https_proxy -u all_proxy -u no_proxy "$@"
+}
+
+cargo_build() {
+    cd "$root"
+    exec cargo build --profile dev --target-dir "$target_dir" ${cargo_flags[@]+"${cargo_flags[@]}"} \
+        -p rustket-mock-rc
+}
+
+start_mock() {
+    [ -z "$mock_pid" ] || return 0
+    local program="${RUSTKET_MOCK_BIN:-}" url_file="$work/mock-url" waited=0
+    if [ -z "$program" ]; then
+        command -v cargo >/dev/null 2>&1 || die "cargo not found on PATH (or set RUSTKET_MOCK_BIN)"
+        cargo_flags=()
+        if [ -n "${RUSTKET_CARGO_FLAGS:-}" ]; then
+            case "$RUSTKET_CARGO_FLAGS" in
+            *$'\n'*) die "RUSTKET_CARGO_FLAGS must be a single line" ;;
+            esac
+            read -r -a cargo_flags <<<"$RUSTKET_CARGO_FLAGS"
+        fi
+        # A build for a named target goes to another folder.
+        for flag in ${cargo_flags[@]+"${cargo_flags[@]}"}; do
+            case "$flag" in
+            --target | --target=*) die "RUSTKET_CARGO_FLAGS must not name a --target" ;;
+            esac
+        done
+        unset CARGO_BUILD_TARGET
+        target_dir="${CARGO_TARGET_DIR:-$root/target}"
+        case "$target_dir" in
+        /*) ;;
+        *) target_dir="$root/$target_dir" ;;
+        esac
+        echo "==> cargo build -p rustket-mock-rc"
+        run cargo_build || die "the mock server does not build"
+        program="$target_dir/debug/rustket-mock-rc"
+    fi
+    [ -x "$program" ] || die "no program $program"
+    mock_server "$program" "$url_file" >"$build/walks-mock.log" 2>&1 &
+    mock_pid=$!
+    while [ ! -s "$url_file" ]; do
+        kill -0 "$mock_pid" 2>/dev/null || die "the mock server ended at once, see $build/walks-mock.log"
+        [ "$waited" -lt 200 ] || die "the mock server wrote no address within 10 s, see $build/walks-mock.log"
+        waited=$((waited + 1))
+        sleep 0.05
+    done
+    mock_url="$(cat "$url_file")"
+}
+
+mock_server() {
+    # Every server it starts keeps files open.
+    ulimit -n 4096 2>/dev/null || true
+    without_proxies "$1" --url-file "$2"
+}
+
+pick_simulator() {
+    [ -z "$simulator" ] || return 0
+    if [ -n "${RUSTKET_SIMULATOR:-}" ]; then
+        simulator="$RUSTKET_SIMULATOR"
+    else
+        ask "$ios/pick-simulator.sh" || die "no simulator"
+        simulator="$answer"
+    fi
+}
+
+boot_simulator() {
+    pick_simulator
+    echo "==> Simulator $simulator"
+    # -b boots it when it is shut down.
+    run simctl bootstatus "$simulator" -b >"$build/walks-boot.log" 2>&1 || {
+        tail -n 20 "$build/walks-boot.log" >&2
+        die "the simulator does not boot, see $build/walks-boot.log"
+    }
+    # A new simulator would show the introduction of "slide to type" over the first keyboard.
+    run simctl spawn "$simulator" defaults write com.apple.keyboard.preferences \
+        DidShowContinuousPathIntroduction -bool true ||
+        echo "walks.sh: could not switch off the keyboard's introduction" >&2
+}
+
+# Lines of a log once each, without the path of the checkout and the tool that finds no AppIntents.
+lines() {
+    grep -E "$1" "$2" | grep -v 'appintentsmetadataprocessor' | sed "s|$ios/||g" | awk '!seen[$0]++' || true
+}
+
+xcode() {
+    cd "$ios"
+    without_proxies xcodebuild -project Rustket.xcodeproj -scheme Rustket \
+        -destination "platform=iOS Simulator,id=$simulator" -derivedDataPath build/derived "$@"
+}
+
+generate() {
+    cd "$ios"
+    exec xcodegen generate
+}
+
+build_app() {
+    local log="$build/walks-build.log"
+    command -v xcodegen >/dev/null 2>&1 || die "xcodegen not found on PATH"
+    [ -d "$build/RustketCoreFFI.xcframework" ] || die "no Rust library: run mobile/ios/build-rust.sh first"
+    pick_simulator
+    echo "==> xcodegen generate"
+    run generate >"$log" 2>&1 || {
+        cat "$log" >&2
+        die "xcodegen failed"
+    }
+    echo "==> xcodebuild build-for-testing"
+    local code=0
+    run xcode build-for-testing >>"$log" 2>&1 || code=$?
+    lines '(warning|error): ' "$log"
+    [ "$code" -eq 0 ] || die "the app does not build, see $log"
+    echo "==> The app and its tests are built"
+}
+
+# Runs built tests under a name for the log and the result bundle, and tells what they gave.
+# Further arguments go to xcodebuild; `extra` goes to its environment.
+extra=()
+run_tests() {
+    local name="$1" code=0 ran failed skipped
+    shift
+    local log="$build/walks-$name.log" result="$build/walks-$name.xcresult"
+    rm -rf "$result"
+    echo "==> $name"
+    # Its diagnostics of a failed test take minutes, and nobody reads them.
+    run with_extra xcode test-without-building -parallel-testing-enabled NO \
+        -collect-test-diagnostics never -resultBundlePath "$result" "$@" >"$log" 2>&1 || code=$?
+    ran="$(grep -cE "^Test Case '.*' (passed|failed) \(" "$log" || true)"
+    failed="$(grep -cE "^Test Case '.*' failed \(" "$log" || true)"
+    skipped="$(grep -cE "^Test Case '.*' skipped \(" "$log" || true)"
+    lines ' : Test skipped - ' "$log" | sed 's/^.*: -\[/    skipped: -[/'
+    lines ': error: ' "$log" | sed 's/^/    /'
+    if [ "$ran" -eq 0 ] || { [ "$code" -ne 0 ] && ! grep -q ': error: ' "$log"; }; then
+        echo "    no failed check tells why; the end of the log:"
+        tail -n 60 "$log" | sed 's/^/    | /'
+    fi
+    echo "==> $name: $ran tests ran, $failed failed, $skipped skipped ($log, $result)"
+    if [ "$code" -ne 0 ]; then
+        echo "walks.sh: $name: xcodebuild failed ($code)" >&2
+        return 1
+    elif [ "$ran" -eq 0 ]; then
+        echo "walks.sh: $name: no test ran" >&2
+        return 1
+    elif [ "$failed" -ne 0 ]; then
+        return 1
+    fi
+}
+
+with_extra() {
+    export "TEST_RUNNER_RUSTKET_MOCK=$mock_url" ${extra[@]+"${extra[@]}"}
+    "$@"
+}
+
+unit_tests() {
+    extra=()
+    run_tests tests -only-testing:RustketKitTests -only-testing:RustketTests
+}
+
+# The simulator's present value of a setting, into `answer`.
+setting() {
+    ask simctl ui "$simulator" "$1" || return 1
+    case "$answer" in
+    "" | unknown | unsupported | *[!a-z-]*) return 1 ;;
+    esac
+}
+
+# Whether the simulator shows the appearance $1 and the text size $2.
+has_look() {
+    local now
+    setting appearance && now="$answer" && setting content_size && now="$now $answer" || now="an unknown look"
+    [ "$now" = "$1 $2" ] || {
+        echo "walks.sh: the simulator has $now, not $1 $2" >&2
+        return 1
+    }
+}
+
+pass() {
+    local name look size walk language folder old_appearance
+    case "$1" in
+    1) name=1-light-en look=light size=large walk=FirstStartWalk language=en ;;
+    2) name=2-dark-ru look=dark size=large walk=GalleryWalk language=ru ;;
+    3) name=3-largest-th look=light size=accessibility-extra-extra-extra-large walk=GalleryWalk language=th ;;
+    esac
+    folder="$shots/$name"
+    if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
+        echo "walks.sh: $folder is not a folder of pictures" >&2
+        return 1
+    fi
+    # What the last pass could not put back is not the simulator's own look.
+    put_back || return 1
+    rm -rf "$folder"
+    mkdir -p "$folder" || return 1
+
+    if ! setting appearance; then
+        echo "walks.sh: the simulator does not tell its appearance" >&2
+        return 1
+    fi
+    old_appearance="$answer"
+    if ! setting content_size; then
+        echo "walks.sh: the simulator does not tell its text size" >&2
+        return 1
+    fi
+    appearance="$old_appearance"
+    text_size="$answer"
+
+    local code=0
+    if run simctl ui "$simulator" appearance "$look" && run simctl ui "$simulator" content_size "$size" &&
+        has_look "$look" "$size"; then
+        extra=("TEST_RUNNER_RUSTKET_SHOTS=$shots" "TEST_RUNNER_RUSTKET_PASS=$name"
+            "TEST_RUNNER_RUSTKET_LANGUAGE=$language")
+        run_tests "$name" "-only-testing:RustketUITests/$walk" || code=1
+        # Pictures and checks of another look are worth nothing.
+        has_look "$look" "$size" || code=1
+        echo "    pictures: $folder"
+    else
+        echo "walks.sh: $name: the simulator does not take the appearance or the text size" >&2
+        code=1
+    fi
+    put_back || code=1
+    return "$code"
+}
+
+prepare() {
+    start_mock
+    boot_simulator
+}
+
+case "$command" in
+build) build_app ;;
+tests)
+    prepare
+    unit_tests
+    ;;
+pass)
+    prepare
+    pass "$number"
+    ;;
+all)
+    build_app
+    prepare
+    failures=
+    unit_tests || failures="tests"
+    for number in 1 2 3; do
+        pass "$number" || failures="${failures:+$failures, }pass $number"
+    done
+    [ -z "$failures" ] || die "failed: $failures"
+    echo "==> All passed; the pictures are in $shots"
+    ;;
+esac

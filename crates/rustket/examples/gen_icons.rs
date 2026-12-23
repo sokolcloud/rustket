@@ -19,6 +19,8 @@
 //! cargo run -p rustket --example gen_icons -- crates/rustket/assets/icons --rc-only
 //! # only the asset catalog icon set (Assets.car, packaging/macos/build.sh):
 //! cargo run -p rustket --example gen_icons -- packaging/macos/AppIcon.appiconset --appiconset
+//! # only the iOS app's icon set:
+//! cargo run -p rustket --example gen_icons -- mobile/ios/Rustket/Assets.xcassets/AppIcon.appiconset --ios
 //! ```
 
 use std::path::PathBuf;
@@ -260,6 +262,13 @@ fn mac_tile(size: u32) -> Pixmap {
     let s = 540.0 / 224.0;
     let bt =
         Transform::from_row(s, 0.0, 0.0, s, 512.0 - 128.0 * s, 502.0 - 134.0 * s).post_scale(k, k);
+    tile_bubble(&mut pm, bt, &tile(), t);
+    pm
+}
+
+/// The white bubble under `bt` on a 1024-unit tile (`t`); the sparks show the
+/// tile's paint `ground`.
+fn tile_bubble(pm: &mut Pixmap, bt: Transform, ground: &Paint, t: Transform) {
     pm.fill_path(
         &large_bubble(),
         &solid(255, 255, 255),
@@ -271,11 +280,29 @@ fn mac_tile(size: u32) -> Pixmap {
     spark(&mut pb, 128.0, 110.0, 62.0);
     spark(&mut pb, 186.0, 66.0, 18.0);
     let sparks = pb.finish().expect("spark path");
-    let mut layer = Pixmap::new(size, size).expect("pixmap");
+    let mut layer = Pixmap::new(pm.width(), pm.height()).expect("pixmap");
     layer.fill_path(&sparks, &solid(0, 0, 0), FillRule::Winding, bt, None);
     let mask = Mask::from_pixmap(layer.as_ref(), MaskType::Alpha);
     let all = Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0).expect("rect");
-    pm.fill_rect(all, &tile(), t, Some(&mask));
+    pm.fill_rect(all, ground, t, Some(&mask));
+}
+
+const IOS_SIZE: u32 = 1024;
+
+/// The iOS app icon: [`mac_tile`]'s 824-unit tile enlarged to the whole
+/// square, without the squircle (iOS cuts the corners itself).
+fn ios_icon() -> Pixmap {
+    let mut pm = Pixmap::new(IOS_SIZE, IOS_SIZE).expect("pixmap");
+    let id = Transform::identity();
+    let ground = paint(blue(0.0, 1024.0));
+    let all = Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0).expect("rect");
+    pm.fill_rect(all, &ground, id, None);
+    // The bubble at 671 units, 12.4 above the centre: 540 and 10 of 824.
+    let grow = 1024.0 / 824.0;
+    let s = 540.0 / 224.0 * grow;
+    let cy = 512.0 - 10.0 * grow;
+    let bt = Transform::from_row(s, 0.0, 0.0, s, 512.0 - 128.0 * s, cy - 134.0 * s);
+    tile_bubble(&mut pm, bt, &ground, id);
     pm
 }
 
@@ -444,6 +471,38 @@ fn appiconset(dir: &std::path::Path) {
             "size": format!("{points}x{points}"),
         }));
     }
+    write_contents(dir, &images.into());
+}
+
+/// Writes the iOS icon set into `dir`: one PNG without an alpha channel and
+/// `Contents.json`.
+fn ios_iconset(dir: &std::path::Path) {
+    let file = "icon_1024x1024.png";
+    let rgb: Vec<u8> = ios_icon()
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            assert_eq!(p.alpha(), 255, "the icon is opaque");
+            [p.red(), p.green(), p.blue()]
+        })
+        .collect();
+    let path = dir.join(file);
+    image::RgbImage::from_raw(IOS_SIZE, IOS_SIZE, rgb)
+        .expect("rgb image")
+        .save(&path)
+        .expect("save png");
+    println!("wrote {}", path.display());
+    let images = serde_json::json!([{
+        "filename": file,
+        "idiom": "universal",
+        "platform": "ios",
+        "size": format!("{IOS_SIZE}x{IOS_SIZE}"),
+    }]);
+    write_contents(dir, &images);
+}
+
+/// Writes an icon set's `Contents.json`.
+fn write_contents(dir: &std::path::Path, images: &serde_json::Value) {
     let json = serde_json::json!({
         "images": images,
         "info": { "author": "xcode", "version": 1 },
@@ -473,6 +532,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rc_only = args.iter().any(|a| a == "--rc-only");
     let iconset_only = args.iter().any(|a| a == "--appiconset");
+    let ios_only = args.iter().any(|a| a == "--ios");
     let out: PathBuf = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -481,6 +541,10 @@ fn main() {
     std::fs::create_dir_all(&out).expect("out dir");
     if iconset_only {
         appiconset(&out);
+        return;
+    }
+    if ios_only {
+        ios_iconset(&out);
         return;
     }
     for &size in RC_SIZES {

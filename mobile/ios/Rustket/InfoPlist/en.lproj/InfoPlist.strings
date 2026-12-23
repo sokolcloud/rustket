@@ -1,0 +1,2 @@
+/* The texts of packaging/macos/InfoPlist. */
+"NSLocalNetworkUsageDescription" = "Rustket connects to the workspace servers you add, including servers on your local network.";

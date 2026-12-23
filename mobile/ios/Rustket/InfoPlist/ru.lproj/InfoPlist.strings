@@ -1,0 +1,2 @@
+/* The texts of packaging/macos/InfoPlist. */
+"NSLocalNetworkUsageDescription" = "Rustket подключается к добавленным вами серверам рабочих пространств, в том числе в вашей локальной сети.";

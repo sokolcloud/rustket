@@ -1,0 +1,109 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+/// The sentences come from the core's table, which has its own tests: here that they arrive.
+final class SentencesTests: XCTestCase {
+    /// One error of each kind.
+    private let errors: [(FfiError, String)] = [
+        (.Internal(reason: "r"), "app.error"),
+        (.InvalidArgument(reason: "r"), "app.error"),
+        (.Unsupported(reason: "r"), "app.error"),
+        (.NotInitialized(reason: "r"), "mobile.error.not_initialized"),
+        (.InvalidUrl(reason: "r"), "add_server.invalid_url"),
+        (.InvalidUrl(reason: " "), "mobile.error.invalid_url"),
+        (.Network(reason: "r"), "errors.network"),
+        (.Timeout, "errors.timeout"),
+        (.Certificate(host: "h"), "errors.certificate"),
+        (.Certificate(host: nil), "mobile.error.certificate"),
+        (.Tls(reason: "r"), "errors.tls"),
+        (.NotRocketChat, "errors.not_rocketchat"),
+        (.RateLimited(retryAfterMs: nil), "errors.rate_limited"),
+        (.RateLimited(retryAfterMs: 119_000), "mobile.error.rate_limited_seconds"),
+        (.RateLimited(retryAfterMs: 120_000), "mobile.error.rate_limited_minutes"),
+        (.Unauthorized(rejection: .invalidCredentials), "errors.unauthorized"),
+        (.Unauthorized(rejection: .loginBlocked), "errors.login_blocked"),
+        (.Unauthorized(rejection: .twoFactorAttemptsExceeded), "mobile.error.two_factor_attempts"),
+        (.Unauthorized(rejection: .other), "mobile.error.unauthorized_other"),
+        (.TwoFactorInvalid, "errors.two_factor_invalid"),
+        (.Server(reason: "r"), "mobile.error.server"),
+        (.NoLoginInProgress, "mobile.error.no_login"),
+        (.NotSignedIn, "mobile.error.not_signed_in"),
+        (.NotConnected, "mobile.error.not_connected"),
+        (.UnknownServer, "mobile.error.unknown_server"),
+        (.UnknownRoom, "app.error"),
+        (.ServerExists(serverId: "s"), "add_server.duplicate"),
+        (.EncryptionRequired, "app.error"),
+        (.MessageTooLong(max: 5), "app.error"),
+        (.Cancelled, "mobile.error.cancelled"),
+        (.AccountStopped, "mobile.error.account_stopped"),
+        (.CleartextNotAllowed(reason: "r"), "mobile.add_server.https_only"),
+        (.Refused(refusal: .notAllowed), "admin.not_allowed"),
+        (.Storage(failure: .full), "room_timeline.dl_error_disk_full"),
+    ]
+
+    func testEveryKindHasItsSentenceInEveryLanguage() {
+        for language in TextLanguage.allCases {
+            // An unknown key or a missing argument is logged.
+            let texts = Texts(directory: KitFiles.strings, language: language) {
+                XCTFail("\(language.rawValue): \($0)")
+            }
+            for (error, key) in errors {
+                let sentence = Sentences.text(error)
+                XCTAssertEqual(sentence.key, key)
+                XCTAssertEqual(Sentences.text(error.info()), sentence)
+                XCTAssertNotEqual(texts.resolve(sentence), key)
+            }
+        }
+    }
+
+    func testTheServersReasonIsInTheSentence() {
+        let texts = Texts(directory: KitFiles.strings, language: .en) { XCTFail($0) }
+        XCTAssertTrue(texts.resolve(Sentences.text(FfiError.Server(reason: "50% %{x}"))).contains("50% %{x}"))
+    }
+
+    func testOnlyACancelIsNotTold() {
+        for (error, _) in errors {
+            let told = error != .Cancelled
+            XCTAssertEqual(Sentences.worthTelling(error), told)
+            XCTAssertEqual(Sentences.worthTelling(error.info()), told)
+            XCTAssertEqual(Sentences.told(error), told ? Sentences.text(error) : nil)
+        }
+    }
+
+    func testWhatIsNoErrorOfTheCoreIsTheGeneralSentence() {
+        let general = LocalizedText(key: "app.error", args: [])
+        XCTAssertEqual(Sentences.told(NoFfiError()), general)
+        XCTAssertEqual(Sentences.afterSignOut(NoFfiError()), general)
+    }
+
+    /// Android's `ErrorText.afterLogout`.
+    func testAfterASignOutThatThrew() {
+        for (error, _) in errors {
+            switch error {
+            case .NotSignedIn, .AccountStopped, .Cancelled: XCTAssertNil(Sentences.afterSignOut(error))
+            default: XCTAssertEqual(Sentences.afterSignOut(error), L10n.app_revoke_failed)
+            }
+        }
+    }
+
+    func testTheNameForTheLogHoldsNoValue() {
+        let named: [(any Error, String)] = [
+            (FfiError.Timeout, "timeout"),
+            (FfiError.Server(reason: "secret 4711"), "server"),
+            (FfiError.Certificate(host: "private.example.com"), "certificate"),
+            (FfiError.Certificate(host: nil), "certificate"),
+            (FfiError.ServerExists(serverId: "4711"), "serverExists"),
+            (FfiError.Unauthorized(rejection: .loginBlocked), "unauthorized"),
+            (FfiError.RateLimited(retryAfterMs: 5), "rateLimited"),
+            (NoFfiError(), "NoFfiError"),
+        ]
+        for (error, name) in named {
+            XCTAssertEqual(ErrorName.of(error), name)
+        }
+        for (error, _) in errors {
+            XCTAssertNotNil(ErrorName.of(error).range(of: "^[a-zA-Z]{3,}$", options: .regularExpression))
+        }
+    }
+}

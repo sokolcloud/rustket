@@ -1,8 +1,8 @@
 import Foundation
 import Network
-import os
+import RustketCore
 import XCTest
-import Rustket
+import os
 
 /// Fresh absolute directories under the test's temporary directory, removed after the test.
 func makeTestDirs(_ test: XCTestCase) throws -> HostDirs {
@@ -166,7 +166,8 @@ final class StubServer: @unchecked Sendable {
     }
 
     private func receive(_ connection: NWConnection, buffer: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) {
+            [weak self] data, _, isComplete, error in
             guard let self else {
                 connection.cancel()
                 return
@@ -215,8 +216,10 @@ final class StubServer: @unchecked Sendable {
             ("HTTP/1.1 \(reply.status) Stub\r\nContent-Type: \(contentType)\r\n"
                 + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n").utf8)
         response.append(body)
-        connection.send(content: response, completion: .contentProcessed({ _ in
-            connection.cancel()
-        }))
+        connection.send(
+            content: response,
+            completion: .contentProcessed({ _ in
+                connection.cancel()
+            }))
     }
 }

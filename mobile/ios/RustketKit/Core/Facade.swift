@@ -1,0 +1,89 @@
+import Foundation
+import RustketCore
+
+/// The calls on the real library. The core ends with the last reference to its `Rustket`: this
+/// object holds one, and so does each call under way. A panic of the core in a call that does not
+/// throw ends the process here (the bindings say `try!`): the guard against it belongs on the Rust side.
+final class FacadeCore: CoreCalls {
+    private let rustket: Rustket
+
+    init(_ rustket: Rustket) {
+        self.rustket = rustket
+    }
+
+    func beginSuspended() { rustket.beginSuspended() }
+
+    func start() async throws -> [AccountInfo] { try await rustket.start() }
+
+    func suspend() async throws { try await rustket.suspend() }
+
+    func resume() { rustket.resume() }
+
+    func secretsStatus() async throws -> SecretsStatus { try await rustket.secretsStatus() }
+
+    func termsPending() -> Bool { rustket.termsPending() }
+
+    func acceptTerms() async throws { try await rustket.acceptTerms() }
+
+    func probeServer(_ url: String) async throws -> any CandidateCalls {
+        FacadeCandidate(try await rustket.probeServer(url: url))
+    }
+
+    func addServer(_ candidate: any CandidateCalls) async throws -> any AccountCalls {
+        guard let probed = candidate as? FacadeCandidate else {
+            throw FfiError.InvalidArgument(reason: "not a candidate of this core")
+        }
+        let rustket = rustket
+        return try await Task.detached {
+            FacadeAccount(try rustket.addServer(candidate: probed.candidate))
+        }.value
+    }
+
+    func appSettings() -> AppSettings { rustket.appSettings() }
+
+    func accounts() -> [AccountInfo] { rustket.accounts() }
+
+    func account(_ serverId: String) throws -> any AccountCalls {
+        FacadeAccount(try rustket.account(serverId: serverId))
+    }
+
+    func networkChanged(online: Bool) { rustket.networkChanged(online: online) }
+}
+
+final class FacadeCandidate: CandidateCalls {
+    fileprivate let candidate: ServerCandidate
+
+    init(_ candidate: ServerCandidate) {
+        self.candidate = candidate
+    }
+
+    func info() -> ServerCandidateInfo { candidate.info() }
+}
+
+final class FacadeAccount: AccountCalls {
+    private let account: Account
+
+    init(_ account: Account) {
+        self.account = account
+    }
+
+    func serverId() -> String { account.serverId() }
+
+    func info() -> AccountInfo { account.info() }
+
+    func state() -> AccountSnapshot { account.state() }
+
+    func roomList() -> RoomListSnapshot { account.roomList() }
+
+    func setObserver(_ observer: (any AccountObserver)?) { account.setObserver(observer: observer) }
+
+    func loginPassword(user: String, password: String) async throws -> LoginOutcome {
+        try await account.loginPassword(user: user, password: password)
+    }
+
+    func reloadLoginOptions() async throws -> LoginOptions { try await account.reloadLoginOptions() }
+
+    func logout(everywhere: Bool) async throws { try await account.logout(everywhere: everywhere) }
+
+    func reconnect() { account.reconnect() }
+}

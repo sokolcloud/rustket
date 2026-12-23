@@ -14,9 +14,12 @@ through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
 | `crates/rustket-ffi` | UniFFI 0.33.0 facade (proc-macros only), library `librustket_ffi` (cdylib for Android, staticlib for iOS) |
 | `crates/rustket-uniffi-bindgen` | Host tool that generates the Kotlin and Swift bindings from the built library |
 | `crates/rustket-l10n` | Host tool that generates the apps' strings from the desktop's locale files (Localisation) |
+| `crates/rustket-mock-rc` | The facade tests' mock Rocket.Chat as a program, for tests that are not Rust (Build and test) |
 | `mobile/android` | Gradle project, app `io.github.sokolcloud.rustket` ([README](../mobile/android/README.md)) |
-| `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket` ([README](../mobile/ios/README.md)) |
-| `.github/workflows/mobile.yml` | CI for both apps |
+| `mobile/ios` | XcodeGen spec and SwiftUI sources, app `io.github.sokolcloud.rustket`, and the Swift package `RustketKit`, the app without its views ([README](../mobile/ios/README.md)) |
+| `.github/workflows/mobile.yml` | CI for the Android app |
+| `.github/workflows/ios.yml` | CI for the iOS app: `RustketKit` on Linux, the app in the simulator of a Mac |
+| `dev/ios-ci.sh`, `dev/ios_sheet.py` | Fetch the pictures of a CI run; contact sheets of them (Build and test) |
 | `.github/workflows/android-release.yml` | Signed Android releases for GitHub and Google Play (Releasing for Android) |
 
 Bindings: Kotlin package `io.github.sokolcloud.rustket.ffi` (file
@@ -28,11 +31,11 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 
 | Milestone | Content | State |
 |---|---|---|
-| M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android and the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
+| M0 | Library builds; `hello` from Swift and Kotlin; CI | Done. Both apps build; CI runs on pushes (`ci.yml` on the desktop hosts, `mobile.yml` for Android, `ios.yml` for the iOS simulator). On devices: the Android debug build with all 13 instrumented tests on a Samsung phone (Android 17), and the 7 XCTest cases of the M0 and M1 state on an iPhone 12 Pro (iOS 27.2), keychain backend `platform`. |
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core`. |
-| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app calls none of it yet. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
-| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, copy link, edit, follow and unfollow the thread, delete, report the message or its author; on a user's card "Report user" and blocking the partner of a direct message; the rows of ignored and blocked authors collapsed to one line); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging); pictures and files (`Account.download`: a picture full screen with zoom, a file opened, saved or shared through the app's provider, a sound played in its card, a video on its own screen; photos, the camera's pictures and files sent from the composer's attach button through a "Send files" sheet, with the uploads strip above the composer); end-to-end encryption: reading and writing text (the banner above the room list, the passphrase sheet, the save screen of a generated passphrase, the room's key mark and body, the rows' lock and placeholders, the composer's line and its mark per `RoomEncryption.sending`, no attach button in encrypted rooms, the warning before a sign-out or a removal) ([README](../mobile/android/README.md), App structure, Threads, Pictures and files, End-to-end encryption, Reports and blocks). iOS: diagnostic screens only. |
-| M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). Not built: sending later what was written offline, saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS has no screens yet. Suspend, resume and network changes are part of M2. |
+| M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app uses the start and the server part. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
+| M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, copy link, edit, follow and unfollow the thread, delete, report the message or its author; on a user's card "Report user" and blocking the partner of a direct message; the rows of ignored and blocked authors collapsed to one line); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging); pictures and files (`Account.download`: a picture full screen with zoom, a file opened, saved or shared through the app's provider, a sound played in its card, a video on its own screen; photos, the camera's pictures and files sent from the composer's attach button through a "Send files" sheet, with the uploads strip above the composer); end-to-end encryption: reading and writing text (the banner above the room list, the passphrase sheet, the save screen of a generated passphrase, the room's key mark and body, the rows' lock and placeholders, the composer's line and its mark per `RoomEncryption.sending`, no attach button in encrypted rooms, the warning before a sign-out or a removal) ([README](../mobile/android/README.md), App structure, Threads, Pictures and files, End-to-end encryption, Reports and blocks). iOS: the terms of use and adding a server. |
+| M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). Not built: sending later what was written offline, saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS: nothing yet. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`); Android gets the token from Firebase and shows and opens the notifications (Push notifications, below). Not built: the iOS code, id-only text, decryption, actions. |
 
 ### The facade today
@@ -91,7 +94,9 @@ Errors: `FfiError` (`Internal`, `InvalidArgument`, `Unsupported`,
 `Storage { failure }` with `StorageFailure` `Full`, `Denied` or `Other`) and `HostSecretStoreError`
 (`Unavailable`, `Failure`). Inside records the same error travels as
 `ErrorInfo { kind, reason }`, `ErrorKind` being the variants without their
-text. Text fields are always named `reason`. `rocketchat::Error` maps to
+text; `FfiError.info()` makes one, `ErrorInfo.text()` is its sentence and
+`worth_telling()` is false for a cancel (Sentences of errors, under
+Localisation). Text fields are always named `reason`. `rocketchat::Error` maps to
 `FfiError` in `crates/rustket-ffi/src/error.rs`; every reason passes through
 `rocketchat::session::log_safe` (control characters escaped, capped). An
 unexpected foreign exception keeps only the first line of what the bindings
@@ -237,8 +242,8 @@ account of an earlier version neither connects nor shows the person online
 (`mobile/android/README.md`, Terms of use), and it starts the push token's
 flow (Firebase) and asks for the notification permission only after it. A
 saved server without a signed-in user is not contacted until then either (its
-login options wait for the resume: Lifecycle, below). The iOS prototype does
-not show the terms yet.
+login options wait for the resume: Lifecycle, below). The iOS app shows them
+too, before anything else.
 
 #### Adding and removing a server
 
@@ -1859,9 +1864,8 @@ so that a cold start without a network shows the room list at once
   storage and the device's own encryption: another app cannot read it, a
   rooted device, a debug build or a backup that includes the directory
   can. Android app backups are off (Host directories). iOS backs up
-  Application Support by default: the iOS app must exclude
-  `<data_dir>/offline` from backups before it signs in an account (Open
-  items).
+  Application Support by default: the iOS app excludes `<data_dir>/offline`
+  from backups at every start, before the core starts.
 - When it is written: after each batch of the account's actor once the
   account has loaded from the server in this sign-in, only what changed (the
   first write after an open writes everything). The write is queued to a
@@ -4094,11 +4098,11 @@ decrypted mark, so the message lists show no lock.
 `FfiError::Refused { refusal }` (inside records `ErrorKind::Refused`): the
 server or one of the facade's rules refused an action and nothing was done.
 It carries no text: the server's sentence can repeat what the user typed (a
-room name, a command's parameters), so the facade passes none, and a screen
-puts its own sentence to the kind. Later versions add kinds; the bindings
-come with the library, so a new kind breaks an exhaustive `when`/`switch`
-when the host updates: give each its own sentence, with no `else` branch
-that would hide one. `Refusal`, with the sentence each wants:
+room name, a command's parameters), so the facade passes none, and the kind
+chooses the sentence: on iOS through `ErrorInfo.text()`, on Android in
+`ErrorText` (Sentences of errors, under Localisation). Later versions add
+kinds: each gets its own sentence in both tables, whose `match` and `when`
+have no default branch that would hide one. `Refusal`, with the sentence each wants:
 
 | Kind | When | Sentence |
 |---|---|---|
@@ -5373,8 +5377,9 @@ desktop-only dependencies of `rustket-core`); the host passes `HostDirs`:
 Config holds `config.toml`, data the per-server cache databases
 (`<data_dir>/offline/<server>`, Offline cache), cache what can be rebuilt.
 On iOS the data directory is in Application Support, which the system backs
-up by default: `<data_dir>/offline` must be excluded from backups (open
-items). Config and data may later be shared with an app extension
+up by default: the app excludes `<data_dir>/offline` from backups
+(`isExcludedFromBackup`) at every start, before the core starts; the core
+deletes only the servers' own directories below it, so the mark stays. Config and data may later be shared with an app extension
 (an App Group container on iOS); the cache stays private to the app. The apps
 create the directories before the constructor. Android app backups are off
 (`allowBackup="false"` and the backup rules), because the secret entries are
@@ -5721,18 +5726,58 @@ by the opt-in live test, against the dev stack of `CLAUDE.md` only:
 ```sh
 mobile/ios/build-rust.sh          # static libraries (device, arm64 simulator), Swift bindings,
                                   # build/RustketCoreFFI.xcframework
-cd mobile/ios && xcodegen generate
-xcodebuild -project Rustket.xcodeproj -scheme Rustket -configuration Debug \
-  -destination "platform=iOS Simulator,id=<udid>" test
+mobile/ios/walks.sh build         # xcodegen generate, the app and its tests for the simulator
+mobile/ios/walks.sh tests         # the tests of RustketKit and of the app
+mobile/ios/walks.sh pass 1        # one walk through the screens (1, 2 or 3)
+mobile/ios/walks.sh all           # all of it
 ```
 
-The XCTest suite covers the bindings, the secret stores and, for the M2 API,
-a workspace without servers and an account of a REST stub the test runs
-itself with Network.framework: an observer called from Rust, a wrong
-password, removing the server. It needs no server, and compiles only on a
-Mac or in CI.
+- `RUSTKET_IOS_SLICES=sim` builds the library for the simulator only.
+- `RustketTests` covers the bindings, the secret stores and, for the M2 API, a
+  workspace without servers and an account of a REST stub the test runs itself
+  with Network.framework: an observer called from Rust, a wrong password,
+  removing the server. It needs no server.
+- The walks (`RustketUITests`) start the app as a person does, against
+  `crates/rustket-mock-rc`, and leave a picture and the accessibility tree of
+  every screen: light in English, dark in Russian, and in Thai with the
+  largest text. The script picks the simulator (`pick-simulator.sh`) and starts
+  and ends the mock server ([README](../mobile/ios/README.md)).
+- `dev/ios_sheet.py DIR` puts the pictures of each folder below `DIR` on one
+  sheet, four in a row (needs Pillow).
+- `dev/ios-ci.sh <commit>` waits for the run of `ios.yml` on a commit, starts a
+  job again that got no runner (at most three times; one that failed never)
+  and fetches the pictures with their sheets, the logs and the time of each
+  step into a folder it prints. It needs `gh` with a login that may read the
+  logs and start jobs.
+- All of it but the two scripts in `dev` needs a Mac.
 
-**On Linux without a Mac**, the iOS code can only be type-checked, with the
+**The iOS app's logic** is the Swift package `RustketKit`
+(`mobile/ios/Package.swift`), everything but the views. It runs on the host's
+build of the facade, on a Mac and on Linux:
+
+```sh
+dev/ios-kit.sh test               # cargo build, the Swift bindings, the mock server, swift test
+dev/ios-kit.sh test --filter TextsTests   # arguments go to swift test
+dev/ios-kit.sh lint               # swift format lint
+dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with Xcode only)
+```
+
+- On a Mac it uses the `swift` on `PATH`. On Linux Swift runs in the container
+  image `swift:6.3.3-noble`, named in the script by digest
+  (`RUSTKET_SWIFT_IMAGE` names another) and downloaded by the first run; with
+  `RUSTKET_SWIFT_HOST=1` the `swift` on `PATH` is used there too. Cargo and the
+  mock server run on the host, whose glibc must not be newer than the image's
+  (2.39, Ubuntu 24.04).
+- The flow tests run against `crates/rustket-mock-rc`: `mock_rc.rs` (Facade
+  tests, below) as a program with a control server, from which each test gets a
+  server of its own with a named scene (`rustket-mock-rc --help`). The script
+  starts it, gives its address in `RUSTKET_MOCK` and ends it.
+- With `RUSTKET_TEST_SERVER=http://localhost:3000` one more flow signs in to
+  the dev server.
+- The proxy variables are unset for `swift test`: a proxy would carry the
+  requests to 127.0.0.1 away.
+
+**The Rust code for iOS** can be type-checked on Linux without a Mac, with the
 fake C tools of `dev/cross` and `SDKROOT` set to an existing absolute path
 (otherwise cc runs `xcrun`):
 
@@ -5877,9 +5922,10 @@ for HTTPS. Without
 RUSTKET_TEST_SERVER=http://localhost:3000 cargo test -p rustket-ffi --test live
 ```
 
-**CI** (`.github/workflows/mobile.yml`, on pushes and pull requests that touch
-the shared crates, `mobile/`, `Cargo.toml`/`Cargo.lock`, the workflow or the
-Android release's scripts and workflow):
+**CI for Android** (`.github/workflows/mobile.yml`, on pushes and pull requests
+that touch the shared crates, `mobile/android`, `mobile/locales`,
+`mobile/rules`, `Cargo.toml`/`Cargo.lock`, the workflow or the Android
+release's scripts and workflow):
 
 - `android` (ubuntu-24.04): installs NDK 27.0.12077973 if absent and
   cargo-ndk 4.1.2, validates the Gradle wrapper, runs the tests of the
@@ -5904,13 +5950,6 @@ Android release's scripts and workflow):
   now and then answers 429 to the runners and fails the job before any test.
   Gradle's build cache is not kept (it would hand a run the task outputs of an
   earlier one), and the release workflow keeps nothing.
-- `ios` (macos-26, Xcode 26.6 pinned as in `release.yml` and
-  `app-store.yml`): checks that `MARKETING_VERSION` in `project.yml` equals
-  the Cargo version; XcodeGen 2.49.0 from its release zip, verified by
-  sha256; clippy for `aarch64-apple-ios` with `-D warnings`; `build-rust.sh`
-  with `--locked`; `xcodegen generate`; `xcodebuild test` on the iPhone of
-  the newest iOS runtime the pinned Xcode's simulator SDK supports. The Xcode
-  pin moves together with the other workflows (docs/app-store.md, Xcode pin).
 - Every step that can fail appends its output to one log; on failure the
   last step turns compiler errors (`path:line: error:`) and the
   cargo-oriented patterns of `.github/scripts/test-annotations.py` into
@@ -5918,6 +5957,44 @@ Android release's scripts and workflow):
 - Instrumented Android tests do not run in CI (no emulator).
 - The workspace jobs of `ci.yml` build and test `rustket-ffi` on the desktop
   hosts like any other member.
+
+**CI for iOS** (`.github/workflows/ios.yml`, on pushes and pull requests that
+touch the shared crates, `rustket-l10n`, `rustket-mock-rc`, `mobile/ios`,
+`mobile/locales`, `mobile/rules`, the Cargo files, the scripts it runs or the
+workflow, never on a tag; the same log and annotations):
+
+- `logic` (ubuntu-24.04): `bash -n` and shellcheck over the iOS scripts,
+  `dev/ios-kit.sh test` and `lint` in the container, cargo with `--locked`, and
+  clippy for `aarch64-apple-ios` with `-D warnings` through `dev/cross` (above).
+  A failing step does not stop the ones after it. It does not use the dev
+  server.
+- `app` (macos-26, only after a green `logic`; Xcode 26.6 pinned as in
+  `release.yml` and `app-store.yml`, the pins move together: docs/app-store.md,
+  Xcode pin): checks that `MARKETING_VERSION` in `project.yml` equals the Cargo
+  version; XcodeGen 2.49.0 from its release zip, verified by sha256;
+  `walks.sh build`, `tests` and the three passes, each in a step of its own that
+  runs whatever became of the one before. The simulator is the iPhone of the
+  newest iOS runtime the pinned Xcode's simulator SDK supports; it starts at the
+  job's beginning, beside the build.
+- **The Rust library is cached** (`mobile/ios/build/generated`, `headers`,
+  `RustketCoreFFI.xcframework` and the mock server's program) under a key of
+  the Xcode version and the contents of everything that goes into it: the
+  sources and manifests of the shared crates, the bindings generator and
+  the mock server, `Cargo.toml`, `Cargo.lock` and `build-rust.sh`. A change of
+  Swift alone builds no Rust. A new file that goes into the library and lies
+  outside the listed paths must be added to the key, or CI tests an old
+  library. The entry is saved right after the build, before a test can fail,
+  and there is no fallback to a similar one. The key does not name the Rust
+  release: a new one is used from the next change on.
+- **The device's library** is built on `main` only (`RUSTKET_IOS_SLICES`), and
+  the app is linked with it there, unsigned. On a branch nothing compiles the C
+  code or links for the device (the clippy above writes empty files for the C
+  code): such a break shows on `main`, or earlier in a device build on a Mac.
+- The artifact `ios-pictures` (14 days, uploaded also after a failure): the
+  walks' pictures and trees, `test.log`, `sizes.txt` (the library, the app, the
+  cache entry) and `facts.txt` (what this Xcode and simulator do). Artifacts of
+  a public repository are public: only the mock server's invented workspace may
+  show in a picture.
 
 ## Releasing for Android
 
@@ -6688,7 +6765,8 @@ uses it only in a test).
   would read too, fails the generator.
 - `mobile/locales/*.yml`: mobile-only strings, same format, every key
   prefixed `mobile.` (and only those). They live outside the desktop's
-  directory because its loader reads that one recursively. A desktop key is
+  directory because its loader reads that one recursively. `ios.yml` holds
+  the iPhone's own wordings (iOS output, below). A desktop key is
   reused when its wording fits a phone (the SAML "Continue from browser" pair
   is `login.saml_browser_hint` and `login.saml_browser_continue`).
 - `mobile/locales/allowlist.txt`: what is exported. One entry per line, `#`
@@ -6751,6 +6829,33 @@ is the default `values/`) and the table
   reserved one), a key is both a key and a plural base, or the allowlist
   names something that does not exist or a form of a plural group.
 
+**iOS output** (checked in, generated):
+
+- `mobile/ios/Strings/{en,ru,es,th,zh}.json`: the language, the name of its
+  plural rule (`one_other`, `east_slavic`, `none`), `texts` by key and
+  `plurals` by the group's base key, with the desktop's variants (`one`,
+  `few`, `many`) that the language uses. Placeholders stay `%{name}`, and a
+  `%` is a `%`.
+- `mobile/ios/RustketKit/Strings/L10n.swift`: `enum L10n` with one member per
+  key, named as the Android resource, the English text above it. A text
+  without arguments is a constant (`L10n.legal_terms_title`), any other a
+  function with labels (`L10n.add_server_invalid_url(reason:)`), `count` first
+  and the others sorted. Each gives a `LocalizedText`, as the facade does.
+- `mobile/ios/RustketKitTests/Generated/plural-cases.json`: the desktop's
+  variant for a list of counts in every language; a Swift test compares the
+  resolver's rule with it.
+
+There is no `Localizable.xcstrings`: this way every key, form and language is
+proven by tests that need no Xcode.
+
+A key `mobile.ios.X` (`mobile/locales/ios.yml`) is the iPhone's wording of
+`mobile.X`: the iOS files hold it under `mobile.X`, the Android files never
+get it. The generator fails, naming the key, when `mobile.X` is not exported,
+is not of the same kind (one text or a plural group) or has other
+placeholders. Nothing compares the wordings: whoever changes `mobile.X`
+changes its twin too, and a comment above `mobile.X` says so. A test refuses
+an iOS text that names Google, Firebase, Android or the Play Store.
+
 **Regenerate** after changing a locale file, a mobile-only file or the
 allowlist, from the repository root, and commit the result:
 
@@ -6788,8 +6893,20 @@ no locale filter, and the libraries it links carry translations that make
 the first language count as supported. Traditional Chinese devices get
 English: only `values-zh` (Simplified) is generated.
 
-**Still planned:** the Apple output (`Localizable.xcstrings`, `zh` as
-`zh-Hans`, the same allowlist and argument order) and a Swift resolver.
+**Resolving a text on iOS** (`RustketKit/Strings/Texts.swift`):
+`Texts(directory:language:log:)` reads one language file and resolves a
+`LocalizedText` or a `TextLabel` by the same rules as Android's resolver: an
+unknown key, a `count` that is no number and a nesting deeper than 8 show the
+key, and each problem is logged once, without values. It picks the plural form
+itself, for the whole range of a count. `TextLanguage.choose` takes the app's
+own language setting, else the first of the system's preferred languages that
+the app has (Ukrainian, then Russian gives Russian, unlike on Android), else
+English. Traditional Chinese is not one of them.
+
+**Sentences of errors** are chosen in two places: for iOS in
+`crates/rustket-ffi/src/sentences.rs` (`FfiError::info`, `ErrorInfo::text`,
+`ErrorInfo::worth_telling`), for Android in `ErrorText` (`app/Texts.kt`).
+Change both; the JVM test `RuleParityTest` compares them.
 
 ## Lifecycle
 
@@ -6966,9 +7083,7 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   for that prompt was sent). On a server whose own record carries no
   `isOAuthUser` and that refuses e-mailed codes to OAuth users, the factor
   is the password.
-- Offline cache: the iOS app must exclude `<data_dir>/offline` from backups
-  (`isExcludedFromBackup`) before it signs in an account; today it signs in
-  none, so nothing is saved there yet. Not measured: the cost of a write per
+- Offline cache. Not measured: the cost of a write per
   batch on a phone, how long applying a large saved state keeps the
   account's actor busy, and how a full disk behaves beyond the unit test of
   the pause. Windows refuses to delete a file another handle holds open:

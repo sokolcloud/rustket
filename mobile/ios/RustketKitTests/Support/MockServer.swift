@@ -1,0 +1,116 @@
+import Foundation
+import XCTest
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
+/// One server of the mock program, asked through its control server.
+final class MockServer: Sendable {
+    struct Request: Decodable, Hashable, Sendable {
+        let method: String
+        let path: String
+        let query: String?
+    }
+
+    struct Sockets: Decodable, Equatable, Sendable {
+        let opened: Int
+        let live: Int
+    }
+
+    struct Refused: Error { let status: Int }
+
+    private struct Started: Decodable {
+        let id: Int
+        let url: String
+    }
+
+    private struct Nothing: Decodable {}
+
+    let url: String
+    private let id: Int
+    private let control: String
+
+    private init(control: String, started: Started) {
+        self.control = control
+        url = started.url
+        id = started.id
+    }
+
+    /// The control server's address; the test is skipped without one.
+    static func controlURL() throws -> String {
+        let value = ProcessInfo.processInfo.environment["RUSTKET_MOCK"] ?? ""
+        let url = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try orSkip(url.isEmpty ? nil : url, "RUSTKET_MOCK is not set")
+    }
+
+    static func start(scene: String) async throws -> MockServer {
+        let control = try controlURL()
+        let started: Started = try await ask(control, "POST", "start?scene=\(scene)")
+        return MockServer(control: control, started: started)
+    }
+
+    /// The REST requests so far, the probe's included. Calls made at once come in either order.
+    func requests() async throws -> [Request] { try await ask("GET", "requests") }
+
+    func count(_ method: String, _ path: String) async throws -> Int {
+        try await requests().filter { $0.method == method && $0.path == path }.count
+    }
+
+    func sockets() async throws -> Sockets { try await ask("GET", "sockets") }
+
+    /// Drops the live sockets; the mock notes their end a moment later.
+    func kill() async throws { let _: Nothing = try await ask("POST", "kill") }
+
+    /// New connections are dropped, or accepted again; live sockets stay.
+    func refuse(_ on: Bool) async throws { let _: Nothing = try await ask("POST", "refuse", "&on=\(on)") }
+
+    /// The token is no longer valid; a live session notices only after `kill()`.
+    func revoke() async throws { let _: Nothing = try await ask("POST", "revoke") }
+
+    @MainActor
+    func waitForSockets(_ what: String, _ holds: (Sockets) -> Bool) async throws {
+        let end = Date().addingTimeInterval(30)
+        while true {
+            let sockets = try await sockets()
+            if holds(sockets) { return }
+            guard Date() < end else { throw TimedOut(what: "\(what): \(sockets)") }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    private func ask<T: Decodable>(_ method: String, _ name: String, _ more: String = "") async throws -> T {
+        try await Self.ask(control, method, "\(name)?id=\(id)\(more)")
+    }
+
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        // A proxy of the system's settings would take the requests to 127.0.0.1 away.
+        configuration.connectionProxyDictionary = [:]
+        return URLSession(configuration: configuration)
+    }()
+
+    private static func ask<T: Decodable>(_ control: String, _ method: String, _ call: String) async throws -> T {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "\(control)/__mock/\(call)")))
+        request.httpMethod = method
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            session.dataTask(with: request) { data, response, error in
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if status == 200 {
+                    continuation.resume(returning: data ?? Data())
+                } else {
+                    continuation.resume(throwing: Refused(status: status))
+                }
+            }.resume()
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+/// The value, or the test is skipped.
+func orSkip<T>(_ value: T?, _ why: String) throws -> T {
+    guard let value else { throw XCTSkip(why) }
+    return value
+}

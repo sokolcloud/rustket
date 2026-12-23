@@ -1,0 +1,64 @@
+import RustketCore
+
+/// Where the person has gone; what is shown follows from it in `ScreenRules`.
+public struct Navigator: Equatable, Sendable {
+    /// The chosen server's id. It may name a server that is gone: `ScreenRules.selected` decides.
+    public var selected: String?
+    /// "Add server" is open over the account.
+    public var addServer: Bool
+
+    public init(selected: String? = nil, addServer: Bool = false) {
+        self.selected = selected
+        self.addServer = addServer
+    }
+}
+
+public enum Screen: Equatable, Sendable {
+    case starting
+    case startFailed(LocalizedText)
+    case terms
+    case addServer(cancellable: Bool)
+    case restoring(id: String)
+    case waitingForSecrets(id: String)
+    case login(id: String)
+    case home(id: String)
+    case failed(id: String, error: ErrorInfo)
+}
+
+public enum ScreenRules {
+    /// The account on screen: the chosen one while it exists, else the first.
+    public static func selected(_ nav: Navigator, accounts: [String]) -> String? {
+        if let id = nav.selected, accounts.contains(id) { return id }
+        return accounts.first
+    }
+
+    /// `phase` is the selected account's, nil while its state is not known yet; `terms`: they are pending.
+    public static func decide(
+        start: StartState, nav: Navigator, accounts: [String], phase: AccountPhase?, terms: Bool
+    ) -> Screen {
+        switch start {
+        case .starting: return .starting
+        case .failed(let error): return .startFailed(error)
+        case .started: break
+        }
+        // While the terms are pending nothing else shows, whatever the navigation holds.
+        if terms { return .terms }
+        guard let id = selected(nav, accounts: accounts) else { return .addServer(cancellable: false) }
+        if nav.addServer { return .addServer(cancellable: true) }
+        switch phase {
+        case nil, .restoring?: return .restoring(id: id)
+        case .waitingForSecrets?: return .waitingForSecrets(id: id)
+        case .signedOut?: return .login(id: id)
+        case .signedIn?, .suspended?: return .home(id: id)
+        case .failed(let error)?: return .failed(id: id, error: error)
+        }
+    }
+
+    /// The navigation after "back"; nil: nothing to close.
+    public static func back(_ nav: Navigator, from screen: Screen) -> Navigator? {
+        guard case .addServer(cancellable: true) = screen else { return nil }
+        var next = nav
+        next.addServer = false
+        return next
+    }
+}

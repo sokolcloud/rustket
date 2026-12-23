@@ -1,7 +1,7 @@
 import Foundation
-import os
+import RustketCore
 import XCTest
-import Rustket
+import os
 
 /// The M2 facade through the Swift bindings: a workspace without servers, then an account of
 /// a REST stub on 127.0.0.1 (`StubServer`). Written against a generated copy of the bindings;

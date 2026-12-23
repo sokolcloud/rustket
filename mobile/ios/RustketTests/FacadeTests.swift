@@ -1,7 +1,7 @@
 import Foundation
-import os
+import RustketCore
 import XCTest
-import Rustket
+import os
 
 final class FacadeTests: XCTestCase {
     /// Fresh absolute directories under the test's temporary directory.

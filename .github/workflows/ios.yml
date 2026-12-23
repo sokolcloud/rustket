@@ -1,0 +1,429 @@
+name: iOS
+
+# The iOS app (docs/mobile.md, Build and test). `logic`: the Swift package RustketKit
+# (mobile/ios/Package.swift, the app without its views) on Linux, over the real Rust library and
+# the mock server. `app`: the app in the simulator of a Mac, its tests and the walks through its
+# screens, which leave pictures. dev/ios-ci.sh waits for a run and fetches them.
+on:
+  push:
+    # A tag has no path filter: without this line every release would take a Mac.
+    branches: ['**']
+    paths:
+      - 'crates/meteor-ddp/**'
+      - 'crates/rocketchat/**'
+      - 'crates/rustket-core/**'
+      - 'crates/rustket-ffi/**'
+      - 'crates/rustket-uniffi-bindgen/**'
+      - 'crates/rustket-l10n/**'
+      - 'crates/rustket-mock-rc/**'
+      - 'mobile/ios/**'
+      - 'mobile/locales/**'
+      - 'mobile/rules/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'dev/cross/**'
+      - 'dev/ios-ci.sh'
+      - 'dev/ios-kit.sh'
+      - '.github/workflows/ios.yml'
+      - '.github/scripts/test-annotations.py'
+  pull_request:
+    paths:
+      - 'crates/meteor-ddp/**'
+      - 'crates/rocketchat/**'
+      - 'crates/rustket-core/**'
+      - 'crates/rustket-ffi/**'
+      - 'crates/rustket-uniffi-bindgen/**'
+      - 'crates/rustket-l10n/**'
+      - 'crates/rustket-mock-rc/**'
+      - 'mobile/ios/**'
+      - 'mobile/locales/**'
+      - 'mobile/rules/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'dev/cross/**'
+      - 'dev/ios-ci.sh'
+      - 'dev/ios-kit.sh'
+      - '.github/workflows/ios.yml'
+      - '.github/scripts/test-annotations.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  logic:
+    name: RustketKit (Linux)
+    # The glibc of the Swift image (Ubuntu 24.04), which loads the library built here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTKET_CARGO_FLAGS: --locked
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target aarch64-apple-ios
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Every step that can fail writes to test.log, which the last step annotates, and the
+      # steps after it run all the same: one run shows everything that is wrong.
+      - name: Check the scripts
+        shell: bash
+        run: |
+          set -o pipefail
+          scripts=(mobile/ios/{build-rust,pick-simulator,walks}.sh dev/ios-kit.sh dev/ios-ci.sh)
+          {
+            code=0
+            for script in "${scripts[@]}"; do
+              bash -n "$script" || code=1
+            done
+            shellcheck --severity=warning "${scripts[@]}" || code=1
+            [ "$code" = 0 ]
+          } 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # Swift runs in the container image that the script pins by digest; docker downloads it.
+      - name: Test
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          dev/ios-kit.sh test 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      - name: Lint
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          dev/ios-kit.sh lint 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # The iOS-only Rust code (the protected keychain) is compiled out of ci.yml's clippy runs.
+      # The C code is not compiled here: dev/cross writes empty files for it.
+      - name: Clippy for iOS
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '17.0'
+        run: |
+          set -o pipefail
+          cross="$PWD/dev/cross"
+          env SDKROOT="$cross" CC_aarch64_apple_ios="$cross/fakecc" CXX_aarch64_apple_ios="$cross/fakecc" \
+            AR_aarch64_apple_ios="$cross/fakear" \
+            cargo clippy --locked -p rustket-core -p rustket-ffi --lib --target aarch64-apple-ios -- -D warnings \
+            2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # As in mobile.yml. Errors of swiftc and failed XCTest assertions (path:line[:col]: error: ...) first,
+      # then the cargo-oriented script, which falls back to the log's tail.
+      - name: Annotate test failures
+        if: failure()
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null || py=python
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0
+          "$py" -I -c '
+          import re, sys
+          log = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1], encoding="utf-8", errors="replace").read())
+          seen = []
+          for m in re.finditer(r"^(\S+?):(\d+)(?::\d+)?: (?:fatal )?error: (.*)$", log, re.M):
+              if m.group(0) not in seen:
+                  seen.append(m.group(0))
+          for line in seen[:5]:
+              print("::error title=swift::" + line.replace("%", "%25").replace("\r", ""))
+          ' "$RUNNER_TEMP/test.log"
+          "$py" -I .github/scripts/test-annotations.py "$RUNNER_TEMP/test.log"
+
+  app:
+    name: App (simulator)
+    # A Mac is scarce: only for what passes on Linux.
+    needs: logic
+    # Apple silicon runner: the library has arm64 slices only.
+    # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
+    runs-on: macos-26
+    # The steps that can hang have a limit of their own: one that does leaves the job time for the
+    # others and for the pictures.
+    timeout-minutes: 100
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Pinned XcodeGen release (mobile/ios/project.yml). Digest from the GitHub release
+      # asset; bump URL and hash together.
+      XCODEGEN_VERSION: 2.49.0
+      XCODEGEN_URL: https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+      XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+      # What the cache holds; the same list for restoring and saving, or the entry is not found.
+      LIBRARY_PATHS: |
+        mobile/ios/build/generated
+        mobile/ios/build/headers
+        mobile/ios/build/RustketCoreFFI.xcframework
+        mobile/ios/build/rustket-mock-rc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # MARKETING_VERSION in project.yml is kept by hand; Android reads Cargo.toml itself.
+      - name: Check the app version
+        run: |
+          set -euo pipefail
+          cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          ios_version="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' mobile/ios/project.yml)"
+          echo "Cargo.toml: $cargo_version, project.yml: $ios_version"
+          if [ -z "$cargo_version" ] || [ "$cargo_version" != "$ios_version" ]; then
+            echo "::error file=mobile/ios/project.yml::MARKETING_VERSION ($ios_version) differs from the Cargo.toml version ($cargo_version)"
+            exit 1
+          fi
+      # The same check as app-store.yml. The runner context is not available in job-level env.
+      - name: Check the Xcode
+        id: xcode
+        run: |
+          set -euo pipefail
+          version="$(xcodebuild -version)"
+          echo "$version"
+          if [[ "$DEVELOPER_DIR" == *[Bb]eta* ]] || grep -qi beta <<<"$version"; then
+            echo "::error::$DEVELOPER_DIR is a beta Xcode; pin a release Xcode in DEVELOPER_DIR"
+            exit 1
+          fi
+          # "Xcode 26.6 / Build version 17F113" -> 26.6-17F113
+          echo "version=$(awk '{ printf "%s%s", sep, $NF; sep = "-" }' <<<"$version")" >>"$GITHUB_OUTPUT"
+          # Where walks.sh is to put the pictures, also under the name the test process gets it by.
+          {
+            echo "RUSTKET_SHOTS=$RUNNER_TEMP/shots"
+            echo "TEST_RUNNER_RUSTKET_SHOTS=$RUNNER_TEMP/shots"
+          } >>"$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/shots"
+      # Its first start takes minutes: it runs beside the steps up to the tests. No nohup: macOS's
+      # ends with 127 where the runner has no console, and the process outlives the step anyway.
+      - name: Start the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(mobile/ios/pick-simulator.sh)"
+          # The second for walks.sh, which else chooses again in every step.
+          printf '%s\n' "UDID=$udid" "RUSTKET_SIMULATOR=$udid" >>"$GITHUB_ENV"
+          xcrun simctl list devices | grep -F "$udid"
+          bash -c 'date; xcrun simctl bootstatus "$1" -b; echo "bootstatus ended with $?"; date' \
+            boot "$udid" >"$RUNNER_TEMP/simulator.log" 2>&1 </dev/null &
+      # The Rust library, its bindings and the mock server, by everything that goes into them. No
+      # restore-keys: a library that is nearly right is wrong. The mock server finds its fixtures
+      # in the checkout when it runs.
+      - name: Restore the Rust library
+        id: library
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBRARY_PATHS }}
+          key: ios-library-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/meteor-ddp/Cargo.toml', 'crates/meteor-ddp/src/**', 'crates/rocketchat/Cargo.toml', 'crates/rocketchat/src/**', 'crates/rustket-core/Cargo.toml', 'crates/rustket-core/src/**', 'crates/rustket-core/data/**', 'crates/rustket-ffi/Cargo.toml', 'crates/rustket-ffi/build.rs', 'crates/rustket-ffi/uniffi.toml', 'crates/rustket-ffi/src/**', 'crates/rustket-ffi/tests/support/mock_rc.rs', 'crates/rustket-uniffi-bindgen/Cargo.toml', 'crates/rustket-uniffi-bindgen/src/**', 'crates/rustket-mock-rc/**', 'mobile/ios/build-rust.sh') }}
+      - name: Install Rust
+        if: steps.library.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.library.outputs.cache-hit != 'true'
+      - name: Build the Rust library, the Swift bindings and the mock server
+        if: steps.library.outputs.cache-hit != 'true'
+        timeout-minutes: 25
+        shell: bash
+        env:
+          RUSTKET_CARGO_FLAGS: --locked
+          # Device and simulator on main only. A branch may read main's entry of the cache, main
+          # never reads a branch's: whatever main restores has both. Not in the job's env:
+          # rust-cache hashes every RUST* variable into its key, and a branch would miss main's.
+          RUSTKET_IOS_SLICES: ${{ github.ref == 'refs/heads/main' && 'device sim' || 'sim' }}
+        run: |
+          set -o pipefail
+          {
+            mobile/ios/build-rust.sh \
+              && cargo build --locked -p rustket-mock-rc \
+              && cp target/debug/rustket-mock-rc mobile/ios/build/rustket-mock-rc
+          } 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # Before anything that a change of the app can break.
+      - name: Save the Rust library
+        if: steps.library.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LIBRARY_PATHS }}
+          key: ${{ steps.library.outputs.cache-primary-key }}
+      # The entry's size is measured here: tar and zstd are what the cache action uses.
+      - name: Size of the library
+        shell: bash
+        env:
+          HIT: ${{ steps.library.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cd mobile/ios/build
+          paths=(generated headers RustketCoreFFI.xcframework rustket-mock-rc)
+          {
+            echo "library from the cache: ${HIT:-false}, slices: $(echo RustketCoreFFI.xcframework/ios-*)"
+            du -sh "${paths[@]}"
+            find RustketCoreFFI.xcframework -name '*.a' -exec ls -l {} +
+            packed="$(tar -cf - "${paths[@]}" | zstd -q -T0 | wc -c)"
+            echo "packed as in the cache: $((packed / 1000000)) MB"
+          } 2>&1 | tee "$RUNNER_TEMP/sizes.txt"
+      # The archive carries the executable under bin/ and its SettingPresets under
+      # share/xcodegen/; the binary finds them relative to itself, so the unpacked
+      # tree stays together and only its bin directory goes on PATH.
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/xcodegen.zip"
+          dest="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$zip" "$XCODEGEN_URL"
+          echo "$XCODEGEN_SHA256  $zip" | shasum -a 256 -c
+          if unzip -Z1 "$zip" | grep -E '^/|(^|/)\.\.(/|$)'; then
+            echo "::error::unexpected paths in $zip"
+            exit 1
+          fi
+          mkdir -p "$dest"
+          unzip -q "$zip" -d "$dest"
+          rm -f "$zip"
+          bin="$(find "$dest" -type f -path '*/bin/xcodegen' | head -1)"
+          [ -n "$bin" ] || { echo "::error::no bin/xcodegen in the XcodeGen archive"; exit 1; }
+          chmod +x "$bin"
+          "$bin" --version | grep -F "$XCODEGEN_VERSION"
+          dirname "$bin" >>"$GITHUB_PATH"
+      - name: Build the app and its tests
+        id: build
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "RUSTKET_MOCK_BIN=$PWD/mobile/ios/build/rustket-mock-rc" >>"$GITHUB_ENV"
+          mobile/ios/walks.sh build 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # Compiles and links the app with the device's library, unsigned. A branch has no such
+      # library: what breaks only there shows here, after the merge.
+      - name: Build the app for the device
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref == 'refs/heads/main' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -project mobile/ios/Rustket.xcodeproj -scheme Rustket -configuration Debug \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd-device" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+      # From here each step runs whatever became of the one before. walks.sh is the step's own
+      # process, not one of a pipe: only that one hears of the step's time limit, and what goes on
+      # after it would change the simulator's look under the next pass.
+      - name: Tests of the Kit and of the app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh tests
+      - name: Walk 1 (light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 1
+      - name: Walk 2 (dark, Russian)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 2
+      - name: Walk 3 (light, Thai, largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 3
+      # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
+      # here fails the job.
+      - name: Facts about this Xcode
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set +e +o pipefail
+          {
+            echo "== versions"
+            sw_vers
+            xcodebuild -version
+            xcrun swift --version 2>&1
+            xcrun simctl list devices | grep -F "$UDID"
+            echo "== start of the simulator"
+            cat "$RUNNER_TEMP/simulator.log"
+            app="$(find "$RUNNER_TEMP" mobile/ios/build "$HOME/Library/Developer/Xcode/DerivedData" \
+              -type d -name Rustket.app -path '*iphonesimulator*' -prune 2>/dev/null | head -1)"
+            echo "== linking: which binary carries the Rust library, and who loads it ($app)"
+            if [ -n "$app" ]; then
+              du -sh "$app" "$app"/Frameworks/*.framework
+              for binary in "$app"/Rustket "$app"/Rustket.debug.dylib "$app"/Frameworks/Rustket*.framework/Rustket*; do
+                [ -f "$binary" ] || continue
+                echo "$(basename "$binary"): $(nm "$binary" 2>/dev/null | grep -c ' [TtSs] _uniffi_rustket_ffi') exported functions of the facade"
+                otool -L "$binary" | grep -F Rustket
+              done
+            fi
+            echo "== the test process and the Mac's disk: files in the folder of the pictures"
+            find "$RUSTKET_SHOTS" -type f | sed "s|^$RUSTKET_SHOTS/||" | sort
+            echo "== what the tests printed (keychain backend, keyboard)"
+            grep -rhs 'RUSTKET_TEST ' "$RUNNER_TEMP/test.log" mobile/ios/build --include='*.log' | sort -u | head -40
+            echo "== keyboard"
+            defaults read com.apple.iphonesimulator ConnectHardwareKeyboard 2>&1
+            echo "== simctl ui"
+            xcrun simctl help ui 2>&1
+            for option in appearance content_size increase_contrast; do
+              echo "$option: $(xcrun simctl ui "$UDID" "$option" 2>&1)"
+            done
+          } >"$RUNNER_TEMP/facts.txt" 2>&1
+          cat "$RUNNER_TEMP/facts.txt"
+          # The app's size beside the library's.
+          sed -n '/^== linking/,/^== the test process/p' "$RUNNER_TEMP/facts.txt" | grep -E '^ *[0-9.]+[BKMG]' >>"$RUNNER_TEMP/sizes.txt"
+          exit 0
+      # As in mobile.yml. Errors of swiftc and failed XCTest assertions (path:line[:col]: error: ...) first,
+      # then the cargo-oriented script, which falls back to the log's tail.
+      - name: Annotate test failures
+        if: failure()
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null || py=python
+          [ -f "$RUNNER_TEMP/test.log" ] || exit 0
+          "$py" -I -c '
+          import re, sys
+          log = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1], encoding="utf-8", errors="replace").read())
+          seen = []
+          for m in re.finditer(r"^ *(\S+?:\d+(?::\d+)?: (?:fatal )?error: .*)$", log, re.M):
+              if m.group(1) not in seen:
+                  seen.append(m.group(1))
+          for line in seen[:5]:
+              print("::error title=swift::" + line.replace("%", "%25").replace("\r", ""))
+          ' "$RUNNER_TEMP/test.log"
+          "$py" -I .github/scripts/test-annotations.py "$RUNNER_TEMP/test.log"
+      # always(): also after a failure, and within the few minutes that GitHub leaves a job that was
+      # cancelled or ran out of time. Everybody can download an artifact of a public repository:
+      # the pictures show the mock server's invented workspace only.
+      - name: Collect the pictures
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios-pictures"
+          cd "$RUNNER_TEMP"
+          [ ! -d shots ] || cp -R shots/. ios-pictures/
+          if [ -z "$(find ios-pictures -name '*.png')" ]; then
+            find "$GITHUB_WORKSPACE/mobile/ios/build" -maxdepth 2 -type d -name '*shots*' -exec cp -R {} ios-pictures/ \;
+          fi
+          for file in test.log sizes.txt facts.txt simulator.log; do
+            [ ! -f "$file" ] || cp "$file" ios-pictures/
+          done
+          # The whole output of xcodebuild, simctl and the mock server: test.log has extracts.
+          mkdir ios-pictures/logs
+          find "$GITHUB_WORKSPACE/mobile/ios/build" -maxdepth 1 -type f -name 'walks-*.log' -exec cp {} ios-pictures/logs/ \;
+          echo "$(find ios-pictures -name '*.png' | wc -l) pictures"
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-pictures
+          path: ${{ runner.temp }}/ios-pictures
+          # A job that is started again replaces its pictures.
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error

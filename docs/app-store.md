@@ -276,7 +276,7 @@ needs a new number.
 ## Xcode pin
 
 `DEVELOPER_DIR` in `app-store.yml` (and the macOS jobs of `release.yml` and the
-`ios` job of `mobile.yml`) pins a
+`app` job of `ios.yml`) pins a
 **release** Xcode of the `macos-26` image, currently Xcode 26.6 (17F113, macOS
 SDK 26.5). App Store Connect rejects builds from beta Xcodes, and both the
 build job and `build.sh` fail when the Xcode path or `xcodebuild -version`

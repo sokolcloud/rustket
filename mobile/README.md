@@ -8,4 +8,5 @@ through the UniFFI facade `crates/rustket-ffi`.
 - [`ios/`](ios/README.md): SwiftUI app (XcodeGen spec). Builds on macOS with Xcode only;
   `ios/build-rust.sh` builds the XCFramework and the Swift bindings.
 - [`docs/mobile.md`](../docs/mobile.md): decisions, state, CI
-  (`.github/workflows/mobile.yml`) and the plans for push, localisation and lifecycle.
+  (`.github/workflows/mobile.yml` for Android, `ios.yml` for iOS) and the plans for push,
+  localisation and lifecycle.

@@ -188,7 +188,7 @@ entry under `## [Unreleased]` in `CHANGELOG.md`. To release X.Y.Z:
 2. Bump `version` in `[workspace.package]` of the root `Cargo.toml`, the
    versions of the path dependencies (`rocketchat`, `rustket-core`,
    `rustket-ui`), the `<release>` in `packaging/linux/rustket.metainfo.xml`
-   and `MARKETING_VERSION` in `mobile/ios/project.yml` (the Mobile workflow
+   and `MARKETING_VERSION` in `mobile/ios/project.yml` (the iOS workflow
    fails when it differs).
 3. Run `cargo test --workspace`: the packaging tests fail when `CHANGELOG.md`
    has no section for the new version. `packaging/release-notes.sh X.Y.Z`

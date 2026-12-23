@@ -1469,6 +1469,53 @@ fn app_icon_set() {
     assert!(read("packaging/macos/build.sh").contains("cp -R \"$MACOS/AppIcon.appiconset\""));
 }
 
+/// The iOS app's icon (examples/gen_icons.rs `--ios`): one opaque square that
+/// iOS cuts itself, with the Mac tile's gradient and its bubble's share.
+#[test]
+fn ios_app_icon() {
+    let dir = "mobile/ios/Rustket/Assets.xcassets/AppIcon.appiconset";
+    let json: serde_json::Value =
+        serde_json::from_str(&read(&format!("{dir}/Contents.json"))).unwrap();
+    let images = json["images"].as_array().unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0]["idiom"], "universal");
+    assert_eq!(images[0]["platform"], "ios");
+    assert_eq!(images[0]["size"], "1024x1024");
+    let file = images[0]["filename"].as_str().unwrap();
+    let data = bytes(&format!("{dir}/{file}"));
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&data))
+        .read_info()
+        .unwrap();
+    let info = reader.info();
+    assert_eq!((info.width, info.height), (1024, 1024));
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    assert_eq!(info.color_type, png::ColorType::Rgb, "no alpha channel");
+    assert!(info.trns.is_none(), "no transparent colour");
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    let pixel = |x: usize, y: usize| <[u8; 3]>::try_from(&buf[(y * 1024 + x) * 3..][..3]).unwrap();
+    for (x, y, want) in [
+        (0, 0, [0x3D, 0x8B, 0xFF]),
+        (1023, 0, [0x3D, 0x8B, 0xFF]),
+        (0, 1023, [0x0B, 0x4F, 0xC7]),
+        (1023, 1023, [0x0B, 0x4F, 0xC7]),
+    ] {
+        let got = pixel(x, y);
+        assert!(
+            got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
+            "corner {x},{y}: {got:02X?}, the gradient has {want:02X?}"
+        );
+    }
+    // The bubble: 671 units wide in the middle, 176.5 from either side.
+    let white: Vec<usize> = (0..1024 * 1024)
+        .filter(|i| buf[i * 3..][..3] == [255; 3])
+        .map(|i| i % 1024)
+        .collect();
+    let (left, right) = (white.iter().min().unwrap(), white.iter().max().unwrap());
+    assert!((176..=178).contains(left), "{left}");
+    assert!((845..=847).contains(right), "{right}");
+}
+
 /// packaging/macos/altool_result.py fails on errors whatever the exit code.
 #[cfg(unix)]
 #[test]

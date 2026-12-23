@@ -2,8 +2,10 @@
 # Builds the iOS static libraries of crates/rustket-ffi, generates the Swift
 # bindings and assembles build/RustketCoreFFI.xcframework for project.yml.
 #
-# env: RUSTKET_MOBILE_PROFILE (default: mobile), RUSTKET_CARGO_FLAGS (default
-# empty; CI passes --locked), CARGO_TARGET_DIR (default: <repo>/target).
+# env: RUSTKET_IOS_SLICES (default "device sim"; "sim" builds only what the
+# simulator needs, "device" only what a phone needs), RUSTKET_MOBILE_PROFILE
+# (default: mobile), RUSTKET_CARGO_FLAGS (default empty; CI passes --locked),
+# CARGO_TARGET_DIR (default: <repo>/target).
 #
 # Written for the bash 3.2 that macOS ships: no mapfile, and empty arrays are
 # expanded with ${a[@]+"${a[@]}"} because of set -u.
@@ -22,6 +24,17 @@ command -v xcodebuild >/dev/null 2>&1 || die "xcodebuild not found: install Xcod
 command -v cargo >/dev/null 2>&1 || die "cargo not found on PATH"
 command -v rustc >/dev/null 2>&1 || die "rustc not found on PATH"
 
+with_device=
+with_sim=
+for slice in ${RUSTKET_IOS_SLICES:-device sim}; do
+    case "$slice" in
+    device) with_device=1 ;;
+    sim) with_sim=1 ;;
+    *) die "RUSTKET_IOS_SLICES: unknown slice $slice (device, sim)" ;;
+    esac
+done
+[ -n "$with_device$with_sim" ] || die "RUSTKET_IOS_SLICES names no slice (device, sim)"
+
 profile="${RUSTKET_MOBILE_PROFILE:-mobile}"
 cargo_flags=()
 if [ -n "${RUSTKET_CARGO_FLAGS:-}" ]; then
@@ -37,7 +50,7 @@ sim_triple=aarch64-apple-ios-sim
 cd "$root"
 
 sysroot="$(rustc --print sysroot)"
-for triple in "$device_triple" "$sim_triple"; do
+for triple in ${with_device:+"$device_triple"} ${with_sim:+"$sim_triple"}; do
     [ -d "$sysroot/lib/rustlib/$triple" ] ||
         die "Rust target $triple is not installed (rustup target add $triple)"
 done
@@ -61,29 +74,44 @@ bindgen_out="$build/uniffi-out"
 xcframework="$build/RustketCoreFFI.xcframework"
 mkdir -p "$build"
 
-# --print native-static-libs is only printed when rustc runs, so the device
-# build always carries it (the extra argument is part of the fingerprint) and
-# its output is kept in a log to repeat the line at the end.
 native_log="$build/native-static-libs.log"
-echo "==> cargo rustc --target $device_triple (profile $profile)"
-cargo rustc ${cargo_flags[@]+"${cargo_flags[@]}"} -p rustket-ffi --lib --crate-type staticlib \
-    --profile "$profile" --target "$device_triple" -- --print native-static-libs 2>&1 |
-    tee "$native_log"
+libraries=()
+bindings_from=
 
-echo "==> cargo rustc --target $sim_triple (profile $profile)"
-cargo rustc ${cargo_flags[@]+"${cargo_flags[@]}"} -p rustket-ffi --lib --crate-type staticlib \
-    --profile "$profile" --target "$sim_triple"
+# Builds the library of one slice; further arguments go to cargo rustc.
+build_slice() {
+    local triple="$1"
+    shift
+    echo "==> cargo rustc --target $triple (profile $profile)"
+    cargo rustc ${cargo_flags[@]+"${cargo_flags[@]}"} -p rustket-ffi --lib --crate-type staticlib \
+        --profile "$profile" --target "$triple" "$@"
+}
 
-device_lib="$target_dir/$device_triple/$profile_dir/librustket_ffi.a"
-sim_lib="$target_dir/$sim_triple/$profile_dir/librustket_ffi.a"
-[ -f "$device_lib" ] || die "missing $device_lib"
-[ -f "$sim_lib" ] || die "missing $sim_lib"
+# Puts the library of a built slice into the XCFramework.
+add_slice() {
+    local library="$target_dir/$1/$profile_dir/librustket_ffi.a"
+    [ -f "$library" ] || die "missing $library"
+    libraries+=(-library "$library" -headers "$headers")
+    bindings_from="$library"
+}
+
+if [ -n "$with_device" ]; then
+    # --print native-static-libs is only printed when rustc runs, so the device
+    # build always carries it (the extra argument is part of the fingerprint) and
+    # its output is kept in a log to repeat the line at the end.
+    build_slice "$device_triple" -- --print native-static-libs 2>&1 | tee "$native_log"
+    add_slice "$device_triple"
+fi
+if [ -n "$with_sim" ]; then
+    build_slice "$sim_triple"
+    add_slice "$sim_triple"
+fi
 
 echo "==> Swift bindings"
 rm -rf "$bindgen_out" "$generated" "$headers"
 mkdir -p "$bindgen_out" "$generated" "$headers"
 cargo run -q ${cargo_flags[@]+"${cargo_flags[@]}"} -p rustket-uniffi-bindgen -- \
-    generate --language swift --out-dir "$bindgen_out" "$device_lib"
+    generate --language swift --out-dir "$bindgen_out" "$bindings_from"
 for f in RustketCore.swift RustketCoreFFI.h RustketCoreFFI.modulemap; do
     [ -f "$bindgen_out/$f" ] || die "the bindings generator did not write $f"
 done
@@ -95,18 +123,17 @@ rm -rf "$bindgen_out"
 
 echo "==> XCFramework"
 rm -rf "$xcframework"
-xcodebuild -create-xcframework \
-    -library "$device_lib" -headers "$headers" \
-    -library "$sim_lib" -headers "$headers" \
-    -output "$xcframework"
+xcodebuild -create-xcframework "${libraries[@]}" -output "$xcframework"
 
 echo "==> Done"
 echo "Swift bindings: $generated/RustketCore.swift"
 echo "XCFramework:    $xcframework"
-if grep -q 'native-static-libs' "$native_log"; then
+if [ -z "$with_device" ]; then
+    echo "Without the device's slice: only for the simulator."
+elif grep -q 'native-static-libs' "$native_log"; then
     echo "Native libraries the static library needs ($device_triple):"
     grep 'native-static-libs' "$native_log"
 else
     echo "rustc printed no native-static-libs line (the device library was up to date);"
-    echo "remove $device_lib and run again to see it."
+    echo "remove $target_dir/$device_triple/$profile_dir/librustket_ffi.a and run again to see it."
 fi
