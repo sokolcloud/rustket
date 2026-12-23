@@ -114,6 +114,7 @@ pub fn room_marks<'a>(
     ws: &mut Workspace,
     open: impl IntoIterator<Item = &'a str>,
 ) -> Vec<(String, RcDate)> {
+    ws.note_sync_started();
     ws.note_room_marks_read();
     open.into_iter()
         .filter_map(|rid| Some((rid.to_owned(), ws.timeline(rid)?.last_updated_at()?)))
@@ -190,6 +191,7 @@ pub fn apply_resync<E: Display>(
     let error = match delta {
         Ok(d) => {
             ws.apply_delta(d);
+            ws.note_sync_arrived();
             None
         }
         Err(e) => Some(e),
@@ -231,6 +233,7 @@ pub fn apply_initial_load(ws: &mut Workspace, data: InitialData) {
     // Realtime events received while the snapshot loaded are kept: the
     // workspace merges by `_updatedAt` and drops only older entries.
     ws.apply_initial(data);
+    ws.note_sync_arrived();
 }
 
 #[cfg(test)]

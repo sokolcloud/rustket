@@ -289,6 +289,33 @@ impl RoomEntry {
     }
 }
 
+/// What holds for a message written while its room was encrypted, whatever
+/// the room is later. Such a message is not written to disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seal {
+    /// It goes out encrypted or not at all.
+    Encrypted,
+    /// The room had no usable key: it goes out unencrypted only on the user's
+    /// word.
+    Asks,
+}
+
+/// Ids of pending messages the composers leave for the app's queue of
+/// unsent ones ([`Workspace::take_send_notes`]).
+#[derive(Debug, Clone, Default)]
+pub struct SendNotes {
+    /// Sent without an answer: the server may have them.
+    pub unanswered: HashSet<String>,
+    /// Written while the message before them (its id) was being sent, and
+    /// waiting only for that.
+    pub after: HashMap<String, String>,
+    /// To be sent now, whatever the queue waits for, and whether also
+    /// unencrypted into an encrypted room.
+    pub now: HashMap<String, bool>,
+    /// Nothing is sent by itself before this (UTC ms).
+    pub not_before: Option<i64>,
+}
+
 /// Key of a composer draft: a room or a thread inside it.
 pub type DraftKey = (String, Option<String>);
 
@@ -312,6 +339,9 @@ pub struct Workspace {
     /// Local messages not yet confirmed by the server, by `_id`; kept while their
     /// timelines are closed and merged back on open.
     outbox: HashMap<String, TimelineItem>,
+    /// Pending and scheduled messages written for an encrypted room, by id.
+    seals: HashMap<String, Seal>,
+    send_notes: SendNotes,
     /// Messages to send later (local only, see [`crate::scheduled`]).
     scheduled: crate::scheduled::ScheduledQueue,
     /// Scheduled messages dropped with their room: (room name, count).

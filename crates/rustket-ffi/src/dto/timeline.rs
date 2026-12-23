@@ -1297,7 +1297,7 @@ fn row_of(
         delivery: match state {
             DeliveryState::Sent => Delivery::Sent,
             DeliveryState::Sending => Delivery::Sending,
-            DeliveryState::Failed { error } => Delivery::Failed {
+            DeliveryState::Failed { error, .. } => Delivery::Failed {
                 error: cx
                     .failed
                     .get(&m.id)

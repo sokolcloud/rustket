@@ -197,6 +197,12 @@ room_timeline.not_sent:
   es: "Mensaje no enviado"
   th: "ส่งข้อความไม่สำเร็จ"
   zh: "消息未发送"
+room_timeline.not_sent_in_thread:
+  en: "Message not sent in a thread"
+  ru: "Не отправлено сообщение в треде"
+  es: "Mensaje no enviado en un hilo"
+  th: "ส่งข้อความในเธรดไม่สำเร็จ"
+  zh: "讨论串中有消息未发送"
 room_timeline.retry:
   en: "Retry"
   ru: "Повторить"

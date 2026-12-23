@@ -259,6 +259,14 @@ pub(super) fn outbox_in_flight(server: &ServerId, id: &str) -> bool {
     })
 }
 
+/// Whether message `id` is being sent, or its result is not applied yet.
+pub(crate) fn outbox_sending(server: &ServerId, id: &str) -> bool {
+    OUTBOX
+        .lock()
+        .ok()
+        .is_some_and(|m| m.contains_key(&(server.as_str().to_owned(), id.to_owned())))
+}
+
 /// Takes the finished sends of room `rid`.
 pub(super) fn outbox_take_done(
     server: &ServerId,

@@ -741,7 +741,7 @@ impl Thread {
                 let parent = self.tmid.clone();
                 self.items.prune(|mid| mid == parent || t.contains(mid));
                 tasks.push(self.items.follow_receipts(ctx).task.map(Msg::Item));
-                // An own reply being sent while scrolled up: jump down.
+                // An own reply written while scrolled up: jump down.
                 snap = self.follow.on_changes(t);
             }
             // The parent was deleted: the web closes the thread.

@@ -1611,7 +1611,18 @@ async fn failed_messages_retry_and_discard_through_the_outbox() {
             ))),
         );
         let _ = app.update(m);
-        assert_eq!(state(&app, id), Some(DeliveryState::Sending), "{id}");
+        // No session here: it waits for one.
+        assert!(
+            matches!(
+                state(&app, id),
+                Some(DeliveryState::Failed {
+                    waiting: Some(_),
+                    ..
+                })
+            ),
+            "{id}"
+        );
+        assert!(app.servers[&sid].cache.is_queued(id), "{id}");
     }
     let m = room_msg(
         &app,

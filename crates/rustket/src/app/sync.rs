@@ -555,6 +555,7 @@ fn start_sync(
         Fetch::Nothing => Task::none(),
         Fetch::Initial => {
             s.threads.sync_started(&s.workspace);
+            s.workspace.note_sync_started();
             Task::perform(
                 async move {
                     sync::initial_load(&rest)

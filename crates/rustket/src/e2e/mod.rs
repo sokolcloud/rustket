@@ -1099,7 +1099,7 @@ fn modal_update(s: &mut ServerState, msg: Message) -> (Task<Message>, Vec<Reques
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustket_core::config::ServerEntry;
 
@@ -1128,6 +1128,11 @@ mod tests {
     }
 
     const INSTANCE: u64 = 77;
+
+    /// Installs `mgr` as the running manager, without a worker behind it.
+    pub(crate) fn install(s: &mut ServerState, mgr: E2eManager) {
+        drop(with_manager(s, mgr));
+    }
 
     /// Installs `mgr` as the running manager; returns the worker's inbox.
     fn with_manager(s: &mut ServerState, mgr: E2eManager) -> mpsc::UnboundedReceiver<Input> {

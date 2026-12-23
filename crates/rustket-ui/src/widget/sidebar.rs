@@ -62,6 +62,9 @@ pub struct RoomListItemProps<Message> {
     pub density: Density,
     /// Flag mark after the title.
     pub flag: Option<FlagMark>,
+    /// Quiet mark of a room holding a message that was not sent: its hover
+    /// text.
+    pub unsent: Option<String>,
     pub on_press: Message,
 }
 
@@ -85,6 +88,7 @@ impl<Message> RoomListItemProps<Message> {
             typing_label: String::new(),
             density: Density::Extended,
             flag: None,
+            unsent: None,
             on_press,
         }
     }
@@ -177,6 +181,16 @@ pub fn row_fonts(look: IndicatorLook, bold: bool) -> (Font, Option<Font>) {
     }
 }
 
+/// The quiet mark of a message that was not sent (a room row, the header of a
+/// collapsed section), with its hover text.
+pub fn unsent_mark<'a, Message: 'a>(tip: String) -> Element<'a, Message> {
+    tooltip(
+        icon::sized(Icon::CircleAlert, 12.0).style(style::text_hint),
+        tip,
+        TooltipPosition::Bottom,
+    )
+}
+
 /// A sidebar row (Rocket.Chat density). Hover/selected backgrounds come from the style.
 pub fn room_list_item<'a, Message: Clone + 'a>(
     p: RoomListItemProps<Message>,
@@ -220,6 +234,9 @@ pub fn room_list_item<'a, Message: Clone + 'a>(
     );
     if let Some(mark) = &p.flag {
         title_row = title_row.push(flag_mark(mark, 12.0));
+    }
+    if let Some(tip) = &p.unsent {
+        title_row = title_row.push(unsent_mark(tip.clone()));
     }
     if p.is_muted {
         title_row = title_row.push(icon::sized(Icon::BellOff, 12.0).style(style::text_hint));

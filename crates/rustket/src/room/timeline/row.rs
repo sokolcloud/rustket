@@ -10,9 +10,10 @@ use rocketchat::{RcDate, ServerUrl};
 use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
 use rustket_core::config::UiPrefs;
+use rustket_core::e2e::outgoing::Blocked;
 use rustket_core::own_state::{self, OwnState};
 use rustket_core::room_list::Avatar;
-use rustket_core::timeline::{DeliveryState, TimelineItem};
+use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -71,6 +72,8 @@ pub(crate) struct RowFlags {
     /// The colour of the thread summary's unread dot (`Some` iff
     /// `thread_unread`; [`crate::room::timeline::parent_thread_kind`]).
     pub thread_kind: Option<BadgeKind>,
+    /// A reply of the message's thread was not sent.
+    pub thread_unsent: bool,
     /// Jumped-to message (permalink, search result).
     pub selected: bool,
     /// The list is selecting messages: checkboxes instead of the toolbar
@@ -813,6 +816,9 @@ pub(crate) fn build(
                 // The thread view shows the replies below the parent instead.
                 if *env.source == Source::Room {
                     p.thread_summary = thread_part(env, m, flags.thread_kind);
+                    if flags.thread_unsent {
+                        p.attachments.push(thread_unsent(&m.id));
+                    }
                 }
                 if let Some(d) = discussion_part(env, m) {
                     p.attachments.push(d);
@@ -834,7 +840,12 @@ pub(crate) fn build(
             crate::uikit::buttons::append(&mut entries, &apps);
             context_menu(row, entries)
         }
-        DeliveryState::Sending => {
+        // One that waits for another being sent is as good as being sent.
+        DeliveryState::Sending
+        | DeliveryState::Failed {
+            waiting: Some(WaitFor::InFlight),
+            ..
+        } => {
             p.is_pending = true;
             let el = message_row(p);
             if flags.picking {
@@ -843,33 +854,9 @@ pub(crate) fn build(
                 el
             }
         }
-        DeliveryState::Failed { .. } => {
-            // Error line with Retry and Discard side by side.
-            let link = |label: String, msg: Message| {
-                button(text(label).size(TEXT_CAPTION).font(font_semibold()))
-                    .padding([0, 4])
-                    .style(style::button_link)
-                    .on_press(msg)
-            };
-            p.attachments.push(
-                row![
-                    icon::sized(Icon::CircleAlert, 14.0).style(style::text_danger),
-                    text(t!("room_timeline.not_sent").into_owned())
-                        .size(TEXT_CAPTION)
-                        .style(style::text_danger),
-                    link(
-                        t!("room_timeline.retry").into_owned(),
-                        Message::Retry(m.id.clone())
-                    ),
-                    link(
-                        t!("room_timeline.discard").into_owned(),
-                        Message::Discard(m.id.clone())
-                    ),
-                ]
-                .spacing(SPACE_1)
-                .align_y(Alignment::Center)
-                .into(),
-            );
+        DeliveryState::Failed { error, waiting } => {
+            let texts = DeliveryTexts::of(error, *waiting, &rust_i18n::locale());
+            p.attachments.push(delivery_lines(texts, &m.id));
             let el = message_row(p);
             if flags.picking {
                 pick_row(el, &m.id, false, false)
@@ -878,6 +865,120 @@ pub(crate) fn build(
             }
         }
     }
+}
+
+/// What the row of a message that was not sent says.
+struct DeliveryTexts {
+    waits: bool,
+    label: String,
+    /// Below the line.
+    reason: String,
+    /// "Retry" or "Send now"; none while its room cannot be sent to.
+    again: Option<String>,
+    discard: String,
+}
+
+impl DeliveryTexts {
+    fn of(error: &str, waiting: Option<WaitFor>, locale: &str) -> Self {
+        let blocked = matches!(waiting, Some(WaitFor::Room(_) | WaitFor::Encryption));
+        let label = match waiting {
+            None => t!("room_timeline.not_sent", locale = locale),
+            Some(WaitFor::Connection | WaitFor::InFlight) => t!("cache.waiting", locale = locale),
+            Some(WaitFor::Earlier) => t!("cache.waiting_earlier", locale = locale),
+            Some(WaitFor::NextTry) => t!("cache.waiting_retry", locale = locale),
+            Some(WaitFor::RoomKey) => t!("cache.waiting_key_plain", locale = locale),
+            Some(WaitFor::Encryption) => t!("cache.waiting_encryption", locale = locale),
+            Some(WaitFor::Consent) => t!("cache.waiting_consent", locale = locale),
+            Some(WaitFor::Room(Blocked::NoKey)) => t!("cache.waiting_key", locale = locale),
+            Some(WaitFor::Room(Blocked::SettingsUnknown)) => {
+                t!("e2e.composer_settings_unknown", locale = locale)
+            }
+            Some(WaitFor::Room(Blocked::RoomUnknown)) => {
+                t!("e2e.composer_room_unknown", locale = locale)
+            }
+        };
+        let again = if waiting.is_some() {
+            t!("scheduled.send_now", locale = locale)
+        } else {
+            t!("room_timeline.retry", locale = locale)
+        };
+        Self {
+            waits: waiting.is_some(),
+            label: label.into_owned(),
+            reason: if waiting.is_some() {
+                String::new()
+            } else {
+                error.to_owned()
+            },
+            again: (!blocked).then(|| again.into_owned()),
+            discard: t!("room_timeline.discard", locale = locale).into_owned(),
+        }
+    }
+}
+
+/// A waiting message quietly says what it waits for; one left for the user
+/// says so in red, its reason below.
+fn delivery_lines(t: DeliveryTexts, id: &str) -> El {
+    let link = |label: String, msg: Message| {
+        button(text(label).size(TEXT_CAPTION).font(font_semibold()))
+            .padding([0, 4])
+            .style(style::button_link)
+            .on_press(msg)
+    };
+    let label = text(t.label)
+        .size(TEXT_CAPTION)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    let (mark, label) = if t.waits {
+        (
+            icon::sized(Icon::Clock, 14.0).style(style::text_hint),
+            label.style(style::text_secondary),
+        )
+    } else {
+        (
+            icon::sized(Icon::CircleAlert, 14.0).style(style::text_danger),
+            label.style(style::text_danger),
+        )
+    };
+    let mut line = row![
+        row![mark, label]
+            .spacing(SPACE_1)
+            .align_y(Alignment::Center)
+    ]
+    .spacing(SPACE_1)
+    .align_y(Alignment::Center);
+    if let Some(again) = t.again {
+        line = line.push(link(again, Message::Retry(id.to_owned())));
+    }
+    line = line.push(link(t.discard, Message::Discard(id.to_owned())));
+    let mut lines = column![line.wrap()];
+    if !t.reason.is_empty() {
+        lines = lines.push(
+            text(t.reason)
+                .size(TEXT_CAPTION)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .style(style::text_secondary),
+        );
+    }
+    lines.into()
+}
+
+/// Under a thread's parent: a reply in the thread was not sent. Opens it.
+fn thread_unsent(id: &str) -> El {
+    button(
+        row![
+            icon::sized(Icon::CircleAlert, 12.0).style(style::text_hint),
+            text(t!("room_timeline.not_sent_in_thread").into_owned())
+                .size(TEXT_CAPTION)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .style(style::text_secondary),
+        ]
+        .spacing(SPACE_1)
+        .align_y(Alignment::Center),
+    )
+    .padding(0)
+    .style(style::button_link)
+    .on_press(Message::OpenThread(id.to_owned()))
+    .into()
 }
 
 #[cfg(test)]
@@ -1392,7 +1493,10 @@ mod tests {
         }
         for state in [
             DeliveryState::Sending,
-            DeliveryState::Failed { error: "x".into() },
+            DeliveryState::Failed {
+                error: "x".into(),
+                waiting: None,
+            },
         ] {
             let mut item = own("m2", "ok", state);
             item.message.temp = Some(true);
@@ -1426,6 +1530,206 @@ mod tests {
             assert!(tips.contains(own_tip), "{mark:?}: {tips:?}");
             assert!(!tips.contains(other), "{mark:?}: {tips:?}");
         }
+    }
+
+    fn failed(id: &str, msg: &str, error: &str) -> TimelineItem {
+        let error = error.to_owned();
+        let waiting = None;
+        own(id, msg, DeliveryState::Failed { error, waiting })
+    }
+
+    fn waits(id: &str, msg: &str, waiting: WaitFor) -> TimelineItem {
+        let state = DeliveryState::Failed {
+            error: String::new(),
+            waiting: Some(waiting),
+        };
+        own(id, msg, state)
+    }
+
+    /// What the server answers to a send into an archived room.
+    fn refused_text() -> String {
+        crate::error::send_text(&rocketchat::Error::from_response(
+            400,
+            None,
+            br#"{"success":false,"error":"room_is_archived"}"#,
+        ))
+    }
+
+    /// A message left for the user says that it was not sent and why, with
+    /// the alert; one that is sent by itself says what it waits for, with a
+    /// clock, and offers "Send now" unless its room cannot be sent to.
+    #[test]
+    fn a_failed_row_says_why_and_a_waiting_one_that_it_waits() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let texts = |item: &TimelineItem| {
+            crate::tree_probe::texts(build(&env, item, RowFlags::default(), None, Utc::now()))
+        };
+        let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+        let alert = char::from(Icon::CircleAlert).to_string();
+        let clock = char::from(Icon::Clock).to_string();
+        let t = texts(&failed("m1", "ok", &refused_text()));
+        for s in [
+            "Message not sent",
+            "This room is archived.",
+            "Retry",
+            "Discard",
+            &alert,
+        ] {
+            assert!(has(&t, s), "{s}: {t:?}");
+        }
+        assert!(!has(&t, &clock) && !has(&t, "Send now"), "{t:?}");
+        for (waiting, says, now) in [
+            (
+                WaitFor::Connection,
+                "Waiting for the connection; sent automatically",
+                true,
+            ),
+            (
+                WaitFor::Earlier,
+                "Sent automatically after the message before it",
+                true,
+            ),
+            (
+                WaitFor::NextTry,
+                "Could not be sent yet; tried again automatically",
+                true,
+            ),
+            (
+                WaitFor::RoomKey,
+                "Waiting for the room's encryption key; “Send now” sends it unencrypted",
+                true,
+            ),
+            (
+                WaitFor::Room(Blocked::NoKey),
+                "Waiting for the room's encryption key; sent automatically",
+                false,
+            ),
+            (
+                WaitFor::Encryption,
+                "Only sent encrypted, and encryption is off here now; lost when you quit the app",
+                false,
+            ),
+            (
+                WaitFor::Consent,
+                "Encryption is off here now; “Send now” sends it unencrypted; lost when you quit the app",
+                true,
+            ),
+        ] {
+            let t = texts(&waits("m1", "ok", waiting));
+            assert!(has(&t, says) && has(&t, "Discard"), "{waiting:?}: {t:?}");
+            assert_eq!(has(&t, "Send now"), now, "{waiting:?}: {t:?}");
+            assert!(has(&t, &clock) && !has(&t, &alert), "{t:?}");
+            assert!(!has(&t, "Message not sent") && !has(&t, "Retry"), "{t:?}");
+        }
+        // Behind one that is being sent: as if it were being sent itself.
+        let t = texts(&waits("m1", "ok", WaitFor::InFlight));
+        let sending = texts(&own("m1", "ok", DeliveryState::Sending));
+        assert_eq!(t, sending);
+    }
+
+    /// Neither line runs out of a narrow row, in any language.
+    #[test]
+    fn delivery_lines_fit_a_narrow_row() {
+        let states = [
+            None,
+            Some(WaitFor::Connection),
+            Some(WaitFor::Earlier),
+            Some(WaitFor::NextTry),
+            Some(WaitFor::RoomKey),
+            Some(WaitFor::Encryption),
+            Some(WaitFor::Consent),
+            Some(WaitFor::Room(Blocked::NoKey)),
+            Some(WaitFor::Room(Blocked::RoomUnknown)),
+            Some(WaitFor::Room(Blocked::SettingsUnknown)),
+        ];
+        for locale in ["en", "ru", "es", "th", "zh"] {
+            let reason = t!("e2e.composer_room_unknown", locale = locale);
+            for waiting in states {
+                // The lines' own width: a row's text column.
+                for width in [130.0, 150.0, 180.0, 220.0, 300.0, 440.0] {
+                    let texts = DeliveryTexts::of(&reason, waiting, locale);
+                    let o = crate::tree_probe::overflow(delivery_lines(texts, "m1"), width, 400.0);
+                    let at = format!("{locale} {waiting:?} at {width}");
+                    assert!(o.overdrawn.is_empty(), "{at}: {:?}", o.overdrawn);
+                    assert_eq!(o.ink_beyond, 0, "{at}");
+                }
+            }
+        }
+    }
+
+    /// A reply that was not sent is found from its thread's parent, also from
+    /// one without replies yet.
+    #[test]
+    fn a_reply_that_was_not_sent_marks_its_parent() {
+        let parts = Parts::new();
+        let env = parts.env();
+        let says = "Message not sent in a thread";
+        for replies in [None, Some(2)] {
+            let mut item = own("m1", "ok", DeliveryState::Sent);
+            item.message.tcount = replies;
+            for unsent in [false, true] {
+                let flags = RowFlags {
+                    thread_unsent: unsent,
+                    ..RowFlags::default()
+                };
+                let row = || build(&env, &item, flags, None, Utc::now());
+                let t = crate::tree_probe::texts(row());
+                assert_eq!(t.iter().any(|t| t == says), unsent, "{t:?}");
+                if unsent {
+                    let pressed = crate::tree_probe::click_text(row(), says).expect("a button");
+                    assert!(
+                        matches!(&pressed[..], [Message::OpenThread(id)] if id == "m1"),
+                        "{pressed:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The row in every delivery state, wide and narrow, light and dark, into
+    /// `$RUSTKET_SHOT_DIR`. Switches the process-wide render mode: run it
+    /// alone (`cargo test -p rustket --lib delivery_pictures -- --ignored`).
+    #[test]
+    #[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+    fn delivery_pictures() {
+        use rustket_ui::theme::Mode;
+        let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+            return;
+        };
+        std::fs::create_dir_all(&dir).expect("shot dir");
+        rust_i18n::set_locale("en");
+        let parts = Parts::new();
+        let env = parts.env();
+        let items = [
+            own("m1", "This one is sent.", DeliveryState::Sent),
+            own("m2", "This one is being sent.", DeliveryState::Sending),
+            waits("m3", "This one waits.", WaitFor::Connection),
+            waits("m4", "This one waits for a key.", WaitFor::RoomKey),
+            failed("m5", "This one was refused.", &refused_text()),
+        ];
+        for mode in [Mode::Light, Mode::Dark] {
+            render::set_mode(mode);
+            for width in [600.0, 300.0] {
+                let mut col = iced::widget::Column::new().width(iced::Length::Fill);
+                for item in &items {
+                    let flags = RowFlags {
+                        thread_unsent: item.message.id == "m1",
+                        ..RowFlags::default()
+                    };
+                    col = col.push(build(&env, item, flags, None, Utc::now()));
+                }
+                let dark = mode == Mode::Dark;
+                let name = format!(
+                    "delivery-{}-{width}.png",
+                    if dark { "dark" } else { "light" }
+                );
+                let view: El = col.into();
+                crate::tree_probe::shoot_in(view, width, 500.0, &dir, &name, mode, None);
+            }
+        }
+        render::set_mode(Mode::Light);
     }
 
     /// One headed and three sequential own rows with read marks, unhovered

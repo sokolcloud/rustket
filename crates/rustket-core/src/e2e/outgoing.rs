@@ -7,6 +7,7 @@ use rocketchat::models::Message;
 use crate::Workspace;
 use crate::actions::{EditBlock, check_edit, plain_edit_block};
 use crate::e2e::{DecryptResult, E2eManager, E2eManagerError, E2eSettings, OutgoingEncrypted};
+use crate::timeline::WaitFor;
 
 /// How a message to a room goes out.
 #[derive(Debug, Clone)]
@@ -93,6 +94,37 @@ pub fn mode(ws: &Workspace, rid: &str) -> Mode {
     }
 }
 
+/// How pending message `m` goes out: as its room asks, except that a sealed
+/// one ([`Workspace::is_sealed`]) goes out encrypted or not at all, and one
+/// that asks first ([`Workspace::asks_before_plain`]) is [`Mode::Unencrypted`]
+/// also once its room is plain.
+pub fn message_mode(ws: &Workspace, m: &Message) -> Mode {
+    match mode(ws, &m.rid) {
+        Mode::Plain | Mode::Unencrypted if ws.is_sealed(&m.id) => Mode::Blocked,
+        Mode::Plain if ws.asks_before_plain(&m.id) => Mode::Unencrypted,
+        mode => mode,
+    }
+}
+
+/// Whether only what holds for message `m` itself ([`message_mode`]) keeps it
+/// back: others of its room go out as they are, and do not wait for it.
+pub fn held_by_seal(ws: &Workspace, m: &Message) -> bool {
+    match mode(ws, &m.rid) {
+        Mode::Plain => ws.is_sealed(&m.id) || ws.asks_before_plain(&m.id),
+        Mode::Unencrypted => ws.is_sealed(&m.id),
+        _ => false,
+    }
+}
+
+/// What message `m` with [`message_mode`] [`Mode::Blocked`] waits for.
+pub fn held_for(ws: &Workspace, m: &Message) -> WaitFor {
+    if matches!(mode(ws, &m.rid), Mode::Plain) {
+        WaitFor::Encryption
+    } else {
+        WaitFor::Room(blocked(ws, &m.rid))
+    }
+}
+
 /// Slash commands are not run in rooms that must stay encrypted (§2.1:
 /// `isSlashCommandAllowed`).
 pub fn slash_commands_blocked(ws: &Workspace, rid: &str) -> bool {
@@ -103,7 +135,7 @@ pub fn slash_commands_blocked(ws: &Workspace, rid: &str) -> bool {
 
 /// Why sending to a room is refused ([`Mode::Blocked`]), checked in this
 /// order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Blocked {
     /// The server's E2E settings are not loaded.
     SettingsUnknown,
@@ -129,6 +161,9 @@ pub fn blocked(ws: &Workspace, rid: &str) -> Blocked {
 pub enum SendRefusal {
     /// The room is [`Mode::Blocked`].
     Blocked(Blocked),
+    /// The message only goes out encrypted and encryption is off
+    /// ([`WaitFor::Encryption`]).
+    EncryptionOff,
     /// Encryption failed (no text of the message in it).
     Encrypt(E2eManagerError),
 }
@@ -238,18 +273,17 @@ pub fn encrypt_text(
     mgr.encrypt_edit(rid, text, None, is_group)
 }
 
-/// The encrypted form of a new message `text` for `rid`: `None` to send it as
-/// is, `Some(Err)` when it must not go out.
-pub fn prepare_send(
-    ws: &Workspace,
-    rid: &str,
-    text: &str,
-) -> Option<Result<OutgoingEncrypted, SendRefusal>> {
-    match mode(ws, rid) {
+/// The encrypted form of pending message `m`: `None` to send it as is,
+/// `Some(Err)` when it must not go out.
+pub fn prepare_send(ws: &Workspace, m: &Message) -> Option<Result<OutgoingEncrypted, SendRefusal>> {
+    match message_mode(ws, m) {
         Mode::Plain | Mode::Unencrypted => None,
-        Mode::Blocked => Some(Err(SendRefusal::Blocked(blocked(ws, rid)))),
+        Mode::Blocked => Some(Err(match held_for(ws, m) {
+            WaitFor::Room(b) => SendRefusal::Blocked(b),
+            _ => SendRefusal::EncryptionOff,
+        })),
         Mode::Encrypt(mgr) => {
-            Some(encrypt_text(&mgr, rid, text, &is_group(ws)).map_err(SendRefusal::Encrypt))
+            Some(encrypt_text(&mgr, &m.rid, &m.msg, &is_group(ws)).map_err(SendRefusal::Encrypt))
         }
     }
 }
@@ -390,6 +424,15 @@ mod tests {
         w
     }
 
+    fn new(text: &str) -> Message {
+        Message {
+            id: "n".into(),
+            rid: "r".into(),
+            msg: text.into(),
+            ..Default::default()
+        }
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     enum M {
         Plain,
@@ -456,7 +499,7 @@ mod tests {
             Blocked::RoomUnknown
         );
         assert_eq!(blocked_of(Some((true, false)), Encrypted), Blocked::NoKey);
-        let send = |settings, room| prepare_send(&ws(settings, room), "r", "secret");
+        let send = |settings, room| prepare_send(&ws(settings, room), &new("secret"));
         assert!(send(None, Plain).is_none());
         assert!(send(Some((true, true)), Encrypted).is_none());
         for (settings, room, want) in [
@@ -675,6 +718,160 @@ mod tests {
         assert!(matches!(upload_mode(&w, "r"), UploadMode::Plain));
     }
 
+    /// A message accepted or sent once while its room encrypted never gets a
+    /// plaintext form, whatever takes the encryption away; its seal lasts as
+    /// long as the message is pending or scheduled.
+    #[tokio::test]
+    async fn a_sealed_message_has_no_plaintext_form() {
+        let mgr = ready_manager().await;
+        let set = |w: &mut Workspace, id: &str, v: bool| {
+            let value = serde_json::json!(v);
+            let id = id.into();
+            let setting = Setting {
+                id,
+                value,
+                ..Default::default()
+            };
+            w.apply_setting(Change::Updated, setting);
+        };
+        let room = |w: &mut Workspace, encrypted: bool| {
+            let room = Room {
+                id: "r".into(),
+                t: RoomType::Private,
+                encrypted: Some(encrypted),
+                ..Default::default()
+            };
+            w.apply_room(Change::Updated, room);
+        };
+        let encrypting = || {
+            let mut w = ws(Some((true, true)), RoomIs::Encrypted);
+            w.set_e2e(Some(mgr.clone()));
+            w
+        };
+        let refusal = |w: &Workspace, m: &Message| match prepare_send(w, m) {
+            None => "plain",
+            Some(Ok(_)) => "encrypted",
+            Some(Err(SendRefusal::EncryptionOff)) => "off",
+            Some(Err(SendRefusal::Blocked(Blocked::NoKey))) => "no key",
+            Some(Err(_)) => "other",
+        };
+        let m = new("secret");
+        let plain = Message {
+            id: "p".into(),
+            ..new("readable")
+        };
+        for how in ["accepted", "sent", "scheduled"] {
+            let mut w = encrypting();
+            match how {
+                "accepted" => w.add_pending(m.clone()),
+                "sent" => {
+                    room(&mut w, false);
+                    w.add_pending(m.clone());
+                    assert!(!w.is_sealed("n"), "accepted by a plain room");
+                    room(&mut w, true);
+                    w.mark_pending_sending("r", None, "n");
+                }
+                _ => w.schedule_message(m.clone(), 1),
+            }
+            assert_eq!(refusal(&w, &m), "encrypted", "{how}");
+            assert!(!held_by_seal(&w, &m));
+            // The key went; the server allows plaintext.
+            w.set_e2e(None);
+            assert_eq!(refusal(&w, &m), "no key", "{how}");
+            assert_eq!(held_for(&w, &m), WaitFor::Room(Blocked::NoKey));
+            assert_eq!(refusal(&w, &plain), "plain");
+            // Off on the server, off in the room.
+            set(&mut w, "E2E_Enable", false);
+            assert_eq!(refusal(&w, &m), "off", "{how}");
+            set(&mut w, "E2E_Enable", true);
+            room(&mut w, false);
+            assert_eq!(refusal(&w, &m), "off", "{how}");
+            assert!(held_by_seal(&w, &m) && !held_by_seal(&w, &plain));
+            assert_eq!(held_for(&w, &m), WaitFor::Encryption);
+            assert_eq!(refusal(&w, &plain), "plain");
+        }
+        // Due, sent now, back as failed: the seal stays.
+        let mut w = encrypting();
+        w.schedule_message(m.clone(), 1);
+        room(&mut w, false);
+        for back in [false, true] {
+            if back {
+                w.return_failed_scheduled(m.clone(), "refused");
+                assert!(w.pending_messages("r").is_empty() && w.is_sealed("n"));
+                // The server names its id: the entry is still there.
+                w.apply_message(m.clone());
+                assert!(w.is_sealed("n"));
+                assert!(w.take_scheduled_now("n", 1).is_some());
+            } else {
+                assert_eq!(w.take_due_scheduled(1, true).send.len(), 1);
+            }
+            assert!(w.is_sealed("n"));
+            w.add_pending(m.clone());
+            assert_eq!(refusal(&w, &m), "off");
+        }
+        // Gone with the message.
+        w.discard_pending("r", None, "n");
+        assert!(!w.is_sealed("n"));
+        let mut w = encrypting();
+        w.add_pending(m.clone());
+        w.apply_message(m.clone());
+        assert!(!w.is_sealed("n"));
+        w.schedule_message(m, 1);
+        w.remove_scheduled("n");
+        assert!(!w.is_sealed("n"));
+    }
+
+    /// A new text of a scheduled message is written when it is saved: what the
+    /// room asks then stays, and is never weakened by a later edit.
+    #[tokio::test]
+    async fn a_new_text_of_a_scheduled_message_is_sealed_as_its_room_is() {
+        let mgr = ready_manager().await;
+        let room = |w: &mut Workspace, encrypted: bool| {
+            let room = Room {
+                id: "r".into(),
+                t: RoomType::Private,
+                encrypted: Some(encrypted),
+                ..Default::default()
+            };
+            w.apply_room(Change::Updated, room);
+        };
+        for (allowed, key, sealed) in [
+            (true, true, true),
+            (false, true, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let at = format!("{allowed} {key}");
+            let mut w = ws(Some((true, allowed)), RoomIs::Encrypted);
+            room(&mut w, false);
+            w.schedule_message(new("plain"), 1);
+            room(&mut w, true);
+            if key {
+                w.set_e2e(Some(mgr.clone()));
+            }
+            assert!(!w.set_scheduled_text("n", "plain"), "the same text");
+            assert!(!w.is_sealed("n") && !w.asks_before_plain("n"), "{at}");
+            assert!(w.set_scheduled_text("n", "secret"));
+            assert_eq!(w.is_sealed("n"), sealed, "{at}");
+            assert_eq!(w.asks_before_plain("n"), !sealed, "{at}");
+            room(&mut w, false);
+            let m = w.scheduled().get("n").unwrap().message.clone();
+            assert!(w.set_scheduled_text("n", "other"));
+            assert_eq!(w.is_sealed("n"), sealed, "{at}");
+            assert!(held_by_seal(&w, &m), "{at}");
+            match message_mode(&w, &m) {
+                Mode::Blocked => assert!(sealed, "{at}"),
+                Mode::Unencrypted => assert!(!sealed, "{at}"),
+                mode => panic!("{at}: {mode:?}"),
+            }
+        }
+        // The room is not known: it may be a plain one.
+        let mut w = ws(Some((true, false)), RoomIs::SubOnly);
+        w.schedule_message(new("plain"), 1);
+        assert!(w.set_scheduled_text("n", "text"));
+        assert!(w.asks_before_plain("n"));
+    }
+
     /// With the keys ready: sends and edits are encrypted, a text too large
     /// for the gate is told before, and an edit refuses what it cannot keep.
     #[tokio::test]
@@ -683,7 +880,7 @@ mod tests {
         let mut w = ws(Some((true, false)), RoomIs::Encrypted);
         w.set_e2e(Some(mgr.clone()));
         assert!(mode(&w, "r").manager().is_some());
-        let out = match prepare_send(&w, "r", "secret word") {
+        let out = match prepare_send(&w, &new("secret word")) {
             Some(Ok(out)) => out,
             other => panic!("not encrypted: {}", other.is_some()),
         };
@@ -697,7 +894,7 @@ mod tests {
             &long
         ));
         assert!(matches!(
-            prepare_send(&w, "r", &long),
+            prepare_send(&w, &new(&long)),
             Some(Err(SendRefusal::Encrypt(E2eManagerError::TooLarge)))
         ));
         let sent = Message {

@@ -318,6 +318,10 @@ pub struct RoomListItem {
     /// Invitation pending (`status: INVITED`).
     pub invited: bool,
     pub has_draft: bool,
+    /// The room holds a message that was not sent and is not sent by itself.
+    pub has_unsent: bool,
+    /// All of those are replies shown only in their threads.
+    pub unsent_in_thread: bool,
     pub last_activity: Option<RcDate>,
     pub preview: Option<Preview>,
 }
@@ -779,6 +783,7 @@ fn build_item(ws: &Workspace, e: &RoomEntry, opts: &RoomListOptions) -> RoomList
     };
     let group_dm = kind == RoomKind::GroupDirect;
     let sub = e.sub.as_ref();
+    let unsent = ws.rooms_with_unsent().get(&rid).copied();
     let flag = (kind != RoomKind::Omnichannel)
         .then(|| ws.room_flag(&rid))
         .flatten();
@@ -801,6 +806,8 @@ fn build_item(ws: &Workspace, e: &RoomEntry, opts: &RoomListOptions) -> RoomList
         encrypted: e.is_encrypted(),
         invited: sub.and_then(|s| s.status.as_deref()) == Some("INVITED"),
         has_draft: ws.draft(&rid, None).is_some(),
+        has_unsent: unsent.is_some(),
+        unsent_in_thread: unsent == Some(true),
         last_activity: e.last_activity(),
         preview: e
             .room
@@ -2897,6 +2904,54 @@ mod tests {
         assert!(i.invited && i.has_draft);
         assert_eq!(s[1].items[0].kind, RoomKind::GroupDirect);
         assert!(!s[1].items[0].has_draft);
+    }
+
+    /// Only a message left for the user marks its room, not one that is
+    /// being sent or waits to be sent by itself.
+    #[test]
+    fn a_failed_message_marks_its_room() {
+        let mut ws = ws_with(vec![
+            (sub("a", "a", RoomType::Channel), None),
+            (sub("b", "b", RoomType::Channel), None),
+        ]);
+        let m = ws.new_local_message("a", "text", Some("t"), false);
+        let id = m.id.clone();
+        let marked = |ws: &Workspace| -> Vec<bool> {
+            compute(ws, &RoomListOptions::default(), "")[0]
+                .items
+                .iter()
+                .map(|i| i.has_unsent)
+                .collect()
+        };
+        ws.add_pending(m);
+        assert_eq!(marked(&ws), [false, false]);
+        ws.mark_pending_waiting("a", Some("t"), &id, crate::timeline::WaitFor::Connection);
+        assert_eq!(marked(&ws), [false, false]);
+        assert!(ws.rooms_with_unsent().is_empty());
+        ws.mark_pending_failed("a", Some("t"), &id, "refused");
+        assert_eq!(marked(&ws), [true, false]);
+        assert_eq!(ws.rooms_with_unsent().get("a"), Some(&true));
+        assert!(ws.thread_has_unsent("t") && !ws.thread_has_unsent("u"));
+        // Waiting for encryption that is off: it may never be on again.
+        for (waiting, marks) in [
+            (crate::timeline::WaitFor::Encryption, true),
+            (crate::timeline::WaitFor::RoomKey, false),
+            (crate::timeline::WaitFor::Consent, true),
+        ] {
+            ws.mark_pending_waiting("a", Some("t"), &id, waiting);
+            assert_eq!(marked(&ws), [marks, false], "{waiting:?}");
+            assert_eq!(ws.thread_has_unsent("t"), marks, "{waiting:?}");
+        }
+        ws.mark_pending_failed("a", Some("t"), &id, "refused");
+        // One in the room itself: the mark is no longer about a thread only.
+        let own = ws.new_local_message("a", "text", None, false);
+        let own_id = own.id.clone();
+        ws.add_pending(own);
+        ws.mark_pending_failed("a", None, &own_id, "refused");
+        assert_eq!(ws.rooms_with_unsent().get("a"), Some(&false));
+        ws.discard_pending("a", None, &own_id);
+        ws.discard_pending("a", Some("t"), &id);
+        assert_eq!(marked(&ws), [false, false]);
     }
 
     #[test]

@@ -220,6 +220,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sooner. They no longer wait for the server's settings, permissions and
   emoji, and one of these that fails or hangs is asked again by itself while
   what was known before stays in use. All settings now come in one request.
+- Desktop app: a message sent while the connection breaks (the first one
+  after the computer woke up, or while the server restarts) no longer stays
+  "Message not sent": it waits and is sent again by itself, after a look
+  whether the server has it already, so that it does not arrive twice, and
+  the messages written after it do not overtake it. After a restart of the
+  app too, except in encrypted rooms, whose unsent messages are not kept.
+  "Retry" looks first as well.
+- Desktop app: a message that waits says for what (the connection, the
+  message before it, the room's encryption key), with a clock, "Send now" and
+  "Discard", where it said "Message not sent"; a message the server refused
+  shows the reason. A room that holds a message that was not sent has a small
+  grey mark in the room list, also on the header of a collapsed section, and
+  a thread that holds one has it below its first message.
+- Desktop app: an error page of a proxy in front of the server is no longer
+  shown as its HTML source in error texts.
 - Desktop app: after sleep, and after a change of the network (another Wi-Fi,
   a dock, a VPN), it reconnects within seconds. Before, it could show itself
   as connected for up to 40 seconds, and the first message or room opened then

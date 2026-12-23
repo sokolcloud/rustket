@@ -121,25 +121,38 @@ impl UpdateCtx<'_> {
     }
 }
 
-/// Results for a room view that is gone (room switched or closed): uploads
-/// and replies of its composers still settle (see
-/// [`composer::orphan_result`]); anything else is dropped.
-pub fn orphan_result(m: Message, ws: &mut Workspace) -> Vec<Effect> {
-    match m {
-        // The room composer settles its text sends from the outbox when the
-        // room opens again; uploads report here.
-        Message::Composer(composer::Message::Upload(u)) => {
-            upload::orphan_result(u, ws).into_iter().collect()
+impl Message {
+    /// The message whose send this is the result of.
+    pub fn sent_id(&self) -> Option<&str> {
+        match self {
+            Message::Composer(composer::Message::Sent(id, _))
+            | Message::Panel(panel::Message::Body(
+                _,
+                panel::BodyMsg::Thread(panel::thread::Msg::Composer(composer::Message::Sent(
+                    id,
+                    _,
+                ))),
+            )) => Some(id),
+            _ => None,
         }
-        Message::Composer(composer::Message::PollReacted(Err(e))) => vec![Effect::Toast(
-            BannerKind::Error,
-            t!("poll.reactions_failed").into_owned(),
-            e.user_text(),
-        )],
-        Message::Panel(panel::Message::Body(
+    }
+}
+
+/// Results for a room view that is gone (room switched or closed): messages,
+/// replies and uploads of its composers still settle (see
+/// [`composer::orphan_result`]); anything else is dropped.
+pub fn orphan_result(
+    m: Message,
+    server: &rustket_core::ServerId,
+    rid: &str,
+    ws: &mut Workspace,
+) -> Vec<Effect> {
+    match m {
+        Message::Composer(m)
+        | Message::Panel(panel::Message::Body(
             _,
-            panel::BodyMsg::Thread(panel::thread::Msg::Composer(composer::Message::Upload(u))),
-        )) => upload::orphan_result(u, ws).into_iter().collect(),
+            panel::BodyMsg::Thread(panel::thread::Msg::Composer(m)),
+        )) => composer::orphan_result(m, server, rid, ws),
         _ => Vec::new(),
     }
 }

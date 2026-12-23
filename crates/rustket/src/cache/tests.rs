@@ -4,6 +4,8 @@ use iced::futures::StreamExt;
 use rocketchat::ServerUrl;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use rustket_core::e2e::E2eManager;
+
 use super::*;
 
 /// A blip at the due time of an unattended message (scheduled, written
@@ -18,12 +20,10 @@ fn transient_send_failures_are_tried_again() {
         message: None,
         details: None,
     };
-    assert!(retries(&blip, true, 0));
-    assert!(retries(&blip, true, MAX_SEND_TRIES - 1));
-    assert!(!retries(&blip, true, MAX_SEND_TRIES), "given up");
-    assert!(retries(&blip, false, MAX_SEND_TRIES), "skipped: not a try");
-    assert!(!retries(&refused, true, 0));
-    assert!(!retries(&refused, false, 0));
+    assert!(retries(&blip, 0));
+    assert!(retries(&blip, MAX_SEND_TRIES - 1));
+    assert!(!retries(&blip, MAX_SEND_TRIES), "given up");
+    assert!(!retries(&refused, 0));
     assert_eq!(retry_delay_ms(1, &blip), 15_000);
     assert_eq!(retry_delay_ms(2, &blip), 30_000);
     assert_eq!(retry_delay_ms(30, &blip), 300_000);
@@ -129,6 +129,7 @@ fn queued(id: &str, rid: &str, ms: i64, check_deleted: bool) -> QueuedSend {
         },
         enc: None,
         check_deleted,
+        by_user: false,
     }
 }
 
@@ -138,10 +139,12 @@ fn queued(id: &str, rid: &str, ms: i64, check_deleted: bool) -> QueuedSend {
 fn close_aborts_the_queued_send() {
     let mut s = thread_server();
     let (_task, handle) = Task::<Message>::future(std::future::pending()).abortable();
-    s.cache.send_task = Some(handle.clone());
+    s.cache.sending.insert("m".into(), handle.clone());
+    crate::room::composer::outbox_start(&s.id, "a", "m");
     close(&mut s);
+    assert!(!crate::room::composer::outbox_sending(&s.id, "m"));
     assert!(handle.is_aborted());
-    assert!(s.cache.send_task.is_none());
+    assert!(s.cache.sending.is_empty());
 }
 
 fn thread_server() -> ServerState {
@@ -376,18 +379,19 @@ fn a_suspension_does_not_record_running_uploads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn queued_messages_go_out_in_order_one_at_a_time() {
+async fn a_queued_message_is_looked_up_when_it_may_be_there() {
     let (server, log) = stub(answer).await;
     let tls = crate::session::tls_for(&[]).unwrap();
     let rest = RestClient::new(server, &tls).unwrap();
     let items = vec![
         queued("a", "R1", 1_000, false),
         queued("bad", "R1", 2_000, false),
-        queued("c", "R1", 3_000, false),
-        queued("d", "R2", 4_000, false),
         queued("gone", "R3", 5_000_000, true),
     ];
-    let results: Vec<Sent> = send_in_order(rest, items).collect().await;
+    let mut results = Vec::new();
+    for q in items {
+        results.push(send_one(rest.clone(), q).await);
+    }
     let got: Vec<(&str, &str)> = results
         .iter()
         .map(|r| {
@@ -395,20 +399,13 @@ async fn queued_messages_go_out_in_order_one_at_a_time() {
                 Outcome::Sent(_) => "sent",
                 Outcome::Deleted => "deleted",
                 Outcome::Failed(_) => "failed",
-                Outcome::Skipped(_) => "skipped",
             };
             (r.id.as_str(), o)
         })
         .collect();
     assert_eq!(
         got,
-        vec![
-            ("a", "sent"),
-            ("bad", "failed"),
-            ("c", "skipped"),
-            ("d", "sent"),
-            ("gone", "deleted"),
-        ]
+        vec![("a", "sent"), ("bad", "failed"), ("gone", "deleted")]
     );
     let calls: Vec<String> = log
         .lock()
@@ -431,7 +428,6 @@ async fn queued_messages_go_out_in_order_one_at_a_time() {
             "/api/v1/chat.sendMessage bad",
             // A failed send checks whether the message exists.
             "/api/v1/chat.getMessage",
-            "/api/v1/chat.sendMessage d",
             // Possibly delivered before quitting: looked up, then the
             // deletions; never sent again.
             "/api/v1/chat.getMessage",
@@ -1417,4 +1413,1255 @@ async fn a_late_open_of_a_removed_server_is_deleted() {
         let _ = update(&mut e.app, m);
     }
     assert!(!e.app.offline.purged.busy(&e.dir));
+}
+
+// --- a message sent while the connection breaks: typed into the composer of
+// a real app with a real session, against a server that fails as told ---
+
+/// What the server does with one `chat.sendMessage`.
+#[derive(Clone, Copy)]
+enum Answer {
+    Store,
+    /// The connection breaks before the message is read.
+    Reset,
+    /// The message is stored, the connection breaks before the answer.
+    StoreAndReset,
+    /// The message is stored, the connection breaks within the answer.
+    StoreAndCut,
+    /// The server is down behind its proxy.
+    BadGateway,
+    Refuse,
+    /// The rate limit turned it away.
+    Limit,
+    /// Nothing comes until [`Live::release`], then the connection breaks.
+    Hang,
+    /// The message is stored, its answer comes at [`Live::release`].
+    Late,
+    /// Refused at [`Live::release`].
+    LateRefuse,
+}
+
+/// What the server does with one `chat.getMessage`.
+#[derive(Clone, Copy)]
+enum Look {
+    /// The server is down behind its proxy.
+    BadGateway,
+    /// The message was deleted, and the server keeps such messages.
+    Hidden,
+}
+
+#[derive(Default)]
+struct Chat {
+    /// The answers to the next sends; [`Answer::Store`] once empty.
+    plan: std::collections::VecDeque<Answer>,
+    /// The answers to the next look-ups; the message as stored once empty.
+    looks: std::collections::VecDeque<Look>,
+    /// `chat.syncMessages` is refused.
+    no_sync: bool,
+    /// The request being answered is held back ([`Answer::Hang`]).
+    hang: bool,
+    /// Texts and messages in the order they were stored.
+    stored: Vec<serde_json::Value>,
+    /// `send <text>`, `get <id>`, `sync`.
+    calls: Vec<String>,
+    /// The bodies of the sends.
+    bodies: Vec<String>,
+}
+
+impl Chat {
+    fn texts(&self) -> Vec<&str> {
+        self.stored
+            .iter()
+            .map(|m| m["msg"].as_str().unwrap_or_default())
+            .collect()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.calls.iter().filter(|c| c.starts_with(call)).count()
+    }
+
+    /// The body of an answer (`None`: the connection breaks) and whether it
+    /// is cut.
+    fn answer(&mut self, path: &str, body: &str) -> Option<(u16, String, bool)> {
+        let error = |status, e: &str| {
+            let body = serde_json::json!({"success": false, "error": e});
+            Some((status, body.to_string(), false))
+        };
+        if path.contains("chat.sendMessage") {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            let m = v["message"].clone();
+            let text = m["msg"].as_str().unwrap_or_default();
+            self.calls.push(format!("send {text}"));
+            self.bodies.push(body.to_owned());
+            let plan = self.plan.pop_front().unwrap_or(Answer::Store);
+            match plan {
+                Answer::Reset => return None,
+                Answer::BadGateway => return Some((502, "<html></html>".into(), false)),
+                Answer::Refuse => return error(403, "error-not-allowed"),
+                Answer::Limit => return error(429, "error-too-many-requests"),
+                Answer::Hang => {
+                    self.hang = true;
+                    return None;
+                }
+                Answer::Late => self.hang = true,
+                Answer::LateRefuse => {
+                    self.hang = true;
+                    return error(403, "error-not-allowed");
+                }
+                Answer::Store | Answer::StoreAndReset | Answer::StoreAndCut => {}
+            }
+            // As the server: a second message with an id fails.
+            if self.stored.iter().any(|s| s["_id"] == m["_id"]) {
+                return error(400, "duplicate");
+            }
+            let mut m = m;
+            m["u"] = serde_json::json!({"_id": UID, "username": UID});
+            m["ts"] = serde_json::json!(RcDate::now().to_iso());
+            m["_updatedAt"] = m["ts"].clone();
+            self.stored.push(m.clone());
+            let ok = serde_json::json!({"success": true, "message": m}).to_string();
+            return match plan {
+                Answer::StoreAndReset => None,
+                Answer::StoreAndCut => Some((200, ok, true)),
+                _ => Some((200, ok, false)),
+            };
+        }
+        if let Some((_, id)) = path.split_once("chat.getMessage?msgId=") {
+            self.calls.push(format!("get {id}"));
+            let look = self.looks.pop_front();
+            if let Some(Look::BadGateway) = look {
+                return Some((502, "<html></html>".into(), false));
+            }
+            return match self.stored.iter().find(|m| m["_id"] == id) {
+                Some(m) => {
+                    let mut m = m.clone();
+                    if let Some(Look::Hidden) = look {
+                        m["_hidden"] = true.into();
+                    }
+                    let ok = serde_json::json!({"success": true, "message": m});
+                    Some((200, ok.to_string(), false))
+                }
+                None => error(400, "not found"),
+            };
+        }
+        if path.contains("chat.syncMessages") {
+            self.calls.push("sync".into());
+            if self.no_sync {
+                return error(400, "refused");
+            }
+            let ok = r#"{"success":true,"result":{"updated":[],"deleted":[]}}"#;
+            return Some((200, ok.into(), false));
+        }
+        if path.contains("/api/v1/me") {
+            let ok = serde_json::json!({"success": true, "_id": UID, "username": UID});
+            return Some((200, ok.to_string(), false));
+        }
+        error(400, "not here")
+    }
+}
+
+type SharedChat = Arc<Mutex<Chat>>;
+type Gate = Arc<tokio::sync::Semaphore>;
+
+async fn chat_server(plan: &[Answer]) -> (ServerUrl, SharedChat, Gate) {
+    let chat = SharedChat::default();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    chat.lock().unwrap().plan.extend(plan);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (shared, held) = (chat.clone(), gate.clone());
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(serve_chat(sock, shared.clone(), held.clone()));
+        }
+    });
+    let url = ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    (url, chat, gate)
+}
+
+async fn serve_chat(mut sock: tokio::net::TcpStream, chat: SharedChat, gate: Gate) {
+    let mut head = [0u8; 16];
+    let n = sock.peek(&mut head).await.unwrap_or(0);
+    if head[..n].starts_with(b"GET /websocket") || head[..n].starts_with(b"GET /sockjs") {
+        return crate::workspace::service_sync::tests::serve_ddp(sock).await;
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let (path, body) = loop {
+        match sock.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let len = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
+        if body.len() >= len {
+            let path = head.split_whitespace().nth(1).unwrap_or_default();
+            break (path.to_owned(), body.to_owned());
+        }
+    };
+    let (answer, hang) = {
+        let mut chat = chat.lock().unwrap();
+        let answer = chat.answer(&path, &body);
+        (answer, std::mem::take(&mut chat.hang))
+    };
+    if hang {
+        gate.acquire().await.unwrap().forget();
+    }
+    let Some((status, body, cut)) = answer else {
+        return;
+    };
+    let shown = if cut {
+        &body[..body.len() / 2]
+    } else {
+        &body[..]
+    };
+    let resp = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{shown}",
+        body.len()
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+}
+
+/// An [`Env`] whose tasks run and whose app gets what they produce.
+struct Live {
+    e: Env,
+    url: ServerUrl,
+    chat: SharedChat,
+    gate: Gate,
+    tx: tokio::sync::mpsc::UnboundedSender<Message>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Message>,
+}
+
+impl Live {
+    /// Signed in, connected, rooms `a` and `b` loaded, `a` open.
+    async fn new(plan: &[Answer]) -> Self {
+        let (url, chat, gate) = chat_server(plan).await;
+        let mut e = Env::new();
+        e.open().await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut l = Self {
+            e,
+            url,
+            chat,
+            gate,
+            tx,
+            rx,
+        };
+        l.connect().await;
+        l
+    }
+
+    async fn connect(&mut self) {
+        let session = crate::workspace::service_sync::tests::session_of(&self.url).await;
+        load_initial(self.e.ws(), &["a", "b"]);
+        self.e.sm().session = Some(session);
+        self.connection(ConnectionState::Connected);
+        let sid = self.e.sid.clone();
+        let task = self.e.app.open_room(&sid, "a");
+        self.run(task);
+    }
+
+    fn connection(&mut self, c: ConnectionState) {
+        self.e.ws().apply_connection(c);
+    }
+
+    fn run(&self, task: Task<Message>) {
+        if let Some(mut s) = iced_runtime::task::into_stream(task) {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                while let Some(a) = s.next().await {
+                    if let iced_runtime::Action::Output(m) = a {
+                        let _ = tx.send(m);
+                    }
+                }
+            });
+        }
+    }
+
+    fn update(&mut self, m: Message) {
+        let task = self.e.app.update(m);
+        self.run(task);
+    }
+
+    fn compose(&mut self, m: crate::room::composer::Message) {
+        let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
+        let m = crate::room::Message::Composer(m);
+        self.update(Message::Room(sid, epoch, "a".into(), m));
+    }
+
+    /// Types `text` in room `a` and presses Enter.
+    fn send(&mut self, text: &str) {
+        use iced::widget::text_editor::{Action, Edit};
+        for c in text.chars() {
+            self.compose(crate::room::composer::Message::Editor(Action::Edit(
+                Edit::Insert(c),
+            )));
+        }
+        self.compose(crate::room::composer::Message::Send);
+    }
+
+    /// "Retry" or "Send now" on the row of the message with `text`.
+    fn again(&mut self, text: &str) {
+        let id = self.item(text).unwrap().message.id;
+        let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
+        let m = crate::room::Message::Timeline(crate::room::timeline::Message::Item(
+            crate::room::timeline::ItemMsg::Retry(id),
+        ));
+        self.update(Message::Room(sid, epoch, "a".into(), m));
+    }
+
+    fn item(&self, text: &str) -> Option<rustket_core::timeline::TimelineItem> {
+        self.e
+            .s()
+            .workspace
+            .outbox_items()
+            .find(|i| i.message.msg == text)
+            .cloned()
+    }
+
+    fn waits(&self, text: &str) -> bool {
+        self.item(text).is_some_and(|i| i.is_waiting())
+    }
+
+    fn unsent(&self, text: &str) -> bool {
+        self.item(text).is_some_and(|i| i.is_unsent())
+    }
+
+    /// Runs the app until `ok` holds.
+    async fn until(&mut self, what: &str, ok: impl Fn(&Self) -> bool) {
+        let end = tokio::time::Instant::now() + WAIT;
+        while !ok(self) {
+            let states: Vec<_> = self
+                .e
+                .s()
+                .workspace
+                .outbox_items()
+                .map(|i| (i.message.msg.clone(), i.state.clone()))
+                .collect();
+            let calls = self.chat.lock().unwrap().calls.clone();
+            let m = tokio::time::timeout_at(end, self.rx.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out: {what}; {states:?}; {calls:?}"));
+            self.update(m.unwrap());
+        }
+    }
+
+    /// Waits until the server got `call` (the app gets no message then).
+    async fn until_called(&self, call: &str) {
+        wait_until(call, || self.count(call) == 1).await;
+    }
+
+    async fn until_sent(&mut self) {
+        self.until("everything is sent", |l| {
+            l.e.s().workspace.outbox_items().count() == 0
+        })
+        .await;
+    }
+
+    /// The wait before the next try is over.
+    fn retry_due(&mut self) {
+        assert!(self.retry_pending(), "no wait to end");
+        let c = &mut self.e.sm().cache;
+        c.retry.clear();
+        c.paused = None;
+        self.update(Message::Noop);
+    }
+
+    fn retry_pending(&self) -> bool {
+        self.e.s().cache.retry_at(0).is_some()
+    }
+
+    fn waiting(&self, text: &str) -> Option<WaitFor> {
+        self.item(text).and_then(|i| i.waiting())
+    }
+
+    /// One hanging request ends.
+    fn release(&self) {
+        self.gate.add_permits(1);
+    }
+
+    /// E2E is on, the server allows plaintext, no key is loaded.
+    fn allow_plaintext(&mut self) {
+        for id in ["E2E_Enable", "E2E_Allow_Unencrypted_Messages"] {
+            self.setting(id, true);
+        }
+    }
+
+    fn setting(&mut self, id: &str, value: bool) {
+        let setting = rocketchat::models::Setting {
+            id: id.into(),
+            value: value.into(),
+            ..Default::default()
+        };
+        self.e.ws().apply_setting(Change::Updated, setting);
+    }
+
+    fn encrypt_room(&mut self) {
+        self.e.ws().apply_room(Change::Updated, encrypted_a());
+    }
+
+    fn stored(&self) -> Vec<String> {
+        let chat = self.chat.lock().unwrap();
+        chat.texts().iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    fn count(&self, call: &str) -> usize {
+        self.chat.lock().unwrap().count(call)
+    }
+}
+
+/// The first message after the lid opened: the old connection is reset, the
+/// message goes out again by itself, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_connection_breaks_is_sent_again_by_itself() {
+    let mut l = Live::new(&[Answer::Reset]).await;
+    l.send("hello");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+    assert_eq!((l.count("send"), l.count("get")), (2, 1), "looked up first");
+}
+
+/// The message arrived, its answer did not (or broke off): it is found and
+/// never posted again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_answer_is_lost_is_not_sent_twice() {
+    for lost in [Answer::StoreAndReset, Answer::StoreAndCut] {
+        let mut l = Live::new(&[lost]).await;
+        l.send("hello");
+        l.until_sent().await;
+        assert_eq!(l.stored(), ["hello"]);
+        assert_eq!((l.count("send"), l.count("get")), (1, 1));
+    }
+}
+
+/// The room is left before the send fails: it does not wait for the room to
+/// be opened again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_of_a_left_room_is_sent_again_too() {
+    let mut l = Live::new(&[Answer::Reset]).await;
+    l.send("hello");
+    let sid = l.e.sid.clone();
+    let task = l.e.app.open_room(&sid, "b");
+    l.run(task);
+    assert!(!l.e.s().rooms.contains_key("a"), "room a is closed");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
+/// A refusal stays with its reason until the user sends it again, which goes
+/// through the queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_message_stays_failed_until_retry() {
+    let mut l = Live::new(&[Answer::Refuse]).await;
+    l.send("hello");
+    l.until("refused", |l| l.unsent("hello")).await;
+    l.update(Message::Noop);
+    let item = l.item("hello").unwrap();
+    assert!(!l.e.s().cache.is_queued(&item.message.id));
+    let DeliveryState::Failed { error, .. } = item.state else {
+        panic!("{:?}", item.state);
+    };
+    assert_eq!(error, t!("room_composer.block.not_allowed"));
+    assert_eq!(l.count("send"), 1, "not sent again by itself");
+    l.again("hello");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
+/// A server that stays down: tried again after a wait, "Send now" does not
+/// wait, and after enough tries the message is left to the user.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_down_is_tried_again_and_send_now_does_not_wait() {
+    let tries = MAX_SEND_TRIES as usize;
+    let mut l = Live::new(&vec![Answer::BadGateway; tries + 4]).await;
+    let waiting = |n: usize| move |l: &Live| l.count("send") == n && l.waits("hello");
+    let pending = |l: &Live| l.retry_pending();
+    l.send("hello");
+    l.until("it waits", |l| waiting(2)(l) && pending(l)).await;
+    l.retry_due();
+    l.until("tried after the wait", waiting(3)).await;
+    l.again("hello");
+    l.until("sent now", waiting(4)).await;
+    // The user's word started the count again: one of the tries is used.
+    for n in 5..4 + tries {
+        l.retry_due();
+        l.until("tried again", waiting(n)).await;
+    }
+    l.retry_due();
+    l.until("given up", |l| l.unsent("hello")).await;
+    assert_eq!(l.count("send"), 4 + tries);
+    assert!(!l.retry_pending());
+}
+
+/// A message written behind one that waits keeps its place, also when the
+/// first is refused in the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_of_a_room_keep_their_order() {
+    use Answer::BadGateway;
+    let mut l = Live::new(&[BadGateway, BadGateway]).await;
+    l.send("one");
+    l.until("one waits", |l| l.waits("one") && l.retry_pending())
+        .await;
+    l.send("two");
+    assert!(l.waits("two"));
+    l.retry_due();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["one", "two"]);
+
+    let mut l = Live::new(&[BadGateway, BadGateway, Answer::Refuse]).await;
+    l.send("one");
+    l.until("one waits", |l| l.waits("one") && l.retry_pending())
+        .await;
+    l.send("two");
+    l.retry_due();
+    l.until("two is sent", |l| l.stored() == ["two"]).await;
+    l.until("only one is left", |l| {
+        l.item("two").is_none() && l.unsent("one")
+    })
+    .await;
+}
+
+/// While the realtime connection is down a message waits; "Send now" still
+/// tries over REST.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_does_not_wait_for_the_realtime_connection() {
+    let mut l = Live::new(&[Answer::Reset]).await;
+    l.connection(ConnectionState::Disconnected);
+    l.send("hello");
+    l.until("it waits", |l| l.waits("hello")).await;
+    l.update(Message::Noop);
+    assert_eq!(l.count("send"), 1);
+    assert!(l.e.s().cache.sending.is_empty());
+    l.again("hello");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
+/// Quit while a message waits whose answer was lost: after the start it is
+/// looked up, not posted a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_is_sent_after_a_restart() {
+    for (lost, sends) in [(Answer::Reset, 2), (Answer::StoreAndReset, 1)] {
+        let mut l = Live::new(&[lost]).await;
+        l.connection(ConnectionState::Disconnected);
+        l.send("hello");
+        l.until("it waits", |l| l.waits("hello")).await;
+        l.update(Message::Noop);
+        l.e.flush();
+        let entries = l.e.db().load_outbox().unwrap();
+        assert!(entries[0].queued && entries[0].maybe_sent);
+
+        // The next run: nothing but the file is left.
+        close(l.e.sm());
+        let _ = l.e.sm().close_rooms();
+        l.e.sm().session = None;
+        l.e.sm().workspace = Workspace::new();
+        let _ = l.e.pass();
+        l.e.open().await;
+        assert!(l.waits("hello"));
+        l.connect().await;
+        l.update(Message::Noop);
+        l.until_sent().await;
+        assert_eq!(l.stored(), ["hello"]);
+        assert_eq!(l.count("send"), sends);
+        assert_eq!(l.count("get"), 1);
+    }
+}
+
+/// An encrypted room whose key is missing, on a server that allows plaintext:
+/// the queue never sends a text plain by itself, "Send now" does what the
+/// composer does, and later messages are not held back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_waiting_for_the_room_key_goes_out_plain_only_on_the_users_word() {
+    let mut l = Live::new(&[Answer::Reset]).await;
+    l.allow_plaintext();
+    l.encrypt_room();
+    assert!(matches!(
+        crate::e2e::outgoing::mode(&l.e.s().workspace, "a"),
+        Mode::Unencrypted
+    ));
+    l.send("one");
+    l.until("it waits", |l| l.waits("one")).await;
+    l.update(Message::Noop);
+    l.send("two");
+    l.until("two is sent", |l| l.item("two").is_none()).await;
+    assert_eq!(l.stored(), ["two"]);
+    assert_eq!(l.waiting("one"), Some(WaitFor::RoomKey), "its row says so");
+    l.again("one");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["two", "one"]);
+}
+
+fn encrypted_a() -> Room {
+    Room {
+        encrypted: Some(true),
+        ..room("a")
+    }
+}
+
+/// "Send now" while nothing can be sent is not kept: the room was encrypted
+/// before the connection came back, and the text does not go out plain.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_is_not_kept_for_later() {
+    let mut l = Live::new(&[]).await;
+    l.allow_plaintext();
+    let session = l.e.sm().session.take();
+    l.send("secret");
+    l.again("secret");
+    l.update(Message::Noop);
+    assert!(l.e.s().cache.now.is_empty());
+    l.encrypt_room();
+    l.e.sm().session = session;
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey));
+    assert!(l.e.s().cache.sending.is_empty());
+    assert_eq!(l.count("send"), 0);
+}
+
+/// "Retry" of a refused message in a room encrypted since: its row first says
+/// that "Send now" sends it unencrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_goes_out_plain_only_once_the_row_said_so() {
+    let mut l = Live::new(&[Answer::Refuse]).await;
+    l.allow_plaintext();
+    l.send("hello");
+    l.until("refused", |l| l.unsent("hello")).await;
+    l.encrypt_room();
+    l.again("hello");
+    assert_eq!(l.waiting("hello"), Some(WaitFor::RoomKey));
+    assert_eq!(l.count("send"), 1);
+    l.again("hello");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
+/// The first message hangs on a dead connection and breaks: one written
+/// meanwhile did not overtake it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_does_not_overtake_one_in_flight() {
+    let mut l = Live::new(&[Answer::Hang]).await;
+    l.send("one");
+    l.until_called("send one").await;
+    l.send("two");
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("two"), Some(WaitFor::InFlight));
+    l.release();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["one", "two"]);
+}
+
+/// The queue does not overtake one the composer is sending either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_does_not_overtake_one_in_flight() {
+    let mut l = Live::new(&[Answer::Hang]).await;
+    l.send("one");
+    l.until_called("send one").await;
+    // A scheduled message whose time came goes into the queue.
+    let m = l.e.ws().new_local_message("a", "due", None, false);
+    enqueue_scheduled(l.e.sm(), m);
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("due"), Some(WaitFor::InFlight));
+    assert_eq!(l.count("send"), 1);
+    l.release();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["one", "due"]);
+}
+
+/// Realtime is down, or a resync is loading: a message written behind one on
+/// its way goes out over REST once that one is sent, and the next one behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_one_in_flight_waits_only_for_it() {
+    use rocketchat::SessionEvent;
+    use rocketchat::session::{ConnectionState as Link, ResyncReason};
+    use rustket_core::session::apply_event;
+    for resync in [false, true] {
+        let mut l = Live::new(&[Answer::Late]).await;
+        apply_event(l.e.ws(), &SessionEvent::Connection(Link::Connecting));
+        if resync {
+            let back = SessionEvent::Resync {
+                reason: ResyncReason::Reconnected,
+                complete: true,
+            };
+            apply_event(l.e.ws(), &back);
+        }
+        assert_eq!(online(l.e.s()), resync);
+        assert!(!l.e.s().workspace.is_up_to_date());
+        l.send("one");
+        l.until_called("send one").await;
+        l.send("two");
+        l.send("three");
+        assert_eq!(l.waiting("three"), Some(WaitFor::InFlight));
+        l.release();
+        l.until_sent().await;
+        assert_eq!(l.stored(), ["one", "two", "three"]);
+        assert_eq!(l.count("send"), 3);
+    }
+}
+
+/// The one ahead broke: those behind it wait as it does, for the connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_one_that_broke_waits_for_the_connection() {
+    let mut l = Live::new(&[Answer::Hang]).await;
+    l.connection(ConnectionState::Disconnected);
+    l.send("one");
+    l.until_called("send one").await;
+    l.send("two");
+    l.send("three");
+    l.release();
+    l.until("it waits", |l| {
+        l.waiting("one") == Some(WaitFor::Connection)
+    })
+    .await;
+    // In the same pass.
+    assert_eq!(l.waiting("two"), Some(WaitFor::Connection));
+    assert_eq!(l.waiting("three"), Some(WaitFor::Connection));
+    l.again("one");
+    l.until("one is sent", |l| l.item("one").is_none()).await;
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("two"), Some(WaitFor::Connection));
+    assert_eq!(l.stored(), ["one"]);
+}
+
+/// The one ahead broke and may only go out encrypted, in a room that is not
+/// encrypted any more: the one behind it still waits for the connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_one_held_back_waits_for_the_connection() {
+    let (mut l, _) = encrypting(&[Answer::Hang], true).await;
+    l.connection(ConnectionState::Disconnected);
+    l.send("one");
+    l.until_called("send").await;
+    switch_off(&mut l, Off::Room);
+    l.send("two");
+    assert_eq!(l.waiting("two"), Some(WaitFor::InFlight));
+    l.release();
+    l.until("one is held", |l| {
+        l.waiting("one") == Some(WaitFor::Encryption)
+    })
+    .await;
+    assert_eq!(l.waiting("two"), Some(WaitFor::Connection));
+    l.update(Message::Noop);
+    assert!(l.e.s().cache.sending.is_empty());
+    assert_eq!(l.count("send"), 1);
+    l.connection(ConnectionState::Connected);
+    l.update(Message::Noop);
+    l.until("two is sent", |l| l.item("two").is_none()).await;
+    assert_eq!(l.stored(), ["two"]);
+}
+
+/// The one ahead was refused: one behind it goes out as any queued one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_one_that_was_refused_waits_for_the_connection() {
+    let mut l = Live::new(&[Answer::LateRefuse]).await;
+    l.connection(ConnectionState::Disconnected);
+    l.send("one");
+    l.until_called("send one").await;
+    l.send("two");
+    l.release();
+    l.until("one is refused", |l| l.unsent("one")).await;
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("two"), Some(WaitFor::Connection));
+    l.connection(ConnectionState::Connected);
+    l.update(Message::Noop);
+    l.until("two is sent", |l| l.item("two").is_none()).await;
+    assert_eq!(l.stored(), ["two"]);
+}
+
+/// Behind one in flight, too, nothing goes out plain into a room encrypted
+/// meanwhile without the user's word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_one_in_flight_follows_its_room() {
+    let mut l = Live::new(&[Answer::Late]).await;
+    l.allow_plaintext();
+    l.send("one");
+    l.until_called("send one").await;
+    l.send("two");
+    l.encrypt_room();
+    l.release();
+    l.until("one is sent", |l| l.item("one").is_none()).await;
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("two"), Some(WaitFor::RoomKey));
+    assert_eq!(l.stored(), ["one"]);
+}
+
+/// Room `a` scrolled up, its view frozen.
+fn scroll_up(l: &mut Live) {
+    let s = l.e.sm();
+    let tl = s.workspace.timeline("a").unwrap();
+    let follow = s.rooms.get_mut("a").unwrap().timeline.follow_mut();
+    let first = tl.iter().next().unwrap().message.id.clone();
+    assert!(follow.hold_at(tl, &first));
+}
+
+fn at_bottom(l: &mut Live) -> bool {
+    let rv = l.e.sm().rooms.get_mut("a").unwrap();
+    rv.timeline.follow_mut().at_bottom
+}
+
+/// A message written while scrolled up is shown though it has to wait: behind
+/// a waiting one, behind one in flight, without a session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_written_while_scrolled_up_is_shown_though_it_waits() {
+    for (first, says) in [
+        (Some(Answer::BadGateway), WaitFor::Earlier),
+        (Some(Answer::Hang), WaitFor::InFlight),
+        (None, WaitFor::Connection),
+    ] {
+        let mut l = Live::new(&[first.unwrap_or(Answer::Store), Answer::BadGateway]).await;
+        l.e.ws().apply_message(msg("old", "a", 1_000));
+        l.update(Message::Noop);
+        match first {
+            Some(Answer::Hang) => {
+                l.send("one");
+                l.until_called("send one").await;
+            }
+            Some(_) => {
+                l.send("one");
+                l.until("one waits", |l| l.waits("one") && l.retry_pending())
+                    .await;
+            }
+            None => l.e.sm().session = None,
+        }
+        scroll_up(&mut l);
+        l.send("two");
+        assert_eq!(l.waiting("two"), Some(says));
+        assert!(at_bottom(&mut l), "{says:?}");
+    }
+}
+
+/// The queue sends messages again: a reader who scrolled up stays there, and
+/// goes on seeing them once they are stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resend_leaves_a_scrolled_up_reader_there() {
+    let mut l = Live::new(&[Answer::BadGateway, Answer::BadGateway, Answer::Late]).await;
+    l.e.ws().apply_message(msg("old", "a", 1_000));
+    l.send("hello");
+    l.until("it waits", |l| l.waits("hello") && l.retry_pending())
+        .await;
+    l.send("again");
+    let ids = ["hello", "again"].map(|t| l.item(t).unwrap().message.id);
+    scroll_up(&mut l);
+    l.retry_due();
+    wait_until("sent again", || l.count("send") == 3).await;
+    assert!(!l.waits("hello"));
+    assert!(!at_bottom(&mut l));
+    l.release();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello", "again"]);
+    assert!(!at_bottom(&mut l));
+    let s = l.e.s();
+    for id in &ids {
+        assert!(
+            !s.workspace
+                .timeline("a")
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .is_pending()
+        );
+        assert!(!s.rooms["a"].timeline.below_view(&s.workspace, id));
+    }
+}
+
+/// Room `a` encrypts: E2E is on (`plain`: the server allows plaintext too) and
+/// its key is there.
+async fn encrypting(plan: &[Answer], plain: bool) -> (Live, E2eManager) {
+    let mut l = Live::new(plan).await;
+    let (mgr, ..) = crate::e2e::shown::tests::ready_manager_with_key("a").await;
+    l.setting("E2E_Enable", true);
+    l.setting("E2E_Allow_Unencrypted_Messages", plain);
+    l.encrypt_room();
+    crate::e2e::tests::install(l.e.sm(), mgr.clone());
+    assert!(matches!(
+        crate::e2e::outgoing::mode(&l.e.s().workspace, "a"),
+        Mode::Encrypt(_)
+    ));
+    (l, mgr)
+}
+
+/// How a room stops encrypting.
+#[derive(Debug, Clone, Copy)]
+enum Off {
+    Room,
+    Server,
+    /// The key went, and the server allows plaintext.
+    Key,
+}
+
+fn switch_off(l: &mut Live, off: Off) {
+    match off {
+        Off::Room => l.e.ws().apply_room(Change::Updated, room("a")),
+        Off::Server => l.setting("E2E_Enable", false),
+        Off::Key => l.e.ws().set_e2e(None),
+    }
+}
+
+/// A message accepted for encryption goes out encrypted or waits: by itself,
+/// on "Send now" and on "Retry", whatever the room or the server says since.
+/// Others do not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_message_never_goes_out_readable() {
+    for off in [Off::Room, Off::Server, Off::Key] {
+        for first in [Answer::Reset, Answer::BadGateway, Answer::Refuse] {
+            let at = format!("{off:?} {}", first as u8);
+            let refused = matches!(first, Answer::Refuse);
+            let (mut l, mgr) = encrypting(&[first], true).await;
+            l.send("secret");
+            // Before the answer: the queue finds the room so.
+            switch_off(&mut l, off);
+            l.until("the send failed", |l| {
+                l.unsent("secret") || l.waits("secret")
+            })
+            .await;
+            l.update(Message::Noop);
+            let held = match off {
+                Off::Key => WaitFor::Room(rustket_core::e2e::outgoing::Blocked::NoKey),
+                _ => WaitFor::Encryption,
+            };
+            assert_eq!(l.unsent("secret"), refused, "{at}");
+            for _ in 0..2 {
+                l.again("secret");
+                assert_eq!(l.waiting("secret"), Some(held), "{at}");
+            }
+            assert!(l.e.s().cache.sending.is_empty(), "{at}");
+            // Encryption may stay off: the room list shows it.
+            let marked = l.e.s().workspace.rooms_with_unsent().contains_key("a");
+            assert_eq!(marked, held == WaitFor::Encryption, "{at}");
+            l.send("later");
+            l.until("later is sent", |l| l.item("later").is_none())
+                .await;
+            assert_eq!(l.count("send"), 2, "{at}");
+            assert_eq!(l.stored(), ["later"], "{at}");
+
+            // Encrypted again, it goes out so by itself.
+            l.setting("E2E_Enable", true);
+            l.encrypt_room();
+            crate::e2e::tests::install(l.e.sm(), mgr);
+            l.update(Message::Noop);
+            l.until_sent().await;
+            let chat = l.chat.lock().unwrap();
+            assert_eq!(chat.stored.len(), 2, "{at}");
+            assert_eq!(chat.stored[1]["t"], "e2e", "{at}");
+            assert!(!chat.bodies.iter().any(|b| b.contains("secret")), "{at}");
+        }
+    }
+}
+
+/// The same for a scheduled message: one due while its room encrypted, one
+/// accepted so, and one that comes back to the user as not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_scheduled_message_never_goes_out_readable() {
+    // Accepted by a plain room, sent encrypted once.
+    let (mut l, _) = encrypting(&[Answer::Refuse], true).await;
+    l.e.ws().apply_room(Change::Updated, room("a"));
+    let m = l.e.ws().new_local_message("a", "secret", None, false);
+    let id = m.id.clone();
+    l.e.ws().schedule_message(m, 1);
+    assert!(!l.e.s().workspace.is_sealed(&id));
+    l.encrypt_room();
+    let due = l.e.ws().take_scheduled_now(&id, 2).unwrap();
+    enqueue_scheduled(l.e.sm(), due.message);
+    l.update(Message::Noop);
+    l.until("it is back", |l| {
+        l.e.s().workspace.scheduled().get(&id).is_some()
+    })
+    .await;
+    l.e.ws().apply_room(Change::Updated, room("a"));
+    let due = l.e.ws().take_scheduled_now(&id, 3).unwrap();
+    enqueue_scheduled(l.e.sm(), due.message);
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("secret"), Some(WaitFor::Encryption));
+
+    // Accepted by the encrypting room.
+    l.encrypt_room();
+    let m = l.e.ws().new_local_message("a", "secret two", None, false);
+    let id = m.id.clone();
+    l.e.ws().schedule_message(m, 1);
+    l.e.ws().apply_room(Change::Updated, room("a"));
+    let due = l.e.ws().take_due_scheduled(2, true).send.remove(0);
+    assert_eq!(due.message.id, id);
+    enqueue_scheduled(l.e.sm(), due.message);
+    l.update(Message::Noop);
+    assert_eq!(l.waiting("secret two"), Some(WaitFor::Encryption));
+    let chat = l.chat.lock().unwrap();
+    assert!(!chat.bodies.iter().any(|b| b.contains("secret")));
+}
+
+fn drafts(l: &mut Live, m: crate::drafts::Msg) {
+    use crate::workspace::MainView;
+    if l.e.s().drafts_view().is_none() {
+        let view = crate::drafts::DraftsView::new();
+        l.e.sm().show_main_view(MainView::Drafts(view));
+    }
+    let (sid, epoch) = (l.e.sid.clone(), l.e.s().generation);
+    l.update(Message::Drafts(sid, epoch, m));
+}
+
+/// The saved outbox as text.
+fn on_disk(l: &mut Live) -> String {
+    l.update(Message::Noop);
+    l.e.flush();
+    let entries = l.e.db().load_outbox().unwrap();
+    entries.iter().map(|e| e.message.msg.as_str()).collect()
+}
+
+/// A scheduled message of a plain room gets a new text in "Drafts & scheduled"
+/// once the room is encrypted: the new text is neither saved nor sent
+/// readable. While encryption is off it stays with the scheduled ones and says
+/// so, also on "Send now".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_text_of_a_scheduled_message_never_goes_out_readable() {
+    use crate::drafts::Msg as D;
+    use iced::widget::text_editor::{Action, Edit};
+    for key in [true, false] {
+        for off in [Off::Room, Off::Server, Off::Key] {
+            let at = format!("{off:?} {key}");
+            let (mut l, _) = encrypting(&[], false).await;
+            l.e.ws().apply_room(Change::Updated, room("a"));
+            let m = l.e.ws().new_local_message("a", "plain", None, false);
+            let id = m.id.clone();
+            let now = chrono::Utc::now().timestamp_millis();
+            l.e.ws().schedule_message(m, now + 3_600_000);
+            assert_eq!(on_disk(&mut l), "plain", "{at}");
+            l.encrypt_room();
+            if !key {
+                l.e.ws().set_e2e(None);
+            }
+            drafts(&mut l, D::Edit(id.clone()));
+            drafts(&mut l, D::EditAction(Action::SelectAll));
+            let text = Arc::new("secret plan".to_owned());
+            drafts(&mut l, D::EditAction(Action::Edit(Edit::Paste(text))));
+            drafts(&mut l, D::SaveEdit);
+            let entry = |l: &Live| l.e.s().workspace.scheduled().get(&id).cloned();
+            assert_eq!(entry(&l).unwrap().message.msg, "secret plan", "{at}");
+
+            switch_off(&mut l, off);
+            l.setting("E2E_Allow_Unencrypted_Messages", true);
+            assert_eq!(on_disk(&mut l), "", "{at}");
+            let now = chrono::Utc::now().timestamp_millis();
+            l.e.ws().reschedule(&id, now);
+            l.update(Message::Noop);
+            if matches!(off, Off::Key) {
+                assert!(l.waits("secret plan"), "{at}");
+            } else {
+                for _ in 0..2 {
+                    let e = entry(&l).expect("still scheduled");
+                    assert!(e.missed, "{at}");
+                    assert_eq!(e.error.unwrap(), t!("cache.waiting_encryption"), "{at}");
+                    assert!(l.item("secret plan").is_none(), "{at}");
+                    let toasts = l.e.app.toasts.len();
+                    drafts(&mut l, D::SendNow(id.clone()));
+                    assert!(l.e.app.toasts.len() > toasts, "{at}");
+                }
+            }
+            assert_eq!(on_disk(&mut l), "", "{at}");
+            assert!(l.e.s().cache.sending.is_empty(), "{at}");
+            assert_eq!(l.count("send"), 0, "{at}");
+        }
+    }
+}
+
+/// Written in an encrypted room without its key: encryption switched off does
+/// not take the place of the user's word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_needs_the_users_word_asks_also_once_encryption_is_off() {
+    for off in [Off::Room, Off::Server] {
+        let mut l = Live::new(&[]).await;
+        l.allow_plaintext();
+        l.encrypt_room();
+        let session = l.e.sm().session.take();
+        l.send("secret");
+        l.e.sm().session = session;
+        l.update(Message::Noop);
+        assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey), "{off:?}");
+        switch_off(&mut l, off);
+        l.update(Message::Noop);
+        assert_eq!(l.waiting("secret"), Some(WaitFor::Consent), "{off:?}");
+        assert_eq!(on_disk(&mut l), "", "{off:?}");
+        assert!(l.e.s().workspace.rooms_with_unsent().contains_key("a"));
+        assert!(l.e.s().cache.sending.is_empty(), "{off:?}");
+        // Others do not wait for it.
+        l.send("later");
+        l.until("later is sent", |l| l.item("later").is_none())
+            .await;
+        assert_eq!(l.stored(), ["later"], "{off:?}");
+        l.again("secret");
+        l.until_sent().await;
+        assert_eq!(l.stored(), ["later", "secret"], "{off:?}");
+    }
+}
+
+/// Its text is not written to disk either, pending or scheduled, also once the
+/// room is not encrypted any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_message_is_not_in_the_outbox_file() {
+    let (mut l, _) = encrypting(&[Answer::Refuse], false).await;
+    l.send("secret");
+    let m = l.e.ws().new_local_message("a", "secret two", None, false);
+    l.e.ws().schedule_message(m, i64::MAX);
+    l.until("refused", |l| l.unsent("secret")).await;
+    l.e.ws().apply_room(Change::Updated, room("a"));
+    let m = l.e.ws().new_local_message("a", "readable", None, false);
+    l.e.ws().schedule_message(m, i64::MAX);
+    l.update(Message::Noop);
+    l.e.flush();
+    let entries = l.e.db().load_outbox().unwrap();
+    let texts: Vec<_> = entries.iter().map(|e| e.message.msg.as_str()).collect();
+    assert_eq!(texts, ["readable"]);
+}
+
+/// After a reconnect a message goes out by itself only once the resync said
+/// how its room is now: it was encrypted while the connection was down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_message_waits_for_the_resync() {
+    use rocketchat::SessionEvent;
+    use rocketchat::session::{ConnectionState as Link, ResyncReason};
+    use rustket_core::session::apply_event;
+    use rustket_core::sync::{DeltaData, driver};
+    for encrypted in [false, true] {
+        let mut l = Live::new(&[Answer::Reset]).await;
+        l.allow_plaintext();
+        let lost = SessionEvent::Connection(Link::Connecting);
+        apply_event(l.e.ws(), &lost);
+        l.send("secret");
+        l.until("it waits", |l| l.waits("secret")).await;
+        let back = SessionEvent::Resync {
+            reason: ResyncReason::Reconnected,
+            complete: true,
+        };
+        apply_event(l.e.ws(), &back);
+        assert!(online(l.e.s()));
+        l.update(Message::Noop);
+        assert_eq!(l.waiting("secret"), Some(WaitFor::Connection));
+        assert!(l.e.s().cache.sending.is_empty());
+
+        let marks = driver::room_marks(l.e.ws(), []);
+        assert!(marks.is_empty());
+        let delta = DeltaData {
+            rooms: rocketchat::models::UpdatedSince {
+                update: encrypted.then(encrypted_a).into_iter().collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(driver::apply_resync(l.e.ws(), Ok::<_, String>(delta), Vec::new()).is_none());
+        l.update(Message::Noop);
+        if encrypted {
+            assert_eq!(l.waiting("secret"), Some(WaitFor::RoomKey));
+            assert_eq!(l.count("send"), 1);
+        } else {
+            l.until_sent().await;
+            assert_eq!(l.stored(), ["secret"]);
+        }
+    }
+}
+
+/// A queued message of another room that hangs does not hold back "Retry".
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_does_not_wait_for_another_room() {
+    let mut l = Live::new(&[Answer::Refuse, Answer::Hang]).await;
+    l.send("hello");
+    l.until("refused", |l| l.unsent("hello")).await;
+    let m = l.e.ws().new_local_message("b", "other", None, false);
+    enqueue_scheduled(l.e.sm(), m);
+    l.update(Message::Noop);
+    l.until_called("send other").await;
+    l.again("hello");
+    l.until("hello is sent", |l| l.item("hello").is_none())
+        .await;
+    assert_eq!(l.stored(), ["hello"]);
+    l.release();
+    l.until("other waits", |l| {
+        l.waiting("other") == Some(WaitFor::NextTry)
+    })
+    .await;
+    l.retry_due();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello", "other"]);
+}
+
+/// The look-up fails in passing: nothing is posted before the next one told
+/// that the server has the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_posted_while_the_look_up_fails() {
+    let mut l = Live::new(&[Answer::StoreAndReset]).await;
+    l.chat.lock().unwrap().looks.push_back(Look::BadGateway);
+    l.send("hello");
+    l.until("the look-up failed", |l| {
+        l.count("get") == 1 && l.waiting("hello") == Some(WaitFor::NextTry)
+    })
+    .await;
+    assert_eq!(l.count("send"), 1);
+    l.retry_due();
+    l.until_sent().await;
+    assert_eq!((l.count("send"), l.count("get")), (1, 2));
+}
+
+/// The message arrived and was deleted on a server that keeps deleted ones:
+/// it is dropped, not left as being sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_deleted_meanwhile_is_dropped() {
+    let mut l = Live::new(&[Answer::StoreAndReset]).await;
+    l.chat.lock().unwrap().looks.push_back(Look::Hidden);
+    l.send("hello");
+    l.until_sent().await;
+    assert_eq!((l.count("send"), l.count("get")), (1, 1));
+}
+
+/// A server that cannot tell the deleted messages: the user's word is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_posts_although_the_deletions_are_not_known() {
+    let mut l = Live::new(&[Answer::Reset]).await;
+    l.chat.lock().unwrap().no_sync = true;
+    l.send("hello");
+    l.until("left to the user", |l| l.unsent("hello")).await;
+    assert_eq!(l.count("send"), 1);
+    l.again("hello");
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["hello"]);
+}
+
+/// A send turned away by the rate limit waits before the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limited_message_is_not_posted_again_at_once() {
+    let mut l = Live::new(&[Answer::Limit]).await;
+    l.send("hello");
+    l.until("it waits", |l| l.waiting("hello") == Some(WaitFor::NextTry))
+        .await;
+    assert!(l.e.s().cache.sending.is_empty());
+    assert_eq!(l.count("send"), 1);
+    l.retry_due();
+    l.until_sent().await;
+    assert_eq!((l.count("send"), l.count("get")), (2, 0));
+}
+
+/// The result of a send of an older session settles: the later messages of
+/// its room are not held for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_of_an_older_session_does_not_hold_its_room() {
+    let mut l = Live::new(&[Answer::Hang]).await;
+    l.send("one");
+    l.until_called("send one").await;
+    l.send("two");
+    l.e.sm().generation += 1;
+    l.release();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["one", "two"]);
+
+    // The same for one the queue was sending.
+    let mut l = Live::new(&[Answer::Hang]).await;
+    let m = l.e.ws().new_local_message("a", "due", None, false);
+    enqueue_scheduled(l.e.sm(), m);
+    l.update(Message::Noop);
+    l.until_called("send due").await;
+    l.e.sm().generation += 1;
+    l.release();
+    l.until_sent().await;
+    assert_eq!(l.stored(), ["due"]);
 }

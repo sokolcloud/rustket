@@ -2,7 +2,7 @@
 //! collapsible sections of rooms. Strings: `locales/sidebar.yml`,
 //! `locales/preview.yml`, `locales/typing.yml`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
@@ -306,6 +306,8 @@ struct SectionsKey {
     threads: u64,
     /// Synced flags (routing, flag section titles).
     flags: u64,
+    /// Rooms marked as holding a message that was not sent.
+    unsent: BTreeMap<String, bool>,
     opts: RoomListOptions,
 }
 
@@ -389,6 +391,7 @@ fn row_key(rid: &str, p: &RoomListItemProps<Message>) -> u64 {
     p.presence.hash(&mut h);
     p.icon.as_ref().map(std::mem::discriminant).hash(&mut h);
     p.flag.hash(&mut h);
+    p.unsent.hash(&mut h);
     p.typing_label.hash(&mut h);
     std::mem::discriminant(&p.density).hash(&mut h);
     h.finish()
@@ -713,6 +716,7 @@ impl Sidebar {
                 0
             },
             flags: ws.revision(Dirty::FLAGS),
+            unsent: ws.rooms_with_unsent(),
             opts,
         };
         if self.computed_for.as_ref() == Some(&key) {
@@ -1157,16 +1161,11 @@ impl Sidebar {
             .flatten()
             .filter(|_| !collapsed)
             .map(progress_status);
-        let status = match (counter, progress) {
-            (Some(c), Some(p)) => Some(
-                row![c, p]
-                    .spacing(SPACE_1)
-                    .align_y(Alignment::Center)
-                    .into(),
-            ),
-            (c, p) => c.or(p),
-        }
-        .or_else(|| Self::hidden_threads(section, layout));
+        let unsent = collapsed
+            .then(|| collapsed_unsent(&section.items))
+            .flatten();
+        let status = side_by_side(unsent, side_by_side(counter, progress))
+            .or_else(|| Self::hidden_threads(section, layout));
         section_header_rc(
             section_title(section),
             collapsed,
@@ -1185,9 +1184,15 @@ impl Sidebar {
         collapsed: bool,
         layout: &Layout,
     ) -> Element<'static, Message> {
-        // A collapsed section still shows that something in it is unread.
+        // A collapsed section still shows that something in it is unread or
+        // was not sent.
         let unread = collapsed
-            .then(|| collapsed_unread_status(section))
+            .then(|| {
+                side_by_side(
+                    collapsed_unsent(&section.items),
+                    collapsed_unread_status(section),
+                )
+            })
             .flatten();
         let status = if section.is(SectionKind::Threads) {
             // The progress shows only while the section is drawn expanded
@@ -1295,6 +1300,14 @@ impl Sidebar {
         p.flag = item
             .flag
             .map(|c| super::flag_menu::mark(ctx.workspace.flags(), c));
+        p.unsent = item.has_unsent.then(|| {
+            if item.unsent_in_thread {
+                t!("room_timeline.not_sent_in_thread")
+            } else {
+                t!("room_timeline.not_sent")
+            }
+            .into_owned()
+        });
         crate::omnichannel::sidebar::decorate(&mut p, item, ctx);
         if let Some(label) = ctx.workspace.typing_label(&item.rid, None, ctx.now) {
             p.typing = true;
@@ -1383,6 +1396,35 @@ fn progress_status((done, total): (usize, usize)) -> Element<'static, Message> {
     .spacing(SPACE_1)
     .align_y(Alignment::Center);
     tooltip(content, full, TooltipPosition::Bottom)
+}
+
+/// Two optional statuses of a section header next to each other.
+pub(crate) fn side_by_side<'a>(
+    a: Option<Element<'a, Message>>,
+    b: Option<Element<'a, Message>>,
+) -> Option<Element<'a, Message>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(
+            row![a, b]
+                .spacing(SPACE_1)
+                .align_y(Alignment::Center)
+                .into(),
+        ),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The mark of a collapsed section whose rooms `items` hold messages that
+/// were not sent, with the number of those rooms as its hover text.
+pub(crate) fn collapsed_unsent<'i, 'a>(
+    items: impl IntoIterator<Item = &'i RoomListItem>,
+) -> Option<Element<'a, Message>> {
+    let count = items.into_iter().filter(|i| i.has_unsent).count();
+    (count > 0).then(|| {
+        rustket_ui::widget::unsent_mark(
+            t!("sidebar.not_sent_collapsed", count = count).into_owned(),
+        )
+    })
 }
 
 /// A dot for the counted unread rows of a collapsed section (the strongest
@@ -3156,6 +3198,147 @@ mod tests {
             let to = fx.sidebar.reveal_offset("r0250", d, &collapsed).unwrap();
             let row_top = 2.0 * HEADER_H + 250.0 * row_h;
             assert!((to - (row_top + row_h - 600.0)).abs() < 0.5, "{to}");
+        }
+
+        /// A pending message in room `rid`, in the state `mark` gives it.
+        fn pending(fx: &mut Fx, rid: &str, mark: impl Fn(&mut Workspace, &str)) {
+            let m = fx.ws.new_local_message(rid, "text", None, false);
+            let id = m.id.clone();
+            fx.ws.add_pending(m);
+            mark(&mut fx.ws, &id);
+        }
+
+        /// A room holding a message that was not sent has the quiet mark on
+        /// its row and, collapsed, in its section's header; one that waits
+        /// to be sent by itself has none. Nothing turns bold or unread.
+        #[test]
+        fn a_message_that_was_not_sent_marks_its_room() {
+            for scheme in [IndicatorScheme::Rustket, IndicatorScheme::RocketChat] {
+                unsent_marks(scheme);
+            }
+        }
+
+        fn unsent_marks(scheme: IndicatorScheme) {
+            let glyph = char::from(Icon::CircleAlert).to_string();
+            let mut fx = Fx::with_rooms(3);
+            fx.prefs.indicator_scheme = scheme;
+            let marks = |fx: &mut Fx| {
+                fx.refresh();
+                let t = crate::tree_probe::texts(fx.view());
+                t.iter().filter(|t| **t == glyph).count()
+            };
+            assert_eq!(marks(&mut fx), 0);
+            pending(&mut fx, "r0001", |ws, id| {
+                ws.mark_pending_waiting(
+                    "r0001",
+                    None,
+                    id,
+                    rustket_core::timeline::WaitFor::Connection,
+                );
+            });
+            assert_eq!(marks(&mut fx), 0);
+            pending(&mut fx, "r0001", |ws, id| {
+                ws.mark_pending_failed("r0001", None, id, "refused");
+            });
+            assert_eq!(marks(&mut fx), 1);
+            let item = fx.sidebar.sections[0]
+                .items
+                .iter()
+                .find(|i| i.has_unsent)
+                .unwrap()
+                .clone();
+            assert_eq!(item.rid, "r0001");
+            let p = fx.sidebar.row_props(&item, &ctx(&fx));
+            assert_eq!(p.unsent.as_deref(), Some("Message not sent"));
+            assert!(!p.bold && p.badge.is_none());
+            // Only a reply in a thread: the hover text says where.
+            let m = fx.ws.new_local_message("r0002", "text", Some("t"), false);
+            let id = m.id.clone();
+            fx.ws.add_pending(m);
+            fx.ws
+                .mark_pending_failed("r0002", Some("t"), &id, "refused");
+            assert_eq!(marks(&mut fx), 2);
+            let items = &fx.sidebar.sections[0].items;
+            let item = items.iter().find(|i| i.rid == "r0002").unwrap();
+            let p = fx.sidebar.row_props(item, &ctx(&fx));
+            assert_eq!(p.unsent.as_deref(), Some("Message not sent in a thread"));
+            // The row is gone with its section, the header has the mark.
+            let key = fx.sidebar.sections[0].id.collapse_key().into_owned();
+            fx.collapsed.insert(key);
+            assert_eq!(marks(&mut fx), 1);
+            assert!(collapsed_unread_status(&fx.sidebar.sections[0]).is_none());
+        }
+
+        /// The same for the header of a collapsed omnichannel group.
+        #[test]
+        fn an_unsent_message_marks_a_collapsed_omnichannel_group() {
+            use crate::omnichannel::sidebar::{Group, push_group, section_key};
+            use rustket_core::omnichannel::room_list::OmnichannelSectionKind;
+            let glyph = char::from(Icon::CircleAlert).to_string();
+            for scheme in [IndicatorScheme::Rustket, IndicatorScheme::RocketChat] {
+                let mut fx = Fx::with_rooms(1);
+                fx.prefs.indicator_scheme = scheme;
+                let kind = OmnichannelSectionKind::Open;
+                fx.collapsed.insert(section_key(kind).to_owned());
+                for unsent in [false, true] {
+                    if unsent {
+                        pending(&mut fx, "r0000", |ws, id| {
+                            ws.mark_pending_failed("r0000", None, id, "refused");
+                        });
+                    }
+                    fx.refresh();
+                    let items = &fx.sidebar.sections[0].items;
+                    let group = Group {
+                        kind,
+                        queue: Vec::new(),
+                        rooms: items.iter().collect(),
+                    };
+                    let list =
+                        push_group(iced::widget::Column::new(), group, &ctx(&fx), "", &|_| {
+                            unreachable!("collapsed")
+                        });
+                    let t = crate::tree_probe::texts(list.into());
+                    assert_eq!(t.contains(&glyph), unsent, "{scheme:?}: {t:?}");
+                }
+            }
+        }
+
+        /// The room list with marked rows, and with the section collapsed,
+        /// into `$RUSTKET_SHOT_DIR` (`cargo test -p rustket --lib
+        /// unsent_mark_pictures -- --ignored`).
+        #[test]
+        #[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+        fn unsent_mark_pictures() {
+            use rustket_ui::theme::Mode;
+            let Some(dir) = std::env::var_os("RUSTKET_SHOT_DIR").map(std::path::PathBuf::from)
+            else {
+                eprintln!("skipped: set RUSTKET_SHOT_DIR to write the pictures");
+                return;
+            };
+            std::fs::create_dir_all(&dir).unwrap();
+            rust_i18n::set_locale("en");
+            let mut fx = Fx::with_rooms(5);
+            for rid in ["r0001", "r0002"] {
+                let mut s = sub(rid, rid, RoomType::Channel);
+                s.unread = u64::from(rid == "r0002") * 3;
+                fx.ws.apply_subscription(Change::Updated, s);
+                pending(&mut fx, rid, |ws, id| {
+                    ws.mark_pending_failed(rid, None, id, "refused");
+                });
+            }
+            fx.refresh();
+            let shoot = |fx: &Fx, name: &str| {
+                for (mode, m) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+                    let name = format!("sidebar-{name}-{m}.png");
+                    crate::tree_probe::shoot_in(fx.view(), 280.0, 620.0, &dir, &name, mode, None);
+                }
+            };
+            shoot(&fx, "rows");
+            for s in &fx.sidebar.sections {
+                fx.collapsed.insert(s.id.collapse_key().into_owned());
+            }
+            fx.refresh();
+            shoot(&fx, "collapsed");
         }
 
         /// Thread rows and rooms light a collapsed header with their

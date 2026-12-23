@@ -150,8 +150,12 @@ pub async fn cache_shots(server: &ServerUrl, out: &Path, user: &(String, String,
         let m = ws.new_local_message(&chat, "Written while offline", None, false);
         let id = m.id.clone();
         ws.add_pending(m);
-        let waiting = "Waiting for the connection; sent automatically";
-        ws.mark_pending_failed(&chat, None, &id, waiting);
+        ws.mark_pending_waiting(
+            &chat,
+            None,
+            &id,
+            rustket_core::timeline::WaitFor::Connection,
+        );
     }
     d.send(Message::Noop);
     d.settle(Duration::from_secs(1)).await;

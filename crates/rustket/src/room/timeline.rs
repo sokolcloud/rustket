@@ -189,6 +189,11 @@ impl Timeline {
         self.first_page_waits = waits;
     }
 
+    #[cfg(test)]
+    pub(crate) fn follow_mut(&mut self) -> &mut list::Follow {
+        &mut self.follow
+    }
+
     /// The generation of the built window (the sensor key of the first
     /// unread row).
     #[cfg(test)]
@@ -541,7 +546,7 @@ impl Timeline {
         }
         // The read receipts dialog's message turned read by everyone.
         let receipts = self.items.follow_receipts(ctx).task.map(Message::Item);
-        // An own message being sent while scrolled up: jump down to it.
+        // An own message written while scrolled up: jump down to it.
         if self.follow.on_changes(tl) {
             self.seek = None;
             return Action::task(Task::batch([receipts, self.snap_to_bottom()]));
@@ -647,6 +652,7 @@ impl Timeline {
                 menu_open: self.items.menu.as_deref() == Some(m.id.as_str()),
                 thread_unread: parent_thread_unread(sub, &m.id),
                 thread_kind: parent_thread_kind(sub, &m.id, ctx.prefs.indicator_scheme),
+                thread_unsent: ws.thread_has_unsent(&m.id),
                 selected: selected == Some(m.id.as_str()),
                 picking: self.picked.is_some(),
                 picked: self.picked.as_ref().is_some_and(|p| p.contains(&m.id)),

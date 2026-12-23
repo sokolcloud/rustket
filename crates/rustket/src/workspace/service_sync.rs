@@ -1523,7 +1523,7 @@ pub fn push_task(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::workspace::flags::{FlagSync, FlagsKey};
@@ -2939,10 +2939,8 @@ mod tests {
     }
 
     async fn serve_session(mut stream: tokio::net::TcpStream) {
-        use iced::futures::{SinkExt, StreamExt};
         use serde_json::json;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio_tungstenite::tungstenite::Message as Ws;
         let mut head = [0u8; 16];
         let n = stream.peek(&mut head).await.unwrap_or(0);
         if head[..n].starts_with(b"GET /api/") {
@@ -2968,6 +2966,14 @@ mod tests {
             let _ = stream.shutdown().await;
             return;
         }
+        serve_ddp(stream).await;
+    }
+
+    /// The realtime side of [`session_server`], on a stream not read yet.
+    pub(crate) async fn serve_ddp(stream: tokio::net::TcpStream) {
+        use iced::futures::{SinkExt, StreamExt};
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::Message as Ws;
         let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
             return;
         };
@@ -3002,8 +3008,9 @@ mod tests {
         }
     }
 
-    /// A session of [`session_server`]; its events are never read.
-    async fn session_of(url: &rocketchat::ServerUrl) -> SessionHandle {
+    /// A session of [`session_server`] (or of a server that hands its
+    /// realtime connections to [`serve_ddp`]); its events are never read.
+    pub(crate) async fn session_of(url: &rocketchat::ServerUrl) -> SessionHandle {
         let tls = rocketchat::TlsConfig::new().build().unwrap();
         let (session, events) = tokio::time::timeout(
             Duration::from_secs(10),

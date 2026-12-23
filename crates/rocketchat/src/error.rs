@@ -342,6 +342,24 @@ impl Error {
         }
     }
 
+    /// A failure in passing of a request that may be sent again:
+    /// [`Self::is_transient`], or the connection broke while the answer was
+    /// read.
+    pub fn is_passing(&self) -> bool {
+        self.is_transient() || matches!(self, Error::Http(e) if e.is_body() || e.is_decode())
+    }
+
+    /// Whether the server may have acted on a request that failed in passing
+    /// ([`Self::is_passing`]): not when no connection was made or the rate
+    /// limit turned it away.
+    pub fn may_have_arrived(&self) -> bool {
+        match self {
+            Error::Http(e) => !e.is_connect(),
+            Error::RateLimited { .. } => false,
+            _ => self.is_passing(),
+        }
+    }
+
     /// Maps a DDP/`method.call` error, recognising 2FA and auth failures.
     pub fn from_method_error(e: MethodError) -> Self {
         let e = e.bounded();

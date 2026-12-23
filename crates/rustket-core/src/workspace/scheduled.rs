@@ -2,9 +2,10 @@
 
 use rocketchat::RcDate;
 
+use crate::e2e::outgoing;
 use crate::scheduled::{Due, Scheduled, ScheduledQueue};
 
-use super::{Dirty, Workspace};
+use super::{Dirty, Seal, Workspace};
 
 impl Workspace {
     /// The account's scheduled messages.
@@ -13,8 +14,10 @@ impl Workspace {
     }
 
     /// Schedules a new local message ([`Self::new_local_message`]) for
-    /// `send_at` (UTC ms).
+    /// `send_at` (UTC ms). In an encrypted room it is sealed
+    /// ([`Self::seal_text`]).
     pub fn schedule_message(&mut self, message: rocketchat::models::Message, send_at: i64) {
+        self.seal_text(&message.id, &message.rid);
         self.scheduled.insert(Scheduled::new(message, send_at));
         self.mark(Dirty::SCHEDULED);
     }
@@ -39,7 +42,11 @@ impl Workspace {
             message.tmid.clone(),
             message.id.clone(),
         );
+        let seal = self.seals.get(&id).copied();
         self.discard_pending(&rid, tmid.as_deref(), &id);
+        if let Some(seal) = seal {
+            self.seals.insert(id, seal);
+        }
         let send_at = message
             .ts
             .map(|t| t.timestamp_millis())
@@ -57,15 +64,36 @@ impl Workspace {
         done
     }
 
+    /// Replaces the text of a scheduled message. A new text counts as written
+    /// now: in an encrypted room it is sealed ([`Self::seal_text`]), also in
+    /// one that cannot be sent to at the moment.
     pub fn set_scheduled_text(&mut self, id: &str, text: &str) -> bool {
         let done = self.scheduled.set_text(id, text);
         if done {
+            if let Some(rid) = self.scheduled.get(id).map(|s| s.message.rid.clone()) {
+                if !matches!(outgoing::mode(self, &rid), outgoing::Mode::Blocked) {
+                    self.seal_text(id, &rid);
+                } else if outgoing::blocked(self, &rid) == outgoing::Blocked::NoKey {
+                    self.set_seal(id, Seal::Encrypted);
+                } else {
+                    // The room may turn out to be a plain one.
+                    self.set_seal(id, Seal::Asks);
+                }
+            }
             self.mark(Dirty::SCHEDULED);
         }
         done
     }
 
     pub fn remove_scheduled(&mut self, id: &str) -> Option<Scheduled> {
+        let s = self.take_scheduled(id);
+        if s.is_some() {
+            self.unseal(id);
+        }
+        s
+    }
+
+    fn take_scheduled(&mut self, id: &str) -> Option<Scheduled> {
         let s = self.scheduled.remove(id);
         if s.is_some() {
             self.mark(Dirty::SCHEDULED);
@@ -173,7 +201,7 @@ impl Workspace {
 
     /// Takes one entry out to be sent now, whatever its time.
     pub fn take_scheduled_now(&mut self, id: &str, now_ms: i64) -> Option<Scheduled> {
-        let mut s = self.remove_scheduled(id)?;
+        let mut s = self.take_scheduled(id)?;
         s.message.ts = RcDate::from_millis(now_ms).or(s.message.ts);
         Some(s)
     }

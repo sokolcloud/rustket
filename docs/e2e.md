@@ -1545,9 +1545,19 @@ runs with `secure_delete` so removed rows do not linger in free pages. A pending
 the plaintext until `outgoing::prepare_send` encrypts it at send time, and encrypting it at write
 time would bind it to a room key that may be rotated before it is sent. Within the running
 process such a message is still queued while offline; once the server is back it waits until
-`outgoing::mode` is `Encrypt` (manager ready, room key present) and is never sent as plaintext
-automatically, even where unencrypted messages are allowed (the user can retry by hand).
-Quitting drops it.
+`outgoing::mode` is `Encrypt` (manager ready, room key present).
+A message accepted, scheduled or sent once while the mode was `Encrypt` is sealed in the workspace
+(`Workspace::is_sealed`): `outgoing::message_mode`, which `prepare_send` and the queue ask, gives it
+`Encrypt` or `Blocked`, never plaintext, whatever the room or the server's settings say later, also
+on "Retry" and "Send now"; it waits with its reason (`WaitFor::Encryption`, or the missing key),
+later messages of the room do not wait for it, and it is not persisted. A new text given to a
+scheduled message counts as accepted then. A waiting message that was never sealed goes out as
+plaintext into an encrypted room without its key only where unencrypted messages are allowed and
+the user asks for it on a row that says so. One accepted in such a room asks for that word also
+after encryption was switched off (`Workspace::asks_before_plain`, `WaitFor::Consent`), and is not
+persisted either. Both mark their room and thread as holding an unsent message, and a sealed
+scheduled message that falls due while encryption is off goes back to "Drafts & scheduled" as missed.
+Quitting drops the messages that are not persisted.
 Tests: `rustket-core cache::tests::e2e_plaintext_never_reaches_the_file` scans the database and
 WAL files (before and after a checkpoint) for the plaintext, the room key and the private key;
 `rustket tests/cache_flows.rs` checks that a realistic pending message (plaintext, no `t`) of a

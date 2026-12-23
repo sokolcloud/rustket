@@ -4,12 +4,13 @@ use iced::Task;
 use rocketchat::models::{OutgoingMessage, RoomType};
 use rust_i18n::t;
 pub(super) use rustket_core::permissions::{can_join, needs_join_code};
+use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
 
 use super::cache::{
     cached_commands, cached_members, commands_recently_failed, outbox_finish, outbox_forget,
-    outbox_start, poll_reactions_forget, poll_reactions_set, poll_reactions_take,
+    outbox_sending, outbox_start, poll_reactions_forget, poll_reactions_set, poll_reactions_take,
 };
 use super::text;
 use super::{Composer, FetchFor, Message, PendingItem};
@@ -270,17 +271,15 @@ impl Composer {
         if !reactions.is_empty() {
             poll_reactions_set(ctx.server_id, &m.id, reactions);
         }
-        ctx.workspace.add_pending(m.clone());
-        Action::task(Task::batch([send_task(ctx, m), self.focus()]))
+        Action::task(Task::batch([send_new(ctx, m), self.focus()]))
     }
 
-    /// Adds a pending message to the outbox and sends it with `chat.sendMessage`.
+    /// Sends a new message ([`send_new`]).
     fn send_text(&mut self, text: String, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
         let m = ctx
             .workspace
             .new_local_message(&self.rid, &text, self.tmid.as_deref(), self.tshow);
-        ctx.workspace.add_pending(m.clone());
-        send_task(ctx, m)
+        send_new(ctx, m)
     }
 
     /// Keeps the message to send at `at` (UTC ms) instead of now
@@ -313,8 +312,11 @@ impl Composer {
             .map(|i| (i.message.clone(), i.state.clone()))
     }
 
+    /// "Retry" of a failed message, "Send now" of a waiting one: the queue of
+    /// unsent messages (`crate::cache`) sends it right away, after looking up
+    /// whether an unanswered send of it arrived.
     pub(super) fn retry(&mut self, id: &str, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
-        let Some((m, rustket_core::timeline::DeliveryState::Failed { .. })) =
+        let Some((m, DeliveryState::Failed { waiting, .. })) =
             self.owned_pending(ctx.workspace, id)
         else {
             return Action::none();
@@ -323,9 +325,15 @@ impl Composer {
         if text::too_many_bytes(&m.msg) {
             return Action::effect(too_many_bytes());
         }
+        // Unencrypted into an encrypted room only when its row said so.
+        ctx.workspace.note_send_now(
+            id,
+            matches!(waiting, Some(WaitFor::RoomKey | WaitFor::Consent)),
+        );
+        let waiting = waiting.unwrap_or(WaitFor::Connection);
         ctx.workspace
-            .mark_pending_sending(&self.rid, m.tmid.as_deref(), id);
-        Action::task(send_task(ctx, m))
+            .mark_pending_waiting(&self.rid, m.tmid.as_deref(), id, waiting);
+        Action::none()
     }
 
     pub(super) fn pending_tmid(&self, ws: &Workspace, id: &str) -> Option<String> {
@@ -451,7 +459,8 @@ pub(super) fn fetch(ctx: &UpdateCtx<'_>, mid: String, purpose: FetchFor) -> Task
 }
 
 /// Applies a `chat.sendMessage` result to the outbox message `id` (reply
-/// in thread `tmid`).
+/// in thread `tmid`). A failure in passing leaves it to the queue of unsent
+/// messages (`crate::cache`), a refusal to the user.
 pub(super) fn apply_send_result(
     ws: &mut Workspace,
     rid: &str,
@@ -463,13 +472,24 @@ pub(super) fn apply_send_result(
         Ok(m) => ws.apply_message(*m),
         Err(e) => {
             tracing::warn!(error = %e, "chat.sendMessage failed");
-            ws.mark_pending_failed(rid, tmid, id, &e.user_text());
+            if e.error().is_passing() {
+                if e.error().may_have_arrived() {
+                    ws.note_unanswered(id);
+                }
+                if matches!(e.error(), rocketchat::Error::RateLimited { .. }) {
+                    let wait = crate::cache::retry_delay_ms(1, e.error());
+                    ws.note_send_pause(chrono::Utc::now().timestamp_millis() + wait);
+                }
+                ws.mark_pending_waiting(rid, tmid, id, WaitFor::Connection);
+            } else {
+                ws.mark_pending_failed(rid, tmid, id, &e.send_text());
+            }
         }
     }
 }
 
 /// Results for a composer that is gone (a thread view closed or replaced,
-/// or the room closed, while a reply or an upload was running): the reply
+/// or the room closed, while a message or an upload was running): the message
 /// settles in the workspace, the upload reports its outcome.
 pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspace) -> Vec<Effect> {
     match m {
@@ -491,6 +511,47 @@ pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspac
         )],
         _ => Vec::new(),
     }
+}
+
+/// Adds a new message to the outbox and sends it. It waits in the queue of
+/// unsent messages (`crate::cache`) while there is no session to send it with,
+/// and behind an earlier message of its room that is there or on its way, so
+/// that one whose connection breaks does not arrive after it; behind one on its
+/// way it goes out as soon as that one is sent ([`Workspace::note_behind`]). (In
+/// a room whose key is missing while the server allows plaintext nothing is held
+/// back: what waits there waits for the user. Nor is it by a message that waits only
+/// because it was written for an encrypted room.)
+fn send_new(ctx: &mut UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Message> {
+    let ws = &*ctx.workspace;
+    let ahead = |i: &&TimelineItem| {
+        i.message.rid == m.rid
+            && (i.is_waiting() && !crate::e2e::outgoing::held_by_seal(ws, &i.message)
+                || i.state == DeliveryState::Sending
+                    && outbox_sending(ctx.server_id, &i.message.id))
+    };
+    let open = matches!(
+        crate::e2e::outgoing::mode(ws, &m.rid),
+        crate::e2e::outgoing::Mode::Unencrypted
+    );
+    let last = ws
+        .outbox_items()
+        .filter(|_| !open)
+        .filter(ahead)
+        .max_by_key(|i| (i.message.ts, &i.message.id))
+        .map(|i| i.message.id.clone());
+    ctx.workspace.add_pending(m.clone());
+    if last.is_some() || ctx.session.is_none() {
+        let waiting = if let Some(last) = last {
+            ctx.workspace.note_behind(&m.id, &last);
+            WaitFor::InFlight
+        } else {
+            WaitFor::Connection
+        };
+        ctx.workspace
+            .mark_pending_waiting(&m.rid, m.tmid.as_deref(), &m.id, waiting);
+        return Task::none();
+    }
+    send_task(ctx, m)
 }
 
 /// Sends an outbox message. The result is recorded in `OUTBOX` when the

@@ -83,6 +83,12 @@ errors.unexpected_answer:
   es: "El servidor dio una respuesta inesperada."
   th: "เซิร์ฟเวอร์ตอบกลับอย่างไม่คาดคิด"
   zh: "服务器返回了意外的响应。"
+errors.http_status:
+  en: "The server refused the request (HTTP %{status})."
+  ru: "Сервер отклонил запрос (HTTP %{status})."
+  es: "El servidor rechazó la solicitud (HTTP %{status})."
+  th: "เซิร์ฟเวอร์ปฏิเสธคำขอ (HTTP %{status})"
+  zh: "服务器拒绝了请求（HTTP %{status}）。"
 errors.response_too_large:
   en: "The server's response is too large to load."
   ru: "Ответ сервера слишком большой, чтобы его загрузить."

@@ -301,7 +301,10 @@ mod tests {
         pending.temp = Some(true);
         for state in [
             DeliveryState::Sending,
-            DeliveryState::Failed { error: "x".into() },
+            DeliveryState::Failed {
+                error: "x".into(),
+                waiting: None,
+            },
         ] {
             let item = TimelineItem {
                 message: pending.clone(),

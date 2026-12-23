@@ -8,7 +8,8 @@ use rustket_core::Workspace;
 use rustket_core::e2e::files::{self, UploadError};
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};
 pub use rustket_core::e2e::outgoing::{
-    Mode, is_group, mode, room_known, settings, settings_loaded, slash_commands_blocked,
+    Mode, held_by_seal, held_for, is_group, message_mode, mode, room_known, settings,
+    settings_loaded, slash_commands_blocked,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
@@ -48,10 +49,11 @@ pub fn prepare_send(
     ws: &Workspace,
     m: &Message,
 ) -> Option<Result<OutgoingEncrypted, rocketchat::Error>> {
-    outgoing::prepare_send(ws, &m.rid, &m.msg).map(|r| {
+    outgoing::prepare_send(ws, m).map(|r| {
         r.map_err(|e| {
             local_error(match e {
                 SendRefusal::Blocked(b) => blocked_kind_text(b),
+                SendRefusal::EncryptionOff => t!("cache.waiting_encryption").into_owned(),
                 SendRefusal::Encrypt(e) => super::error_text(&e),
             })
         })

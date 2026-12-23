@@ -18,6 +18,11 @@ impl Failure {
     pub fn user_text(&self) -> String {
         user_text(&self.0)
     }
+
+    /// Why a message was not sent, for its row.
+    pub fn send_text(&self) -> String {
+        send_text(&self.0)
+    }
 }
 
 impl From<rocketchat::Error> for Failure {
@@ -79,6 +84,7 @@ pub fn user_text(e: &rocketchat::Error) -> String {
             t!("errors.network").into_owned()
         }
         E::Status { status: 404, .. } => t!("errors.not_rocketchat").into_owned(),
+        E::Status { status, .. } => status_text(*status),
         E::BodyTooLarge => t!("errors.response_too_large").into_owned(),
         E::Refused | E::ServiceDataUnreadable => t!("errors.response_too_large").into_owned(),
         E::Api { message, error, .. } => message
@@ -86,6 +92,55 @@ pub fn user_text(e: &rocketchat::Error) -> String {
             .or_else(|| error.clone())
             .unwrap_or_else(|| e.to_string()),
         _ => e.to_string(),
+    }
+}
+
+/// An answer that is not Rocket.Chat's own, by its status. Its body (a
+/// proxy's page) is never shown.
+fn status_text(status: u16) -> String {
+    if status >= 500 {
+        t!("errors.websocket_unavailable", status = status).into_owned()
+    } else {
+        t!("errors.http_status", status = status).into_owned()
+    }
+}
+
+/// Why `chat.sendMessage` failed, as a sentence for the message's row: the
+/// server's bare codes (`validateRoomMessagePermissionsAsync`) in words, no
+/// other error's own text.
+pub fn send_text(e: &rocketchat::Error) -> String {
+    use rocketchat::Error as E;
+    match e {
+        E::Unauthorized { .. } if e.is_not_logged_in() => t!("app.session_expired").into_owned(),
+        E::Unauthorized { .. } => status_text(401),
+        E::Status { status, .. } => status_text(*status),
+        E::Api {
+            message,
+            error,
+            error_type,
+            ..
+        } => {
+            if error_type.as_deref() == Some("error-message-size-exceeded") {
+                return t!("room_composer.cannot_send_too_long").into_owned();
+            }
+            match message.as_deref().or(error.as_deref()) {
+                Some("room_is_archived") => t!("room_composer.block.archived"),
+                Some("You_have_been_muted") => t!("room_composer.block.muted"),
+                Some("room_is_blocked") => t!("room_composer.block.either"),
+                Some("You can't send messages because the room is readonly.") => {
+                    t!("room_composer.block.read_only")
+                }
+                Some("error-not-allowed" | "not-allowed [error-not-allowed]") => {
+                    t!("room_composer.block.not_allowed")
+                }
+                _ => return user_text(e),
+            }
+            .into_owned()
+        }
+        E::Json(_) | E::Protocol(_) | E::Method(_) | E::Redirect { .. } => {
+            t!("errors.unexpected_answer").into_owned()
+        }
+        _ => user_text(e),
     }
 }
 
@@ -144,6 +199,69 @@ mod tests {
         assert_eq!(shown, t!("errors.response_too_large"));
         assert_ne!(shown, "errors.response_too_large", "a missing key");
         assert_eq!(user_text(&Error::Refused), t!("errors.response_too_large"));
+    }
+
+    /// A proxy's own page is never shown: only its status.
+    #[test]
+    fn a_proxys_page_is_not_shown() {
+        let page = b"<html><head><title>403 Forbidden</title></head></html>";
+        for status in [400, 401, 403, 404, 413, 502] {
+            let e = Error::from_response(status, None, page);
+            for shown in [user_text(&e), send_text(&e)] {
+                assert!(!shown.contains('<'), "{status}: {shown}");
+                assert!(!shown.starts_with("errors."), "a missing key: {shown}");
+            }
+            assert!(send_text(&e).contains(&status.to_string()), "{status}");
+        }
+        let gone = Error::from_response(
+            401,
+            None,
+            br#"{"status":"error","message":"You must be logged in to do this."}"#,
+        );
+        assert_eq!(send_text(&gone), t!("app.session_expired"));
+    }
+
+    /// The server's bare codes for a refused message read as sentences; a
+    /// sentence of the server stays.
+    #[test]
+    fn a_refused_message_says_why_in_words() {
+        let shown = |body: serde_json::Value| {
+            send_text(&Error::from_response(
+                400,
+                None,
+                body.to_string().as_bytes(),
+            ))
+        };
+        let code = |c: &str| shown(serde_json::json!({"success": false, "error": c}));
+        for (c, key) in [
+            ("room_is_archived", "room_composer.block.archived"),
+            ("You_have_been_muted", "room_composer.block.muted"),
+            ("room_is_blocked", "room_composer.block.either"),
+            (
+                "You can't send messages because the room is readonly.",
+                "room_composer.block.read_only",
+            ),
+            ("error-not-allowed", "room_composer.block.not_allowed"),
+        ] {
+            assert_eq!(code(c), t!(key), "{c}");
+            assert_ne!(code(c), key, "a missing key");
+        }
+        let both = |text: &str, code: &str| {
+            let v = serde_json::json!({"success": false, "error": text, "errorType": code});
+            shown(v)
+        };
+        assert_eq!(
+            both("not-allowed [error-not-allowed]", "error-not-allowed"),
+            t!("room_composer.block.not_allowed")
+        );
+        assert_eq!(
+            both(
+                "Message size exceeds Message_MaxAllowedSize [error-message-size-exceeded]",
+                "error-message-size-exceeded"
+            ),
+            t!("room_composer.cannot_send_too_long")
+        );
+        assert_eq!(code("Something else."), "Something else.");
     }
 
     /// A connection that breaks while the answer is read is the network's

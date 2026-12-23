@@ -3,7 +3,7 @@
 //! `lazy` row widgets with everything they depend on in their key ([`row`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -16,7 +16,7 @@ use rust_i18n::t;
 use rustket_core::Workspace;
 use rustket_core::moderation::AuthorMark;
 use rustket_core::timeline::{
-    DeliveryState, Timeline as CoreTimeline, TimelineItem, is_new_day, is_sequential,
+    DeliveryState, Timeline as CoreTimeline, TimelineItem, WaitFor, is_new_day, is_sequential,
 };
 use rustket_core::workspace::Dirty;
 use rustket_ui::widget::{date_separator, unread_separator};
@@ -253,7 +253,8 @@ impl Common {
 #[derive(Clone, Copy)]
 struct RowKey {
     msg: u64,
-    state: u8,
+    /// Delivery state and what is shown of it ([`delivery_key`]).
+    state: (u8, u64),
     render: u64,
     /// `video_conf` block state (`crate::videoconf::block::key`).
     call: u64,
@@ -441,11 +442,7 @@ pub(crate) fn row<'a>(
     let collapse = collapse_reason(env.ws, env.rid, m, &env.prefs.hidden_words, env.collapse)
         .filter(|_| !env.render.is_toggled(&m.id, IGNORED_REVEAL));
     flags.receipt = receipt(env.ws, common.receipts, item, collapse);
-    let state = match &item.state {
-        DeliveryState::Sent => 0u8,
-        DeliveryState::Sending => 1,
-        DeliveryState::Failed { .. } => 2,
-    };
+    let state = delivery_key(&item.state);
     let own = env.ws.user_id().is_some_and(|me| m.u.id == me);
     let day = r
         .new_day
@@ -490,6 +487,24 @@ pub(crate) fn row<'a>(
         c.push(row).into()
     })
     .into()
+}
+
+/// The part of a row's key for its delivery state: a failed row draws the
+/// reason, and a waiting one looks different.
+fn delivery_key(state: &DeliveryState) -> (u8, u64) {
+    match state {
+        DeliveryState::Sent => (0, 0),
+        DeliveryState::Sending
+        | DeliveryState::Failed {
+            waiting: Some(WaitFor::InFlight),
+            ..
+        } => (1, 0),
+        DeliveryState::Failed { error, waiting } => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (error, waiting).hash(&mut h);
+            (2, h.finish())
+        }
+    }
 }
 
 /// The read mark of `item` in a list whose room shows marks (`receipts`):
@@ -649,6 +664,9 @@ pub(crate) struct Follow {
     /// Newest item seen by [`Follow::on_changes`] (grows the window instead
     /// of shifting it when messages arrive at the bottom).
     newest: Option<(i64, String)>,
+    /// Own messages not sent yet in the frozen view, by id. The server stamps
+    /// one it stored with a later time: the frozen view follows it.
+    pending: HashSet<String>,
     /// Bumped whenever `window` changes; never repeats (unlike `window`,
     /// which cycles), so a sensor keyed on it re-arms on every rebuild.
     generation: u64,
@@ -671,6 +689,7 @@ impl Default for Follow {
             frozen: None,
             held: false,
             newest: None,
+            pending: HashSet::new(),
             generation: 0,
         }
     }
@@ -745,6 +764,9 @@ impl Follow {
             self.set_window(WINDOW);
         } else if !self.at_bottom && self.frozen.is_none() {
             self.frozen = tl.and_then(newest_key);
+            if let Some(tl) = tl {
+                self.note_pending(tl);
+            }
         }
         Scrolled {
             back_at_bottom,
@@ -775,6 +797,7 @@ impl Follow {
         // up) would never be built: freeze at the newest row instead.
         if self.frozen.is_none() || self.below_frozen(tl, mid) {
             self.frozen = newest_key(tl);
+            self.note_pending(tl);
         }
         self.at_bottom = false;
         self.held = true;
@@ -811,10 +834,44 @@ impl Follow {
         }
     }
 
-    /// After the timeline changed. `true` when an own message is being
-    /// sent while the view was frozen: it follows the bottom again and the
-    /// owner snaps down.
+    fn note_pending(&mut self, tl: &CoreTimeline) {
+        let shown = |i: &TimelineItem| self.frozen().is_none_or(|f| item_key(i) <= f);
+        self.pending = tl
+            .iter()
+            .filter(|i| i.is_pending() && shown(i))
+            .map(|i| i.message.id.clone())
+            .collect();
+    }
+
+    /// Keeps a message of the frozen view in it that was stored with a later
+    /// time than the view's end; one behind a newer message waits below.
+    fn follow_stored(&mut self, tl: &CoreTimeline) {
+        let Some(frozen) = self.frozen() else {
+            return;
+        };
+        let below: Vec<_> = tl
+            .iter()
+            .rev()
+            .map(item_key)
+            .take_while(|k| *k > frozen)
+            .collect();
+        let end = below
+            .into_iter()
+            .rev()
+            .take_while(|(_, id)| self.pending.contains(*id))
+            .last();
+        if let Some((ts, id)) = end {
+            self.frozen = Some((ts, id.to_owned()));
+        }
+    }
+
+    /// After the timeline changed. `true` when an own message was written
+    /// while the view was frozen, being sent or waiting: it follows the
+    /// bottom again and the owner snaps down. One that is only sent again
+    /// moves nothing.
     pub fn on_changes(&mut self, tl: &CoreTimeline) -> bool {
+        self.follow_stored(tl);
+        self.note_pending(tl);
         let newest = newest_key(tl);
         if let (Some(prev), Some(_)) = (&self.newest, &newest)
             && self.at_bottom
@@ -833,11 +890,9 @@ impl Follow {
                 window
             });
         }
+        let new = newest > self.newest;
         self.newest = newest;
-        let own_pending = tl
-            .iter()
-            .next_back()
-            .is_some_and(|i| i.state == DeliveryState::Sending);
+        let own_pending = new && tl.iter().next_back().is_some_and(TimelineItem::is_pending);
         if self.frozen.is_some() && own_pending {
             self.follow_bottom();
             return true;
@@ -1220,6 +1275,60 @@ mod tests {
         assert!(!f.grow(&tl));
         assert_eq!(f.window, 2 + WINDOW_STEP);
         assert!(f.grow(&tl));
+    }
+
+    /// An own new message is shown to a reader who scrolled up also when it
+    /// has to wait; one that is only sent again moves nothing.
+    #[test]
+    fn an_own_new_message_is_followed_and_a_resend_is_not() {
+        for waiting in [WaitFor::Earlier, WaitFor::InFlight, WaitFor::Connection] {
+            let mut tl = timeline();
+            let mut f = Follow::default();
+            assert!(!f.on_changes(&tl));
+            assert!(f.hold_at(&tl, "c"));
+            tl.insert_pending(m("g", "me", T0 + 7_000, None));
+            assert!(tl.mark_waiting("g", waiting));
+            assert!(f.on_changes(&tl), "{waiting:?}");
+            assert!(f.at_bottom && f.frozen().is_none());
+            assert!(f.hold_at(&tl, "c"));
+            assert!(tl.mark_sending("g"));
+            assert!(!f.on_changes(&tl), "{waiting:?}");
+            assert!(!f.at_bottom && f.frozen().is_some());
+        }
+    }
+
+    /// An own waiting message a scrolled-up reader sees stays in the view when
+    /// it is stored with the server's later time; behind a newer message it
+    /// waits below with that one.
+    #[test]
+    fn a_stored_message_stays_in_the_frozen_view() {
+        for foreign in [false, true] {
+            let mut tl = timeline();
+            let mut f = Follow::default();
+            for (id, at) in [("g", 7_000), ("h", 8_000)] {
+                tl.insert_pending(m(id, "me", T0 + at, None));
+                assert!(tl.mark_waiting(id, WaitFor::NextTry));
+            }
+            assert!(!f.on_changes(&tl));
+            assert!(f.hold_at(&tl, "c"));
+            if foreign {
+                tl.extend([m("x", "bob", T0 + 20_000, None)]);
+                assert!(!f.on_changes(&tl));
+            }
+            for (id, at) in [("g", 30_000), ("h", 31_000)] {
+                assert!(tl.mark_sending(id));
+                assert!(!f.on_changes(&tl));
+                tl.extend([m(id, "me", T0 + at, None)]);
+                assert!(!f.on_changes(&tl));
+                assert!(!f.at_bottom);
+                assert_eq!(f.below_frozen(&tl, id), foreign, "{id}");
+            }
+            assert_eq!(f.below_frozen(&tl, "x"), foreign);
+            // One that arrives now waits below as before.
+            tl.extend([m("y", "bob", T0 + 40_000, None)]);
+            assert!(!f.on_changes(&tl));
+            assert!(f.below_frozen(&tl, "y"));
+        }
     }
 
     /// After a jump the scrollable reports the grown list (or a panel
@@ -1658,6 +1767,29 @@ mod tests {
         assert_eq!(marks(&seen[0]), (true, false));
         assert_eq!(marks(&seen[1]), (false, true), "rebuilt when read");
         assert_eq!(marks(&seen[2]), (true, false));
+    }
+
+    /// The reason of a failure and whether the message waits are in the
+    /// `RowKey`: the `lazy` row is rebuilt when only one of them changes.
+    #[test]
+    fn row_key_follows_the_reason_of_a_failure() {
+        let rows = Rows::new(false, rocketchat::models::RoomType::Channel);
+        let failed = |error: &str, waiting| TimelineItem {
+            state: DeliveryState::Failed {
+                error: error.into(),
+                waiting,
+            },
+            ..sent("m", "me", false)
+        };
+        let (a, b, c) = (
+            failed("A", None),
+            failed("B", None),
+            failed("B", Some(WaitFor::Connection)),
+        );
+        let seen = crate::tree_probe::texts_in_turn([rows.row(&a), rows.row(&b), rows.row(&c)]);
+        let has = |i: usize, s: &str| seen[i].iter().any(|t| t == s);
+        assert!(has(0, "A") && has(1, "B") && !has(1, "A"), "{seen:?}");
+        assert!(has(1, "Retry") && !has(2, "Retry") && has(2, "Send now"));
     }
 
     /// A server without read receipts, and an omnichannel room on a server

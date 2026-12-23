@@ -35,6 +35,42 @@ cache.waiting:
   es: "Esperando la conexión; se enviará automáticamente"
   th: "รอการเชื่อมต่อ จะส่งโดยอัตโนมัติ"
   zh: "等待连接；将自动发送"
+cache.waiting_earlier:
+  en: "Sent automatically after the message before it"
+  ru: "Отправится автоматически после предыдущего сообщения"
+  es: "Se enviará automáticamente después del mensaje anterior"
+  th: "จะส่งโดยอัตโนมัติหลังข้อความก่อนหน้า"
+  zh: "将在前一条消息之后自动发送"
+cache.waiting_retry:
+  en: "Could not be sent yet; tried again automatically"
+  ru: "Пока не удалось отправить, попытка повторится автоматически"
+  es: "Aún no se pudo enviar; se reintentará automáticamente"
+  th: "ยังส่งไม่ได้ จะลองอีกครั้งโดยอัตโนมัติ"
+  zh: "暂时无法发送；将自动重试"
+cache.waiting_key:
+  en: "Waiting for the room's encryption key; sent automatically"
+  ru: "Ожидает ключа шифрования комнаты, отправится автоматически"
+  es: "Esperando la clave de cifrado de la sala; se enviará automáticamente"
+  th: "รอคีย์เข้ารหัสของห้อง จะส่งโดยอัตโนมัติ"
+  zh: "等待聊天室的加密密钥；将自动发送"
+cache.waiting_key_plain:
+  en: "Waiting for the room's encryption key; “Send now” sends it unencrypted"
+  ru: "Ожидает ключа шифрования комнаты; «Отправить сейчас» отправит без шифрования"
+  es: "Esperando la clave de cifrado de la sala; «Enviar ahora» lo envía sin cifrar"
+  th: "รอคีย์เข้ารหัสของห้อง “ส่งตอนนี้” จะส่งแบบไม่เข้ารหัส"
+  zh: "等待聊天室的加密密钥；“立即发送”会以未加密方式发送"
+cache.waiting_encryption:
+  en: "Only sent encrypted, and encryption is off here now; lost when you quit the app"
+  ru: "Отправляется только в зашифрованном виде, а шифрование здесь сейчас выключено; пропадёт при выходе из приложения"
+  es: "Solo se envía cifrado y el cifrado está desactivado aquí ahora; se perderá al salir de la aplicación"
+  th: "ส่งแบบเข้ารหัสเท่านั้น แต่ตอนนี้การเข้ารหัสที่นี่ปิดอยู่ จะหายไปเมื่อปิดโปรแกรม"
+  zh: "仅以加密方式发送，而此处的加密目前已关闭；退出应用时会丢失"
+cache.waiting_consent:
+  en: "Encryption is off here now; “Send now” sends it unencrypted; lost when you quit the app"
+  ru: "Шифрование здесь сейчас выключено; «Отправить сейчас» отправит без шифрования; пропадёт при выходе из приложения"
+  es: "El cifrado está desactivado aquí ahora; «Enviar ahora» lo envía sin cifrar; se perderá al salir de la aplicación"
+  th: "ตอนนี้การเข้ารหัสที่นี่ปิดอยู่ “ส่งตอนนี้” จะส่งแบบไม่เข้ารหัส จะหายไปเมื่อปิดโปรแกรม"
+  zh: "此处的加密目前已关闭；“立即发送”会以未加密方式发送；退出应用时会丢失"
 cache.uploads_interrupted:
   en: "Uploads were interrupted"
   ru: "Загрузка файлов прервана"

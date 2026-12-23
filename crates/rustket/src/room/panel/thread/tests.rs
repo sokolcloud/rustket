@@ -3,6 +3,7 @@ use rocketchat::models::{Room, RoomType, Setting, Subscription as Sub, User, Use
 use rocketchat::{RcDate, ServerUrl};
 use rustket_core::config::UiPrefs;
 use rustket_core::sync::InitialData;
+use rustket_core::timeline::WaitFor;
 use rustket_core::{ServerId, Workspace};
 use serde_json::json;
 
@@ -214,6 +215,40 @@ fn loading_pages_and_realtime_replies() {
     assert!(!env.ws.thread("P").unwrap().contains("x"));
 }
 
+/// An own new reply that has to wait is shown to a reader who scrolled up; one
+/// that is only sent again moves nothing.
+#[test]
+fn an_own_waiting_reply_is_shown_and_a_resend_moves_nothing() {
+    let mut env = Env::new(None);
+    env.ws.apply_message(parent(1));
+    let mut t = Thread::new("R1", "P");
+    let _ = t.activate(&mut env.ctx());
+    env.ws
+        .apply_message(message("r1", "bob", T0 + 1, Some("P")));
+    let _ = t.on_changes(&env.ws.take_changes(), &mut env.ctx());
+    let mut m = env.ws.new_local_message("R1", "mine", Some("P"), false);
+    m.ts = RcDate::from_millis(T0 + 5);
+    let id = m.id.clone();
+    assert!(t.follow.hold_at(env.ws.thread("P").unwrap(), "r1"));
+    env.ws.add_pending(m);
+    env.ws
+        .mark_pending_waiting("R1", Some("P"), &id, WaitFor::Earlier);
+    let _ = t.on_changes(&env.ws.take_changes(), &mut env.ctx());
+    assert!(t.follow.at_bottom && t.follow.frozen().is_none());
+    assert!(t.follow.hold_at(env.ws.thread("P").unwrap(), "r1"));
+    env.ws.mark_pending_sending("R1", Some("P"), &id);
+    let _ = t.on_changes(&env.ws.take_changes(), &mut env.ctx());
+    assert!(!t.follow.at_bottom && t.follow.frozen().is_some());
+    // Stored with the server's time: still in the view.
+    env.ws
+        .apply_message(message(&id, "me", T0 + 500, Some("P")));
+    let _ = t.on_changes(&env.ws.take_changes(), &mut env.ctx());
+    assert!(!t.follow.at_bottom);
+    let tl = env.ws.thread("P").unwrap();
+    assert!(!tl.get(&id).unwrap().is_pending());
+    assert!(!t.follow.below_frozen(tl, &id));
+}
+
 #[test]
 fn parent_is_fetched_when_unknown_and_deletion_closes() {
     let mut env = Env::new(None);
@@ -342,7 +377,14 @@ fn failed_reply_retry_in_the_thread() {
     env.ws.mark_pending_failed("R1", Some("P"), &id, "boom");
     let _ = t.update(Msg::Item(ItemMsg::Retry(id.clone())), &mut env.ctx());
     let state = |ws: &Workspace| ws.thread("P").unwrap().get(&id).map(|i| i.state.clone());
-    assert_eq!(state(&env.ws), Some(DeliveryState::Sending));
+    assert!(matches!(
+        state(&env.ws),
+        Some(DeliveryState::Failed {
+            waiting: Some(_),
+            ..
+        })
+    ));
+    assert!(env.ws.take_send_notes().now.contains_key(&id));
     let mut echo = env
         .ws
         .thread("P")

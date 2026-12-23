@@ -35,6 +35,12 @@ pub(super) struct CatchUp {
     /// The generation in which the open rooms' times were last read for a
     /// resync while the streams were whole ([`crate::sync::driver::room_marks`]).
     read: Option<u64>,
+    /// Number of connections lost and made so far.
+    link: u64,
+    /// `link` when the last initial load or resync started, and when the
+    /// last one that arrived did.
+    asked: u64,
+    arrived: u64,
 }
 
 impl Workspace {
@@ -43,6 +49,7 @@ impl Workspace {
     /// after the streams are whole again brings it up to date.
     pub(crate) fn connection_lost(&mut self) {
         self.catch_up.renewing = true;
+        self.catch_up.link += 1;
         self.catch_up_sign(true);
     }
 
@@ -69,6 +76,9 @@ impl Workspace {
         ) {
             self.catch_up.renewing = false;
         }
+        if matches!(reason, ResyncReason::Reconnected) {
+            self.catch_up.link += 1;
+        }
         let missing = self.catch_up.renewing || self.catch_up.down;
         self.catch_up_sign(missing);
     }
@@ -78,7 +88,26 @@ impl Workspace {
     pub(crate) fn session_ready(&mut self) {
         self.catch_up.renewing = false;
         self.catch_up.down = false;
+        self.catch_up.link += 1;
         self.catch_up_sign(false);
+    }
+
+    /// An initial load or a resync starts.
+    pub fn note_sync_started(&mut self) {
+        self.catch_up.asked = self.catch_up.link;
+    }
+
+    /// The initial load or the resync's delta arrived.
+    pub(crate) fn note_sync_arrived(&mut self) {
+        self.catch_up.arrived = self.catch_up.asked;
+    }
+
+    /// The rooms are as the server had them after this connection was made:
+    /// a load or resync that started since has arrived. What is decided by
+    /// a room's state with nobody watching (whether a message goes out
+    /// encrypted) waits for it.
+    pub fn is_up_to_date(&self) -> bool {
+        self.catch_up.arrived == self.catch_up.link
     }
 
     fn catch_up_sign(&mut self, missing: bool) {

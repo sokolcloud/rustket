@@ -377,6 +377,12 @@ sidebar.unread_collapsed:
   es: "No leídos: %{count}"
   th: "ยังไม่ได้อ่าน: %{count}"
   zh: "未读：%{count}"
+sidebar.not_sent_collapsed:
+  en: "Rooms with unsent messages: %{count}"
+  ru: "Комнат с неотправленными сообщениями: %{count}"
+  es: "Salas con mensajes no enviados: %{count}"
+  th: "ห้องที่มีข้อความส่งไม่สำเร็จ: %{count}"
+  zh: "有未发送消息的聊天室：%{count}"
 sidebar.menu_hide_threads:
   en: "Hide threads"
   ru: "Скрыть треды"

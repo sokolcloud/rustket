@@ -35,6 +35,7 @@ use rustket_ui::widget::BannerKind;
 
 use self::autocomplete::{Item, Popup};
 pub use self::cache::forget_commands;
+pub(crate) use self::cache::outbox_sending;
 use self::cache::{
     commands_failed, outbox_in_flight, outbox_take_done, store_commands, store_members,
 };
@@ -475,8 +476,8 @@ impl Composer {
     }
 
     /// Applies send results that arrived while the room was closed; a message
-    /// still marked as sending without a request in flight (lost result, or
-    /// an earlier run of the app) becomes failed so it can be retried.
+    /// still marked as sending without a request in flight (a lost result)
+    /// goes to the queue of unsent messages, which looks it up first.
     fn settle_outbox(&mut self, ctx: &mut UpdateCtx<'_>) {
         for (id, r) in outbox_take_done(ctx.server_id, &self.rid) {
             self.apply_sent(&id, r, ctx.workspace);
@@ -490,10 +491,14 @@ impl Composer {
             .filter(|i| !outbox_in_flight(ctx.server_id, &i.message.id))
             .map(|i| (i.message.id.clone(), i.message.tmid.clone()))
             .collect();
-        let error = t!("room_composer.not_delivered").into_owned();
         for (id, tmid) in stuck {
-            ctx.workspace
-                .mark_pending_failed(&self.rid, tmid.as_deref(), &id, &error);
+            ctx.workspace.note_unanswered(&id);
+            ctx.workspace.mark_pending_waiting(
+                &self.rid,
+                tmid.as_deref(),
+                &id,
+                rustket_core::timeline::WaitFor::Connection,
+            );
         }
     }
 
@@ -1444,22 +1449,20 @@ fn last_editable<'a>(
         None => ws.timeline(rid)?,
     };
     let now = chrono::Utc::now();
-    use rustket_core::timeline::DeliveryState;
     timeline
         .iter()
         .rev()
         // A failed message (never delivered) cannot be edited and does not
         // block the older ones.
-        .filter(|i| !matches!(i.state, DeliveryState::Failed { .. }))
+        .filter(|i| !i.is_unsent())
         .filter(|i| i.message.u.id == me)
         // The room composer edits room messages, not thread replies shown in the channel.
         .filter(|i| tmid.is_some() || i.message.tmid.is_none())
-        // A message still being sent stops the search: the user means the
-        // one just sent, not an older one (editable once delivered).
-        .find(|i| {
-            i.state == DeliveryState::Sending || permissions::can_edit_message(ws, &i.message, now)
-        })
-        .filter(|i| i.state != DeliveryState::Sending)
+        // A message still being sent, or waiting for it, stops the search:
+        // the user means the one just sent, not an older one (editable once
+        // delivered).
+        .find(|i| i.is_pending() || permissions::can_edit_message(ws, &i.message, now))
+        .filter(|i| !i.is_pending())
         .map(|i| &i.message)
         // An encrypted message that cannot be edited stops the search (an
         // older message is not what the user meant). A message the gate

@@ -378,7 +378,11 @@ impl Workspace {
         self.later_forget_room(rid);
         self.outbox.retain(|_, i| i.message.rid != rid);
         let before = self.scheduled.len();
-        if self.scheduled.retain_rooms(|r| r != rid) {
+        let dropped = self.scheduled.retain_rooms(|r| r != rid);
+        let (outbox, scheduled) = (&self.outbox, &self.scheduled);
+        self.seals
+            .retain(|id, _| outbox.contains_key(id) || scheduled.get(id).is_some());
+        if dropped {
             // The app tells the user (`take_dropped_scheduled`).
             self.dropped_scheduled
                 .push((name, before - self.scheduled.len()));
@@ -501,6 +505,7 @@ impl Workspace {
         if self.outbox.remove(&m.id).is_some() {
             self.mark(Dirty::TIMELINES);
         }
+        self.unseal(&m.id);
         if realtime && self.is_newly_created(&m) {
             let name = self.activity_name(&m.u).map(str::to_owned);
             if let Some(name) = name

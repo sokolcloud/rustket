@@ -89,8 +89,8 @@ impl App {
                 Task::none()
             }
             Out::SendNow(id) => {
-                send_now(s, &id);
-                Task::none()
+                let back = send_now(s, &id);
+                self.not_sent_toast(back)
             }
             Out::Reschedule(id, at) => {
                 s.workspace.reschedule(&id, at);
@@ -196,10 +196,11 @@ impl App {
         // rescheduled or deleted there) is left to that dialog.
         let free =
             |s: &ServerState, id: &str| s.workspace.scheduled().get(id).is_some_and(|e| !e.held);
+        let mut back = None;
         match m {
             MissedMsg::SendNow(sid, id) => {
                 if let Some(s) = self.servers.get_mut(&sid).filter(|s| free(s, &id)) {
-                    send_now(s, &id);
+                    back = send_now(s, &id);
                 }
             }
             MissedMsg::Delete(sid, id) => {
@@ -255,7 +256,7 @@ impl App {
                         .collect();
                     for id in ids {
                         if send {
-                            send_now(s, &id);
+                            back = send_now(s, &id).or(back);
                         } else {
                             s.workspace.remove_scheduled(&id);
                         }
@@ -266,14 +267,35 @@ impl App {
         if self.missed_items().is_empty() {
             self.modals.retain(|m| !matches!(m, Modal::Missed(_)));
         }
-        Task::none()
+        self.not_sent_toast(back)
+    }
+
+    /// Says that a scheduled message of room `back` cannot be sent now.
+    fn not_sent_toast(&mut self, back: Option<String>) -> Task<Message> {
+        let Some(room) = back else {
+            return Task::none();
+        };
+        let error = t!("cache.waiting_encryption");
+        self.toast(
+            BannerKind::Error,
+            t!("scheduled.failed_title"),
+            t!("scheduled.failed_body", room = room, error = error),
+        )
     }
 }
 
 /// Sends scheduled message `id` now: it becomes a queued outbox entry (sent
-/// once the server answers).
-fn send_now(s: &mut ServerState, id: &str) {
-    if let Some(e) = s.workspace.take_scheduled_now(id, now_ms()) {
-        crate::cache::enqueue_scheduled(s, e.message);
+/// once the server answers). Returns the room's name when it cannot go and
+/// stays with the scheduled ones ([`crate::cache::send_scheduled`]).
+fn send_now(s: &mut ServerState, id: &str) -> Option<String> {
+    let m = s.workspace.take_scheduled_now(id, now_ms())?.message;
+    let rid = m.rid.clone();
+    if crate::cache::send_scheduled(s, m) {
+        return None;
     }
+    let name = s
+        .workspace
+        .room(&rid)
+        .map(|r| r.fname().unwrap_or(r.name()).to_owned());
+    Some(name.unwrap_or_default())
 }

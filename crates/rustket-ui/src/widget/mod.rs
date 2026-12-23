@@ -82,7 +82,7 @@ pub use side_panel::{MIN_MAIN_WIDTH, MIN_SIDE_WIDTH, side_panel};
 pub use sidebar::{
     Density, RailIcon, RoomListItemProps, RowColors, add_server_button, room_list_item, row_colors,
     row_fonts, section_header, section_header_full, section_header_rc, section_header_with,
-    workspace_rail_item, workspace_rail_item_with,
+    unsent_mark, workspace_rail_item, workspace_rail_item_with,
 };
 pub use spinner::{empty_state, loading_placeholder, spinner, spinner_colored};
 pub use split::{HANDLE_WIDTH, split};

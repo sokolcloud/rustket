@@ -20,7 +20,9 @@ use rustket_ui::widget::{
     section_header_with,
 };
 
-use crate::workspace::sidebar::{Message, SidebarCtx, preview_text};
+use crate::workspace::sidebar::{
+    Message, SidebarCtx, collapsed_unsent, preview_text, side_by_side,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
@@ -110,24 +112,28 @@ fn header<'a>(
     let collapsed = ctx.collapsed.contains(key);
     let count = group.queue.len() + group.rooms.len();
     let count = u32::try_from(count).unwrap_or(u32::MAX);
+    let unsent = collapsed
+        .then(|| collapsed_unsent(group.rooms.iter().copied()))
+        .flatten();
     if ctx.prefs.indicator_scheme == IndicatorScheme::RocketChat {
         let unread = collapsed.then(|| collapsed_rc(group)).flatten();
+        let counter = unread
+            .as_ref()
+            .map(crate::workspace::sidebar::collapsed_rc_status);
         return (
             section_header_rc(
                 t!(key).into_owned(),
                 collapsed,
                 (!filter.trim().is_empty()).then_some(count),
                 None,
-                unread
-                    .as_ref()
-                    .map(crate::workspace::sidebar::collapsed_rc_status),
+                side_by_side(unsent, counter),
                 unread.is_some(),
                 Message::Omni(Msg::Toggle(key.to_owned())),
             ),
             collapsed,
         );
     }
-    let status = collapsed.then(|| collapsed_kinds(group)).flatten();
+    let status = side_by_side(unsent, collapsed.then(|| collapsed_kinds(group)).flatten());
     (
         section_header_with(
             t!(key).into_owned(),

@@ -179,6 +179,18 @@ room_composer.block.blocked:
   es: "Este usuario te ha bloqueado."
   th: "ผู้ใช้นี้ได้บล็อกคุณ"
   zh: "此用户已屏蔽你。"
+room_composer.block.either:
+  en: "Messages between you and this user are blocked."
+  ru: "Сообщения между вами и этим пользователем заблокированы."
+  es: "Los mensajes entre tú y este usuario están bloqueados."
+  th: "ข้อความระหว่างคุณกับผู้ใช้นี้ถูกบล็อก"
+  zh: "你与此用户之间的消息已被屏蔽。"
+room_composer.block.not_allowed:
+  en: "You are not allowed to send messages here."
+  ru: "Вам не разрешено отправлять сюда сообщения."
+  es: "No tienes permiso para enviar mensajes aquí."
+  th: "คุณไม่ได้รับอนุญาตให้ส่งข้อความที่นี่"
+  zh: "你无权在此发送消息。"
 room_composer.format.bold:
   en: "Bold"
   ru: "Жирный"

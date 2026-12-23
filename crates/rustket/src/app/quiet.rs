@@ -200,7 +200,7 @@ impl App {
         let sids: Vec<ServerId> = self.servers.keys().cloned().collect();
         for sid in &sids {
             if let Some(s) = self.servers.get(sid) {
-                for at in [s.workspace.scheduled().next_at(now), s.cache.retry_at()]
+                for at in [s.workspace.scheduled().next_at(now), s.cache.retry_at(now)]
                     .into_iter()
                     .flatten()
                 {

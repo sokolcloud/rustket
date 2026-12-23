@@ -360,12 +360,18 @@ impl App {
             return Task::none();
         };
         if !s.is_current(epoch) {
+            // The result of a send still settles: the later messages of the
+            // room wait for it.
+            let sent = m.sent_id();
+            if sent.is_some_and(|id| s.workspace.outbox_items().any(|i| i.message.id == id)) {
+                room::orphan_result(m, &sid, &rid, &mut s.workspace);
+            }
             return Task::none();
         }
         let Some(rv) = s.rooms.get_mut(&rid) else {
             // Uploads and thread replies outlive the room view: their
             // results still settle (a failed upload becomes a toast).
-            let effects = room::orphan_result(m, &mut s.workspace);
+            let effects = room::orphan_result(m, &sid, &rid, &mut s.workspace);
             return self.handle_effects(&sid, &rid, effects);
         };
         let mut ctx = UpdateCtx {

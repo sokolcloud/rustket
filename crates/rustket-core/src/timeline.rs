@@ -25,6 +25,8 @@ use rocketchat::RcDate;
 use rocketchat::models::{Message, Paginated};
 use rocketchat::rest::HistoryCursor;
 
+use crate::e2e::outgoing::Blocked;
+
 /// Default page size for history requests.
 pub const PAGE_SIZE: u32 = 50;
 
@@ -46,8 +48,37 @@ pub enum DeliveryState {
     Sent,
     /// Local message waiting for the server.
     Sending,
-    /// Sending failed; the UI offers retry/discard.
-    Failed { error: String },
+    /// Not sent; the UI offers retry/discard.
+    Failed {
+        /// Why; empty while it waits.
+        error: String,
+        /// It is sent by itself (the app's queue) once this is over.
+        waiting: Option<WaitFor>,
+    },
+}
+
+/// What a message that is sent by itself waits for; the apps word it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WaitFor {
+    /// The connection, and the state of its room after a reconnect.
+    Connection,
+    /// An earlier message that is being sent.
+    InFlight,
+    /// An earlier message of its room that waits itself.
+    Earlier,
+    /// The next try after a failure in passing.
+    NextTry,
+    /// Its encrypted room can be sent to again.
+    Room(Blocked),
+    /// The room key. The server allows plaintext: sent now, it goes out
+    /// unencrypted.
+    RoomKey,
+    /// Encryption: the message only goes out encrypted, and its room or its
+    /// server has it off.
+    Encryption,
+    /// The user's word: it was written while its room was encrypted without a
+    /// key, and encryption is off now. Sent now, it goes out unencrypted.
+    Consent,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +90,30 @@ pub struct TimelineItem {
 impl TimelineItem {
     pub fn is_pending(&self) -> bool {
         self.state != DeliveryState::Sent
+    }
+
+    /// What it waits for until it is sent by itself.
+    pub fn waiting(&self) -> Option<WaitFor> {
+        match self.state {
+            DeliveryState::Failed { waiting, .. } => waiting,
+            _ => None,
+        }
+    }
+
+    /// Waits to be sent by itself.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting().is_some()
+    }
+
+    /// Not sent, and only the user can send it again.
+    pub fn is_unsent(&self) -> bool {
+        matches!(self.state, DeliveryState::Failed { waiting: None, .. })
+    }
+
+    /// Not sent, and left to the user: also one that would go out by itself
+    /// only if encryption, off now, is switched on again.
+    pub fn needs_user(&self) -> bool {
+        self.is_unsent() || matches!(self.waiting(), Some(WaitFor::Encryption | WaitFor::Consent))
     }
 }
 
@@ -457,6 +512,18 @@ impl Timeline {
             id,
             DeliveryState::Failed {
                 error: error.into(),
+                waiting: None,
+            },
+        )
+    }
+
+    /// Not sent, but sent again by itself later.
+    pub fn mark_waiting(&mut self, id: &str, waiting: WaitFor) -> bool {
+        self.set_state(
+            id,
+            DeliveryState::Failed {
+                error: String::new(),
+                waiting: Some(waiting),
             },
         )
     }
@@ -1354,7 +1421,8 @@ mod tests {
         assert_eq!(
             t.get(&id).unwrap().state,
             DeliveryState::Failed {
-                error: "network".into()
+                error: "network".into(),
+                waiting: None,
             }
         );
         assert!(t.mark_sending(&id));

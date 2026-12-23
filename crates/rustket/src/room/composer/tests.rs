@@ -287,20 +287,24 @@ fn send_goes_through_the_outbox_and_retry() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].message.msg, "hello\nworld");
     let id = pending[0].message.id.clone();
+    assert!(pending[0].is_waiting(), "no session to send it with");
     assert!(env.ws.timeline("R1").unwrap().contains(&id));
 
-    // Failure marks it failed; retry sends it again; the server echo confirms it.
+    // A lost connection leaves it to the queue, which looks it up first.
+    let err = Failure::from(rocketchat::Error::Timeout("chat.sendMessage"));
+    let _ = c.update(Message::Sent(id.clone(), Err(err)), &mut env.ctx());
+    assert!(env.ws.pending_messages("R1")[0].is_waiting());
+    assert!(env.ws.take_send_notes().unanswered.contains(&id));
+
+    // A refusal marks it failed; retry hands it to the queue; the server echo
+    // confirms it.
     let err = Failure::from(rocketchat::Error::Protocol("boom".into()));
     let _ = c.update(Message::Sent(id.clone(), Err(err)), &mut env.ctx());
-    assert!(matches!(
-        env.ws.pending_messages("R1")[0].state,
-        DeliveryState::Failed { .. }
-    ));
+    assert!(env.ws.pending_messages("R1")[0].is_unsent());
+    assert!(env.ws.take_send_notes().unanswered.is_empty());
     let _ = c.intent(ComposeIntent::Retry(id.clone()), &mut env.ctx());
-    assert_eq!(
-        env.ws.pending_messages("R1")[0].state,
-        DeliveryState::Sending
-    );
+    assert!(env.ws.pending_messages("R1")[0].is_waiting());
+    assert!(env.ws.take_send_notes().now.contains_key(&id));
     let mut echo = msg(&id, "me", "hello\nworld");
     echo.updated_at = Some(RcDate::now());
     let _ = c.update(
@@ -499,9 +503,8 @@ fn slash_commands_run_known_and_refuse_unknown() {
         },
     );
     type_text(&mut c, &mut env, "/shrug me");
-    let a = c.update(Message::Send, &mut env.ctx());
+    let _ = c.update(Message::Send, &mut env.ctx());
     assert_eq!(env.ws.pending_messages("R1")[0].message.msg, "/shrug me");
-    assert!(names(&outputs(a.task)).contains(&"Sent".to_owned()));
 }
 
 #[test]
@@ -561,40 +564,37 @@ fn send_results_of_a_closed_room_are_applied_on_reopen() {
     let mut env = Env::new("t-outbox-closed");
     let mut c = Composer::new("R1");
     type_text(&mut c, &mut env, "one");
-    let a = c.update(Message::Send, &mut env.ctx());
+    let _ = c.update(Message::Send, &mut env.ctx());
     let id = env.ws.pending_messages("R1")[0].message.id.clone();
+    // As with a session: it is on its way.
+    env.ws.mark_pending_sending("R1", None, &id);
+    outbox_start(&env.sid, "R1", &id);
     assert!(outbox_in_flight(&env.sid, &id));
     // The room closes before the result arrives; the task still finishes
-    // (the failure is recorded) but its message is dropped.
+    // (the failure is recorded) but its message is lost.
     c.on_close(&mut env.ws);
     drop(c);
-    let _ = outputs(a.task);
+    let refused = Failure::from(rocketchat::Error::Protocol("boom".into()));
+    cache::outbox_finish(env.sid.as_str(), &id, &Err(refused));
     assert_eq!(
         env.ws.pending_messages("R1")[0].state,
         DeliveryState::Sending
     );
     let mut reopened = Composer::new("R1");
     let _ = reopened.on_open(&mut env.ctx());
-    assert!(matches!(
-        env.ws.pending_messages("R1")[0].state,
-        DeliveryState::Failed { .. }
-    ));
+    assert!(env.ws.pending_messages("R1")[0].is_unsent());
 
-    // A message stuck in Sending with no request at all becomes failed too.
+    // A message stuck in Sending with no request at all: whether it arrived
+    // is not known, the queue looks it up.
     let m = env.ws.new_local_message("R1", "orphan", None, false);
     let orphan = m.id.clone();
     env.ws.add_pending(m);
     let mut again = Composer::new("R1");
     let _ = again.on_open(&mut env.ctx());
-    let state = env
-        .ws
-        .pending_messages("R1")
-        .into_iter()
-        .find(|i| i.message.id == orphan)
-        .unwrap()
-        .state
-        .clone();
-    assert!(matches!(state, DeliveryState::Failed { .. }));
+    let pending = env.ws.pending_messages("R1");
+    let item = pending.iter().find(|i| i.message.id == orphan).unwrap();
+    assert!(item.is_waiting());
+    assert!(env.ws.take_send_notes().unanswered.contains(&orphan));
 }
 
 #[test]
@@ -953,8 +953,12 @@ fn up_right_after_sending_does_not_edit_an_older_message() {
     type_text(&mut c, &mut env, "helo wrld");
     let _ = c.update(Message::Send, &mut env.ctx());
     let pending = env.ws.pending_messages("R1")[0].message.clone();
+    assert!(env.ws.pending_messages("R1")[0].is_waiting());
     let _ = c.update(Message::EditLast, &mut env.ctx());
     assert_eq!(c.editing_mid(), None, "not the older message");
+    env.ws.mark_pending_sending("R1", None, &pending.id);
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    assert_eq!(c.editing_mid(), None, "nor while it is on its way");
     // Delivered: now it is the one edited.
     let mut sent = pending.clone();
     sent.temp = None;

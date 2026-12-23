@@ -2,9 +2,10 @@ use rocketchat::RcDate;
 use rocketchat::models::{Message, Paginated};
 use rocketchat::rest::HistoryCursor;
 
-use crate::timeline::{DeliveryState, PageTicket, Timeline, TimelineItem};
+use crate::e2e::outgoing;
+use crate::timeline::{DeliveryState, PageTicket, Timeline, TimelineItem, WaitFor};
 
-use super::{Dirty, Workspace};
+use super::{Dirty, Seal, Workspace};
 
 impl Workspace {
     // --- timelines ----------------------------------------------------------------
@@ -244,6 +245,7 @@ impl Workspace {
         let before = self.outbox.len();
         for id in ids {
             self.outbox.remove(id);
+            self.unseal(id);
         }
         if self.outbox.len() != before {
             self.mark(Dirty::TIMELINES);
@@ -356,7 +358,9 @@ impl Workspace {
     }
 
     /// Adds a pending message to the outbox and the open room/thread timelines.
+    /// In an encrypted room it is sealed ([`Self::seal_text`]).
     pub fn add_pending(&mut self, m: Message) {
+        self.seal_text(&m.id, &m.rid);
         self.outbox.insert(
             m.id.clone(),
             TimelineItem {
@@ -378,6 +382,50 @@ impl Workspace {
         {
             self.mark_timeline(&rid);
         }
+    }
+
+    /// The text of message `id` is written now for room `rid`: what the room
+    /// asks of it stays ([`Self::is_sealed`], [`Self::asks_before_plain`]). A
+    /// seal it has is never weakened.
+    pub(super) fn seal_text(&mut self, id: &str, rid: &str) {
+        let seal = match outgoing::mode(self, rid) {
+            outgoing::Mode::Encrypt(_) => Seal::Encrypted,
+            outgoing::Mode::Unencrypted => Seal::Asks,
+            // The composer accepts nothing in a blocked room: a message
+            // written before is only waiting there.
+            outgoing::Mode::Plain | outgoing::Mode::Blocked => return,
+        };
+        self.set_seal(id, seal);
+    }
+
+    pub(super) fn set_seal(&mut self, id: &str, seal: Seal) {
+        if seal == Seal::Encrypted {
+            self.seals.insert(id.to_owned(), seal);
+        } else {
+            self.seals.entry(id.to_owned()).or_insert(seal);
+        }
+    }
+
+    /// Message `id` left the outbox or the schedule: its seal goes unless it
+    /// is in the other.
+    pub(super) fn unseal(&mut self, id: &str) {
+        if !self.outbox.contains_key(id) && self.scheduled.get(id).is_none() {
+            self.seals.remove(id);
+        }
+    }
+
+    /// Whether pending or scheduled message `id` was accepted, or sent once,
+    /// while its room encrypted: it goes out encrypted or waits, whatever the
+    /// room is now ([`outgoing::message_mode`]), and is not written to disk.
+    pub fn is_sealed(&self, id: &str) -> bool {
+        self.seals.get(id) == Some(&Seal::Encrypted)
+    }
+
+    /// Whether pending or scheduled message `id` was accepted while its room
+    /// was encrypted without a usable key: unencrypted it goes out only on the
+    /// user's word, whatever the room is now, and is not written to disk.
+    pub fn asks_before_plain(&self, id: &str) -> bool {
+        self.seals.get(id) == Some(&Seal::Asks)
     }
 
     fn for_pending(&mut self, rid: &str, tmid: Option<&str>, f: impl Fn(&mut Timeline) -> bool) {
@@ -408,12 +456,85 @@ impl Workspace {
             id,
             DeliveryState::Failed {
                 error: error.to_owned(),
+                waiting: None,
             },
         );
         self.for_pending(rid, tmid, |t| t.mark_failed(id, error));
     }
 
+    /// The message is sent by itself once `waiting` is over.
+    pub fn mark_pending_waiting(
+        &mut self,
+        rid: &str,
+        tmid: Option<&str>,
+        id: &str,
+        waiting: WaitFor,
+    ) {
+        self.set_outbox_state(
+            id,
+            DeliveryState::Failed {
+                error: String::new(),
+                waiting: Some(waiting),
+            },
+        );
+        self.for_pending(rid, tmid, |t| t.mark_waiting(id, waiting));
+    }
+
+    /// The send of pending message `id` got no answer: the server may have
+    /// it, so it is looked up before it is sent again.
+    pub fn note_unanswered(&mut self, id: &str) {
+        self.send_notes.unanswered.insert(id.to_owned());
+    }
+
+    /// New pending message `id` waits only for `ahead`, which is being sent.
+    pub fn note_behind(&mut self, id: &str, ahead: &str) {
+        self.send_notes
+            .after
+            .insert(id.to_owned(), ahead.to_owned());
+    }
+
+    /// The user wants pending message `id` sent now. `plain`: the row said
+    /// that it goes out unencrypted ([`WaitFor::RoomKey`], [`WaitFor::Consent`]).
+    pub fn note_send_now(&mut self, id: &str, plain: bool) {
+        self.send_notes.now.insert(id.to_owned(), plain);
+    }
+
+    /// The server's rate limit turned a send away: nothing is sent by itself
+    /// before `at` (UTC ms).
+    pub fn note_send_pause(&mut self, at: i64) {
+        self.send_notes.not_before = self.send_notes.not_before.max(Some(at));
+    }
+
+    /// What the queue of unsent messages has not taken yet, once.
+    pub fn take_send_notes(&mut self) -> super::SendNotes {
+        std::mem::take(&mut self.send_notes)
+    }
+
+    /// Rooms holding a message left to the user ([`TimelineItem::needs_user`]);
+    /// `true` when all of them are replies shown only in their threads.
+    pub fn rooms_with_unsent(&self) -> std::collections::BTreeMap<String, bool> {
+        let mut rooms = std::collections::BTreeMap::new();
+        for i in self.outbox.values().filter(|i| i.needs_user()) {
+            let m = &i.message;
+            let in_thread = m.tmid.is_some() && m.tshow != Some(true);
+            *rooms.entry(m.rid.clone()).or_insert(true) &= in_thread;
+        }
+        rooms
+    }
+
+    /// Whether thread `tmid` holds a reply left to the user.
+    pub fn thread_has_unsent(&self, tmid: &str) -> bool {
+        self.outbox
+            .values()
+            .any(|i| i.needs_user() && i.message.tmid.as_deref() == Some(tmid))
+    }
+
+    /// The message is being sent; in a room that encrypts it is sealed
+    /// ([`Self::is_sealed`]).
     pub fn mark_pending_sending(&mut self, rid: &str, tmid: Option<&str>, id: &str) {
+        if matches!(outgoing::mode(self, rid), outgoing::Mode::Encrypt(_)) {
+            self.seals.insert(id.to_owned(), Seal::Encrypted);
+        }
         self.set_outbox_state(id, DeliveryState::Sending);
         self.for_pending(rid, tmid, |t| t.mark_sending(id));
     }
@@ -422,6 +543,7 @@ impl Workspace {
         if self.outbox.remove(id).is_some() {
             self.mark(Dirty::TIMELINES);
         }
+        self.unseal(id);
         self.for_pending(rid, tmid, |t| t.discard_pending(id));
     }
 }
