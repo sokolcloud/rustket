@@ -12,7 +12,6 @@ import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
-import java.time.OffsetDateTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -26,12 +25,6 @@ class RoomListRulesTest {
 
     private fun <T> run(list: String, check: (JsonMembers) -> Pair<T, T>) = table.run(list, check)
 
-    private fun unknown(what: String, word: Any?): Nothing = throw JsonException("unknown $what: $word")
-
-    /** An object with one member: the member's name and its value. */
-    private fun tagged(json: Json, what: String): Pair<String, Json> =
-        (json as? Json.Object)?.members?.entries?.singleOrNull()?.toPair() ?: unknown(what, json)
-
     @Test
     fun whatTheListAreaShows() {
         val words = setOf("searching", "loading", "rooms", "nothingFound", "noRooms")
@@ -39,7 +32,7 @@ class RoomListRulesTest {
             val rooms = Array(case.long("rooms").toInt()) { row("R$it") }
             val sections = if (rooms.isEmpty()) emptyArray() else arrayOf(section("channels", *rooms))
             val list = snapshot(case.long("revision").toULong(), case.text("filter"), *sections, loaded = case.bool("loaded"))
-            val shows = case.text("shows").also { if (it !in words) unknown("content", it) }
+            val shows = case.text("shows").also { if (it !in words) RuleTable.unknown("content", it) }
             shows to when (ListRules.content(RoomListView.of(list, emptySet()), case.text("wanted"))) {
                 is ListContent.Searching -> "searching"
                 is ListContent.Loading -> "loading"
@@ -55,7 +48,7 @@ class RoomListRulesTest {
             "network" -> ErrorKind.Network
             "timeout" -> ErrorKind.Timeout
             "tls" -> ErrorKind.Tls
-            else -> unknown("reason", word)
+            else -> RuleTable.unknown("reason", word)
         },
         null,
     )
@@ -66,17 +59,17 @@ class RoomListRulesTest {
                 "offline" -> Connection.Offline
                 "connecting" -> Connection.Connecting
                 "online" -> Connection.Online
-                else -> unknown("connection", json.value)
+                else -> RuleTable.unknown("connection", json.value)
             }
         }
-        val (word, value) = tagged(json, "connection")
+        val (word, value) = RuleTable.tagged(json, "connection")
         return when (word) {
-            "failed" -> Connection.Failed(reason((value as? Json.Text ?: unknown("reason", value)).value))
+            "failed" -> Connection.Failed(reason((value as? Json.Text ?: RuleTable.unknown("reason", value)).value))
             "reconnecting" -> JsonMembers(value, word).run {
                 Connection.Reconnecting(long("attempt").toUInt(), longOrNull("retryInMs")?.toULong(), textOrNull("reason")?.let(::reason))
                     .also { end() }
             }
-            else -> unknown("connection", word)
+            else -> RuleTable.unknown("connection", word)
         }
     }
 
@@ -85,11 +78,11 @@ class RoomListRulesTest {
             return when (json.value) {
                 "idle" -> SyncStatus.Idle
                 "loading" -> SyncStatus.Loading
-                else -> unknown("sync", json.value)
+                else -> RuleTable.unknown("sync", json.value)
             }
         }
-        val (word, value) = tagged(json, "sync")
-        if (word != "retrying") unknown("sync", word)
+        val (word, value) = RuleTable.tagged(json, "sync")
+        if (word != "retrying") RuleTable.unknown("sync", word)
         return JsonMembers(value, word).run {
             SyncStatus.Retrying(long("attempt").toUInt(), long("retryInMs").toULong(), reason(text("reason"))).also { end() }
         }
@@ -98,7 +91,7 @@ class RoomListRulesTest {
     private fun phase(word: String): AccountPhase = when (word) {
         "signedIn" -> AccountPhase.SignedIn
         "suspended" -> AccountPhase.Suspended
-        else -> unknown("phase", word)
+        else -> RuleTable.unknown("phase", word)
     }
 
     private fun saved(json: Json): SavedLine? =
@@ -157,19 +150,14 @@ class RoomListRulesTest {
         assertEquals(emptyList<List<String>>(), wanted - held.toSet())
     }
 
-    private fun moment(text: String): Long {
-        if (!MOMENT.matches(text)) unknown("time", text)
-        return OffsetDateTime.parse(text).toInstant().toEpochMilli()
-    }
-
     @Test
     fun howARoomsTimeIsShown() {
         val words = setOf("time", "yesterday", "dayMonth", "full") + (0..6).map { "weekday_$it" }
         run("time") { case ->
-            val at = moment(case.text("at"))
-            val now = moment(case.text("now"))
+            val at = RuleTable.moment(case.text("at"))
+            val now = RuleTable.moment(case.text("now"))
             val zone = ZoneId.of(case.text("zone"))
-            val shows = case.text("shows").also { if (it !in words) unknown("form of a time", it) }
+            val shows = case.text("shows").also { if (it !in words) RuleTable.unknown("form of a time", it) }
             // The phone's hour setting chooses between the two patterns of a time of day only.
             val given = listOf(true, false).map { is24Hour ->
                 val time = RoomTime(zone, is24Hour) { skeleton ->
@@ -204,15 +192,11 @@ class RoomListRulesTest {
             Json.Text("wait") -> RoomRequestDecision.Wait
             Json.Text("notFound") -> RoomRequestDecision.NotFound
             else -> {
-                val (word, rid) = tagged(json, "decision")
-                if (word != "open") unknown("decision", word)
-                RoomRequestDecision.Open((rid as? Json.Text ?: unknown("room", rid)).value)
+                val (word, rid) = RuleTable.tagged(json, "decision")
+                if (word != "open") RuleTable.unknown("decision", word)
+                RoomRequestDecision.Open((rid as? Json.Text ?: RuleTable.unknown("room", rid)).value)
             }
         }
         then to RoomRequestRules.decide(request, RoomListView.of(list, emptySet()), case.bool("signedIn"))
-    }
-
-    private companion object {
-        val MOMENT = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d""")
     }
 }

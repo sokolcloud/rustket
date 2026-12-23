@@ -1,6 +1,7 @@
 package io.github.sokolcloud.rustket.app
 
 import java.io.File
+import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
 
 /**
@@ -41,5 +42,22 @@ class RuleTable(file: String, vararg lists: String) {
             if (wanted == given) null else "${case.name}: wanted $wanted, is $given"
         }
         assertEquals("$list:\n" + differ.joinToString("\n"), 0, differ.size)
+    }
+
+    companion object {
+        private val MOMENT = Regex("""\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d""")
+
+        /** A word the readers do not know. */
+        fun unknown(what: String, word: Any?): Nothing = throw JsonException("unknown $what: $word")
+
+        /** An object with one member: the member's name and its value. */
+        fun tagged(json: Json, what: String): Pair<String, Json> =
+            (json as? Json.Object)?.members?.entries?.singleOrNull()?.toPair() ?: unknown(what, json)
+
+        /** A time as the tables write it, in milliseconds. */
+        fun moment(text: String): Long {
+            if (!MOMENT.matches(text)) unknown("time", text)
+            return OffsetDateTime.parse(text).toInstant().toEpochMilli()
+        }
     }
 }
