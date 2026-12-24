@@ -284,6 +284,12 @@ impl<'buffer> Edit<'buffer> for Editor<'buffer> {
             self.cursor_moved = false;
         } else {
             self.with_buffer_mut(|buffer| buffer.shape_until_scroll(font_system, prune));
+            // Rustket patch: the cursor's line keeps a layout while it is scrolled out of view;
+            // iced asks for it to place the cursor.
+            let line = self.cursor.line;
+            self.with_buffer_mut(|buffer| {
+                buffer.line_layout(font_system, line);
+            });
         }
     }
 

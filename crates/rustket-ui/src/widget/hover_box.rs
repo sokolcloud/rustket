@@ -324,13 +324,18 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for HoverBox<'_, Message> {
         let state = tree.state.downcast_ref::<State>();
         if !self.pinned && !state.shown(state.hovered) {
             let content_layout = layout.children().next()?;
-            return self.children[0].as_widget_mut().overlay(
-                &mut tree.children[0],
-                content_layout,
-                renderer,
-                viewport,
-                translation,
-            );
+            // In a group as below: hovering can change after the overlays were laid out, and iced
+            // then draws them with that layout.
+            return self.children[0]
+                .as_widget_mut()
+                .overlay(
+                    &mut tree.children[0],
+                    content_layout,
+                    renderer,
+                    viewport,
+                    translation,
+                )
+                .map(|content| overlay::Group::with_children(vec![content]).overlay());
         }
         overlay::from_children(
             &mut self.children,

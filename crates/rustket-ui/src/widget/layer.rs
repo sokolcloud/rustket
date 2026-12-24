@@ -595,11 +595,9 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, iced::Renderer>
                 children.push(nested);
             }
         }
-        match children.len() {
-            0 => None,
-            1 => children.pop(),
-            _ => Some(overlay::Group::with_children(children).overlay()),
-        }
+        // Always a group: one of two can appear after the overlays were laid out, and iced then
+        // draws them with that layout.
+        (!children.is_empty()).then(|| overlay::Group::with_children(children).overlay())
     }
 }
 

@@ -712,6 +712,45 @@ fn editing_a_file_with_only_a_description_starts_from_it() {
     assert_eq!(c.text(), "only the description");
 }
 
+/// A message of another program may end its lines with `\r`: the cursor stands
+/// where the text says, and typing goes on there.
+#[test]
+fn any_line_end_keeps_the_cursor() {
+    let mut env = Env::new("t-line-ends");
+    for text in [
+        "a\rb",
+        "a\r\nb",
+        "a\n\rb",
+        "\r",
+        "\r\r",
+        "й\rй\nй",
+        "a\nb\n",
+        "ab",
+    ] {
+        env.ws.apply_message(msg("M1", "me", text));
+        let mut c = Composer::new("R1");
+        let _ = c.update(Message::EditLast, &mut env.ctx());
+        type_text(&mut c, &mut env, "x");
+        let lines = |s: &str| {
+            let s = s.replace("\r\n", "\n").replace("\n\r", "\n");
+            s.replace('\r', "\n")
+        };
+        assert_eq!(lines(&c.text()), format!("{}x", lines(text)), "{text:?}");
+        for (at, _) in text.char_indices() {
+            if matches!(&text[..at], t if t.ends_with(['\r', '\n']))
+                && text[at..].starts_with(['\r', '\n'])
+                && lines(&text[at - 1..=at]).len() == 1
+            {
+                // Between the two characters of one line end.
+                continue;
+            }
+            let mut c = Composer::new("R1");
+            c.reset_text(text, 0..at);
+            assert_eq!(c.snapshot().1, 0..lines(&text[..at]).len(), "{text:?} {at}");
+        }
+    }
+}
+
 #[test]
 fn quotes_prepend_permalinks() {
     let mut env = Env::new("t-quote");

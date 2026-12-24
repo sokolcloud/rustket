@@ -536,12 +536,21 @@ impl Composer {
     /// Replaces the text; `sel.end` becomes the cursor, `sel.start` the anchor.
     fn set_text(&mut self, text: &str, sel: Range<usize>) {
         self.content = text_editor::Content::with_text(text);
+        // The editor ends a line at each of `\n`, `\r`, `\r\n` and `\n\r`.
         let to_pos = |off: usize| {
-            let before = &text[..off.min(text.len())];
-            let line = before.matches('\n').count();
-            let column = before
-                .rfind('\n')
-                .map_or(before.len(), |i| before.len() - i - 1);
+            let (mut line, mut start) = (0, 0);
+            while let Some(i) = text[start..].find(['\r', '\n']) {
+                let end = start + i;
+                let two = text[end..].starts_with("\r\n") || text[end..].starts_with("\n\r");
+                let next = end + if two { 2 } else { 1 };
+                if off < next {
+                    let column = off.min(end) - start;
+                    return text_editor::Position { line, column };
+                }
+                line += 1;
+                start = next;
+            }
+            let column = off.min(text.len()) - start;
             text_editor::Position { line, column }
         };
         self.content.move_to(text_editor::Cursor {

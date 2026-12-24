@@ -253,6 +253,51 @@ fn view(top: f32, grouped: bool, open: bool, p: &Probes) -> Element<'static, M> 
     .into()
 }
 
+/// A `message_row` whose text holds an open list to choose from, as an app's
+/// message does: a field and entries, one with a name too long for the list.
+fn list_view(top: f32, _: bool, _: bool, p: &Probes) -> Element<'static, M> {
+    let entry = |name: String| {
+        button(w::ellipsis(name).width(Length::Fill))
+            .width(Length::Fill)
+            .on_press(M::Item(0))
+    };
+    let list = container(column![
+        iced::widget::text_input("Filter", "").on_input(|_| M::Reply),
+        entry("a long name ".repeat(20)),
+        entry("one".into()),
+        entry("two".into()),
+    ])
+    .width(200.0);
+    let choice = w::popover(
+        container(button("Choose").on_press(M::Toggle)).id("trigger"),
+        seen(list, &p.popup),
+        true,
+        w::Placement::BelowStart,
+        M::Dismiss,
+    );
+    let mut props = w::MessageRowProps::new(
+        space().width(36).height(36),
+        "alice",
+        "12:00",
+        column![text("Which one?"), choice, text("one more line")],
+    );
+    let reply = iced::widget::tooltip(
+        button(space()).width(28).height(28).on_press(M::Reply),
+        seen(container(text("Reply")).padding(4), &p.tip),
+        iced::widget::tooltip::Position::Bottom,
+    );
+    props.actions_toolbar = Some(seen(w::message_toolbar(vec![reply.into()]), &p.toolbar));
+    column![
+        space().height(top),
+        container(w::message_row(props))
+            .id("row")
+            .width(Length::Fill),
+        space().height(Length::Fill),
+    ]
+    .into()
+}
+
+type View = fn(f32, bool, bool, &Probes) -> Element<'static, M>;
 type Ui = UserInterface<'static, M, Theme, iced::Renderer>;
 
 fn bounds_of(ui: &mut Ui, r: &iced::Renderer, id: &'static str) -> Rectangle {
@@ -282,6 +327,7 @@ struct Frame {
 }
 
 struct Win {
+    view: View,
     top: f32,
     grouped: bool,
     open: bool,
@@ -296,7 +342,12 @@ struct Win {
 
 impl Win {
     fn new(top: f32, grouped: bool) -> Self {
+        Self::with(view, top, grouped)
+    }
+
+    fn with(view: View, top: f32, grouped: bool) -> Self {
         let mut w = Self {
+            view,
             top,
             grouped,
             open: false,
@@ -318,7 +369,7 @@ impl Win {
 
     fn rebuild(&mut self) {
         let cache = self.ui.take().map(Ui::into_cache).unwrap_or_default();
-        let v = view(self.top, self.grouped, self.open, &self.p);
+        let v = (self.view)(self.top, self.grouped, self.open, &self.p);
         self.ui = Some(UserInterface::build(v, SIZE, cache, &mut self.r));
     }
 
@@ -682,6 +733,35 @@ fn escape_closes_the_open_menu() {
                 !last.popup && !last.toolbar && !last.more,
                 "up={up} on_card={on_card}: after Escape {frames:?}"
             );
+        }
+    }
+}
+
+/// An open list in a message's text stays drawn wherever the pointer is: on
+/// the list, on the row under it, beside both. So it does when a new message
+/// moves the row under a pointer that stands still.
+#[test]
+fn an_open_list_in_the_text_is_drawn_wherever_the_pointer_is() {
+    for top in [100.0, 480.0] {
+        let mut w = Win::with(list_view, top, false);
+        let row = w.bounds("row");
+        let trigger = w.bounds("trigger");
+        let card = w.p.popup.bounds().expect("the list is drawn");
+        let from = row.y.min(card.y) - 20.0;
+        let to = (row.y + row.height).max(card.y + card.height) + 20.0;
+        for x in [trigger.x + 5.0, card.center_x(), card.x + card.width + 40.0] {
+            for i in 0..=((to - from) / 6.0) as i32 {
+                let y = from + i as f32 * 6.0;
+                for moved in [0.0, -20.0, 0.0, -60.0, 0.0, 20.0] {
+                    let at = format!("row at {top}, moved by {moved}, pointer at {x}, {y}");
+                    w.top = top + moved;
+                    w.rebuild();
+                    let mut frames = w.settle();
+                    frames.extend(w.move_to(Point::new(x, y)));
+                    assert!(frames.iter().all(|f| f.popup), "{at}: {frames:?}");
+                    assert!(!frames.last().is_some_and(|f| f.more), "{at}: {frames:?}");
+                }
+            }
         }
     }
 }

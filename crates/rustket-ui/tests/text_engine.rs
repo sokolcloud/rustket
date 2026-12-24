@@ -565,6 +565,39 @@ fn inputs_and_editors_take_any_text() {
     run_cases(&views, &texts);
 }
 
+/// A long text in a low editor: the wheel turns it away from the cursor, then
+/// a key changes it.
+#[test]
+fn a_cursor_out_of_view_is_no_trouble() {
+    use text_editor::{Action, Edit, Motion};
+    let show = |content: &text_editor::Content| {
+        let field = text_editor(content).on_action(|_| M::Edit).height(100.0);
+        drive(field.into(), &click(), None);
+    };
+    let texts = [format!("a{}b", "\n".repeat(40)), "line\n".repeat(40)];
+    for text in &texts {
+        for (motion, lines) in [(Motion::DocumentStart, 8), (Motion::DocumentEnd, -8)] {
+            for key in [
+                Edit::Delete,
+                Edit::Backspace,
+                Edit::Insert('x'),
+                Edit::Enter,
+            ] {
+                let mut content = text_editor::Content::with_text(text);
+                show(&content);
+                content.perform(Action::Move(motion));
+                show(&content);
+                for _ in 0..4 {
+                    content.perform(Action::Scroll { lines });
+                    show(&content);
+                }
+                content.perform(Action::Edit(key));
+                show(&content);
+            }
+        }
+    }
+}
+
 // ---- the engine alone, with fonts of the test ----
 
 /// A font system with Noto Sans and `fonts`, and nothing of this machine.

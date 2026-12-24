@@ -2,7 +2,7 @@
 
 This is cosmic-text 0.15.0 as published on crates.io (`Cargo.toml`, licences, change log and
 sources as shipped) with changes, each marked "Rustket patch", in
-`src/shape.rs`, `src/font/system.rs` and `src/font/fallback/mod.rs`.
+`src/shape.rs`, `src/font/system.rs`, `src/font/fallback/mod.rs` and `src/edit/editor.rs`.
 Left out are the fonts, samples, screenshots, tests, benchmarks, scripts and `Cargo.lock`. The root
 `Cargo.toml` wires it in for every build and keeps it out of the workspace:
 
@@ -35,6 +35,8 @@ What holds now:
   letters: the published release leaves some out at the first break.
 - An endless width counts as no width: a line is then as wide as its text, and right-to-left text
   starts at that width.
+- The line of an editor's cursor is laid out also while it is scrolled out of view: iced's editor
+  panics without its layout after an edit there.
 
 What a line costs, in `shape_run`:
 
@@ -63,6 +65,21 @@ it and hold the rest.
 ## The diff
 
 ```diff
+--- cosmic-text-0.15.0/src/edit/editor.rs
++++ vendor/cosmic-text/src/edit/editor.rs
+@@ -284,6 +284,12 @@
+             self.cursor_moved = false;
+         } else {
+             self.with_buffer_mut(|buffer| buffer.shape_until_scroll(font_system, prune));
++            // Rustket patch: the cursor's line keeps a layout while it is scrolled out of view;
++            // iced asks for it to place the cursor.
++            let line = self.cursor.line;
++            self.with_buffer_mut(|buffer| {
++                buffer.line_layout(font_system, line);
++            });
+         }
+     }
+ 
 --- cosmic-text-0.15.0/src/font/fallback/mod.rs
 +++ vendor/cosmic-text/src/font/fallback/mod.rs
 @@ -269,6 +269,11 @@
