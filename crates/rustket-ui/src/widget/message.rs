@@ -13,7 +13,7 @@ use crate::icon::{self, Icon};
 use crate::style;
 use crate::theme::{
     IndicatorLook, SPACE_1, SPACE_2, SPACE_5, TEXT_BODY, TEXT_CAPTION, TEXT_MICRO, font_bold,
-    font_semibold, indicator_look, radius_sm, tokens,
+    font_regular, font_semibold, indicator_look, radius_sm, tokens,
 };
 
 /// Width of the avatar column (avatar 36 + gap).
@@ -404,7 +404,7 @@ pub fn system_message_row<'a, Message: 'a>(
 }
 
 /// Thread summary under a message: participants, reply count (as a link-button),
-/// last reply time and an unread dot.
+/// last reply time and an unread dot; grey while the thread is read.
 pub fn thread_summary<'a, Message: Clone + 'a>(
     count_label: impl Into<String>,
     last_reply: impl Into<String>,
@@ -428,6 +428,7 @@ pub fn thread_summary<'a, Message: Clone + 'a>(
 /// `rc_button_primary` and white text, the dot next to it; each avatar gets
 /// a white outline so one in the fill's own blue stays visible.
 /// `dot_tip`: the dot's tooltip (Rocket.Chat's "Mentions you" / "Unread").
+/// A read thread (`kind` `None`) is drawn grey, its count in the regular font.
 pub fn thread_summary_kind<'a, Message: Clone + 'a>(
     count_label: impl Into<String>,
     last_reply: impl Into<String>,
@@ -463,7 +464,11 @@ pub fn thread_summary_kind<'a, Message: Clone + 'a>(
         avatars,
         text(count_label.into())
             .size(TEXT_CAPTION + 1.0)
-            .font(font_semibold()),
+            .font(if kind.is_some() {
+                font_semibold()
+            } else {
+                font_regular()
+            }),
         if filled {
             last
         } else {
@@ -483,7 +488,7 @@ pub fn thread_summary_kind<'a, Message: Clone + 'a>(
         if let Some(dot) = dot {
             content = content.push(dot);
         }
-        return summary_button(content.into(), on_open);
+        return summary_button(content.into(), on_open, kind.is_none());
     }
     let mut line = row![filled_summary_button(content.into(), on_open)]
         .spacing(SPACE_2)
@@ -511,30 +516,34 @@ pub fn discussion_summary<'a, Message: Clone + 'a>(
     ]
     .spacing(SPACE_2)
     .align_y(Alignment::Center);
-    summary_button(content.into(), on_open)
+    summary_button(content.into(), on_open, false)
 }
 
 fn summary_button<'a, Message: Clone + 'a>(
     content: Element<'a, Message>,
     on_open: Message,
+    muted: bool,
 ) -> Element<'a, Message> {
     let b = button(content)
         .padding([4, 8])
-        .style(|theme: &Theme, status| {
-            let t = tokens(theme);
-            let background = match status {
-                button::Status::Hovered | button::Status::Pressed => Some(t.primary_tint.into()),
-                _ => None,
-            };
-            button::Style {
-                background,
-                text_color: t.link,
-                border: border::rounded(radius_sm()).width(1).color(t.border),
-                ..button::Style::default()
-            }
-        })
+        .style(move |theme: &Theme, status| summary_style(theme, status, muted))
         .on_press(on_open.clone());
     super::focus_ring::focus_ring(b, Some(on_open)).into()
+}
+
+/// [`summary_button`]'s style: link-coloured, or `text_secondary` when `muted`.
+fn summary_style(theme: &Theme, status: button::Status, muted: bool) -> button::Style {
+    let t = tokens(theme);
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(t.primary_tint.into()),
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: if muted { t.text_secondary } else { t.link },
+        border: border::rounded(radius_sm()).width(1).color(t.border),
+        ..button::Style::default()
+    }
 }
 
 /// The summary button filled like Rocket.Chat's primary "View thread".
@@ -577,6 +586,17 @@ mod rc_tests {
             iced::Background::Color(c) => Some(c),
             _ => None,
         })
+    }
+
+    /// A read thread's summary is grey; an unread one and a discussion's stay link-coloured.
+    #[test]
+    fn read_summary_is_muted() {
+        let theme = Theme::Light;
+        let t = tokens(&theme);
+        let color = |muted| summary_style(&theme, button::Status::Active, muted).text_color;
+        assert_eq!(color(true), t.text_secondary);
+        assert_eq!(color(false), t.link);
+        assert_ne!(t.text_secondary, t.link);
     }
 
     /// The filled "View thread" darkens on hover and press.
