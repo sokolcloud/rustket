@@ -17,6 +17,17 @@ struct Shown {
             frame = element.frame
         }
 
+        /// The same but for less than half a point. On iOS 26.5 the audit's element was not found by its exact frame
+        /// among the parts of the turned keyboard, though both print the same one.
+        func isAlmost(_ other: Part) -> Bool {
+            let sides = [
+                (frame.minX, other.frame.minX), (frame.minY, other.frame.minY),
+                (frame.width, other.frame.width), (frame.height, other.frame.height),
+            ]
+            return type == other.type && id == other.id && label == other.label
+                && sides.allSatisfy { abs($0 - $1) < 0.5 }
+        }
+
         /// For a message: the identifier, else the words, else what there is.
         var name: String {
             // The identifier of a link in a text is its address.
@@ -72,7 +83,7 @@ struct Shown {
     }
 
     func isKeyboard(_ part: Part) -> Bool {
-        part.type == .keyboard || part.type == .key || keyboard.contains(part)
+        part.type == .keyboard || part.type == .key || keyboard.contains(where: part.isAlmost)
     }
 
     private mutating func add(

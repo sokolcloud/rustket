@@ -62,6 +62,23 @@ final class FindWalk: XCTestCase {
         XCTAssertEqual(inside.controls.map(\.id), ["ours"])
     }
 
+    /// The empty places for suggestions over the turned keyboard have no words, and the audit's frame of one may have
+    /// other last digits. One that is a point away, one with words and one of ours are not the keyboard's.
+    @MainActor
+    func testWhatIsTheKeyboard() {
+        let place = CGRect(x: 75, y: 194, width: 241.3, height: 44)
+        let ours = Made(.button, "Ours", id: "ours", CGRect(x: 75, y: 60, width: 44, height: 44))
+        let keyboard = Made(.window, holds: [Made(.other, holds: [Made(.other, "", place)]), Made(.keyboard)])
+        let shown = Shown(Made(.application, holds: [Made(.window, holds: [ours]), keyboard]))
+        func isKeyboard(_ made: Made) -> Bool { shown.isKeyboard(Shown.Part(made)) }
+        XCTAssertTrue(isKeyboard(Made(.other, "", place)))
+        XCTAssertTrue(isKeyboard(Made(.other, "", CGRect(x: 75, y: 194, width: 241.33333333333337, height: 44))))
+        XCTAssertFalse(isKeyboard(Made(.other, "", place.offsetBy(dx: 1, dy: 0))))
+        XCTAssertFalse(isKeyboard(Made(.other, "", CGRect(x: 75, y: 194, width: 242.3, height: 44))))
+        XCTAssertFalse(isKeyboard(Made(.other, "Words", place)))
+        XCTAssertFalse(isKeyboard(ours))
+    }
+
     /// The keyboard over the rooms, a match, no match, clear, cancel: the list as it was, with its folds.
     @MainActor
     func testFilter() async throws {
