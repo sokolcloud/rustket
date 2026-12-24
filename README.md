@@ -366,7 +366,7 @@ ICED_BACKEND=tiny-skia rustket
 | What | Where |
 |---|---|
 | Servers and preferences | `~/.config/rustket/config.toml` (`$XDG_CONFIG_HOME`) |
-| Offline cache: rooms, settings and the newest messages per room, plus messages not sent yet | `~/.local/share/rustket/<server id>/cache.sqlite` (`$XDG_DATA_HOME`), private to the user; one per server, deleted when you log out of or remove that server. **Settings → Storage → Offline cache → Clear** empties it but keeps unsent messages. Encrypted rooms are stored as ciphertext only and their unsent messages are not kept |
+| Offline cache: rooms, settings and the newest messages per room, plus messages not sent yet and drafts | `~/.local/share/rustket/<server id>/cache.sqlite` (`$XDG_DATA_HOME`), private to the user; one per server, deleted when you log out of or remove that server. **Settings → Storage → Offline cache → Clear** empties it but keeps unsent messages and drafts. Encrypted rooms are stored as ciphertext only and their unsent messages and drafts are not kept |
 | Downloaded images | `~/.cache/rustket/images/` (`$XDG_CACHE_HOME`); the oldest files are removed past the limit in **Settings → Storage** (500 MB by default); safe to delete while the app is closed |
 | Notification sounds decoded at your volume | `~/.cache/rustket/sounds/`; on macOS the app also keeps copies named `rustket-*` in `~/Library/Sounds` so notifications can play them (unused ones are removed) |
 | Media opened in another app (video, audio, files) | `~/.cache/rustket/media/`, removed after 24 hours |
@@ -384,8 +384,9 @@ the tokens. Turning "Never store secrets in a file" on deletes an existing
 signed in for the current session. When the keyring works again, secrets left
 in the file are moved into it and the file is deleted.
 
-Do not delete `cache.sqlite` by hand while it may hold messages written offline
-that were not sent yet: they are sent from there once the connection is back.
+Do not delete `cache.sqlite` by hand while it may hold drafts, or messages
+written offline that were not sent yet (those are sent from there once the
+connection is back).
 Use the Clear button instead, or log out to remove everything of a server.
 
 ## Reporting crashes

@@ -8,6 +8,8 @@ use rustket_core::e2e::E2eManager;
 
 use super::*;
 
+mod kept_drafts;
+
 /// A blip at the due time of an unattended message (scheduled, written
 /// offline) is tried again with a growing wait; a refusal is not.
 #[test]

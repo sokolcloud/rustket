@@ -10,7 +10,8 @@
 //! sidebar's thread data ([`CachedThreads`]), the last readable fields of
 //! the account's service rooms ([`CachedState::service_copies`]) and the
 //! persistent outbox (pending text messages with their client ids, and
-//! scheduled messages with their send time).
+//! scheduled messages with their send time), and the composer drafts of a
+//! host that asks for it ([`drafts`]).
 //!
 //! Tokens and secrets never go here (they stay in the secret store).
 //! End-to-end encrypted messages are stored as the server sent them
@@ -25,6 +26,7 @@
 
 pub mod account;
 mod db;
+pub mod drafts;
 pub mod sanitize;
 mod worker;
 
@@ -39,7 +41,10 @@ use rocketchat::models::{
     Setting, Subscription, User,
 };
 
-pub use db::{CacheDb, MAX_SERVICE_COPIES_BYTES, OpenReport, SCHEMA_VERSION, destroy, dir_size};
+pub use db::{
+    CacheDb, MAX_SERVICE_COPIES_BYTES, OpenReport, SCHEMA_VERSION, clear_closed, destroy, dir_size,
+};
+pub use drafts::CachedDraft;
 pub use worker::{CacheHandle, Opened};
 
 use crate::ServerId;
@@ -361,6 +366,12 @@ pub struct Batch {
     pub later: Option<CachedLater>,
     /// Replaces the stored service copies (`Workspace::service_copies`).
     pub service_copies: Option<Vec<(String, ServiceFields)>>,
+    /// Replaces the stored composer drafts ([`drafts`]).
+    pub drafts: Option<Vec<CachedDraft>>,
+    /// What this write removes must not stay readable in the journal: it is
+    /// folded into the database and emptied right after, or, when another
+    /// process holds that up, at one of the next writes.
+    pub scrub: bool,
 }
 
 impl Batch {
@@ -380,6 +391,8 @@ impl Batch {
             && self.threads.is_none()
             && self.later.is_none()
             && self.service_copies.is_none()
+            && self.drafts.is_none()
+            && !self.scrub
     }
 
     /// Folds a later batch into this one (later values win).
@@ -427,8 +440,10 @@ impl Batch {
             outbox,
             interrupted_uploads,
             threads,
-            service_copies
+            service_copies,
+            drafts
         );
+        self.scrub |= later.scrub;
         if let Some(l) = later.later {
             match self.later.as_mut() {
                 Some(mine) => mine.absorb(l),

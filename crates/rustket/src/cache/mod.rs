@@ -43,9 +43,14 @@
 //!   send time, persisted like pending ones (same rooms only) but kept out
 //!   of the timelines; once due they become queued entries
 //!   ([`enqueue_scheduled`]) and go out on the path above.
+//! - Composer drafts (`rustket_core::cache::drafts`): given back when the
+//!   cache opens and written with the outbox whenever a composer stored its
+//!   text (a pause in typing, a room left, quitting), offline too, so a text
+//!   is on disk as a draft or as a message, never both. Those of encrypted
+//!   rooms are not kept.
 //! - Cleanup: logout, a rejected token and server removal delete the
 //!   server's cache; Settings → Storage clears every cache (unsent messages
-//!   stay).
+//!   and drafts stay).
 
 pub mod view;
 
@@ -62,16 +67,18 @@ use rustket_core::cache::account::{
     AccountCache, Epoch, OpenOutcome, Pass, PurgeJob, PurgedDirs, Restored, SeedAsk, apply_seed,
     live,
 };
+pub(crate) use rustket_core::cache::drafts::room_plaintext_on_disk;
 use rustket_core::cache::{
     Batch, CacheHandle, CachedTimeline, Opened, OutboxEntry, TimelineKey, server_dir,
 };
 use rustket_core::e2e::OutgoingEncrypted;
 use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
-use rustket_core::workspace::ConnectionState;
+use rustket_core::workspace::{ConnectionState, DraftKey};
 use rustket_core::{ServerId, Workspace};
 use rustket_ui::widget::BannerKind;
 
 use crate::app::App;
+use crate::app::drafts::Lost;
 use crate::e2e::outgoing::Mode;
 use crate::error::Failure;
 use crate::message::Message;
@@ -144,6 +151,9 @@ pub struct Caches {
     clearing_dirs: Vec<PathBuf>,
     /// Directories busy with a deletion: none of them is opened meanwhile.
     purged: PurgedDirs,
+    /// Accounts the server signed out while their cache was being opened:
+    /// what it held and was not sent is told when the open arrives.
+    untold: HashSet<ServerId>,
 }
 
 impl Caches {
@@ -154,6 +164,7 @@ impl Caches {
             clearing: false,
             clearing_dirs: Vec::new(),
             purged: PurgedDirs::default(),
+            untold: HashSet::new(),
         }
     }
 
@@ -268,6 +279,11 @@ impl ServerCache {
         caches.enabled() && !self.core.open_failed()
     }
 
+    /// The composer drafts that are kept on disk.
+    pub fn kept_drafts(&self, ws: &Workspace) -> HashSet<DraftKey> {
+        self.core.kept_drafts(ws)
+    }
+
     /// Whether a message waits to be sent automatically.
     pub fn is_queued(&self, id: &str) -> bool {
         self.queued.contains(id)
@@ -351,17 +367,6 @@ fn persistable(ws: &Workspace, m: &RcMessage, from_disk: bool) -> bool {
     room_plaintext_on_disk(ws, &m.rid).unwrap_or(from_disk && !live(ws))
 }
 
-/// Whether plaintext of room `rid` may be written to disk: its room and
-/// subscription are known, it is not encrypted and holds no room key (it is
-/// not, and was not, an E2E room). `None`: its room object is not known.
-pub(crate) fn room_plaintext_on_disk(ws: &Workspace, rid: &str) -> Option<bool> {
-    match ws.room(rid) {
-        Some(e) if e.sub.as_ref().is_some_and(|s| s.e2e_key.is_some()) => Some(false),
-        Some(e) if e.room.is_some() => Some(e.sub.is_some() && !e.is_encrypted()),
-        _ => None,
-    }
-}
-
 /// After every update (before the changes are taken): opens the cache,
 /// writes changes, persists the outbox, seeds opened timelines while
 /// offline and sends queued messages once the server is back.
@@ -416,12 +421,7 @@ pub fn after_update(
         }
     }
     follow_outbox(s);
-    let threads = |ws: &Workspace| crate::workspace::threads::cached_threads(ws, &s.threads);
-    let mut batch = s
-        .cache
-        .core
-        .collect(&s.workspace, Instant::now(), Some(&threads));
-    collect_outbox(s, &mut batch);
+    let batch = changed_batch(s);
     s.cache.core.write(batch);
     let seeds = ask_seeds(s);
     let sends = send_queued(s);
@@ -459,6 +459,19 @@ fn follow_outbox(s: &mut ServerState) {
     c.retry.retain(|id, _| ids.contains(id.as_str()));
     c.tries.retain(|id, _| ids.contains(id.as_str()));
     c.unconfirmed.retain(|id| ids.contains(id.as_str()));
+}
+
+/// What a pass writes, all of it in one transaction: a text that turns from
+/// a draft into a message is never both or neither.
+fn changed_batch(s: &mut ServerState) -> Batch {
+    let threads = |ws: &Workspace| crate::workspace::threads::cached_threads(ws, &s.threads);
+    let mut batch = s
+        .cache
+        .core
+        .collect(&s.workspace, Instant::now(), Some(&threads));
+    collect_outbox(s, &mut batch);
+    s.cache.core.collect_drafts(&s.workspace, &mut batch);
+    batch
 }
 
 /// Persists the outbox when it changed. Messages that appear while the
@@ -541,6 +554,12 @@ fn collect_outbox(s: &mut ServerState, batch: &mut Batch) {
         })
         .collect();
     if c.outbox_sig.as_ref() != Some(&sig) {
+        // Still waiting, but no longer to be on the disk.
+        let written: HashSet<&str> = sig.iter().map(|e| e.0.as_str()).collect();
+        let before = c.outbox_sig.iter().flatten().map(|e| e.0.as_str());
+        batch.scrub |= before
+            .chain(c.restored.iter().map(String::as_str))
+            .any(|id| ids.contains(id) && !written.contains(id));
         c.outbox_sig = Some(sig);
         batch.outbox = Some(entries);
     }
@@ -1042,6 +1061,12 @@ fn on_opened(
     let last_room = app.config.server(&sid).and_then(|e| e.last_room.clone());
     let active = app.active.as_ref() == Some(&sid);
     let dir = app.offline.base.as_ref().map(|b| server_dir(b, &sid));
+    let lost = app
+        .offline
+        .untold
+        .remove(&sid)
+        .then(|| r.as_ref().ok().map(lost_with))
+        .flatten();
     let outcome = match app.servers.get_mut(&sid) {
         Some(s) => {
             let signed_in = s.credentials.as_ref().map(|c| c.user_id.clone());
@@ -1063,7 +1088,10 @@ fn on_opened(
         // Signed out, removed or another account meanwhile: the handle is
         // dropped; a cache purged while it was opening is deleted again
         // (the open may have recreated it).
-        OpenOutcome::Stale { destroy: Some(job) } => return run_purge(job),
+        OpenOutcome::Stale { destroy: Some(job) } => {
+            let told = app.tell_lost(&sid, lost.unwrap_or_default());
+            return Task::batch([told, run_purge(job)]);
+        }
         OpenOutcome::Stale { destroy: None } => return Task::none(),
         OpenOutcome::Failed(e) => {
             tracing::warn!(server = %sid, error = %e, "offline cache unavailable");
@@ -1077,6 +1105,7 @@ fn on_opened(
     let Restored {
         shown,
         outbox,
+        drafts,
         interrupted_uploads,
         preloaded,
         moved_aside: _,
@@ -1085,6 +1114,15 @@ fn on_opened(
         return Task::none();
     };
     restore_outbox(s, outbox);
+    // Before the last room opens. A room the initial load opened first shows
+    // its draft now, unless something was typed there meanwhile.
+    for rv in s.rooms.values() {
+        rv.store_drafts(&mut s.workspace);
+    }
+    s.cache.core.restore_drafts(&mut s.workspace, drafts);
+    for rv in s.rooms.values_mut() {
+        rv.show_drafts(&s.workspace);
+    }
     let mut tasks = Vec::new();
     if !interrupted_uploads.is_empty() {
         let names = interrupted_uploads.join(", ");
@@ -1229,6 +1267,31 @@ pub fn send_scheduled(s: &mut ServerState, m: RcMessage) -> bool {
     !held
 }
 
+/// The server signed account `sid` out and its cache is about to be deleted:
+/// one still being opened tells then what it held ([`Lost`]).
+pub fn tell_when_opened(app: &mut App, sid: &ServerId) {
+    if app.servers.get(sid).is_some_and(|s| s.cache.is_opening()) {
+        app.offline.untold.insert(sid.clone());
+    }
+}
+
+fn lost_with(o: &Opened) -> Lost {
+    let scheduled = o.outbox.iter().filter(|e| e.send_at.is_some()).count();
+    // As the drafts list: rooms that are known. None is after a "Clear".
+    let (subs, rooms) = (&o.state.subscriptions, &o.state.rooms);
+    let known: HashSet<&str> = subs
+        .iter()
+        .map(|s| s.rid.as_str())
+        .chain(rooms.iter().map(|r| r.id.as_str()))
+        .collect();
+    let listed = |rid: &String| known.is_empty() || known.contains(rid.as_str());
+    Lost {
+        messages: o.outbox.len() - scheduled,
+        scheduled,
+        drafts: o.drafts.iter().filter(|d| listed(&d.rid)).count(),
+    }
+}
+
 /// Deletes a server's cache (logout, rejected token, server removal).
 pub fn purge(app: &mut App, sid: &ServerId) -> Task<Message> {
     // Also a token that is only forgotten sends nothing more.
@@ -1260,8 +1323,8 @@ fn run_purge(job: PurgeJob) -> Task<Message> {
 }
 
 /// Settings → Storage → "Clear": every server's cached data (unsent
-/// messages stay). What is shown stays shown and is written again as it
-/// changes.
+/// messages and drafts stay, also of a server whose cache is not open).
+/// What is shown stays shown and is written again as it changes.
 pub fn clear_all(app: &mut App) -> Task<Message> {
     let Some(base) = app.offline.base.clone() else {
         return Task::none();
@@ -1279,15 +1342,21 @@ pub fn clear_all(app: &mut App) -> Task<Message> {
             // Written again in full once cleared (`Msg::Cleared`): a full
             // write queued now would land before the clear.
             Some(h) => handles.push(h),
-            None if !s.cache.is_opening() => closed.push(server_dir(&base, &s.id)),
+            None if !s.cache.is_opening() => {
+                let entry = app.config.server(&s.id);
+                let user = entry.and_then(|e| e.user_id.clone());
+                closed.push((server_dir(&base, &s.id), user));
+            }
             None => {}
         }
     }
     // Busy until `Msg::Cleared`: none of them is opened meanwhile.
-    for dir in &closed {
+    for (dir, _) in &closed {
         app.offline.purged.deleting(dir.clone());
     }
-    app.offline.clearing_dirs.extend(closed.iter().cloned());
+    app.offline
+        .clearing_dirs
+        .extend(closed.iter().map(|(dir, _)| dir.clone()));
     Task::perform(
         async move {
             let mut first: Result<(), String> = Ok(());
@@ -1298,10 +1367,15 @@ pub fn clear_all(app: &mut App) -> Task<Message> {
                 }
             }
             let closed = tokio::task::spawn_blocking(move || {
-                closed
-                    .iter()
-                    .map(|dir| rustket_core::cache::destroy(dir))
-                    .find_map(Result::err)
+                // One that fails does not keep the others from being cleared.
+                let mut first = None;
+                for (dir, user) in &closed {
+                    if let Err(e) = rustket_core::cache::clear_closed(dir, user.as_deref()) {
+                        tracing::warn!(error = %e, "cannot clear a closed offline cache");
+                        first.get_or_insert(e);
+                    }
+                }
+                first
             })
             .await;
             match closed {
@@ -1361,17 +1435,34 @@ fn suspend_batch(s: &ServerState) -> Batch {
 pub fn close(s: &mut ServerState) {
     let mut cache = std::mem::take(&mut s.cache);
     cache.abort_sends(&s.id);
+    let mut batch = Batch::default();
+    cache.core.collect_drafts(&s.workspace, &mut batch);
+    cache.core.write(batch);
     let threads = |ws: &Workspace| crate::workspace::threads::cached_threads(ws, &s.threads);
     cache.core.close(&s.workspace, Some(&threads));
 }
 
-/// The app quits: running uploads are recorded (reported on the next
-/// start), the thread data is written and queued writes are flushed
-/// (bounded wait).
-pub fn on_quit(app: &App) {
-    for s in app.servers.values() {
+/// Takes in the composers' texts as they are now. The app does it also when
+/// its window loses the focus: a session's end or a killed process then
+/// finds them written.
+pub fn store_drafts(app: &mut App) {
+    for s in app.servers.values_mut() {
+        for rv in s.rooms.values() {
+            rv.store_drafts(&mut s.workspace);
+        }
+    }
+}
+
+/// The app quits: the composers' texts are taken in as they are now, running
+/// uploads are recorded (reported on the next start), the thread data is
+/// written and queued writes are flushed (bounded wait).
+pub fn on_quit(app: &mut App) {
+    store_drafts(app);
+    for s in app.servers.values_mut() {
+        let mut batch = quit_batch(s);
+        s.cache.core.collect_drafts(&s.workspace, &mut batch);
         let Some(h) = s.cache.handle() else { continue };
-        h.write(quit_batch(s));
+        h.write(batch);
         if !h.flush_blocking(QUIT_FLUSH) {
             tracing::warn!(server = %s.id, "offline cache not flushed before quitting");
         }

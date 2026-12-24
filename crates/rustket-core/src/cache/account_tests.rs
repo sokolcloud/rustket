@@ -1294,3 +1294,219 @@ async fn install_after_open_is_current_decides_as_opened() {
         ]
     );
 }
+
+// --- composer drafts -------------------------------------------------------------
+
+fn draft(rid: &str, tmid: Option<&str>, text: &str) -> CachedDraft {
+    CachedDraft {
+        rid: rid.into(),
+        tmid: tmid.map(str::to_owned),
+        text: text.into(),
+    }
+}
+
+/// What the next look writes, sorted; `None`: nothing.
+fn drafts_written(c: &mut AccountCache, ws: &Workspace) -> Option<Vec<CachedDraft>> {
+    let mut b = Batch::default();
+    c.collect_drafts(ws, &mut b);
+    let mut list = b.drafts?;
+    list.sort_by(|a, b| (&a.rid, &a.tmid).cmp(&(&b.rid, &b.tmid)));
+    Some(list)
+}
+
+fn set_encrypted(ws: &mut Workspace, rid: &str, on: bool, updated: i64) {
+    let mut r = room(rid, rid, RoomType::Channel);
+    r.encrypted = Some(on);
+    r.updated_at = Some(ts(updated));
+    ws.apply_room(Change::Updated, r);
+}
+
+/// Drafts are written when they changed, offline too, and not before the
+/// stored ones were given back.
+#[tokio::test]
+async fn drafts_are_written_when_they_changed() {
+    let mut fx = Fx::new();
+    let mut ws = Workspace::new();
+    let mut c = fx.installed(&mut ws).await;
+    assert!(ws.apply_cached(cached_rooms(&["a", "b"])));
+    assert!(!live(&ws));
+    ws.set_draft("a", None, "one");
+    assert_eq!(drafts_written(&mut c, &ws), None, "not given back yet");
+    c.restore_drafts(&mut ws, Vec::new());
+    let one = draft("a", None, "one");
+    assert_eq!(drafts_written(&mut c, &ws), Some(vec![one.clone()]));
+    assert_eq!(drafts_written(&mut c, &ws), None);
+    // Another change of a room writes nothing.
+    ws.apply_subscription(Change::Updated, sub("b", "b", RoomType::Channel));
+    assert_eq!(drafts_written(&mut c, &ws), None);
+    ws.set_draft("a", Some("t"), "two");
+    let two = draft("a", Some("t"), "two");
+    assert_eq!(
+        drafts_written(&mut c, &ws),
+        Some(vec![one.clone(), two.clone()])
+    );
+    ws.take_draft("a", None);
+    assert_eq!(drafts_written(&mut c, &ws), Some(vec![two.clone()]));
+    // After a dropped write or a Clear.
+    c.rewrite_all();
+    assert_eq!(drafts_written(&mut c, &ws), Some(vec![two]));
+}
+
+/// A stored draft never replaces one that is there.
+#[tokio::test]
+async fn stored_drafts_are_given_back_where_there_is_none() {
+    let mut fx = Fx::new();
+    let mut ws = live_ws(&["a", "b"]);
+    let mut c = fx.installed(&mut ws).await;
+    ws.set_draft("a", None, "typed now");
+    c.restore_drafts(
+        &mut ws,
+        vec![draft("a", None, "older"), draft("b", Some("t"), "kept")],
+    );
+    assert_eq!(ws.draft("a", None), Some("typed now"));
+    assert_eq!(ws.draft("b", Some("t")), Some("kept"));
+}
+
+/// The rooms decide at every write: an encrypted room, one with a room key,
+/// a preview and a room that is gone have none on the disk; a stored draft
+/// stays while the rooms are not known yet.
+#[tokio::test]
+async fn only_drafts_of_plain_rooms_are_written() {
+    let mut fx = Fx::new();
+    let mut ws = Workspace::new();
+    let mut c = fx.installed(&mut ws).await;
+    c.restore_drafts(&mut ws, vec![draft("a", None, "stored")]);
+    ws.set_draft("x", None, "of an unknown room");
+    let stored = vec![draft("a", None, "stored")];
+    assert_eq!(drafts_written(&mut c, &ws), Some(stored));
+
+    load_initial(&mut ws, &["a", "enc", "key"]);
+    set_encrypted(&mut ws, "enc", true, 5);
+    let mut keyed = sub("key", "key", RoomType::Channel);
+    keyed.e2e_key = Some("K".into());
+    ws.apply_subscription(Change::Updated, keyed);
+    ws.apply_room(Change::Updated, room("preview", "p", RoomType::Channel));
+    for rid in ["enc", "key", "preview", "gone"] {
+        ws.set_draft(rid, None, "text");
+        ws.set_draft(rid, Some("t"), "text");
+    }
+    ws.set_draft("a", None, "changed");
+    let a = draft("a", None, "changed");
+    assert_eq!(drafts_written(&mut c, &ws), Some(vec![a]));
+    assert_eq!(
+        c.kept_drafts(&ws),
+        HashSet::from([("a".to_owned(), None)]),
+        "what the list says"
+    );
+}
+
+/// A room that turns encrypted loses its rows with the journal's copies, and
+/// a text that was there while it was encrypted stays off the disk when the
+/// server switches the encryption off again, until it is sent or cleared.
+#[tokio::test]
+async fn a_room_that_turns_encrypted_loses_its_stored_draft() {
+    let mut fx = Fx::new();
+    let mut ws = live_ws(&["a", "b"]);
+    let mut c = fx.installed(&mut ws).await;
+    c.restore_drafts(&mut ws, Vec::new());
+    ws.set_draft("a", None, "TYPEDWHILEPLAIN");
+    ws.set_draft("b", None, "other");
+    let write = |c: &mut AccountCache, ws: &Workspace| {
+        let mut b = Batch::default();
+        c.collect_drafts(ws, &mut b);
+        let scrub = b.scrub;
+        c.write(b);
+        flush(c);
+        let mut left: Vec<String> = fx
+            .db()
+            .load_drafts()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.rid)
+            .collect();
+        left.sort();
+        (left, scrub)
+    };
+    let dir = fx.dir.clone();
+    let on_disk = |needle: &str| {
+        std::fs::read_dir(&dir).unwrap().any(|e| {
+            let bytes = std::fs::read(e.unwrap().path()).unwrap();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    };
+    assert_eq!(write(&mut c, &ws), (vec!["a".into(), "b".into()], false));
+    assert!(on_disk("TYPEDWHILEPLAIN"));
+    set_encrypted(&mut ws, "a", true, 10);
+    assert_eq!(write(&mut c, &ws), (vec!["b".into()], true));
+    assert!(!on_disk("TYPEDWHILEPLAIN"), "the journal too");
+    ws.set_draft("a", None, "TYPEDWHILEENCRYPTED");
+    write(&mut c, &ws);
+    set_encrypted(&mut ws, "a", false, 20);
+    assert_eq!(write(&mut c, &ws).0, ["b"]);
+    ws.set_draft("a", None, "TYPEDWHILEENCRYPTED and on");
+    assert_eq!(write(&mut c, &ws).0, ["b"]);
+    assert!(!on_disk("TYPEDWHILEENCRYPTED"));
+    ws.take_draft("a", None);
+    write(&mut c, &ws);
+    ws.set_draft("a", None, "a new one");
+    assert_eq!(write(&mut c, &ws).0, ["a", "b"]);
+}
+
+/// Each draft whole or not at all, the shortest first within the total.
+#[tokio::test]
+async fn drafts_are_bounded_whole_or_not_at_all() {
+    use crate::cache::drafts::{MAX_DRAFT_CHARS, MAX_DRAFTS_BYTES};
+    let mut fx = Fx::new();
+    let mut ws = live_ws(&["a", "b", "c"]);
+    let mut c = fx.installed(&mut ws).await;
+    c.restore_drafts(&mut ws, Vec::new());
+    let longest = "\u{1F980}".repeat(MAX_DRAFT_CHARS);
+    ws.set_draft("a", None, &longest);
+    ws.set_draft("b", None, &"x".repeat(MAX_DRAFT_CHARS + 1));
+    assert_eq!(
+        drafts_written(&mut c, &ws),
+        Some(vec![draft("a", None, &longest)])
+    );
+    for i in 0..20 {
+        ws.set_draft("c", Some(&format!("t{i:02}")), &longest);
+    }
+    ws.set_draft("c", None, "short");
+    let kept = drafts_written(&mut c, &ws).unwrap();
+    assert_eq!(kept.len(), 1 + MAX_DRAFTS_BYTES / (longest.len() + 4));
+    assert!(kept.contains(&draft("c", None, "short")));
+    assert!(kept.iter().all(|d| d.text == longest || d.text == "short"));
+    assert_eq!(c.kept_drafts(&ws).len(), kept.len());
+}
+
+/// What was written comes back in the next run.
+#[tokio::test]
+async fn a_restart_gives_the_drafts_back() {
+    let mut fx = Fx::new();
+    let mut ws = live_ws(&["a"]);
+    let mut c = fx.installed(&mut ws).await;
+    c.restore_drafts(&mut ws, Vec::new());
+    ws.set_draft("a", Some("t"), "reply");
+    let mut b = c.collect(&ws, Instant::now(), None);
+    c.collect_drafts(&ws, &mut b);
+    c.write(b);
+    flush(&c);
+    drop(c);
+    let mut ws = Workspace::new();
+    let mut c = AccountCache::default();
+    let opened = fx.open(&mut c).await;
+    let out = c.opened(
+        &mut ws,
+        UID.into(),
+        Some(UID),
+        opened,
+        Some(&fx.dir),
+        &mut fx.purged,
+    );
+    let OpenOutcome::Ready(r) = out else {
+        panic!("installed");
+    };
+    assert!(r.shown);
+    c.restore_drafts(&mut ws, r.drafts);
+    assert_eq!(ws.draft("a", Some("t")), Some("reply"));
+    assert_eq!(ws.draft("a", None), None);
+}

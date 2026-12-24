@@ -850,9 +850,10 @@ the notice.
   (the desktop waits for a pause too), when the room is left and when the app
   goes to the background, and at once when the field is emptied (a send),
   not at every keystroke. White space only clears it; the draft stays when
-  the room is closed. The core keeps drafts in memory only: they go with
+  the room is closed. The facade keeps drafts in memory only: they go with
   the process, a sign-out and a sign-in; a host that must keep them across
-  a process death saves its own copy and sets it again.
+  a process death saves its own copy and sets it again. (The desktop has
+  the core write them into its offline cache, `cache::drafts`.)
 - `RoomHeader.upload` (`UploadAvailability`): `Allowed`, `Off` (the server
   takes no files, `FileUpload_Enabled`), `OffInDirectMessages`
   (`FileUpload_Enabled_Direct` off and this is a direct message) or

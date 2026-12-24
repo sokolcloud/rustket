@@ -920,6 +920,47 @@ fn drafts_are_debounced_and_restored() {
     assert_eq!(env.ws.draft("R1", None), Some("later"));
 }
 
+/// Typing without a pause: the text is stored every few seconds, not at
+/// every key.
+#[test]
+fn typing_without_a_pause_stores_the_draft_now_and_then() {
+    let mut env = Env::new("t-draft-long");
+    let mut c = Composer::new("R1");
+    type_text(&mut c, &mut env, "first");
+    assert_eq!(env.ws.draft("R1", None), None);
+    c.draft_since = c.draft_since.and_then(|t| t.checked_sub(DRAFT_LATEST));
+    type_text(&mut c, &mut env, "s");
+    assert_eq!(env.ws.draft("R1", None), Some("firsts"));
+    type_text(&mut c, &mut env, "econd");
+    assert_eq!(env.ws.draft("R1", None), Some("firsts"), "not at every key");
+    let _ = c.update(Message::DraftTick(c.draft_stamp), &mut env.ctx());
+    assert_eq!(env.ws.draft("R1", None), Some("firstsecond"));
+    assert!(c.draft_since.is_none());
+}
+
+/// A draft that comes back while a message is being edited waits behind the
+/// edit; one that finds a text in the field changes nothing.
+#[test]
+fn a_late_draft_waits_behind_an_edit() {
+    let mut env = Env::new("t-draft-late");
+    let mut c = Composer::new("R1");
+    c.editing = Some(Editing {
+        mid: "m".into(),
+        original: "sent".into(),
+        stash: String::new(),
+        message: Box::default(),
+    });
+    c.set_text("sent, edited", 0..0);
+    env.ws.set_draft("R1", None, "stored");
+    c.show_draft(&env.ws);
+    assert_eq!(c.text(), "sent, edited");
+    c.cancel_edit();
+    assert_eq!(c.text(), "stored");
+    env.ws.set_draft("R1", None, "another");
+    c.show_draft(&env.ws);
+    assert_eq!(c.text(), "stored");
+}
+
 #[test]
 fn files_dropped_open_the_dialog_only_where_uploads_are_allowed() {
     let mut env = Env::new("t-drop");

@@ -14,8 +14,8 @@ use tokio::sync::oneshot;
 
 use super::db::{destroy, is_corruption};
 use super::{
-    Batch, CacheDb, CacheError, CachedState, CachedTimeline, OpenReport, OutboxEntry, Result,
-    TimelineKey,
+    Batch, CacheDb, CacheError, CachedDraft, CachedState, CachedTimeline, OpenReport, OutboxEntry,
+    Result, TimelineKey,
 };
 
 enum Cmd {
@@ -66,6 +66,8 @@ pub struct Opened {
     pub handle: CacheHandle,
     pub state: CachedState,
     pub outbox: Vec<OutboxEntry>,
+    /// The stored composer drafts.
+    pub drafts: Vec<CachedDraft>,
     /// Uploads interrupted when the app quit last time (reported once).
     pub interrupted_uploads: Vec<String>,
     /// The timeline asked for with the open (the room shown first).
@@ -199,6 +201,7 @@ impl CacheHandle {
 type Loaded = (
     CachedState,
     Vec<OutboxEntry>,
+    Vec<CachedDraft>,
     Vec<String>,
     Option<CachedTimeline>,
     OpenReport,
@@ -208,12 +211,13 @@ fn open_db(dir: &Path, user_id: &str, preload: Option<TimelineKey>) -> Result<(C
     let (mut db, report) = CacheDb::open(dir, user_id)?;
     let state = db.load_state()?;
     let outbox = db.load_outbox()?;
+    let drafts = db.load_drafts()?;
     let uploads = db.take_interrupted_uploads()?;
     let preloaded = match preload {
         Some(k) => db.load_timeline(&k)?,
         None => None,
     };
-    Ok((db, (state, outbox, uploads, preloaded, report)))
+    Ok((db, (state, outbox, drafts, uploads, preloaded, report)))
 }
 
 fn run(
@@ -222,7 +226,7 @@ fn run(
     preload: Option<TimelineKey>,
     reply: oneshot::Sender<Result<Opened>>,
 ) {
-    let (db, (state, outbox, interrupted_uploads, preloaded, report)) =
+    let (db, (state, outbox, drafts, interrupted_uploads, preloaded, report)) =
         match open_db(&dir, &user_id, preload) {
             Ok(v) => v,
             Err(e) => {
@@ -242,6 +246,7 @@ fn run(
         },
         state,
         outbox,
+        drafts,
         interrupted_uploads,
         preloaded,
         report,

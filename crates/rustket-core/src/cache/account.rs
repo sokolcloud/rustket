@@ -41,9 +41,11 @@ use std::time::{Duration, Instant};
 
 use rocketchat::models::{Message as RcMessage, Permission, Setting};
 
+use super::drafts::DraftsState;
 use super::{
-    Batch, CacheHandle, CachedLater, CachedLaterScan, CachedState, CachedThreads, CachedTimeline,
-    FLUSH_BYTES_PER_TIMELINE, MESSAGES_PER_TIMELINE, Opened, OutboxEntry, TimelineKey, server_dir,
+    Batch, CacheHandle, CachedDraft, CachedLater, CachedLaterScan, CachedState, CachedThreads,
+    CachedTimeline, FLUSH_BYTES_PER_TIMELINE, MESSAGES_PER_TIMELINE, Opened, OutboxEntry,
+    TimelineKey, server_dir,
 };
 use crate::timeline::Timeline;
 use crate::workspace::{Changes, ConnectionState};
@@ -94,6 +96,8 @@ pub struct AccountCache {
     /// Later's messages as last written ([`later_key`]):
     /// later writes carry only the ones that changed.
     later_keys: HashMap<String, u64>,
+    /// The composer drafts (`cache::drafts`).
+    pub(super) drafts: DraftsState,
 }
 
 /// What a pass ([`AccountCache::pass`]) asks the caller to do.
@@ -230,6 +234,9 @@ pub struct Restored {
     /// from them after `opened` returned, so after the cached workspace was
     /// applied.
     pub outbox: Vec<OutboxEntry>,
+    /// The stored composer drafts, for a host that keeps them
+    /// ([`AccountCache::restore_drafts`]).
+    pub drafts: Vec<CachedDraft>,
     pub interrupted_uploads: Vec<String>,
     pub preloaded: Option<CachedTimeline>,
     /// An unusable database was moved aside to this path (for a log line).
@@ -439,6 +446,7 @@ impl AccountCache {
             handle,
             state,
             outbox,
+            drafts,
             interrupted_uploads,
             preloaded,
             report,
@@ -451,6 +459,7 @@ impl AccountCache {
         OpenOutcome::Ready(Box::new(Restored {
             shown,
             outbox,
+            drafts,
             interrupted_uploads,
             preloaded,
             moved_aside: report.moved_aside,
@@ -505,6 +514,7 @@ impl AccountCache {
         self.captured.clear();
         self.needs_full = true;
         self.later_keys.clear();
+        self.drafts.rewrite();
     }
 
     /// The open cache (searches read it).

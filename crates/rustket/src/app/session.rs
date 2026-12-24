@@ -15,6 +15,7 @@ use rustket_core::secrets::secret_key;
 use rustket_core::workspace::ConnectionState;
 use rustket_ui::widget::BannerKind;
 
+use super::drafts::Lost;
 use super::subscription::query_handler_task;
 use super::{App, CONFIRM_ARM_DELAY, LOGOUT_TIMEOUT, Modal, Screen};
 use crate::deeplink::Decision;
@@ -547,10 +548,12 @@ impl App {
     pub(super) fn logged_out(&mut self, sid: &ServerId, reason: Option<String>) -> Task<Message> {
         self.large_rooms.forget(sid);
         let mut e2e = Task::none();
-        let mut scheduled = 0;
+        let mut lost = Lost::default();
         if let Some(s) = self.servers.get_mut(sid) {
-            // Scheduled messages live in the offline cache purged below.
-            scheduled = s.workspace.scheduled().len();
+            // What was typed and not sent goes with the offline cache purged
+            // below; the composers' texts are taken in to be counted.
+            let _ = s.close_rooms();
+            lost = Lost::of(&s.workspace);
             // Any rejected token also drops the cached E2E key (an unsaved
             // generated passphrase is kept), as the web does on every logout:
             // an E2E key reset closes the connections before its
@@ -560,6 +563,7 @@ impl App {
             // The token was rejected: nothing can be sent with it any more.
             s.reset();
         }
+        crate::cache::tell_when_opened(self, sid);
         let delete = self.delete_token(sid);
         let purge = self.purge_images(sid);
         let purge = Task::batch([purge, crate::cache::purge(self, sid)]);
@@ -580,34 +584,9 @@ impl App {
             }
             _ => Task::none(),
         };
-        // A toast goes by unseen while the app runs unattended: the count
-        // also stays on the login screen until the user signs in again.
-        let mut login_reason = reason;
-        let discarded = match self.servers.get(sid) {
-            Some(s) if scheduled > 0 => {
-                let body = t!(
-                    "scheduled.discarded_body",
-                    server = s.name.clone(),
-                    count = scheduled
-                )
-                .into_owned();
-                login_reason = Some(match login_reason {
-                    Some(r) => format!("{r} {body}"),
-                    None => body.clone(),
-                });
-                self.toast(BannerKind::Warning, t!("scheduled.discarded_title"), body)
-            }
-            _ => Task::none(),
-        };
-        Task::batch([
-            e2e,
-            delete,
-            purge,
-            page,
-            notice,
-            discarded,
-            self.show_login(sid, login_reason),
-        ])
+        let login = self.show_login(sid, reason);
+        let told = self.tell_lost(sid, lost);
+        Task::batch([e2e, delete, purge, page, notice, login, told])
     }
 
     /// The account, directory or admin page of a server that was just logged

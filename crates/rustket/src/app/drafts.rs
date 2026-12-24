@@ -18,7 +18,57 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// What was typed and not sent, by number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Lost {
+    pub messages: usize,
+    pub scheduled: usize,
+    pub drafts: usize,
+}
+
+impl Lost {
+    pub fn of(ws: &rustket_core::Workspace) -> Self {
+        Self {
+            messages: ws.outbox_items().count(),
+            scheduled: ws.scheduled().len(),
+            // Those the list shows.
+            drafts: crate::drafts::drafts(ws).len(),
+        }
+    }
+
+    /// "messages (2), drafts (1)"; `None` when there is nothing.
+    fn list(self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.messages, "scheduled.lost_messages"),
+            (self.scheduled, "scheduled.lost_scheduled"),
+            (self.drafts, "scheduled.lost_drafts"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, key)| t!(key, count = n).into_owned())
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(&t!("scheduled.lost_separator")))
+    }
+}
+
 impl App {
+    /// Tells what a sign-out by the server deleted of what was not sent yet.
+    /// A toast goes by unseen while the app runs unattended: the login screen
+    /// says it too, until the user signs in again.
+    pub(crate) fn tell_lost(&mut self, sid: &ServerId, lost: Lost) -> Task<Message> {
+        let (Some(list), Some(s)) = (lost.list(), self.servers.get_mut(sid)) else {
+            return Task::none();
+        };
+        let body = t!("scheduled.lost_body", server = s.name.clone(), list = list).into_owned();
+        if let Some(l) = s.login.as_mut() {
+            l.reason = Some(match l.reason.take() {
+                Some(r) => format!("{r} {body}"),
+                None => body.clone(),
+            });
+        }
+        self.toast(BannerKind::Warning, t!("scheduled.lost_title"), body)
+    }
+
     /// Opens the Drafts & scheduled view of server `sid`. `toggle`: an open
     /// one closes instead.
     pub(super) fn open_drafts(&mut self, sid: &ServerId, toggle: bool) -> Task<Message> {
@@ -137,6 +187,7 @@ impl App {
             workspace: &s.workspace,
             prefs: &self.config.ui,
             local_now: chrono::Local::now(),
+            kept: s.cache.kept_drafts(&s.workspace),
         };
         let (sid, epoch) = (s.id.clone(), s.generation);
         Some(

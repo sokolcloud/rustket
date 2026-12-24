@@ -2,7 +2,7 @@
 
 mod after_update;
 mod components;
-mod drafts;
+pub(crate) mod drafts;
 mod hosted_user;
 mod inbox;
 mod keys;
@@ -995,6 +995,8 @@ impl App {
                 self.focused = f;
                 if f {
                     self.retry_waiting(Instant::now());
+                } else {
+                    crate::cache::store_drafts(self);
                 }
                 let desktop = self
                     .desktop

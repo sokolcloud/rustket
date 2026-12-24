@@ -4786,8 +4786,9 @@ fn drafts_dialogs_hold_their_entry_and_check_edits() {
     let _ = app.update(Message::Missed(MissedMsg::Delete(sid.clone(), x.clone())));
     assert!(app.servers[&sid].workspace.scheduled().get(&x).is_some());
     assert!(matches!(app.modals.last(), Some(Modal::Missed(_))));
-    // A rejected token: the scheduled messages go with the cache, and the
-    // user hears of it.
+    // A rejected token: the two messages just sent and the scheduled one go
+    // with the cache, and the user hears of it.
+    let lost = "messages (2), scheduled messages (1)";
     let toasts = app.toasts.len();
     let m = ev(
         &app,
@@ -4800,7 +4801,7 @@ fn drafts_dialogs_hold_their_entry_and_check_edits() {
     assert!(
         app.toasts[toasts..]
             .iter()
-            .any(|t| t.title == "Scheduled messages deleted" && t.body.contains('1')),
+            .any(|t| t.title == "Unsent text deleted" && t.body.contains(lost)),
         "{:?}",
         app.toasts
     );
@@ -4810,10 +4811,7 @@ fn drafts_dialogs_hold_their_entry_and_check_edits() {
         .as_ref()
         .and_then(|l| l.reason.clone())
         .unwrap_or_default();
-    assert!(
-        reason.contains("scheduled message(s) were deleted") && reason.contains('1'),
-        "{reason}"
-    );
+    assert!(reason.contains(lost), "{reason}");
 }
 
 /// A due scheduled message the server refuses for good goes back to

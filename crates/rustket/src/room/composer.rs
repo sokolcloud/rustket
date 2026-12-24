@@ -71,6 +71,8 @@ type PendingItem = (
 
 /// Delay before a changed text is stored as the draft.
 const DRAFT_DELAY: Duration = Duration::from_millis(800);
+/// Longest time typing without a pause goes on before the text is stored.
+const DRAFT_LATEST: Duration = Duration::from_secs(5);
 /// The editor grows up to about ten lines, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 204.0;
 
@@ -219,6 +221,8 @@ pub struct Composer {
     quotes: Vec<Quote>,
     typing: TypingThrottle,
     draft_stamp: u64,
+    /// When the text first changed since it was last stored as the draft.
+    draft_since: Option<Instant>,
     popup: Option<Popup>,
     ac_seq: u64,
     members_loading: bool,
@@ -273,6 +277,7 @@ impl Composer {
             quotes: Vec::new(),
             typing: TypingThrottle::new(),
             draft_stamp: 0,
+            draft_since: None,
             popup: None,
             ac_seq: 0,
             members_loading: false,
@@ -399,14 +404,23 @@ impl Composer {
     /// sends that finished while it was closed, and focuses the editor.
     pub fn on_open(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         self.settle_outbox(ctx);
-        if self.content.is_empty()
-            && let Some(d) = ctx.workspace.draft(&self.rid, self.tmid.as_deref())
-        {
-            let d = d.to_owned();
-            let end = d.len();
-            self.reset_text(&d, end..end);
-        }
+        self.show_draft(ctx.workspace);
         Action::task(Task::batch([self.focus(), self.load_peer(ctx)]))
+    }
+
+    /// Puts the stored draft into an empty editor; while an edit is open,
+    /// into the text it gives back.
+    pub fn show_draft(&mut self, ws: &Workspace) {
+        let Some(d) = ws.draft(&self.rid, self.tmid.as_deref()) else {
+            return;
+        };
+        if let Some(e) = &mut self.editing {
+            if e.stash.is_empty() {
+                e.stash = d.to_owned();
+            }
+        } else if self.content.is_empty() {
+            self.reset_text(d, d.len()..d.len());
+        }
     }
 
     /// The partner of a 1:1 DM (room composer only) and their UTC offset,
@@ -914,9 +928,8 @@ impl Composer {
             }
             Message::DraftTick(stamp) => {
                 if stamp == self.draft_stamp && self.editing.is_none() {
-                    let text = self.content.text();
-                    ctx.workspace
-                        .set_draft(&self.rid, self.tmid.as_deref(), &text);
+                    self.on_close(ctx.workspace);
+                    self.draft_since = None;
                 }
                 Action::none()
             }
@@ -1320,6 +1333,21 @@ impl Composer {
                 self.typing.on_input(Instant::now())
             };
             tasks.push(self.typing_task(act, ctx));
+            let now = Instant::now();
+            // At once in a room whose text may not be on the disk: a draft
+            // that was there while the room was encrypted stays off it
+            // (`cache::drafts`), and only the workspace's drafts are seen.
+            let private = crate::cache::room_plaintext_on_disk(ctx.workspace, &self.rid)
+                == Some(false)
+                && ctx
+                    .workspace
+                    .draft(&self.rid, self.tmid.as_deref())
+                    .is_none();
+            let since = *self.draft_since.get_or_insert(now);
+            if private || now.duration_since(since) >= DRAFT_LATEST {
+                self.on_close(ctx.workspace);
+                self.draft_since = Some(now);
+            }
             self.draft_stamp += 1;
             let stamp = self.draft_stamp;
             tasks.push(Task::perform(
@@ -1356,7 +1384,11 @@ impl Composer {
 
     /// Opens the edit of `m`. Every edit starts here; `check_edit` refuses a
     /// message the gate shortened (`room_composer.cannot_edit_too_long`).
-    fn start_edit(&mut self, m: &rocketchat::models::Message, ws: &Workspace) -> Action<Message> {
+    fn start_edit(
+        &mut self,
+        m: &rocketchat::models::Message,
+        ws: &mut Workspace,
+    ) -> Action<Message> {
         if !permissions::can_edit_message(ws, m, chrono::Utc::now()) {
             return Action::effect(error_toast(t!("room_composer.cannot_edit").into_owned()));
         }
@@ -1375,6 +1407,8 @@ impl Composer {
             stash,
             message: Box::new(m.clone()),
         });
+        // The text that waits behind the edit is not stored by the pause.
+        self.on_close(ws);
         self.popup = None;
         self.picker = None;
         let end = source.len();

@@ -1,5 +1,7 @@
 //! Rendering of the Drafts & scheduled view and its dialogs.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Local};
 use iced::widget::{button, column, container, row, scrollable, text, text_editor};
 use iced::{Alignment, Element, Length};
@@ -8,6 +10,7 @@ use rustket_core::Workspace;
 use rustket_core::config::UiPrefs;
 use rustket_core::room_list;
 use rustket_core::scheduled::Scheduled;
+use rustket_core::workspace::DraftKey;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
@@ -27,6 +30,8 @@ pub struct Ctx<'a> {
     pub workspace: &'a Workspace,
     pub prefs: &'a UiPrefs,
     pub local_now: DateTime<Local>,
+    /// The drafts kept on disk; the others say that they are not.
+    pub kept: HashSet<DraftKey>,
 }
 
 impl Ctx<'_> {
@@ -265,6 +270,25 @@ impl DraftsView {
     }
 }
 
+/// Why a draft is gone once the app quits; `None` for one that is kept.
+fn not_kept(c: &Ctx<'_>, rid: &str, tmid: Option<&str>, draft: &str) -> Option<String> {
+    if c.kept.contains(&(rid.to_owned(), tmid.map(str::to_owned))) {
+        return None;
+    }
+    let encrypted = c
+        .workspace
+        .room(rid)
+        .is_some_and(|e| e.is_encrypted() || e.sub.as_ref().is_some_and(|s| s.e2e_key.is_some()));
+    let note = if encrypted {
+        t!("scheduled.draft_not_kept_encrypted")
+    } else if rustket_core::cache::drafts::too_long(draft) {
+        t!("scheduled.draft_not_kept_long")
+    } else {
+        t!("scheduled.draft_not_kept")
+    };
+    Some(note.into_owned())
+}
+
 fn draft_row(c: &Ctx<'_>, rid: &str, tmid: Option<&str>, text_: &str) -> Element<'static, Msg> {
     let where_ = place(c.workspace, c.prefs, rid, tmid);
     let info = column![
@@ -278,6 +302,12 @@ fn draft_row(c: &Ctx<'_>, rid: &str, tmid: Option<&str>, text_: &str) -> Element
             .size(TEXT_BODY)
             .wrapping(text::Wrapping::WordOrGlyph),
     ]
+    .push(not_kept(c, rid, tmid, text_).map(|note| {
+        text(note)
+            .size(TEXT_SMALL)
+            .style(style::text_secondary)
+            .wrapping(text::Wrapping::WordOrGlyph)
+    }))
     .spacing(SPACE_1)
     .width(Length::Fill);
     container(
@@ -367,6 +397,7 @@ mod tests {
             workspace: &ws,
             prefs,
             local_now: chrono::TimeZone::timestamp_millis_opt(&Local, NOW_MS).unwrap(),
+            kept: HashSet::new(),
         };
         [
             DraftsView::new().scheduled_row(&c, &scheduled(msg)),
@@ -393,6 +424,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A draft that goes with the app says so, and why.
+    #[test]
+    fn a_draft_that_is_not_kept_says_so() {
+        fn note(ws: &Workspace, kept: &[DraftKey], tmid: Option<&str>) -> Option<String> {
+            note_of(ws, kept, tmid, "a draft")
+        }
+        fn note_of(
+            ws: &Workspace,
+            kept: &[DraftKey],
+            tmid: Option<&str>,
+            draft: &str,
+        ) -> Option<String> {
+            let c = Ctx {
+                workspace: ws,
+                prefs: &UiPrefs::default(),
+                local_now: Local::now(),
+                kept: kept.iter().cloned().collect(),
+            };
+            not_kept(&c, "R1", tmid, draft)
+        }
+        let mut ws = ws("dev");
+        let kept = [("R1".to_owned(), None)];
+        assert_eq!(note(&ws, &kept, None), None);
+        assert_eq!(
+            note(&ws, &kept, Some("t")).as_deref(),
+            Some(&*t!("scheduled.draft_not_kept"))
+        );
+        let long = "\u{1F980}".repeat(rustket_core::cache::drafts::MAX_DRAFT_CHARS);
+        assert_eq!(
+            note_of(&ws, &[], None, &long).as_deref(),
+            Some(&*t!("scheduled.draft_not_kept"))
+        );
+        assert_eq!(
+            note_of(&ws, &[], None, &format!("{long}x")).as_deref(),
+            Some(&*t!("scheduled.draft_not_kept_long"))
+        );
+        ws.apply_room(
+            Change::Updated,
+            Room {
+                id: "R1".into(),
+                encrypted: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            note(&ws, &[], None).as_deref(),
+            Some(&*t!("scheduled.draft_not_kept_encrypted"))
+        );
     }
 
     /// `s6-ordinary.png` and `s6-long.png` for the overflow pictures.

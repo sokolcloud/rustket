@@ -1616,6 +1616,13 @@ persisted either. Both mark their room and thread as holding an unsent message, 
 scheduled message that falls due while encryption is off goes back to "Drafts & scheduled" as missed.
 One that falls due while the rooms are still being brought up to date waits in its room instead, from
 the end of the grace minute on, with its reason. Quitting drops the messages that are not persisted.
+**Composer drafts** follow the same rule (`cache::drafts`, the desktop only): a draft is written only
+for a room that `room_plaintext_on_disk` allows, asked again at every write; a room that turns
+encrypted loses its row (as it does its outbox rows) and the journal is emptied right after, or at
+one of the next writes when another process holds that up. A draft that was there while its room
+was encrypted stays off the disk until it is sent or cleared, also when encryption is switched off
+again: in such a room the composer hands its text to the workspace at the first key, without the
+usual pause. The open cache remembers this; a server that the policy stops meanwhile starts anew. "Drafts & scheduled" says of such a draft that quitting drops it.
 Tests: `rustket-core cache::tests::e2e_plaintext_never_reaches_the_file` scans the database and
 WAL files (before and after a checkpoint) for the plaintext, the room key and the private key;
 `rustket tests/cache_flows.rs` checks that a realistic pending message (plaintext, no `t`) of a

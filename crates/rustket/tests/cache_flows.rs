@@ -191,7 +191,7 @@ async fn restart_shows_the_cache_until_the_initial_load() {
         let _ = app.update(m);
     }
     let _ = app.update(Message::Noop);
-    rustket::cache::on_quit(&app);
+    rustket::cache::on_quit(&mut app);
     let offline_dir = server_dir(&dir.join("offline"), &sid);
     for entry in std::fs::read_dir(&offline_dir).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();

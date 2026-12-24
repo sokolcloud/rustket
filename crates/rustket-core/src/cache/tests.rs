@@ -2798,3 +2798,308 @@ fn service_copies_roundtrip_and_are_capped() {
     let db = open(&dir, "u2");
     assert_eq!(stored_copies(&db), None);
 }
+
+fn draft(rid: &str, tmid: Option<&str>, text: &str) -> CachedDraft {
+    CachedDraft {
+        rid: rid.into(),
+        tmid: tmid.map(str::to_owned),
+        text: text.into(),
+    }
+}
+
+fn write_drafts(db: &mut CacheDb, list: &[CachedDraft]) {
+    db.write(Batch {
+        drafts: Some(list.to_vec()),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+/// Drafts come back for their account only, a room's and its threads' apart;
+/// a write replaces the set, "Clear" keeps it.
+#[test]
+fn drafts_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let all = [
+        draft("R1", None, "room"),
+        draft("R1", Some("T1"), "in a thread"),
+        draft("R2", None, "line one\nline two \u{1F980}"),
+    ];
+    write_drafts(&mut db, &all);
+    drop(db);
+    let mut db = open(tmp.path(), "u1");
+    assert_eq!(db.load_drafts().unwrap(), all);
+    db.clear().unwrap();
+    assert_eq!(db.load_drafts().unwrap(), all, "kept by Clear");
+    let changed = [draft("R1", None, "room, longer")];
+    write_drafts(&mut db, &changed);
+    assert_eq!(db.load_drafts().unwrap(), changed);
+    // A write of something else leaves them alone.
+    db.write(Batch {
+        full: Some(Box::new(fixture_state())),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(db.load_drafts().unwrap(), changed);
+    drop(db);
+    let (db, report) = CacheDb::open(tmp.path(), "u2").unwrap();
+    assert!(report.user_changed);
+    assert!(db.load_drafts().unwrap().is_empty());
+    assert_not_on_disk(tmp.path(), "room, longer", "another account");
+}
+
+/// A database of an older version gets the table without a new schema
+/// version, and drafts it left there of another account go.
+#[test]
+fn the_drafts_table_needs_no_schema_bump() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    write_drafts(&mut db, &[draft("R1", None, "OFTHEFIRSTUSER")]);
+    let v: i64 = db
+        .conn_ref()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2, "an older Rustket still opens the cache");
+    drop(db);
+    // An older version does not know the table when it switches the account.
+    let conn = Connection::open(tmp.path().join(FILE_NAME)).unwrap();
+    conn.execute_batch("UPDATE meta SET value = 'u2' WHERE key = 'user_id';")
+        .unwrap();
+    drop(conn);
+    let (db, report) = CacheDb::open(tmp.path(), "u2").unwrap();
+    assert!(!report.user_changed);
+    assert!(db.load_drafts().unwrap().is_empty());
+    assert_not_on_disk(tmp.path(), "OFTHEFIRSTUSER", "opened for the second user");
+    db.conn_ref().execute_batch("DROP TABLE drafts;").unwrap();
+    drop(db);
+    let db = open(tmp.path(), "u2");
+    assert!(db.load_drafts().unwrap().is_empty());
+}
+
+/// Neither the database nor its journal holds a draft of a room stored as
+/// encrypted, nor one that was removed by a scrubbing write.
+#[test]
+fn a_draft_of_an_encrypted_room_is_in_no_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    // One within a page and one over many.
+    let long = "TYPEDINTHREAD ".repeat(2_000);
+    let list = [
+        draft("R1", None, "TYPEDINROOM"),
+        draft("R1", Some("T"), &long),
+    ];
+    write_drafts(&mut db, &list);
+    let mut r = room("R1", "r1", RoomType::Private);
+    r.encrypted = Some(true);
+    let rooms = vec![("R1".to_owned(), None, Some(r))];
+    db.write(Batch {
+        rooms,
+        drafts: Some(Vec::new()),
+        scrub: true,
+        ..Default::default()
+    })
+    .unwrap();
+    for needle in ["TYPEDINROOM", "TYPEDINTHREAD"] {
+        assert_not_on_disk(tmp.path(), needle, "after the scrub");
+    }
+    // The storage's own check.
+    write_drafts(&mut db, &list);
+    for needle in ["TYPEDINROOM", "TYPEDINTHREAD"] {
+        assert_not_on_disk(tmp.path(), needle, "a write around the rule");
+    }
+    assert!(db.load_drafts().unwrap().is_empty());
+}
+
+/// Rows over the bounds, whoever wrote them, are not read.
+#[test]
+fn oversized_draft_rows_are_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    write_drafts(&mut db, &[draft("R1", None, "ordinary")]);
+    let insert = |rid: &str, tmid: &str, text: &str| {
+        db.conn_ref()
+            .execute(
+                "INSERT INTO drafts (uid, rid, tmid, text) VALUES ('u1', ?1, ?2, ?3)",
+                [rid, tmid, text],
+            )
+            .unwrap();
+    };
+    insert("R2", "", &"x".repeat(drafts::MAX_DRAFT_CHARS + 1));
+    insert(&"r".repeat(256), "", "a long id");
+    insert("R3", &"t".repeat(256), "a long id");
+    insert("R4", "", "  ");
+    db.conn_ref()
+        .execute(
+            "INSERT INTO drafts (uid, rid, tmid, text) VALUES ('u1', 'R5', '', x'ff')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(db.load_drafts().unwrap(), [draft("R1", None, "ordinary")]);
+    let full = "x".repeat(drafts::MAX_DRAFT_CHARS);
+    for i in 0..40 {
+        insert(&format!("F{i}"), "", &full);
+    }
+    let read = db.load_drafts().unwrap();
+    assert_eq!(read.len(), 1 + drafts::MAX_DRAFTS_BYTES / full.len());
+    assert_eq!(read[1].text, full);
+}
+
+/// A sent draft and its message are one write, also when batches wait
+/// behind each other.
+#[test]
+fn a_coalesced_batch_keeps_the_newest_drafts() {
+    let mut a = Batch {
+        drafts: Some(vec![draft("R1", None, "hello")]),
+        ..Default::default()
+    };
+    assert!(!a.is_empty());
+    a.merge(Batch {
+        drafts: Some(Vec::new()),
+        outbox: Some(Vec::new()),
+        scrub: true,
+        ..Default::default()
+    });
+    a.merge(Batch::default());
+    assert_eq!(a.drafts, Some(Vec::new()));
+    assert!(a.outbox.is_some() && a.scrub);
+}
+
+#[test]
+fn debug_of_a_draft_holds_no_text() {
+    let out = format!("{:?}", draft("RIDVALUE", Some("TMIDVALUE"), "TYPED"));
+    for s in ["RIDVALUE", "TMIDVALUE", "TYPED"] {
+        assert!(!out.contains(s), "{out}");
+    }
+}
+
+/// Another process reads while a scrubbing write takes a row away: the
+/// journal is emptied by a later write.
+#[test]
+fn a_scrub_that_was_held_up_is_done_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    write_drafts(&mut db, &[draft("R1", None, "TYPEDWHILEPLAIN")]);
+    let reader = Connection::open(tmp.path().join(FILE_NAME)).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM drafts;")
+        .unwrap();
+    db.write(Batch {
+        drafts: Some(Vec::new()),
+        scrub: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let left = |dir: &Path| {
+        std::fs::read_dir(dir).unwrap().any(|f| {
+            let bytes = std::fs::read(f.unwrap().path()).unwrap();
+            bytes.windows(15).any(|w| w == b"TYPEDWHILEPLAIN")
+        })
+    };
+    assert!(left(tmp.path()), "the reader holds it up");
+    reader.execute_batch("COMMIT;").unwrap();
+    write_drafts(&mut db, &[draft("R2", None, "other")]);
+    assert!(!left(tmp.path()));
+}
+
+/// A stored key that is not text costs the drafts, not the messages.
+#[test]
+fn a_damaged_draft_row_does_not_stop_the_outbox() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    db.conn_ref()
+        .execute(
+            "INSERT INTO drafts (uid, rid, tmid, text) VALUES ('u1', x'ff', '', 'x')",
+            [],
+        )
+        .unwrap();
+    db.write(Batch {
+        outbox: Some(vec![waiting("o1")]),
+        drafts: Some(vec![draft("R1", None, "typed")]),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(db.load_outbox().unwrap().len(), 1);
+    assert_eq!(db.load_drafts().unwrap(), [draft("R1", None, "typed")]);
+}
+
+fn waiting(id: &str) -> OutboxEntry {
+    OutboxEntry {
+        message: msg(id, "R1", 5, "u1"),
+        queued: true,
+        maybe_sent: false,
+        error: None,
+        send_at: None,
+        scheduled: false,
+        reactions: Vec::new(),
+    }
+}
+
+/// "Clear" of a cache that is not open: what was not sent stays when the
+/// account is known, else the directory goes.
+#[test]
+fn a_closed_cache_is_cleared_for_its_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("srv");
+    clear_closed(&dir, Some("u1")).unwrap();
+    assert!(!dir.exists(), "none is made");
+    let mut db = open(&dir, "u1");
+    db.write(Batch {
+        full: Some(Box::new(fixture_state())),
+        outbox: Some(vec![waiting("o1")]),
+        drafts: Some(vec![draft("R1", None, "typed")]),
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+    clear_closed(&dir, Some("u1")).unwrap();
+    let db = open(&dir, "u1");
+    assert!(db.load_state().unwrap().rooms.is_empty());
+    assert_eq!(db.load_outbox().unwrap().len(), 1);
+    assert_eq!(db.load_drafts().unwrap().len(), 1);
+    drop(db);
+    clear_closed(&dir, None).unwrap();
+    assert!(!dir.exists());
+}
+
+/// "Clear" of a closed cache that somebody else writes to right now fails and
+/// leaves what was not sent.
+#[test]
+fn a_closed_cache_in_use_is_not_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("srv");
+    let mut db = open(&dir, "u1");
+    db.write(Batch {
+        outbox: Some(vec![waiting("o1")]),
+        drafts: Some(vec![draft("R1", None, "typed")]),
+        ..Default::default()
+    })
+    .unwrap();
+    let other = Connection::open(dir.join(FILE_NAME)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(clear_closed(&dir, Some("u1")).is_err());
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(db.load_outbox().unwrap().len(), 1);
+    assert_eq!(db.load_drafts().unwrap().len(), 1);
+}
+
+/// Every write waits for another process that writes, also one that carries
+/// drafts alone and so begins with a read.
+#[test]
+fn a_write_of_drafts_waits_for_the_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = open(tmp.path(), "u1");
+    let other = Connection::open(tmp.path().join(FILE_NAME)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other.execute_batch("ROLLBACK").unwrap();
+    });
+    let written = db.write(Batch {
+        drafts: Some(vec![draft("R1", None, "typed")]),
+        ..Default::default()
+    });
+    ends.join().unwrap();
+    written.unwrap();
+    assert_eq!(db.load_drafts().unwrap().len(), 1);
+}

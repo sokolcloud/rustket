@@ -292,7 +292,6 @@ impl Panel {
         matches!(&self.body, Some(Body::Thread(t)) if t.expanded())
     }
 
-    /// The open thread, if the panel shows one.
     /// Stores the open thread composer's text as its draft now.
     pub fn store_draft(&self, ws: &mut Workspace) {
         if let Some(Body::Thread(t)) = &self.body {
@@ -300,6 +299,14 @@ impl Panel {
         }
     }
 
+    /// Shows the open thread's stored draft if its composer holds no text.
+    pub fn show_draft(&mut self, ws: &Workspace) {
+        if let Some(Body::Thread(t)) = &mut self.body {
+            t.show_draft(ws);
+        }
+    }
+
+    /// The open thread, if the panel shows one.
     pub fn thread_tmid(&self) -> Option<&str> {
         match &self.body {
             Some(Body::Thread(t)) => Some(t.tmid()),

@@ -597,6 +597,13 @@ impl RoomView {
         self.panel.store_draft(ws);
     }
 
+    /// Shows the stored drafts in the open composers that hold no text (they
+    /// came back from the disk after the room was opened).
+    pub fn show_drafts(&mut self, ws: &Workspace) {
+        self.composer.show_draft(ws);
+        self.panel.show_draft(ws);
+    }
+
     /// The room stays open but is no longer shown (another server became
     /// active): stop the typing indicator.
     pub fn hide(&mut self, session: Option<&SessionHandle>) -> Task<Message> {

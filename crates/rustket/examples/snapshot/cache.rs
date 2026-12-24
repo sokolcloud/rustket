@@ -116,7 +116,7 @@ pub async fn cache_shots(server: &ServerUrl, out: &Path, user: &(String, String,
         .await;
         d.settle(Duration::from_secs(1)).await;
     }
-    rustket::cache::on_quit(&d.app);
+    rustket::cache::on_quit(&mut d.app);
     d.app.flush_config();
     stop(d);
 

@@ -241,6 +241,14 @@ impl Thread {
         }
     }
 
+    /// Shows the thread's stored draft if the composer holds no text (an
+    /// activated view only: activating loads it).
+    pub fn show_draft(&mut self, ws: &Workspace) {
+        if self.opened {
+            self.composer.show_draft(ws);
+        }
+    }
+
     /// The view goes away: keep the draft, forget the thread timeline. A
     /// view that never activated leaves both alone (its composer never
     /// loaded the draft).

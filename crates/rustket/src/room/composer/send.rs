@@ -181,6 +181,7 @@ impl Composer {
         self.reset_text("", 0..0);
         self.popup = None;
         self.draft_stamp += 1;
+        self.draft_since = None;
         ctx.workspace.take_draft(&self.rid, self.tmid.as_deref());
         let stop = self.typing.on_send();
         let typing = self.typing_task(stop, ctx);

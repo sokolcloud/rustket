@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 
 use rocketchat::bound::{self, Bounded, GateError, Profile};
 use rocketchat::models::{Message, ServiceFields};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Batch, CacheError, CachedLater, CachedLaterScan, CachedState, CachedThreads, CachedTimeline,
-    DEFAULT_MAX_MESSAGE_BYTES, FILE_NAME, MAX_TIMELINES, MESSAGES_PER_TIMELINE, OutboxEntry,
-    Result, TimelineKey, sanitize,
+    Batch, CacheError, CachedDraft, CachedLater, CachedLaterScan, CachedState, CachedThreads,
+    CachedTimeline, DEFAULT_MAX_MESSAGE_BYTES, FILE_NAME, MAX_TIMELINES, MESSAGES_PER_TIMELINE,
+    OutboxEntry, Result, TimelineKey, drafts, sanitize,
 };
 
 /// Current schema (`PRAGMA user_version`).
@@ -41,6 +41,22 @@ const OUTBOX_REACTIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS outbox_reaction
      id TEXT PRIMARY KEY,
      uid TEXT NOT NULL,
      list TEXT NOT NULL
+ );";
+
+/// Composer drafts (`cache::drafts`): a table of its own for the same reasons
+/// as [`SCHEDULED_TABLE`]. `tmid` is empty for a room's own draft. A later
+/// version that needs another shape takes another table name.
+///
+/// Known limits: a draft of a plain room that was sent or cleared stays
+/// readable in the WAL until the next checkpoint; an older version leaves the
+/// table as it is, so after going back to it and forward again a draft sent
+/// meanwhile can come back.
+const DRAFTS_TABLE: &str = "CREATE TABLE IF NOT EXISTS drafts (
+     uid TEXT NOT NULL,
+     rid TEXT NOT NULL,
+     tmid TEXT NOT NULL,
+     text TEXT NOT NULL,
+     PRIMARY KEY (uid, rid, tmid)
  );";
 
 /// Migration `i` brings the schema from version `i` to `i + 1`.
@@ -143,6 +159,9 @@ pub struct CacheDb {
     max_timelines: usize,
     /// Last `accessed` stamp handed out (strictly increasing).
     last_access: i64,
+    /// Something deleted may still be readable in the WAL: tried again at
+    /// every write until the WAL was emptied.
+    scrub_owed: bool,
 }
 
 impl std::fmt::Debug for CacheDb {
@@ -318,6 +337,11 @@ fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(target)
 }
 
+/// How long a statement waits for another process.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a write waits for the journal to be emptied (it is tried again).
+const SCRUB_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Whether `e` means the file is not a usable database.
 pub(super) fn is_corruption(e: &CacheError) -> bool {
     match e {
@@ -356,7 +380,7 @@ impl CacheDb {
     fn try_open(dir: &Path, path: &Path, user_id: &str) -> Result<(Self, bool)> {
         private_file(path)?;
         let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_WAIT)?;
         let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         if check != "ok" {
             return Err(CacheError::Corrupt(check));
@@ -386,14 +410,23 @@ impl CacheDb {
             max_bytes: DEFAULT_MAX_MESSAGE_BYTES,
             max_timelines: MAX_TIMELINES,
             last_access: 0,
+            scrub_owed: false,
         };
         db.migrate(version)?;
         db.conn.execute_batch(SCHEDULED_TABLE)?;
         db.conn.execute_batch(OUTBOX_REACTIONS_TABLE)?;
+        db.conn.execute_batch(DRAFTS_TABLE)?;
         let stored: Option<String> = db.meta(META_USER)?;
         let changed = stored.as_deref().is_some_and(|u| u != user_id);
         if changed {
             db.wipe(true)?;
+        }
+        // Also those an older version left when it switched the account.
+        let others = db
+            .conn
+            .execute("DELETE FROM drafts WHERE uid <> ?1", [user_id])?;
+        if changed || others > 0 {
+            db.scrub();
         }
         if stored.as_deref() != Some(user_id) {
             db.set_meta(META_USER, user_id)?;
@@ -419,10 +452,33 @@ impl CacheDb {
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.commit()?;
         // Rows a migration deleted must not stay readable in the WAL.
-        if let Err(e) = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
-            tracing::warn!(error = %e, "offline cache: checkpoint after migration failed");
-        }
+        self.scrub();
         Ok(())
+    }
+
+    /// Folds the WAL into the database and empties it: what was deleted is
+    /// in neither of them any more (`secure_delete`).
+    /// Another process that reads holds it up: it is owed then.
+    fn scrub(&mut self) {
+        let done = self
+            .conn
+            .busy_timeout(SCRUB_WAIT)
+            .and_then(|()| {
+                self.conn
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+            })
+            .map(|busy| busy == 0);
+        if let Err(e) = self.conn.busy_timeout(BUSY_WAIT) {
+            tracing::warn!(error = %e, "offline cache: cannot set the busy timeout");
+        }
+        if !matches!(done, Ok(true)) {
+            tracing::warn!(error = ?done.err(), "offline cache: journal not emptied yet");
+            self.scrub_owed = true;
+            return;
+        }
+        self.scrub_owed = false;
     }
 
     pub fn path(&self) -> &Path {
@@ -469,7 +525,7 @@ impl CacheDb {
         self.last_access
     }
 
-    /// Empties the cached data; the outbox too when `outbox`.
+    /// Empties the cached data; the outbox and the drafts too when `outbox`.
     fn wipe(&mut self, outbox: bool) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute_batch(
@@ -480,17 +536,18 @@ impl CacheDb {
             tx.execute("DELETE FROM outbox", [])?;
             tx.execute("DELETE FROM scheduled", [])?;
             tx.execute("DELETE FROM outbox_reactions", [])?;
+            tx.execute("DELETE FROM drafts", [])?;
         }
         tx.commit()?;
         Ok(())
     }
 
     /// "Clear cache": drops every cached document and message (the outbox of
-    /// unsent messages stays) and gives the space back.
+    /// unsent messages and the drafts stay) and gives the space back.
     pub fn clear(&mut self) -> Result<()> {
         self.wipe(false)?;
-        self.conn
-            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn.execute_batch("VACUUM;")?;
+        self.scrub();
         // An unusable database moved aside earlier holds older cached data.
         let broken = sidecar(&self.path, ".broken");
         match std::fs::remove_file(&broken) {
@@ -505,11 +562,17 @@ impl CacheDb {
     /// Writes `batch` in one transaction, then evicts least recently used
     /// timelines beyond the size limits.
     pub fn write(&mut self, batch: Batch) -> Result<()> {
+        // Stays owed when this write fails.
+        self.scrub_owed |= batch.scrub;
         let mut stamps = Vec::with_capacity(batch.timelines.len());
         for _ in &batch.timelines {
             stamps.push(self.tick());
         }
-        let tx = self.conn.transaction()?;
+        // Takes the write lock at once: a transaction that begins with a read
+        // does not wait for another process that writes, it fails.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let touched_docs = batch.full.is_some()
             || batch.me.is_some()
             || batch.server_info.is_some()
@@ -577,6 +640,9 @@ impl CacheDb {
         if let Some(outbox) = &batch.outbox {
             write_outbox(&tx, outbox, &self.user_id)?;
         }
+        if let Some(list) = &batch.drafts {
+            write_drafts(&tx, list, &self.user_id)?;
+        }
         if let Some(names) = &batch.interrupted_uploads {
             if names.is_empty() {
                 tx.execute("DELETE FROM meta WHERE key = ?1", [META_UPLOADS])?;
@@ -597,6 +663,9 @@ impl CacheDb {
         }
         evict(&tx, self.max_bytes, self.max_timelines)?;
         tx.commit()?;
+        if self.scrub_owed {
+            self.scrub();
+        }
         Ok(())
     }
 
@@ -888,6 +957,44 @@ impl CacheDb {
             }
         }
         skipped.log("scheduled");
+        Ok(out)
+    }
+
+    /// The stored composer drafts; a row over the bounds of `cache::drafts`
+    /// is skipped.
+    pub fn load_drafts(&self) -> Result<Vec<CachedDraft>> {
+        let mut st = self.conn.prepare(
+            "SELECT rid, tmid, text FROM drafts
+             WHERE uid = ?1 AND length(CAST(text AS BLOB)) <= ?2
+                 AND length(CAST(rid AS BLOB)) <= ?3 AND length(CAST(tmid AS BLOB)) <= ?3
+             ORDER BY length(CAST(text AS BLOB)), rid, tmid",
+        )?;
+        let limit = params![
+            self.user_id,
+            4 * drafts::MAX_DRAFT_CHARS as i64,
+            bound::MAX_ID as i64
+        ];
+        let mut rows = st.query(limit)?;
+        let mut left = drafts::MAX_DRAFTS_BYTES;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (Ok(rid), Ok(tmid), Ok(text)) = (
+                r.get::<_, String>(0),
+                r.get::<_, String>(1),
+                r.get::<_, String>(2),
+            ) else {
+                continue;
+            };
+            let tmid = Some(tmid).filter(|t| !t.is_empty());
+            if text.trim().is_empty() || !drafts::fits(&rid, tmid.as_deref(), &text) {
+                continue;
+            }
+            let Some(rest) = left.checked_sub(drafts::weight(&rid, tmid.as_deref(), &text)) else {
+                break;
+            };
+            left = rest;
+            out.push(CachedDraft { rid, tmid, text });
+        }
         Ok(out)
     }
 
@@ -1266,6 +1373,50 @@ fn write_timeline(tx: &Transaction<'_>, t: &CachedTimeline, stamp: i64) -> Resul
     Ok(())
 }
 
+/// A room stored as encrypted (`KIND_ROOM`, its id).
+const ENCRYPTED_ROOM: &str = "SELECT 1 FROM docs WHERE kind = ?1 AND id = ?2
+     AND json_extract(json, '$.encrypted') = 1";
+
+/// Replaces the stored drafts of `uid`; only rows that changed are written.
+/// The caller chooses them (`cache::drafts`); the last check here is as for
+/// the outbox: none of a room stored as encrypted.
+fn write_drafts(tx: &Transaction<'_>, list: &[CachedDraft], uid: &str) -> Result<()> {
+    let keys: rusqlite::Result<HashSet<(String, String)>> = tx
+        .prepare_cached("SELECT rid, tmid FROM drafts WHERE uid = ?1")?
+        .query_map([uid], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect();
+    let mut stored = match keys {
+        Ok(keys) => keys,
+        // A damaged key must not stop the messages of this write.
+        Err(_) => {
+            tx.execute("DELETE FROM drafts WHERE uid = ?1", [uid])?;
+            HashSet::new()
+        }
+    };
+    let mut encrypted_room = tx.prepare_cached(ENCRYPTED_ROOM)?;
+    let mut put = tx.prepare_cached(
+        "INSERT INTO drafts (uid, rid, tmid, text) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (uid, rid, tmid) DO UPDATE SET text = excluded.text
+             WHERE drafts.text IS NOT excluded.text",
+    )?;
+    for d in list {
+        if !drafts::fits(&d.rid, d.tmid.as_deref(), &d.text)
+            || encrypted_room.exists(params![KIND_ROOM, d.rid])?
+        {
+            continue;
+        }
+        let tmid = d.tmid.clone().unwrap_or_default();
+        put.execute(params![uid, d.rid, tmid, d.text])?;
+        stored.remove(&(d.rid.clone(), tmid));
+    }
+    let mut gone =
+        tx.prepare_cached("DELETE FROM drafts WHERE uid = ?1 AND rid = ?2 AND tmid = ?3")?;
+    for (rid, tmid) in stored {
+        gone.execute(params![uid, rid, tmid])?;
+    }
+    Ok(())
+}
+
 /// Encrypted messages are never persisted in the outbox (see
 /// `docs/e2e.md`, "Offline cache"); the caller filters them, this is the
 /// last check: encrypted shapes, and messages of a room stored as
@@ -1285,10 +1436,7 @@ fn write_outbox(tx: &Transaction<'_>, outbox: &[OutboxEntry], uid: &str) -> Resu
         "INSERT OR REPLACE INTO outbox (id, rid, created, json, queued, error)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
-    let mut encrypted_room = tx.prepare_cached(
-        "SELECT 1 FROM docs WHERE kind = ?1 AND id = ?2
-             AND json_extract(json, '$.encrypted') = 1",
-    )?;
+    let mut encrypted_room = tx.prepare_cached(ENCRYPTED_ROOM)?;
     for e in outbox {
         let m = &e.message;
         if m.is_encrypted() || m.e2e.is_some() || m.id.is_empty() {
@@ -1370,6 +1518,23 @@ pub fn dir_size(dir: &Path) -> u64 {
 /// delete open files: one try.
 pub fn destroy(dir: &Path) -> std::io::Result<()> {
     remove_retrying(|| std::fs::remove_dir_all(dir), REMOVE_TRIES, REMOVE_PAUSE)
+}
+
+/// "Clear" of a cache that is not open, of account `user_id`: as
+/// [`CacheDb::clear`], so unsent messages and drafts stay. Without a known
+/// account the directory is deleted. A cache that cannot be opened now (the
+/// thread that closed it still writes, another process has it) is an error
+/// and stays as it is; an unusable file is moved aside by the open.
+pub fn clear_closed(dir: &Path, user_id: Option<&str>) -> std::io::Result<()> {
+    let Some(user) = user_id.filter(|_| dir.join(FILE_NAME).exists()) else {
+        return destroy(dir);
+    };
+    CacheDb::open(dir, user)
+        .and_then(|(mut db, _)| db.clear())
+        .map_err(|e| match e {
+            CacheError::Io(e) => e,
+            e => std::io::Error::other(e.to_string()),
+        })
 }
 
 /// Tries of [`destroy`].

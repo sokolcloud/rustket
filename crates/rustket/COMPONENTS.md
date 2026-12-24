@@ -597,7 +597,8 @@ while the server is unreachable, seeds opened timelines without a first page
 - `cache::purge(app, sid)` on logout / rejected token / removal (a cache
   still opening is deleted when its open arrives), `cache::clear_all`
   (Settings → Storage, `Effect::ClearOfflineCache`, toast on completion;
-  unsent messages stay, the shown state is written again in full),
+  unsent messages and drafts stay, also of a server whose cache is not open;
+  the shown state is written again in full),
   `cache::on_quit` from both exit paths (window close and tray Quit: flush,
   interrupted uploads reported on the next start), `cache::view::strip`
   replaces the connection strip while cached data is shown (one strip with
@@ -664,7 +665,9 @@ with `send_at` (schema 3). Due ones become queued outbox entries
 ones more than `MISSED_GRACE_MS` late are marked missed and open
 `Modal::Missed` (`drafts::missed`); one that fell due while the rooms were
 being brought up to date waits in its room after that time. Drafts are the workspace's composer
-drafts; opening the view stores the open room's composer texts first.
+drafts; opening the view stores the open room's composer texts first. The
+offline cache keeps them over a restart and a "Clear" (`rustket_core::cache::drafts`);
+a draft that is not kept (encrypted room, too long, no cache) says so in its row.
 
 ### Quiet time (`src/quiet.rs`, `rustket_core::quiet`, glue `src/app/quiet.rs`)
 
