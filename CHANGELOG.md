@@ -97,13 +97,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Desktop and Android apps: signing in with a custom OAuth service whose
-  login style is "Popup" now works on servers with the modern OAuth flow
-  (and from Rocket.Chat 9.0 on): the server's web page opens, you press the
-  service's button there, and the sign-in comes back to the app.
-- Desktop and Android apps: a two-factor code typed with a keyboard whose
-  digits are not 0 to 9 (Arabic, Persian, Hindi, Thai and others) is
-  accepted; the server refused it.
+- Android app: signing in with a custom OAuth service whose login style is
+  "Popup" now works on servers with the modern OAuth flow (and from
+  Rocket.Chat 9.0 on): the server's web page opens, you press the service's
+  button there, and the sign-in comes back to the app.
+- Android app: a two-factor code typed with a keyboard whose digits are not
+  0 to 9 (Arabic, Persian, Hindi, Thai and others) is accepted; the server
+  refused it.
 - Android app: when the code from the sign-in e-mail no longer works (too many
   wrong tries, or it has expired), the app no longer asks for that code; it
   only says to send a new one.
@@ -116,8 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name, also for an account that has none.
 - Android app: the back gesture over an open menu (the workspace's menu, a
   file's "File actions") no longer closes the app with an error on Android 16.
-- The room list says "Video call" for a room whose last message is a started
-  call, where it said "System message".
+- Android app: the room list says "Video call" for a room whose last message
+  is a started call, where it said "System message".
 - Android app: "Change password" is no longer offered to a person who signed
   in only through another service and has no password on the server; the
   profile screen says so instead.
@@ -191,22 +191,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: with a screen reader, "Quote" pressed on a keyboard and "Edit"
   lead to the text field, and closing a sheet or menu over the open keyboard
   keeps the place in the room.
-- Desktop and Android apps: when the connection broke halfway through loading
-  a server's sign-in options, the sign-in screen showed only the password
-  form, without the sign-in services or LDAP and without an error, until the
-  app was restarted. It now says that the connection failed and offers to
-  try again, and adding a server fails with that error instead of adding it
-  under the name "Rocket.Chat".
-- Desktop app: "Delete my account" reports the account as deleted only when
-  the server says so. A person who alone owns more rooms than the app can
-  read from the server's answer is asked to confirm without their names
-  instead of seeing an error. The app also notices sooner that the server
-  has ended the session because the account was deleted elsewhere. The
-  Russian line about rooms that get a new owner says that plainly.
-- Desktop and Android apps: a reply that quotes a message showed the address
-  of the quoted message before its text in the room list, in thread titles
-  and excerpts, in notifications and reminders. Only its text is shown now,
-  and a reply that only quotes is listed by what it quotes.
+- Android app: when the connection broke halfway through loading a server's
+  sign-in options, the sign-in screen showed only the password form, without
+  the sign-in services or LDAP and without an error, until the app was
+  restarted. It now says that the connection failed and offers to try again,
+  and adding a server fails with that error instead of adding it under the name
+  "Rocket.Chat".
+- Android app: a reply that quotes a message showed the address of the quoted
+  message before its text in the room list, in thread titles and excerpts and
+  in notifications. Only its text is shown now, and a reply that only quotes
+  is listed by what it quotes.
+
+## [0.5.4] - 2026-12-24
+
+### Changed
+
+- The rules of a video call's card, of reporting and blocking, of collapsed
+  messages and of the terms of use moved into the shared core that the
+  mobile apps use. The desktop app is meant to behave as before.
+- The hint under the server address in "Add a workspace" says that you can
+  leave out `https://`, and the warning about an encryption password that is
+  not saved speaks of removing the workspace, as the rest of the app does.
+
+### Fixed
+
+- Messages, names and other texts on the screen with unusual direction marks,
+  separators, very long syllables or characters that no installed font has no
+  longer close or freeze the app.
+- A long link or word in a text written from right to left, broken over
+  several lines, keeps all its letters; some were left out at the first
+  break.
+- A key pressed in a long message being written, after the mouse wheel had
+  turned the text away from the cursor, no longer closes the app. Nor does
+  a change to a message whose lines end in the old Mac way, as some
+  programs and bots send them.
+- A letter typed into the filter of a list of choices in an app's message
+  could close the app, when the list became shorter under the mouse.
+- Signing in with a custom OAuth service whose login style is "Popup" now
+  works on servers with the modern OAuth flow (and from Rocket.Chat 9.0 on):
+  the server's web page opens, you press the service's button there, and the
+  sign-in comes back to the app.
+- When the connection broke halfway through loading a server's sign-in
+  options, the sign-in screen showed only the password form, without the
+  sign-in services or LDAP and without an error, until the app was
+  restarted. It now shows the error with "Retry" and still offers "Sign in
+  with browser" and the personal access token, also when the server answers
+  that there were too many requests; then it asks again by itself once,
+  about when the server's limit ends. Adding a server fails with that error
+  instead of adding it under the name "Rocket.Chat".
+- A two-factor code typed with a keyboard whose digits are not 0 to 9
+  (Arabic, Persian, Hindi, Thai and others) is accepted; the server refused
+  it.
+- A reply that quotes a message showed the address of the quoted message
+  before its text in the room list, in thread titles and excerpts, in
+  notifications and reminders, in search results, in "Drafts & scheduled",
+  in the bar above the composer when you quote or forward it, and in the
+  suggested name of a new discussion. Only its text is shown now. In the
+  room list, thread titles, reminders and the name of a discussion, a
+  message that only quotes, such as one forwarded without a comment, is
+  shown by what it quotes; in search results, the bar above the composer and
+  the reminder dialogs by that or by the address of the quoted message;
+  "Drafts & scheduled" and notifications of encrypted rooms show the address.
+- A thread whose first message has nothing to show as a title is called
+  "Thread" in the sidebar, in the inbox and in the line above a mention,
+  where the title was blank.
+- The room list says "Video call" for a room whose last message is a started
+  call, where it said "System message".
+- When the connection breaks while an answer is being read, the app says
+  that the server is unreachable; it showed a technical text with the
+  address of the request.
+- "Delete my account" reports the account as deleted only when the server
+  says so. A person who alone owns more rooms than the app can read from the
+  server's answer is asked to confirm without their names instead of seeing
+  an error; the dialog says that each of them gets another owner or is
+  deleted with its messages. The app also notices sooner that the server has ended the
+  session because the account was deleted elsewhere. The Russian line about
+  rooms that get a new owner says that plainly.
 
 ## [0.5.3] - 2026-12-21
 
@@ -1311,7 +1371,8 @@ First public release.
 - Auth tokens and end-to-end encryption keys are kept in the desktop keyring,
   with a warned-about private file fallback when no keyring is available.
 
-[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.5.4...HEAD
+[0.5.4]: https://github.com/sokolcloud/rustket/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/sokolcloud/rustket/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/sokolcloud/rustket/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/sokolcloud/rustket/compare/v0.5.0...v0.5.1
