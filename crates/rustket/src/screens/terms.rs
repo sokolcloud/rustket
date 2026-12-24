@@ -109,20 +109,6 @@ mod tests {
     /// A point keeps to its column also in a language without blanks.
     #[test]
     fn a_long_thai_point_wraps() {
-        use iced::Size;
-        use iced::advanced::layout::Limits;
-        use iced::advanced::text::Paragraph as _;
-        use iced::advanced::widget::{Tree, text::State};
-        type Paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
-        if let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() {
-            for f in rustket_ui::fonts() {
-                fonts.load_font(f);
-            }
-        }
-        let renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
-            rustket_ui::theme::font_regular(),
-            iced::Pixels(TEXT_BODY),
-        ));
         // Narrower than the longest run without a blank.
         for width in [super::super::CARD_WIDTH - 2.0 * SPACE_6, 150.0] {
             for key in [
@@ -131,14 +117,10 @@ mod tests {
                 "legal.terms_point_tools",
                 "legal.terms_point_privacy",
             ] {
-                let mut view = point(Icon::Ban, t!(key, locale = "th").into_owned());
-                let mut tree = Tree::new(&view);
-                let limits = Limits::new(Size::ZERO, Size::new(width, 900.0));
-                let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-                let column = node.children()[1].size().width;
-                let shown = tree.children[1].state.downcast_ref::<State<Paragraph>>();
-                let used = shown.raw().min_bounds().width;
-                assert!(used <= column + 0.5, "{key}: {used} in {column}");
+                let view = point(Icon::Ban, t!(key, locale = "th").into_owned());
+                let o = crate::tree_probe::overflow(view, width, 900.0);
+                assert!(o.overdrawn.is_empty(), "{key} in {width}");
+                assert_eq!(o.ink_beyond, 0, "{key} in {width}");
             }
         }
     }
