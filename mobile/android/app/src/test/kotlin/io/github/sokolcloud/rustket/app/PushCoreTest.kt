@@ -34,6 +34,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+/** An id as the core draws it: 17 letters and digits. */
+private val ACCOUNT_ID = Regex("[0-9A-Za-z]{17}")
+
 /**
  * [AppCore]'s wiring of push over a real `Rustket` (the facade's push and lifecycle calls
  * recorded, Android's side faked): the core starts suspended and only an activity's start
@@ -73,7 +76,9 @@ class PushCoreTest {
             stubs.forEach { it.close() }
         }
         for (l in logs) {
-            assertFalse(l, l.contains(MARKER_TEXT) || l.contains(MARKER_TOKEN) || l.contains("r1") || l.contains("Bob"))
+            // An account's id is random and may itself hold "r1" or "Bob".
+            val said = l.replace(ACCOUNT_ID, "")
+            assertFalse(l, l.contains(MARKER_TEXT) || l.contains(MARKER_TOKEN) || said.contains("r1") || said.contains("Bob"))
         }
         assertPushLogsPlain(logs)
     }
