@@ -16,9 +16,9 @@ use serde_json::{Map, Value};
 
 use super::text::{self, ELLIPSIS};
 use super::{
-    Class, Elem, Fixed, Flag, ID_ENTRY_COST, Keep, ListRule, MAX_FIXED, MAX_ID, MAX_LABEL, MAX_URL,
-    MAX_USERNAME, MAX_VALUE_DEPTH, Mark, Note, Over, PREVIEW_META_KEYS, Profile, Refused, Rule,
-    Short, Slot, Table, VALUE_COST,
+    Class, Elem, Fixed, Flag, ID_ENTRY_COST, Keep, ListRule, MAP_NODE_COST, MAX_FIXED, MAX_ID,
+    MAX_LABEL, MAX_URL, MAX_USERNAME, MAX_VALUE_DEPTH, Mark, Note, Over, PREVIEW_META_KEYS,
+    Profile, Refused, Rule, Short, Slot, Table, VALUE_COST,
 };
 
 /// Attachment levels kept (the top level is 1).
@@ -363,6 +363,68 @@ pub(crate) fn weight(v: &Value) -> u64 {
         }
     }
     w
+}
+
+/// [`MAP_NODE_COST`] for every object of `v` that has an entry.
+pub(crate) fn map_nodes(v: &Value) -> u64 {
+    let mut n = 0u64;
+    let mut stack = vec![v];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Array(a) => stack.extend(a),
+            Value::Object(o) if !o.is_empty() => {
+                n += 1;
+                stack.extend(o.values());
+            }
+            _ => {}
+        }
+    }
+    n * MAP_NODE_COST
+}
+
+/// What the field `key` adds to the cost of the walked record `v`: its share
+/// of [`weigh_record`] and of [`raw_map_nodes`]; 0 without it.
+pub(crate) fn field_cost(v: &Value, key: &str, t: &Table) -> u64 {
+    match (v.get(key), t.rule(key)) {
+        (Some(x), Some(r)) => field_weight(r, x).saturating_add(field_map_nodes(x, r.class)),
+        _ => 0,
+    }
+}
+
+/// What the fields of a walked record cost to keep beyond their weight, at
+/// any depth of its tables: [`map_nodes`] of the values its model keeps raw,
+/// and [`ID_ENTRY_COST`] for every field an object entry of an identifier
+/// list can have (its weight counts the entry as one string).
+pub(crate) fn raw_map_nodes(v: &Value, t: &Table) -> u64 {
+    let field = |(k, x): (&String, &Value)| t.rule(k).map_or(0, |r| field_map_nodes(x, r.class));
+    v.as_object().map_or(0, |o| o.iter().map(field).sum())
+}
+
+/// [`raw_map_nodes`] of the value `x` of one field.
+fn field_map_nodes(x: &Value, class: Class) -> u64 {
+    let nested = |v: &Value, t: &'static Table| match v {
+        Value::Array(a) => a.iter().map(|x| raw_map_nodes(x, t)).sum(),
+        _ => raw_map_nodes(v, t),
+    };
+    match class {
+        Class::Value | Class::Exempt | Class::UrlMeta => map_nodes(x),
+        Class::Object(t) | Class::Attachments(t) => nested(x, t),
+        Class::List(ListRule {
+            elem: Elem::Object(t),
+            id_cost,
+            ..
+        }) => {
+            let entries = x.as_array().map_or(0, Vec::len);
+            let entry = if *id_cost {
+                t.rules.len() * ID_ENTRY_COST
+            } else {
+                0
+            };
+            nested(x, t).saturating_add((entries * entry) as u64)
+        }
+        Class::Record(p) => nested(x, p.table),
+        _ => 0,
+    }
 }
 
 /// The part of [`weight`] one value adds apart from its children:

@@ -48,6 +48,7 @@ mod client;
 mod config;
 mod driver;
 mod error;
+mod feed;
 mod message;
 
 pub use client::{
@@ -61,6 +62,7 @@ pub use driver::log_safe;
 pub use error::{
     CallError, ConnectError, FATAL_HOOK_ERROR_CODES, HookError, HookErrorKind, SubscribeError,
 };
+pub use feed::DataMessages;
 pub use message::{DataKind, DataMessage, MeteorError};
 
 /// Re-exported for [`DdpConfig::connector`] and [`DdpConfig::headers`].

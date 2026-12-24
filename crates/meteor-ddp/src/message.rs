@@ -773,7 +773,8 @@ mod tests {
         }
         // The driver's parse, with no reader and with a reader that parses
         // as `serde_json` does, gives the same messages.
-        let plain: crate::FrameReader = std::sync::Arc::new(|t| serde_json::from_str(t).map(Some));
+        let plain: crate::FrameReader =
+            std::sync::Arc::new(|t| serde_json::from_str(t).map(|v| Some((v, 1))));
         for text in &texts {
             let want = match single(text) {
                 Taken::Message(m) => Some(m),
@@ -781,7 +782,7 @@ mod tests {
             };
             for reader in [None, Some(&plain)] {
                 let got = match crate::driver::parse_frame(reader, text) {
-                    crate::driver::Parsed::Message(m) => Some(format!("{m:?}")),
+                    crate::driver::Parsed::Message(m, _) => Some(format!("{m:?}")),
                     crate::driver::Parsed::Ignored => None,
                     crate::driver::Parsed::Refused => panic!("refused"),
                 };

@@ -154,6 +154,7 @@ mod tests {
             credentials: Credentials::new("U1", "T-U1"),
             pins: vec![],
             generation: 7,
+            config: Default::default(),
         };
         let mut s = Box::pin(run(&spec));
         match next(&mut s).await.unwrap() {

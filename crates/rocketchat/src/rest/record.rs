@@ -6,18 +6,21 @@
 //! every other unknown key without building it, and hands the keys that hold
 //! records to their slots: a list ([`ListSlot`]), a single record
 //! ([`OneSlot`]) or an object of more slots ([`NestedSlot`]). Each element is
-//! built as a `Value` while its weight (`bound::value_weight`, §3.3.3) is
-//! counted; once the weight passes the cap the element stops being built,
+//! built as a `Value` while its weight (`bound::value_weight`, §3.3.3, and
+//! `bound::MAP_NODE_COST` for every object with an entry) is counted; once the weight passes the cap the element stops being built,
 //! the rest of it is skipped and it is refused, except that a `lastMessage`,
 //! an `md`, or an array or object under a key inside `attachments`, past
 //! what is left of the cap minus a reserve (the cap / 32) is read as `null`
-//! ([`value_of`]): the room is kept
+//! ([`value_of`]; an `md` past `bound::MAX_MD_WEIGHT`, which no model takes,
+//! goes whatever is left): the room is kept
 //! without its last message, the message without its formatting data or a
 //! quote's or pin notice's copied parts. Its raw `ts` and `_updatedAt`
 //! are taken whatever its fate. Its type's [`Record::from_element`] then
 //! makes the model. Each element a list keeps is charged against the
-//! answer's bound of kept bytes ([`super::RestConfig::answer_kept_cap`]):
-//! past it the answer is [`Error::BodyTooLarge`].
+//! answer's bound of kept bytes ([`super::RestConfig::answer_kept_cap`]).
+//! A list of rooms or subscriptions near it loses parts of its records, the
+//! heaviest first ([`Part`]); an answer still past it is
+//! [`Error::BodyTooLarge`].
 //!
 //! A body of at most [`PARSE_IN_PLACE_MAX`] bytes is parsed from the collected
 //! bytes. A longer one is parsed on a blocking thread that reads the bytes
@@ -149,19 +152,63 @@ fn looks_like_html(body: &[u8]) -> bool {
 
 /// What one element of a record response became.
 pub(crate) enum Element<T> {
-    /// The model, and the gate's weight of the record when a gate made it
-    /// (otherwise the list charges the weight it read).
-    Kept(T, Option<u32>),
+    /// The model, and what it costs to keep when a gate made it (otherwise
+    /// the list charges the weight it read).
+    Kept(T, Option<Cost>),
     /// Kept out by the client's bounds; nothing to reset for it.
     Refused,
     /// Failed to parse (counted as `dropped`, with today's consequences).
     Invalid(serde_json::Error),
 }
 
+/// What a record costs to keep: the parts it can be listed without, by
+/// [`Part`], and all the rest. A list charges the sum and gives a part's
+/// share back when it drops the part, so what it was charged and what it gets
+/// back are one number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Cost {
+    own: u64,
+    parts: [u64; Part::COUNT],
+}
+
+impl Cost {
+    fn whole(own: u64) -> Self {
+        Self {
+            own,
+            ..Self::default()
+        }
+    }
+}
+
 /// A record type read by [`ListSlot`] and [`OneSlot`]. `from_element` is the
 /// one place that decides how an element's owned `Value` becomes the model.
 pub(crate) trait Record: Sized + Send + 'static {
     fn from_element(v: Value) -> Element<Self>;
+
+    /// Whether the record holds `part`; `None` when its list never drops it.
+    fn has_part(&self, _part: Part) -> Option<bool> {
+        None
+    }
+
+    /// Takes `part` out of the record.
+    fn drop_part(&mut self, _part: Part) {}
+}
+
+/// A part a record is listed without when its answer keeps too much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// As a last message the gate refused: none.
+    LastMessage,
+    /// As fields past the gate's bound: none, and the record's mark
+    /// `custom_fields_dropped`.
+    CustomFields,
+}
+
+impl Part {
+    const COUNT: usize = 2;
+    const ALL: [Self; Self::COUNT] = [Self::LastMessage, Self::CustomFields];
+    /// The JSON keys, in the order of [`Self::ALL`].
+    const KEYS: [&'static str; Self::COUNT] = ["lastMessage", "customFields"];
 }
 
 /// Today's typed parse: the model, or invalid; refused only when a nested
@@ -174,10 +221,27 @@ pub(crate) fn typed<T: DeserializeOwned>(v: Value) -> Element<T> {
     }
 }
 
-/// The gate under `p`, in place on the element's own value.
-fn gated<T: bound::Bounded>(v: Value, p: &bound::Profile) -> Element<T> {
-    match bound::from_value_weighed::<T>(v, p) {
-        Ok((t, w)) => Element::Kept(t, Some(w)),
+/// The gate under `p`, in place on the element's own value. The cost of a
+/// [`Part`] the record can be listed without stands apart; one the model does
+/// not hold (`null`, or a last message its own model refused) costs nothing.
+///
+/// A last message costs what it weighs as a value of its room, not its own
+/// `weight`, which counts a mention as an identifier: less than the model
+/// holds for it.
+fn gated<T: bound::Bounded + Record>(v: Value, p: &bound::Profile) -> Element<T> {
+    match bound::from_value_apart::<T, { Part::COUNT }>(v, p, Part::KEYS) {
+        Ok((t, own, parts)) => {
+            let mut cost = Cost::whole(own);
+            for part in Part::ALL {
+                let c = parts[part as usize];
+                match t.has_part(part) {
+                    None => cost.own = cost.own.saturating_add(c),
+                    Some(true) => cost.parts[part as usize] = c,
+                    Some(false) => {}
+                }
+            }
+            Element::Kept(t, Some(cost))
+        }
         Err(GateError::Refused(_)) => Element::Refused,
         Err(GateError::Invalid(e)) => Element::Invalid(e),
     }
@@ -214,11 +278,37 @@ impl Record for Room {
     fn from_element(v: Value) -> Element<Self> {
         gated(v, &bound::ROOM)
     }
+
+    fn has_part(&self, part: Part) -> Option<bool> {
+        Some(match part {
+            Part::LastMessage => self.last_message.is_some(),
+            Part::CustomFields => self.custom_fields.is_some(),
+        })
+    }
+
+    fn drop_part(&mut self, part: Part) {
+        match part {
+            Part::LastMessage => self.last_message = None,
+            Part::CustomFields => {
+                self.bounded.custom_fields_dropped |= self.custom_fields.take().is_some();
+            }
+        }
+    }
 }
 
 impl Record for Subscription {
     fn from_element(v: Value) -> Element<Self> {
         gated(v, &bound::SUBSCRIPTION)
+    }
+
+    fn has_part(&self, part: Part) -> Option<bool> {
+        (part == Part::CustomFields).then_some(self.custom_fields.is_some())
+    }
+
+    fn drop_part(&mut self, part: Part) {
+        if part == Part::CustomFields {
+            self.bounded.custom_fields_dropped |= self.custom_fields.take().is_some();
+        }
     }
 }
 
@@ -374,6 +464,9 @@ struct Weigh {
     /// ([`Apart`]): the element's cap / [`RESERVE_DIVISOR`], taken where the
     /// element's weigher is made and the same in every weigher nested in it.
     reserve: u64,
+    /// The value being read is an `md`: kept or dropped as a whole, nothing
+    /// in it is weighed apart.
+    whole: bool,
 }
 
 /// An element's cap over this is the room a value weighed apart leaves to
@@ -389,6 +482,7 @@ impl Weigh {
             over: false,
             nest: 0,
             reserve: cap / RESERVE_DIVISOR,
+            whole: false,
         }
     }
 
@@ -401,6 +495,7 @@ impl Weigh {
             over: false,
             nest: 0,
             reserve: self.reserve,
+            whole: self.whole,
         }
     }
 
@@ -422,7 +517,19 @@ pub(crate) struct Kept {
     cap: u64,
     /// The bound was passed: the parse stopped with [`KEPT_OVER_TEXT`].
     over: bool,
+    /// What the custom fields in `used` cost.
+    fields: u64,
+    /// The parts the records of the list being read still have, by [`Part`]:
+    /// what each was charged, and its record's place in the list.
+    parts: [Vec<(u64, usize)>; Part::COUNT],
+    /// Parts every further element of the answer is listed without.
+    without: [bool; Part::COUNT],
 }
+
+/// The custom fields of one answer may cost its bound over this. Rustket
+/// reads only those of its own service room, so the others may not crowd out
+/// the list.
+const FIELDS_DIVISOR: u64 = 8;
 
 impl Kept {
     pub(crate) fn new(cap: usize) -> Self {
@@ -430,17 +537,82 @@ impl Kept {
             used: 0,
             cap: cap as u64,
             over: false,
+            fields: 0,
+            parts: Default::default(),
+            without: [false; Part::COUNT],
         }
     }
 
-    /// Charges one kept element of type `T` whose weight is `weight`: the
-    /// element and the growth of its list (whose capacity doubles), and its
-    /// weight. `false` once the total has passed the cap.
-    fn charge<T>(&mut self, weight: u64) -> bool {
+    /// Keeps `t`, of cost `cost`, in `items`: charged are the element and
+    /// the growth of its list (whose capacity doubles), and its cost. Past
+    /// the bound parts of the list's records are dropped; `false` when that
+    /// was not enough.
+    fn keep<T: Record>(&mut self, items: &mut Vec<T>, mut t: T, cost: Cost) -> bool {
+        if items.is_empty() {
+            // The places are those of this list.
+            self.parts.iter_mut().for_each(Vec::clear);
+        }
         let size = 2 * std::mem::size_of::<T>() as u64;
-        self.used = self.used.saturating_add(size).saturating_add(weight);
+        self.used = self.used.saturating_add(size).saturating_add(cost.own);
+        for part in Part::ALL {
+            let c = cost.parts[part as usize];
+            if c == 0 {
+                continue;
+            }
+            if self.without[part as usize] {
+                t.drop_part(part);
+                continue;
+            }
+            self.used = self.used.saturating_add(c);
+            if part == Part::CustomFields {
+                self.fields = self.fields.saturating_add(c);
+            }
+            self.parts[part as usize].push((c, items.len()));
+        }
+        items.push(t);
+        let fields_max = self.cap / FIELDS_DIVISOR;
+        if self.fields > fields_max {
+            self.lighten(items, Part::CustomFields, |k| k.fields <= fields_max / 2);
+        }
+        for part in Part::ALL {
+            if self.used > self.cap {
+                self.lighten(items, part, |k| k.used <= k.cap / 2);
+            }
+        }
         self.over |= self.used > self.cap;
         !self.over
+    }
+
+    /// Drops `part` of the records of `items`, the heaviest first, until
+    /// `enough`; when all of them do not do, also of every element to come.
+    /// So the list is looked through again only after it grew by as much as
+    /// this freed.
+    fn lighten<T: Record>(&mut self, items: &mut [T], part: Part, enough: impl Fn(&Self) -> bool) {
+        if self.without[part as usize] {
+            return;
+        }
+        self.parts[part as usize].sort_unstable();
+        let mut dropped = 0usize;
+        while !enough(self) {
+            let Some((cost, i)) = self.parts[part as usize].pop() else {
+                break;
+            };
+            items[i].drop_part(part);
+            dropped += 1;
+            self.used = self.used.saturating_sub(cost);
+            if part == Part::CustomFields {
+                self.fields = self.fields.saturating_sub(cost);
+            }
+        }
+        self.without[part as usize] = !enough(self);
+        if dropped > 0 {
+            tracing::warn!(
+                ty = std::any::type_name::<T>(),
+                ?part,
+                dropped,
+                "records listed without a part: the answer keeps too much"
+            );
+        }
     }
 }
 
@@ -558,7 +730,10 @@ impl<'de> Visitor<'de> for Build<'_> {
             return Ok(Value::Null);
         }
         let mut out = Map::new();
-        while let Some(key) = map.next_key_seed(Key(&mut *st))? {
+        while let Some(key) = map.next_key_seed(Key {
+            first: out.is_empty(),
+            st: &mut *st,
+        })? {
             let Some(key) = key else {
                 drop(out);
                 map.next_value::<IgnoredAny>()?;
@@ -596,22 +771,26 @@ impl<'de> Visitor<'de> for Build<'_> {
 /// nest: an inner one is weighed against what is left of the one around it,
 /// minus the same reserve. So a record is read as `serde_json` reads it when
 /// every apart value ends with the reserve to spare at its level (always up
-/// to cap × (1 − depth / 32), depth counting the apart levels: a quote's is 1
-/// plus its `md` tree's depth, since every `value` array inside an
-/// attachment is apart), and it is refused only when its own part (one value
-/// per dropped part) passes the cap, or passes the reserve after a kept
-/// apart value. `st.nest` counts the `attachments` values being read.
+/// to cap × (1 − depth / 32), depth counting the apart levels), and it is
+/// refused only when its own part (one value per dropped part) passes the
+/// cap, or passes the reserve after a kept apart value. `st.nest` counts the `attachments` values being read. Inside an
+/// `md` nothing is apart: it is kept or dropped as a whole, and one past
+/// [`bound::MAX_MD_WEIGHT`] is [`refused_md`] whatever is left.
 fn value_of<'de, A: MapAccess<'de>>(
     map: &mut A,
     key: &str,
     st: &mut Weigh,
 ) -> std::result::Result<Value, A::Error> {
+    if st.whole {
+        return map.next_value_seed(Build(st));
+    }
     let raise = key == "attachments";
     if matches!(key, "lastMessage" | "md") {
         return map.next_value_seed(Apart {
             st,
             raise: false,
             scalars: true,
+            md: key == "md",
         });
     }
     if st.nest > 0 {
@@ -619,6 +798,7 @@ fn value_of<'de, A: MapAccess<'de>>(
             st,
             raise,
             scalars: false,
+            md: false,
         });
     }
     st.nest += u32::from(raise);
@@ -631,11 +811,22 @@ fn value_of<'de, A: MapAccess<'de>>(
 /// is built with a weigher of its own; a scalar too when `scalars`, otherwise
 /// it is built within `st` by [`Build`]'s own visitor, as if not apart (no
 /// allocation, the same weight). The seed learns which it is when serde calls
-/// its visitor. `raise`: the value is an `attachments` value.
+/// its visitor. `raise`: the value is an `attachments` value. `md`: it is an
+/// `md`, which has a limit of its own ([`bound::MAX_MD_WEIGHT`]) wherever
+/// more than that is left.
 struct Apart<'a> {
     st: &'a mut Weigh,
     raise: bool,
     scalars: bool,
+    md: bool,
+}
+
+/// What stands for an `md` over its own limit: a tree deeper than the models
+/// take, so that they drop it and mark the loss as for any other tree
+/// outside their limits.
+fn refused_md() -> Value {
+    (0..crate::models::md::MAX_MD_DEPTH)
+        .fold(Value::Array(Vec::new()), |v, _| Value::Array(vec![v]))
 }
 
 impl Apart<'_> {
@@ -656,10 +847,17 @@ impl Apart<'_> {
     ) -> std::result::Result<Value, E> {
         let st = self.st;
         let left = st.cap.saturating_sub(st.used);
-        let mut apart = st.nested(left.saturating_sub(st.reserve));
+        let room = left.saturating_sub(st.reserve);
+        let own = self.md && bound::MAX_MD_WEIGHT < room;
+        let mut apart = st.nested(if own { bound::MAX_MD_WEIGHT } else { room });
         apart.nest = st.nest + u32::from(self.raise);
+        apart.whole = self.md;
         let v = build(Build(&mut apart))?;
-        if apart.over {
+        if apart.over && own {
+            let v = refused_md();
+            st.add(bound::value_weight(&v));
+            Ok(v)
+        } else if apart.over {
             st.add(raw_node_weight(0));
             Ok(Value::Null)
         } else {
@@ -784,7 +982,16 @@ pub fn built_depth(text: &str, cap: u64) -> serde_json::Result<Option<usize>> {
 }
 
 /// An object key, counted; `None` (nothing allocated) once the cap is passed.
-struct Key<'a>(&'a mut Weigh);
+struct Key<'a> {
+    st: &'a mut Weigh,
+    /// The object's first key, charged with the map's node.
+    first: bool,
+}
+
+/// What an object key adds, with the node of the map for its `first`.
+fn key_cost(len: usize, first: bool) -> u64 {
+    raw_key_weight(len).saturating_add(if first { bound::MAP_NODE_COST } else { 0 })
+}
 
 impl<'de> DeserializeSeed<'de> for Key<'_> {
     type Value = Option<String>;
@@ -802,11 +1009,14 @@ impl<'de> Visitor<'de> for Key<'_> {
     }
 
     fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<Self::Value, E> {
-        Ok(self.0.add(raw_key_weight(s.len())).then(|| s.to_owned()))
+        Ok(self
+            .st
+            .add(key_cost(s.len(), self.first))
+            .then(|| s.to_owned()))
     }
 
     fn visit_string<E: de::Error>(self, s: String) -> std::result::Result<Self::Value, E> {
-        Ok(self.0.add(raw_key_weight(s.len())).then_some(s))
+        Ok(self.st.add(key_cost(s.len(), self.first)).then_some(s))
     }
 }
 
@@ -841,7 +1051,10 @@ enum ElementKey {
     Skip,
 }
 
-struct ElementKeySeed<'a>(&'a mut Weigh);
+struct ElementKeySeed<'a> {
+    st: &'a mut Weigh,
+    first: bool,
+}
 
 impl<'de> DeserializeSeed<'de> for ElementKeySeed<'_> {
     type Value = ElementKey;
@@ -865,7 +1078,7 @@ impl<'de> Visitor<'de> for ElementKeySeed<'_> {
             _ => None,
         };
         // A time key is read even past the cap; any other key only before it.
-        let building = self.0.add(raw_key_weight(s.len()));
+        let building = self.st.add(key_cost(s.len(), self.first));
         Ok(match time {
             Some(t) => ElementKey::Time(t),
             None if building => ElementKey::Kept(s.to_owned()),
@@ -936,7 +1149,12 @@ impl<'de> Visitor<'de> for ElementSeed<'_> {
         let ElementSeed { st, times } = self;
         // `out` is `Some` exactly while the element is within the cap.
         let mut out = st.add(raw_node_weight(0)).then(Map::new);
-        while let Some(key) = map.next_key_seed(ElementKeySeed(&mut *st))? {
+        let mut first = true;
+        while let Some(key) = map.next_key_seed(ElementKeySeed {
+            st: &mut *st,
+            first,
+        })? {
+            first = false;
             if st.over {
                 out = None;
             }
@@ -1068,9 +1286,9 @@ impl<'de, T: Record> Visitor<'de> for ListSeed<'_, T> {
 }
 
 /// Counts one element read into `out` and keeps its model if it has one,
-/// charged to `kept` (the gate's weight, else the weight read); a refused or
-/// invalid element costs nothing. `false` when the charge passed the
-/// answer's bound (the element is not kept). A refusal by the gate is logged
+/// charged to `kept` (its cost by the gate, else the weight read); a refused
+/// or invalid element costs nothing. `false` when the answer passed its
+/// bound ([`Kept::keep`]). A refusal by the gate is logged
 /// by the gate (debug, lengths only).
 fn take_element<T: Record>(
     out: &mut Counted<T>,
@@ -1092,10 +1310,9 @@ fn take_element<T: Record>(
     let id = LoggedId::of(&v);
     match T::from_element(v) {
         Element::Kept(t, w) => {
-            if !kept.charge::<T>(w.map_or(st.used, u64::from)) {
+            if !kept.keep(&mut out.items, t, w.unwrap_or(Cost::whole(st.used))) {
                 return false;
             }
-            out.items.push(t);
         }
         Element::Refused => out.refused += 1,
         Element::Invalid(e) => {
@@ -2823,7 +3040,8 @@ mod tests {
         (out, st)
     }
 
-    /// The weight counted while reading is the weight of the built value.
+    /// The weight counted while reading is that of the built value, with the
+    /// node of every map.
     #[test]
     fn counted_weight_is_the_bound_weight() {
         let v = json!({
@@ -2833,13 +3051,18 @@ mod tests {
         let (out, st) = build(&v, u64::MAX);
         assert_eq!(out, v);
         assert!(!st.over);
-        assert_eq!(st.used, crate::bound::value_weight(&v));
+        assert_eq!(st.used, crate::bound::read_weight(&v));
+        assert_eq!(
+            st.used,
+            crate::bound::value_weight(&v) + 4 * bound::MAP_NODE_COST,
+            "four objects with an entry, an empty one"
+        );
     }
 
     #[test]
     fn past_the_cap_nothing_is_kept() {
         let v = json!({"a": "x".repeat(1000), "b": [1, 2, 3]});
-        let w = crate::bound::value_weight(&v);
+        let w = crate::bound::read_weight(&v);
         let (out, st) = build(&v, w);
         assert!(!st.over);
         assert_eq!(out, v);
@@ -3114,9 +3337,9 @@ mod tests {
         let heavy = json!({"_id": "m", "msg": "x".repeat(5_000)});
         let light = json!({"_id": "m", "msg": "hi"});
         let room = |lm: &Value| json!({"_id": "r", "t": "c", "lastMessage": lm, "name": "after"});
-        let cap = 4_000;
+        let cap = 4_800;
         let none = room(&Value::Null);
-        let w_none = bound::value_weight(&none);
+        let w_none = bound::read_weight(&none);
         let text = room(&heavy).to_string();
         let (out, st) = build(&room(&heavy), cap);
         assert_eq!((out, st.over, st.used), (none.clone(), false, w_none));
@@ -3130,11 +3353,11 @@ mod tests {
         let frame = |lm: &Value| json!({"msg": "changed", "fields": {"args": ["updated", room(lm)]}, "z": 1});
         let (out, w) = value_within(&frame(&heavy).to_string(), cap).unwrap();
         assert_eq!(out, Some(frame(&Value::Null)));
-        assert_eq!(w, bound::value_weight(&frame(&Value::Null)));
+        assert_eq!(w, bound::read_weight(&frame(&Value::Null)));
 
         // A last message that fits: kept and charged.
         let lit = room(&light);
-        let w_lit = bound::value_weight(&lit);
+        let w_lit = bound::read_weight(&lit);
         let (out, st) = build(&lit, cap);
         assert_eq!((out, st.over, st.used), (lit.clone(), false, w_lit));
         assert_eq!(
@@ -3142,7 +3365,7 @@ mod tests {
             lit.clone(),
             "an element of a list"
         );
-        // One byte short (cap 1,826, reserve 57): the last message still fits
+        // One byte short (cap 2,594, reserve 81): the last message still fits
         // what is left minus the reserve and is kept, and the keys after it
         // (`name` and `t`, 523: heavier than the reserve at this cap) pass
         // the cap by one: the room's own part passes the reserve after a
@@ -3190,7 +3413,7 @@ mod tests {
         let msg = |md: &Value| json!({"_id": "m", "msg": "", "md": md, "n": 1});
         let (out, w) = weigh(&msg(&json!([heavy])));
         assert_eq!(out, Some(msg(&Value::Null)));
-        assert_eq!(w, bound::value_weight(&msg(&Value::Null)));
+        assert_eq!(w, bound::read_weight(&msg(&Value::Null)));
         // A quote as the server builds it: the quoted message's `md` and
         // `attachments` copied; and a quote of a quote.
         let quote = |md: &Value, atts: &Value| {
@@ -3230,7 +3453,7 @@ mod tests {
         ));
         assert_eq!(
             weigh(&inner),
-            (Some(want.clone()), bound::value_weight(&want))
+            (Some(want.clone()), bound::read_weight(&want))
         );
         // A quote of a quote of a message heavy in its own attachment: the
         // innermost quote's copied attachments dropped, both quotes kept.
@@ -3239,7 +3462,7 @@ mod tests {
         let want = quoting(&quote(&json!([]), &json!([file(Value::Null)])));
         assert_eq!(
             weigh(&deep),
-            (Some(want.clone()), bound::value_weight(&want))
+            (Some(want.clone()), bound::read_weight(&want))
         );
         // A quote's attachments past the cap with a light `md` inside: the
         // outer dropped, nothing of the inner kept.
@@ -3255,7 +3478,7 @@ mod tests {
         let want = json!({"_id": "p", "alias": "y".repeat(3_000), "md": null});
         assert_eq!(
             weigh(&padded),
-            (Some(want.clone()), bound::value_weight(&want))
+            (Some(want.clone()), bound::read_weight(&want))
         );
         // Inside `attachments` every array or object under a key is apart,
         // whatever its name; a scalar never is.
@@ -3263,7 +3486,7 @@ mod tests {
         // A container beside a caption: dropped, the caption kept.
         let (out, w) = weigh(&own(json!({"description": "d", "x": [heavy]})));
         let want = own(json!({"description": "d", "x": null}));
-        assert_eq!((out, w), (Some(want.clone()), bound::value_weight(&want)));
+        assert_eq!((out, w), (Some(want.clone()), bound::read_weight(&want)));
         // A quote's copied `translations` (`createQuoteAttachment`) and a pin
         // notice's copied `content` (`pinMessage`).
         let quoted =
@@ -3271,7 +3494,7 @@ mod tests {
         let want = quoted(Value::Null);
         assert_eq!(
             weigh(&quoted(json!({"en": heavy}))),
-            (Some(want.clone()), bound::value_weight(&want))
+            (Some(want.clone()), bound::read_weight(&want))
         );
         let pin = |content: Value| {
             json!({"_id": "p", "t": "message_pinned", "msg": "", "attachments": [
@@ -3281,7 +3504,7 @@ mod tests {
         let heavy_content = json!({"algorithm": "rc.v2.aes-sha2", "ciphertext": heavy});
         assert_eq!(
             weigh(&pin(heavy_content.clone())),
-            (Some(want.clone()), bound::value_weight(&want))
+            (Some(want.clone()), bound::read_weight(&want))
         );
         // A string of an attachment past the cap refuses the element: it is
         // never read as `null`.
@@ -3315,6 +3538,397 @@ mod tests {
         value_within(text, u64::MAX).unwrap().1
     }
 
+    /// Heap bytes of a value, counted from its structure: `serde_json`'s map
+    /// is a B-tree with 11 entries a leaf (at least 5 but for the only one).
+    fn held(v: &Value) -> u64 {
+        const NODE: usize = 11 * (size_of::<String>() + size_of::<Value>()) + 16;
+        match v {
+            Value::String(s) => s.capacity() as u64,
+            Value::Array(a) => {
+                (a.capacity() * size_of::<Value>()) as u64 + a.iter().map(held).sum::<u64>()
+            }
+            Value::Object(m) if !m.is_empty() => {
+                ((m.len() / 5).max(1) * NODE) as u64
+                    + m.iter()
+                        .map(|(k, v)| k.capacity() as u64 + held(v))
+                        .sum::<u64>()
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whatever 16 MiB of text say, the value built of them takes no more
+    /// memory than the phones' cap says, also just below it, where all of it
+    /// is kept; and an honest message fits it many times.
+    #[test]
+    fn a_16_mib_frame_stays_under_the_phone_cap() {
+        let cap = bound::PHONE_ELEMENT_CAP as u64;
+        for entry in [
+            "0",
+            "{}",
+            "[]",
+            "[0]",
+            r#"{"":0}"#,
+            r#"{"":{"":0}}"#,
+            r#"{"a":0,"b":0}"#,
+            r#""x""#,
+        ] {
+            let list = |n: usize| {
+                let mut s = String::with_capacity(n * (entry.len() + 1) + 2);
+                s.push('[');
+                for i in 0..n {
+                    s.push_str(if i > 0 { "," } else { "" });
+                    s.push_str(entry);
+                }
+                s.push(']');
+                s
+            };
+            let one = weight_of(&list(1)) - 256;
+            let most = ((cap - 256) / one) as usize;
+            let fits = list(most);
+            assert!(fits.len() < 16 << 20, "{entry}");
+            let (v, w) = value_within(&fits, cap).unwrap();
+            assert!(w <= cap && w > cap - 2 * one, "{entry}: {w}");
+            let bytes = held(&v.unwrap());
+            assert!(bytes <= cap / 10 * 11, "{entry}: {bytes} bytes for {w}");
+            let whole = list((16 << 20) / (entry.len() + 1) - 1);
+            assert_eq!(value_within(&whole, cap).unwrap().0, None, "{entry}");
+        }
+        // 5,000 emoji, the most of a message's text at the server's default
+        // limit, and its tree.
+        let md: Vec<Value> = (0..5_000)
+            .map(|_| json!({"type": "EMOJI", "value": {"type": "PLAIN_TEXT", "value": "smile"}, "shortCode": "smile"}))
+            .collect();
+        let m = json!({"_id": "m", "rid": "r", "msg": ":smile:".repeat(5_000),
+            "md": [{"type": "PARAGRAPH", "value": md}]});
+        let (v, w) = value_within(&m.to_string(), cap).unwrap();
+        assert_eq!(v, Some(m));
+        assert!(w * 4 < cap, "{w}");
+    }
+
+    /// `n` times `open`, `inner`, then `n` times `close`.
+    fn chain(n: usize, open: &str, inner: &str, close: &str) -> String {
+        format!("{}{inner}{}", open.repeat(n), close.repeat(n))
+    }
+
+    /// A record is charged at least what the values it keeps raw take,
+    /// whatever their shape, by a list and by the event queue alike.
+    #[test]
+    fn kept_raw_values_are_charged_what_they_hold() {
+        use crate::session::decode_weighed;
+        for entry in [
+            chain(12, r#"{"a":"#, "0", "}"),
+            r#"{"":0}"#.to_owned(),
+            r#"{"a":0,"b":0}"#.to_owned(),
+            r#"{"a":{}}"#.to_owned(),
+            r#""x""#.to_owned(),
+        ] {
+            let n = (40 << 10) / (entry.len() + 1);
+            let list = format!("[{}]", vec![entry.as_str(); n].join(","));
+            let list: Value = serde_json::from_str(&list).unwrap();
+            let kept = |bytes: u64, cost: u64, what: &str| {
+                assert!(bytes > 100_000, "{what} of {entry}: only {bytes} bytes");
+                assert!(
+                    bytes <= cost / 10 * 11,
+                    "{what} of {entry}: {bytes} bytes for {cost}"
+                );
+            };
+
+            let v = json!({"_id": "r", "t": "p", "customFields": {"a": list}});
+            let Element::Kept(room, Some(cost)) = Room::from_element(v) else {
+                panic!("room of {entry}");
+            };
+            let fields = held(room.custom_fields.as_ref().unwrap());
+            kept(fields, cost.parts[Part::CustomFields as usize], "fields");
+
+            let v = json!({"_id": "m", "rid": "r", "msg": "", "blocks": list});
+            let Element::Kept(m, Some(cost)) = Message::from_element(v.clone()) else {
+                panic!("message of {entry}");
+            };
+            let Some(blocks) = m.blocks.as_ref().map(held) else {
+                panic!("no blocks of {entry}");
+            };
+            kept(blocks, cost.own, "blocks");
+            let frame = |collection: &str, event: &str, args: Value| meteor_ddp::DataMessage {
+                kind: meteor_ddp::DataKind::Changed,
+                collection: collection.into(),
+                id: "id".into(),
+                fields: json!({"eventName": event, "args": args})
+                    .as_object()
+                    .cloned(),
+                cleared: Vec::new(),
+                before: None,
+            };
+            let args = json!([v, {"roomType": "c"}]);
+            let d = frame("stream-room-messages", "__my_messages__", args);
+            let (_, cost) = decode_weighed(&d).unwrap();
+            kept(blocks, cost, "message event");
+            let d = frame("stream-notify-all", "no-such-event", json!([list]));
+            let (_, cost) = decode_weighed(&d).unwrap();
+            kept(held(&list), cost, "other event");
+        }
+    }
+
+    /// A message is charged at least what its mentions and channels take, with
+    /// every string in an allocation of its own, by a list and by the event
+    /// queue alike.
+    #[test]
+    fn kept_mentions_and_channels_are_charged_what_they_hold() {
+        // An allocation of a 64-bit allocator: 8 bytes beside the text, in
+        // steps of 16, at least 32.
+        let alloc = |s: &String| match s.capacity() {
+            0 => 0,
+            n => (n + 8).next_multiple_of(16).max(32),
+        };
+        let some = |s: &Option<String>| s.as_ref().map_or(0, alloc);
+        let message = |more: Value| {
+            let mut v = json!({"_id": "m", "rid": "r", "msg": ""});
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let Element::Kept(m, Some(cost)) = Message::from_element(v.clone()) else {
+                panic!("a message that is not kept");
+            };
+            let (_, event) = bound::from_ref_held::<Message>(&v, &bound::MESSAGE).unwrap();
+            assert_eq!(event, cost.own);
+            (m, cost.own)
+        };
+        let bare = message(json!({})).1;
+        for entry in [
+            json!({"_id": "aBcDeFgHiJkLmNoPq", "username": "some.user", "name": "Some User", "type": "user"}),
+            json!({"_id": "a", "username": "b", "name": "c", "fname": "d", "type": "e"}),
+        ] {
+            let (m, cost) = message(json!({"mentions": vec![&entry; 1_000]}));
+            let kept = m.mentions.unwrap();
+            assert_eq!(kept.len(), 1_000);
+            let bytes = size_of_val(kept.as_slice())
+                + kept
+                    .iter()
+                    .map(|m| {
+                        alloc(&m.id)
+                            + some(&m.kind)
+                            + some(&m.username)
+                            + some(&m.name)
+                            + some(&m.fname)
+                    })
+                    .sum::<usize>();
+            let cost = cost - bare;
+            assert!(bytes as u64 <= cost, "mentions: {bytes} bytes for {cost}");
+
+            let (m, cost) = message(json!({"channels": vec![&entry; 1_000]}));
+            let kept = m.channels.unwrap();
+            assert_eq!(kept.len(), 1_000);
+            let bytes = size_of_val(kept.as_slice())
+                + kept
+                    .iter()
+                    .map(|c| alloc(&c.id) + some(&c.name) + some(&c.fname))
+                    .sum::<usize>();
+            let cost = cost - bare;
+            assert!(bytes as u64 <= cost, "channels: {bytes} bytes for {cost}");
+        }
+    }
+
+    /// A list charged its records' parts holds, once it dropped some of them,
+    /// exactly what the same list sent without those parts is charged:
+    /// whatever the parts are, dropped the heaviest first, all, or as they
+    /// come.
+    #[test]
+    fn a_dropped_part_gives_back_what_it_was_charged() {
+        let nested = |chains: usize| {
+            let list = vec![chain(12, r#"{"a":"#, "0", "}"); chains].join(",");
+            parsed(&format!(r#"{{"a":[{list}],"b":{{}},"":"x"}}"#))
+        };
+        let mentions = |n: usize| -> Vec<Value> {
+            (0..n)
+                .map(|i| json!({"_id": format!("u{i}"), "username": format!("user{i}"), "name": "N", "type": "user"}))
+                .collect()
+        };
+        let last = |more: Value| {
+            let mut m = json!({"_id": "m", "rid": "r", "msg": "hi", "ts": {"$date": 1},
+                "u": {"_id": "x", "username": "x"}});
+            m.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            m
+        };
+        let parts: [Vec<Value>; Part::COUNT] = [
+            vec![
+                last(json!({})),
+                last(json!({"content": nested(20)})),
+                last(json!({"mentions": mentions(300)})),
+                last(
+                    json!({"md": [{"type": "PARAGRAPH", "value": [{"type": "PLAIN_TEXT", "value": "hi"}]}],
+                    "attachments": [{"text": "t", "title": "t", "image_url": "/i", "attachments": [{"text": "q"}]}],
+                    "files": [{"_id": "f", "name": "n", "type": "image/png"}],
+                    "reactions": {":x:": {"usernames": ["a", "b"]}}}),
+                ),
+                last(json!({"msg": "long ".repeat(2_000)})),
+                // Not kept by the models: nothing is charged for them.
+                last(json!({"msg": 7, "mentions": mentions(50)})),
+                last(json!({"_id": "i".repeat(300)})),
+                Value::Null,
+            ],
+            vec![
+                nested(30),
+                json!({"k": "light"}),
+                json!({}),
+                json!(["", [], {"a": {"b": {}}}]),
+                json!("text"),
+                json!(0),
+                // Past the gate's own bound, and none.
+                json!("x".repeat(300 << 10)),
+                Value::Null,
+            ],
+        ];
+        // Records with every pair of parts.
+        let records: Vec<Value> = (0..parts[0].len() * parts[1].len())
+            .map(|i| {
+                json!({"_id": format!("r{i}"), "rid": format!("r{i}"), "t": "c", "name": "n",
+                    "u": {"_id": "x"},
+                    "lastMessage": parts[0][i % parts[0].len()],
+                    "customFields": parts[1][i / parts[0].len()]})
+            })
+            .collect();
+        fn list<T: Record>(kept: &mut Kept, records: &[Value]) -> Vec<T> {
+            let mut items = Vec::new();
+            for v in records {
+                let Element::Kept(t, Some(cost)) = T::from_element(v.clone()) else {
+                    panic!("a record that is not kept");
+                };
+                assert!(kept.keep(&mut items, t, cost));
+            }
+            items
+        }
+        fn check<T: Record>(records: &[Value]) {
+            let has = |t: &T, part| t.has_part(part) == Some(true);
+            // The charge of `records` without the parts `items` do not have.
+            let sent_so = |items: &[T]| {
+                let mut sent = records.to_vec();
+                for (v, t) in sent.iter_mut().zip(items) {
+                    for part in Part::ALL {
+                        if !has(t, part) {
+                            v.as_object_mut().unwrap().remove(Part::KEYS[part as usize]);
+                        }
+                    }
+                }
+                let mut bare = Kept::new(usize::MAX);
+                list::<T>(&mut bare, &sent);
+                (bare.used, bare.fields)
+            };
+            let mut whole = Kept::new(usize::MAX);
+            let items = list::<T>(&mut whole, records);
+            assert_eq!(
+                (whole.used, whole.fields),
+                sent_so(&items),
+                "nothing dropped"
+            );
+            for part in Part::ALL {
+                let held = items.iter().filter(|t| has(t, part)).count();
+                let sum: u64 = whole.parts[part as usize].iter().map(|(c, _)| c).sum();
+                assert_eq!(whole.parts[part as usize].len(), held, "{part:?}");
+                // Down to each of these shares of what the part costs.
+                for keep in [sum / 10 * 9, sum / 2, sum / 10, 0] {
+                    let mut k = Kept::new(usize::MAX);
+                    let mut items = list::<T>(&mut k, records);
+                    let target = whole.used - (sum - keep);
+                    k.lighten(&mut items, part, |k| k.used <= target);
+                    assert!(k.used <= target, "{part:?} {keep}");
+                    assert_eq!((k.used, k.fields), sent_so(&items), "{part:?} {keep}");
+                    let left = items.iter().filter(|t| has(t, part)).count();
+                    assert_eq!(left == 0, keep == 0 || held == 0, "{part:?} {keep}");
+                }
+            }
+            // Every part dropped, then a list whose records come without.
+            let mut k = Kept::new(usize::MAX);
+            let mut items = list::<T>(&mut k, records);
+            for part in Part::ALL {
+                k.lighten(&mut items, part, |_| false);
+            }
+            assert_eq!((k.used, k.fields), sent_so(&items));
+            assert_eq!(k.fields, 0);
+            let before = k.used;
+            let more = list::<T>(&mut k, records);
+            assert!(more.iter().all(|t| Part::ALL.iter().all(|p| !has(t, *p))));
+            assert_eq!((k.used - before, k.fields), sent_so(&more));
+            // Under a cap that the list passes, dropped while it is read.
+            let bare = sent_so(&more).0;
+            let cap = bare + (whole.used - bare) / 2;
+            let mut k = Kept::new(cap as usize);
+            let items = list::<T>(&mut k, records);
+            assert!(k.used <= cap);
+            assert_eq!((k.used, k.fields), sent_so(&items), "under a cap");
+        }
+        check::<Room>(&records);
+        check::<Subscription>(&records);
+
+        // A last message is charged at least what its mentions take.
+        let v = json!({"_id": "r", "t": "c", "lastMessage": last(json!({"mentions": mentions(1_000)}))});
+        let Element::Kept(room, Some(cost)) = Room::from_element(v) else {
+            panic!("a room that is not kept");
+        };
+        let kept = room.last_message.unwrap().mentions.unwrap();
+        assert_eq!(kept.len(), 1_000);
+        let bytes: usize = kept
+            .iter()
+            .map(|m| {
+                size_of_val(m) + m.id.capacity() + m.username.as_ref().map_or(0, String::capacity)
+            })
+            .sum();
+        assert!(bytes as u64 <= cost.parts[Part::LastMessage as usize]);
+    }
+
+    /// An `md` has a limit of its own, whatever is left of the cap: the
+    /// heaviest tree the models take is read whole, also inside a quote, and
+    /// one past the limit costs next to nothing and is lost to the models
+    /// with the same mark as any tree outside their limits.
+    #[test]
+    fn an_md_has_a_limit_of_its_own() {
+        use crate::models::md::{MAX_MD_NODES, MAX_MD_TEXT_BYTES};
+        let cap = bound::ELEMENT_HARD_CAP as u64;
+        let most = bound::MAX_MD_WEIGHT;
+        // `pairs` one-entry objects with an empty object in each, in a list,
+        // and one string.
+        let md = |pairs: usize, text: usize| {
+            format!(
+                r#"["{}"{}]"#,
+                "x".repeat(text),
+                r#",{"":{"":0}}"#.repeat(pairs)
+            )
+        };
+        let pairs = (MAX_MD_NODES - 2) / 3;
+        let light = md(pairs, MAX_MD_TEXT_BYTES);
+        assert!(crate::models::md::within_limits(&parsed(&light)));
+        assert!(weight_of(&light) <= most, "a tree the models take");
+        let message = |md: &str| format!(r#"{{"_id":"m","rid":"r","msg":"hi","md":{md}}}"#);
+        let quote = |md: &str| {
+            format!(
+                r#"{{"_id":"m","rid":"r","msg":"hi","attachments":[{{"text":"t","md":{md}}}]}}"#
+            )
+        };
+        let heavy = md((most / (640 * 2 + 256)) as usize + 1, 0);
+        assert!(value_within(&heavy, cap).unwrap().1 > most);
+        for shape in [&message as &dyn Fn(&str) -> String, &quote] {
+            assert_eq!(
+                value_within(&shape(&light), cap).unwrap().0,
+                Some(parsed(&shape(&light)))
+            );
+            let (out, w) = value_within(&shape(&heavy), cap).unwrap();
+            assert!(w < 20_000, "{w}");
+            let m: Message = bound::from_value(out.unwrap(), &bound::MESSAGE).unwrap();
+            assert_eq!(m.msg, "hi");
+            assert!(m.md.is_none());
+        }
+        let (out, _) = value_within(&message(&heavy), cap).unwrap();
+        let m: Message = bound::from_value(out.unwrap(), &bound::MESSAGE).unwrap();
+        assert!(m.bounded.md_dropped);
+        // Where less than the limit is left, it is absent as before.
+        let small = most / 2;
+        assert_eq!(
+            value_within(&message(&heavy), small).unwrap().0,
+            Some(parsed(&message("null")))
+        );
+    }
+
     // Decision A4: a value weighed apart is built against what is left minus
     // the element's reserve (cap / 32), so a copied part sized to what is left
     // no longer makes the record around it fail by itself (G1), at every
@@ -3322,7 +3936,7 @@ mod tests {
     // part passes the reserve (decision A5: accepted).
 
     /// The cap of the brim tests below and its reserve.
-    const BRIM_CAP: u64 = 32_768;
+    const BRIM_CAP: u64 = 49_152;
     const BRIM_R: u64 = BRIM_CAP / 32;
     const T: &str = "2026-01-01T00:00:00.000Z";
 
@@ -3340,7 +3954,9 @@ mod tests {
 
     /// The weight of `brim_room`'s keys after its `lastMessage`.
     fn brim_room_tail() -> u64 {
-        bound::value_weight(&json!({"lm": {"$date": 1_765_700_000_000_u64}, "usersCount": 3})) - 256
+        bound::read_weight(&json!({"lm": {"$date": 1_765_700_000_000_u64}, "usersCount": 3}))
+            - 256
+            - bound::MAP_NODE_COST
     }
 
     /// A last message of weight `w` (at least 775).
@@ -3349,8 +3965,8 @@ mod tests {
         json!({"_id": "m", "msg": "x".repeat((w - base) as usize)}).to_string()
     }
 
-    /// G1's input: the quote shape at cap 6,000 with an `md` of 17, 16, 15
-    /// and 14 nulls. R = 187; 1,564 before the `md` value (4,436 left, 4,249
+    /// G1's input: the quote shape at cap 6,768 with an `md` of 17, 16, 15
+    /// and 14 nulls. R = 211; 2,332 before the `md` value (4,436 left, 4,225
     /// for the `md`), 537 after it (`message_link`, `author_name`); an `md`
     /// of n nulls weighs 256 × (n + 1). The same shape at a cap whose
     /// reserve passes its tail is never refused.
@@ -3364,31 +3980,31 @@ mod tests {
         };
         let without_md = json!({"_id": "q", "msg": "see", "attachments": [
             {"text": "t", "md": null, "message_link": "l", "author_name": "a"}]});
-        let w_without = bound::value_weight(&without_md);
-        assert_eq!(w_without, 2_357);
+        let w_without = bound::read_weight(&without_md);
+        assert_eq!(w_without, 3_125);
         let at = |n: usize, cap: u64| value_within(&quoting(n), cap).unwrap();
         // 16 (4,352): fits what is left but not what is left minus R:
-        // dropped, the message kept (at c038bff: kept, then 6,185 at
-        // `message_link`, refused).
-        assert_eq!(at(16, 6_000), (Some(without_md.clone()), w_without));
-        assert!(!element(&quoting(16), 6_000).1);
+        // dropped, the message kept (at c038bff: kept, then
+        // refused at `message_link`).
+        assert_eq!(at(16, 6_768), (Some(without_md.clone()), w_without));
+        assert!(!element(&quoting(16), 6_768).1);
         // 17 (4,608): past what is left, dropped (as at c038bff).
-        assert_eq!(at(17, 6_000), (Some(without_md.clone()), w_without));
+        assert_eq!(at(17, 6_768), (Some(without_md.clone()), w_without));
         // 15 (4,096): fits with R to spare (340 left after it), so it is
-        // kept; the message's own 537 after it pass R and the cap (6,197):
-        // refused, as at c038bff. A4's own limit: at this cap R (187) is
+        // kept; the message's own 537 after it pass R and the cap (6,965):
+        // refused, as at c038bff. A4's own limit: at this cap R (211) is
         // less than what this shape carries after its `md`.
-        assert_eq!(at(15, 6_000).0, None);
-        // 14 (3,840): the whole message fits (5,941): read as serde_json.
-        assert_eq!(at(14, 6_000), (Some(parsed(&quoting(14))), 5_941));
-        // At cap 19,200 (R 600, more than the 537 after the `md`): 17,036
-        // for the `md`, kept whole up to 65 nulls (16,896; 18,997 in all),
+        assert_eq!(at(15, 6_768).0, None);
+        // 14 (3,840): the whole message fits (6,709): read as serde_json.
+        assert_eq!(at(14, 6_768), (Some(parsed(&quoting(14))), 6_709));
+        // At cap 19,968 (R 624, more than the 537 after the `md`): 17,012
+        // for the `md`, kept whole up to 65 nulls (16,896; 19,765 in all),
         // dropped from 66 on (66 and 67 refused at c038bff).
         for n in 0..=80 {
-            let (out, w) = at(n, 19_200);
+            let (out, w) = at(n, 19_968);
             if n <= 65 {
                 assert_eq!(out, Some(parsed(&quoting(n))), "{n}");
-                assert_eq!(w, bound::value_weight(&parsed(&quoting(n))));
+                assert_eq!(w, bound::read_weight(&parsed(&quoting(n))));
             } else {
                 assert_eq!((out, w), (Some(without_md.clone()), w_without), "{n}");
             }
@@ -3412,7 +4028,8 @@ mod tests {
             json!({"algorithm": "rc.v2.aes-sha2", "ciphertext": "x".repeat((w - base) as usize)})
                 .to_string()
         };
-        let tail = bound::value_weight(&json!({"ts": T, "_updatedAt": T})) - 256;
+        let tail =
+            bound::read_weight(&json!({"ts": T, "_updatedAt": T})) - 256 - bound::MAP_NODE_COST;
         let w_null = weight_of(&pin("null"));
         let left = cap - (w_null - 256 - tail);
         let want = parsed(&pin("null"));
@@ -3477,8 +4094,9 @@ mod tests {
         let md = |w: u64| json!(["y".repeat((w - 512) as usize)]).to_string();
         // The `lastMessage` weigher's cap, and its weight before the `md`.
         let c1 = cap - (weight_of(&brim_room("null")) - 256 - brim_room_tail()) - r;
-        let l_tail =
-            bound::value_weight(&json!({"message_link": "l", "author_name": "a", "ts": T})) - 256;
+        let l_tail = bound::read_weight(&json!({"message_link": "l", "author_name": "a", "ts": T}))
+            - 256
+            - bound::MAP_NODE_COST;
         let u1 = weight_of(&lm("null")) - 256 - l_tail;
         let want = parsed(&brim_room(&lm("null")));
         for w in [c1 - u1, c1 - u1 - c1 / 32, c1 - u1 - r + 1] {
@@ -3655,7 +4273,7 @@ mod tests {
                         assert!(used <= cap, "{cap} {text}");
                         // More than the value's own weight only with a
                         // key twice (each copy is counted).
-                        assert!(bound::value_weight(v) <= used, "{cap} {text}");
+                        assert!(bound::read_weight(v) <= used, "{cap} {text}");
                     }
                     if let (Some(p), Some(w)) = (plain, w)
                         && !may_be_apart(text)
@@ -3764,6 +4382,34 @@ mod tests {
         assert_eq!(p.scalars.u64("count"), Some(2));
         assert_eq!(p.scalars.u64("total"), Some(3));
         assert!(p.scalars.object && !p.scalars.failed());
+    }
+
+    /// A list whose key comes again, shorter: what is dropped to stay within
+    /// the answer's bound is dropped from the records of the second list.
+    #[test]
+    fn a_repeated_shorter_list_loses_parts_of_its_own_records() {
+        let room = |i: usize| {
+            json!({"_id": format!("r{i}"), "t": "c",
+                "lastMessage": {"_id": "m", "rid": "r", "msg": "", "content": {"a": vec![0; 100]}}})
+        };
+        let Element::Kept(r, Some(cost)) = Room::from_element(room(0)) else {
+            panic!("a room that is not kept");
+        };
+        let last = cost.parts[Part::LastMessage as usize];
+        let bare = 2 * size_of_val(&r) as u64 + cost.own;
+        assert!(last > 2 * bare, "{last} {bare}");
+        // Between five and six rooms: the second of the second list passes it.
+        let cap = usize::try_from((last + bare) * 11 / 2).unwrap();
+        let rooms = |ids: std::ops::Range<usize>| Value::Array(ids.map(room).collect());
+        let body = format!(r#"{{"update":{},"update":{}}}"#, rooms(0..4), rooms(4..6));
+        let slots = (ListSlot::<Room>::new("update", 1 << 30),);
+        let p = parse_slice(body.as_bytes(), slots, cap).unwrap();
+        let c = p.slots.0.found.unwrap();
+        let ids: Vec<_> = c.items.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["r4", "r5"]);
+        assert_eq!((c.raw_len, c.refused, c.dropped), (2, 0, 0));
+        // The first list's charge stays, so both give their last message.
+        assert!(c.items.iter().all(|r| r.last_message.is_none()));
     }
 
     /// Per list, the first five refused or dropped elements get a warn line

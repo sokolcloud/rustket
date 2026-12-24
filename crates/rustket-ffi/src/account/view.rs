@@ -45,6 +45,8 @@ pub(super) struct ViewState {
     /// (`RoomListSnapshot.loaded`).
     loaded: Option<u64>,
     key: Option<Key>,
+    /// The list last published, its `revision` 0.
+    last: Option<RoomListSnapshot>,
     /// The settings read for `prefs_rev`.
     prefs: Option<(u64, UiPrefs)>,
 }
@@ -56,6 +58,7 @@ impl ViewState {
             filter,
             loaded: None,
             key: None,
+            last: None,
             prefs: None,
         }
     }
@@ -80,7 +83,8 @@ pub(super) fn first_load_applied(actor: &mut Actor) {
 }
 
 /// Recomputes and publishes the room list when an observer is set and
-/// something it depends on changed.
+/// something it depends on changed; a list equal to the last one is not
+/// published again.
 pub(super) fn publish(actor: &mut Actor) {
     if !actor.shared.observer.is_set() {
         return;
@@ -135,13 +139,17 @@ pub(super) fn publish(actor: &mut Actor) {
     } else {
         0
     };
-    actor.shared.publish_room_list(RoomListSnapshot {
+    let list = RoomListSnapshot {
         revision: 0,
         filter: key.filter.clone(),
         loaded: key.loaded,
         sections,
         unread_total,
-    });
+    };
+    if actor.view.last.as_ref() != Some(&list) {
+        actor.shared.publish_room_list(list.clone());
+        actor.view.last = Some(list);
+    }
     actor.view.key = Some(key);
 }
 
@@ -215,5 +223,53 @@ impl Rustket {
     /// before `start`.
     pub fn set_room_list_prefs(&self, prefs: RoomListPrefs) {
         self.shared.set_room_list_prefs(prefs);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::account::AccountObserver;
+    use crate::account::actor::tests::{app, bare_actor};
+    use crate::dto::account::{AccountNotice, AccountSnapshot};
+    use crate::{FfiError, RoomListSnapshot};
+
+    struct Ignore;
+
+    impl AccountObserver for Ignore {
+        fn on_state(&self, _: AccountSnapshot) -> Result<(), FfiError> {
+            Ok(())
+        }
+        fn on_room_list(&self, _: RoomListSnapshot) -> Result<(), FfiError> {
+            Ok(())
+        }
+        fn on_notice(&self, _: AccountNotice) -> Result<(), FfiError> {
+            Ok(())
+        }
+    }
+
+    /// A change the list does not show (a revision it is computed from moves,
+    /// the rows do not) publishes nothing; one it shows does, also back to a
+    /// list published before.
+    #[test]
+    fn an_equal_room_list_is_published_once() {
+        let (_rk, app, _listener) = app();
+        let sid = rustket_core::ServerId("s1".into());
+        let (mut actor, _tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
+        actor.shared.observer.set(Some(Arc::new(Ignore)));
+        let revision = |a: &Actor| a.shared.room_list.get().unwrap().revision;
+        publish(&mut actor);
+        let first = revision(&actor);
+        let rooms = actor.ws.revision(Dirty::ROOMS);
+        actor.ws.apply_initial(Default::default());
+        assert!(actor.ws.revision(Dirty::ROOMS) > rooms);
+        publish(&mut actor);
+        assert_eq!(revision(&actor), first);
+        for (n, filter) in ["dev", ""].into_iter().enumerate() {
+            actor.view.filter = filter.into();
+            publish(&mut actor);
+            assert_eq!(revision(&actor), first + 1 + n as u64);
+        }
     }
 }

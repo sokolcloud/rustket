@@ -18,8 +18,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use meteor_ddp::DataMessage;
-use tokio::sync::{broadcast, mpsc};
+use meteor_ddp::{DataMessage, DataMessages, RecvError};
+use tokio::sync::mpsc;
 
 #[cfg(test)]
 use super::events::EVENT_BASE_WEIGHT;
@@ -177,11 +177,21 @@ impl Out {
     }
 }
 
-async fn next_feed(
-    feed: &mut Option<broadcast::Receiver<Arc<DataMessage>>>,
-) -> Result<Arc<DataMessage>, broadcast::error::RecvError> {
+/// The DDP data feed (a plain channel in this module's tests).
+pub(super) trait Feed: Send {
+    /// Cancel safe.
+    fn next(&mut self) -> impl Future<Output = Result<Arc<DataMessage>, RecvError>> + Send;
+}
+
+impl Feed for DataMessages {
+    async fn next(&mut self) -> Result<Arc<DataMessage>, RecvError> {
+        self.recv().await
+    }
+}
+
+async fn next_feed(feed: &mut Option<impl Feed>) -> Result<Arc<DataMessage>, RecvError> {
     match feed {
-        Some(feed) => feed.recv().await,
+        Some(feed) => feed.next().await,
         None => std::future::pending().await,
     }
 }
@@ -193,7 +203,7 @@ pub(super) async fn run(
     tx: mpsc::Sender<Queued>,
     gauge: Arc<Gauge>,
     mut ctl: mpsc::UnboundedReceiver<Ctl>,
-    mut feed: Option<broadcast::Receiver<Arc<DataMessage>>>,
+    mut feed: Option<impl Feed>,
     mut observe: impl FnMut(&SessionEvent) -> bool + Send,
 ) {
     let mut out = Out {
@@ -249,7 +259,7 @@ pub(super) async fn run(
                     _ => true,
                 },
                 Ok(_) => true,
-                Err(broadcast::error::RecvError::Lagged(n)) => {
+                Err(RecvError::Lagged(n)) => {
                     tracing::warn!(dropped = n, "DDP feed lagged; requesting a resync");
                     out.control(SessionEvent::Resync {
                         reason: ResyncReason::Lagged {
@@ -259,7 +269,7 @@ pub(super) async fn run(
                         complete: true,
                     })
                 }
-                Err(broadcast::error::RecvError::Closed) => {
+                Err(RecvError::Closed) => {
                     feed = None;
                     true
                 }
@@ -278,6 +288,16 @@ mod tests {
     use super::*;
     use meteor_ddp::DataKind;
     use serde_json::{Value, json};
+    use tokio::sync::broadcast;
+
+    impl Feed for broadcast::Receiver<Arc<DataMessage>> {
+        async fn next(&mut self) -> Result<Arc<DataMessage>, RecvError> {
+            self.recv().await.map_err(|e| match e {
+                broadcast::error::RecvError::Lagged(n) => RecvError::Lagged(n),
+                broadcast::error::RecvError::Closed => RecvError::Closed,
+            })
+        }
+    }
 
     fn data(collection: &str, event: &str, args: Value) -> Arc<DataMessage> {
         let mut fields = serde_json::Map::new();
@@ -730,10 +750,7 @@ mod tests {
         let unknown = data(streams::NOTIFY_ALL, "no-such-event", args.clone());
         let (event, weight) = decode_weighed(&unknown).unwrap();
         assert!(matches!(event, SessionEvent::Unknown { .. }), "{event:?}");
-        assert_eq!(
-            weight,
-            EVENT_BASE_WEIGHT + crate::bound::value_weight(&args)
-        );
+        assert_eq!(weight, EVENT_BASE_WEIGHT + crate::bound::held_weight(&args));
     }
 
     /// A notification is charged what it holds after its bounds: the
@@ -783,7 +800,7 @@ mod tests {
         assert_eq!(d.icon, None);
         assert_eq!(
             weight,
-            EVENT_BASE_WEIGHT + strings as u64 + crate::bound::value_weight(&content)
+            EVENT_BASE_WEIGHT + strings as u64 + crate::bound::held_weight(&content)
         );
     }
 

@@ -40,6 +40,8 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 pub use crate::models::md::MAX_MD_DEPTH;
+#[cfg(test)]
+pub(crate) use events::decode_weighed;
 pub use events::{
     BulkDelete, ChangeKind, ConnectionState, CustomSound, DesktopNotification, MAX_BULK_ENTRIES,
     MAX_EVENT_NAME, NotificationAction, NotificationMessage, NotificationPayload, ReplaceBy,
@@ -229,7 +231,7 @@ pub struct SessionOptions {
     /// are dropped and a [`SessionEvent::Resync`] is queued instead.
     pub event_capacity: usize,
     /// Weight of the stream events queued in the [`SessionEvents`] channel
-    /// (their records' gate weight, or about 1 KiB for an event without
+    /// (what their records cost to keep, or about 1 KiB for an event without
     /// one). Past it stream events are dropped as when the channel is full;
     /// one event is let through alone however heavy.
     pub event_weight_capacity: u64,
@@ -254,13 +256,17 @@ pub struct SessionOptions {
     pub token_refused_interval: Duration,
     /// Largest accepted DDP frame. Rocket.Chat stream payloads are small.
     pub max_message_size: usize,
-    /// Raw weight (`bound::value_weight`) up to which a DDP frame is built
+    /// Raw weight (`bound::value_weight`, and `bound::MAP_NODE_COST` for every
+    /// object with an entry) up to which a DDP frame is built
     /// into its `Value`; a heavier one is dropped as it is read, nothing of it
     /// kept: no event, and a method call whose result it is fails with
     /// [`Error::Refused`]. A room's `lastMessage`, a message's `md` and
     /// every array or object under a key inside `attachments` are weighed
     /// apart: past what is left minus a reserve of this weight / 32 each is
-    /// read as none and the rest is kept (`rest::record`).
+    /// read as none and the rest is kept (`rest::record`). On the phones it is
+    /// [`PHONE_ELEMENT_CAP`](crate::bound::PHONE_ELEMENT_CAP). The unread frames of
+    /// the DDP feed together weigh at most as much; past it they are dropped
+    /// and a [`ResyncReason::Lagged`] follows.
     pub max_frame_weight: u64,
     /// Also subscribe the legacy `{rid}/typing` room event. 8.9 accepts the
     /// subscription, but no current client publishes to it (and a publish with the
@@ -796,8 +802,9 @@ impl Session {
         config.broadcast_capacity = options.feed_capacity;
         config.max_message_size = options.max_message_size;
         let cap = options.max_frame_weight;
+        config.broadcast_weight = cap;
         config.frame_reader = Some(Arc::new(move |text: &str| {
-            crate::rest::value_within(text, cap).map(|(v, _)| v)
+            crate::rest::value_within(text, cap).map(|(v, weight)| v.map(|v| (v, weight)))
         }));
         let hook_core = Arc::downgrade(&core);
         let config = config.on_connected(move |handle| {

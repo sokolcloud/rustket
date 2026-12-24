@@ -58,9 +58,13 @@ fn config(server: &MockServer) -> DdpConfig {
             return Ok(None);
         }
         if text.contains("BROKEN") {
-            return serde_json::from_str::<Value>("{").map(Some);
+            return serde_json::from_str::<Value>("{").map(|v| Some((v, 1)));
         }
-        serde_json::from_str(text).map(Some)
+        // What a message says of itself; an ordinary one weighs little.
+        serde_json::from_str(text).map(|v: Value| {
+            let weight = v["fields"]["weight"].as_u64().unwrap_or(1);
+            Some((v, weight))
+        })
     }));
     config
 }
@@ -303,4 +307,46 @@ async fn a_reader_error_or_panic_keeps_the_connection() {
     let logs = capture.text();
     assert!(logs.contains("ignoring malformed DDP frame"), "{logs}");
     assert!(logs.contains("DDP frame reader panicked"), "{logs}");
+}
+
+/// The feed holds unread messages up to `broadcast_weight`, as the reader
+/// weighs their frames: past it they are dropped and one lag tells how many,
+/// while a subscription's own queue and method calls go on. What is read
+/// makes room again.
+#[tokio::test]
+async fn unread_messages_are_bounded_by_weight() {
+    let mut server = MockServer::start().await;
+    let mut config = config(&server);
+    config.broadcast_weight = 100;
+    let (client, conn) = tokio::join!(DdpClient::connect(config), server.accept_handshake("s1"));
+    let (client, mut conn) = (client.unwrap(), conn);
+    let mut all = client.data_messages();
+    let mut sub = subscribe(&client, &mut conn, "c").await;
+    let heavy = |id: u32| json!({"msg": "added", "collection": "c", "id": id.to_string(), "fields": {"weight": 40}});
+    for round in [0, 10] {
+        for i in 1..=5 {
+            conn.send(heavy(round + i)).await;
+        }
+        for i in 1..=5 {
+            assert_eq!(
+                within(sub.recv()).await.unwrap().id,
+                (round + i).to_string()
+            );
+        }
+        // The frames before the answer have been routed.
+        let call = spawn_call(&client, "after");
+        conn.answer_method("after", json!(1)).await;
+        within(call).await.unwrap().unwrap();
+        for i in 1..=2 {
+            assert_eq!(
+                within(all.recv()).await.unwrap().id,
+                (round + i).to_string()
+            );
+        }
+        assert_eq!(
+            within(all.recv()).await,
+            Err(meteor_ddp::RecvError::Lagged(3))
+        );
+    }
+    client.close().await;
 }

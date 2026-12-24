@@ -134,6 +134,7 @@ impl Rig {
             credentials: Credentials::new(UID, TOKEN),
             pins: Vec::new(),
             generation,
+            config: Default::default(),
         };
         let (runner, mut events) = runner::spawn(&tokio::runtime::Handle::current(), spec);
         let ready = async {

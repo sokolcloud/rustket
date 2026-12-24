@@ -2,7 +2,7 @@
 //!
 //! One [`TlsContext`] per server is shared by the REST client and the DDP WebSocket.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -115,16 +115,22 @@ impl TlsConfig {
     /// process default).
     pub fn build(&self) -> Result<TlsContext> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let rejected: RejectedChains = Arc::new(Mutex::new(HashMap::new()));
+        let rejected: RejectedChains = Arc::default();
         let verifier = PinningVerifier {
-            inner: rustls_platform_verifier::Verifier::new(provider.clone())
-                .map_err(|e| Error::Tls(e.to_string().into()))?,
+            inner: Arc::new(
+                rustls_platform_verifier::Verifier::new(provider.clone())
+                    .map_err(|e| Error::Tls(e.to_string().into()))?,
+            ),
             pinned: self.pinned.clone(),
-            rejected: rejected.clone(),
+            rejected: Some(rejected.clone()),
         };
-        let config = client_config_with(provider, Arc::new(verifier))?;
+        let foreign = PinningVerifier {
+            rejected: None,
+            ..verifier.clone()
+        };
         Ok(TlsContext {
-            config: Arc::new(config),
+            config: Arc::new(client_config_with(provider.clone(), Arc::new(verifier))?),
+            foreign: Arc::new(client_config_with(provider, Arc::new(foreign))?),
             rejected,
         })
     }
@@ -142,13 +148,33 @@ fn client_config_with(
         .with_no_client_auth())
 }
 
-/// Rejected chains keyed by normalised server name.
-type RejectedChains = Arc<Mutex<HashMap<String, Vec<CertificateInfo>>>>;
+/// Most hosts whose rejected chain is kept; the oldest goes first.
+const MAX_REJECTED_HOSTS: usize = 8;
+/// Most certificates kept of one chain, the leaf first.
+const MAX_CHAIN: usize = 8;
+
+/// Rejected chains by normalised server name, the newest last.
+type RejectedChains = Arc<Mutex<VecDeque<(String, Vec<CertificateInfo>)>>>;
+
+/// Keeps the chain rejected last for `host`, of [`MAX_REJECTED_HOSTS`].
+fn record_rejected(
+    chains: &mut VecDeque<(String, Vec<CertificateInfo>)>,
+    host: String,
+    chain: Vec<CertificateInfo>,
+) {
+    chains.retain(|(h, _)| *h != host);
+    while chains.len() >= MAX_REJECTED_HOSTS {
+        chains.pop_front();
+    }
+    chains.push_back((host, chain));
+}
 
 /// Built TLS configuration plus the certificate chains the verifier rejected.
 #[derive(Clone)]
 pub struct TlsContext {
     config: Arc<ClientConfig>,
+    /// The same trust, for hosts that messages name: records no chain.
+    foreign: Arc<ClientConfig>,
     rejected: RejectedChains,
 }
 
@@ -166,9 +192,7 @@ impl TlsContext {
 
     /// Copy with ALPN `h2`/`http/1.1` for HTTP clients.
     pub fn http_client_config(&self) -> ClientConfig {
-        let mut c = (*self.config).clone();
-        c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        c
+        with_http_alpn(&self.config)
     }
 
     /// A `reqwest::ClientBuilder` preconfigured with this TLS config, the Rustket
@@ -179,15 +203,31 @@ impl TlsContext {
         reqwest_builder(self.http_client_config())
     }
 
-    /// The chain most recently rejected for `host` (leaf first). Call after an
+    /// [`Self::reqwest_builder`] for downloads from hosts that message content
+    /// names: the same trust, but a rejected chain is not kept for
+    /// [`Self::take_rejected_chain`] (nobody is asked to trust such a host).
+    pub fn foreign_reqwest_builder(&self) -> reqwest::ClientBuilder {
+        reqwest_builder(with_http_alpn(&self.foreign))
+    }
+
+    /// The chain most recently rejected for `host` (leaf first, at most
+    /// [`MAX_CHAIN`] certificates; kept for the last [`MAX_REJECTED_HOSTS`]
+    /// hosts). Call after an
     /// [`Error::Certificate`] (its `host` field) to show the user a fingerprint;
     /// pin it with [`TlsConfig::trust`] for the same host.
     pub fn take_rejected_chain(&self, host: &str) -> Option<Vec<CertificateInfo>> {
-        self.rejected
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&normalize_tls_host(host)))
+        let host = normalize_tls_host(host);
+        let mut chains = self.rejected.lock().ok()?;
+        let at = chains.iter().position(|(h, _)| *h == host)?;
+        chains.remove(at).map(|(_, chain)| chain)
     }
+}
+
+/// A copy of `config` with ALPN `h2`/`http/1.1`.
+fn with_http_alpn(config: &ClientConfig) -> ClientConfig {
+    let mut c = config.clone();
+    c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    c
 }
 
 fn reqwest_builder(config: ClientConfig) -> reqwest::ClientBuilder {
@@ -208,19 +248,22 @@ fn server_name_str(name: &ServerName<'_>) -> String {
     normalize_tls_host(&name.to_str())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct PinningVerifier {
-    inner: rustls_platform_verifier::Verifier,
+    inner: Arc<rustls_platform_verifier::Verifier>,
     pinned: Vec<(String, Fingerprint)>,
-    rejected: RejectedChains,
+    /// Where rejected chains are kept, if they are.
+    rejected: Option<RejectedChains>,
 }
 
+/// The first [`MAX_CHAIN`] certificates presented, the leaf first.
 fn chain_info(
     end_entity: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
 ) -> Vec<CertificateInfo> {
     std::iter::once(end_entity)
         .chain(intermediates)
+        .take(MAX_CHAIN)
         .map(|c| CertificateInfo::from_der(c.as_ref()))
         .collect()
 }
@@ -247,9 +290,12 @@ impl ServerCertVerifier for PinningVerifier {
             now,
         );
         if result.is_err()
-            && let Ok(mut map) = self.rejected.lock()
+            && let Some(rejected) = &self.rejected
         {
-            map.insert(host, chain_info(end_entity, intermediates));
+            let chain = chain_info(end_entity, intermediates);
+            if let Ok(mut chains) = rejected.lock() {
+                record_rejected(&mut chains, host, chain);
+            }
         }
         result
     }
@@ -389,5 +435,31 @@ mod tests {
         assert_eq!(ctx.http_client_config().alpn_protocols.len(), 2);
         assert!(ctx.reqwest_builder().build().is_ok());
         assert!(ctx.take_rejected_chain("example.com").is_none());
+    }
+
+    /// The store keeps the last chains of the last hosts, and no more of a
+    /// chain than its first certificates.
+    #[test]
+    fn rejected_chains_are_bounded() {
+        let ctx = TlsConfig::new().build().unwrap();
+        let chain = |n: u8| vec![CertificateInfo::from_der(&[n])];
+        {
+            let mut chains = ctx.rejected.lock().unwrap();
+            for n in 0..20u8 {
+                record_rejected(&mut chains, format!("h{n}"), chain(n));
+            }
+            // A host rejected again is the newest, with its new chain.
+            record_rejected(&mut chains, "h12".into(), chain(99));
+            record_rejected(&mut chains, "h20".into(), chain(20));
+            assert_eq!(chains.len(), MAX_REJECTED_HOSTS);
+        }
+        assert!(ctx.take_rejected_chain("h13").is_none());
+        assert_eq!(ctx.take_rejected_chain("H12."), Some(chain(99)));
+        assert_eq!(ctx.take_rejected_chain("h20"), Some(chain(20)));
+
+        let certs: Vec<_> = (0..100u8).map(|n| CertificateDer::from(vec![n])).collect();
+        let info = chain_info(&certs[0], &certs[1..]);
+        assert_eq!(info.len(), MAX_CHAIN);
+        assert_eq!(info[0].der, [0], "the leaf first");
     }
 }

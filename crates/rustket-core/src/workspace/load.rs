@@ -23,8 +23,9 @@ impl Workspace {
     /// missing from the snapshot are dropped (with their timelines, recorded in
     /// [`Changes`]) unless realtime events touched them after the snapshot
     /// started. Presence and status changed in realtime meanwhile are kept.
-    /// Loaded room timelines (and their threads) are reset so they reload from
-    /// the newest message. Drafts and pending messages are kept.
+    /// Loaded room timelines (and their threads) that may have missed events
+    /// are reset so they reload from the newest message. Drafts and pending
+    /// messages are kept.
     pub fn apply_initial(&mut self, data: InitialData) {
         let InitialData {
             me,
@@ -121,12 +122,21 @@ impl Workspace {
         // Loaded timelines may have missed messages while no stream was
         // connected (a reload over an earlier session): load them again. So
         // are those whose first page was asked before this session's streams
-        // and is still in flight: its answer would not end the catch-up.
+        // and is still in flight: its answer would not end the catch-up. One
+        // whose first page was asked with these streams whole missed nothing
+        // (it is not held) and stays, unless a thread of its room is loaded
+        // or its page is in flight: threads have no such mark.
+        let threads: HashSet<&str> = self
+            .threads
+            .values()
+            .filter(|t| t.pagination.loaded || t.pagination.loading_before)
+            .map(|t| t.rid())
+            .collect();
         let stale: Vec<String> = self
             .timelines
             .iter()
-            .filter(|(_, t)| {
-                t.pagination.loaded
+            .filter(|(rid, t)| {
+                (t.pagination.loaded && (t.is_held() || threads.contains(rid.as_str())))
                     || (t.pagination.loading_before && !self.whole_since(t.request_whole()))
             })
             .map(|(k, _)| k.clone())

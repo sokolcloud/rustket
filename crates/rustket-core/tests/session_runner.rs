@@ -132,6 +132,7 @@ fn spec(url: ServerUrl) -> SessionSpec {
         credentials: Credentials::new("U1", "T-U1"),
         pins: vec![],
         generation: 0,
+        config: Default::default(),
     }
 }
 
@@ -191,6 +192,39 @@ async fn ready_forwards_events_then_ends() {
     assert!(next(&mut rx).await.is_none());
     assert!(mock.wait_closed(1).await);
     drop(runner);
+}
+
+/// The session and its REST client run with the settings of the spec.
+#[tokio::test]
+async fn the_session_takes_the_settings_of_its_spec() {
+    let mock = MockServer::start().await;
+    let mut spec = spec(mock.url.clone());
+    spec.config.rest.element_weight_cap = 1 << 20;
+    spec.config.rest.answer_kept_cap = 2 << 20;
+    let started = spec.clone();
+    let (_runner, mut rx) = runner::spawn(&tokio::runtime::Handle::current(), started);
+    let handle = loop {
+        match next(&mut rx).await.unwrap() {
+            RunnerEvent::Ready(h) => break h,
+            RunnerEvent::Event(_) => {}
+            other => panic!("expected Ready, got {other:?}"),
+        }
+    };
+    assert_eq!(handle.rest().config().element_weight_cap, 1 << 20);
+    assert_eq!(handle.rest().config().answer_kept_cap, 2 << 20);
+
+    // The answer to the login does not fit a frame of this weight.
+    spec.config.options.max_frame_weight = 2_000;
+    let (_runner, mut rx) = runner::spawn(&tokio::runtime::Handle::current(), spec);
+    loop {
+        let ev = next(&mut rx).await.unwrap();
+        match connection(&ev) {
+            Some(RcConn::Reconnecting { .. }) => break,
+            Some(_) => {}
+            None if matches!(ev, RunnerEvent::StartFailed(_)) => break,
+            None => panic!("the session started: {ev:?}"),
+        }
+    }
 }
 
 /// A machine that wakes gets a new connection within a tick; the runner

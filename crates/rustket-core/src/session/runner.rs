@@ -23,7 +23,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use rocketchat::session::ConnectionState as RcConn;
-use rocketchat::{ServerUrl, Session, SessionEvent, SessionOptions};
+use rocketchat::{RestClient, ServerUrl, Session, SessionEvent};
 use tokio::sync::mpsc;
 
 use super::watch::{Senses, Signal, Watched, Watcher};
@@ -74,12 +74,12 @@ async fn run_with(spec: SessionSpec, out: mpsc::Sender<RunnerEvent>, mut watcher
     };
     let tls = &tls;
     let started = start_with_retry(&spec.url, &out, &mut watcher, || {
-        Session::start(
-            spec.url.clone(),
-            tls,
-            spec.credentials.clone(),
-            SessionOptions::default(),
-        )
+        let spec = &spec;
+        async move {
+            let rest = RestClient::with_config(spec.url.clone(), tls, spec.config.rest)?;
+            rest.set_credentials(Some(spec.credentials.clone()));
+            Session::start_with_rest(rest, tls, spec.config.options.clone()).await
+        }
     })
     .await;
     let Some((session, mut events)) = started else {
@@ -666,6 +666,7 @@ mod tests {
             credentials: rocketchat::Credentials::new("U1", "SECRET-TOKEN"),
             pins: Vec::new(),
             generation: 1,
+            config: Default::default(),
         };
         let (_runner, mut rx) = spawn(&tokio::runtime::Handle::current(), spec);
         let mut ws = crate::workspace::Workspace::new();

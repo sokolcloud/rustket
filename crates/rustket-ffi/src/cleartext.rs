@@ -26,8 +26,9 @@
 
 use std::sync::atomic::Ordering;
 
-use rocketchat::ServerUrl;
 use rocketchat::rest::RestConfig;
+use rocketchat::{ServerUrl, SessionOptions, bound};
+use rustket_core::session::SessionConfig;
 use url::Host;
 
 use crate::{AppShared, FfiError, Rustket};
@@ -66,13 +67,30 @@ pub(crate) fn check(allowed: bool, url: &ServerUrl) -> Result<(), FfiError> {
 /// The REST settings of a client for `url`: a download from an `http://`
 /// server, while cleartext is not allowed (so a loopback one), follows no
 /// redirect to another origin (host or port), which could be a cleartext
-/// address elsewhere.
+/// address elsewhere. What a record and an answer may weigh are the phones'
+/// bounds, for every server.
 pub(crate) fn rest_config(allowed: bool, url: &ServerUrl) -> RestConfig {
     let mut config = RestConfig::default();
     if !allowed && !url.is_https() {
         config.max_foreign_redirects = 0;
     }
+    config.element_weight_cap = bound::PHONE_ELEMENT_CAP;
+    config.answer_kept_cap = bound::PHONE_ANSWER_KEPT_CAP;
     config
+}
+
+/// The settings of a session with `url`: its REST client's are
+/// [`rest_config`]'s, and a frame, the unread frames together and the events
+/// waiting for the account each weigh at most what a phone can hold.
+pub(crate) fn session_config(allowed: bool, url: &ServerUrl) -> SessionConfig {
+    SessionConfig {
+        options: SessionOptions {
+            max_frame_weight: bound::PHONE_ELEMENT_CAP as u64,
+            event_weight_capacity: bound::PHONE_ELEMENT_CAP as u64,
+            ..SessionOptions::default()
+        },
+        rest: rest_config(allowed, url),
+    }
 }
 
 impl AppShared {

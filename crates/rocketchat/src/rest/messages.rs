@@ -202,6 +202,30 @@ impl RestClient {
         .await
     }
 
+    /// A page of `count` messages under `key` of `endpoint`, whose answer
+    /// tells the list's `total`. An answer that would keep too much is asked
+    /// again with half the count, down to 1, as [`HistoryCursor::next_page`]
+    /// does: a page may be shorter than asked, and [`Paginated::has_more`]
+    /// says whether more follow it.
+    async fn message_page(
+        &self,
+        endpoint: &str,
+        key: &'static str,
+        offset: u64,
+        mut count: u64,
+        query: impl Fn(Query) -> Query,
+    ) -> Result<Paginated<Message>> {
+        loop {
+            let q = query(Query::new())
+                .push("offset", offset)
+                .push("count", count);
+            match self.get_list(endpoint, &q, key).await {
+                Err(crate::Error::BodyTooLarge) if count > 1 => count /= 2,
+                r => return r,
+            }
+        }
+    }
+
     /// Replies of a thread (oldest first). Its offsets do not pair with
     /// `rustket-core`'s `begin_load_thread`, which counts from the newest
     /// reply: use [`Self::thread_messages_latest`] for that.
@@ -211,15 +235,9 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        self.get_list(
-            "chat.getThreadMessages",
-            &Query::new()
-                .push("tmid", tmid)
-                .push("offset", offset)
-                .push("count", count)
-                .push("sort", r#"{"ts":1}"#),
-            "messages",
-        )
+        self.message_page("chat.getThreadMessages", "messages", offset, count, |q| {
+            q.push("tmid", tmid).push("sort", r#"{"ts":1}"#)
+        })
         .await
     }
 
@@ -231,15 +249,9 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        self.get_list(
-            "chat.getThreadMessages",
-            &Query::new()
-                .push("tmid", tmid)
-                .push("offset", offset)
-                .push("count", count)
-                .push("sort", r#"{"ts":-1}"#),
-            "messages",
-        )
+        self.message_page("chat.getThreadMessages", "messages", offset, count, |q| {
+            q.push("tmid", tmid).push("sort", r#"{"ts":-1}"#)
+        })
         .await
     }
 
@@ -259,16 +271,9 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        self.get_list(
-            "chat.getThreadsList",
-            &Query::new()
-                .push("rid", rid)
-                .opt("type", kind)
-                .opt("text", text)
-                .push("offset", offset)
-                .push("count", count),
-            "threads",
-        )
+        self.message_page("chat.getThreadsList", "threads", offset, count, |q| {
+            q.push("rid", rid).opt("type", kind).opt("text", text)
+        })
         .await
     }
 
@@ -374,14 +379,9 @@ impl RestClient {
         offset: u64,
         count: u64,
     ) -> Result<Paginated<Message>> {
-        self.get_list(
-            endpoint,
-            &Query::new()
-                .push("roomId", rid)
-                .push("offset", offset)
-                .push("count", count),
-            "messages",
-        )
+        self.message_page(endpoint, "messages", offset, count, |q| {
+            q.push("roomId", rid)
+        })
         .await
     }
 

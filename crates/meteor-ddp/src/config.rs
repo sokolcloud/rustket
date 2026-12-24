@@ -21,10 +21,11 @@ pub type OnConnected =
     Arc<dyn Fn(DdpHandle) -> BoxFuture<'static, Result<(), HookError>> + Send + Sync>;
 
 /// Reads a text frame into its `Value` in place of `serde_json::from_str`
-/// (see [`DdpConfig::frame_reader`]): `Ok(Some(value))` is the frame's value,
+/// (see [`DdpConfig::frame_reader`]): `Ok(Some((value, weight)))` is the
+/// frame's value and what it weighs ([`DdpConfig::broadcast_weight`]),
 /// `Ok(None)` refuses the frame as too heavy (the reader kept nothing of it),
 /// `Err` is a malformed frame.
-pub type FrameReader = Arc<dyn Fn(&str) -> serde_json::Result<Option<Value>> + Send + Sync>;
+pub type FrameReader = Arc<dyn Fn(&str) -> serde_json::Result<Option<(Value, u64)>> + Send + Sync>;
 
 /// Methods whose params and results are redacted from logs by default.
 pub const DEFAULT_REDACTED_METHODS: &[&str] = &[
@@ -150,6 +151,12 @@ pub struct DdpConfig {
     /// Capacity of the client-wide data message broadcast channel (clamped to
     /// `1..=65536`).
     pub broadcast_capacity: usize,
+    /// Weight of the unread messages in that channel, as the
+    /// [`frame_reader`](Self::frame_reader) weighs their frames (a frame's
+    /// length without one). A message that would pass it is dropped and
+    /// reported as [`RecvError::Lagged`](crate::RecvError::Lagged); alone a
+    /// message always passes. `u64::MAX` (the default): no limit.
+    pub broadcast_weight: u64,
     /// Default per-subscription queue length (see
     /// [`SubscribeOptions::buffer`](crate::SubscribeOptions::buffer)).
     pub subscription_buffer: usize,
@@ -187,6 +194,7 @@ impl DdpConfig {
             subscribe_timeout: Duration::from_secs(60),
             max_message_size: 128 << 20,
             broadcast_capacity: 4096,
+            broadcast_weight: u64::MAX,
             subscription_buffer: 4096,
             redacted_methods: DEFAULT_REDACTED_METHODS
                 .iter()
@@ -241,6 +249,7 @@ impl fmt::Debug for DdpConfig {
             .field("subscribe_timeout", &self.subscribe_timeout)
             .field("max_message_size", &self.max_message_size)
             .field("broadcast_capacity", &self.broadcast_capacity)
+            .field("broadcast_weight", &self.broadcast_weight)
             .field("redacted_methods", &self.redacted_methods)
             .field("on_connected", &self.on_connected.is_some())
             .field("frame_reader", &self.frame_reader.is_some())

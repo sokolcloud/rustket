@@ -2013,5 +2013,83 @@ mod tests {
             assert!(ws.finish_load_older_ticket("r1", ticket, cursor, Ok(srv.page("r1"))));
             assert!(!ws.timeline("r1").unwrap().is_held());
         }
+
+        /// A first page asked and answered between the new session's `Ready`
+        /// and its full load is not loaded a second time: nothing was missed
+        /// since. One loaded before the `Ready`, one with a loss after it and
+        /// one whose room has a loaded thread, or one whose page is in flight,
+        /// are. (The apps ask for the page of a room open at the start before
+        /// the session's `Ready` event: that one is still loaded again.)
+        #[test]
+        fn first_page_loaded_after_ready_is_not_loaded_twice() {
+            let load = |ws: &mut Workspace| {
+                apply_initial_load(
+                    ws,
+                    InitialData {
+                        subscriptions: vec![crate::test_util::sub("r1", "r1", RoomType::Channel)],
+                        ..Default::default()
+                    },
+                );
+            };
+            let epoch = |ws: &Workspace| ws.timeline("r1").unwrap().epoch();
+            let open = |after_ready: bool| {
+                let (mut ws, mut srv) = (Workspace::new(), Server::default());
+                subscribe(&mut ws, "r1");
+                for i in 1..=5 {
+                    srv.write(msg(&format!("r1-m{i}"), "r1", 75_000 + i * 5_000, "bob"));
+                }
+                ws.open_room("r1");
+                if after_ready {
+                    ready(&mut ws);
+                    first_page(&mut ws, &srv, "r1");
+                } else {
+                    first_page(&mut ws, &srv, "r1");
+                    ready(&mut ws);
+                }
+                (ws, srv)
+            };
+            let (mut ws, mut srv) = open(true);
+            let before = epoch(&ws);
+            live_in(&mut ws, &mut srv, msg("live", "r1", 300_000, "bob"));
+            load(&mut ws);
+            assert_eq!(epoch(&ws), before);
+            let t = ws.timeline("r1").unwrap();
+            assert!(t.pagination.loaded && !t.is_held() && t.contains("live"));
+
+            let (mut ws, _) = open(false);
+            let before = epoch(&ws);
+            load(&mut ws);
+            assert_ne!(epoch(&ws), before, "loaded before the session");
+
+            let (mut ws, _) = open(true);
+            let before = epoch(&ws);
+            connection_lost(&mut ws);
+            load(&mut ws);
+            assert_ne!(epoch(&ws), before, "a loss since");
+
+            let (mut ws, _) = open(true);
+            ws.open_thread("r1", "r1-m1");
+            ws.begin_load_thread("r1-m1").unwrap();
+            ws.finish_load_thread("r1-m1", Ok(Default::default()));
+            let before = epoch(&ws);
+            load(&mut ws);
+            assert_ne!(epoch(&ws), before, "a loaded thread");
+
+            // The thread's page asked before the session, answered after its
+            // load: replies written in between are not in it.
+            let (mut ws, mut srv) = (Workspace::new(), Server::default());
+            subscribe(&mut ws, "r1");
+            srv.write(msg("r1-m1", "r1", 80_000, "bob"));
+            ws.open_room("r1");
+            ws.open_thread("r1", "r1-m1");
+            let (_, ticket) = ws.begin_load_thread_ticket("r1-m1").unwrap();
+            ready(&mut ws);
+            first_page(&mut ws, &srv, "r1");
+            load(&mut ws);
+            assert!(
+                !ws.finish_load_thread_ticket("r1-m1", ticket, Ok(Default::default())),
+                "an old answer taken as the thread's first page"
+            );
+        }
     }
 }

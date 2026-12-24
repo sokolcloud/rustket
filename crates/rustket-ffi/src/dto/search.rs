@@ -37,9 +37,11 @@ pub struct SearchPage {
     /// timeline does not show, ids longer than 255 bytes, messages of
     /// another room).
     pub hits: Vec<SearchHit>,
-    /// The `offset` of the next page: set when the server filled this page
-    /// (there may be more), `None` at the end. Count from it, never from
-    /// the number of hits (left-out messages count).
+    /// The `offset` of the next page, `None` at the end. A search has one
+    /// when the server filled this page (there may be more); a message list
+    /// (`Room.message_list`) while the server counts more messages, also
+    /// after a page shorter than 25. Count from it, never from the number of
+    /// hits (left-out messages count).
     pub next_offset: Option<u32>,
 }
 
@@ -381,9 +383,32 @@ pub(crate) fn next_offset(offset: u32, sent: usize) -> Option<u32> {
         .flatten()
 }
 
+/// The next page's offset in a list whose answer tells its `total`: past the
+/// `sent` messages of the page asked at `offset` (at most a page on), while
+/// there are more. A page may be shorter than asked
+/// (`rocketchat::models::Paginated::has_more`).
+pub(crate) fn next_offset_of(offset: u32, sent: usize, total: u64) -> Option<u32> {
+    let sent = u32::try_from(sent).map_or(SEARCH_PAGE, |n| n.min(SEARCH_PAGE));
+    offset
+        .checked_add(sent)
+        .filter(|next| sent > 0 && u64::from(*next) < total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_offset_of_a_counted_list_follows_what_was_sent() {
+        assert_eq!(next_offset_of(0, 25, 40), Some(25));
+        assert_eq!(next_offset_of(0, 12, 40), Some(12));
+        assert_eq!(next_offset_of(24, 1, 40), Some(25));
+        assert_eq!(next_offset_of(0, 10_000, 40), Some(25));
+        assert_eq!(next_offset_of(25, 15, 40), None);
+        assert_eq!(next_offset_of(0, 25, 25), None);
+        assert_eq!(next_offset_of(12, 0, 40), None);
+        assert_eq!(next_offset_of(u32::MAX - 3, 25, u64::MAX), None);
+    }
 
     #[test]
     fn the_next_offset_needs_a_full_page() {

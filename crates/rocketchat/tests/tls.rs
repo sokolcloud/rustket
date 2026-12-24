@@ -61,6 +61,7 @@ async fn pin_is_bound_to_host() {
     assert!(tls.take_rejected_chain("localhost").is_none());
 }
 
+/// Two servers of one TLS context keep their chains apart.
 #[tokio::test]
 async fn rejected_chains_are_per_host() {
     let (cert_a, key_a) = self_signed(&["localhost"]);
@@ -68,27 +69,90 @@ async fn rejected_chains_are_per_host() {
     let (pa, _) = serve_tls(cert_a.clone(), key_a, |_| Some(json_ok(INFO))).await;
     let (pb, _) = serve_tls(cert_b.clone(), key_b, |_| Some(json_ok(INFO))).await;
     let tls = TlsConfig::new().build().unwrap();
+    for url in [
+        format!("https://localhost:{pa}"),
+        format!("https://127.0.0.1:{pb}"),
+    ] {
+        let c = RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap();
+        assert!(c.info().await.unwrap_err().is_certificate_error());
+    }
+    for (host, cert) in [("localhost", &cert_a), ("127.0.0.1", &cert_b)] {
+        assert_eq!(
+            tls.take_rejected_chain(host).unwrap()[0].sha256,
+            fingerprint(cert)
+        );
+    }
+}
+
+/// A picture of a host that a message names fails for its certificate as
+/// before, and its chain is not kept; the server's own chain, rejected
+/// earlier, is still the one shown.
+#[tokio::test]
+async fn foreign_pictures_record_no_chain() {
+    let (cert_a, key_a) = self_signed(&["localhost"]);
+    let (cert_b, key_b) = self_signed(&["127.0.0.1"]);
+    let (pa, _) = serve_tls(cert_a.clone(), key_a, |_| Some(json_ok(INFO))).await;
+    let (pb, _) = serve_tls(cert_b, key_b, |_| Some(json_ok(INFO))).await;
+    let tls = TlsConfig::new().build().unwrap();
     let c = RestClient::new(
         ServerUrl::parse(&format!("https://localhost:{pa}")).unwrap(),
         &tls,
     )
     .unwrap();
     assert!(c.info().await.unwrap_err().is_certificate_error());
-    // A foreign download (e.g. a link preview) fails afterwards...
+    for _ in 0..3 {
+        let e = c
+            .download(&format!("https://127.0.0.1:{pb}/img.png"))
+            .await
+            .unwrap_err();
+        assert!(e.is_certificate_error(), "{e:?}");
+    }
+    // New connections keep to the rule.
+    c.renew();
     assert!(
         c.download(&format!("https://127.0.0.1:{pb}/img.png"))
             .await
             .is_err()
     );
-    // ...but the server's chain is still the one shown for the server host.
+    assert!(tls.take_rejected_chain("127.0.0.1").is_none());
     assert_eq!(
         tls.take_rejected_chain("localhost").unwrap()[0].sha256,
         fingerprint(&cert_a)
     );
-    assert_eq!(
-        tls.take_rejected_chain("127.0.0.1").unwrap()[0].sha256,
-        fingerprint(&cert_b)
-    );
+}
+
+/// The certificate offered for pinning is the one the server showed, also
+/// after a picture of another service on the same host was refused.
+#[tokio::test]
+async fn the_login_still_offers_its_certificate() {
+    let (cert_a, key_a) = self_signed(&["localhost"]);
+    let (cert_b, key_b) = self_signed(&["localhost"]);
+    let (pa, _) = serve_tls(cert_a.clone(), key_a, |_| Some(json_ok(INFO))).await;
+    let (pb, _) = serve_tls(cert_b, key_b, |_| Some(json_ok(INFO))).await;
+    let tls = TlsConfig::new().build().unwrap();
+    let c = RestClient::new(
+        ServerUrl::parse(&format!("https://localhost:{pa}")).unwrap(),
+        &tls,
+    )
+    .unwrap();
+    assert!(c.info().await.unwrap_err().is_certificate_error());
+    let e = c
+        .download(&format!("https://localhost:{pb}/img.png"))
+        .await
+        .unwrap_err();
+    assert!(e.is_certificate_error(), "{e:?}");
+    let offered = tls.take_rejected_chain("localhost").unwrap();
+    assert_eq!(offered[0].sha256, fingerprint(&cert_a));
+    let pinned = TlsConfig::new()
+        .trust("localhost", offered[0].sha256)
+        .build()
+        .unwrap();
+    let c = RestClient::new(
+        ServerUrl::parse(&format!("https://localhost:{pa}")).unwrap(),
+        &pinned,
+    )
+    .unwrap();
+    c.info().await.unwrap();
 }
 
 #[tokio::test]

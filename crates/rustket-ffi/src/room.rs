@@ -1129,8 +1129,9 @@ impl Room {
     /// `getMentionedMessages`, as the desktop's panels): at most 25 from
     /// `offset` (0 for the first), newest first, as the same `SearchPage`
     /// and `SearchHit`s as `Room.search` (the same bounds and left-out
-    /// messages; `next_offset` counted the same way): list and show them
-    /// the same way (`Room.reveal`). A read as `members` (cancellable, a
+    /// messages): list and show them the same way (`Room.reveal`). A page of
+    /// heavy messages is shorter than 25: only a `next_offset` of `None` is
+    /// the end, not a short or an empty page. A read as `members` (cancellable, a
     /// sign-out answers `NotSignedIn` at once, the thread handle's room).
     /// Refused: `UnknownRoom` after `detach`; `NotSignedIn`;
     /// `NotConnected`; `CleartextNotAllowed`; the server's answers as for

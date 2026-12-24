@@ -1342,7 +1342,13 @@ fn apply_initial_keeps_stale_timeline_window() {
     let p1 = page(100, 150);
     let c1 = HistoryCursor::resume("r1", 50, ts(100_000), p1.iter().map(|m| m.id.clone()));
     ws.finish_load_older("r1", c1, Ok(p1));
-    // Outage: m150..m299 posted. Full reload.
+    // Outage: m150..m299 posted. A new session, full reload.
+    rustket_core::session::apply_event(
+        &mut ws,
+        &rocketchat::SessionEvent::Ready {
+            me: Box::new(me(UserStatus::Online)),
+        },
+    );
     ws.apply_initial(InitialData {
         me: me(UserStatus::Online),
         subscriptions: vec![sub("r1", "s1", 299_000)],

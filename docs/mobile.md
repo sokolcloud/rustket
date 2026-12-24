@@ -2695,9 +2695,12 @@ settings, archiving and deleting it are A room's settings, below.
   `chat.getStarredMessages` (the user's own stars in this room) or
   `chat.getMentionedMessages`, 25 a page, newest first. The answer is the
   same `SearchPage` of `SearchHit`s as `Room.search`, built by the same
-  function, with the same bounds and left-out messages and `next_offset`
-  counted the same way: list them and show one with `reveal` exactly as a
-  search hit (Searching a room and showing a message, above). It works in
+  function, with the same bounds and left-out messages: list them and show
+  one with `reveal` exactly as a search hit (Searching a room and showing a
+  message, above). The server tells these lists' total, so `next_offset`
+  goes by it: a page of heavy messages is shorter than 25 (the core asks
+  again for fewer when an answer would keep too much), and only
+  `next_offset` `None` is the end, not a short or an empty page. It works in
   an encrypted room too; an encrypted message's hit has no text.
 - `Room.files(FilesQuery { kind, text, offset }) -> FilesPage { rows,
   next_offset }`: one page of `channels.files`, `groups.files` or

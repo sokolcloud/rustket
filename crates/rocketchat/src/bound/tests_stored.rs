@@ -19,9 +19,9 @@ fn same_as_the_value_parse(text: &str) {
         (Ok(Stored::Kept(v, w)), Ok(p)) => {
             assert_eq!(v, p, "{}", &text[..text.len().min(200)]);
             if text.starts_with(r#"{"a":1,"a""#) || text.starts_with(r#"{"a":{"b""#) {
-                assert!(w > value_weight(&p), "{text}");
+                assert!(w > read_weight(&p), "{text}");
             } else {
-                assert_eq!(w, value_weight(&p));
+                assert_eq!(w, read_weight(&p));
             }
         }
         (Err(a), Err(b)) => assert_eq!(a.classify(), b.classify(), "{text}"),
@@ -125,8 +125,9 @@ fn read_stored_equals_the_value_parse() {
 /// one more object is over, and nothing of it is returned.
 #[test]
 fn read_stored_stops_past_the_cap() {
-    let n = (MAX_STORED_WEIGHT as usize - 2 * VALUE_COST) / VALUE_COST - 1;
-    let key = "k".repeat(MAX_STORED_WEIGHT as usize - 2 * VALUE_COST - n * VALUE_COST);
+    let outer = 2 * VALUE_COST + MAP_NODE_COST as usize;
+    let n = (MAX_STORED_WEIGHT as usize - outer) / VALUE_COST - 1;
+    let key = "k".repeat(MAX_STORED_WEIGHT as usize - outer - n * VALUE_COST);
     let row = |n: usize| {
         let mut s = String::with_capacity(key.len() + 3 * n + 8);
         s.push_str("{\"");
@@ -142,7 +143,7 @@ fn read_stored_stops_past_the_cap() {
     match read_stored(&at).unwrap() {
         Stored::Kept(v, w) => {
             assert_eq!(w, MAX_STORED_WEIGHT);
-            assert_eq!(value_weight(&v), MAX_STORED_WEIGHT);
+            assert_eq!(read_weight(&v), MAX_STORED_WEIGHT);
             assert_eq!(v[&key].as_array().map(Vec::len), Some(n));
         }
         Stored::Over(w) => panic!("over at {w}"),

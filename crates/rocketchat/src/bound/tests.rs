@@ -1438,13 +1438,13 @@ fn probe_p2_mention_bytes() {
 #[test]
 fn the_56_quote_frame_is_kept_at_the_default_cap() {
     let msg = quotes(56);
-    let w_msg = value_weight(&msg);
-    assert_eq!(w_msg, 294_599_903);
+    assert_eq!(value_weight(&msg), 294_599_903);
+    let w_msg = read_weight(&msg);
     let frame = json!({"msg": "changed", "collection": "stream-room-messages", "id": "id",
         "fields": {"eventName": "__my_messages__",
             "args": [msg, {"roomParticipant": true, "roomType": "c"}]}});
     let text = frame.to_string();
-    let w_frame = value_weight(&frame);
+    let w_frame = read_weight(&frame);
     drop(frame);
     let cap = crate::session::SessionOptions::default().max_frame_weight;
     assert_eq!(cap, ELEMENT_HARD_CAP as u64);
@@ -1462,14 +1462,12 @@ fn the_56_quote_frame_is_kept_at_the_default_cap() {
     let margin = |c: u64| i128::from(c) - i128::from(w);
     println!(
         "56-quote frame: {} B, weight {w} ({:.1} MiB; message {w_msg}, envelope {}); \
-         margin to 512 MiB {} ({:.1} MiB), to 256 MiB {} ({:.1} MiB)",
+         margin to 512 MiB {} ({:.1} MiB)",
         text.len(),
         mib(i128::from(w)),
         w - w_msg,
         margin(cap),
         mib(margin(cap)),
-        margin(256 << 20),
-        mib(margin(256 << 20)),
     );
 }
 

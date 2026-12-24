@@ -143,7 +143,7 @@ impl Clients {
             .build()?;
         // Redirects are followed by `download`, which checks every hop.
         let foreign = tls
-            .reqwest_builder()
+            .foreign_reqwest_builder()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(destination::FilteringResolver(Arc::clone(guard)))
             .read_timeout(config.read_timeout)
@@ -183,12 +183,14 @@ pub struct RestConfig {
     /// Maximum redirect hops followed for downloads from foreign storage.
     pub max_foreign_redirects: usize,
     /// Weight past which one element of a record response is refused while
-    /// it is read ([`crate::bound::ELEMENT_HARD_CAP`]; smaller only in tests).
+    /// it is read ([`crate::bound::ELEMENT_HARD_CAP`]; on the phones
+    /// [`crate::bound::PHONE_ELEMENT_CAP`]).
     pub element_weight_cap: usize,
     /// Bytes past which the lists of one record response keep too much: each
-    /// kept element is charged twice its size and its weight, and the answer
-    /// is [`Error::BodyTooLarge`] past it ([`crate::bound::ANSWER_KEPT_CAP`];
-    /// smaller only in tests).
+    /// kept element is charged twice its size and its cost, a list of rooms
+    /// or subscriptions then loses parts of its records, and the answer is
+    /// [`Error::BodyTooLarge`] when it is still past it ([`crate::bound::ANSWER_KEPT_CAP`];
+    /// on the phones [`crate::bound::PHONE_ANSWER_KEPT_CAP`]).
     pub answer_kept_cap: usize,
 }
 

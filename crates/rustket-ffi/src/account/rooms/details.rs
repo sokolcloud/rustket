@@ -322,7 +322,7 @@ pub(super) fn done(actor: &mut Actor, done: DetailsDone) {
             crate::dto::encryption::process_list(shown, ws, url, files, &mut page.items);
             Ok(SearchPage {
                 hits: search::hits(ws, url, &rid, &page.items, names, Some(shown)),
-                next_offset: search::next_offset(offset, page.raw_len),
+                next_offset: search::next_offset_of(offset, page.raw_len, page.total),
             })
         }),
         End::Files {

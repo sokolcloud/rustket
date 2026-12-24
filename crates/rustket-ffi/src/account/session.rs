@@ -8,7 +8,7 @@ use std::time::Duration;
 use rocketchat::models::UserStatus;
 use rocketchat::session::{ConnectionPresence, ConnectionState as RcConn, log_safe};
 use rocketchat::tls::Fingerprint;
-use rocketchat::{RestClient, SessionEvent};
+use rocketchat::{Credentials, RestClient, SessionEvent};
 use rustket_core::ServerId;
 use rustket_core::session::runner::{self, RunnerEvent, RunnerHandle};
 use rustket_core::session::{
@@ -243,14 +243,19 @@ pub(super) fn start(actor: &mut Actor) {
         rest.set_credentials(Some(credentials.clone()));
         actor.rest = Some(rest);
     }
-    let spec = SessionSpec {
+    let spec = spec(actor, credentials);
+    actor.session.runner = Some(runner::spawn(&tokio::runtime::Handle::current(), spec));
+}
+
+fn spec(actor: &Actor, credentials: Credentials) -> SessionSpec {
+    SessionSpec {
         server_id: actor.sid.clone(),
         url: actor.url.clone(),
         credentials,
         pins: pins(actor),
         generation: actor.session.generation,
-    };
-    actor.session.runner = Some(runner::spawn(&tokio::runtime::Handle::current(), spec));
+        config: crate::cleartext::session_config(actor.cleartext_allowed(), &actor.url),
+    }
 }
 
 /// Drops the runner and the session; the session closes in the background
@@ -868,6 +873,29 @@ mod tests {
         actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
         actor.phase = crate::dto::account::AccountPhase::SignedIn;
         (rk, listener, actor)
+    }
+
+    /// Both REST clients of an account and its session take the phones'
+    /// bounds, below the core's own.
+    #[test]
+    fn the_facade_sets_its_caps() {
+        use rocketchat::{SessionOptions, bound, rest::RestConfig};
+        let (_rk, _listener, actor) = signed_in_actor();
+        let rest = client(&actor).unwrap();
+        let config = spec(&actor, actor.credentials.clone().unwrap()).config;
+        for (name, rest) in [("client", rest.config()), ("session", &config.rest)] {
+            assert_eq!(rest.element_weight_cap, bound::PHONE_ELEMENT_CAP, "{name}");
+            assert_eq!(rest.answer_kept_cap, bound::PHONE_ANSWER_KEPT_CAP, "{name}");
+            // The switch for cleartext holds for the session's client too.
+            assert_eq!(rest.max_foreign_redirects, 0, "{name}");
+        }
+        let phone = bound::PHONE_ELEMENT_CAP as u64;
+        assert_eq!(config.options.max_frame_weight, phone);
+        assert_eq!(config.options.event_weight_capacity, phone);
+        let (rest, options) = (RestConfig::default(), SessionOptions::default());
+        assert!(bound::PHONE_ELEMENT_CAP < rest.element_weight_cap);
+        assert!(bound::PHONE_ANSWER_KEPT_CAP < rest.answer_kept_cap);
+        assert!(phone < options.max_frame_weight.min(options.event_weight_capacity));
     }
 
     fn retrying(actor: &Actor) -> bool {

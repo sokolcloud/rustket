@@ -281,13 +281,23 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     small scalars and reads one element at a time. Up to 8 MiB the body is parsed from the
     collected bytes; past that the parse runs on a blocking thread fed by the response stream
     (a dropped caller closes it, and the parse ends). The 60 s total limit still holds.
-  - One element whose weight (string and key bytes plus 256 per JSON value) passes 512 MiB
-    stops being built, the rest of it is skipped, and it is counted as `refused`, never as
+  - One element whose weight (string and key bytes plus 256 per JSON value, and 384 more for
+    every object with an entry: the map's first node) passes the element cap
+    (`RestConfig::element_weight_cap`: 512 MiB; 64 MiB in the phone apps) stops being built, the rest of it is skipped, and it is counted as `refused`, never as
     `dropped`: a refused message resets nothing. A single record past it is `Error::Refused`.
+    The gates' own weight (`bound::value_weight`: records, budgets, ceilings) does not count
+    the 384; what a kept record is charged (`bound::from_value_apart`, `bound::from_ref_held` for an
+    event) counts it for the values the model keeps raw (`customFields`, `blocks`, ...). It also
+    counts 48 for every field an entry of an identifier list of objects (`mentions`, `channels`,
+    `starred`) can have, which the gates' weight, 48 and the strings' bytes an entry, leaves out.
+    Figures below are for the 512 MiB cap.
   - Weighed apart (a room, an inquiry, a message, in a list, a single record or a DDP frame):
     at any depth the value of a `lastMessage` key and of an `md` key; and inside an
     `attachments` value, the value of every key that is an array or an object, whatever its
-    name. A quote (`createQuoteAttachment`) copies the quoted message's `md`, `attachments` and
+    name (but nothing inside an `md`, which is kept or dropped as a whole). An `md` also has a
+    limit of its own, 16 MiB (`bound::MAX_MD_WEIGHT`), which no tree the models take reaches:
+    past it the value is replaced by a small one outside the models' limits, so the message
+    says `md_dropped` as for any such tree. A quote (`createQuoteAttachment`) copies the quoted message's `md`, `attachments` and
     `translations`, a pin notice (`pinMessage`) its `content` and attachments, and a later server
     may copy more: naming the keys failed twice. Each is built against what is left of the
     element's 512 MiB minus a reserve `R`, the element's cap / 32 (16 MiB at 512 MiB; one number
@@ -312,16 +322,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     quote's or notice's strings, link previews (a message with attachments gets none) and
     dropped parts. Accepted because the route is loud (the sized part is about 10 MB, sent to
     every client of the room with the message and again with every reaction) and the exact rule
-    needs a second read of the element, which the streamed REST lists do not keep. A lower cap
-    makes it cheaper (256 MiB: one account, about 5,000 reactions with a 900-character username;
-    128 MiB: a 50-character one), so it is weighed again with a phone cap. An element is
+    needs a second read of the element, which the streamed REST lists do not keep. At the
+    phones' 64 MiB `R` is 2 MiB and the rule is the same: what can be lost is the one message,
+    and only when its copied parts weigh more than 60 MiB. An element is
     read exactly as `serde_json` reads it when every value weighed apart ends with `R` to spare
     at its level (always up to cap × (1 − depth/32), depth counting the levels weighed apart; the
-    56-quote message, 281 MiB, is far inside). A quote's depth in levels weighed apart is 1 plus
-    its `md` tree's depth (inside an attachment every `value` array of an `md` node is such a
-    level), and a quote inside a quote adds its own: 32 levels have nothing left
-    (cap − 32 × `R` = 0), so a gated `md` (at most 32 deep) about 30 deep inside a quote reads its
-    innermost level as `null` at any cap. Never weighed apart: a scalar inside
+    56-quote message, 384 MiB, is far inside). A quote inside a quote adds a level. Never weighed apart: a scalar inside
     `attachments` (it is charged to the element: an attachment with millions of scalar members
     refuses it, none of them reads as `null`; the first attachment's `description` is what an
     edit starts from and what the server writes the edit's text into), the entries of a list, and
@@ -340,15 +346,30 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     bytes, wherever it stands) are kept as raw times: `History::raw_oldest_ts`,
     `raw_newest_updated` of `History`, `SyncMessages` and `UpdatedSince`. `HistoryCursor` takes
     its next page from the raw oldest `ts`, so a page of refused messages still moves it;
-    it halves its `count` when an answer is too large (down to 1, then the error).
-  - Every answer has a bound of kept bytes (`RestConfig::answer_kept_cap`, 1 GiB, the same for
-    every endpoint): each kept element is charged twice its model's size plus its gate weight
+    it halves its `count` when an answer is too large (down to 1, then the error). So do the
+    lists of messages that carry a `total` (a thread's replies, threads, pinned, starred,
+    mentions): their page may be shorter than asked, `Paginated::has_more` tells (in the phones'
+    facade the `next_offset` of `Room.message_list`, which counts what the server sent). The searches
+    have no `total` and do not: past the bound they end in the error.
+  - Every answer has a bound of kept bytes (`RestConfig::answer_kept_cap`, 1 GiB, 128 MiB in
+    the phone apps, the same for every endpoint): each kept element is charged twice its model's size plus its gate weight,
+    the maps of its raw values and the fields of its mentions and channels
     (refused and dropped elements cost nothing), and past the bound the read stops with
-    `Error::BodyTooLarge`, in place, streamed and in a `method.call` frame alike. A page of 50
-    legitimate 48-quote messages is charged about 314 MB.
+    `Error::BodyTooLarge`, in place, streamed and in a `method.call` frame alike. A list of rooms
+    or subscriptions, which has no smaller page to ask for, loses parts of its records first:
+    the `customFields` of one answer may cost an eighth of the bound (128 MiB, 16 MiB on a
+    phone), past it the heaviest are left out until half of that is left (the record says
+    `custom_fields_dropped`, so a service room reads as unreadable, never as gone); past the
+    whole bound the heaviest last messages go, then the fields, until half of the bound is
+    left. A part gives back exactly what it was charged (`bound::from_value_apart`: its share of
+    the room's own cost), so a list without its parts costs what it would have cost sent without
+    them. Only a list whose bare records pass the bound fails. A page of 50
+    legitimate 48-quote messages is charged about 314 MB (on a phone `HistoryCursor` asks for
+    fewer); a room with an ordinary last message is charged 7 to 13 KB, so a phone lists
+    some 10,000 such rooms whole, and more without the heaviest last messages.
   - An answer that is one record as a whole (`/me`, `rooms.adminRooms.getRoom`,
     `video-conference.info`) is read the same way, the whole top-level value as its one element:
-    `Error::Refused` past the element cap (512 MiB of weight, which a body of many small values,
+    `Error::Refused` past the element cap (which a body of many small values,
     e.g. a custom field of `[0,0,…]`, reaches at about 2 million values, a few MiB; a refused
     `/me` fails the initial load), and kept past 64 MiB of body when its weight fits (streamed
     past 8 MiB, no whole-body limit). A login answer is read in place to 8 MiB (`authToken` and
@@ -496,8 +517,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     `uiInteraction` over 4 MiB is `ServerInteraction::Unknown(Null)` (ignored, an open view
     stays). Each drop or `Null` writes a debug line with sizes only.
   - The event queue has a weight gauge besides its 10,000 events
-    (`SessionOptions::event_weight_capacity`, 256 MiB): a stream event is charged its record's
-    gate weight, or 1 KiB plus the weight of the raw value it keeps (a notification: its
+    (`SessionOptions::event_weight_capacity`, 256 MiB, 64 MiB in the phone apps): a stream event is charged its record's
+    gate weight and the maps of its raw values, or 1 KiB plus the cost of the raw value it keeps (a notification: its
     strings and `content` as kept), when it is queued, and
     given back when it is read, sent back by a full queue or dropped with the consumer. Past
     the limit a stream event is dropped like one past the count (one `Resync { Overflow }` covers
@@ -506,12 +527,21 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
     queue only: the core runner hands the events it read on through a channel of 16
     (`runner::EVENT_BUFFER`), and on the desktop iced's own queue (about 200 messages) comes
     after it; both count events, not weight.
+  - Before it, the DDP feed (the frames read and not yet decoded by the session, e.g. while a
+    start waits for its subscriptions) holds `feed_capacity` frames that together weigh at most
+    as much as one frame may (`DdpConfig::broadcast_weight` = `max_frame_weight`); a frame
+    counts until every reader has received it, so the one being decoded is held beside the
+    limit. Past the weight frames are dropped as past the
+    count: the reader gets one `Lagged` in their place, after what was kept and before what
+    came later, and the session asks for a resync. One frame alone always passes.
 - **TLS pins**
   - A pin is bound to a host: `TlsConfig::trust(host, sha256)`. The pinned leaf is accepted only
     when the connection's server name equals that host, regardless of SAN or expiry. This is the
     usual "trust this certificate" behaviour for a self-signed server the user approved.
   - Rejected chains are recorded per host: `TlsContext::take_rejected_chain(host)`, where `host`
-    comes from `Error::Certificate { host, .. }`.
+    comes from `Error::Certificate { host, .. }`; the last 8 hosts, at most 8 certificates each.
+    Downloads from foreign hosts (pictures that messages name) follow the same trust and record
+    nothing: their chain is never offered for pinning, nor in place of the server's own.
   - Certificate errors are never treated as transient.
 - **Deep links**
   - `DeepLink::matches(&ServerUrl)` compares the full origin (scheme, host, port; a missing
@@ -690,23 +720,20 @@ test cannot trigger without changing global server state).
   `ServerMessage::from_value`): each message moves its fields out of it, so the payload
   (`result`, `fields`) is neither copied nor held a second time as serde's buffer of an internally
   tagged enum. The session builds that `Value` within a raw weight
-  (`SessionOptions::max_frame_weight`, 512 MiB by default, the record transport's element cap,
+  (`SessionOptions::max_frame_weight`, 512 MiB by default, 64 MiB in the phone apps, the record
+  transport's element cap,
   through `DdpConfig::frame_reader`), with the transport's builder and its rule for values weighed apart;
   past it nothing of the frame is kept and the rest is only scanned. A refused `result` ends its
   call at once with `Error::Refused` (`CallError::TooLarge`); any other refused frame is dropped
-  with a warn line (length and `msg` only) and the connection goes on. Measured in release, a
-  16 MiB frame of one-entry objects (`{"":0}`) now takes about 700 MB while it is read (before:
-  1.6 GB), whatever its size past the cap and wherever its values sit, about 1.3 times the cap;
-  one of zeros 83 MB (before: 285 MB). Objects whose one value is another object are the worst
-  measured shape (a one-key map with a one-byte key costs a B-tree leaf of about 640 bytes and a
-  32-byte key against a weight of 257): 16 MiB of eight-deep chains (`{"a":{"a":…{"":0}…}}`)
-  take 1.22–1.28 GB (before: 1.84 GB), the same inside `attachments` (each level weighed apart)
-  and in a key nothing reads, and 16 MiB of 120-deep one-key chains in a `changed` frame take
-  about 1.4 GB (1,410 MB, before: 1,891 MB), about 2.6 times the cap, the worst measured; by
-  that cost per map no shape should pass about 2.6 times the cap. The process keeps that memory
-  after the frame (663 MB after a 16 MiB `{"":0}` frame, 1.41 GB after a deep-chain one) and
-  reuses it for the next: over 50 such frames it does not grow (before this change the same
-  held, at a higher level). A frame is one
+  with a warn line (length and `msg` only) and the connection goes on. Since a map is
+  charged its first node, a built value takes about the memory it weighs, whatever its shape.
+  Measured (`probe_frame_memory`, debug build, a 15 MiB frame past the
+  cap, memory over the idle session): one-entry objects (`{"":0}`) 417 MB at 512 MiB and 65 MB at
+  64 MiB, eight-deep chains of them 553 and 83 MB; six unread frames sent at once that each fit
+  the cap about 209 MB at 128 MiB and 104 MB at 64 MiB. The phone apps, which may have 256 MB for
+  everything, therefore take 64 MiB: a message of 5,000 emoji weighs 7 MB, and of the 56-quote
+  message the gate keeps at most 9.4 MB at either cap. The process keeps that memory after the
+  frame and reuses it for the next. A frame is one
   element: its reserve `R` (see "Size of an answer") is 16 MiB, and it is refused only when its
   own part passes the cap, or passes `R` after a kept part weighed apart. What a refused frame loses is a member's own
   message heavy in the scalar members of its attachments or in its own keys outside `md` (REST
@@ -729,7 +756,7 @@ test cannot trigger without changing global server state).
   delete of more than about 2.1 million entries (a room owner or an administrator; it shows after
   the next reload), an apps event (an administrator or an app) and results and control frames
   only a server can make that heavy. The largest legitimate
-  message measured (56 quotes, raw weight 281 MiB) is a 13.7 MB frame and fits (the server's JSON is compact and
+  message measured (56 quotes, transport weight 384 MiB) is a 13.7 MB frame and fits (the server's JSON is compact and
   keeps non-ASCII as UTF-8; the 17.08 MB once counted for it had `\u` escapes and spaces). A connection lost to a frame over that limit resets
   the reconnect backoff only when it was ready for 10 minutes
   (`BackoffConfig::oversized_stable_after`), other losses after 30 s (`stable_after`). Any user

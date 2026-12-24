@@ -314,6 +314,7 @@ impl ServerState {
             credentials: self.credentials.clone()?,
             pins: self.pins.clone(),
             generation: self.generation,
+            config: Default::default(),
         })
     }
 

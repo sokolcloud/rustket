@@ -11,7 +11,7 @@ use std::time::Duration;
 use common::{Chunks, StreamStats, chunk, serve_stream};
 use rocketchat::models::{History, Message, Paginated, SyncMessages, lenient};
 use rocketchat::rest::{HistoryCursor, RestConfig};
-use rocketchat::{Credentials, Error, RcDate, RestClient, ServerUrl, TlsConfig};
+use rocketchat::{Credentials, Error, RcDate, RestClient, ServerUrl, TlsConfig, bound};
 use serde_json::{Value, json};
 
 /// Element weight cap of the tests that refuse by a small cap.
@@ -1082,4 +1082,224 @@ async fn probe_p1_kept_bound() {
         "P1 {mode}: {outcome} in {:.1} s, {peak}",
         t.elapsed().as_secs_f64()
     );
+}
+
+/// An `update` list of `items`.
+fn updates(items: &[String]) -> (String, Vec<(String, String)>, Chunks) {
+    ok_json(format!(
+        r#"{{"update":[{}],"remove":[],"success":true}}"#,
+        items.join(",")
+    ))
+}
+
+/// Many rooms with heavy custom fields do not keep a phone's account from
+/// loading: every room and subscription is listed, the heaviest without
+/// their fields and marked so; light fields stay.
+#[tokio::test]
+async fn heavy_custom_fields_are_left_out_not_the_list() {
+    let heavy = format!(r#"{{"a":[{}]}}"#, vec![r#""""#; 16_000].join(","));
+    let items: Vec<String> = (0..60)
+        .map(|i| {
+            let fields = if i % 10 == 0 { r#"{"k":"light"}"# } else { &heavy };
+            format!(
+                r#"{{"_id":"r{i}","rid":"r{i}","t":"p","name":"r{i}","u":{{"_id":"x"}},"customFields":{fields},"lastMessage":{{"_id":"m","rid":"r{i}","msg":"hi","ts":{{"$date":1}},"u":{{"_id":"x"}}}}}}"#
+            )
+        })
+        .collect();
+    let (port, _) = serve_stream(move |_| updates(&items)).await;
+    let c = client_with(
+        port,
+        RestConfig {
+            element_weight_cap: bound::PHONE_ELEMENT_CAP,
+            answer_kept_cap: bound::PHONE_ANSWER_KEPT_CAP,
+            ..RestConfig::default()
+        },
+    );
+    // Whether each kept its fields, and whether it is marked without them.
+    let check = |what: &str, found: Vec<(Option<Value>, bool)>| {
+        assert_eq!(found.len(), 60, "{what}");
+        let mut kept = 0;
+        for (i, (fields, dropped)) in found.iter().enumerate() {
+            assert_eq!(fields.is_none(), *dropped, "{what} {i}");
+            if i % 10 == 0 {
+                assert_eq!(fields, &Some(json!({"k": "light"})), "{what} {i}");
+            } else {
+                kept += usize::from(fields.is_some());
+            }
+        }
+        assert!((1..=4).contains(&kept), "{what}: {kept} heavy ones kept");
+    };
+    let rooms = c.rooms_get(None).await.unwrap();
+    assert_eq!((rooms.refused, rooms.dropped), (0, 0));
+    assert!(rooms.update.iter().all(|r| r.last_message.is_some()));
+    check(
+        "rooms",
+        rooms
+            .update
+            .into_iter()
+            .map(|r| (r.custom_fields, r.bounded.custom_fields_dropped))
+            .collect(),
+    );
+    let subs = c.subscriptions_get(None).await.unwrap();
+    assert_eq!((subs.refused, subs.dropped), (0, 0));
+    check(
+        "subscriptions",
+        subs.update
+            .into_iter()
+            .map(|s| (s.custom_fields, s.bounded.custom_fields_dropped))
+            .collect(),
+    );
+}
+
+/// Past the answer's bound rooms are listed without their last messages,
+/// the heaviest first; only a list whose rooms alone pass it fails.
+#[tokio::test]
+async fn heavy_last_messages_are_left_out_not_the_rooms() {
+    let room = |i: usize, topic: usize, text: usize| {
+        format!(
+            r#"{{"_id":"r{i}","t":"c","name":"r{i}","topic":"{}","lastMessage":{{"_id":"m{i}","rid":"r{i}","msg":"","t":"e2e","content":{{"algorithm":"x","ciphertext":"{}"}},"ts":{{"$date":1}},"u":{{"_id":"x"}}}}}}"#,
+            "t".repeat(topic),
+            "c".repeat(text),
+        )
+    };
+    let last: Vec<String> = (0..60)
+        .map(|i| room(i, 0, if i % 10 == 0 { 10 } else { 50_000 }))
+        .collect();
+    let bare: Vec<String> = (0..60).map(|i| room(i, 50_000, 10)).collect();
+    let (port, _) = serve_stream(move |req| {
+        updates(if req.contains("updatedSince=") {
+            &bare
+        } else {
+            &last
+        })
+    })
+    .await;
+    let c = client_with(
+        port,
+        RestConfig {
+            answer_kept_cap: 1 << 20,
+            ..RestConfig::default()
+        },
+    );
+    let rooms = c.rooms_get(None).await.unwrap().update;
+    assert_eq!(rooms.len(), 60);
+    let kept = |light: bool| {
+        rooms
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| (i % 10 == 0) == light && r.last_message.is_some())
+            .count()
+    };
+    assert_eq!(kept(true), 6);
+    assert!((5..20).contains(&kept(false)), "{}", kept(false));
+    let e = c.rooms_get(RcDate::from_millis(1)).await.unwrap_err();
+    assert!(matches!(e, Error::BodyTooLarge), "{e:?}");
+}
+
+/// At a phone's bounds a list of 400 rooms is whole whatever their last
+/// messages are, and some keep theirs; a list and a delta alike.
+#[tokio::test]
+async fn a_phone_lists_every_room_whatever_its_last_message() {
+    const N: usize = 400;
+    let chain = format!("{}0{}", r#"{"a":"#.repeat(12), "}".repeat(12));
+    let nested = format!(r#""content":{{"a":[{}]}}"#, vec![chain; 150].join(","));
+    let mentions: Vec<String> = (0..1_000)
+        .map(|i| format!(r#"{{"_id":"u{i}","username":"user{i}"}}"#))
+        .collect();
+    let mentions = format!(r#""mentions":[{}]"#, mentions.join(","));
+    for (what, part) in [("nested content", nested), ("mentions", mentions)] {
+        let items: Vec<String> = (0..N)
+            .map(|i| {
+                format!(
+                    r#"{{"_id":"r{i}","t":"c","name":"r{i}","lastMessage":{{"_id":"m{i}","rid":"r{i}","msg":"hi","ts":{{"$date":1}},"u":{{"_id":"x"}},{part}}}}}"#
+                )
+            })
+            .collect();
+        let (port, _) = serve_stream(move |_| updates(&items)).await;
+        let c = client_with(
+            port,
+            RestConfig {
+                element_weight_cap: bound::PHONE_ELEMENT_CAP,
+                answer_kept_cap: bound::PHONE_ANSWER_KEPT_CAP,
+                ..RestConfig::default()
+            },
+        );
+        for since in [None, RcDate::from_millis(1)] {
+            let rooms = c.rooms_get(since).await.unwrap();
+            assert_eq!((rooms.refused, rooms.dropped), (0, 0), "{what}");
+            assert_eq!(rooms.update.len(), N, "{what}");
+            let kept = rooms
+                .update
+                .iter()
+                .filter(|r| r.last_message.is_some())
+                .count();
+            println!("{what}: {kept} of {N} keep their last message");
+            assert!((20..N).contains(&kept), "{what}: {kept}");
+        }
+    }
+}
+
+/// A page of messages that keeps too much is asked again with fewer: the
+/// page's counts lead on to the next, and all of them are reached.
+#[tokio::test]
+async fn heavy_message_pages_are_asked_in_parts() {
+    const N: usize = 50;
+    let (port, stats) = serve_stream(|req| {
+        let offset: usize = param(req, "offset").unwrap().parse().unwrap();
+        let count: usize = param(req, "count").unwrap().parse().unwrap();
+        let text = "t".repeat(40_000);
+        let items: Vec<String> = (offset..(offset + count).min(N))
+            .map(|i| format!(r#"{{"_id":"m{i}","rid":"R","msg":"{text}","ts":{{"$date":{}}},"u":{{"_id":"x"}}}}"#, 1_000 - i))
+            .collect();
+        let key = if req.contains("getThreadsList") {
+            "threads"
+        } else {
+            "messages"
+        };
+        ok_json(format!(
+            r#"{{"{key}":[{}],"count":{},"offset":{offset},"total":{N},"success":true}}"#,
+            items.join(","),
+            items.len()
+        ))
+    })
+    .await;
+    let with_cap = |cap: usize| {
+        client_with(
+            port,
+            RestConfig {
+                answer_kept_cap: cap,
+                ..RestConfig::default()
+            },
+        )
+    };
+    let c = with_cap(1 << 20);
+    for which in 0..6 {
+        let page = async |offset: usize| {
+            let (o, n) = (offset as u64, N as u64);
+            match which {
+                0 => c.thread_messages_latest("T", o, n).await,
+                1 => c.thread_messages("T", o, n).await,
+                2 => c.threads_list("R", None, None, o, n).await,
+                3 => c.get_pinned("R", o, n).await,
+                4 => c.get_starred("R", o, n).await,
+                _ => c.get_mentioned("R", o, n).await,
+            }
+        };
+        let mut ids: Vec<String> = Vec::new();
+        loop {
+            let p = page(ids.len()).await.unwrap();
+            assert!(p.raw_len > 0, "{which}");
+            ids.extend(p.items.iter().map(|m| m.id.clone()));
+            if !p.has_more() {
+                break;
+            }
+        }
+        let all: Vec<String> = (0..N).map(|i| format!("m{i}")).collect();
+        assert_eq!(ids, all, "{which}");
+    }
+    // One message alone past the bound ends in the error.
+    let before = stats.requests();
+    let e = with_cap(20_000).get_pinned("R", 0, 4).await.unwrap_err();
+    assert!(matches!(e, Error::BodyTooLarge), "{e:?}");
+    assert_eq!(stats.requests() - before, 3);
 }

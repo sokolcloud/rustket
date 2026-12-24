@@ -4,8 +4,11 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use rocketchat::rest::RestConfig;
 use rocketchat::tls::{Fingerprint, parse_fingerprint};
-use rocketchat::{Credentials, RestClient, ServerUrl, Session, TlsConfig, TlsContext};
+use rocketchat::{
+    Credentials, RestClient, ServerUrl, Session, SessionOptions, TlsConfig, TlsContext,
+};
 
 use crate::ServerId;
 use crate::config::PinnedCertificate;
@@ -63,6 +66,9 @@ impl std::fmt::Debug for SessionHandle {
 /// Identity and inputs of a session: the hash changes with server, URL, user,
 /// token, pins or an explicit retry `generation` (the desktop's iced
 /// subscription restarts on it).
+///
+/// `config` is not part of that identity: an app starts all its sessions with
+/// the same bounds.
 #[derive(Clone)]
 pub struct SessionSpec {
     pub server_id: ServerId,
@@ -70,6 +76,15 @@ pub struct SessionSpec {
     pub credentials: Credentials,
     pub pins: Vec<(String, Fingerprint)>,
     pub generation: u64,
+    pub config: SessionConfig,
+}
+
+/// The settings of a session and of its REST client; the defaults are the
+/// desktop's.
+#[derive(Debug, Clone, Default)]
+pub struct SessionConfig {
+    pub options: SessionOptions,
+    pub rest: RestConfig,
 }
 
 impl std::fmt::Debug for SessionSpec {
@@ -132,6 +147,7 @@ mod tests {
             credentials: Credentials::new("u1", "tok"),
             pins: vec![],
             generation: 0,
+            config: SessionConfig::default(),
         };
         let same = spec.clone();
         assert_eq!(hash_of(&spec), hash_of(&same));

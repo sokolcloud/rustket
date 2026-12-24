@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::config::DdpConfig;
 use crate::driver::{CallRequest, Command, Driver, LAG_TAKEN, SubItem, SubRequest};
 use crate::error::{CallError, ConnectError, SubscribeError};
+use crate::feed::{DataMessages, Entry};
 use crate::message::{DataMessage, MeteorError};
 
 /// Connection state of a [`DdpClient`].
@@ -108,7 +109,7 @@ pub struct SubscribeOptions {
     pub timeout: Option<Duration>,
 }
 
-/// Error of [`Subscription::recv`].
+/// Error of [`Subscription::recv`] and [`DataMessages::recv`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecvError {
     /// This many messages were dropped because the queue was full; the consumer
@@ -132,7 +133,7 @@ const MAX_BROADCAST_CAPACITY: usize = 1 << 16;
 
 pub(crate) struct Shared {
     pub(crate) cmd_tx: mpsc::UnboundedSender<Command>,
-    pub(crate) data_tx: broadcast::Sender<Arc<DataMessage>>,
+    pub(crate) data_tx: broadcast::Sender<Entry>,
     state_rx: watch::Receiver<ConnectionState>,
     link: Mutex<Option<Link>>,
     next_id: AtomicU64,
@@ -398,10 +399,12 @@ impl DdpClient {
     }
 
     /// Client-wide stream of every data message (`added`, `changed`, …), for
-    /// consumers that route messages themselves. Slow receivers lag (see
-    /// [`broadcast::error::RecvError::Lagged`]).
-    pub fn data_messages(&self) -> broadcast::Receiver<Arc<DataMessage>> {
-        self.shared.data_tx.subscribe()
+    /// consumers that route messages themselves. Slow receivers lag
+    /// ([`RecvError::Lagged`]): the feed holds at most
+    /// [`DdpConfig::broadcast_capacity`] unread messages of at most
+    /// [`DdpConfig::broadcast_weight`].
+    pub fn data_messages(&self) -> DataMessages {
+        DataMessages::new(self.shared.data_tx.subscribe())
     }
 
     /// Reconnect immediately: skips a pending backoff delay, drops a live

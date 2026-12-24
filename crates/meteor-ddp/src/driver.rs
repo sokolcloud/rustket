@@ -28,6 +28,7 @@ use tracing::{debug, error, info, trace, warn};
 use crate::client::{ConnectionState, DdpHandle, Link, Routing, Shared, SubscriptionState};
 use crate::config::{DdpConfig, FrameReader};
 use crate::error::{CallError, ConnectError, HookError, SubscribeError};
+use crate::feed::FeedSender;
 use crate::message::{
     ClientMessage, DDP_SUPPORT, DDP_VERSION, DataKind, DataMessage, Envelope, ServerMessage,
     Unparsed,
@@ -202,6 +203,7 @@ struct Conn {
 pub(crate) struct Driver {
     config: Arc<DdpConfig>,
     shared: Arc<Shared>,
+    feed: FeedSender,
     cmd_rx: mpsc::UnboundedReceiver<Command>,
     state_tx: watch::Sender<ConnectionState>,
     first: Option<oneshot::Sender<Result<(), ConnectError>>>,
@@ -227,6 +229,7 @@ impl Driver {
         first: Option<oneshot::Sender<Result<(), ConnectError>>>,
     ) -> Self {
         Self {
+            feed: FeedSender::new(shared.data_tx.clone(), config.broadcast_weight),
             config: Arc::new(config),
             shared,
             cmd_rx,
@@ -801,8 +804,8 @@ impl Driver {
         hook: &mut Option<HookFuture>,
         text: &str,
     ) -> Option<Outcome> {
-        let msg = match parse_frame(self.config.frame_reader.as_ref(), text) {
-            Parsed::Message(msg) => msg,
+        let (msg, weight) = match parse_frame(self.config.frame_reader.as_ref(), text) {
+            Parsed::Message(msg, weight) => (msg, weight),
             Parsed::Refused => {
                 self.refused_frame(text);
                 return None;
@@ -895,11 +898,15 @@ impl Driver {
                     }
                 }
             }
-            ServerMessage::Added(raw) => self.route(raw.into_data(DataKind::Added)),
-            ServerMessage::Changed(raw) => self.route(raw.into_data(DataKind::Changed)),
-            ServerMessage::Removed(raw) => self.route(raw.into_data(DataKind::Removed)),
-            ServerMessage::AddedBefore(raw) => self.route(raw.into_data(DataKind::AddedBefore)),
-            ServerMessage::MovedBefore(raw) => self.route(raw.into_data(DataKind::MovedBefore)),
+            ServerMessage::Added(raw) => self.route(raw.into_data(DataKind::Added), weight),
+            ServerMessage::Changed(raw) => self.route(raw.into_data(DataKind::Changed), weight),
+            ServerMessage::Removed(raw) => self.route(raw.into_data(DataKind::Removed), weight),
+            ServerMessage::AddedBefore(raw) => {
+                self.route(raw.into_data(DataKind::AddedBefore), weight)
+            }
+            ServerMessage::MovedBefore(raw) => {
+                self.route(raw.into_data(DataKind::MovedBefore), weight)
+            }
             ServerMessage::Error { reason } => {
                 warn!(
                     reason = %LogSafe::new(reason.as_deref().unwrap_or(""), REASON_LIMIT),
@@ -942,7 +949,7 @@ impl Driver {
         }
     }
 
-    fn route(&mut self, data: DataMessage) {
+    fn route(&mut self, data: DataMessage, weight: u64) {
         let data = Arc::new(data);
         let event = data.event_name();
         for sub in self.subs.values_mut() {
@@ -955,7 +962,7 @@ impl Driver {
                 }
             }
         }
-        let _ = self.shared.data_tx.send(data);
+        self.feed.send(data, weight);
     }
 }
 
@@ -1029,7 +1036,8 @@ fn hook_panicked() -> HookError {
 
 /// What [`parse_frame`] made of a text frame.
 pub(crate) enum Parsed {
-    Message(ServerMessage),
+    /// The message and the weight of its frame (its length without a reader).
+    Message(ServerMessage, u64),
     /// The frame reader refused the frame (too heavy): nothing of it is held.
     Refused,
     /// Malformed or not a server message (logged).
@@ -1041,7 +1049,7 @@ pub(crate) enum Parsed {
 /// twice), or logs why the frame is ignored.
 pub(crate) fn parse_frame(reader: Option<&FrameReader>, text: &str) -> Parsed {
     let read = match reader {
-        None => serde_json::from_str::<Value>(text).map(Some),
+        None => serde_json::from_str::<Value>(text).map(|v| Some((v, text.len() as u64))),
         Some(read) => match std::panic::catch_unwind(AssertUnwindSafe(|| read(text))) {
             Ok(read) => read,
             Err(_) => {
@@ -1050,8 +1058,8 @@ pub(crate) fn parse_frame(reader: Option<&FrameReader>, text: &str) -> Parsed {
             }
         },
     };
-    let value = match read {
-        Ok(Some(value)) => value,
+    let (value, weight) = match read {
+        Ok(Some(read)) => read,
         Ok(None) => return Parsed::Refused,
         // Syntax errors only carry a position, never content.
         Err(syntax) => {
@@ -1060,7 +1068,7 @@ pub(crate) fn parse_frame(reader: Option<&FrameReader>, text: &str) -> Parsed {
         }
     };
     match ServerMessage::from_value(value) {
-        Ok(message) => Parsed::Message(message),
+        Ok(message) => Parsed::Message(message, weight),
         // Data errors may quote values (e.g. a result field), so no details.
         Err(Unparsed { msg: None }) => {
             trace!(len = text.len(), "ignoring DDP frame without msg");

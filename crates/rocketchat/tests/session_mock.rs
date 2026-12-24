@@ -19,7 +19,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Ends a test that waits for what does not come; no correct run reaches it.
+const WAIT: Duration = Duration::from_secs(120);
 const UID: &str = "uid1";
 const RID: &str = "room1";
 
@@ -538,6 +539,114 @@ async fn subscribes_every_stream_with_exact_params() {
         .await;
     let unsub_ids: BTreeSet<String> = unsubs.iter().map(|(_, v)| v["id"].to_string()).collect();
     assert_eq!(unsub_ids, ids);
+    session.close().await;
+}
+
+/// A session that starts with one stream's `ready` held back while the server
+/// streams messages `m0`, `m1`, ... of 16 KiB: `sent` of them are read by the
+/// client before the `ready`. The unread frames may weigh 1 MiB.
+async fn started_late(sent: usize) -> (Mock, Session, SessionEvents) {
+    let mock = Mock::start().await;
+    mock.set_sub(|_, _, event| {
+        if event == "roles" {
+            SubReply::Hold
+        } else {
+            SubReply::Ready
+        }
+    });
+    let opts = SessionOptions {
+        max_frame_weight: 1 << 20,
+        // The start waits for the held stream, however slow the machine.
+        subscribe_timeout: WAIT,
+        ..options()
+    };
+    let held = |v: &Value| v["msg"] == "sub" && v["name"] == "stream-roles";
+    let server = async {
+        let frames = mock.wait_frames(1, |_, v| held(v)).await;
+        for n in 0..sent {
+            stream_message(&mock, n);
+        }
+        // Answered in turn: every message before it was read.
+        mock.send(json!({"msg": "ping", "id": "read"}));
+        mock.wait_frames(1, |_, v| v["msg"] == "pong" && v["id"] == "read")
+            .await;
+        mock.ready(&frames[0].1["id"]);
+    };
+    let (started, ()) = tokio::join!(start_with(&mock, opts), server);
+    let (session, events) = started.unwrap();
+    (mock, session, events)
+}
+
+fn stream_message(mock: &Mock, n: usize) {
+    mock.event(
+        "stream-room-messages",
+        "__my_messages__",
+        json!([{"_id": format!("m{n}"), "rid": RID, "msg": "x".repeat(16 << 10),
+                "ts": {"$date": 1_765_700_000_000_i64 + n as i64},
+                "u": {"_id": "u2", "username": "bob"}},
+               {"roomParticipant": true, "roomType": "c"}]),
+    );
+}
+
+/// The events up to message `last`: `Ok` a message's number, `Err` a resync.
+async fn numbers_until(
+    events: &mut SessionEvents,
+    last: usize,
+) -> Vec<Result<usize, ResyncReason>> {
+    let mut out = Vec::new();
+    while out.last() != Some(&Ok(last)) {
+        match expect(events, |_| true).await {
+            SessionEvent::Message { message, .. } => {
+                out.push(Ok(message.id[1..].parse().unwrap()));
+            }
+            SessionEvent::Resync { reason, .. } => out.push(Err(reason)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the server streams while a session waits for its streams is held up
+/// to the weight of one frame, whatever their number.
+#[tokio::test]
+async fn a_held_ready_does_not_fill_the_memory() {
+    let sent = 400;
+    let (mock, session, mut events) = started_late(sent).await;
+    stream_message(&mock, sent);
+    let seen = numbers_until(&mut events, sent).await;
+    let kept = seen.iter().filter(|e| e.is_ok()).count() - 1;
+    // 1 MiB over a message of 16 KiB and some 5 KB of nodes.
+    assert!((40..64).contains(&kept), "{kept} of {sent} held");
+    session.close().await;
+}
+
+/// Past the weight the frames are dropped with one resync, in their place:
+/// after everything kept and before everything streamed later, so that the
+/// catch-up it asks for covers what was dropped. Below it nothing is lost
+/// and no resync is asked.
+#[tokio::test]
+async fn a_heavy_queue_ends_in_a_resync_without_loss() {
+    let (mock, session, mut events) = started_late(400).await;
+    for n in 400..410 {
+        stream_message(&mock, n);
+    }
+    let seen = numbers_until(&mut events, 409).await;
+    let resyncs: Vec<usize> = (0..seen.len()).filter(|&i| seen[i].is_err()).collect();
+    assert_eq!(resyncs.len(), 1, "{seen:?}");
+    let at = resyncs[0];
+    let Err(ResyncReason::Lagged { dropped, .. }) = seen[at] else {
+        panic!("{:?}", seen[at]);
+    };
+    assert_eq!(dropped, 400 - at as u64);
+    assert!(at > 0, "nothing kept");
+    assert_eq!(seen[..at], (0..at).map(Ok).collect::<Vec<_>>());
+    assert_eq!(seen[at + 1..], (400..410).map(Ok).collect::<Vec<_>>());
+    session.close().await;
+
+    let (mock, session, mut events) = started_late(30).await;
+    stream_message(&mock, 30);
+    let seen = numbers_until(&mut events, 30).await;
+    assert_eq!(seen, (0..=30).map(Ok).collect::<Vec<_>>());
     session.close().await;
 }
 
@@ -1654,7 +1763,14 @@ async fn a_heavy_md_or_quoted_part_is_dropped_not_the_message() {
         let want = messages(&events_of(&mock, &mut events, &want, &null, &marker()).await);
         let got = messages(&events_of(&mock, &mut events, &frame, &heavy, &marker()).await);
         assert_eq!(got.len(), 1, "{case}");
-        assert_eq!(format!("{got:?}"), format!("{want:?}"), "{case}");
+        // An `md` past its own limit leaves the mark of a dropped tree.
+        let mut unmarked = got.clone();
+        if case == "own md" {
+            assert!(std::mem::take(&mut unmarked[0].bounded.md_dropped));
+        }
+        // It is gone; the `null` of the other frame weighs as a value.
+        unmarked[0].weight = want[0].weight;
+        assert_eq!(format!("{unmarked:?}"), format!("{want:?}"), "{case}");
         let full: Value = serde_json::from_str(&format!(
             "{}{}{}",
             frame.0,
@@ -1730,8 +1846,15 @@ async fn a_heavy_md_or_quoted_part_is_dropped_not_the_message() {
         let want = rooms(events_of(&mock, &mut events, &frame, &null, &marker()).await);
         let got = rooms(events_of(&mock, &mut events, &frame, &heavy, &marker()).await);
         assert_eq!(want.len(), 1, "{name}");
-        assert_eq!(got[0].0, want[0].0, "{name}");
         let kept = got[0].1.as_ref().expect("the last message is kept");
+        // The dropped `md` weighs nothing, the `null` as a value.
+        let weight = |m: &RcMessage| format!("weight: {} }}", m.weight);
+        let as_null = weight(want[0].1.as_ref().unwrap());
+        assert_eq!(
+            got[0].0.replace(&weight(kept), &as_null),
+            want[0].0,
+            "{name}"
+        );
         assert!(kept.md.is_none() && !kept.id.is_empty(), "{name}");
         let frame = sent(&[(lm, slot.clone())]);
         let want = rooms(events_of(&mock, &mut events, &frame, &null, &marker()).await);
@@ -1908,7 +2031,7 @@ fn dense(shape: &str, n: usize) -> Vec<u8> {
 /// `<result|changed|ping|room|att>:<shape>:<MiB>` (a frame of that size
 /// whose `result`, `args`, unread key `x` of a `ping`, a room's
 /// `lastMessage.md`, or a message's `attachments` is an array of `shape`,
-/// see [`dense`]).
+/// see [`dense`]). `BW_COUNT`: that many copies of the frame at once.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore]
@@ -1940,7 +2063,7 @@ async fn probe_frame_memory() {
             "changed",
         )
     } else {
-        let size: usize = parts[2].parse::<usize>().unwrap() << 20;
+        let size = (parts[2].parse::<f64>().unwrap() * f64::from(1 << 20)) as usize;
         let (prefix, suffix) = match parts[0] {
             // `{"msg":"result","id":"N","result":[` with an id of a few digits.
             "result" => (
@@ -1988,7 +2111,10 @@ async fn probe_frame_memory() {
             Err(e) => format!("result {e:?}"),
         }
     } else {
-        mock.send_raw(&prefix, body, &suffix);
+        let count = std::env::var("BW_COUNT").map_or(1, |n| n.parse().unwrap());
+        for _ in 0..count {
+            mock.send_raw(&prefix, Arc::clone(&body), &suffix);
+        }
         mock.event(
             "stream-room-messages",
             "__my_messages__",

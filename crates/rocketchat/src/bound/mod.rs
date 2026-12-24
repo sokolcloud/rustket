@@ -89,19 +89,33 @@ pub const MAX_PROSE: usize = 64 * 1024;
 pub const MAX_TEXT: usize = 1 << 20;
 /// Weight of one JSON value.
 pub const VALUE_COST: usize = 256;
+/// Weight the transport adds for an object with an entry, beside its
+/// [`VALUE_COST`]: a map keeps its first entry in a node of 11 places, about
+/// 640 bytes. Its further entries are paid by their values' cost. What is
+/// read ([`crate::rest`]) and the raw values that are kept ([`held_weight`])
+/// are charged so; the gates' weights ([`value_weight`]) count an object as
+/// any other value.
+pub const MAP_NODE_COST: u64 = 384;
+/// Weight, as the transport counts it, past which an `md` is not read: no
+/// tree the models keep (`md::within_limits`) weighs more.
+pub const MAX_MD_WEIGHT: u64 = crate::models::md::MAX_MD_NODES as u64
+    * (VALUE_COST as u64 + MAP_NODE_COST)
+    + crate::models::md::MAX_MD_TEXT_BYTES as u64;
 /// Weight overhead of one entry of an identifier list: the entry weighs its
 /// string bytes plus this. It tracks the typed model of ids and usernames to
 /// about 15 %; an object entry (a mention, a channel) holds more typed bytes
 /// than it weighs: measured for 4,096 mentions (`probe_p2_mention_bytes`),
 /// 2.4× requested and 5.3× with the allocator's chunks for forged ones of
 /// one-byte strings, 1.8× and 2.6× for the server's shape.
+/// What a kept record is charged adds this once more for every field such an
+/// entry can have; the gates' weights do not.
 pub const ID_ENTRY_COST: usize = 48;
 /// Weight; a streamed element past it is refused (the transport's cap).
 pub const ELEMENT_HARD_CAP: usize = 512 << 20;
-/// Raw weight ([`value_weight`]) of a stored cache row, counted while it is
+/// Raw weight, as the transport counts it, of a stored cache row while it is
 /// read ([`read_stored`]); past it the row is skipped without being held.
 /// The smallest power of two at least twice the heaviest row a gated
-/// record is stored as: 39,871,075 for a message of identifier lists of
+/// record is stored as: 55,052,131 for a message of identifier lists of
 /// empty strings and defaulted `md` nodes
 /// (`the_heaviest_stored_rows_fit_the_read_cap`).
 pub const MAX_STORED_WEIGHT: u64 = 128 << 20;
@@ -109,6 +123,16 @@ pub const MAX_STORED_WEIGHT: u64 = 128 << 20;
 /// twice its size and its weight); past it the answer is too large. A page
 /// of 50 maximal messages keeps about 450 MiB.
 pub const ANSWER_KEPT_CAP: usize = 1 << 30;
+
+/// [`ELEMENT_HARD_CAP`] of the phone apps, for a frame and a record. An app
+/// there may have 256 MB for everything, and more than one such weight can be
+/// held at once: the unread frames of the feed, and the one being read or
+/// decoded. A message of 5,000 emoji weighs 7 MB, and of a message quoting 56
+/// of them the gate keeps no more at the larger cap.
+pub const PHONE_ELEMENT_CAP: usize = 64 << 20;
+/// [`ANSWER_KEPT_CAP`] of the phone apps. A list of rooms or subscriptions
+/// past it loses parts of its records, not records (`rest::record`).
+pub const PHONE_ANSWER_KEPT_CAP: usize = 128 << 20;
 
 /// Deepest raw `Value` field kept (VALUE and EXEMPT classes).
 pub const MAX_VALUE_DEPTH: usize = 16;
@@ -772,12 +796,35 @@ pub fn weight_of(v: &Value, p: &Profile) -> u32 {
 }
 
 /// The weight of a raw value (§3.3.3 without identifier lists): string and
-/// key bytes plus [`VALUE_COST`] per value. What the transport counts against
-/// [`ELEMENT_HARD_CAP`] while it reads (through [`raw_node_weight`] and
-/// [`raw_key_weight`]), and the measure of a raw value a collection keeps.
+/// key bytes plus [`VALUE_COST`] per value: the measure of a raw value a
+/// collection keeps. The transport counts it against [`ELEMENT_HARD_CAP`]
+/// while it reads (through [`raw_node_weight`] and [`raw_key_weight`]), with
+/// [`MAP_NODE_COST`] for every object that has an entry.
 /// It reads the whole value once.
 pub fn value_weight(v: &Value) -> u64 {
     walk::weight(v)
+}
+
+/// What a kept raw value costs: [`value_weight`], and [`MAP_NODE_COST`] for
+/// every object with an entry.
+pub fn held_weight(v: &Value) -> u64 {
+    walk::weight(v).saturating_add(walk::map_nodes(v))
+}
+
+/// What the transport counts for the whole of `v`.
+#[cfg(test)]
+pub(crate) fn read_weight(v: &Value) -> u64 {
+    let nodes = match v {
+        Value::Array(a) => a.iter().map(read_weight).sum(),
+        Value::Object(o) if !o.is_empty() => {
+            MAP_NODE_COST
+                + o.iter()
+                    .map(|(k, v)| raw_key_weight(k.len()) + read_weight(v))
+                    .sum::<u64>()
+        }
+        _ => 0,
+    };
+    nodes + raw_node_weight(v.as_str().map_or(0, str::len))
 }
 
 /// [`value_weight`] counted while a value is read: a value adds
@@ -806,17 +853,44 @@ pub fn from_value_weighed<T: Bounded>(mut v: Value, p: &Profile) -> Result<(T, u
     Ok((t, w.weight))
 }
 
+/// [`from_value`], and what the model costs to keep: the walked record's
+/// weight, [`MAP_NODE_COST`] for every object with an entry in the values it
+/// keeps raw, and [`ID_ENTRY_COST`] for every field an object entry of an
+/// identifier list (a mention, a channel) can have. The cost of the fields
+/// `apart` stands beside the cost of the rest: a record sent without such a
+/// field costs exactly that much less.
+pub(crate) fn from_value_apart<T: Bounded, const N: usize>(
+    mut v: Value,
+    p: &Profile,
+    apart: [&str; N],
+) -> Result<(T, u64, [u64; N]), GateError> {
+    let w = walk::<T::Marks>(&mut v, p).inspect_err(|r| log_refused(p, r))?;
+    let parts = apart.map(|key| walk::field_cost(&v, key, p.table));
+    let (t, cost) = held(v, w, p)?;
+    Ok((
+        t,
+        parts.iter().fold(cost, |c, x| c.saturating_sub(*x)),
+        parts,
+    ))
+}
+
+fn held<T: Bounded>(v: Value, w: Walked<T::Marks>, p: &Profile) -> Result<(T, u64), GateError> {
+    let cost = u64::from(w.weight).saturating_add(walk::raw_map_nodes(&v, p.table));
+    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
+    Ok((t, cost))
+}
+
 /// The model of a borrowed network record (the DDP pump). It copies as
 /// [`walk_ref`] does: a caller that owns the value should use [`from_value`].
 pub fn from_ref<T: Bounded>(v: &Value, p: &Profile) -> Result<T, GateError> {
-    from_ref_weighed(v, p).map(|(t, _)| t)
+    from_ref_held(v, p).map(|(t, _)| t)
 }
 
-/// [`from_ref`], and the walked record's weight.
-pub fn from_ref_weighed<T: Bounded>(v: &Value, p: &Profile) -> Result<(T, u32), GateError> {
+/// [`from_ref`], and what the model costs to keep (as `from_value_apart`
+/// counts it).
+pub fn from_ref_held<T: Bounded>(v: &Value, p: &Profile) -> Result<(T, u64), GateError> {
     let (v, w) = walk_ref::<T::Marks>(v, p).inspect_err(|r| log_refused(p, r))?;
-    let t = T::from_walked(v, w.marks, w.weight).map_err(GateError::Invalid)?;
-    Ok((t, w.weight))
+    held(v, w, p)
 }
 
 /// The model of a cached record: the stored marks are taken out, the record

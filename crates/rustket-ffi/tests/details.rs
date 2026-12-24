@@ -581,6 +581,58 @@ fn message_lists_are_search_pages() {
     );
 }
 
+/// Pinned messages too heavy for one answer of 25 come in shorter pages:
+/// `next_offset` leads through all of them, each once, and ends there. So it
+/// does over a page none of whose messages is shown.
+#[test]
+fn heavy_message_lists_are_reached_to_the_end() {
+    const N: usize = 40;
+    if proxied() {
+        return;
+    }
+    let (s, _routes) = setup_details("details-heavy-lists", &[]);
+    let room = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    let chain = format!("{}0{}", r#"{"a":"#.repeat(12), "}".repeat(12));
+    let blocks: Value =
+        serde_json::from_str(&format!("[{}]", vec![chain; 1_000].join(","))).unwrap();
+    let all: Vec<Value> = (0..N)
+        .map(|i| {
+            // The first ones are of another room: asked, not shown.
+            let rid = if i < 5 { OTHER } else { MAIN };
+            let mut m = message(rid, &format!("p{i}"), T0 - i as i64, ("u-bob", "bob"), "x");
+            m["blocks"] = blocks.clone();
+            m
+        })
+        .collect();
+    s.mock.route_fn("GET", PINNED_PATH, move |r| {
+        let num = |k: &str| r.query_param(k).unwrap().parse::<usize>().unwrap();
+        let from = num("offset").min(N);
+        let items = &all[from..(from + num("count")).min(N)];
+        Reply::json(
+            200,
+            json!({"messages": items, "count": items.len(), "offset": from, "total": N, "success": true}),
+        )
+    });
+    let mut ids: Vec<String> = Vec::new();
+    let mut offset = 0;
+    let mut pages = 0;
+    loop {
+        let page = message_list(&room, MessageListKind::Pinned, offset).unwrap();
+        pages += 1;
+        ids.extend(page.hits.into_iter().map(|h| h.message_id));
+        match page.next_offset {
+            Some(next) => {
+                assert!(next > offset && next - offset < 25, "{offset} to {next}");
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    let want: Vec<String> = (5..N).map(|i| format!("p{i}")).collect();
+    assert_eq!(ids, want);
+    assert!(pages > 2, "{pages}");
+}
+
 /// The captured files: the request as the desktop's list makes it, the
 /// row (name, type, size, this server's address, time, uploader as the
 /// timeline names them, the shape); the type group and name reach the

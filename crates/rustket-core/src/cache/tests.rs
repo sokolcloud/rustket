@@ -2160,7 +2160,7 @@ fn pad(db: &CacheDb, table: &str, col: &str, cond: &str, n: usize) {
 /// The most empty objects `pad` can add to that row while its raw weight
 /// stays within `MAX_STORED_WEIGHT`.
 fn pad_within(db: &CacheDb, table: &str, col: &str, cond: &str) -> usize {
-    use rocketchat::bound::{MAX_STORED_WEIGHT, VALUE_COST, value_weight};
+    use rocketchat::bound::{MAX_STORED_WEIGHT, Stored, VALUE_COST, read_stored};
     let json: String = db
         .conn_ref()
         .query_row(
@@ -2169,7 +2169,9 @@ fn pad_within(db: &CacheDb, table: &str, col: &str, cond: &str) -> usize {
             |r| r.get(0),
         )
         .unwrap();
-    let w = value_weight(&serde_json::from_str(&json).unwrap());
+    let Stored::Kept(_, w) = read_stored(&json).unwrap() else {
+        panic!("the row is over the cap");
+    };
     let room = MAX_STORED_WEIGHT - w - "pad".len() as u64 - VALUE_COST as u64;
     (room / VALUE_COST as u64) as usize
 }

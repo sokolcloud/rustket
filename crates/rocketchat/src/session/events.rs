@@ -505,8 +505,8 @@ pub fn decode_event(msg: &DataMessage) -> Option<SessionEvent> {
 /// without a record or a raw value (ids, names, small typed payloads).
 pub(crate) const EVENT_BASE_WEIGHT: u64 = 1024;
 
-/// [`decode_event`], and the weight the event queue charges for it: the
-/// gate's weight of the records it carries (without a second walk), else
+/// [`decode_event`], and the weight the event queue charges for it: what
+/// the records it carries cost to keep ([`bound::from_ref_held`]), else
 /// [`EVENT_BASE_WEIGHT`] plus the weight of the raw value it keeps.
 pub(crate) fn decode_weighed(msg: &DataMessage) -> Option<(SessionEvent, u64)> {
     let event_name = msg.event_name().unwrap_or_default();
@@ -582,12 +582,12 @@ fn weighed(event: SessionEvent, gate_weight: u64, args: &[Value]) -> (SessionEve
         return (event, gate_weight);
     }
     let value = match &event {
-        SessionEvent::Unknown { args, .. } => bound::value_weight(args),
+        SessionEvent::Unknown { args, .. } => bound::held_weight(args),
         SessionEvent::UserData(v)
         | SessionEvent::Banner(v)
         | SessionEvent::Calendar(v)
-        | SessionEvent::Webdav(v) => bound::value_weight(v),
-        SessionEvent::UiInteraction(_) => args.first().map_or(0, bound::value_weight),
+        | SessionEvent::Webdav(v) => bound::held_weight(v),
+        SessionEvent::UiInteraction(_) => args.first().map_or(0, bound::held_weight),
         SessionEvent::Notification(n) => notification_held(n),
         _ => 0,
     };
@@ -777,7 +777,7 @@ pub(super) enum Gated {
 /// A record goes through the gate on the borrowed frame ([`bound::from_ref`],
 /// which copies only what it keeps).
 ///
-/// `weight` gains the gate's weight of each record kept.
+/// `weight` gains what each record kept costs.
 fn decode_gated(collection: &str, event: &str, args: &[Value], weight: &mut u64) -> Gated {
     let kind = event.split_once('/').map(|(_, k)| k);
     match (collection, kind) {
@@ -861,7 +861,7 @@ pub(super) fn gate<T: Bounded>(
     p: &bound::Profile,
     weight: &mut u64,
 ) -> Result<T, Gated> {
-    let (t, w) = bound::from_ref_weighed::<T>(v, p).map_err(|e| match e {
+    let (t, w) = bound::from_ref_held::<T>(v, p).map_err(|e| match e {
         bound::GateError::Refused(_) => Gated::Refused,
         bound::GateError::Invalid(e) => {
             tracing::debug!(
@@ -872,7 +872,7 @@ pub(super) fn gate<T: Bounded>(
             Gated::Other
         }
     })?;
-    *weight = weight.saturating_add(u64::from(w));
+    *weight = weight.saturating_add(w);
     Ok(t)
 }
 
@@ -1134,7 +1134,7 @@ fn notification_held(n: &DesktopNotification) -> u64 {
         + p.message.msg.len()
         + opt(&p.message.t)
         + opt(&p.audio_notification_value);
-    (strings as u64).saturating_add(p.message.content.as_ref().map_or(0, bound::value_weight))
+    (strings as u64).saturating_add(p.message.content.as_ref().map_or(0, bound::held_weight))
 }
 
 fn parse<'a, T: Deserialize<'a>>(v: &'a Value) -> Option<T> {
