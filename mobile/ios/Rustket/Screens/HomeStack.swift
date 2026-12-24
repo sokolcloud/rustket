@@ -14,7 +14,7 @@ struct HomeStack: View {
 
     var body: some View {
         let connection = account.said.key(account.state)
-        NavigationStack(path: path) {
+        PageStack(path: path) {
             RoomListScreen(app: app, account: account, onTitle: $onTitle)
                 .navigationDestination(for: HomePlace.self) { place in
                     switch place {

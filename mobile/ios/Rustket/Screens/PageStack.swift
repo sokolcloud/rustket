@@ -1,0 +1,84 @@
+import RustketKit
+import SwiftUI
+
+/// A stack whose pages are those of `path`. While something else moves, such as a search field that opens, UIKit
+/// of iOS 26 can refuse other pages ("the navigation stack will not be updated"), and SwiftUI does not ask again:
+/// the page of a tapped room would not come. So it is asked again here.
+struct PageStack<Place: Hashable, Root: View>: View {
+    @Binding var path: [Place]
+    @ViewBuilder let root: Root
+
+    @State private var pages = Pages<Place>()
+
+    var body: some View {
+        NavigationStack(
+            path: Binding(
+                get: { pages.old ?? path },
+                // The old pages are no way back that a person has taken.
+                set: { if pages.old == nil { path = $0 } })
+        ) {
+            root.background { StackFinder { pages.finder = $0 }.accessibilityHidden(true) }
+        }
+        .task(id: path) { await pages.follow(path) }
+    }
+}
+
+/// Whether UIKit shows the pages that SwiftUI was told of.
+@MainActor
+@Observable
+private final class Pages<Place: Hashable> {
+    /// For the moment in which SwiftUI goes back to them, so that the new ones are news once more.
+    private(set) var old: [Place]?
+
+    @ObservationIgnored weak var finder: UIViewController?
+    /// The last ones that came.
+    @ObservationIgnored private var shown: [Place] = []
+
+    func follow(_ path: [Place]) async {
+        old = nil
+        do {
+            for _ in 1...5 {
+                if try await haveCome(path) { return }
+                old = shown
+                try await Task.sleep(for: .milliseconds(50))
+                old = nil
+            }
+        } catch {
+            // Another path has come.
+        }
+    }
+
+    /// False: nothing moves any more, and they are not there. One in the place of another needs nothing of UIKit:
+    /// SwiftUI draws it into the page that is there.
+    private func haveCome(_ path: [Place]) async throws -> Bool {
+        var quiet = 0
+        while quiet < 10 {
+            guard let stack = finder?.navigationController else { return true }
+            if stack.viewControllers.count == path.count + 1 {
+                shown = path
+                return true
+            }
+            quiet = Self.isMoving(stack) ? 0 : quiet + 1
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        return false
+    }
+
+    private static func isMoving(_ stack: UINavigationController) -> Bool {
+        let over = stack.topViewController?.presentedViewController
+        return stack.transitionCoordinator != nil || over?.isBeingPresented == true || over?.isBeingDismissed == true
+    }
+}
+
+private struct StackFinder: UIViewControllerRepresentable {
+    let found: (UIViewController) -> Void
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
+        controller.view.isUserInteractionEnabled = false
+        found(controller)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}

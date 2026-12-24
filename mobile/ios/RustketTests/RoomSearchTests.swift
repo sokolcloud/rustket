@@ -20,7 +20,7 @@ final class RoomSearchTests: XCTestCase {
         @Bindable var cover: Cover
 
         var body: some View {
-            NavigationStack(path: $cover.path) {
+            PageStack(path: $cover.path) {
                 RoomCollection(
                     head: [], items: rooms.shown.items,
                     drawing: RowDrawing(
@@ -189,9 +189,48 @@ final class RoomSearchTests: XCTestCase {
         // Of a list under a page it is not found any more.
         pages = pages ?? way(from: list)
         let stack = try XCTUnwrap(pages)
-        try await waitUntil("the way") {
-            stack.viewControllers.count == path.count + 1 && (self.list.window != nil) == path.isEmpty
-                && stack.transitionCoordinator == nil
+        do {
+            try await waitUntil("the way to \(path.count) pages") {
+                stack.viewControllers.count == path.count + 1 && (self.list.window != nil) == path.isEmpty
+                    && stack.transitionCoordinator == nil
+            }
+        } catch {
+            XCTFail(
+                "\(stack.viewControllers.count - 1) pages; the list is \(list.window == nil ? "covered" : "there"); "
+                    + (stack.transitionCoordinator == nil ? "nothing moves" : "something moves"))
+            throw error
+        }
+    }
+
+    /// While the field opens or closes UIKit of iOS 26 refuses a page. Slowly, so that the page comes in the middle.
+    func testAPageComesAndGoesWhileTheFieldMoves() async throws {
+        pages = way(from: list)
+        defer { window.layer.speed = 1 }
+        for wait in [0, 50, 200, 1000] {
+            window.layer.speed = 0.2
+            rooms.openSearch()
+            try await Task.sleep(for: .milliseconds(wait))
+            try await go([1])
+            try await go([])
+            rooms.closeSearch()
+            try await Task.sleep(for: .milliseconds(wait))
+            try await go([1])
+            try await go([])
+            window.layer.speed = 1
+            try await settle()
+        }
+    }
+
+    /// What iOS 26 does then, on every system: it leaves the pages as they are and says nothing.
+    func testPagesThatUIKitRefusesAreAskedForAgain() async throws {
+        pages = way(from: list)
+        let refusal = try Refusal(try XCTUnwrap(pages))
+        defer { refusal.end() }
+        for (path, name) in [([1], "a page"), ([2, 3], "two others"), ([], "back")] {
+            refusal.left = 1
+            try await go(path)
+            XCTAssertEqual(refusal.left, 0, "nothing was refused: \(name)")
+            XCTAssertEqual(cover.path, path, "the app's own path is another one: \(name)")
         }
     }
 
@@ -262,4 +301,31 @@ final class RoomSearchTests: XCTestCase {
         XCTAssertNil(field.textContentType)
         XCTAssertFalse(field.isSecureTextEntry)
     }
+}
+
+/// Makes a stack refuse changes of its pages.
+@MainActor
+private final class Refusal {
+    /// So many more.
+    var left = 0
+    private let method: Method
+    private let original: IMP
+
+    init(_ stack: UINavigationController) throws {
+        typealias Set = @convention(c) (UINavigationController, Selector, NSArray, Bool) -> Void
+        let set = #selector(UINavigationController.setViewControllers(_:animated:))
+        method = try XCTUnwrap(class_getInstanceMethod(type(of: stack), set))
+        original = method_getImplementation(method)
+        let call = unsafeBitCast(original, to: Set.self)
+        let refusing: @convention(block) (UINavigationController, NSArray, Bool) -> Void = { [weak self] in
+            if let self, self.left > 0, $0 === stack {
+                self.left -= 1
+            } else {
+                call($0, set, $1, $2)
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(refusing))
+    }
+
+    func end() { method_setImplementation(method, original) }
 }

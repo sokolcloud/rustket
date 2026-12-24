@@ -108,6 +108,44 @@ final class RoomCollectionTests: XCTestCase {
         }
     }
 
+    /// At the largest text a turned phone may show a header and no room.
+    func testAHeaderAloneOnScreenHoldsTheList() throws {
+        window.frame.size.height = 200
+        window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        func show(_ above: Range<Int>) {
+            revision += 1
+            let sections = [("a", Array(above)), ("b", Array(100..<200))].map { id, numbers in
+                RoomSection(
+                    id: id, kind: nil, title: .verbatim(text: "All"),
+                    rooms: numbers.map { RoomRow($0, preview: "Hello") }, folded: nil)
+            }
+            rooms.take(RoomListSnapshot(revision: revision, filter: "", loaded: true, sections: sections))
+            controller.show(input())
+            view.layoutIfNeeded()
+        }
+        show(0..<40)
+        view.scrollToItem(at: IndexPath(item: 41, section: 0), at: .top, animated: false)
+        // The lines get their real heights as they come on screen.
+        for _ in 1...4 {
+            view.layoutIfNeeded()
+            let header = try XCTUnwrap(view.layoutAttributesForItem(at: IndexPath(item: 41, section: 0))?.frame)
+            window.frame.size.height = view.adjustedContentInset.top + header.height
+            window.layoutIfNeeded()
+            view.contentOffset.y = header.minY - view.adjustedContentInset.top
+        }
+        view.layoutIfNeeded()
+        let bar = view.contentOffset.y + view.adjustedContentInset.top
+        let seen = view.indexPathsForVisibleItems.filter {
+            (view.layoutAttributesForItem(at: $0)?.frame.maxY ?? 0) > bar + 1
+        }
+        XCTAssertEqual(seen.map(\.item), [41], "what is not behind the bar")
+        let before = try top()
+        for above in [0..<50, 0..<30, 5..<6, 0..<40] {
+            show(above)
+            XCTAssertEqual(try XCTUnwrap(y(of: before.key), "\(above)"), before.y, accuracy: 1, "\(above)")
+        }
+    }
+
     func testTheStripMovesNothingAndAtTheTopHidesNothing() throws {
         controller.show(input(covered: 60))
         XCTAssertEqual(view.contentOffset.y, -view.adjustedContentInset.top, accuracy: 0.5)

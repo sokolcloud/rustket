@@ -162,7 +162,10 @@ Rules:
 
 `HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomPlaceScreen`) and
 "My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
-who is signed in, the connection, "Log out" and "Remove workspace".
+who is signed in, the connection, "Log out" and "Remove workspace". The stack is a `PageStack`: iOS 26 can refuse
+a page while the search field opens ("the navigation stack will not be updated" in its log), and SwiftUI does not
+ask again, so the app looks whether the page has come and asks once more. A test holds every stack with a path to
+it.
 
 - **The list is a `UICollectionView`, not a `List`** (`Screens/RoomCollection.swift`). A `List` jumps when
   its rows change without an animation, and keeps its place with one only under conditions that Apple does not

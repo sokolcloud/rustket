@@ -21,6 +21,9 @@ private enum ViewSourceRules {
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
+    /// The only file with a stack that has a path.
+    static let pageStack = "Rustket/Screens/PageStack.swift"
+
     /// The file with the button whose words are grey while it is disabled.
     static let parts = "Rustket/Screens/Parts.swift"
     /// The texts that do not grow to the largest size, from the top of each file: the bar's title and buttons,
@@ -110,6 +113,9 @@ private enum ViewSourceRules {
             for size in sizes { report(size, "a text that does not grow to every size") }
         }
         forbid(#/\.environment\(\s*\\\.dynamicTypeSize\b/#, "a text that does not grow to every size")
+        if file != pageStack {
+            forbid(#/\bNavigationStack\s*\(\s*path\b/#, "a stack that is not asked again for a refused page")
+        }
         // They type the digits of the keyboard's language; a server takes 0 to 9 only.
         forbid(#/\.(?:numberPad|decimalPad|numbersAndPunctuation)\b/#, "a keyboard with other digits")
         let letters = file == avatar ? places(#/\bfunc\s+letterFont\(/#) : []
@@ -578,6 +584,10 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(source), ["Rustket/A.swift:1: a keyboard with other digits"], pad)
         }
         XCTAssertEqual(lines("a.keyboardType(.asciiCapableNumberPad)"), [])
+        let stack = "NavigationStack(\n    path: $path) { a }"
+        XCTAssertEqual(lines(stack), ["Rustket/A.swift:1: a stack that is not asked again for a refused page"])
+        XCTAssertEqual(lines(stack, file: ViewSourceRules.pageStack), [])
+        XCTAssertEqual(lines("NavigationStack { a }"), [])
     }
 
     func testNoFontHasAFixedSize() {

@@ -52,7 +52,7 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
     let scroll: ScrollViewProxy
 
     @Environment(\.coveredBelow) private var covered
-    @State private var before: CGFloat = 0
+    @State private var column = Column()
 
     private struct Room: Hashable {
         let part: Part?
@@ -60,20 +60,56 @@ struct ScrollToTyped<Part: Hashable>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        // Again with each change of the room: the system's passwords appear above the keyboard a moment later.
-        content.task(id: Room(part: part, covered: covered)) {
-            let shrinks = covered < before
-            before = covered
-            // A finger may be pulling the keyboard down.
-            guard let part, !shrinks else { return }
-            // The scroll view counts with the new room only after this change of the screen.
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-            withAnimation { scroll.scrollTo(part) }
-            // The system scrolls too, and breaks off what is under way.
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            withAnimation { scroll.scrollTo(part) }
-        }
+        content
+            .background { ColumnFinder(column: column).accessibilityHidden(true) }
+            // Again with each change of the room: the system's passwords appear above the keyboard a moment
+            // later, and a keyboard can become lower as well.
+            .task(id: Room(part: part, covered: covered)) {
+                guard let part else { return }
+                // The scroll view counts with the new room only after this change of the screen.
+                var pause = Duration.milliseconds(50)
+                // The system scrolls too, when it likes, and breaks off what is under way: so until all has
+                // been at rest for a while.
+                var (last, rests) = (column.top, 0)
+                for _ in 0..<10 where rests < 3 {
+                    do { try await Task.sleep(for: pause) } catch { return }
+                    // Also one that pulls the keyboard down.
+                    if column.isPulled { return }
+                    pause = .milliseconds(400)
+                    rests = column.top == last ? rests + 1 : 0
+                    last = column.top
+                    withAnimation { scroll.scrollTo(part) }
+                }
+            }
     }
+}
+
+/// What SwiftUI of iOS 17 does not tell of the scroll view around.
+@MainActor
+private final class Column {
+    weak var place: UIView?
+
+    private var view: UIScrollView? {
+        sequence(first: place, next: { $0?.superview }).lazy.compactMap { $0 as? UIScrollView }.first
+    }
+
+    var top: CGFloat? { view?.contentOffset.y }
+
+    /// By a finger, or still on its way after one.
+    var isPulled: Bool { view.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }
+}
+
+private struct ColumnFinder: UIViewRepresentable {
+    let column: Column
+
+    func makeUIView(context: Context) -> UIView {
+        let place = UIView()
+        place.isUserInteractionEnabled = false
+        column.place = place
+        return place
+    }
+
+    func updateUIView(_ place: UIView, context: Context) {}
 }
 
 /// Keeps what is scrolled out of the clock. From iOS 27 on the system blurs it there itself; iOS 26
