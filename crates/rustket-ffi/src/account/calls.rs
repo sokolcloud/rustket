@@ -31,7 +31,9 @@ use std::time::Instant;
 use rocketchat::models::{JoinResult, ProviderCapabilities};
 use rocketchat::rest::videoconf::provider_error;
 use rocketchat::{RestClient, ServerUrl, SessionEvent};
-use rustket_core::videoconf::{CallCard, CallsProblem, MAX_CALL_ID, VerifyError, call_url};
+use rustket_core::videoconf::{
+    CallCard, CallsProblem, MAX_CALL_ID, VerifyError, call_url, unknown_call, verify_error,
+};
 use rustket_core::workspace::ConnectionState;
 
 use super::Account;
@@ -50,8 +52,6 @@ use cards::{CallCards, CardState};
 /// and the server cancels it after 40 s.
 const RING: bool = false;
 
-/// The server's answer for a call it does not have or does not show.
-const INVALID_PARAMS: &str = "invalid-params";
 /// The server's apps are still starting: calls cannot be used yet.
 const APPS_STARTING: &str = "apps-engine-not-loaded";
 
@@ -244,15 +244,6 @@ fn failure(e: &rocketchat::Error) -> FfiError {
         return refused(Refusal::CallsNotEnabled);
     }
     FfiError::of_action(e)
-}
-
-/// The server says that it does not have the call or does not show it to the
-/// user: [`INVALID_PARAMS`], or the 404 its next major is to answer instead.
-/// Any other answer says nothing about the call: the server gives whatever
-/// went wrong inside it as a 400.
-fn unknown_call(e: &rocketchat::Error) -> bool {
-    matches!(e, rocketchat::Error::Api { status, .. } if *status == 404
-        || *status < 500 && e.api_error_code().map(str::trim) == Some(INVALID_PARAMS))
 }
 
 /// Logs a failure by its kind: the server's text and the call's id stay out.
@@ -586,8 +577,7 @@ pub(super) fn after_batch(actor: &mut Actor) {
             let result = match rest.videoconf_info(&call_id).await {
                 Ok(v) if v.id == call_id => cards::bounded(CallCard::of(&v)),
                 Ok(_) => Err(VerifyError::Refused),
-                Err(e) if unknown_call(&e) => Err(VerifyError::Refused),
-                Err(_) => Err(VerifyError::Transient),
+                Err(e) => Err(verify_error(&e)),
             };
             let _ = tx.send(Done::Call(CallDone::Info {
                 epoch,

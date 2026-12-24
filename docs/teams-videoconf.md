@@ -905,11 +905,36 @@ Consequence for Rustket: every `{uid}/video-conference` event is untrusted input
 incoming `call`/`ring` only after (1) shape validation (`action` a known string, `callId`/`uid`/`rid`
 non-empty strings ≤ 64 chars), (2) `rid` is a room in the store, (3) `GET video-conference.info`
 confirms `_id == callId`, `rid == params.rid`, `endedAt` absent, and for `call`: `type == "direct"`,
-`status == CALLING`, `createdBy._id == params.uid`; for `ring`: the current user is in `users`
+`status == CALLING`, `createdBy._id == params.uid`; for `ring`: the current user is in `users`, not
+in the call already (`canRingConferenceMember`), and the call is not over
 (cache the result per `callId`). Rate-limit popups per sender (e.g. one new call per sender per 5 s)
 and drop events while the session is not logged in. Lifecycle events (`canceled`, `end`, `join`,
 `accepted`, `rejected`, `confirmed`) only act on calls already in the local state with a matching
 `callId`, and `accepted`/`rejected` only when `params.uid` is the callee of our outgoing call.
+
+- After the check the caller is `createdBy` of the document, not `params.uid` (a `ring` may name
+  another member: `ringMember`, `addMembers`). A verified call replaces an older ringing one of
+  the same caller, never one made after it (`createdAt`).
+- The id of a group call is known to its whole room, so `end`, `canceled` and the user's own
+  `join` do not stop its `ring`: `video-conference.info` is asked again, at most once in 5 s for
+  each call (a signal that comes in between is asked about afterwards). The ring stops when the
+  document is over (`endedAt`, or a status past `STARTED`), when the user's own entry has answered
+  it (joined, or declined after `ringingAt`), or when the server refuses the document. An answer
+  that does not come leaves the ring to its 10 s, which no repeated `ring` prolongs. The server
+  rings a direct call when its caller joins, and the same join makes it `STARTED`: the `end` of the
+  40 s timer writes nothing then, the call goes on, and such a ring ends by its 10 s (the web
+  client's popup goes at once) **[code]**.
+- Each question has a number, and an answer settles only the signals it was asked for: one read
+  before the server added the user, or before the call ended, says nothing about a later signal.
+- Only `invalid-params` or a 404 says that the call is unknown (`unknown_call`); the server gives a
+  failure inside it as a 400 too. A `ring` is sent once, so after a passing failure its check is
+  repeated every 2 s while the ring is younger than 15 s (`VIDEO_CONF_RINGING_WINDOW_MS`); a `call`
+  is repeated by its caller.
+- With 3 signals waiting for their check a further one is turned away. When it comes again it takes
+  the place of one that has no request yet and came once, a `call` before a `ring`.
+- A signal the server did not confirm is ignored for 200 s together with its sender, room and
+  kind, never the call's id alone; a `ring` refused only because the user is not listed yet (or
+  may not see the call yet) is not remembered, since the server adds a member and then rings them.
 
 ### 7.6 Direct-call ringing (EE `videoconference-enterprise`)
 
@@ -962,6 +987,9 @@ subscribers when starting (`startGroup` → `notifyUsersOfRoom(…,'ring',…)`)
 `ring` unless `VideoConf_Conference_Window_Enabled` (`VideoConfManager.onVideoConfNotification`);
 in that mode `ring` is a one-shot, non-handshake ring: accept = join directly, decline =
 `video-conference.decline`, and it may ring again after a dismissal (`allowRingingAgain`).
+Rustket does not ring for that first `ring` yet: `startGroup` leaves `users` empty, so the check of
+§7.5 does not find the user in the call. It rings for `video-conference.ring`,
+`add-participants` and a direct call's caller arriving, which all list the user first **[code]**.
 Recommendation: follow the web exactly (honour `ring` only when the setting is `true`), so users
 are not rung twice by Rustket and silently by the web.
 
@@ -1378,11 +1406,12 @@ Deviations from §10, kept small for the parallel merge:
   the room and joins (`desktop::Request::JoinCall`). `start` always sends `allowRinging: true`
   like the web; the server applies `videoconf-ring-users`.
 - §7.5 hardening: nothing about existing calls changes before a signal is verified; the
-  per-caller cooldown is renewed only by verified calls, at most 3 calls wait for verification,
-  the dismissed list is bounded, and verification shares the `video-conference.info` budget of
-  the blocks (12 requests / 3 s; the server allows 15). Block info is refetched by the store
-  itself after `{rid}/videoconf` / `Resync` (not only when the row is rebuilt), and failures
-  (incl. 429) are retried after 5 s / 20 s / 60 s.
+  per-caller cooldown is renewed only by verified calls and holds back a `call`, never a `ring`, at
+  most 3 calls wait for verification, the lists of dismissed calls and of signals refused or turned
+  away are bounded, and verification shares the `video-conference.info` budget of the blocks (12 requests / 3 s; the server allows 15). Blocks
+  leave 3 of the 12 to it, and a check that finds none waits for the next. Block info is refetched
+  by the store itself after `{rid}/videoconf` / `Resync` (not only when the row is rebuilt);
+  passing failures (incl. 429) are retried after 5 s / 20 s / 60 s, a refusal is not.
 - Not done: the "a discussion for this message already exists" warning (§6.2), the delete
   confirmation text for `discussion-created` messages (§6.4), patching a stale `drid` in the
   timeline (the Discussions panel drops it after `rooms.info` fails), conference-window mode

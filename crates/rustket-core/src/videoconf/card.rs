@@ -164,18 +164,25 @@ pub fn call_url(server: &ServerUrl, call_id: &str, url: &str) -> Option<String> 
     }
 }
 
-/// What a failed `video-conference.info` says about the call. Only a definite
-/// client-error answer (no such call, invalid params) is a refusal, which makes
-/// an incoming signal count as forged; anything else is retried.
+/// The server's answer for a call it does not have or does not show.
+const INVALID_PARAMS: &str = "invalid-params";
+
+/// The server says that it does not have the call or does not show it to the
+/// user: [`INVALID_PARAMS`], or the 404 its next major is to answer instead.
+/// Any other answer says nothing about the call: the server gives whatever
+/// went wrong inside it as a 400.
+pub fn unknown_call(e: &rocketchat::Error) -> bool {
+    matches!(e, rocketchat::Error::Api { status, .. } if *status == 404
+        || *status < 500 && e.api_error_code().map(str::trim) == Some(INVALID_PARAMS))
+}
+
+/// What a failed `video-conference.info` says about the call: a refusal makes
+/// an incoming signal count as forged, anything else is asked again.
 pub fn verify_error(e: &rocketchat::Error) -> VerifyError {
-    use rocketchat::Error as E;
-    match e {
-        E::Api { status, .. } | E::Status { status, .. }
-            if (400..500).contains(status) && !matches!(status, 401 | 408 | 429) =>
-        {
-            VerifyError::Refused
-        }
-        _ => VerifyError::Transient,
+    if unknown_call(e) {
+        VerifyError::Refused
+    } else {
+        VerifyError::Transient
     }
 }
 
@@ -413,26 +420,30 @@ mod tests {
         }
     }
 
+    /// The server answers a failure inside it with 400 as well.
     #[test]
     fn only_definite_refusals_dismiss_a_call() {
-        let api = |status| api(status, "invalid-params");
-        assert_eq!(verify_error(&api(400)), VerifyError::Refused);
-        assert_eq!(
-            verify_error(&rocketchat::Error::Status {
+        for e in [api(400, "invalid-params"), api(404, "Resource not found")] {
+            assert_eq!(verify_error(&e), VerifyError::Refused, "{e:?}");
+        }
+        for e in [
+            api(400, "connection pool closed"),
+            api(400, "error-invalid-room"),
+            api(403, "unauthorized"),
+            api(429, "error-too-many-requests"),
+            api(500, "invalid-params"),
+            // A proxy's own page.
+            rocketchat::Error::Status {
                 status: 404,
-                body: String::new()
-            }),
-            VerifyError::Refused
-        );
-        assert_eq!(verify_error(&api(500)), VerifyError::Transient);
-        assert_eq!(verify_error(&api(429)), VerifyError::Transient);
-        assert_eq!(
-            verify_error(&rocketchat::Error::RateLimited {
+                body: String::new(),
+            },
+            rocketchat::Error::RateLimited {
                 retry_after: None,
-                message: None
-            }),
-            VerifyError::Transient
-        );
+                message: None,
+            },
+        ] {
+            assert_eq!(verify_error(&e), VerifyError::Transient, "{e:?}");
+        }
     }
 
     #[test]

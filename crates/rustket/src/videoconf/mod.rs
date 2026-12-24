@@ -156,8 +156,11 @@ impl Calls {
             uid: info.creator_id().unwrap_or_default().to_owned(),
             rid: info.rid.clone(),
         };
-        mgr.on_signal(signal, true, now);
-        mgr.on_verified(&info.id, Ok(info), now);
+        for c in mgr.on_signal(signal, true, now) {
+            if let CallCommand::FetchInfo { call_id, number } = c {
+                mgr.on_verified(&call_id, number, Ok(info), now);
+            }
+        }
     }
 }
 
@@ -166,8 +169,8 @@ pub enum Message {
     Action(ServerId, CallAction),
     /// `video-conference.info` for a block.
     Info(ServerId, String, Res<VideoConference>),
-    /// `video-conference.info` verifying an incoming signal.
-    Verified(ServerId, String, Res<VideoConference>),
+    /// `video-conference.info` about an incoming call, the question's number.
+    Verified(ServerId, String, u64, Res<VideoConference>),
     Capabilities(ServerId, String, Res<ProviderCapabilities>),
     /// "Start call" in the start dialog.
     Confirm,
@@ -271,13 +274,13 @@ pub fn update(app: &mut App, msg: Message) -> Out {
             if let Some(s) = app.servers.get_mut(&sid) {
                 s.workspace.videoconf_mut().finish(
                     &call_id,
-                    r.map_err(|e| e.to_string()),
+                    r.map_err(|e| verify_error(e.error())),
                     Instant::now(),
                 );
             }
             (Task::none(), Vec::new())
         }
-        Message::Verified(sid, call_id, r) => {
+        Message::Verified(sid, call_id, number, r) => {
             let now = Instant::now();
             if let (Ok(info), Some(s)) = (&r, app.servers.get_mut(&sid)) {
                 s.workspace
@@ -288,7 +291,8 @@ pub fn update(app: &mut App, msg: Message) -> Out {
             if let Err(e) = &r {
                 tracing::debug!(error = %e, "video-conference.info for an incoming call failed");
             }
-            let cmds = app.calls.server(&sid).mgr.on_verified(&call_id, info, now);
+            let mgr = &mut app.calls.server(&sid).mgr;
+            let cmds = mgr.on_verified(&call_id, number, info, now);
             run(app, &sid, cmds)
         }
         Message::Capabilities(sid, rid, r) => {
@@ -673,23 +677,23 @@ fn run(app: &mut App, sid: &ServerId, cmds: Vec<CallCommand>) -> Out {
     let mut fx = Vec::new();
     for c in cmds {
         match c {
-            CallCommand::FetchInfo(id) => {
+            CallCommand::FetchInfo { call_id, number } => {
                 // Shares the server's `video-conference.info` rate limit with
-                // the blocks; without budget the caller's next `call` retries.
+                // the blocks; without budget the question waits for a tick.
                 let allowed = app
                     .servers
                     .get_mut(sid)
                     .is_some_and(|s| s.workspace.videoconf_mut().try_acquire(Instant::now()));
                 if !allowed {
-                    app.calls.server(sid).mgr.drop_unverified(&id);
+                    app.calls.server(sid).mgr.wait_for_budget(number);
                     continue;
                 }
-                let (s2, c2) = (sid.clone(), id.clone());
+                let (s2, c2) = (sid.clone(), call_id.clone());
                 tasks.push(wrap(rest_task(
                     app,
                     sid,
                     move |rest| async move { rest.videoconf_info(&c2).await },
-                    move |r| Message::Verified(s2, id, r),
+                    move |r| Message::Verified(s2, call_id, number, r),
                 )));
             }
             CallCommand::Publish {
@@ -889,6 +893,7 @@ pub fn fetch_wanted(app: &mut App) -> Task<crate::message::Message> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use rustket_core::videoconf::INFO_RATE;
 
     #[test]
     fn call_alerts_follow_prefs_and_busy() {
@@ -938,6 +943,48 @@ mod tests {
         assert!(!alerts_for(&ws, &prefs, false).sound);
         ws.apply_user_status("me", Some("me"), UserStatus::Busy, None);
         assert!(!alerts_for(&ws, &prefs, false).notify);
+    }
+
+    /// Without request budget the check of an incoming call waits for it
+    /// instead of being given up.
+    #[test]
+    fn a_check_without_budget_waits() {
+        use crate::app::{Flags, SecretsMode};
+        let (mut app, _) = App::new(Flags {
+            ephemeral: true,
+            secrets: SecretsMode::Memory,
+            open_urls: false,
+            ..Flags::default()
+        });
+        let entry = rustket_core::config::ServerEntry::new("http://localhost:3999", "One");
+        let sid = app.config.add_server(entry.clone());
+        let s = crate::workspace::ServerState::from_entry(&entry, &Default::default()).unwrap();
+        app.servers.insert(sid.clone(), s);
+        let spend = |app: &mut App, now: Instant| {
+            let store = app.servers.get_mut(&sid).unwrap().workspace.videoconf_mut();
+            (0..INFO_RATE).filter(|_| store.try_acquire(now)).count()
+        };
+        // Requests of a later time stay counted however long the test takes.
+        let later = Instant::now() + Duration::from_secs(3600);
+        assert_eq!(spend(&mut app, later), INFO_RATE);
+        let mgr = &mut app.calls.server(&sid).mgr;
+        mgr.set_me("me");
+        let signal = rocketchat::models::VideoConfSignal {
+            action: VideoConfAction::Call,
+            call_id: "c1".into(),
+            uid: "bob".into(),
+            rid: "R".into(),
+        };
+        let cmds = mgr.on_signal(signal, true, Instant::now());
+        let _ = run(&mut app, &sid, cmds);
+        assert!(app.calls.active(), "the ticks go on");
+        // A later tick puts the question again and spends a request on it.
+        let s = app.servers.get_mut(&sid).unwrap();
+        *s.workspace.videoconf_mut() = Default::default();
+        let before = Instant::now();
+        let _ = update(&mut app, Message::Tick);
+        assert!(app.calls.active());
+        assert_eq!(spend(&mut app, before), INFO_RATE - 1);
     }
 
     #[test]
