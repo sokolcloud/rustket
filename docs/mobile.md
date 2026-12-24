@@ -621,7 +621,10 @@ the notice.
   Token link (`ConfirmAccount`). A web app that is already signed in in
   that browser hands over its own session at once, without the button. The
   address limits above hold here too. By the server's source
-  (`docs/protocol.md`, Login services); not run live.
+  (`docs/protocol.md`, Login services), and run live on the desktop, which
+  takes the same way, against the dev server on 2026-12-24 (services in
+  `popup` and in `redirect` style, the modern flow on and off, cancelling,
+  a second attempt, signing out and in again); not run live on a phone.
 - A pending browser login lives only in the process: when the system ends
   the app while the browser is in front, the return link after the cold
   start is `Ignored`; ask the user to sign in again.
@@ -8222,8 +8225,9 @@ on screen again after `set_visible(true)` (`Room.message_shown`).
   mobile authentication session sees the web-app session the SAML login
   left in the browser.
 - Popup-style custom OAuth in the modern flow goes through the web app
-  (Browser login, above). Not verified: the whole sign-in against a server,
-  and that an Android browser tab keeps `window.opener` for the pop-up (on
+  (Browser login, above). Not verified: the whole sign-in on a phone (it was
+  run live on the desktop only), and that an Android browser tab keeps
+  `window.opener` for the pop-up (on
   an iPhone simulator `window.open`, `window.opener`, `postMessage` and the
   child's `close()` work inside the system's sign-in window).
 - The modern OAuth flow needs an account whose address is the server's

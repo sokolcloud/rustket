@@ -119,6 +119,12 @@ login.pending_help:
   es: "Termina de iniciar sesión en la ventana del navegador. Rustket continuará automáticamente cuando el navegador abra el enlace rocketchat://."
   th: "ลงชื่อเข้าใช้ให้เสร็จในหน้าต่างเบราว์เซอร์ Rustket จะดำเนินการต่อโดยอัตโนมัติเมื่อเบราว์เซอร์เปิดลิงก์ rocketchat://"
   zh: "请在浏览器窗口中完成登录。浏览器打开 rocketchat:// 链接后，Rustket 会自动继续。"
+login.pending_press_again:
+  en: "On the server's page in the browser, press the “%{service}” button once more and finish signing in there; if you are already signed in on that page, there is nothing to press. Rustket continues automatically when the browser opens the rocketchat:// link."
+  ru: "На странице сервера в браузере нажмите кнопку «%{service}» ещё раз и завершите вход там; если на этой странице вы уже вошли, нажимать ничего не нужно. Rustket продолжит автоматически, когда браузер откроет ссылку rocketchat://."
+  es: "En la página del servidor en el navegador, pulsa otra vez el botón «%{service}» y termina de iniciar sesión allí; si ya has iniciado sesión en esa página, no hay que pulsar nada. Rustket continuará automáticamente cuando el navegador abra el enlace rocketchat://."
+  th: "ในหน้าของเซิร์ฟเวอร์ในเบราว์เซอร์ ให้กดปุ่ม “%{service}” อีกครั้งแล้วลงชื่อเข้าใช้ให้เสร็จที่นั่น หากคุณลงชื่อเข้าใช้ในหน้านั้นอยู่แล้วก็ไม่ต้องกดอะไร Rustket จะดำเนินการต่อโดยอัตโนมัติเมื่อเบราว์เซอร์เปิดลิงก์ rocketchat://"
+  zh: "请在浏览器中的服务器页面上再次点击“%{service}”按钮，并在那里完成登录；如果您已在该页面登录，则无需点击。浏览器打开 rocketchat:// 链接后，Rustket 会自动继续。"
 login.pending_polling:
   en: "Finish signing in in the browser window. Rustket is waiting for the server (up to 5 minutes)."
   ru: "Завершите вход в окне браузера. Rustket ждёт ответа сервера (до 5 минут)."

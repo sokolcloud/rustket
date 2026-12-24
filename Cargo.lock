@@ -2512,8 +2512,6 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "234ca1c2cec4155055f68fa5fad1b5242c496ac8238d80a259bca382fb44a102"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -2570,8 +2568,6 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c267596d742714b1853cc10c3983a367762816fc4836bd3b79f76ce76787d6f8"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -5425,6 +5421,7 @@ dependencies = [
  "iced_tiny_skia",
  "lucide-icons",
  "thiserror 2.0.21",
+ "tiny-skia",
  "toml 1.2.1+spec-1.1.0",
  "unicode-properties",
  "unicode-segmentation",

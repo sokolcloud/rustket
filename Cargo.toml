@@ -13,7 +13,7 @@ members = [
     "crates/rustket-mock-rc",
 ]
 # Patched dependencies (vendor/*/README.rustket.md) are not workspace members.
-exclude = ["vendor/cosmic-text", "vendor/winit"]
+exclude = ["vendor/cosmic-text", "vendor/iced_graphics", "vendor/iced_tiny_skia", "vendor/winit"]
 
 [workspace.package]
 version = "0.5.4"
@@ -61,3 +61,8 @@ winit = { path = "vendor/winit" }
 # cosmic-text with cures for texts that ended the client or took far longer than
 # their length explains; vendor/cosmic-text/README.rustket.md has the diff.
 cosmic-text = { path = "vendor/cosmic-text" }
+# iced's software renderer, which painted shadows over pixels it had not cleared, and its text
+# editor, which ended the client on some right-to-left lines; vendor/iced_tiny_skia/README.rustket.md
+# and vendor/iced_graphics/README.rustket.md have the diffs.
+iced_graphics = { path = "vendor/iced_graphics" }
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

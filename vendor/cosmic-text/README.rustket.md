@@ -2,13 +2,14 @@
 
 This is cosmic-text 0.15.0 as published on crates.io (`Cargo.toml`, licences, change log and
 sources as shipped) with changes, each marked "Rustket patch", in
-`src/shape.rs`, `src/font/system.rs`, `src/font/fallback/mod.rs` and `src/edit/editor.rs`.
+`src/shape.rs`, `src/font/system.rs`, `src/font/fallback/mod.rs`, `src/edit/editor.rs` and
+`src/buffer.rs`.
 Left out are the fonts, samples, screenshots, tests, benchmarks, scripts and `Cargo.lock`. The root
 `Cargo.toml` wires it in for every build and keeps it out of the workspace:
 
 ```toml
 [workspace]
-exclude = ["vendor/cosmic-text", "vendor/winit"]
+exclude = ["vendor/cosmic-text", "vendor/iced_graphics", "vendor/iced_tiny_skia", "vendor/winit"]
 
 [patch.crates-io]
 cosmic-text = { path = "vendor/cosmic-text" }
@@ -37,6 +38,9 @@ What holds now:
   starts at that width.
 - The line of an editor's cursor is laid out also while it is scrolled out of view: iced's editor
   panics without its layout after an edit there.
+- Home, End, and a click beside a line or under the last one go to the start or the end of the line's
+  text. The release takes the glyph drawn first or last for them, which in a line of both directions
+  is one from its middle: Home in a Hebrew line that begins with 123 went behind the 2.
 
 What a line costs, in `shape_run`:
 
@@ -65,6 +69,112 @@ it and hold the rest.
 ## The diff
 
 ```diff
+--- cosmic-text-0.15.0/src/buffer.rs
++++ vendor/cosmic-text/src/buffer.rs
+@@ -94,6 +94,18 @@
+     }
+ }
+ 
++/// Rustket patch: the cursors (index and affinity) at the start and at the end of the text of a
++/// visual line. Its glyphs stand in the order they are drawn: in a line of both directions the
++/// first and the last one may belong to the middle of the text.
++fn line_ends(glyphs: &[LayoutGlyph]) -> ((usize, Affinity), (usize, Affinity)) {
++    let start = glyphs.iter().map(|glyph| glyph.start).min();
++    let end = glyphs.iter().map(|glyph| glyph.end).max();
++    (
++        (start.unwrap_or(0), Affinity::After),
++        end.map_or((0, Affinity::After), |end| (end, Affinity::Before)),
++    )
++}
++
+ /// An iterator of visible text lines, see [`LayoutRun`]
+ #[derive(Debug)]
+ pub struct LayoutRunIter<'b> {
+@@ -907,13 +919,13 @@
+                 let mut new_cursor_affinity = Affinity::After;
+ 
+                 let mut first_glyph = true;
++                let mut before_line = false;
+ 
+                 'hit: for (glyph_i, glyph) in run.glyphs.iter().enumerate() {
+                     if first_glyph {
+                         first_glyph = false;
+                         if (run.rtl && x > glyph.x) || (!run.rtl && x < 0.0) {
+-                            new_cursor_glyph = 0;
+-                            new_cursor_char = 0;
++                            before_line = true;
+                         }
+                     }
+                     if x >= glyph.x && x <= glyph.x + glyph.w {
+@@ -957,11 +969,10 @@
+                         new_cursor.affinity = new_cursor_affinity;
+                     }
+                     None => {
+-                        if let Some(glyph) = run.glyphs.last() {
+-                            // Position at end of line
+-                            new_cursor.index = glyph.end;
+-                            new_cursor.affinity = Affinity::Before;
+-                        }
++                        // Rustket patch: beside the line, at the start or the end of its text.
++                        let (start, end) = line_ends(run.glyphs);
++                        (new_cursor.index, new_cursor.affinity) =
++                            if before_line { start } else { end };
+                     }
+                 }
+ 
+@@ -969,11 +980,9 @@
+ 
+                 break;
+             } else if runs.peek().is_none() && y > run.line_y {
+-                let mut new_cursor = Cursor::new(run.line_i, 0);
+-                if let Some(glyph) = run.glyphs.last() {
+-                    new_cursor = run.cursor_from_glyph_right(glyph);
+-                }
+-                new_cursor_opt = Some(new_cursor);
++                // Rustket patch: as above, the end of the text.
++                let (_, (index, affinity)) = line_ends(run.glyphs);
++                new_cursor_opt = Some(Cursor::new_with_affinity(run.line_i, index, affinity));
+             }
+         }
+ 
+@@ -1007,12 +1016,8 @@
+ 
+                 let (new_index, new_affinity) =
+                     layout_line.glyphs.get(layout_cursor.glyph).map_or_else(
+-                        || {
+-                            layout_line
+-                                .glyphs
+-                                .last()
+-                                .map_or((0, Affinity::After), |glyph| (glyph.end, Affinity::Before))
+-                        },
++                        // Rustket patch: the end of the text, see `line_ends`.
++                        || line_ends(&layout_line.glyphs).1,
+                         |glyph| (glyph.start, Affinity::After),
+                     );
+ 
+@@ -1157,17 +1162,11 @@
+                 )?;
+             }
+             Motion::Home => {
+-                let mut layout_cursor = self.layout_cursor(font_system, cursor)?;
+-                layout_cursor.glyph = 0;
+-                #[allow(unused_assignments)]
+-                {
+-                    (cursor, cursor_x_opt) = self.cursor_motion(
+-                        font_system,
+-                        cursor,
+-                        cursor_x_opt,
+-                        Motion::LayoutCursor(layout_cursor),
+-                    )?;
+-                }
++                // Rustket patch: the start of the text, see `line_ends`.
++                let layout_cursor = self.layout_cursor(font_system, cursor)?;
++                let layout = self.line_layout(font_system, layout_cursor.line)?;
++                let layout_line = layout.get(layout_cursor.layout).or(layout.last())?;
++                (cursor.index, cursor.affinity) = line_ends(&layout_line.glyphs).0;
+                 cursor_x_opt = None;
+             }
+             Motion::SoftHome => {
 --- cosmic-text-0.15.0/src/edit/editor.rs
 +++ vendor/cosmic-text/src/edit/editor.rs
 @@ -284,6 +284,12 @@

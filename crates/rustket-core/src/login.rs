@@ -13,6 +13,7 @@ use rocketchat::models::{LoginServiceConfig, LoginServiceKind, ServerInfo};
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::tls::Fingerprint;
 use rocketchat::{Error as RcError, RestClient, ServerUrl};
+use tokio::sync::watch;
 
 use crate::deeplink::PendingKind;
 use crate::session::tls_for;
@@ -338,18 +339,39 @@ pub async fn poll_login(
     rest: &RestClient,
     request: LoginRequest,
 ) -> rocketchat::Result<LoginResult> {
+    let (_stop, stopped) = watch::channel(());
+    match poll_login_until_stopped(rest, &request, stopped).await {
+        Some(result) => result,
+        // The sender lives as long as the poll.
+        None => Err(RcError::Timeout("browser login")),
+    }
+}
+
+/// [`poll_login`] that ends when the sender of `stop` is dropped: at once while
+/// it waits, but never within a request, since the server may already have made
+/// the login. `None` when it was stopped without one; a login that was made
+/// nevertheless is for the caller to use or to sign out.
+pub async fn poll_login_until_stopped<T>(
+    rest: &RestClient,
+    request: &LoginRequest,
+    mut stop: watch::Receiver<T>,
+) -> Option<rocketchat::Result<LoginResult>> {
     let started = Instant::now();
     let mut delay = Duration::from_secs(2);
     loop {
-        tokio::time::sleep(delay).await;
-        match rest.login(&request, None).await {
-            Ok(r) => return Ok(r),
-            Err(e @ RcError::TwoFactorRequired(_)) => return Err(e),
-            Err(e) if e.is_certificate_error() => return Err(e),
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            () = async { while stop.changed().await.is_ok() {} } => return None,
+        }
+        match rest.login(request, None).await {
+            Ok(r) => return Some(Ok(r)),
+            Err(_) if stop.has_changed().is_err() => return None,
+            Err(e @ RcError::TwoFactorRequired(_)) => return Some(Err(e)),
+            Err(e) if e.is_certificate_error() => return Some(Err(e)),
             Err(e) => tracing::debug!(error = %e, "login poll: not finished yet"),
         }
         if started.elapsed() >= POLL_LIMIT {
-            return Err(RcError::Timeout("browser login"));
+            return Some(Err(RcError::Timeout("browser login")));
         }
         delay = (delay.mul_f32(1.5)).min(Duration::from_secs(10));
     }

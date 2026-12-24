@@ -91,6 +91,9 @@ builds the sandboxed Mac App Store flavor; it refuses `self-update` at compile t
   diff in `vendor/winit/README.rustket.md`; drop it once iced's winit has no such symbols.
 - `vendor/cosmic-text` (all builds, wired the same way) is the text engine iced uses, with
   cures for texts that ended or froze the client; not edited beyond the diff in its `README.rustket.md`.
+- `vendor/iced_tiny_skia` and `vendor/iced_graphics` (all builds, wired the same way) are iced's
+  software renderer, with cures for frames drawn in parts, and its text editor's cursor and
+  selection among both directions; not edited beyond the diffs in their `README.rustket.md`.
 - Entitlements (`packaging/macos/rustket-mas.entitlements`) are exactly app-sandbox,
   network.client, files.user-selected.read-write and the identity keys; adding one is a review
   decision.

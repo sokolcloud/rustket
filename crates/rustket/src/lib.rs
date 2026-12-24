@@ -48,6 +48,9 @@ pub mod legal;
 pub mod link_handover;
 pub mod locales;
 pub mod logging;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod login_mock;
 #[cfg(target_os = "macos")]
 pub mod macos_events;
 pub mod message;

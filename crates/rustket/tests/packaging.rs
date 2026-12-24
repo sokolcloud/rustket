@@ -1817,6 +1817,8 @@ fn cosmic_text_patch() {
         "src/shape.rs",
         "src/font/system.rs",
         "src/font/fallback/mod.rs",
+        "src/edit/editor.rs",
+        "src/buffer.rs",
     ] {
         assert!(
             read(&format!("vendor/cosmic-text/{file}")).contains("Rustket patch"),
@@ -2005,4 +2007,73 @@ fn altool_result_script() {
         0
     ));
     assert!(run(&format!("note {{not json}}\n{ok}\n"), 0));
+}
+
+#[test]
+fn iced_patches() {
+    let manifest: toml::Table = toml::from_str(&read("Cargo.toml")).unwrap();
+    let exclude = manifest["workspace"]["exclude"].as_array().unwrap();
+    let lock: toml::Table = toml::from_str(&read("Cargo.lock")).unwrap();
+    for (name, files) in [
+        (
+            "iced_tiny_skia",
+            &[
+                "src/engine.rs",
+                "src/layer.rs",
+                "src/lib.rs",
+                "src/primitive.rs",
+                "src/raster.rs",
+                "src/text.rs",
+                "src/window/compositor.rs",
+            ][..],
+        ),
+        (
+            "iced_graphics",
+            &[
+                "src/damage.rs",
+                "src/text.rs",
+                "src/text/editor.rs",
+                "src/text/paragraph.rs",
+            ][..],
+        ),
+    ] {
+        let dir = format!("vendor/{name}");
+        assert_eq!(
+            manifest["patch"]["crates-io"][name]["path"].as_str(),
+            Some(dir.as_str())
+        );
+        assert!(exclude.iter().any(|e| e.as_str() == Some(&dir)), "{name}");
+
+        let vendored: toml::Table = toml::from_str(&read(&format!("{dir}/Cargo.toml"))).unwrap();
+        let version = vendored["package"]["version"].as_str().unwrap();
+        // One version in the whole program, and that is the copy.
+        let entries: Vec<_> = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"].as_str() == Some(name))
+            .collect();
+        assert_eq!(entries.len(), 1, "{name}");
+        assert_eq!(entries[0]["version"].as_str(), Some(version));
+        assert!(
+            entries[0].get("source").is_none(),
+            "Cargo.lock uses the path source of {name}"
+        );
+
+        assert!(read(&format!("{dir}/LICENSE")).contains("Héctor Ramón"));
+        let readme = read(&format!("{dir}/README.rustket.md"));
+        assert!(readme.contains(&format!("{name} {version}")));
+        assert!(readme.contains("```diff\n"));
+        for file in files {
+            assert!(
+                read(&format!("{dir}/{file}")).contains("Rustket patch"),
+                "{dir}/{file}"
+            );
+            assert!(
+                readme.contains(&format!("+++ {dir}/{file}\n")),
+                "{dir}/{file}"
+            );
+        }
+        assert_eq!(readme.matches("\n+++ vendor/").count(), files.len());
+    }
 }

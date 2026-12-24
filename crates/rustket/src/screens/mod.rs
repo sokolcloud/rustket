@@ -17,6 +17,10 @@ use iced::{Alignment, Element, Length};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_6, TEXT_BODY, TEXT_HEADLINE, font_semibold};
 
+/// Width of the centred cards that stand alone in the window: the add-server,
+/// login and terms screens.
+pub const CARD_WIDTH: f32 = 440.0;
+
 /// Centred card used by the add-server and login screens.
 pub fn card<'a, M: 'a>(
     title: String,
@@ -44,7 +48,7 @@ pub fn card<'a, M: 'a>(
     }
     let card = container(column![head, body].spacing(SPACE_6).width(Length::Fill))
         .padding(32)
-        .max_width(440)
+        .max_width(CARD_WIDTH)
         .style(style::container_card);
     container(iced::widget::scrollable(
         container(card).center_x(Length::Fill).padding(SPACE_6),

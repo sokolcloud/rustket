@@ -8,13 +8,14 @@
 use std::process::Command;
 
 use iced::advanced::graphics::text::cosmic_text as engine;
+use iced::advanced::input_method;
 use iced::advanced::renderer::{self as adv_renderer, Headless};
 use iced::advanced::text::{self as adv_text, Renderer as _};
 use iced::advanced::{Clipboard, clipboard};
 use iced::widget::{container, scrollable, text, text_editor, text_input};
 use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, alignment,
-    keyboard, mouse,
+    keyboard, mouse, window,
 };
 use iced_runtime::user_interface::{Cache, UserInterface};
 
@@ -127,6 +128,30 @@ const OTHER_ORDER: [&str; 5] = [
     "\u{a75}\u{9cb}\u{200c}\u{ccb}",
 ];
 
+/// Lines that do not start with the glyph drawn first, or do not end with the
+/// one drawn last.
+fn numbers_among_letters() -> Vec<String> {
+    let mut all: Vec<String> = [
+        "123 שלום",
+        "12",
+        "שלום 123",
+        "שלום 123 עולם 45",
+        "123 سلام ٤٥٦",
+        "abc אבג",
+        "אבג abc",
+        "אבג abc 12 דהו",
+        "שלום\n4567 שלום\n\n89",
+        "(12) שלום",
+        "\u{200f}123",
+    ]
+    .map(String::from)
+    .to_vec();
+    // Wrapped, with numbers at the starts of several lines.
+    all.push("12345 שלום 67890 ".repeat(6));
+    all.push("1234567890".repeat(6) + " שלום");
+    all
+}
+
 fn all_texts() -> Vec<String> {
     let mut all = mixed_directions();
     all.extend(OTHER_ORDER.map(String::from));
@@ -140,10 +165,10 @@ fn all_texts() -> Vec<String> {
             "\u{301}\u{302}",
             "\t",
             "\u{1f}א\u{1f}b",
-            "123 שלום",
         ]
         .map(String::from),
     );
+    all.extend(numbers_among_letters());
     all
 }
 
@@ -211,6 +236,7 @@ const VIEWS: &[(&str, View)] = &[
         )));
         editor(&mut content);
     }),
+    ("editor-walked", walked),
 ];
 
 /// The child half of [`run_cases`]: draws one text in one view.
@@ -499,6 +525,42 @@ fn editor(content: &mut text_editor::Content) {
     show(content);
 }
 
+/// An editor with the cursor at every place of `s`, alone, with text of an
+/// input method and as the end of a selection from three other places.
+fn walked(s: &str) {
+    use text_editor::{Cursor, Position};
+    let mut content = text_editor::Content::with_text(s);
+    let places: Vec<Position> = s
+        .split('\n')
+        .enumerate()
+        .flat_map(|(line, text)| {
+            let ends = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+            ends.map(move |column| Position { line, column })
+        })
+        .collect();
+    let mut compose = click().to_vec();
+    compose.push(Event::InputMethod(input_method::Event::Opened));
+    compose.push(Event::InputMethod(input_method::Event::Preedit(
+        "3 של".into(),
+        Some(1..2),
+    )));
+    for position in &places {
+        for from in [
+            None,
+            Some(0),
+            Some(places.len() / 2),
+            Some(places.len() - 1),
+        ] {
+            content.move_to(Cursor {
+                position: *position,
+                selection: from.map(|i: usize| places[i]),
+            });
+            let field = text_editor(&content).on_action(|_| M::Edit).width(150.0);
+            drive(field.into(), &compose, None);
+        }
+    }
+}
+
 const PLAIN_VIEWS: [&str; 7] = [
     "plain",
     "centred",
@@ -563,6 +625,225 @@ fn inputs_and_editors_take_any_text() {
     texts.extend(right_to_left());
     texts.extend(deep_nesting().into_iter().step_by(7));
     run_cases(&views, &texts);
+}
+
+/// The cursor may stand anywhere in a line of both directions.
+#[test]
+fn a_cursor_among_numbers_and_letters() {
+    run_cases(
+        &["editor-set", "editor-pasted", "editor-walked"],
+        &numbers_among_letters(),
+    );
+}
+
+/// In a right-to-left line the cursor stands where its text is drawn, and what
+/// is selected is marked, no more.
+#[test]
+fn the_cursor_stands_at_its_letter() {
+    use adv_text::Editor as _;
+    use adv_text::editor::{Cursor, Position, Selection};
+    let _ = renderer();
+    let selection = |text: &str, from: Option<usize>, to: usize| {
+        let mut editor = <iced::Renderer as adv_text::Renderer>::Editor::with_text(text);
+        editor.update(
+            Size::new(300.0, 100.0),
+            rustket_ui::theme::font_regular(),
+            Pixels(TEXT_SIZE),
+            adv_text::LineHeight::default(),
+            adv_text::Wrapping::Word,
+            &mut adv_text::highlighter::PlainText,
+        );
+        let at = |column| Position { line: 0, column };
+        editor.move_to(Cursor {
+            position: at(to),
+            selection: from.map(at),
+        });
+        editor.selection()
+    };
+    let caret = |text, index| match selection(text, None, index) {
+        Selection::Caret(point) => point.x,
+        Selection::Range(_) => panic!("a selection"),
+    };
+    let marked = |text, from, to| match selection(text, Some(from), to) {
+        Selection::Range(parts) => parts,
+        Selection::Caret(_) => panic!("no selection"),
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.2;
+
+    // Drawn as "ABC 123" at the right edge of the field, each letter to the
+    // left of the one before it.
+    let text = "123 אבג";
+    let digits: Vec<f32> = (0..=3).map(|i| caret(text, i)).collect();
+    assert!(digits.windows(2).all(|w| w[0] < w[1]), "{digits:?}");
+    // At the start of the line, inside the field.
+    assert!(near(digits[3], 299.0), "{digits:?}");
+    let letters: Vec<f32> = [4, 6, 8, 10].map(|i| caret(text, i)).to_vec();
+    assert!(letters[0] < digits[0], "{letters:?} {digits:?}");
+    assert!(letters.windows(2).all(|w| w[0] > w[1]), "{letters:?}");
+
+    let number = marked(text, 0, 3);
+    assert_eq!(number.len(), 1);
+    assert!(near(number[0].x, digits[0]) && near(number[0].width, 300.0 - digits[0]));
+    // The last digit and the first letter do not touch.
+    let both = marked(text, 2, 6);
+    assert_eq!(both.len(), 2, "{both:?}");
+    let all = marked(text, 0, text.len());
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(near(all[0].x, letters[3]) && near(all[0].width, 300.0 - letters[3]));
+
+    // Left to right nothing is new.
+    let plain: Vec<f32> = (0..=7).map(|i| caret("abc def", i)).collect();
+    assert!(plain[0] == 0.0 && plain.windows(2).all(|w| w[0] < w[1]));
+    let word = marked("abc def", 4, 7);
+    assert!(
+        word.len() == 1 && near(word[0].x, plain[4]) && near(word[0].width, plain[7] - plain[4])
+    );
+}
+
+/// Pixels of the cursor that are seen in a focused editor 300 pixels wide.
+fn cursor_pixels(text: &str, column: usize) -> usize {
+    let size = Size::new(300.0, 80.0);
+    let picture = |focus: bool| {
+        let mut renderer = renderer();
+        let mut content = text_editor::Content::with_text(text);
+        content.move_to(text_editor::Cursor {
+            position: text_editor::Position { line: 0, column },
+            selection: None,
+        });
+        // The frame tells the focus too: it is left out.
+        let plain = |theme: &Theme, _| text_editor::Style {
+            background: Color::WHITE.into(),
+            border: iced::Border::default(),
+            placeholder: Color::WHITE,
+            value: Color::BLACK,
+            selection: theme.palette().primary,
+        };
+        let field = text_editor(&content)
+            .on_action(|_| M::Edit)
+            .padding(0)
+            .style(plain);
+        let element: Element<'_, M> = field.into();
+        let mut ui = UserInterface::build(element, size, Cache::new(), &mut renderer);
+        let mut events = Vec::new();
+        if focus {
+            events.extend(click());
+        }
+        events.push(Event::Window(window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        )));
+        let at = mouse::Cursor::Available(Point::new(20.0, 10.0));
+        let _ = ui.update(&events, at, &mut renderer, &mut Clip(None), &mut Vec::new());
+        let style = adv_renderer::Style {
+            text_color: Color::BLACK,
+        };
+        ui.draw(
+            &mut renderer,
+            &rustket_ui::theme(rustket_ui::Mode::Light),
+            &style,
+            at,
+        );
+        renderer.screenshot(Size::new(300, 80), 1.0, Color::WHITE)
+    };
+    let (with, without) = (picture(true), picture(false));
+    with.chunks(4)
+        .zip(without.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+/// The cursor is seen wherever it stands, also at the start of a right-to-left
+/// line, which is the edge of the field.
+#[test]
+fn the_cursor_is_seen_everywhere() {
+    for text in ["abc def", "שלום עולם", "سلام عليكم", "123 שלום", "שלום 123"]
+    {
+        for column in text.char_indices().map(|(i, _)| i).chain([text.len()]) {
+            let seen = cursor_pixels(text, column);
+            assert!(seen >= 10, "{text:?} at {column}: {seen} pixels");
+        }
+    }
+}
+
+/// Home, End and a click beside the line or under it go to the ends of the
+/// text, not to those of the glyph drawn first or last.
+#[test]
+fn the_ends_of_a_line_of_both_directions() {
+    use adv_text::Editor as _;
+    use adv_text::editor::{Action, Cursor, Motion, Position};
+    let _ = renderer();
+    for (text, rtl) in [
+        ("123 שלום", true),
+        ("שלום 123", true),
+        ("שלום עולם", true),
+        ("(12) שלום 34", true),
+        ("abc אבג", false),
+        ("abc 12", false),
+        ("", false),
+    ] {
+        let after = |action: Action| {
+            let mut editor = <iced::Renderer as adv_text::Renderer>::Editor::with_text(text);
+            editor.update(
+                Size::new(300.0, 100.0),
+                rustket_ui::theme::font_regular(),
+                Pixels(TEXT_SIZE),
+                adv_text::LineHeight::default(),
+                adv_text::Wrapping::Word,
+                &mut adv_text::highlighter::PlainText,
+            );
+            let middle = text.char_indices().nth(2).map_or(0, |(i, _)| i);
+            editor.move_to(Cursor {
+                position: Position {
+                    line: 0,
+                    column: middle,
+                },
+                selection: None,
+            });
+            editor.perform(action);
+            editor.cursor().position.column
+        };
+        assert_eq!(after(Action::Move(Motion::Home)), 0, "Home in {text:?}");
+        assert_eq!(
+            after(Action::Move(Motion::End)),
+            text.len(),
+            "End in {text:?}"
+        );
+        let (start, end) = if rtl { (310.0, 1.0) } else { (-5.0, 290.0) };
+        let click = |x, y| after(Action::Click(Point::new(x, y)));
+        assert_eq!(click(start, 8.0), 0, "before {text:?}");
+        assert_eq!(click(end, 8.0), text.len(), "after {text:?}");
+        assert_eq!(click(150.0, 90.0), text.len(), "under {text:?}");
+    }
+
+    // In a wrapped line they are those of the line on the screen.
+    let text = "12345 שלום 67890 ".repeat(6);
+    let mut editor = <iced::Renderer as adv_text::Renderer>::Editor::with_text(&text);
+    editor.update(
+        Size::new(150.0, 400.0),
+        rustket_ui::theme::font_regular(),
+        Pixels(TEXT_SIZE),
+        adv_text::LineHeight::default(),
+        adv_text::Wrapping::Word,
+        &mut adv_text::highlighter::PlainText,
+    );
+    // Inside of a number.
+    let middle = text.len() / 2 + 2;
+    let mut ends = Vec::new();
+    for motion in [Motion::Home, Motion::End] {
+        editor.move_to(Cursor {
+            position: Position {
+                line: 0,
+                column: middle,
+            },
+            selection: None,
+        });
+        editor.perform(Action::Move(motion));
+        ends.push(editor.cursor().position.column);
+    }
+    let [home, end] = ends[..] else {
+        unreachable!()
+    };
+    assert!(0 < home && home < middle, "{ends:?}");
+    assert!(middle < end && end < text.len(), "{ends:?}");
 }
 
 /// A long text in a low editor: the wheel turns it away from the cursor, then

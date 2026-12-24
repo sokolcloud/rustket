@@ -262,6 +262,9 @@ pub struct App {
     stamp: u64,
     /// Token confirmations waiting for the single confirmation slot.
     confirm_queue: VecDeque<(ServerId, Credentials, Box<User>)>,
+    /// Logins obtained for a confirmation that is not answered yet
+    /// ([`Self::sign_out_unconfirmed`]).
+    unconfirmed: Vec<session::Unconfirmed>,
     save_stamp: u64,
     pub desktop: crate::desktop::Desktop,
     /// The unread signals over all servers and the scheme, last given to
@@ -443,6 +446,7 @@ impl App {
             secrets_mode: flags.secrets,
             stamp: 0,
             confirm_queue: VecDeque::new(),
+            unconfirmed: Vec::new(),
             save_stamp: 0,
             desktop,
             last_unread: Default::default(),
@@ -947,10 +951,11 @@ impl App {
         self.reconcile_prefs();
         let after = self.after_update();
         let confirm = self.show_next_confirmation();
+        let unused = self.sign_out_unconfirmed();
         let unread = self.unread_hook();
         let unread = Task::batch([unread, self.omni_after_update()]);
         self.drop_orphaned_read_all();
-        Task::batch([task, after, confirm, unread])
+        Task::batch([task, after, confirm, unused, unread])
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {

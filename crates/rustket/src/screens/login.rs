@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use iced::task::Handle;
 use iced::widget::{button, column, container, row, rule, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Task, Theme};
 use rocketchat::auth::{TwoFactorCode, browser_login_url};
@@ -31,6 +30,7 @@ use crate::error::{Failure, Res};
 use rustket_core::config::TokenKind;
 use rustket_core::login::StartError;
 pub use rustket_core::login::{LoginMeta, POLL_LIMIT, ServerProbe, fetch_meta};
+use tokio::sync::{oneshot, watch};
 
 /// What the enterprise policy lets the screen offer (docs/policy.md
 /// section 9.4): it shapes the client only, the server still accepts every
@@ -225,13 +225,38 @@ pub struct TwoFactor {
     pub unconfirmed: bool,
 }
 
+/// The running poll of a pending login. Dropped, it stops the poll between two
+/// requests; a login that the last request makes is signed out again.
+#[derive(Debug)]
+pub struct Poll {
+    request: LoginRequest,
+    /// Gets the login that a stopped poll made nevertheless. Dropped before
+    /// `stop` (the order of the fields): a poll that finds itself stopped
+    /// never hands its login to somebody who is about to go.
+    late: oneshot::Receiver<LoginResult>,
+    /// `true`: the server is not to be contacted any more, a late login stays.
+    stop: watch::Sender<bool>,
+}
+
+impl Poll {
+    /// Stops the poll and waits for the login its last request may bring.
+    async fn finish(self) -> Option<LoginResult> {
+        let Self { late, stop, .. } = self;
+        drop(stop);
+        late.await.ok()
+    }
+}
+
 #[derive(Debug)]
 pub struct Pending {
     pub login: PendingLogin,
     pub label: String,
     pub url: String,
     pub paste: String,
-    pub poll: Option<Handle>,
+    pub poll: Option<Poll>,
+    /// The browser shows the server's own page, where the button of this
+    /// service is pressed once more (`popup` style in the modern flow).
+    pub press_again: bool,
     pub error: Option<String>,
 }
 
@@ -378,17 +403,27 @@ impl Login {
     }
 
     pub fn cancel_pending(&mut self) {
-        if let Some(p) = self.pending.take()
-            && let Some(h) = p.poll
-        {
-            h.abort();
+        self.pending = None;
+    }
+
+    /// [`Self::cancel_pending`] for a server nothing may be sent to any more.
+    pub fn suspend(&mut self) {
+        if let Some(poll) = self.pending.take().and_then(|p| p.poll) {
+            let _ = poll.stop.send(true);
         }
     }
 
     /// Finishes a pending login with credentials from a matched deep link.
     pub fn complete_with(&mut self, request: LoginRequest) -> Task<Message> {
+        // The server takes a SAML credential once: a request of the poll that
+        // is on its way with it may bring the login that the link is for.
+        let poll = self
+            .pending
+            .as_mut()
+            .and_then(|p| p.poll.take())
+            .filter(|p| same_credential(&p.request, &request));
         self.cancel_pending();
-        self.run_login(request, None)
+        self.run_login_from(request, None, false, poll)
     }
 
     /// Logs in with credentials from an unauthenticated link (a SAML token the
@@ -396,11 +431,11 @@ impl Login {
     /// as [`Out::Unconfirmed`], never as [`Out::LoggedIn`]. The pending login
     /// stays: the confirmation is bound to it.
     pub fn complete_unconfirmed(&mut self, request: LoginRequest) -> Task<Message> {
-        if let Some(h) = self.pending.as_mut().and_then(|p| p.poll.take()) {
-            h.abort();
+        if let Some(p) = self.pending.as_mut() {
+            p.poll = None;
         }
         self.two_factor = None;
-        self.run_login_from(request, None, true)
+        self.run_login_from(request, None, true, None)
     }
 
     /// An `error` deep link for this server while a browser login is pending:
@@ -458,16 +493,18 @@ impl Login {
     }
 
     fn run_login(&mut self, request: LoginRequest, code: Option<TwoFactorCode>) -> Task<Message> {
-        self.run_login_from(request, code, false)
+        self.run_login_from(request, code, false, None)
     }
 
     /// `link`: the request comes from an unauthenticated link; its result is
-    /// reported as [`Message::LinkLoginDone`].
+    /// reported as [`Message::LinkLoginDone`]. `poll`: a poll of the same
+    /// request, which goes first.
     fn run_login_from(
         &mut self,
         request: LoginRequest,
         code: Option<TwoFactorCode>,
         link: bool,
+        poll: Option<Poll>,
     ) -> Task<Message> {
         self.busy = true;
         self.error = None;
@@ -484,6 +521,11 @@ impl Login {
         }
         Task::perform(
             async move {
+                if let Some(poll) = poll
+                    && let Some(done) = poll.finish().await
+                {
+                    return Ok(done);
+                }
                 rest.login(&request, code.as_ref())
                     .await
                     .map_err(Failure::from)
@@ -560,7 +602,7 @@ impl Login {
                         tf.error = Some(f.user_text());
                         return (iced::widget::operation::focus(CODE_ID), Out::None);
                     } else if let Some(p) = self.pending.as_mut() {
-                        p.poll = None;
+                        // Its poll goes on: the failure may be the form's.
                         p.error = Some(f.user_text());
                     } else {
                         self.error = Some(f.user_text());
@@ -595,6 +637,7 @@ impl Login {
             url: url.clone(),
             paste: String::new(),
             poll: None,
+            press_again: false,
             error: None,
         });
         Out::OpenUrl(url)
@@ -603,13 +646,27 @@ impl Login {
     fn start_poll(&mut self, request: LoginRequest) -> Task<Message> {
         // A 2FA challenge from the poll must retry this request, not the form.
         self.last_request = Some(request.clone());
-        let rest = self.rest.clone();
-        let (task, handle) =
-            Task::perform(poll_login(rest, request), Message::LoginDone).abortable();
+        let (stop, stopped) = watch::channel(false);
+        let (late_tx, late) = oneshot::channel();
+        let poll = poll_login(
+            self.server.clone(),
+            self.tls.clone(),
+            self.rest.clone(),
+            request.clone(),
+            stopped,
+            late_tx,
+        );
         if let Some(p) = self.pending.as_mut() {
-            p.poll = Some(handle);
+            p.poll = Some(Poll {
+                request,
+                late,
+                stop,
+            });
         }
-        task
+        Task::future(poll).then(|done| match done {
+            Some(r) => Task::done(Message::LoginDone(r)),
+            None => Task::none(),
+        })
     }
 
     pub fn update(&mut self, msg: Message) -> (Task<Message>, Out) {
@@ -704,7 +761,7 @@ impl Login {
                     m => TwoFactorCode::new(&tf.code, m.clone()),
                 };
                 let (req, link) = (tf.request.clone(), tf.unconfirmed);
-                return (self.run_login_from(req, Some(code), link), Out::None);
+                return (self.run_login_from(req, Some(code), link, None), Out::None);
             }
             Message::ResendCode => {
                 let Some(who) = self
@@ -839,7 +896,11 @@ impl Login {
         };
         match rustket_core::login::start_service(&self.server, meta, service) {
             Ok(start) => {
+                let press_again = start.kind == PendingKind::Browser;
                 let out = self.start_pending(start.kind, label, start.url);
+                if let Some(p) = self.pending.as_mut() {
+                    p.press_again = press_again;
+                }
                 let poll = match start.poll {
                     Some(request) => self.start_poll(request),
                     None => Task::none(),
@@ -1033,6 +1094,8 @@ impl Login {
             .align_y(Alignment::Center),
             text(if polling {
                 t!("login.pending_polling")
+            } else if p.press_again {
+                t!("login.pending_press_again", service = p.label)
             } else {
                 t!("login.pending_help")
             })
@@ -1173,11 +1236,69 @@ fn meta_task(rest: RestClient) -> Task<Message> {
     )
 }
 
+/// Whether both log in with the same one-time credential.
+fn same_credential(a: &LoginRequest, b: &LoginRequest) -> bool {
+    use LoginRequest::{Cas, Saml};
+    match (a, b) {
+        (
+            Saml {
+                credential_token: a,
+            },
+            Saml {
+                credential_token: b,
+            },
+        )
+        | (
+            Cas {
+                credential_token: a,
+            },
+            Cas {
+                credential_token: b,
+            },
+        ) => a == b,
+        _ => false,
+    }
+}
+
 /// Polls a SAML/CAS login until it succeeds, needs 2FA, or [`POLL_LIMIT`] passes.
-async fn poll_login(rest: RestClient, request: LoginRequest) -> Res<LoginResult> {
-    rustket_core::login::poll_login(&rest, request)
-        .await
-        .map_err(Failure::from)
+/// The result of the poll; `None` when it was stopped. A login made by the
+/// request that was then on its way goes to `late`, or is signed out again
+/// when nobody waits there.
+async fn poll_login(
+    server: ServerUrl,
+    tls: TlsContext,
+    rest: RestClient,
+    request: LoginRequest,
+    stop: watch::Receiver<bool>,
+    late: oneshot::Sender<LoginResult>,
+) -> Option<Res<LoginResult>> {
+    let result =
+        rustket_core::login::poll_login_until_stopped(&rest, &request, stop.clone()).await?;
+    match result {
+        Ok(r) if stop.has_changed().is_err() => {
+            if let Err(r) = late.send(r)
+                && !*stop.borrow()
+            {
+                sign_out_unused(server, tls, r.credentials()).await;
+            }
+            None
+        }
+        r => Some(r.map_err(Failure::from)),
+    }
+}
+
+/// Signs a login out on the server that the app obtained and nobody will use.
+/// Quiet: there is nothing for the user to do when it fails.
+pub async fn sign_out_unused(server: ServerUrl, tls: TlsContext, credentials: Credentials) {
+    let Ok(rest) = RestClient::new(server, &tls) else {
+        return;
+    };
+    rest.set_credentials(Some(credentials));
+    match tokio::time::timeout(crate::app::LOGOUT_TIMEOUT, rest.logout()).await {
+        Ok(Ok(())) => tracing::debug!("signed an unused login out"),
+        Ok(Err(e)) => tracing::debug!(error = %e, "an unused login was not signed out"),
+        Err(_) => tracing::debug!("an unused login was not signed out in time"),
+    }
 }
 
 fn or_divider<'a>() -> Element<'a, Message> {
@@ -1286,6 +1407,171 @@ mod tests {
         Login::new(ServerId("s".into()), server, tls, Some(meta), None)
             .unwrap()
             .0
+    }
+
+    /// The help of a pending login names the button to press again on the
+    /// server's page only when that page is where the service led to.
+    #[tokio::test]
+    async fn only_a_popup_service_asks_for_its_button_again() {
+        let help = |service: Option<LoginServiceConfig>, modern: bool| {
+            let mut l = login_with(service.into_iter().collect());
+            if let Some(m) = l.meta.as_mut() {
+                m.modern_oauth = modern;
+            }
+            let start = if l.meta.as_ref().is_some_and(|m| m.services.is_empty()) {
+                Message::BrowserLogin
+            } else {
+                Message::Service(0)
+            };
+            let (_, out) = l.update(start);
+            assert!(matches!(out, Out::OpenUrl(_)));
+            let texts = crate::tree_probe::texts(l.view());
+            let again = t!("login.pending_press_again", service = "My “ID”").into_owned();
+            let plain = t!("login.pending_help").into_owned();
+            (texts.contains(&again), texts.contains(&plain))
+        };
+        let service = |style: &str| {
+            Some(LoginServiceConfig {
+                service: Some("keycloak".into()),
+                custom: Some(true),
+                button_label_text: Some("My “ID”".into()),
+                login_style: Some(style.into()),
+                server_url: Some("https://id.example".into()),
+                authorize_path: Some("/auth".into()),
+                client_id: Some("rc".into()),
+                ..Default::default()
+            })
+        };
+        assert_eq!(help(service("popup"), true), (true, false));
+        assert_eq!(help(service("redirect"), true), (false, true));
+        assert_eq!(help(service("popup"), false), (false, true));
+        assert_eq!(help(None, true), (false, true));
+        for lang in ["en", "ru", "es", "th", "zh"] {
+            let s = t!("login.pending_press_again", locale = lang, service = "KC");
+            assert!(
+                s.contains("KC") && s.contains("rocketchat://"),
+                "{lang}: {s}"
+            );
+        }
+    }
+
+    /// A browser login given up while its poll is on the way: the login the
+    /// server makes nevertheless is signed out again and signs nobody in.
+    #[tokio::test]
+    async fn a_login_of_a_cancelled_poll_is_signed_out() {
+        let mut server = crate::login_mock::LoginMock::start().await;
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let meta = LoginMeta {
+            site_name: "x".into(),
+            show_form: true,
+            services: vec![LoginServiceConfig {
+                service: Some("saml".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut l = Login::new(
+            ServerId("s".into()),
+            server.url.clone(),
+            tls,
+            Some(meta),
+            None,
+        )
+        .unwrap()
+        .0;
+        let (poll, _) = l.update(Message::Service(0));
+        let poll = crate::login_mock::run(poll);
+        assert_eq!(server.next().await.0, "login");
+        let _ = l.update(Message::CancelPending);
+        server.answers.add_permits(1);
+        assert_eq!(
+            server.next().await,
+            ("logout".into(), "U1".into(), "T1".into())
+        );
+        assert!(poll.await.unwrap().is_empty(), "no login is reported");
+        server.nothing_more().await;
+    }
+
+    /// A SAML login that polls a server of its own.
+    async fn polling() -> (
+        Login,
+        crate::login_mock::LoginMock,
+        tokio::task::JoinHandle<Vec<Message>>,
+    ) {
+        let server = crate::login_mock::LoginMock::start().await;
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let mut l = login_with(vec![LoginServiceConfig {
+            service: Some("saml".into()),
+            ..Default::default()
+        }]);
+        l.server = server.url.clone();
+        l.set_tls(tls).unwrap();
+        l.user = "alice".into();
+        l.password = "wrong".into();
+        // The form's request is on its way when the service is chosen.
+        let _form = l.update(Message::Submit);
+        assert!(l.busy);
+        let (poll, _) = l.update(Message::Service(0));
+        (l, server, crate::login_mock::run(poll))
+    }
+
+    async fn ended(task: tokio::task::JoinHandle<Vec<Message>>) -> Vec<Message> {
+        tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("the login ends")
+            .unwrap()
+    }
+
+    /// The form's failure is not the end of the browser login beside it:
+    /// neither of a poll that waits nor of one whose request is on its way.
+    #[tokio::test]
+    async fn a_failed_form_leaves_the_poll_alone() {
+        for on_its_way in [false, true] {
+            let (mut l, mut server, poll) = polling().await;
+            if on_its_way {
+                assert_eq!(server.next().await.0, "login");
+            }
+            let failed = Failure::from(RcError::Timeout("login"));
+            let _ = l.update(Message::LoginDone(Err(failed)));
+            assert!(l.pending.as_ref().is_some_and(|p| p.error.is_some()));
+            server.answers.add_permits(1);
+            let got = ended(poll).await;
+            assert!(
+                matches!(got.as_slice(), [Message::LoginDone(Ok(_))]),
+                "on its way: {on_its_way}: {got:?}"
+            );
+            if !on_its_way {
+                assert_eq!(server.next().await.0, "login");
+            }
+            server.nothing_more().await;
+        }
+    }
+
+    /// A link with the poll's own credential comes while the poll's request is
+    /// on its way: that request's login is the link's, not signed out and not
+    /// asked for twice. A poll that only waits leaves the request to the link.
+    #[tokio::test]
+    async fn a_link_takes_over_the_login_of_the_poll() {
+        for on_its_way in [true, false] {
+            let (mut l, mut server, poll) = polling().await;
+            if on_its_way {
+                assert_eq!(server.next().await.0, "login");
+            }
+            let request = l.last_request.clone().unwrap();
+            assert!(matches!(request, LoginRequest::Saml { .. }));
+            let link = crate::login_mock::run(l.complete_with(request));
+            if !on_its_way {
+                assert_eq!(server.next().await.0, "login");
+            }
+            server.answers.add_permits(1);
+            let got = ended(link).await;
+            assert!(
+                matches!(got.as_slice(), [Message::LoginDone(Ok(r))] if r.auth_token == "T1"),
+                "on its way: {on_its_way}: {got:?}"
+            );
+            assert!(ended(poll).await.is_empty());
+            server.nothing_more().await;
+        }
     }
 
     /// A 2FA challenge from a SAML poll retries the SAML request.

@@ -261,7 +261,7 @@ impl App {
             s.workspace.set_draft(&rid, tmid.as_deref(), &text);
         }
         if let Some(l) = s.login.as_mut() {
-            l.cancel_pending();
+            l.suspend();
         }
         s.login = None;
         s.restoring = false;

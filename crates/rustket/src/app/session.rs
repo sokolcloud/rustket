@@ -6,7 +6,7 @@ use std::time::Instant;
 use iced::Task;
 use rocketchat::models::User;
 use rocketchat::rest::{LoginRequest, LoginResult};
-use rocketchat::{Credentials, RestClient};
+use rocketchat::{Credentials, RestClient, ServerUrl, TlsContext};
 use rust_i18n::t;
 use rustket_core::ServerId;
 use rustket_core::accounts::account_secret_keys;
@@ -22,6 +22,14 @@ use crate::message::Message;
 use crate::screens::add_server;
 use crate::screens::login::{self, Login};
 use crate::workspace::{ServerState, rail};
+
+/// A login the app obtained for a confirmation (a SAML link's).
+pub(super) struct Unconfirmed {
+    server_id: ServerId,
+    url: ServerUrl,
+    tls: TlsContext,
+    credentials: Credentials,
+}
 
 impl App {
     pub(super) fn show_login(&mut self, sid: &ServerId, reason: Option<String>) -> Task<Message> {
@@ -49,6 +57,74 @@ impl App {
                 let body = crate::error::user_text(&e);
                 self.toast(BannerKind::Error, t!("app.error"), body)
             }
+        }
+    }
+
+    /// Signs out on the server what was obtained for a confirmation nobody will
+    /// give any more: the browser login that accepted its link was cancelled,
+    /// replaced, finished otherwise or expired. Runs after every update.
+    ///
+    /// The token a Token link carries is never signed out: the page that opens
+    /// such a link may hand over the login token of its own web session, or
+    /// sign in with the same token itself (Rocket.Chat's
+    /// `useShareSessionWithOtherClients` and `useLoginViaQuery`), and the link
+    /// does not say so.
+    pub(super) fn sign_out_unconfirmed(&mut self) -> Task<Message> {
+        if self.unconfirmed.is_empty() {
+            return Task::none();
+        }
+        let now = Instant::now();
+        let (waiting, unused): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unconfirmed)
+            .into_iter()
+            .partition(|u| {
+                self.servers
+                    .get(&u.server_id)
+                    .and_then(|s| s.login.as_ref())
+                    .is_some_and(|l| l.token_claim_matches(&u.credentials, now))
+            });
+        self.unconfirmed = waiting;
+        Task::batch(unused.into_iter().map(|u| {
+            let tls = self.present_tls(&u);
+            self.sign_out_unused(&u.server_id, u.url, tls, u.credentials)
+        }))
+    }
+
+    /// The TLS context the login's server has now: the policy may have
+    /// withdrawn a certificate exception since the login.
+    fn present_tls(&self, u: &Unconfirmed) -> TlsContext {
+        let server = self.servers.get(&u.server_id);
+        server.map_or_else(|| u.tls.clone(), |s| s.tls.clone())
+    }
+
+    /// Signs a login the app obtained and does not use out on the server, once
+    /// and without a word to the user. A suspended server is left alone, as
+    /// nothing connects to it.
+    fn sign_out_unused(
+        &self,
+        sid: &ServerId,
+        url: ServerUrl,
+        tls: TlsContext,
+        credentials: Credentials,
+    ) -> Task<Message> {
+        let used = self.servers.values().any(|s| {
+            s.credentials
+                .as_ref()
+                .is_some_and(|c| c.auth_token == credentials.auth_token)
+        });
+        if used || self.is_suspended(sid) {
+            return Task::none();
+        }
+        Task::perform(login::sign_out_unused(url, tls, credentials), |()| {
+            Message::Noop
+        })
+    }
+
+    /// [`Self::sign_out_unused`] for a login of server `sid` that finished too
+    /// late to be of use.
+    fn sign_out_late(&self, sid: &ServerId, r: &LoginResult) -> Task<Message> {
+        match self.servers.get(sid) {
+            Some(s) => self.sign_out_unused(sid, s.url.clone(), s.tls.clone(), r.credentials()),
+            None => Task::none(),
         }
     }
 
@@ -255,11 +331,14 @@ impl App {
     }
 
     pub(super) fn on_login(&mut self, sid: ServerId, m: login::Message) -> Task<Message> {
-        let Some(s) = self.servers.get_mut(&sid) else {
-            return Task::none();
-        };
-        let Some(l) = s.login.as_mut() else {
-            return Task::none();
+        let Some(l) = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut()) else {
+            // Signed in otherwise while this login was on its way.
+            return match &m {
+                login::Message::LoginDone(Ok(r)) | login::Message::LinkLoginDone(Ok(r)) => {
+                    self.sign_out_late(&sid, r)
+                }
+                _ => Task::none(),
+            };
         };
         let (task, out) = l.update(m);
         let site = l.meta.as_ref().map(|meta| meta.site_name.clone());
@@ -293,6 +372,8 @@ impl App {
         kind: TokenKind,
     ) -> Task<Message> {
         self.drop_token_confirmations(sid);
+        self.unconfirmed
+            .retain(|u| u.credentials.auth_token != r.auth_token);
         let username = r.me.as_ref().and_then(|m| m.username.clone());
         let old_uid = self.config.server(sid).and_then(|e| e.user_id.clone());
         if let Some(entry) = self.config.server_mut(sid) {
@@ -612,18 +693,26 @@ impl App {
     /// while the pending login that accepted the link is still live.
     fn on_link_login(&mut self, sid: ServerId, res: LoginResult) -> Task<Message> {
         let now = Instant::now();
-        let Some(l) = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut()) else {
-            return Task::none();
-        };
-        let live = l
-            .pending_login()
-            .is_some_and(|p| !p.is_expired(now) && p.saml_claim.is_some());
-        if !live {
+        let live = self
+            .servers
+            .get_mut(&sid)
+            .and_then(|s| Some((s.url.clone(), s.tls.clone(), s.login.as_mut()?)))
+            .filter(|(_, _, l)| {
+                l.pending_login()
+                    .is_some_and(|p| !p.is_expired(now) && p.saml_claim.is_some())
+            });
+        let Some((url, tls, l)) = live else {
             tracing::info!("SAML login finished without a matching pending login");
-            return Task::none();
-        }
-        let creds = Credentials::new(res.user_id.clone(), res.auth_token.clone());
+            return self.sign_out_late(&sid, &res);
+        };
+        let creds = res.credentials();
         l.claim_token(&creds);
+        self.unconfirmed.push(Unconfirmed {
+            server_id: sid.clone(),
+            url,
+            tls,
+            credentials: creds.clone(),
+        });
         match res.me {
             Some(me) => self.on_token_user(sid, creds, Ok(me)),
             None => self.apply_decision(
@@ -668,7 +757,10 @@ impl App {
             .is_some_and(|l| l.saml_claim_matches(&credential_token, Instant::now()));
         if !live {
             tracing::info!("SAML login finished without a matching pending login");
-            return Task::none();
+            return match &r {
+                Ok(res) => self.sign_out_late(&sid, res),
+                Err(_) => Task::none(),
+            };
         }
         match r {
             Ok(res) => self.on_link_login(sid, res),
@@ -753,6 +845,7 @@ mod tests {
     use super::*;
     use crate::app::{Flags, SecretsMode};
     use crate::error::Failure;
+    use crate::login_mock::{LoginMock, run};
     use crate::message::{ModalMessage, SecretsReady};
     use crate::screens::login::LoginMeta;
 
@@ -930,6 +1023,200 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, Modal::ConfirmToken { .. }))
         );
+    }
+
+    // --- logins nobody uses ------------------------------------------------------
+
+    /// [`saml_link_two_factor`] whose account waits for its confirmation,
+    /// on a server of its own.
+    async fn unconfirmed_login(dir: &std::path::Path) -> (App, ServerId, LoginMock) {
+        let server = LoginMock::start().await;
+        let (mut app, sid) = saml_link_two_factor(dir);
+        app.servers.get_mut(&sid).unwrap().url = server.url.clone();
+        link_login_done(&mut app, &sid);
+        assert!(confirmation_shown(&app));
+        (app, sid, server)
+    }
+
+    fn confirmation_shown(app: &App) -> bool {
+        app.modals
+            .iter()
+            .any(|m| matches!(m, Modal::ConfirmToken { .. }))
+    }
+
+    fn logout_of(uid: &str, token: &str) -> crate::login_mock::Seen {
+        ("logout".into(), uid.into(), token.into())
+    }
+
+    /// A refused confirmation signs out the login the app had obtained.
+    #[tokio::test]
+    async fn a_refused_login_is_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _, mut server) = unconfirmed_login(dir.path()).await;
+        run(app.update(Message::CloseModal));
+        assert_eq!(server.next().await, logout_of("EVE", "T"));
+        run(app.update(Message::Noop));
+        server.nothing_more().await;
+    }
+
+    /// An accepted one stays signed in.
+    #[tokio::test]
+    async fn a_confirmed_login_is_not_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, mut server) = unconfirmed_login(dir.path()).await;
+        let Some(Modal::ConfirmToken { stamp, .. }) = app.modals.last() else {
+            panic!("the account confirmation is shown");
+        };
+        let stamp = *stamp;
+        run(app.update(Message::ArmConfirm(stamp)));
+        run(app.update(Message::Modal(ModalMessage::ConfirmToken)));
+        assert_eq!(signed_in(&app, &sid).as_deref(), Some("EVE"));
+        run(app.update(Message::Noop));
+        server.nothing_more().await;
+    }
+
+    /// Signing in otherwise signs out the login that still waits, and the
+    /// ones that arrive later, but never the one in use.
+    #[tokio::test]
+    async fn logins_beside_the_one_in_use_are_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, mut server) = unconfirmed_login(dir.path()).await;
+        let done = |token: &str| {
+            Message::Login(
+                sid.clone(),
+                login::Message::LoginDone(Ok(login_result("ME", token))),
+            )
+        };
+        run(app.update(done("MINE")));
+        assert_eq!(signed_in(&app, &sid).as_deref(), Some("ME"));
+        assert_eq!(server.next().await, logout_of("EVE", "T"));
+        run(app.update(done("LATE")));
+        assert_eq!(server.next().await, logout_of("ME", "LATE"));
+        run(app.update(done("MINE")));
+        server.nothing_more().await;
+        assert_eq!(signed_in(&app, &sid).as_deref(), Some("ME"));
+    }
+
+    /// A server the policy suspends while a confirmation waits is not
+    /// contacted for it.
+    #[tokio::test]
+    async fn an_unconfirmed_login_of_a_suspended_server_sends_nothing() {
+        use rustket_core::policy::{RawValue, Snapshot, SourceId, Trust, resolve};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, mut server) = unconfirmed_login(dir.path()).await;
+        let snap = Snapshot::new(SourceId::Test("admin".into()), Trust::Full).with(
+            "AllowedServers",
+            RawValue::List(vec![RawValue::String("other.example".into())]),
+        );
+        let policy = Arc::new(resolve(&[snap], &crate::policy::context()));
+        run(app.set_policy(policy));
+        assert!(app.is_suspended(&sid) && !confirmation_shown(&app));
+        run(app.update(Message::Noop));
+        assert!(app.unconfirmed.is_empty());
+        server.nothing_more().await;
+    }
+
+    /// The sign-out goes over the server's TLS context of now, not over the one
+    /// of the login; only a removed server has no other.
+    #[tokio::test]
+    async fn an_unconfirmed_login_uses_the_present_certificate_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid, _server) = unconfirmed_login(dir.path()).await;
+        let now = rocketchat::TlsConfig::new().build().unwrap();
+        app.servers.get_mut(&sid).unwrap().tls = now.clone();
+        let same =
+            |a: &TlsContext, b: &TlsContext| Arc::ptr_eq(&a.client_config(), &b.client_config());
+        let u = &app.unconfirmed[0];
+        assert!(!same(&u.tls, &now));
+        assert!(same(&app.present_tls(u), &now));
+        app.servers.remove(&sid);
+        let u = &app.unconfirmed[0];
+        assert!(same(&app.present_tls(u), &u.tls));
+    }
+
+    #[tokio::test]
+    async fn a_poll_of_a_server_that_gets_suspended_is_not_signed_out() {
+        use rustket_core::policy::{RawValue, Snapshot, SourceId, Trust, resolve};
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = LoginMock::start().await;
+        let (mut app, sid) = saml_link_two_factor(dir.path());
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let meta = LoginMeta {
+            site_name: "x".into(),
+            show_form: true,
+            services: vec![rocketchat::models::LoginServiceConfig {
+                service: Some("saml".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let l = Login::new(sid.clone(), server.url.clone(), tls, Some(meta), None)
+            .unwrap()
+            .0;
+        app.open_urls = false;
+        let s = app.servers.get_mut(&sid).unwrap();
+        s.url = server.url.clone();
+        s.login = Some(l);
+        let _poll = run(app.update(Message::Login(sid.clone(), login::Message::Service(0))));
+        assert_eq!(server.next().await.0, "login");
+        let snap = Snapshot::new(SourceId::Test("admin".into()), Trust::Full).with(
+            "AllowedServers",
+            RawValue::List(vec![RawValue::String("other.example".into())]),
+        );
+        let policy = Arc::new(resolve(&[snap], &crate::policy::context()));
+        run(app.set_policy(policy));
+        assert!(app.is_suspended(&sid));
+        assert!(app.servers[&sid].login.is_none());
+        server.answers.add_permits(1);
+        server.nothing_more().await;
+    }
+
+    /// A link's login that finishes after the browser login was given up.
+    #[tokio::test]
+    async fn a_late_link_login_is_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = LoginMock::start().await;
+        let (mut app, sid) = saml_link_two_factor(dir.path());
+        app.servers.get_mut(&sid).unwrap().url = server.url.clone();
+        let _ = app.update(Message::Login(sid.clone(), login::Message::CancelPending));
+        run(app.update(Message::Login(
+            sid.clone(),
+            login::Message::LinkLoginDone(Ok(login_result("EVE", "T"))),
+        )));
+        assert_eq!(server.next().await, logout_of("EVE", "T"));
+        run(app.update(Message::SamlLinkLogin(
+            sid.clone(),
+            "ATTACKER".into(),
+            Ok(login_result("EVE", "T2")),
+        )));
+        assert_eq!(server.next().await, logout_of("EVE", "T2"));
+        server.nothing_more().await;
+        assert!(!confirmation_shown(&app));
+    }
+
+    /// The token a Token link carries may be the browser's own session: it is
+    /// left alone when it is refused and when it comes too late.
+    #[tokio::test]
+    async fn the_token_of_a_link_is_never_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = LoginMock::start().await;
+        let (mut app, sid, _) = started(dir.path(), None, false, SecretBackend::Memory);
+        app.servers.get_mut(&sid).unwrap().url = server.url.clone();
+        let _ = app.update(Message::Login(sid.clone(), login::Message::BrowserLogin));
+        let creds = Credentials::new("EVE", "WEB");
+        app.servers
+            .get_mut(&sid)
+            .and_then(|s| s.login.as_mut())
+            .unwrap()
+            .claim_token(&creds);
+        let user = || login_result("EVE", "WEB").me.unwrap();
+        run(app.on_token_user(sid.clone(), creds.clone(), Ok(user())));
+        run(app.update(Message::Noop));
+        assert!(confirmation_shown(&app));
+        run(app.update(Message::CloseModal));
+        run(app.on_token_user(sid, creds, Ok(user())));
+        assert!(!confirmation_shown(&app));
+        server.nothing_more().await;
     }
 
     // --- F17 ---------------------------------------------------------------------
