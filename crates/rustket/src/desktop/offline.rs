@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use rust_i18n::t;
+use crate::i18n::t;
 use rustket_core::ServerId;
 use rustket_core::session::watch::{MIN_SLEEP, Senses};
 
