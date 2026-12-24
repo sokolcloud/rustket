@@ -635,25 +635,17 @@ fn session_down(mock: &MockRc, rec: &Recorder) {
     });
 }
 
-/// The session comes back (the WebSocket accepted again) and its resync is
-/// applied: the open rooms' catch-up (row (a) of rule B) is over.
-fn session_back(account: &Account, mock: &MockRc, rec: &Recorder) {
-    let from = rec.seen.lock().unwrap().states.len();
+/// The session that is down ([`session_down`]) comes back (the WebSocket
+/// accepted again) and its resync is applied: the open rooms' catch-up (row
+/// (a) of rule B) is over. The list tells, not the account's states: an
+/// observer gets the newest one only and can miss a short `Loading`.
+fn session_back(account: &Account, mock: &MockRc) {
+    wait_until("the list behind the server", || {
+        !account.room_list().caught_up
+    });
     mock.refuse_websocket(false);
     account.reconnect();
-    rec.wait("a sync started and applied", |s| {
-        let states = &s.states[from.min(s.states.len())..];
-        let started = states
-            .iter()
-            .position(|x| x.sync == rustket_ffi::SyncStatus::Loading)?;
-        states[started..]
-            .iter()
-            .any(|x| {
-                x.sync == rustket_ffi::SyncStatus::Idle
-                    && x.connection == rustket_ffi::Connection::Online
-            })
-            .then_some(())
-    });
+    wait_until("the resync applied", || account.room_list().caught_up);
 }
 
 /// At a start without the server, a saved room opens
@@ -814,7 +806,7 @@ fn saved_rows_are_never_read() {
     // What was reported of the saved rows does not count.
     no_mark(&d.room, 0, || room_reads(&d.mock));
 
-    session_back(&d.account, &d.mock, &d.rec);
+    session_back(&d.account, &d.mock);
     let loaded = d.obs.wait_timeline("the room after the resync", |t| {
         t.first_page_loaded && !t.loading_before && t.reading != RoomReading::CatchingUp
     });
@@ -856,7 +848,7 @@ fn a_room_shown_before_its_saved_rows_waits_for_the_page_under_rule_a() {
     }
     let d = saved_room_while_down("offline-read-a-early", true, true);
     no_mark(&d.room, 0, || room_reads(&d.mock));
-    session_back(&d.account, &d.mock, &d.rec);
+    session_back(&d.account, &d.mock);
     d.gate.open();
     d.obs
         .wait_timeline("the first page", |t| t.first_page_loaded && !t.saved_rows);
@@ -955,7 +947,7 @@ fn saved_thread_rows_are_never_read() {
     obs.wait_timeline("the first page", |t| loaded(t) && !t.saved_rows);
     no_mark(&th, 0, marks);
 
-    session_back(&account, &mock, &rec);
+    session_back(&account, &mock);
     let page = obs.wait_timeline("the thread after the resync", loaded);
     assert!(!page.saved_rows);
     report_all(&th, &page);
