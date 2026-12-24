@@ -129,8 +129,9 @@ pub enum RoomReading {
     /// Nothing: the room is read, or is marked as soon as it is visible (and
     /// a mark can go out: a mark that failed offline is tried again at the
     /// next change). Also a room unread only by its threads, a room whose
-    /// unread state the user dismissed with `mark_read`, and a room without
-    /// a last seen time whose first page is loaded.
+    /// unread state the user dismissed with `mark_read`, a room that catches
+    /// up and whose unread messages known here were all seen, and a room
+    /// without a last seen time whose first page is loaded.
     NotWaiting,
     /// Row (c): the first unread message (`first_unread_id`) has not been on
     /// screen in this viewing: report rows with `message_shown`.
@@ -143,8 +144,9 @@ pub enum RoomReading {
     /// on screen yet shows only after a moment, one on screen stays
     /// (`reading`).
     CatchingUp,
-    /// Row (e): no loaded row explains the unread state; the room waits for
-    /// the message or asks the server (`mark_read` always works). Also a
+    /// Row (e): no loaded row explains the unread state, or all were seen and
+    /// the server counted another message since; the room waits for the
+    /// message or asks the server (`mark_read` always works). Also a
     /// room whose unread state changed after a mark sent from here, before
     /// that mark's last seen time arrived (a "mark unread" elsewhere): it
     /// asks nothing then and waits for the next change or `mark_read`.

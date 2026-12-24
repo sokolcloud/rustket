@@ -746,7 +746,7 @@ fn automatic_marks_say_why() {
     for part in [
         "cause=report",
         "rule=B",
-        "row=(c) first unread in the range",
+        "row=(c) first unread seen",
         &format!("first_unread=Some(\"{}\")", mid(MAIN, 80)),
         &format!("oldest_reported=Some(\"{}\")", mid(MAIN, 80)),
         &format!("newest_reported=Some(\"{}\")", mid(MAIN, 119)),

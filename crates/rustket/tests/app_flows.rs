@@ -3709,6 +3709,127 @@ fn unread_room_waits_for_its_first_unread_until_escape() {
     assert_eq!(rv.unread_bar_count(&s.workspace), None);
 }
 
+/// The sensor around message `mid` reports it on screen; whether the room was
+/// marked read by that.
+fn shown_marks(app: &mut App, sid: &ServerId, mid: &str) -> bool {
+    use rustket::room::timeline::Message as Tm;
+    let shown = Tm::UnreadShown(
+        mid.into(),
+        app.servers[sid].rooms["r1"].timeline.generation(),
+    );
+    let m = room_msg(app, sid, "r1", rustket::room::Message::Timeline(shown));
+    let outs = outputs_within(app.update(m), 300);
+    marked_read(&outs, sid, "r1")
+}
+
+/// The mark on its way fails, as without a connection.
+fn mark_fails(app: &mut App, sid: &ServerId) {
+    let failed = Err(rocketchat::Error::Timeout("the read mark").into());
+    let m = room_msg(app, sid, "r1", rustket::room::Message::MarkedRead(failed));
+    let _ = app.update(m);
+}
+
+/// The subscription of `r1`, last read at `T0`; whether the room was marked.
+fn unread_marks(app: &mut App, sid: &ServerId, unread: u64, at: i64) -> bool {
+    let mut unread = sub("r1", "A", unread, at);
+    unread.ls = Some(ts(T0));
+    let e = SessionEvent::SubscriptionChanged {
+        kind: ChangeKind::Updated,
+        sub: Box::new(unread),
+    };
+    let e = ev(app, sid, e);
+    marked_read(&outputs_within(app.update(e), 300), sid, "r1")
+}
+
+/// A read mark that failed stands for what was there when the first unread
+/// message was seen. Tried again it waits for the messages that came since,
+/// missed in a cut or live, also in a second cut; the bar and the wait stand
+/// at the first of them. With nothing new it goes out by itself. Seen to
+/// catch: the first unread message kept as seen, and with it all after it.
+#[test]
+fn a_failed_read_mark_does_not_cover_later_messages() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = loaded_app(dir.path());
+    let _ = first_page(&mut app, &sid, "r1");
+    deliver(&mut app, &sid, rc_msg("u1", "r1", T0 + 10, "B"));
+    deliver(&mut app, &sid, rc_msg("u2", "r1", T0 + 20, "B"));
+    assert!(!unread_marks(&mut app, &sid, 2, T0 + 21), "u1 not seen");
+    assert!(shown_marks(&mut app, &sid, "u1"));
+    mark_fails(&mut app, &sid);
+    assert!(unread_marks(&mut app, &sid, 2, T0 + 22), "nothing new came");
+    mark_fails(&mut app, &sid);
+    for (cut, seen) in [(1, "m1-0"), (2, "m2-0")] {
+        for i in 0..30 {
+            let at = T0 + 1_000 * cut + i;
+            let m = rc_msg(&format!("m{cut}-{i}"), "r1", at, "B");
+            deliver(&mut app, &sid, m);
+        }
+        let marks = unread_marks(&mut app, &sid, 32, T0 + 1_000 * cut + 40);
+        assert!(!marks, "marked over messages nobody saw");
+        let s = &app.servers[&sid];
+        assert!(s.rooms["r1"].awaiting_first_unread(&s.workspace));
+        assert!(s.rooms["r1"].unread_bar_count(&s.workspace).is_some());
+        assert!(shown_marks(&mut app, &sid, seen));
+        mark_fails(&mut app, &sid);
+    }
+}
+
+/// The count of a new message comes before the message, with the room at its
+/// end in the focused window: a failed mark is not tried again until the
+/// message was on screen. Seen to catch: see the test above.
+#[test]
+fn a_failed_read_mark_waits_for_a_message_counted_before_it_comes() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = loaded_app(dir.path());
+    let _ = first_page(&mut app, &sid, "r1");
+    deliver(&mut app, &sid, rc_msg("u1", "r1", T0 + 10, "B"));
+    assert!(!unread_marks(&mut app, &sid, 1, T0 + 11), "u1 not seen");
+    assert!(shown_marks(&mut app, &sid, "u1"));
+    mark_fails(&mut app, &sid);
+    assert!(!unread_marks(&mut app, &sid, 2, T0 + 1_001), "u2 not here");
+    deliver(&mut app, &sid, rc_msg("u2", "r1", T0 + 1_000, "B"));
+    assert!(!unread_marks(&mut app, &sid, 2, T0 + 1_002), "u2 not seen");
+    assert!(shown_marks(&mut app, &sid, "u2"));
+}
+
+/// The first unread message was seen while the view was not at its end, so no
+/// mark went out; the messages that came below it meanwhile are not read by
+/// going back to the end. Seen to catch: see the test above.
+#[test]
+fn going_to_the_latest_does_not_read_what_came_below() {
+    use rustket::room::Message as Rm;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let latest = |came: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid) = loaded_app(dir.path());
+        let _ = first_page(&mut app, &sid, "r1");
+        deliver(&mut app, &sid, rc_msg("u1", "r1", T0 + 10, "B"));
+        deliver(&mut app, &sid, rc_msg("u2", "r1", T0 + 20, "B"));
+        assert!(!unread_marks(&mut app, &sid, 2, T0 + 21));
+        let _ = app.update(room_msg(&app, &sid, "r1", Rm::JumpToFirstUnread));
+        assert!(!shown_marks(&mut app, &sid, "u1"), "not at the end");
+        if came {
+            for i in 0..20 {
+                let m = rc_msg(&format!("m{i}"), "r1", T0 + 1_000 + i, "B");
+                deliver(&mut app, &sid, m);
+            }
+        }
+        let latest = Rm::Timeline(rustket::room::timeline::Message::JumpToLatest);
+        let m = room_msg(&app, &sid, "r1", latest);
+        let marked = marked_read(&outputs_within(app.update(m), 300), &sid, "r1");
+        let s = &app.servers[&sid];
+        let waits = s.rooms["r1"].awaiting_first_unread(&s.workspace);
+        (marked, waits)
+    };
+    assert_eq!(latest(false), (true, false));
+    assert_eq!(latest(true), (false, true));
+}
+
 /// Review: "Hide unread status" only hides the sidebar badge. Such a room
 /// still waits for its first unread message and shows the unread bar, so
 /// Esc must mark it read too (Rocket.Chat's Escape always does).

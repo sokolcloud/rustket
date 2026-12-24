@@ -318,6 +318,32 @@ pub fn mark_clears(sub: &rocketchat::models::Subscription) -> bool {
     sub.unread > 0 || (sub.alert && !sub.has_unread_threads())
 }
 
+/// How many unread messages the server counted in a room when what was loaded
+/// of it counted as seen: a mark that waits, or failed, stands for no more.
+/// Rocket.Chat stores a message, streams the subscription that counts it and
+/// only then the message (`sendMessage.ts`, `notifyUsersOnMessage.ts`), so a
+/// higher number tells of one nobody saw while everything loaded was.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SeenCount(u64);
+
+impl SeenCount {
+    pub fn of(sub: &rocketchat::models::Subscription) -> Self {
+        Self(sub.unread)
+    }
+
+    /// The number fell (messages read elsewhere): the next message counts
+    /// from there.
+    pub fn follow(&mut self, sub: &rocketchat::models::Subscription) {
+        self.0 = self.0.min(sub.unread);
+    }
+
+    /// A message was counted since. Never known where the server counts
+    /// mentions only and this was none.
+    pub fn exceeded(self, sub: &rocketchat::models::Subscription) -> bool {
+        sub.unread > self.0
+    }
+}
+
 /// Whether the automatic room read (without threads) is due: unread > 0
 /// and a message from someone else newer than `marked_upto`; or the alert
 /// without unread threads; or, with read receipts on, the alert with unread
@@ -526,6 +552,20 @@ mod tests {
         s.alert = true;
         s.tunread = Some(threads.iter().map(|t| (*t).to_owned()).collect());
         s
+    }
+
+    /// Seen to catch: the number not lowered by a read elsewhere (the message
+    /// after it not told).
+    #[test]
+    fn a_higher_number_than_the_one_seen_tells_of_a_new_message() {
+        let mut seen = SeenCount::of(&alerted(3, &[]));
+        assert!(!seen.exceeded(&alerted(3, &[])));
+        assert!(seen.exceeded(&alerted(4, &[])));
+        seen.follow(&alerted(4, &[]));
+        assert!(seen.exceeded(&alerted(4, &[])));
+        seen.follow(&alerted(1, &[]));
+        assert!(!seen.exceeded(&alerted(1, &[])));
+        assert!(seen.exceeded(&alerted(2, &[])));
     }
 
     #[test]

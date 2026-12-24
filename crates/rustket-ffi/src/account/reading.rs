@@ -55,7 +55,7 @@
 //! - a last seen time that went back, or changed and stays below what a mark
 //!   sent from here covered, a "mark unread" made elsewhere
 //!   (`rooms::follow_first`): only what is on screen from then on counts, and
-//!   no first unread stays noted as seen.
+//!   nothing stays counted as seen.
 //!
 //! A report may arrive late: the host laid its rows out before the restart
 //! and hands them in after it, with messages filled in between them by then.
@@ -75,15 +75,18 @@
 //! the host answers it with the rows on screen: it has no other occasion to
 //! report again.
 //!
-//! A first unread the range covered is noted as seen when it is (at the
-//! report, when a read mark goes out, and before rows filled in end the
-//! range: [`Seen::note`]) and stays seen
-//! across such a restart as long as it is the first unread, as the
-//! desktop's `seen_first_unread` does: a mark that failed (offline), also
-//! one in flight across the restart, is retried at the next change, the
-//! reconnect or the next show, as under rule A. Unlike the desktop's, it is
-//! forgotten once the server's `ls` reaches it ([`Seen::read_upto`]): a
-//! "mark unread" made elsewhere from that message waits for its row again.
+//! Once the range covers the first unread, every unread message the published
+//! timeline holds at that moment counts as seen with it ([`Seen::count`],
+//! `rooms::count_seen`), as a mark sent at once would cover them, and the
+//! first unread is the oldest one that does not. So a mark that has to wait
+//! (row (a), an earlier one on its way) or that failed (it is tried again at
+//! the next change, the reconnect or the next show, as under rule A) goes out
+//! only while nothing came since: a later message, whether live, filled in by a
+//! sync or with a time below what was seen, waits for its own report, and the
+//! mark then goes out for all. What counts as seen stays across every new
+//! viewing, by the messages' ids, until the server's `ls` reaches it
+//! ([`Seen::follow_subscription`]) or a "mark unread" made elsewhere ends it
+//! ([`Seen::unseen`]). What a mark on its way covers is `ReadState.ls_due`.
 //! When the mark's own subscription change comes in one batch with the "mark
 //! unread", or is lost (a suspension or a reconnect right after the mark), the
 //! new `ls` below what the mark covered shows it
@@ -104,9 +107,9 @@
 //! |-----|------------------------------|--------|
 //! | (a) | a catch-up that can still bring rows into the timeline is outstanding (`ReadState::catching_up`) | waits ([`Wait::CatchingUp`]) |
 //! | (b) | unread messages may be older than the loaded page ([`FirstUnread`]'s `not_loaded`) | waits ([`Wait::NotLoaded`]); the host pages back |
-//! | (c) | a message from someone else newer than the read position is loaded and shown: the oldest is the first unread | waits until the range covers it ([`Wait::FirstUnread`]), then marks |
+//! | (c) | a message from someone else newer than the read position is loaded and shown: the oldest is the first unread | waits until the range covers it ([`Wait::FirstUnread`]), then for the first one that came since; with none, marks |
 //! | (d) | such messages are loaded, none is shown (hidden rows only) | marks, as rule A |
-//! | (e) | no loaded row explains the unread state | waits three seconds, then asks the server ([`Wait::Unexplained`], `rooms::ask`) |
+//! | (e) | no loaded row explains the unread state, or all of them count as seen and the subscription counts more unread messages than it did then ([`SeenCount`]) | waits three seconds, then asks the server ([`Wait::Unexplained`], `rooms::ask`) |
 //!
 //! Row (e): the facade cannot tell whether the message is still on its way
 //! (Rocket.Chat sends a message's subscription change before the message)
@@ -172,13 +175,13 @@
 //! - The desktop marks while its E2E cover or an expanded thread panel
 //!   hides the room; the facade has neither (as under rule A).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use rocketchat::models::Message;
+use rocketchat::models::{Message, Subscription};
 use rustket_core::Workspace;
-use rustket_core::reads::newest_from_others;
+use rustket_core::reads::{SeenCount, newest_from_others};
 
 use crate::dto::timeline::{shown_filter, ts_ms};
 use crate::{AppShared, Rustket};
@@ -198,8 +201,9 @@ pub(super) struct FirstUnread {
     /// without a timeline.
     measured: bool,
     /// The position of the oldest loaded shown message from someone else
-    /// newer than that time: the row after the unread divider when the room
-    /// was shown (rows the timeline does not show never count).
+    /// newer than that time that does not count as seen yet ([`Seen::count`]):
+    /// the row after the unread divider when the room was shown (rows the
+    /// timeline does not show never count).
     at: Option<Position>,
     /// Unread messages may be older than the loaded history; without `ls`:
     /// the first page is not loaded.
@@ -210,6 +214,9 @@ pub(super) struct FirstUnread {
     /// than that time, shown or not (a hidden system message, a `command`):
     /// a loaded row that explains the room's unread state (rows (c), (d)).
     explains: Option<i64>,
+    /// A shown message newer than that time counts as seen
+    /// ([`Seen::count`]): its mark did not go through yet.
+    counted: bool,
 }
 
 impl FirstUnread {
@@ -235,10 +242,16 @@ pub(super) fn position(m: &Message) -> Position {
     (ts_ms(m), m.id.clone())
 }
 
-/// The first unread message of `rid` for its last seen time and `marked`
+/// The first unread message of `rid` for its last seen time, `marked`
 /// (`ReadState::covered`: what a mark sent from here covers until the
-/// server's `ls` reaches it, or what was there when `mark_read` was called).
-pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> FirstUnread {
+/// server's `ls` reaches it, or what was there when `mark_read` was called)
+/// and what counts as `seen`.
+pub(super) fn first_unread(
+    ws: &Workspace,
+    rid: &str,
+    marked: Option<i64>,
+    seen: &Seen,
+) -> FirstUnread {
     let ls = ws
         .subscription(rid)
         .and_then(|s| s.ls)
@@ -252,11 +265,15 @@ pub(super) fn first_unread(ws: &Workspace, rid: &str, marked: Option<i64>) -> Fi
     };
     let from = marked.map_or(ls, |m| m.max(ls));
     let me = ws.user_id().unwrap_or_default();
+    let shown = shown_filter(ws, rid);
     FirstUnread {
         measured: true,
         at: t
-            .first_unread_after(from, me, shown_filter(ws, rid))
+            .first_unread_after(from, me, |m| shown(m) && !seen.counts(&m.id))
             .map(|i| position(&i.message)),
+        counted: !seen.counted.is_empty()
+            && t.first_unread_after(from, me, |m| shown(m) && seen.counts(&m.id))
+                .is_some(),
         not_loaded: t.unloaded_after(from),
         from,
         explains: t
@@ -274,32 +291,25 @@ pub(super) struct Seen {
     first: Option<Position>,
     /// By handle: two views of the room do not bracket what neither showed.
     ranges: BTreeMap<u64, (Position, Position)>,
-    /// The first unread noted as seen ([`Seen::note`]): it stays seen,
-    /// across new viewings too, while it is the first unread (its mark
-    /// failed or is on its way), as the desktop's `seen_first_unread`, until
-    /// the server's `ls` reaches it ([`Seen::read_upto`]).
-    earlier: Option<Position>,
-}
-
-/// The oldest and the newest position reported in a viewing (of the handle
-/// that covers the first unread, if one does) and the first unread noted as
-/// seen (for the debug lines).
-pub(super) struct Reported<'a> {
-    pub(super) range: Option<&'a (Position, Position)>,
-    pub(super) earlier: Option<&'a Position>,
+    /// The messages that count as seen while their mark waits, is on its way
+    /// or failed ([`Seen::count`]), by id, with their time (ms): across new
+    /// viewings too, until the server's `ls` reaches them
+    /// ([`Seen::follow_subscription`]).
+    counted: HashMap<String, i64>,
+    /// The subscription's number of unread messages when they were counted.
+    number: SeenCount,
 }
 
 impl Seen {
-    /// A new viewing: the range starts over (a first unread noted as seen
-    /// stays seen).
+    /// A new viewing: the range starts over (what counts as seen stays).
     pub(super) fn restart(&mut self, now: FirstUnread) {
         self.first = now.at;
         self.ranges.clear();
     }
 
-    /// The room was marked unread elsewhere: no first unread stays seen.
+    /// The room was marked unread elsewhere: nothing stays seen.
     pub(super) fn unseen(&mut self) {
-        self.earlier = None;
+        self.counted.clear();
     }
 
     /// `handle` is shown again, or gone: what it reported counts no more.
@@ -307,31 +317,54 @@ impl Seen {
         self.ranges.remove(&handle);
     }
 
-    /// What the debug lines name of it ([`Reported`]).
-    pub(super) fn reported(&self, now: &FirstUnread) -> Reported<'_> {
-        let covering = now.at.as_ref().and_then(|at| self.around(at));
-        Reported {
-            range: covering.or_else(|| self.ranges.values().next()),
-            earlier: self.earlier.as_ref(),
-        }
+    /// The oldest and the newest position a handle reported in this viewing,
+    /// for the debug lines.
+    pub(super) fn reported(&self) -> Option<&(Position, Position)> {
+        self.ranges.values().next()
     }
 
-    /// Notes the first unread `now` as seen when the range covers it (the
-    /// desktop's `note_first_unread_seen`): at every report, and before a
-    /// read mark raises what the first unread is measured from.
-    pub(super) fn note(&mut self, now: &FirstUnread) {
-        if self.covers(now) {
-            self.earlier = now.at.clone();
-        }
+    /// The first unread was on screen: `rows`, the unread messages the
+    /// published timeline held then, count as seen with it, as a read mark
+    /// sent at once would have covered them. A message that is not among them
+    /// (it came later, wherever it stands) waits for its own row; `number`
+    /// tells of one that is only announced.
+    pub(super) fn count(&mut self, rows: impl IntoIterator<Item = Position>, number: SeenCount) {
+        self.counted
+            .extend(rows.into_iter().map(|(ts, id)| (id, ts)));
+        self.number = number;
     }
 
-    /// The server's last seen time `ls` reached the first unread noted as
-    /// seen: it is read, and a later "mark unread" from it waits for its row
-    /// again.
-    pub(super) fn read_upto(&mut self, ls: Option<i64>) {
-        if ls.is_some() && ls >= self.earlier.as_ref().map(|e| e.0) {
-            self.earlier = None;
+    /// Whether message `id` counts as seen.
+    fn counts(&self, id: &str) -> bool {
+        self.counted.contains_key(id)
+    }
+
+    /// Every unread message that `sub` counts and the timeline holds counts as
+    /// seen, by the first unread `now`.
+    pub(super) fn all(&self, now: &FirstUnread, sub: &Subscription) -> bool {
+        now.at.is_none() && now.counted && !self.number.exceeded(sub)
+    }
+
+    /// The time (ms) of the newest message that counts as seen and is older
+    /// than the first unread `now`: the unread divider of a room shown again
+    /// stands below it, as after the mark.
+    pub(super) fn counted_before(&self, now: &FirstUnread) -> Option<i64> {
+        let end = now.at.as_ref().map_or(i64::MAX, |at| at.0);
+        self.counted.values().copied().filter(|ts| *ts < end).max()
+    }
+
+    /// Whether a message newer than `ls` (ms) counts as seen.
+    pub(super) fn counts_after(&self, ls: i64) -> bool {
+        self.counted.values().any(|ts| *ts > ls)
+    }
+
+    /// Follows the subscription: what its last seen time reached is read, and
+    /// a later "mark unread" from it waits for its row again.
+    pub(super) fn follow_subscription(&mut self, sub: &Subscription) {
+        if let Some(ls) = sub.ls.map(|d| d.timestamp_millis()) {
+            self.counted.retain(|_, ts| *ts > ls);
         }
+        self.number.follow(sub);
     }
 
     /// A message the timeline did not show before took its place at position
@@ -369,26 +402,14 @@ impl Seen {
         } else if at > *hi {
             *hi = at;
         }
-        self.note(now);
     }
 
-    /// The range of a handle that `at` lies in.
-    fn around(&self, at: &Position) -> Option<&(Position, Position)> {
-        self.ranges.values().find(|(lo, hi)| lo <= at && at <= hi)
-    }
-
-    /// Whether `at` lies between the oldest and the newest report of a
-    /// handle.
-    fn in_range(&self, at: &Position) -> bool {
-        self.around(at).is_some()
-    }
-
-    /// Whether the first unread `now` lies within a range, or was noted as
-    /// seen.
+    /// Whether the first unread `now` lies between the oldest and the newest
+    /// report of a handle.
     pub(super) fn covers(&self, now: &FirstUnread) -> bool {
         now.at
             .as_ref()
-            .is_some_and(|at| self.earlier.as_ref() == Some(at) || self.in_range(at))
+            .is_some_and(|at| self.ranges.values().any(|(lo, hi)| lo <= at && at <= hi))
     }
 }
 
@@ -490,10 +511,9 @@ pub(super) enum Row {
     CatchingUp,
     /// (b)
     NotLoaded,
-    /// (c), the first unread lies in the range of reports.
-    Covered,
-    /// (c), the first unread was noted as seen before (`Seen::earlier`).
-    NotedSeen,
+    /// (c), the first unread was seen, and no message came that does not
+    /// count as seen with it ([`Seen::count`]).
+    Seen,
     /// (c), the first unread was not reported yet.
     FirstUnread,
     /// (d): only rows the timeline does not show explain the state.
@@ -517,8 +537,7 @@ impl Row {
             | Self::NotUnread
             | Self::Dismissed
             | Self::Unmeasured
-            | Self::Covered
-            | Self::NotedSeen
+            | Self::Seen
             | Self::Hidden
             | Self::Answered => Wait::No,
         }
@@ -534,8 +553,7 @@ impl Row {
             Self::Unmeasured => "no last seen time",
             Self::CatchingUp => "(a) catching up",
             Self::NotLoaded => "(b) not loaded",
-            Self::Covered => "(c) first unread in the range",
-            Self::NotedSeen => "(c) first unread noted as seen",
+            Self::Seen => "(c) first unread seen",
             Self::FirstUnread => "(c) first unread not reported",
             Self::Hidden => "(d) only hidden rows",
             Self::Answered => "(e) answered with nothing",
@@ -594,10 +612,10 @@ pub(super) fn judge(
         return Row::NotLoaded;
     }
     match &now.at {
-        Some(at) if seen.in_range(at) => Row::Covered,
-        Some(_) if seen.covers(now) => Row::NotedSeen,
+        Some(_) if seen.covers(now) => Row::Seen,
         Some(_) => Row::FirstUnread,
-        None if now.explains.is_some() => Row::Hidden,
+        None if seen.all(now, sub) => Row::Seen,
+        None if now.explains.is_some() && !now.counted => Row::Hidden,
         None if answered.is_some() && answered == state => Row::Answered,
         None => Row::Unexplained,
     }

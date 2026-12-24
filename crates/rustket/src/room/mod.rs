@@ -25,7 +25,8 @@ use rust_i18n::t;
 use rustket_core::config::UiPrefs;
 pub use rustket_core::permissions::preview_blocked;
 pub(crate) use rustket_core::reads::mark_clears;
-use rustket_core::reads::{newest_from_others, room_read_due};
+use rustket_core::reads::{SeenCount, newest_from_others, room_read_due};
+use rustket_core::sync::RoomSync;
 use rustket_core::timeline::PageTicket;
 use rustket_core::workspace::Changes;
 use rustket_core::{ServerId, Workspace};
@@ -391,6 +392,11 @@ pub enum Message {
     /// [`WATCH_WAIT`] passed since the opening with this tag
     /// ([`RoomView::start_first_page`]): its first page waits no longer.
     WatchWaited(u64),
+    /// [`ANNOUNCED_WAIT`] passed in the opening with this tag.
+    AnnouncedWaited(u64),
+    /// What the server has since the last seen time, asked for in the opening
+    /// with this tag while it counted that many unread messages.
+    AnnouncedAnswered(u64, SeenCount, Res<Box<RoomSync>>),
     HistoryPage(
         HistoryCursor,
         PageTicket,
@@ -451,14 +457,13 @@ pub struct RoomView {
     mark_undo: Option<(Option<i64>, bool)>,
     /// `UiPrefs::mark_read_on_open` (refreshed by `set_visible`).
     mark_on_open: bool,
-    /// The first unread message that was on screen while the room was
-    /// shown: from then on the room is caught up and the automatic read
-    /// mark follows the usual rules ([`Self::readable`]).
-    seen_first_unread: Option<String>,
     /// What was in the room when an explicit "Mark as read" was asked for:
     /// nothing waits for the first unread message (and no unread bar shows)
     /// until `ls` changes or something newer comes.
     dismissed: Option<Dismissed>,
+    /// The number of unread messages whose newest one is waited or asked for
+    /// ([`Self::await_announced`]).
+    announced: Option<SeenCount>,
     /// Timeline epoch at `open`: history loaded under it counts as seen by
     /// the open's read mark, a reload after a timeline reset does not.
     open_epoch: Option<(u64, u64)>,
@@ -479,6 +484,10 @@ pub struct RoomView {
 
 /// Longest wait of the first history page for the room watch.
 pub const WATCH_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a message the server counted may take to come before the room asks
+/// for it ([`RoomView::await_announced`]).
+const ANNOUNCED_WAIT: Duration = Duration::from_secs(3);
 
 /// Whether the first history page of `rid` waits for the room watch: with a
 /// session, a room whose history is shown, and read receipts on. A
@@ -548,8 +557,8 @@ impl RoomView {
             marked_upto: None,
             mark_undo: None,
             mark_on_open: ctx.prefs.mark_read_on_open,
-            seen_first_unread: None,
             dismissed: None,
+            announced: None,
             open_epoch: ctx.workspace.timeline(&rid).map(|t| t.epoch()),
             watching: false,
             watch_answered: None,
@@ -640,9 +649,10 @@ impl RoomView {
     /// Whether the user can see the newest messages: the room is shown,
     /// its timeline is at the bottom (not the frozen view while scrolled
     /// up), not under the E2E cover, not covered by an expanded thread and
-    /// not waiting for its first page ([`Self::awaiting_first_page`]) nor
-    /// for its first unread message to be seen
-    /// ([`Self::awaiting_first_unread`]). The automatic read mark only
+    /// not waiting for its first page ([`Self::awaiting_first_page`]), for
+    /// its first unread message to be seen
+    /// ([`Self::awaiting_first_unread`]) nor for a message the server
+    /// announced ([`Self::awaiting_announced`]). The automatic read mark only
     /// runs then (like the web's `attemptMarkAsRead`), and never while the
     /// offline cache is shown.
     pub fn readable(&self, ws: &Workspace) -> bool {
@@ -650,6 +660,80 @@ impl RoomView {
             && self.timeline.at_bottom()
             && !self.awaiting_first_page(ws)
             && !self.awaiting_first_unread(ws)
+            && self.awaiting_announced(ws).is_none()
+    }
+
+    /// Everything loaded was seen, but its read mark waits or failed, and the
+    /// server counted a message since that is still on its way
+    /// ([`timeline::Timeline::announced`]): a mark sent now would read it. The
+    /// number it counts.
+    fn awaiting_announced(&self, ws: &Workspace) -> Option<SeenCount> {
+        let dismissed = self.dismissed.is_some_and(|d| d.holds(ws, &self.rid));
+        self.timeline
+            .announced(ws)
+            .filter(|_| !self.mark_on_open && !dismissed)
+    }
+
+    /// An announced message normally comes at once. One that does not
+    /// ([`ANNOUNCED_WAIT`]) is asked for, once per number: it may have been
+    /// deleted, and the room must not wait for ever.
+    fn await_announced(&mut self, ws: &Workspace) -> Task<Message> {
+        let count = self.awaiting_announced(ws);
+        let before = std::mem::replace(&mut self.announced, count);
+        if count.is_none() || count == before {
+            return Task::none();
+        }
+        let tag = self.open_tag;
+        Task::perform(tokio::time::sleep(ANNOUNCED_WAIT), move |()| {
+            Message::AnnouncedWaited(tag)
+        })
+    }
+
+    /// [`ANNOUNCED_WAIT`] is over: asks the server for its messages since the
+    /// last seen time. It stores a message before it counts it, so the answer
+    /// holds the announced one unless it is gone.
+    fn ask_announced(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
+        let count = self.awaiting_announced(ctx.workspace);
+        let ls = ctx.workspace.subscription(&self.rid).and_then(|s| s.ls);
+        let (Some(count), Some(ls)) = (count.filter(|c| self.announced == Some(*c)), ls) else {
+            // It came, or a later one is waited for.
+            return Task::none();
+        };
+        let (tag, rid) = (self.open_tag, self.rid.clone());
+        ctx.rest_task(
+            move |rest| async move { rustket_core::sync::sync_room(&rest, &rid, ls).await },
+            move |r| Message::AnnouncedAnswered(tag, count, r.map(Box::new)),
+        )
+    }
+
+    /// The server's answer: with the message, its row waits to be seen like
+    /// any other; with nothing to show the room is marked. After a failure the
+    /// next change asks again.
+    fn announced_answered(
+        &mut self,
+        count: SeenCount,
+        answer: Res<Box<RoomSync>>,
+        ctx: &mut UpdateCtx<'_>,
+    ) -> Task<Message> {
+        if self.announced == Some(count) {
+            self.announced = None;
+        }
+        match answer {
+            Ok(sync) => ctx.workspace.apply_room_sync(*sync),
+            Err(e) => {
+                tracing::debug!(rid = %self.rid, error = %e, "announced message not fetched");
+                return Task::none();
+            }
+        }
+        if self.awaiting_announced(ctx.workspace) != Some(count) {
+            return Task::none();
+        }
+        self.timeline.nothing_announced(count);
+        if self.wants_auto_read(ctx.workspace) {
+            self.mark_read(ctx)
+        } else {
+            Task::none()
+        }
     }
 
     /// The first history page is not loaded (on its way, or it failed), so
@@ -673,7 +757,7 @@ impl RoomView {
     /// Rocket.Chat's rule (unless `UiPrefs::mark_read_on_open`): the room
     /// is unread (`unread`, or only `alert` where the server counts
     /// mentions only) and the first unread message
-    /// ([`timeline::first_unread`]) has not been on screen yet, or unread
+    /// ([`timeline::Timeline::first_unread`]) has not been on screen yet, or unread
     /// messages are older than the loaded history. The automatic read mark
     /// waits and the unread bar shows; the explicit "Mark as read" (the
     /// bar, Esc) does not wait. An alert from unread threads alone is
@@ -695,22 +779,21 @@ impl RoomView {
         if timeline::unread_not_loaded(ws, &self.rid) {
             return true;
         }
-        timeline::first_unread(ws, &self.rid).is_some_and(|m| {
-            self.seen_first_unread.as_deref() != Some(m.id.as_str())
-                && !self.timeline.unread_in_view(&m.id)
-        })
+        self.timeline
+            .first_unread(ws)
+            .is_some_and(|m| !self.timeline.unread_in_view(&m.id))
     }
 
-    /// Notes the first unread message as seen when it is in view while the
-    /// timeline is shown.
+    /// The first unread message in view while the timeline is shown: it counts
+    /// as seen, and what is there after it
+    /// ([`timeline::Timeline::count_seen`]).
     fn note_first_unread_seen(&mut self, ws: &Workspace) {
         if !self.timeline_shown(ws) {
             return;
         }
-        if let Some(m) = timeline::first_unread(ws, &self.rid)
-            && self.timeline.unread_in_view(&m.id)
-        {
-            self.seen_first_unread = Some(m.id.clone());
+        let first = self.timeline.first_unread(ws);
+        if first.is_some_and(|m| self.timeline.unread_in_view(&m.id)) {
+            self.timeline.count_seen(ws);
         }
     }
 
@@ -1057,6 +1140,13 @@ impl RoomView {
                 self.start_waiting_page(ctx)
             }
             Message::WatchWaited(tag) if tag == self.open_tag => self.start_waiting_page(ctx),
+            Message::AnnouncedWaited(tag) if tag == self.open_tag => {
+                Action::task(self.ask_announced(ctx))
+            }
+            Message::AnnouncedAnswered(tag, count, answer) if tag == self.open_tag => {
+                Action::task(self.announced_answered(count, answer, ctx))
+            }
+            Message::AnnouncedWaited(_) | Message::AnnouncedAnswered(..) => Action::none(),
             Message::WatchWaited(_) => Action::none(),
             Message::HistoryPage(cursor, ticket, result) => {
                 if let Err(e) = &result {
@@ -1251,6 +1341,7 @@ impl RoomView {
 
     /// Called after workspace changes were applied (realtime events, syncs).
     pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        self.timeline.follow_last_seen(ctx.workspace);
         // The server says the room is read: everything up to `ls` was seen.
         // With read receipts on an alert held by unread threads stays after
         // a read (`room_read_due`), so `ls` counts then too.
@@ -1273,7 +1364,8 @@ impl RoomView {
                 .subscription(&self.rid)
                 .is_some_and(|s| s.unread > 0 || s.alert)
         {
-            ctx.workspace.refresh_unread_since(&self.rid);
+            let (_, seen) = self.timeline.counted_seen(ctx.workspace);
+            ctx.workspace.refresh_unread_since_past(&self.rid, seen);
         }
         // Joined after a preview the server refused to show: load the history
         // (not a first page that waits for the room watch).
@@ -1299,7 +1391,7 @@ impl RoomView {
             self.omni.on_changes(changes, ctx).map(Message::Omni),
         ];
         let mut merged = Action::none();
-        let mut tasks = vec![history];
+        let mut tasks = vec![history, self.await_announced(ctx.workspace)];
         for a in actions {
             tasks.push(a.task);
             merged.effects.extend(a.effects);
@@ -1337,7 +1429,9 @@ impl RoomView {
         }
         let not_loaded = timeline::unread_not_loaded(ws, &self.rid);
         if !not_loaded
-            && timeline::first_unread(ws, &self.rid)
+            && self
+                .timeline
+                .first_unread(ws)
                 .is_some_and(|m| self.timeline.below_view(ws, &m.id))
         {
             return None;
@@ -1345,13 +1439,21 @@ impl RoomView {
         let counts_all = crate::help::server::ServerFacts::from_settings(ws.settings())
             .unread_count_for(sub.t)
             == crate::help::server::UnreadCount::AllMessages;
-        if counts_all && sub.unread > 0 {
-            return Some(Some(sub.unread));
+        // Once all are loaded, without those seen whose read mark has not gone
+        // through.
+        let seen = if not_loaded {
+            0
+        } else {
+            self.timeline.counted_seen(ws).0 as u64
+        };
+        let unread = sub.unread.saturating_sub(seen);
+        if counts_all && unread > 0 {
+            return Some(Some(unread));
         }
         if not_loaded {
             return Some(None);
         }
-        let loaded = (timeline::unread_loaded_count(ws, &self.rid) as u64).max(sub.unread);
+        let loaded = (self.timeline.unread_loaded_count(ws) as u64).max(unread);
         Some((loaded > 0).then_some(loaded))
     }
 
@@ -1949,7 +2051,8 @@ mod tests {
         let _ = rv.set_visible(false, &mut ctx);
         sensor_shows(&mut rv, &mut ctx, "u0");
         let _ = rv.set_visible(false, &mut ctx);
-        assert_eq!(rv.seen_first_unread.as_deref(), Some("u1"));
+        let first = rv.timeline.first_unread(ctx.workspace);
+        assert_eq!(first.map(|m| m.id.as_str()), Some("u0"));
         assert!(!rv.marking_read, "hidden");
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read);
@@ -2179,6 +2282,104 @@ mod tests {
         assert!(!rv.marking_read, "marked over a message nobody saw");
         assert!(rv.awaiting_first_unread(ctx.workspace));
         assert!(rv.unread_bar_count(ctx.workspace).is_some());
+    }
+
+    /// More than the loaded page is unread and the page was seen: the divider of
+    /// the hidden room stays above the page, as older unread messages stand
+    /// above it. Seen to catch: `counted_seen` naming what was seen while older
+    /// messages may be missing.
+    #[tokio::test]
+    async fn a_hidden_room_with_older_unread_messages_keeps_its_divider() {
+        let mut ws = workspace();
+        unread_room(&mut ws, 9);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        first_page(&mut rv, &mut ctx, unread_page()[1..].to_vec());
+        let _ = rv.set_visible(true, &mut ctx);
+        sensor_shows(&mut rv, &mut ctx, "u1");
+        let _ = rv.set_visible(true, &mut ctx);
+        assert_eq!(rv.timeline.counted_seen(ctx.workspace).0, 3);
+        let _ = rv.set_visible(false, &mut ctx);
+        unread_room(ctx.workspace, 10);
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, &mut ctx);
+        let since = ctx.workspace.timeline("R1").unwrap().unread_since();
+        assert_eq!(since, RcDate::from_millis(1_000_000));
+    }
+
+    /// All was seen and its mark failed; the server counts a message before it
+    /// sends it. The next mark waits for the message, on screen or fetched; a
+    /// message that is gone holds it up until the server said so, a failed
+    /// question until the next change. Seen to catch: `readable` without
+    /// [`RoomView::awaiting_announced`].
+    #[tokio::test]
+    async fn a_failed_mark_waits_for_a_message_that_was_counted() {
+        for (case, answer) in [
+            ("comes", Some(vec![from_bob("later", 9_000_000)])),
+            ("gone", Some(Vec::new())),
+            ("offline", None),
+        ] {
+            let mut ws = workspace();
+            unread_room(&mut ws, 3);
+            let sid = ServerId("s".into());
+            let url = ServerUrl::parse("http://chat.test").unwrap();
+            let images = Images::new(None);
+            let prefs = UiPrefs::default();
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "R1",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let (mut rv, _) = RoomView::open(&mut ctx);
+            first_page(&mut rv, &mut ctx, unread_page());
+            let _ = rv.set_visible(true, &mut ctx);
+            sensor_shows(&mut rv, &mut ctx, "u1");
+            let _ = rv.set_visible(true, &mut ctx);
+            assert!(rv.marking_read, "{case}");
+            let failed = Message::MarkedRead(Err(Failure::from(no_session())));
+            let _ = rv.update(failed, &mut ctx);
+            assert!(rv.readable(ctx.workspace), "{case}");
+            unread_room(ctx.workspace, 4);
+            let ch = ctx.workspace.take_changes();
+            let _ = rv.on_changes(&ch, &mut ctx);
+            assert!(
+                !rv.readable(ctx.workspace),
+                "{case}: over a message to come"
+            );
+            assert_eq!(rv.unread_bar_count(ctx.workspace), None, "{case}");
+            let count = rv.announced.unwrap();
+            let answer = match answer {
+                Some(updated) => Ok(Box::new(RoomSync {
+                    rid: "R1".into(),
+                    updated,
+                    ..RoomSync::default()
+                })),
+                None => Err(Failure::from(no_session())),
+            };
+            let answer = Message::AnnouncedAnswered(rv.open_tag, count, answer);
+            let _ = rv.update(answer, &mut ctx);
+            assert_eq!(rv.marking_read, case == "gone", "{case}");
+            assert_eq!(rv.awaiting_first_unread(ctx.workspace), case == "comes");
+            let ch = ctx.workspace.take_changes();
+            let _ = rv.on_changes(&ch, &mut ctx);
+            assert_eq!(rv.announced.is_some(), case == "offline", "asked again");
+        }
     }
 
     /// Rocket.Chat's default `Unread_Count` for channels and groups counts

@@ -36,7 +36,15 @@ impl Workspace {
     /// Moves the unread divider of an open room to the subscription's
     /// current `ls` (the room became unread while nobody looked at it).
     pub fn refresh_unread_since(&mut self, rid: &str) {
+        self.refresh_unread_since_past(rid, None);
+    }
+
+    /// The same, but below what was read here up to `read` (ms) when the
+    /// server does not know of it yet.
+    pub fn refresh_unread_since_past(&mut self, rid: &str, read: Option<i64>) {
         let ls = self.subscription(rid).and_then(|s| s.ls);
+        let read = read.filter(|r| ls.is_some_and(|ls| ls.timestamp_millis() < *r));
+        let ls = read.and_then(RcDate::from_millis).or(ls);
         let Some(t) = self.timelines.get_mut(rid) else {
             return;
         };

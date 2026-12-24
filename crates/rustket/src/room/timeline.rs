@@ -20,7 +20,7 @@ pub(crate) mod select;
 pub(crate) mod transfer;
 pub mod viewer;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use chrono::Local;
@@ -30,6 +30,7 @@ use iced::{Alignment, Element, Length, Padding, Subscription, Task};
 use rocketchat::RcDate;
 use rust_i18n::t;
 use rustket_core::config::IndicatorScheme;
+use rustket_core::reads::SeenCount;
 use rustket_core::workspace::Changes;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
@@ -113,6 +114,13 @@ pub struct Timeline {
     /// re-arms the sensor (a row moved or dropped by a rebuild reports no
     /// hide, so only the current generation counts).
     unread_in_view: Option<(String, u64)>,
+    /// The messages that count as seen while their read mark waits, is on its
+    /// way or failed, by id, with their time (ms), and the subscription's `ls`
+    /// they were counted at ([`Self::count_seen`]).
+    seen: HashMap<String, i64>,
+    seen_ls: Option<i64>,
+    /// The subscription's number of unread messages then.
+    seen_count: SeenCount,
     /// The first history page waits for the room watch (set by the room
     /// view): a jump waits for it as for a page on its way.
     first_page_waits: bool,
@@ -125,31 +133,10 @@ fn first_page_pending(tl: &rustket_core::timeline::Timeline) -> bool {
     !tl.pagination.loaded && tl.pagination.loading_before
 }
 
-/// The first unread message of room `rid`: the oldest shown message from
-/// someone else newer than the subscription's last seen time (`ls`), like
-/// Rocket.Chat's read state manager. `None` without a subscription or `ls`.
-pub(crate) fn first_unread<'a>(
-    ws: &'a rustket_core::Workspace,
-    rid: &str,
-) -> Option<&'a rocketchat::models::Message> {
-    let ls = ws.subscription(rid)?.ls?.timestamp_millis();
-    let me = ws.user_id().unwrap_or_default();
-    ws.timeline(rid)?
-        .first_unread_after(ls, me, list::visible_in(ws, rid))
-        .map(|i| &i.message)
-}
-
-/// The number of loaded unread messages of room `rid` (see
-/// [`first_unread`]).
-pub(crate) fn unread_loaded_count(ws: &rustket_core::Workspace, rid: &str) -> usize {
-    let Some(ls) = ws.subscription(rid).and_then(|s| s.ls) else {
-        return 0;
-    };
-    let me = ws.user_id().unwrap_or_default();
-    ws.timeline(rid).map_or(0, |t| {
-        t.unread_after(ls.timestamp_millis(), me, list::visible_in(ws, rid))
-            .count()
-    })
+/// The last seen time (ms) of room `rid`.
+fn last_seen(ws: &rustket_core::Workspace, rid: &str) -> Option<i64> {
+    let ls = ws.subscription(rid)?.ls?;
+    Some(ls.timestamp_millis())
 }
 
 /// Unread messages of room `rid` may be older than its loaded history
@@ -179,6 +166,9 @@ impl Timeline {
             seek: None,
             picked: None,
             unread_in_view: None,
+            seen: HashMap::new(),
+            seen_ls: None,
+            seen_count: SeenCount::default(),
             first_page_waits: false,
         }
     }
@@ -194,10 +184,106 @@ impl Timeline {
         &mut self.follow
     }
 
+    /// The first unread message of the room: the oldest shown message from
+    /// someone else newer than the subscription's last seen time (`ls`), like
+    /// Rocket.Chat's read state manager, that does not count as seen yet
+    /// ([`Self::count_seen`]). `None` without a subscription or `ls`.
+    pub(crate) fn first_unread<'a>(
+        &self,
+        ws: &'a rustket_core::Workspace,
+    ) -> Option<&'a rocketchat::models::Message> {
+        let ls = ws.subscription(&self.rid)?.ls?.timestamp_millis();
+        let me = ws.user_id().unwrap_or_default();
+        let shown = list::visible_in(ws, &self.rid);
+        ws.timeline(&self.rid)?
+            .first_unread_after(ls, me, |m| shown(m) && !self.seen.contains_key(&m.id))
+            .map(|i| &i.message)
+    }
+
+    /// The loaded unread messages of the room, those that count as seen too.
+    fn loaded_unread<'a>(
+        &self,
+        ws: &'a rustket_core::Workspace,
+    ) -> Vec<&'a rocketchat::models::Message> {
+        let Some((t, ls)) = ws.timeline(&self.rid).zip(last_seen(ws, &self.rid)) else {
+            return Vec::new();
+        };
+        let me = ws.user_id().unwrap_or_default();
+        t.unread_after(ls, me, list::visible_in(ws, &self.rid))
+            .map(|i| &i.message)
+            .collect()
+    }
+
+    /// The number of loaded unread messages that do not count as seen (see
+    /// [`Self::first_unread`]).
+    pub(crate) fn unread_loaded_count(&self, ws: &rustket_core::Workspace) -> usize {
+        let unread = self.loaded_unread(ws);
+        let new = unread.iter().filter(|m| !self.seen.contains_key(&m.id));
+        new.count()
+    }
+
+    /// The first unread message was on screen: it and what is loaded after it
+    /// count as seen, as a read mark sent now covers them. A message that comes
+    /// later does not: a mark that has to wait, or fails, never reaches it
+    /// before it was on screen in its turn.
+    pub(crate) fn count_seen(&mut self, ws: &rustket_core::Workspace) {
+        for m in self.loaded_unread(ws) {
+            if let Some(ts) = m.ts {
+                self.seen.insert(m.id.clone(), ts.timestamp_millis());
+            }
+        }
+        self.seen_ls = last_seen(ws, &self.rid);
+        if let Some(sub) = ws.subscription(&self.rid) {
+            self.seen_count = SeenCount::of(sub);
+        }
+    }
+
+    /// Everything loaded counts as seen, and the subscription counts more
+    /// unread messages than it did then: the number it has now. Rocket.Chat
+    /// sends it before the message.
+    pub(crate) fn announced(&self, ws: &rustket_core::Workspace) -> Option<SeenCount> {
+        let sub = ws.subscription(&self.rid)?;
+        (!self.seen.is_empty() && self.seen_count.exceeded(sub) && self.first_unread(ws).is_none())
+            .then(|| SeenCount::of(sub))
+    }
+
+    /// The server has no message to show for the number `count`.
+    pub(crate) fn nothing_announced(&mut self, count: SeenCount) {
+        self.seen_count = count;
+    }
+
+    /// The subscription's `ls` moved: what it reached is read and counts no
+    /// more, nor does anything once the room was marked unread elsewhere (`ls`
+    /// went back, or lies below what counts as seen with unread messages).
+    pub(crate) fn follow_last_seen(&mut self, ws: &rustket_core::Workspace) {
+        let ls = last_seen(ws, &self.rid);
+        if let Some(sub) = ws.subscription(&self.rid) {
+            self.seen_count.follow(sub);
+        }
+        if self.seen.is_empty() || ls == self.seen_ls {
+            return;
+        }
+        let back = ls < self.seen_ls;
+        self.seen_ls = ls;
+        self.seen.retain(|_, ts| Some(*ts) > ls);
+        if back || ws.subscription(&self.rid).is_some_and(|s| s.unread > 0) {
+            self.seen.clear();
+        }
+    }
+
+    /// How many messages count as seen, and the time (ms) of the newest one
+    /// older than the first unread message (none while that may be missing).
+    pub(crate) fn counted_seen(&self, ws: &rustket_core::Workspace) -> (usize, Option<i64>) {
+        let end = self.first_unread(ws).and_then(|m| m.ts);
+        let end = end.map_or(i64::MAX, |ts| ts.timestamp_millis());
+        let newest = self.seen.values().copied().filter(|ts| *ts < end).max();
+        let newest = newest.filter(|_| !unread_not_loaded(ws, &self.rid));
+        (self.seen.len(), newest)
+    }
+
     /// The generation of the built window (the sensor key of the first
     /// unread row).
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.follow.generation()
     }
 
@@ -360,7 +446,7 @@ impl Timeline {
         }
     }
 
-    /// Shows the first unread message ([`first_unread`]), loading older
+    /// Shows the first unread message ([`Self::first_unread`]), loading older
     /// pages (up to [`SEEK_PAGES`]) while unread messages may be older than
     /// the loaded history. It does not mark the room read.
     pub fn jump_to_first_unread(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
@@ -445,7 +531,7 @@ impl Timeline {
             // Everything newer than the last seen time is loaded.
             None if !tl.unloaded_after(seek.ts) => {
                 self.seek = None;
-                return match first_unread(ctx.workspace, ctx.rid).map(|m| m.id.clone()) {
+                return match self.first_unread(ctx.workspace).map(|m| m.id.clone()) {
                     Some(mid) => self.select(&mid, ctx),
                     None => Action::none(),
                 };
@@ -643,7 +729,7 @@ impl Timeline {
                 .on_show(|_| Message::ReachedTop),
         );
         let selected = self.selected();
-        let first_unread = first_unread(ws, &self.rid).map(|m| m.id.as_str());
+        let first_unread = self.first_unread(ws).map(|m| m.id.as_str());
         let generation = self.follow.generation();
         for r in &plan.rows {
             let m = &r.item.message;

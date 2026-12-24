@@ -13,12 +13,15 @@
 //! and the room is read or marked unread elsewhere, at times right after a mark
 //! from here, whose own change then comes in the same batch or never.
 //!
-//! No automatic mark may go out while the oldest message from someone else
-//! the server holds as unread was never on screen (in a room never read:
-//! while the first page is not loaded), and at the end no room stays unread
-//! whose rows were all shown.
+//! Every message from someone else that an automatic mark makes read counts
+//! as seen: it was in the room's published rows when the oldest unread one of
+//! them was on screen (in a room never read: the first page is loaded). The
+//! one exception is a message the server had announced by then and that was
+//! still on its way (`docs/mobile.md`, open items). Every second room counts
+//! its messages, each announced before it comes. And at the end no room stays
+//! unread whose rows were all shown.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rocketchat::models::Subscription;
 use rustket_core::workspace::Change;
@@ -34,7 +37,10 @@ const PAGE: usize = 8;
 /// Walks, 80 steps each (a few seconds in all).
 const SEEDS: u64 = 15;
 /// A walk that a kept range or a kept `ls_due` fails after a "mark unread".
-const UNREAD_ELSEWHERE: u64 = 46;
+const UNREAD_ELSEWHERE: u64 = 217;
+/// A walk that a failed mark tried again fails, as the message the server
+/// counted meanwhile has not come yet.
+const COUNTED_FIRST: u64 = 356;
 
 struct Quiet;
 
@@ -91,6 +97,13 @@ impl Host {
     }
 }
 
+/// Where a message stands in the timeline: its time and its id.
+type Place = (i64, String);
+
+fn place(m: &Message) -> Place {
+    (ts(m), m.id.clone())
+}
+
 /// What a host told the actor.
 enum Told {
     Shown(u64, String, u64),
@@ -108,6 +121,10 @@ struct Walk {
     history: Vec<Message>,
     /// 0: never read, the subscription has none.
     ls: i64,
+    /// The server counts every message (a direct conversation).
+    counts: bool,
+    /// Its number of unread messages, which a deletion does not lower.
+    number: u64,
     /// Marked unread elsewhere and not read since: one unread is counted.
     counted: bool,
     /// The last seen time at the end of the last batch.
@@ -134,15 +151,18 @@ struct Walk {
     /// Told and not handled yet, in order; kept while `held`.
     told: VecDeque<Told>,
     held: bool,
-    /// Rows that were on screen.
-    seen: HashSet<String>,
-    /// Rows a sync filled in.
-    filled: HashSet<String>,
-    /// The first unread moved by a read mark elsewhere or a deletion since the
-    /// last mark: rows that came live while a list at its end followed them
-    /// may count as passed over then (`docs/mobile.md`, open items), rows that
-    /// a sync filled in may not.
-    moved: bool,
+    /// The oldest and the newest row each handle reported, with the number of
+    /// the viewing current then, since something ended what was reported: the
+    /// handle shown again, rows filled in, a reconnect, a suspension, the room
+    /// marked unread elsewhere.
+    seen: HashMap<u64, (Place, Place)>,
+    /// The messages that count as seen, with their time: what was published
+    /// when the first unread one was on screen.
+    read: HashMap<String, i64>,
+    /// The messages only announced when rows were reported: the subscription's
+    /// number held them already when others were counted as seen
+    /// (`docs/mobile.md`, open items).
+    announced: HashSet<String>,
     /// Up to where the user asked for a mark, without and with the messages
     /// only announced then, and `ls` then.
     asked: Option<([i64; 2], i64)>,
@@ -164,6 +184,8 @@ impl Walk {
             clock: base,
             history: Vec::new(),
             ls: 0,
+            counts: seed.is_multiple_of(2),
+            number: 0,
             counted: false,
             heard: 0,
             covered: None,
@@ -178,9 +200,9 @@ impl Walk {
             other,
             told: VecDeque::new(),
             held: false,
-            seen: HashSet::new(),
-            filled: HashSet::new(),
-            moved: false,
+            seen: HashMap::new(),
+            read: HashMap::new(),
+            announced: HashSet::new(),
             asked: None,
         };
         for _ in 0..20 {
@@ -191,6 +213,7 @@ impl Walk {
         if !seed.is_multiple_of(3) {
             w.ls = ts(&w.history[read]);
         }
+        w.number = w.unread_since_ls();
         w.subscription();
         // A room never read is walked before its first page is in.
         if w.ls > 0 {
@@ -214,32 +237,88 @@ impl Walk {
         m
     }
 
-    /// The oldest message from someone else newer than `ls` and than what
-    /// the user asked to mark (`announced`: also what was only announced
-    /// then), in the timeline's order.
+    /// The oldest of [`Self::unread`], in the timeline's order.
     fn first_unread(&self, announced: bool) -> Option<&Message> {
+        self.unread(announced).min_by_key(|m| place(m))
+    }
+
+    /// The messages from someone else newer than `ls` and than what the user
+    /// asked to mark (`announced`: also what was only announced then).
+    fn unread(&self, announced: bool) -> impl Iterator<Item = &Message> {
         let from = match self.asked {
-            Some((upto, ls)) if ls == self.ls => self.ls.max(upto[usize::from(announced)]),
+            Some((upto, ls)) if ls == self.known_ls() => self.ls.max(upto[usize::from(announced)]),
             _ => self.ls,
         };
         self.history
             .iter()
-            .filter(|m| m.u.id != "u1" && ts(m) > from)
-            .min_by_key(|m| (ts(m), m.id.clone()))
+            .filter(move |m| m.u.id != "u1" && ts(m) > from)
+    }
+
+    /// The actor hears that message `id` was on screen.
+    fn reported(&mut self, handle: u64, id: &str) {
+        let Some(at) = self.history.iter().find(|m| m.id == id).map(place) else {
+            return;
+        };
+        let range = self.seen.entry(handle).or_insert((at.clone(), at.clone()));
+        range.0 = range.0.clone().min(at.clone());
+        range.1 = range.1.clone().max(at);
+    }
+
+    /// A row was on screen, or the view passed over it.
+    fn passed(&self, at: &Place) -> bool {
+        self.seen.values().any(|(lo, hi)| lo <= at && at <= hi)
+    }
+
+    /// The unread messages that count as seen now: once the oldest one of the
+    /// published rows, or the oldest that did not count yet, was on screen or
+    /// passed over in this viewing, all of them.
+    fn count_read(&self) -> Vec<(String, i64)> {
+        let Some(rows) = self.host.shared.timeline.get() else {
+            return Vec::new();
+        };
+        let published: HashSet<&str> = rows.rows.iter().map(|r| r.id.as_str()).collect();
+        let ls = self.known_ls();
+        // What the user asked to mark, without and with what was only
+        // announced then, holds until another last seen time is heard.
+        let from = match self.asked {
+            Some((upto, at)) if at == ls => upto.map(|u| u.max(ls)),
+            _ => [ls; 2],
+        };
+        let mut counted = Vec::new();
+        for from in from {
+            let unread = |m: &&Message| m.u.id != "u1" && ts(m) > from;
+            let rows = self.history.iter().filter(unread);
+            let rows = rows.filter(|m| published.contains(m.id.as_str()));
+            let new = rows.clone().filter(|m| !self.read.contains_key(&m.id));
+            let first = [rows.clone().map(place).min(), new.clone().map(place).min()];
+            if first.iter().flatten().any(|at| self.passed(at)) {
+                counted.extend(new.map(|m| (m.id.clone(), ts(m))));
+            }
+        }
+        counted
+    }
+
+    /// The number of the viewing the actor is in: published, or about to be.
+    fn viewing(&self) -> u64 {
+        self.actor.rooms.rooms[RID].read.viewing
+    }
+
+    fn unread_since_ls(&self) -> u64 {
+        let unread = |m: &&Message| m.u.id != "u1" && ts(m) > self.ls;
+        self.history.iter().filter(unread).count() as u64
     }
 
     /// The server streams the subscription as it is.
     fn subscription(&mut self) {
-        let alert = self
-            .history
-            .iter()
-            .any(|m| m.u.id != "u1" && ts(m) > self.ls);
+        let alert = self.unread_since_ls() > 0 || self.counts && self.number > 0;
         // Marked unread elsewhere: only what is on screen from now on counts.
         // The very last seen time heard before tells nothing.
-        let below = self.counted && self.heard != self.ls && self.covered > Some(self.ls);
+        let below = self.counted
+            && self.heard != self.ls
+            && (self.covered > Some(self.ls) || self.read.values().any(|at| *at > self.ls));
         if self.heard > self.ls || below {
             self.seen.clear();
-            self.moved = false;
+            self.read.clear();
         }
         self.clock += 1;
         let sub = Subscription {
@@ -249,7 +328,10 @@ impl Walk {
             t: RoomType::Channel,
             open: true,
             alert,
-            unread: u64::from(alert && self.counted),
+            unread: match self.counts {
+                true => self.number,
+                false => u64::from(alert && self.counted),
+            },
             ls: RcDate::from_millis(self.ls).filter(|_| self.ls > 0),
             updated_at: RcDate::from_millis(self.clock),
             ..Default::default()
@@ -278,7 +360,14 @@ impl Walk {
     }
 
     fn batch(&mut self) {
+        // The first unread one may have moved to a row reported before.
+        let counted = self.count_read();
         self.actor.after_batch();
+        if !counted.is_empty() {
+            let late = self.late.iter().map(|m| m.id.clone());
+            self.announced.extend(late);
+            self.read.extend(counted);
+        }
         self.heard = self.known_ls();
         self.covered = self.covered.filter(|c| self.heard < *c);
         self.published();
@@ -292,28 +381,24 @@ impl Walk {
         self.actor.ws.timeline(RID).unwrap().pagination.loaded
     }
 
-    /// A mark went out: the first unread message was on screen, or the room
-    /// was never read, as far as is known here, and its first page is loaded.
+    /// A mark went out: every message it makes read counts as seen, or the
+    /// room was never read, as far as is known here, and its first page is
+    /// loaded.
     fn judge(&self) {
         if self.known_ls() == 0 && self.loaded() {
             return;
         }
         // Until an announced message comes, nothing tells it from the ones
         // the user asked to mark; once it was seen it counts as any other.
-        let unread = [false, true].map(|a| self.first_unread(a));
+        let counts = |m: &Message| self.read.contains_key(&m.id) || self.announced.contains(&m.id);
+        let unseen = [false, true].map(|a| self.unread(a).find(|m| !counts(m)));
         assert!(
-            unread
-                .iter()
-                .any(|m| m.is_none_or(|m| self.may_count(&m.id))),
+            unseen.iter().any(Option::is_none),
             "seed {}: marked while {:?} was never on screen, after {:?}",
             self.seed,
-            unread[1].map(|m| &m.id),
+            unseen[1].map(|m| &m.id),
             self.steps
         );
-    }
-
-    fn may_count(&self, id: &str) -> bool {
-        self.seen.contains(id) || self.moved && !self.filled.contains(id)
     }
 
     fn answer_mark(&mut self, read: u64, ok: bool) {
@@ -321,7 +406,7 @@ impl Walk {
             self.clock += 1;
             self.ls = self.clock;
             self.counted = false;
-            self.moved = false;
+            self.number = 0;
             self.covered = self.covered.max(newest_from_others(&self.actor.ws, RID));
             match self.rng.below(8) {
                 // Marked unread elsewhere at once: both changes in one batch.
@@ -345,12 +430,13 @@ impl Walk {
         let user = if self.rng.below(4) == 0 { "u1" } else { "u2" };
         let m = self.next_message(user);
         self.history.push(m.clone());
+        self.number += u64::from(user == "u2");
         if !self.up {
             return;
         }
-        // Rocket.Chat announces a plain message only while the alert is off;
-        // of one not announced nobody can know before it comes.
-        let alert = self.actor.ws.subscription(RID).is_some_and(|s| s.alert);
+        // Rocket.Chat announces a message it does not count only while the
+        // alert is off; of one not announced nobody can know before it comes.
+        let alert = !self.counts && self.actor.ws.subscription(RID).is_some_and(|s| s.alert);
         if !alert {
             self.subscription();
         }
@@ -395,6 +481,7 @@ impl Walk {
         self.up = false;
         self.syncing = None;
         self.late.clear();
+        self.seen.clear();
         drop_watches(&mut self.actor);
     }
 
@@ -404,7 +491,11 @@ impl Walk {
         let ls = ts(&self.history[at]);
         self.counted = ls < self.ls;
         self.ls = ls;
-        self.moved = true;
+        // A "mark unread" leaves one, whatever comes after it.
+        self.number = match self.counted {
+            true => 1,
+            false => self.unread_since_ls(),
+        };
         if self.up {
             self.subscription();
         }
@@ -421,7 +512,6 @@ impl Walk {
         let back = 1 + self.rng.below(12.min(self.history.len() - 1));
         let gone = self.history.remove(self.history.len() - back);
         self.late.retain(|m| m.id != gone.id);
-        self.moved = true;
         if self.up {
             self.actor.ws.apply_message_deleted(RID, &gone.id);
         } else {
@@ -434,6 +524,7 @@ impl Walk {
             return;
         }
         self.up = true;
+        self.seen.clear();
         start_catch_up(&mut self.actor);
         self.syncing = Some(sync_started(&mut self.actor));
         on_reconnect(&mut self.actor, true);
@@ -450,7 +541,9 @@ impl Walk {
         let missed =
             |m: &&Message| ts(m) >= oldest && timeline.get(&m.id).is_none_or(|i| i.is_pending());
         let updated: Vec<Message> = self.history.iter().filter(missed).cloned().collect();
-        self.filled.extend(updated.iter().map(|m| m.id.clone()));
+        if !updated.is_empty() {
+            self.seen.clear();
+        }
         let rs = RoomSync {
             rid: RID.into(),
             updated,
@@ -518,9 +611,18 @@ impl Walk {
         for _ in 0..n {
             match self.told.pop_front() {
                 Some(Told::Shown(handle, id, viewing)) => {
+                    if viewing == self.viewing() {
+                        self.reported(handle, &id);
+                        let late = self.late.iter().map(|m| m.id.clone());
+                        self.announced.extend(late);
+                        self.read.extend(self.count_read());
+                    }
                     message_shown(&mut self.actor, handle, &id, viewing);
                 }
                 Some(Told::Visible(handle, visible)) => {
+                    if visible {
+                        self.seen.remove(&handle);
+                    }
                     set_visible(&mut self.actor, handle, visible);
                 }
                 None => return,
@@ -564,7 +666,6 @@ impl Walk {
         let rows = self.on_screen();
         self.host.reported.retain(|r| rows.contains(r));
         for row in rows {
-            self.seen.insert(row.0.clone());
             if self.host.reported.insert(row.clone()) {
                 self.tell(Told::Shown(self.host.handle, row.0, viewing));
             }
@@ -851,6 +952,7 @@ impl Walk {
         // A room marked unread elsewhere is marked with the next message.
         let m = self.next_message("u2");
         self.history.push(m);
+        self.number += 1;
         self.swap();
         self.show(false);
         self.swap();
@@ -914,7 +1016,8 @@ fn ts(m: &Message) -> i64 {
 /// published (rooms unread at the end); and `room_filled` starting no new
 /// viewing unless a reported range had to go; and a "mark unread" keeping the
 /// range or what a mark from here covered, or seen only by a last seen time
-/// that went back ([`UNREAD_ELSEWHERE`]).
+/// that went back ([`UNREAD_ELSEWHERE`]); and `reading::judge` without the
+/// number of unread messages ([`COUNTED_FIRST`]).
 #[test]
 fn no_wrong_mark_and_no_room_left_unread() {
     let (_rk, app, listener) = app();
@@ -923,7 +1026,7 @@ fn no_wrong_mark_and_no_room_left_unread() {
     // Its requests go unanswered: the walk answers the marks itself.
     let tls = rocketchat::TlsConfig::new().build().unwrap();
     let rest = RestClient::new(ServerUrl::parse(&url).unwrap(), &tls).unwrap();
-    for seed in (1..=SEEDS).chain([UNREAD_ELSEWHERE]) {
+    for seed in (1..=SEEDS).chain([UNREAD_ELSEWHERE, COUNTED_FIRST]) {
         let mut w = Walk::new(&app, &rest, seed);
         for _ in 0..80 {
             w.step();
